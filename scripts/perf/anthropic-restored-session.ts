@@ -1,4 +1,3 @@
-/** Restored-session mode of anthropic-request-construction.ts; synthetic data only. */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -103,7 +102,6 @@ async function fixture() {
       await sessionManager.appendMessageAsync(message);
     }
   }
-  // Use hydration's immutable model-view owner.
   const restored = projectSessionModelContextEntries(sessionManager.getEntries()).flatMap(
     (entry) => (entry.type === "message" ? [entry.message] : []),
   );
@@ -153,7 +151,6 @@ async function appendToolTurn(target: Awaited<ReturnType<typeof fixture>>, turn:
   }
 }
 
-/** Measures cold preparation separately from warm, growing-history transport turns. */
 export async function measureRestoredAnthropicSession(options: {
   iterations: number;
   allocation: boolean;
@@ -251,7 +248,6 @@ export async function measureRestoredAnthropicSession(options: {
           wholePayloadEncodes++;
         }
       }
-      // Preserve both native replacer overloads while counting one serialization.
       if (typeof replacer === "function") {
         return stringify(value, replacer, space);
       }
@@ -282,7 +278,6 @@ export async function measureRestoredAnthropicSession(options: {
       encodedBodyKind,
       reusedFragments: wholePayloadEncodes ? 0 : second.length - messageEncodes,
     };
-    // Warm imports/JIT on a separate history so the measured session starts cold.
     for (let turn = 0; turn < 5; turn++) {
       await send(proof.agent.state.messages);
     }
@@ -293,7 +288,6 @@ export async function measureRestoredAnthropicSession(options: {
     };
   }
   const { scenarioHashes, proofCounts, sourceRefs } = await collectProof();
-  // Release the proof session before measuring a separate, initially cold session.
   wire = new Uint8Array();
   payload = undefined;
   for (let turn = 0; turn < 3; turn++) {

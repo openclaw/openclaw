@@ -5,7 +5,6 @@ import { resolveGlobalMap } from "../shared/global-singleton.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import type { WorkspaceStateGuard } from "./workspace-state-store.worker-contract.js";
 
-/** Find the nearest Git metadata, including damaged linked-worktree pointers. */
 export async function findGitCheckoutRoot(start: string): Promise<string | null> {
   let current = path.resolve(start);
   for (;;) {
@@ -16,7 +15,6 @@ export async function findGitCheckoutRoot(start: string): Promise<string | null>
           return current;
         }
       } catch {
-        // Files and unreadable metadata still require checkout preservation.
         return current;
       }
     }
@@ -47,7 +45,6 @@ const workspaceCheckouts = resolveGlobalMap<string, WorkspaceCheckout>(
   "shared-state",
 );
 
-/** Display projection only; action admission keeps using current Git discovery. */
 export function hasWorkspaceGitCheckout(start: string): Promise<boolean> {
   const key = path.resolve(start);
   let entry = workspaceCheckouts.get(key);
@@ -56,12 +53,10 @@ export function hasWorkspaceGitCheckout(start: string): Promise<boolean> {
     workspaceCheckouts.set(key, entry);
     const selected = entry;
     const invalidate = (_filename?: string, event?: string) => {
-      // Recovery ticks preserve the recorded fact while native observation is healthy.
       if (event || selected.watches.some((watch) => !watch.isWatching())) {
         selected.value = undefined;
       }
     };
-    // Ancestor metadata and replaced lexical aliases can both change checkout membership.
     for (
       let current = key, child: string | undefined;
       ;
@@ -89,7 +84,6 @@ export function hasWorkspaceGitCheckout(start: string): Promise<boolean> {
   return (entry.value ??= insideGitCheckout(key));
 }
 
-// Git availability is process-stable; cache the probe result, including failure, until restart.
 const isGitAvailable = createLazyPromise(async () => {
   try {
     const { runCommandWithTimeout } = await import("../process/exec.js");
@@ -115,7 +109,6 @@ export async function ensureGitRepo(
   if (!(await isGitAvailable())) {
     return;
   }
-  // Read-only Git workers share this module. Load mutation support only for a real init.
   const { runWorkspaceFilesystemOperation } = await import("./workspace-filesystem.js");
   guard?.assertHost?.();
   await runWorkspaceFilesystemOperation({ kind: "git-init", dir }, guard);

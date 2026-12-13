@@ -27,11 +27,9 @@ export const meetingCaptionSourceSchema = z.object({
   epoch: z.string().min(1).max(512),
   revision: z.string().min(1).max(128),
   finalized: z.boolean(),
-  /** Undefined means the provider could not establish whether this is our own speech. */
   ownEcho: z.boolean().optional(),
 });
 
-/** Generic lifecycle state shared by browser and dial-in meeting sessions. */
 export type MeetingSessionState = "active" | "ended";
 
 export type MeetingResolvedJoin<TTransport extends string, TMode extends string> = {
@@ -41,7 +39,6 @@ export type MeetingResolvedJoin<TTransport extends string, TMode extends string>
   agentId: string;
 };
 
-/** Descriptive facts for one retained observation, never participation authority. */
 export type MeetingObservationProvenance = SchemaContract<
   z.infer<typeof meetingObservationProvenanceSchema>
 >;
@@ -50,9 +47,7 @@ export type MeetingTranscriptLine = {
   at?: string;
   speaker?: string;
   text: string;
-  /** Independent of the optional, mutable action-source identity below. */
   provenance?: MeetingObservationProvenance;
-  /** Optional identity assigned by the provider's canonical caption observer. */
   source?: SchemaContract<z.infer<typeof meetingCaptionSourceSchema>>;
 };
 
@@ -60,7 +55,6 @@ export type MeetingTranscriptSnapshot = {
   droppedLines: number;
   epoch?: string;
   lines: MeetingTranscriptLine[];
-  /** Live caption revisions for observation only; never append these to the transcript. */
   pendingLines?: MeetingTranscriptLine[];
 };
 
@@ -108,10 +102,6 @@ export type MeetingRealtimeSessionBlock = {
   toolPolicy: string;
 };
 
-/**
- * Stable shared wire fields. Platform adapters add thin browser and dial-in blocks
- * under their existing public field names so migrations do not reshape JSON.
- */
 export type MeetingSessionRecord<
   TTransport extends string = string,
   TMode extends string = string,

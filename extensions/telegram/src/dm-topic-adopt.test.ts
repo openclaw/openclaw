@@ -1,4 +1,3 @@
-// Covers the edge cases of adopting a root DM message into the topic a client just created.
 import type { Message } from "grammy/types";
 import { describe, expect, it } from "vitest";
 import { resolveTelegramMessageThreadSpec, withResolvedTelegramForumFlag } from "./bot/helpers.js";
@@ -43,11 +42,9 @@ describe("adoptTelegramDmTopicUpdate", () => {
     deliver(topicCreated());
     const message = rootMessage();
     expect(deliver(message)).toBe(500);
-    // Inbound normalization spreads a private message without `is_forum` into a copy.
     const normalized = withResolvedTelegramForumFlag(message, false);
     expect(normalized).not.toBe(message);
     expect(resolveTelegramMessageThreadSpec(normalized)).toEqual({ id: 500, scope: "dm" });
-    // Durable rows carry the fact as explicit payload metadata, never as message state.
     expect(JSON.stringify(message)).toBe(JSON.stringify(rootMessage()));
     expect(resolveTelegramMessageThreadSpec(structuredClone(message))).toEqual({ scope: "dm" });
   });
@@ -58,7 +55,6 @@ describe("adoptTelegramDmTopicUpdate", () => {
     expect(
       deliver(rootMessage({ message_thread_id: 500, is_topic_message: true })),
     ).toBeUndefined();
-    // The service message is spent: a redelivered copy must not rearm the window.
     deliver(topicCreated());
     expect(state.pending.size).toBe(0);
     expect(deliver(rootMessage({ message_id: 502 }))).toBeUndefined();
@@ -107,7 +103,6 @@ describe("adoptTelegramDmTopicUpdate", () => {
     const created = topicCreated();
     deliver(created);
     expect(deliver(rootMessage())).toBe(500);
-    // Drain inspection resolves the same service update again.
     deliver(created);
     deliver(topicCreated());
     expect(state.pending.size).toBe(0);

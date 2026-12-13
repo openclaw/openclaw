@@ -1,7 +1,7 @@
 import { setImmediate as nextTask } from "node:timers/promises";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "./subagent-registry.persistence.mocks.test-support.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import {
   activateSubagentPersistenceRegistry,

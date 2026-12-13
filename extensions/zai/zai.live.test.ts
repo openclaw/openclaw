@@ -9,7 +9,6 @@ const ZAI_API_KEY = process.env.ZAI_API_KEY?.trim() ?? "";
 const LIVE = isLiveTestEnabled(["ZAI_LIVE_TEST"]) && ZAI_API_KEY.length > 0;
 const describeLive = LIVE ? describe : describe.skip;
 const MODEL_ID = "glm-5.3-flash";
-// The Coding Plan endpoint accepts disabled thinking and would hide this regression.
 const BASE_URL = "https://api.z.ai/api/paas/v4";
 const MAX_TOKENS = 256;
 
@@ -37,7 +36,6 @@ describeLive("Z.AI plugin live thinking off", () => {
         contextWindow: 1_048_576,
         maxTokens: MAX_TOKENS,
       };
-      // Missing optional hooks use the underlying transport, as in production.
       const wrapped =
         provider[hook]?.({
           provider: "zai",

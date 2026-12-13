@@ -45,7 +45,6 @@ it("records accepted follow-up admission when exceptional pre-handoff cleanup re
     for (const exceptional of [false, true]) {
       const { key, run, operation, target, state, followup, steer } = createAttempt(exceptional);
       const failure = new Error("synthetic readiness failure before native handoff");
-      // Keep custody and admission real; only the awaited readiness dependency fails.
       const readiness = exceptional
         ? vi.spyOn(controllerState, "waitForReplyOperationBackend").mockRejectedValueOnce(failure)
         : undefined;
@@ -78,8 +77,6 @@ it("does not record follow-up admission when cancellation retires the input duri
     const { key, run, operation, target, state, followup, steer } = createAttempt("cancelled");
     const cancellation = new Error("request cancelled during backend readiness");
     const actualReadiness = controllerState.waitForReplyOperationBackend;
-    // Cancellation lands after admission succeeds, while readiness is still pending;
-    // the composed abort signal then rejects the wait inside the real implementation.
     const readiness = vi
       .spyOn(controllerState, "waitForReplyOperationBackend")
       .mockImplementationOnce(async (pendingOperation, signal) => {

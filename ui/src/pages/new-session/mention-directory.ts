@@ -5,7 +5,6 @@ import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import type { HumanMentionDirectory } from "../chat/components/chat-composer-mention-menu-state.ts";
 import type { NewSessionVisibility } from "./create-params.ts";
 
-/** Both creation surfaces query people for the selected destination, not the foreground chat. */
 export function resolveNewSessionMentionDirectory(options: {
   context: ApplicationContext | undefined;
   agentId: string;

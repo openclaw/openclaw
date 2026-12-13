@@ -335,11 +335,9 @@ describe("controlUi.githubPreview", () => {
       expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ agentId: "main" }));
       expect(authorizations.every((value) => value === "Bearer detected-cli-token")).toBe(true);
     } else if (mode === "cli-rejected") {
-      // A rate-limited CLI login retries public reads anonymously, like environment tokens.
       expect(authorizations).toContain("Bearer detected-cli-token");
       expect(authorizations.at(-1)).toBeNull();
     } else {
-      // Signed-out hosts never probe gh per read; environment tokens keep their own path.
       expect(prepare).not.toHaveBeenCalled();
       expect(
         authorizations.every((value) =>
@@ -568,7 +566,6 @@ describe("controlUi.sessionPullRequests.subscribe", () => {
       await Promise.resolve();
       expectReply(respond, { subscribed: true });
       expect(broadcastToConnIds).not.toHaveBeenCalled();
-      // After the acknowledgement, the UI sends membership changes without repeating refresh.
       await send(
         { sessionKeys: ["agent:main:main"], passiveSessionKeys: ["agent:main:sidebar"] },
         {

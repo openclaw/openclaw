@@ -52,7 +52,6 @@ it("titles an unbound memory session and commits without session SQL", async () 
   try {
     expect(await target.generate()).toBe(true);
     expect(target.title()).toBe("Workspace planning");
-    // Metadata snapshot preparation may read global plugin policy, never session storage.
     expect(sql.queries.filter(isSessionEntryDataSql)).toEqual([]);
   } finally {
     sql.restore();

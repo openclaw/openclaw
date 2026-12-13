@@ -208,7 +208,6 @@ describe("chat pane session discussion", () => {
         hello: null,
       });
     const connect = (scopes: string[]) => {
-      // The fixture supplies only Discussion RPCs; chat startup is already settled.
       pane.connectedClient = state.client;
       pane.applyGatewaySnapshot({
         ...pane.context.gateway.snapshot,

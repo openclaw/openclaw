@@ -1,12 +1,3 @@
-/**
- * Personal GitHub worker-reply CPU/allocation benchmark with 40 synthetic owners.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/user-github-readback-measure.ts
- * Five alternating AB/BA passes of 3,000 records per arm, then separate allocation
- * passes. Baseline executes the retained parser used before this change; candidate
- * registers secrets on the already-validated reply. Fixtures/imports are untimed.
- * Acceptance: identical records and lower CPU/allocation without weakening storage
- * validation. This isolates reply handling; it makes no whole-Gateway latency claim.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

@@ -10,10 +10,6 @@ import { readFileRangeAsync } from "./file-range.js";
 
 const REVERSE_CHUNK_BYTES = 64 * 1024;
 
-/**
- * Returns an empty async iterator if the file does not exist, is empty, or is
- * not a regular file.
- */
 export async function* streamSessionTranscriptLines(
   filePath: string,
   lineLimit?: { bytes: number; error: () => Error },
@@ -94,11 +90,6 @@ export async function* streamSessionTranscriptLines(
   }
 }
 
-/**
- * Returns an empty async iterator if the file does not exist, is empty, or is
- * not a regular file. The implementation splits on newline bytes before UTF-8
- * decoding so multibyte characters survive arbitrary chunk boundaries.
- */
 export async function* streamSessionTranscriptLinesReverse(
   filePath: string,
 ): AsyncGenerator<string> {
@@ -120,8 +111,6 @@ export async function* streamSessionTranscriptLinesReverse(
       const chunk = await readFileRangeAsync(fileHandle, position, readLength);
       const combined = carry.length > 0 ? Buffer.concat([chunk, carry]) : chunk;
       let lineEnd = combined.length;
-      // Split on newline bytes before decoding so UTF-8 characters crossing chunk boundaries stay
-      // intact inside `carry`.
       for (let index = combined.length - 1; index >= 0; index -= 1) {
         if (combined[index] !== 0x0a) {
           continue;

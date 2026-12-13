@@ -15,7 +15,6 @@ import { buildTestCtx } from "./test-ctx.js";
 
 const stopChildren = vi.hoisted(() => vi.fn());
 
-// The sub-agent registry reports its own result; the Stop kernel and the reply stay real.
 vi.mock(import("./abort-operation.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   stopSubagentsForRequester: stopChildren,
@@ -136,7 +135,6 @@ const idle: SessionStopOutcome = {
   failures: [],
 };
 
-// Every Stop path (fast, /stop command, ACP cancel) replies through this one reading.
 it.each([
   { row: "turn active", outcome: { aborted: true }, text: "⚙️ Agent was aborted." },
   {
@@ -169,7 +167,6 @@ it.each([
   expect(formatAbortReplyText(resolveAbortReplyOutcome({ ...idle, ...outcome }))).toBe(text);
 });
 
-// The channel-dropped count is plugin input: anything but a positive whole number is no count.
 it.each([
   { dropped: 1, text: "⚙️ Cancelled 1 queued message." },
   { dropped: -1, text: "⚙️ Nothing was running." },

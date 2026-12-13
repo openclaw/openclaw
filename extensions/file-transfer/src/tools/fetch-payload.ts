@@ -11,7 +11,6 @@ export function decodeFetchPayload(
   const base64 = payload[file ? "base64" : "tarBase64"];
   const mimeType = file && typeof payload.mimeType === "string" ? payload.mimeType : "";
   const sha256 = typeof payload.sha256 === "string" ? payload.sha256 : "";
-  // Files may be empty; a directory transfer must contain a nonempty archive.
   if (
     !canonicalPath ||
     size < 0 ||

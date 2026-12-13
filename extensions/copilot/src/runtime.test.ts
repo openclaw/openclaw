@@ -93,7 +93,6 @@ describe("createCopilotClientPool", () => {
         "verified runtime changed",
       );
       expect(sdk.instances).toHaveLength(2);
-      // Both verified handles share the same release identity and settle together.
       await pool.release(verified);
       await pool.release(resumed);
       await pool.release(normal);

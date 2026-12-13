@@ -188,7 +188,6 @@ describe("gateway settings and layout persistence", () => {
     try {
       expect(loadSettings().gatewayUrl).toBe("ws://[::1]:18789");
     } finally {
-      // Drop the development fact before the shared persistence cleanup.
       vi.unstubAllGlobals();
     }
   });
@@ -350,7 +349,6 @@ describe("gateway settings and layout persistence", () => {
     expect(loadSettings().navWidth).toBe(258);
     expect(readStored()).not.toHaveProperty("navCollapsed");
 
-    // Corrupt the persisted list; load falls back to the default rail.
     writeStored({
       ...readStored(),
       railShortcuts: "route:tasks",
@@ -413,7 +411,6 @@ describe("gateway settings and layout persistence", () => {
   it("preserves an older browser-panel preference through external opt-in, reload, and opt-out", () => {
     setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
     const gatewayUrl = "wss://gateway.example";
-    // Pre-change browser settings have no external-link field.
     const retained = { openLinksInControlUiBrowser: true, navWidth: 312 };
     writeStored({ gatewayUrl, ...retained }, gatewayUrl);
     expect(loadSettings().openLinksExternally).not.toBe(true);

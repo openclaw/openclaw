@@ -604,7 +604,6 @@ describe("node workspace retain coordinator", () => {
       },
       beforeDispatch: () => {
         if (change === "late-pending") {
-          // Both snapshots would retain every manifest, but revoked custody cannot dispatch.
           placements[0] = { ...placements[0]!, updatedAtMs: 3 };
         }
       },

@@ -1,4 +1,3 @@
-// Test routing roots for miscellaneous provider/tool extension suites.
 export const miscExtensionTestRoots = [
   "extensions/abliteration",
   "extensions/arcee",

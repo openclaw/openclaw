@@ -114,7 +114,6 @@ describe("Telegram widget presenter", () => {
       ...vote(tapContext, ""),
       state: '{"vote":"v"}',
     });
-    // Approximate findings never block: the update goes out and the model gets a note.
     expect(result).toMatchObject({
       ok: true,
       value: { updated: true, notes: [expect.stringContaining('shows "undefined"')] },

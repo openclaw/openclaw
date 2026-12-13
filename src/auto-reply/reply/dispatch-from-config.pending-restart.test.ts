@@ -254,7 +254,6 @@ it.each([
           control === "cache-miss" ? result : await recorder.withPendingInput?.(() => claim());
         assert(recovered?.status === "claimed", "Retried input did not acquire inbound dedupe");
         recovered.commit();
-        // Old finalizers cannot erase or recommit the replacement's receipt.
         first.release();
         first.commit();
         expect((await recorder.withPendingInput?.(() => claim()))?.status).toBe("duplicate");
@@ -293,8 +292,6 @@ it("answers a queued channel message that Gateway restart replay could not resto
       CommandBody: message,
       CommandAuthorized: true,
     });
-    // Same shape as the native recorder in get-reply-run-execute.ts: a channel
-    // observation sender, the channel source turn as key, and no operator source.
     const createNativeRecorder = () =>
       createUserTurnTranscriptRecorder({
         target: { ...target, sessionEntry },
@@ -316,14 +313,12 @@ it("answers a queued channel message that Gateway restart replay could not resto
       const [staged] = (await listSessionPendingInputs(target)).items;
       expect(staged).toMatchObject({ state: "queued" });
 
-      // Gateway restart: shutdown keeps the row queued and the old process's owner ends.
       (await captureSessionQueuedInputsForRestart(target, [target])).preserve();
       await cancel(queued);
       rotateAgentEventLifecycleGeneration();
       expect((await listSessionPendingInputs(target)).items).toMatchObject([
         { id: staged!.id, state: "queued" },
       ]);
-      // Startup replay cannot restore the source-less channel row.
       const physical = await prepareSqliteScope(target);
       assert(physical.path, "Expected the session's physical database");
       const warn = vi.fn();
@@ -337,8 +332,6 @@ it("answers a queued channel message that Gateway restart replay could not resto
       ]);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("was not sent after restart"));
 
-      // Durable ingress redelivers the same channel message under a fresh run id;
-      // it reclaims the row and starts through normal reply admission.
       resetInboundDedupe();
       redelivered = createNativeRecorder();
       expect(

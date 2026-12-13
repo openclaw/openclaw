@@ -5,11 +5,6 @@ import { raceWithTimeoutAndAbort } from "./async.js";
 import { createFeishuClient, type FeishuClientCredentials } from "./client.js";
 import type { FeishuProbeResult } from "./types.js";
 
-/** Cache probe results to reduce repeated health-check calls.
- * Gateway health checks call probeFeishu() every minute; without caching this
- * burns ~43,200 calls/month, easily exceeding Feishu's free-tier quota.
- * Successful bot info is effectively static, while failures are cached briefly
- * to avoid hammering the API during transient outages. */
 const probeCache = new Map<string, { result: FeishuProbeResult; expiresAt: number }>();
 const PROBE_SUCCESS_TTL_MS = 10 * 60 * 1000;
 const PROBE_ERROR_TTL_MS = 60 * 1000;
@@ -39,8 +34,6 @@ type FeishuAiAgentRegistrationResult =
     };
 
 function buildProbeCacheKey(creds: FeishuClientCredentials): string {
-  // Account ids survive config reloads. Bind cached health and identity to the
-  // complete credentials so a reconfigured account must perform a fresh probe.
   const identity = [creds.accountId ?? null, creds.appId, creds.appSecret, creds.domain ?? null];
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
@@ -75,7 +68,6 @@ export async function probeFeishu(
 
   const timeoutMs = options.timeoutMs ?? FEISHU_PROBE_REQUEST_TIMEOUT_MS;
 
-  // Return cached result if still valid for this exact configured identity.
   const cacheKey = buildProbeCacheKey(creds);
   const cacheError = (error: string) =>
     setCachedProbeResult(cacheKey, { ok: false, appId: creds.appId, error }, PROBE_ERROR_TTL_MS);
@@ -89,8 +81,6 @@ export async function probeFeishu(
 
   try {
     const client = createFeishuClient(creds);
-    // Bot identity is required for mention and self-message filtering. Keep it on the
-    // standard bot-info API so optional AI-agent registration cannot gate the channel.
     const responseResult = await raceWithTimeoutAndAbort(
       client.request<FeishuBotInfoResponse>({
         method: "GET",
@@ -146,10 +136,6 @@ export async function probeFeishu(
   }
 }
 
-/**
- * Preserve Feishu's optional AI-agent registration without coupling it to health or
- * identity. Monitor startup calls this once per account and never awaits it.
- */
 export async function registerFeishuAiAgent(
   creds?: FeishuClientCredentials,
   options: Pick<ProbeFeishuOptions, "abortSignal"> = {},

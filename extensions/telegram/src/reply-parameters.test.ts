@@ -1,4 +1,3 @@
-// Telegram tests cover reply parameters plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import * as helpers from "./bot/helpers.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";

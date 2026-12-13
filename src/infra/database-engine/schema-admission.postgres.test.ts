@@ -71,7 +71,6 @@ describe.skipIf(!connection)("PostgreSQL schema admission", () => {
         const compatibleStep = {
           version: 2,
           minReader: 1,
-          // The fixture is also a valid T+1 writer when this test runs against unpatched T.
           sql: `${additiveSql}
             ALTER TABLE openclaw_schema_meta ADD COLUMN IF NOT EXISTS min_reader BIGINT;
             UPDATE openclaw_schema_meta SET min_reader = 1;`,

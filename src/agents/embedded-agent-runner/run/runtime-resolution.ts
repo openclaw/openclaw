@@ -37,7 +37,6 @@ export function resolveEmbeddedRuntimePluginPreparation(
   if (run.preparedModelRuntimeMode !== "isolated-read-only") {
     return {};
   }
-  // Prompt-only probes need only their selected inference owners.
   return {
     loadRuntimePlugins: true,
     ...(run.sessionPersistence === "detached" &&
@@ -71,7 +70,6 @@ export function resolveEmbeddedRuntimePluginSelections(input: {
   }).map((candidate, index): AgentHarnessPluginSelection =>
     Object.assign(
       { provider: candidate.provider, modelId: candidate.model },
-      // Preparation hints apply only to the requested route; fallbacks resolve their own policy.
       requestedHarness && (index === 0 || explicitHarness) ? { runtime: requestedHarness } : {},
       { agentId },
     ),
@@ -162,12 +160,9 @@ export function resolveInitialThinkLevel(params: {
       thinkingLevelMap: params.model.thinkingLevelMap,
     }),
   });
-  // A standalone attempt uses the opted-in default at this route's supported level.
-  // A declined profile keeps the synthetic-row default, which the wire row can change.
   return thinking.requestedProfileDefault ? thinking.level : resolveLegacyDefault();
 }
 
-/** Marks only request parameters that OpenClaw applies to provider egress. */
 export function resolveRequestStreamTransportOverrides(
   streamParams: RunEmbeddedAgentParams["streamParams"],
 ): "present" | undefined {
@@ -180,8 +175,6 @@ export function resolveInitialEmbeddedRunModel(params: {
   provider?: string;
   model?: string;
 }): { provider: string; modelId: string } {
-  // Preliminary route identification stays static; prepared metadata owns
-  // plugin and workspace normalization once the runtime context exists.
   const resolutionContext = {
     cfg: params.config ?? {},
     agentId: params.agentId,

@@ -4,7 +4,6 @@ import type {
   ParentState,
 } from "./native-subagent-monitor-types.js";
 
-/** Join registration settlement before judging the reserved cancellation's final result. */
 export async function collectNativeCancellationResult(params: {
   results: PromiseSettledResult<NativeDescendantCancellationResult>[];
   registrations: Promise<PromiseSettledResult<void>[]>;

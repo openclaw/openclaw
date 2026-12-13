@@ -52,7 +52,6 @@ it("deduplicates within a path, preserving tokenless snippets and preparing each
     ["5"],
     ["6"],
   ]);
-  // Tokenless inputs lowercase twice; pairwise re-tokenization exceeds this budget.
   expect(tokenizations.mock.calls.length).toBeLessThanOrEqual(entries.length + 2);
 });
 

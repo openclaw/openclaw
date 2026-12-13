@@ -202,8 +202,7 @@ const suite = createControlUiE2eSuite({
         env: {
           VITEST: undefined,
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-          OPENCLAW_SKIP_CRON: "0", // This suite asserts a real scheduled occurrence.
-          // Keep the disposable loopback provider local, as in the quiet-automation fixture.
+          OPENCLAW_SKIP_CRON: "0",
           NO_PROXY: [process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"]
             .filter(Boolean)
             .join(","),
@@ -314,8 +313,6 @@ const suite = createControlUiE2eSuite({
         }
         urls.push(url);
       }
-      // Seed historical definitions through the store owner before the isolated
-      // Gateway starts. No runtime authority or management decision is mocked.
       await withEnvAsync(instance.state.envVars, async () => {
         const jobs: CronStoredJob[] = ["legacy-ui-edit", "legacy-agent-edit"].map(
           (id): CronStoredJob => ({
@@ -545,7 +542,6 @@ suite.define(() => {
     });
     expect(saved.pendingOwnerProfileId).toBeUndefined();
     expect(saved.state.nextRunAtMs).toBe(due);
-    // No cron.run, forced tick, or post-transfer enable. Read actual run history after the due slot.
     await expect
       .poll(
         async () => {
@@ -586,7 +582,6 @@ suite.define(() => {
       payload: { kind: "agentTurn", message: "Send the hourly test ping." },
       delivery: { mode: "none" },
     });
-    // A successful pre-transfer run proves the provider and credential path are live.
     expect(
       await rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
     ).toMatchObject({ run: { status: "ok" } });
@@ -594,8 +589,6 @@ suite.define(() => {
     expect(
       await readFile(path.join(instance.state.workspaceDir, "before-transfer.txt"), "utf8"),
     ).toBe("Authorized before transfer.");
-    // Hold a real provider response while an already-paused job is force-running.
-    // Transfer must retire that admitted occurrence before its next tool or model I/O.
     const activeRun = rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 });
     await expect.poll(() => heldProviderResponse !== undefined).toBe(true);
     await rpc(admin, "cron.update", { id: job.id, patch: { ownerProfileId: profiles[1] } });
@@ -691,7 +684,6 @@ suite.define(() => {
       expect(await readFile(path.join(boundWorkspace, "executed.txt"), "utf8")).toBe(witness);
       expect(legacyModels).toEqual(["edited", "edited"]);
     };
-    // The same administrator edits a fresh legacy job through the actual page.
     await admin.goto(new URL("automations?job=legacy-ui-edit", urls[0]).toString());
     await waitForControlUiGatewayReady(admin);
     await admin.locator('[data-test-id="cron-edit"]').click();
@@ -739,8 +731,6 @@ suite.define(() => {
         "Agent-edited legacy job executed after " + operation + ".",
       );
     }
-    // Read the private execution envelope only after this disposable Gateway
-    // stops; public cron.get intentionally omits these authority fields.
     await instance.stopGateway();
     await withEnvAsync(instance.state.envVars, async () => {
       try {
