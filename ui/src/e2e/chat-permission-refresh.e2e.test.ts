@@ -16,6 +16,50 @@ const suite = createChatFlowE2eSuite();
 const rosterMatch = { includeGlobal: true };
 
 suite.define(() => {
+  it("confirms Full access directly for the configured mode", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const session = {
+        key: "agent:main:full-access-default",
+        kind: "direct",
+        label: "Full access session",
+        permissionMode: "full" as const,
+        sessionId: "permission-confirmation",
+        updatedAt: 1,
+      };
+      const gateway = await installMockGateway(page, {
+        sessions: [session],
+        sessionKey: session.key,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
+      const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+      const trigger = pane.locator('[data-chat-permission-select="true"]');
+      await expect
+        .poll(async () => (await trigger.textContent())?.trim())
+        .toBe("Full access (unconfirmed)");
+      await gateway.deferNext("sessions.patch");
+      await trigger.click();
+      await pane.getByRole("menuitemradio", { name: "Confirm Full access" }).click();
+      const [request] = await waitForRequests(gateway, "sessions.patch", 1);
+      expect(requireRecord(request?.params)).toMatchObject({
+        key: session.key,
+        expectedSessionId: session.sessionId,
+        permissionMode: "full",
+      });
+      const confirmed = { ...session, fullAccessConsent: true, updatedAt: 2 };
+      await gateway.setSessionsListResponse(chatSessionListResponse([confirmed]));
+      await gateway.resolveDeferred("sessions.patch", {
+        ok: true,
+        key: session.key,
+        path: "",
+        entry: { ...confirmed, fullAccessConsentSessionId: session.sessionId },
+      });
+      await expect.poll(async () => (await trigger.textContent())?.trim()).toBe("Full access");
+      await trigger.click();
+      await pane.getByRole("menuitemradio", { name: "Full access" }).click();
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(1);
+    });
+  });
+
   it("keeps a saved permission mode when its list refresh fails", async () => {
     const artifacts = createControlUiE2eArtifactDir("chat-permission-refresh");
     await suite.withPage(

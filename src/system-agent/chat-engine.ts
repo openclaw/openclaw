@@ -4,6 +4,7 @@ import type {
   WizardAnswer,
 } from "../../packages/gateway-protocol/src/index.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
+import type { ConfigSetTransitionCheck } from "../config/mutation-types.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   cleanupSystemAgentSession,
@@ -163,6 +164,7 @@ export class SystemAgentChatEngine {
     proposalHash: string,
     beforePersistentApply?: () => void,
     terminalStatus?: "expired" | "cancelled",
+    checkConfigSetTransition?: ConfigSetTransitionCheck,
   ): Promise<SystemAgentChatReply | null> {
     return await this.enqueueTurn(async () => {
       // Approval consumes pending state before applying. Retain its host-owned provenance.
@@ -178,6 +180,7 @@ export class SystemAgentChatEngine {
             operation,
             beforePersistentApply,
             exactConfig,
+            checkConfigSetTransition,
           );
         },
         denied: () => {
@@ -480,6 +483,7 @@ export class SystemAgentChatEngine {
     operation: SystemAgentOperation,
     beforePersistentApply?: PersistentApplyGuard,
     exactConfig = false,
+    checkConfigSetTransition?: ConfigSetTransitionCheck,
   ): Promise<SystemAgentChatReply> {
     if (!isPersistentSystemAgentOperation(operation)) {
       throw new Error("OpenClaw host received a non-persistent approved operation.");
@@ -490,6 +494,7 @@ export class SystemAgentChatEngine {
       capture,
       beforePersistentApply,
       exactConfig,
+      checkConfigSetTransition,
     );
     if (operation.kind === "plugin-install" && result?.pluginCapabilityReview) {
       return await this.runOperation({
@@ -682,6 +687,7 @@ export class SystemAgentChatEngine {
     capture: CaptureRuntime,
     beforePersistentApply?: PersistentApplyGuard,
     exactConfig = false,
+    checkConfigSetTransition?: ConfigSetTransitionCheck,
   ): Promise<SystemAgentOperationResult | undefined> {
     try {
       if (!exactConfig) {
@@ -694,6 +700,7 @@ export class SystemAgentChatEngine {
           : {}),
         deps: this.commandDeps(),
         beforePersistentApply,
+        checkConfigSetTransition,
         onVerifiedInferenceChanged: (binding) => this.rebindVerifiedInference(binding),
       });
     } catch (error) {

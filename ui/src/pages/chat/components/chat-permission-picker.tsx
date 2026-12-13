@@ -33,6 +33,7 @@ export type ChatPermissionPickerProps = {
   disabledReason?: string;
   mode?: SessionPermissionMode;
   defaultMode?: SessionPermissionMode;
+  fullAccessConsent?: boolean;
   onSelect: (mode: PermissionSelection) => unknown;
   pending?: boolean;
   /** The active run keeps its mode; a change here starts with the next turn. */
@@ -72,6 +73,8 @@ type ChatPermissionPickerContent = {
 };
 
 export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
+  const fullUnconfirmed = () =>
+    (props.mode ?? props.defaultMode) === "full" && props.fullAccessConsent !== true;
   const id = createUniqueId();
   let menu: MenuHandle | undefined;
   let stopTrigger: (() => void) | undefined;
@@ -174,7 +177,7 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
       lazy
       controls={controls}
       id={`chat-permission-${id}`}
-      label={`${t("chat.permissionControls.label")}: ${modeLabel(props.mode, props.defaultMode)}`}
+      label={`${t("chat.permissionControls.label")}: ${fullUnconfirmed() ? t("chat.permissionControls.fullUnconfirmed") : modeLabel(props.mode, props.defaultMode)}`}
       class="chat-controls__inline-select chat-controls__permission-picker"
       panelClass="chat-controls__permission-menu"
       triggerClass={[
@@ -228,7 +231,9 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
           </span>
           {/* "Default (...)" belongs to the menu row; the trigger names the effective mode. */}
           <span class="chat-controls__inline-select-label chat-controls__permission-label">
-            {modeLabel(props.mode ?? props.defaultMode)}
+            {fullUnconfirmed()
+              ? t("chat.permissionControls.fullUnconfirmed")
+              : modeLabel(props.mode ?? props.defaultMode)}
           </span>
         </>
       }

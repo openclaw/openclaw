@@ -78,9 +78,9 @@ session's permitted changes, including non-ClawHub plugin sources and declared
 capabilities. These decisions are recorded as automatic, not as human clicks.
 Consent is recorded only for an authenticated explicit selection and is bound to
 that session incarnation. Configured new-session defaults and remembered native
-runtime consent do not supply it. Existing Full access sessions without this
-record retain their prior behavior: choose Ask me and then Full access to record
-a fresh selection. Clearing the mode or replacing the session ends that consent.
+runtime consent do not supply it. The Control UI shows **Full access (unconfirmed)** when the session has no
+consent record. An administrator can choose **Confirm Full access** in the
+permission picker to record consent for that session. Clearing the mode or replacing the session ends that consent.
 Inferred Full Access can apply ordinary permitted changes automatically, but it
 does not supply explicit source or capability consent. Inference requires effective unrestricted
 execution on the Gateway host through a host-controlled execution path, with no
@@ -100,6 +100,8 @@ avoid those repeated approvals. An allow-once decision authorizes only the exact
 proposal; it does not implicitly save a permission mode or standing grant. If the
 proposal explicitly changes `tools.openclaw.autoApproveChanges` or a per-agent
 override, approving it saves that standing policy for future permitted changes.
+Replacing just an agent's tools object can use ordinary automatic approval when
+the validated write preserves its standing approval setting.
 
 Use [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw)
 globally or at `agents.entries.<agentId>.tools.openclaw.autoApproveChanges` to

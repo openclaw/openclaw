@@ -159,6 +159,7 @@ export type GatewaySystemAgentSession = {
       proposalHash: string,
       beforePersistentApply?: () => void,
       terminalStatus?: "expired" | "cancelled",
+      checkConfigSetTransition?: import("../../config/mutation-types.js").ConfigSetTransitionCheck,
     ) => Promise<{
       text: string;
       action: "none" | "exit" | "open-tui" | "open-setup";

@@ -28,6 +28,7 @@ import {
   SESSION_TOTAL_TOKENS_VERSION,
 } from "../config/sessions.js";
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -362,6 +363,12 @@ export function materializeSessionRow(
     ...definedSessionRowField("workspaceDir", entry?.spawnedCwd ?? entry?.spawnedWorkspaceDir),
     ...definedSessionRowField("projectId", entry?.projectId),
     ...definedSessionRowField("permissionMode", entry?.permissionMode),
+    ...definedSessionRowField(
+      "fullAccessConsent",
+      entry?.permissionMode === "full"
+        ? Boolean(resolveSessionFullAccessConsent(entry))
+        : undefined,
+    ),
     ...definedSessionRowField("communication", entry?.communication),
     effectiveCommunication: resolveSessionCommunicationPolicy({ config: input.cfg, entry }),
     ...definedSessionRowField("sandboxMode", entry?.sandboxMode),

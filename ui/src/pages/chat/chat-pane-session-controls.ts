@@ -440,6 +440,7 @@ export function renderChatPaneComposerControls(params: {
               selectedSession.sharingRole !== "admin"
             ? selectedSession.invitedPermission
             : selectedSession?.permissionMode,
+      fullAccessConsent: !permissionSnapshot && selectedSession?.fullAccessConsent === true,
       pending: permissionPending,
       // Only the native OpenClaw runtime applies a mode to its running turn; others keep theirs.
       appliesNextTurn:
