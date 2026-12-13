@@ -324,7 +324,6 @@ describe("session roster refresh", () => {
       }
       await explicitRefresh;
       await delayedExplicit;
-      // An explicit read subsumes an event still waiting for background admission.
       const revision = explicit === "readmission" ? 2 : 3;
       expect(reads).toBe(revision);
       expect(current).toMatchObject({

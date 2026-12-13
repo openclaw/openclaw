@@ -233,8 +233,6 @@ suite.define(() => {
       expect(reads).toEqual([]);
 
       const otherTab = await context.newPage();
-      // An inert same-origin document produces a real cross-tab storage event,
-      // without a second app racing to write server preferences.
       await otherTab.route("**/preference-writer", (request) =>
         request.fulfill({
           contentType: "text/html",
@@ -312,7 +310,6 @@ suite.define(() => {
       );
     });
 
-    // Reconnect owns one authoritative read even while the pending LWW preference shadows it.
     await waitForRequestCount(gateway, "config.get", configGetsBeforeEdit + 1);
     const patch = await gateway.waitForRequest("config.patch");
     expect(patchPrefs(patch)).toEqual(themePatch);
@@ -373,7 +370,6 @@ suite.define(() => {
       await gatewayB.setOperatorScopes(["operator.read"]);
     });
 
-    // Interacted tabs need foreground animation frames for click actionability.
     await pageA.bringToFront();
     await proxyReconnect(pageA, gatewayA, async () => {
       await themeCard(pageA, "knot").click();
