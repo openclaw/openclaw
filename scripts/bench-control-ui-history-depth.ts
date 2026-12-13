@@ -24,10 +24,12 @@ import { parseBenchmarkInteger, summarizeBenchmarkTimings } from "./lib/benchmar
 import {
   formatCpuTables,
   mapColdLoadCpuProfile,
+  prepareColdLoadTraceEvent,
   summarizeCpuProfile,
   type ColdLoadCpuProfile,
 } from "./lib/control-ui-cold-load-trace.ts";
 import { startEngineMeasurement } from "./lib/control-ui-engine-metrics.ts";
+import { summarizeInteractionTrace } from "./lib/control-ui-interaction-trace.ts";
 import { launchControlUiObservationBrowser } from "./lib/control-ui-observation-browser.ts";
 import { formatErrorMessage } from "./lib/error-format.mts";
 
@@ -48,6 +50,7 @@ const { values } = parseArgs({
     "gateway-start-timeout-ms": { type: "string", default: "180000" },
     "gateway-stop-timeout-ms": { type: "string", default: "60000" },
     output: { type: "string" },
+    "warm-switch": { type: "boolean", default: false },
     help: { type: "boolean", default: false },
   },
   strict: true,
@@ -434,6 +437,66 @@ type PageRecord = ProbeResult & {
   cpuProfile?: string;
 };
 
+type WarmWin = Window & { warmSwitchStopGap?: () => number };
+
+async function runWarmSwitchSample(page: Page, bundleLabel: string, bootMs: number) {
+  const clickWarm = async (key: string, needle: string) => {
+    await page.locator(`openclaw-app-sidebar [data-session-key="${key}"] a`).first().click();
+    await page
+      .locator(".chat-pane-cache__pane--active .chat-thread")
+      .getByText(needle)
+      .first()
+      .waitFor();
+    await sleep(150);
+  };
+  const measureSwitch = async (key: string, needle: string, tag: string) => {
+    const run = await startEngineMeasurement(page, "chromium", { trace: false, nativeAudit: true });
+    await page.evaluate((mark) => {
+      performance.mark(`${mark}:start`);
+      const state = { prev: performance.now(), maxGap: 0, active: true };
+      const step = (now: number) => {
+        state.maxGap = Math.max(state.maxGap, now - state.prev);
+        state.prev = now;
+        if (state.active) {
+          requestAnimationFrame(step);
+        }
+      };
+      requestAnimationFrame(step);
+      (window as WarmWin).warmSwitchStopGap = () => {
+        state.active = false;
+        performance.mark(`${mark}:end`);
+        return Number(state.maxGap.toFixed(2));
+      };
+    }, tag);
+    await clickWarm(key, needle);
+    const maxFrameGapMs = await page.evaluate(() => (window as WarmWin).warmSwitchStopGap?.() ?? 0);
+    const { timeline = [] } = await run.stop();
+    const trace = summarizeInteractionTrace(timeline, { start: `${tag}:start`, end: `${tag}:end` });
+    const isHoldsEnd = (ev: ReturnType<typeof prepareColdLoadTraceEvent>) =>
+      ev.name === "Layout" &&
+      ev.pid === trace.rendererPid &&
+      ev.tid === trace.rendererTid &&
+      ev.ts + (ev.dur ?? 0) >= trace.startUs &&
+      ev.ts <= trace.endUs &&
+      JSON.stringify(ev.args?.beginData?.stackTrace ?? "").includes("holdsEnd");
+    return {
+      forcedLayouts: trace.forcedLayouts,
+      forcedLayoutMs: Number(trace.forcedLayoutMs.toFixed(2)),
+      layoutMs: Number(trace.layoutMs.toFixed(2)),
+      maxFrameGapMs,
+      holdsEndLayouts: timeline.map(prepareColdLoadTraceEvent).filter(isHoldsEnd).length,
+    };
+  };
+  await clickWarm("agent:main:warm-a", "warm-a ");
+  await clickWarm("agent:main:warm-b", "warm-b ");
+  await clickWarm("agent:main:warm-a", "warm-a ");
+  const warmSwitches = [
+    await measureSwitch("agent:main:warm-b", "warm-b ", "s1"),
+    await measureSwitch("agent:main:warm-a", "warm-a ", "s2"),
+  ];
+  return { bootMs, bundle: bundleLabel, warmSwitches, verification: { ok: true, complete: true } };
+}
+
 async function runSample(params: {
   owner: OpenClawTestInstance;
   bundle: (typeof bundles)[number];
@@ -505,6 +568,9 @@ async function runSample(params: {
     // Emulation state belongs to its CDP session; keep it attached for the whole sample.
     const throttle = await page.context().newCDPSession(page);
     await throttle.send("Emulation.setCPUThrottlingRate", { rate: options.cpuThrottle });
+    if (values["warm-switch"]) {
+      return await runWarmSwitchSample(page, bundle.label, bootMs);
+    }
     await installProbe(page);
     const loadedCount = () =>
       pane.evaluate((element) => (element as BenchPane).state!.chatMessages.length);
@@ -890,9 +956,12 @@ try {
     { length: options.otherSessions },
     (_, index) => `agent:main:history-depth-other-${index}`,
   );
+  const extraSessions = values["warm-switch"]
+    ? ["agent:main:warm-a", "agent:main:warm-b"].map((key) => [key, options.messages] as const)
+    : otherKeys.map((other) => [other, otherSessionMessages] as const);
   for (const [key, count] of [
-    [sessionKey, options.messages] as const,
-    ...otherKeys.map((other) => [other, otherSessionMessages] as const),
+    [sessionKey, values["warm-switch"] ? 4 : options.messages] as const,
+    ...extraSessions,
   ]) {
     const created = await client.request("sessions.create", {
       key,
@@ -904,7 +973,7 @@ try {
     }
     const messages = seedTranscript(
       count,
-      key === sessionKey ? "Depth" : "Other",
+      key === sessionKey ? "Depth" : values["warm-switch"] ? key.split(":").at(-1)! : "Other",
       1_780_000_000_000,
     );
     for (let offset = 0; offset < messages.length; offset += 2_000) {
@@ -921,7 +990,7 @@ try {
   });
   console.log(`[history-depth] Seeded transcripts in ${String(gateway.seedMs)} ms`);
 
-  if (otherKeys.length > 0) {
+  if (!values["warm-switch"] && otherKeys.length > 0) {
     // Fixed-interval background writes keep session events flowing to the browser.
     const injection = {
       intervalMs: options.injectIntervalMs,
@@ -1001,6 +1070,29 @@ try {
   report.finishedAt = new Date().toISOString();
   const summary = summarize(samples);
   report.summary = summary;
+  if (values["warm-switch"]) {
+    const fields = ["forcedLayouts", "forcedLayoutMs", "layoutMs", "maxFrameGapMs"] as const;
+    const p95 = (nums: number[]) => {
+      const sorted = nums.toSorted((left, right) => left - right);
+      return sorted[Math.max(0, Math.ceil(sorted.length * 0.95) - 1)] ?? null;
+    };
+    report.warmSwitchSummary = Object.fromEntries(
+      bundles.map(({ label }) => {
+        const rows = samples.flatMap((item) =>
+          item.label === label && Array.isArray(item.warmSwitches)
+            ? (item.warmSwitches as Array<Record<string, number>>)
+            : [],
+        );
+        const holdsEndLayouts = rows.reduce((sum, row) => sum + (row.holdsEndLayouts ?? 0), 0);
+        const vals = (field: string) => rows.map((row) => row[field]!);
+        const stats = Object.fromEntries(
+          fields.map((field) => [field, { median: median(vals(field)), p95: p95(vals(field)) }]),
+        );
+        return [label, { switches: rows.length, holdsEndLayouts, ...stats }];
+      }),
+    );
+    console.log(JSON.stringify(report.warmSwitchSummary, null, 2));
+  }
   await save();
   if (Object.keys(summary).length > 0) {
     const text = formatSummary(summary, hostLoad);
