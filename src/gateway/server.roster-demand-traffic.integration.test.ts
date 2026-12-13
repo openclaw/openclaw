@@ -294,6 +294,53 @@ it("keeps off-chat activity out of idle rosters without withholding watched, exa
       ).toBe(true);
     }
     expect(rec("other").frames.some((f) => f.key === unrelated)).toBe(false);
+
+    const stillVisible = keys[1]!;
+    type History = { messages: Array<{ role: string; __openclaw?: { id?: string } }> };
+    const identities = ({ messages }: History) =>
+      messages
+        .filter((message) => message.role === "user" || message.role === "assistant")
+        .map(({ __openclaw: metadata }) => expectDefined(metadata?.id, "persisted message ID"));
+    await rewatch.request("sessions.subscribe", { eventSessionKeys: [stillVisible] }, rpc);
+    const sinceSwitch = rec("watched").frames.length;
+    await Promise.all([turn(unrelated, "off-chat"), turn(stillVisible, "on-chat")]);
+    await flushPendingSessionsChangedEvents();
+    await rewatch.request("sessions.list", list, rpc);
+    const switchFrames = rec("watched").frames.slice(sinceSwitch);
+    for (const f of switchFrames) {
+      if (
+        f.event === "session.message" ||
+        (f.event === "sessions.changed" && turnChanges.has(f.reason))
+      ) {
+        expect(f.key).not.toBe(unrelated);
+      }
+    }
+    expect(switchFrames.some((f) => f.key === stillVisible && f.event === "session.message")).toBe(
+      true,
+    );
+    await rewatch.stopAndWait();
+    await turn(unrelated, "while-disconnected");
+    const returned = await fixture.connectMember("carol", "watched");
+    await returned.request("sessions.subscribe", { eventSessionKeys: [stillVisible] }, rpc);
+    await returned.request("sessions.subscribe", { eventSessionKeys: [unrelated] }, rpc);
+    const initial = await returned.request<{ initialHistory: { ok: boolean; payload: History } }>(
+      "sessions.messages.subscribe",
+      { key: unrelated, initialHistory: { limit: 80 } },
+      rpc,
+    );
+    expect(initial.initialHistory.ok).toBe(true);
+    const recovered = identities(initial.initialHistory.payload);
+    expect(recovered).toHaveLength(6);
+    expect(new Set(recovered).size).toBe(6);
+    expect(recovered).toEqual(
+      identities(
+        await reopened.request<History>(
+          "chat.history",
+          { sessionKey: unrelated, agentId: "main" },
+          rpc,
+        ),
+      ),
+    );
     expect(
       rec("idle").frames.some((f) => f.key === unrelated && f.event === "session.message"),
     ).toBe(false);
