@@ -42,7 +42,6 @@ let dispatchReplyFromConfig: typeof import("./dispatch-from-config.js").dispatch
 let tryDispatchAcpReplyHook: typeof import("../../plugin-sdk/acpx.js").tryDispatchAcpReplyHook;
 let resetInboundDedupe: typeof import("./inbound-dedupe.js").resetInboundDedupe;
 let controllerTesting: typeof import("../../sessions/session-controller.test-support.js").testing;
-// Loaded after the harness mocks so the real manager reads the mocked ACP metadata.
 let AcpSessionManager: typeof import("../../acp/control-plane/manager.core.js").AcpSessionManager;
 let acpManagerDeps: typeof import("../../acp/control-plane/manager.types.js").DEFAULT_DEPS;
 
@@ -301,7 +300,6 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       setEmbeddedMode(true);
       setEmbeddedQuestionBroker(broker);
       const first = send("ask");
-      // Vitest runs these hooks in reverse order, each under its own cleanup deadline.
       onTestFinished(() => {
         broker.stop();
         setEmbeddedQuestionBroker(previousBroker);
@@ -349,8 +347,6 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         expect(started).toEqual(["ask", "next"]);
         return;
       }
-      // Both conversations route to acpKey. The other conversation's valid option
-      // must take the ordinary ACP route, not answer this question.
       const otherChannel = send("2", undefined, "C2");
       await vi.waitFor(() => expect(replyDispatchEntries).toEqual([acpKey, acpKey]));
       const answer = send("1");
@@ -362,7 +358,6 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       expect(answerSettled).toHaveBeenCalledOnce();
       release.resolve();
       await withinTest(Promise.all([first, otherChannel]), signal);
-      // A later ordinary turn crosses the same FIFO after any queued duplicate.
       await withinTest(send("next"), signal);
       expect(started).toEqual(["ask", "2", "next"]);
     },

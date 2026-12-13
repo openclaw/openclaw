@@ -68,7 +68,6 @@ describe("gateway method authorization", () => {
       attachedPluginRegistry,
     );
 
-    // Reproduce a request whose attached dispatch registry is newer than the global runtime state.
     setActivePluginRegistry(createEmptyPluginRegistry());
     return send(METHOD, undefined, {
       scopes,

@@ -112,7 +112,6 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       throw new Error("GitHub publication requires an authoritative session.");
     }
     const expected = input.selection?.expected;
-    // Step 1: one request row. A request inside its own run publishes within that tool call.
     const processDuringRun = async (row: PublicationRow) => {
       if (input.expectedRunId) {
         params.recordRequestingRun(row.request_id, input.expectedRunId);
@@ -151,7 +150,6 @@ export function createGitHubPublicationCoordinatorMethods(params: {
         ...(input.body ? { body: input.body } : {}),
         ...(input.draft !== undefined ? { draft: input.draft } : {}),
       });
-      // Step 2: a worker turn publishes after its accepted result returns.
       if (placement?.state !== "local") {
         return accepted;
       }
@@ -186,7 +184,6 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       if (
         existing.request_digest !== requestDigest ||
         existing.worktree_id !== worktree.id ||
-        // A finished request returns its receipt even if a first publication renamed its branch.
         (existing.status !== "published" &&
           existing.status !== "failed" &&
           existing.branch !== owner.publicationBranch)
@@ -198,7 +195,6 @@ export function createGitHubPublicationCoordinatorMethods(params: {
         assertExpectedSharedGitHubPublisher(expected, result.publisher!);
         return result;
       }
-      // A pending replay goes through the store, which refuses a different requester.
     }
     const identity = await prepareCurrentGitHubPublicationIdentity(input.agentId);
     assertExpectedSharedGitHubPublisher(
@@ -265,7 +261,6 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       return requestForSession(input);
     },
 
-    /** Step 8: re-run pending rows from the identity check. Push and PR lookup are idempotent. */
     async resumeSessionRequests(isStopping?: () => boolean, requestId?: string): Promise<void> {
       const pendingRows = await listSharedGitHubPublicationsAsync({
         claimNull: true,
@@ -288,7 +283,6 @@ export function createGitHubPublicationCoordinatorMethods(params: {
         if (isStopping?.()) {
           break;
         }
-        // Step 2: a running turn or an unaccepted worker result publishes later.
         if (awaitingResults.has(row.session_id) || placements.get(row.session_id)?.turnClaim) {
           continue;
         }

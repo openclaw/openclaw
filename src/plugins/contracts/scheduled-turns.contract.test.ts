@@ -1,4 +1,3 @@
-// Scheduled turn contract tests cover plugin scheduled turn metadata and timestamp bounds.
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import {
   createPluginRegistryFixture,
@@ -69,7 +68,6 @@ async function invokePluginGatewayHandler(params: {
       }
       reject(new Error(error?.message ?? `gateway handler failed: ${params.method}`));
     };
-    // Keep this helper pinned to the live request-frame contract so gateway typing drift breaks here first.
     const handlerOptions: GatewayRequestHandlerOptions = {
       req: {
         type: "req",
@@ -902,10 +900,6 @@ describe("plugin scheduled turns", () => {
   });
 
   it("blocks registration-time schedule and unschedule calls before activation", async () => {
-    // Drain any cleanup microtasks queued by the previous test's
-    // setActivePluginRegistry calls; setActivePluginRegistry schedules
-    // cleanup via fire-and-forget dynamic imports that may resolve after
-    // this test's mockReset.
     for (let i = 0; i < 8; i++) {
       await Promise.resolve();
     }

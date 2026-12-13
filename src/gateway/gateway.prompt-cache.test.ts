@@ -130,14 +130,12 @@ it("keeps cache identity through operator, WebChat, completion and restart turns
       runId?: string;
     } | null;
     expect(spawnResult?.status).toBe("accepted");
-    // Complete the child after the parent turn so its result takes the separate announce path.
     childResponse.resolve();
     expect(spawnResult?.runId).toBeTruthy();
     await waitForRun(spawnResult!.runId);
     await withinTest(completion.promise, signal);
     const completionRunId = [...terminalRuns].find((runId) => runId !== parentRunId);
     expect(completionRunId).toBeTruthy();
-    // Lifecycle end precedes durable input completion and RPC settlement.
     await waitForRun(completionRunId);
   } finally {
     childResponse.resolve();
@@ -156,7 +154,6 @@ it("keeps cache identity through operator, WebChat, completion and restart turns
   ).toBe(false);
   const parentSessionId = requestSessionIds[requestStart];
   expect(parentSessionId).toBeTruthy();
-  // Physical identity selects the parent independently of the cache key and history under test.
   const turnRequests = requests
     .slice(requestStart)
     .filter((_body, index) => requestSessionIds[requestStart + index] === parentSessionId);
@@ -170,8 +167,6 @@ it("keeps cache identity through operator, WebChat, completion and restart turns
     return snapshotProviderPrefix("openai-responses", payload);
   });
   expect(prefixes[4]!.history.join("\n")).toContain(childReply);
-  // Preserve prefix coverage from WebChat initialization; the preceding operator
-  // turn also checks cache identity without coupling this test to ingress envelopes.
   for (let index = 2; index < prefixes.length; index += 1) {
     assertStableProviderPrefix(prefixes[index - 1]!, prefixes[index]!, {
       label: `Gateway chat/completion turn ${index + 1}`,

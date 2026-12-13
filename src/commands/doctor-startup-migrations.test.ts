@@ -10,8 +10,6 @@ import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-// On unchanged input, work must write, then re-plan as none, not work again.
-// An owner whose output an older build cannot read must raise that store's reader floor, because nothing else protects a rollback.
 it.each(["legacy-source", "archived-session"] as const)(
   "converges every registered startup owner on unchanged %s input",
   async (fixture) => {

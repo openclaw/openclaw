@@ -70,7 +70,6 @@ function createSupportedTransportStreamFn(
   return TRANSPORT_STREAM_FACTORIES.get(model.api)?.(model, ctx);
 }
 
-/** Maps public model APIs to the internal transport API id used by simple runtime dispatch. */
 export function resolveTransportAwareSimpleApi(api: Api): Api | undefined {
   if (OPENAI_RESPONSES_APIS.has(api)) {
     const alias = `openclaw-${api}-transport` as Api;
@@ -79,7 +78,6 @@ export function resolveTransportAwareSimpleApi(api: Api): Api | undefined {
   return SIMPLE_TRANSPORT_API_ALIAS[api];
 }
 
-/** Creates a managed transport stream only when request overrides require it. */
 export function createTransportAwareStreamFnForModel(
   model: Model,
   ctx?: ProviderTransportStreamContext,
@@ -100,7 +98,6 @@ export function createTransportAwareStreamFnForModel(
   return streamFn;
 }
 
-// Public entry points share the same transport dispatch; managed selection retains its guard.
 export {
   createSupportedTransportStreamFn as createOpenClawTransportStreamFnForModel,
   createSupportedTransportStreamFn as createBoundaryAwareStreamFnForModel,

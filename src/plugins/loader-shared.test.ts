@@ -242,7 +242,6 @@ module.exports = { id: ${JSON.stringify(fixtureId)}, register(api) {
               expect
                 .soft(unpaired.plugins.find((plugin) => plugin.id === fixtureId)?.status)
                 .toBe("error");
-              // Identity failures must not expand the registries' lazy runtime properties.
               expect.soft(unpaired === registry).toBe(false);
               expectCached({ config: candidate, activationSourceConfig: structuredClone(source) });
 

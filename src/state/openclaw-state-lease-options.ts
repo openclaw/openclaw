@@ -16,16 +16,11 @@ export type OpenClawStateLeaseOptions = {
   leaseMs: number;
   waitMs: number;
   signal?: AbortSignal;
-  /** Maintenance prepares normal storage before waiting for its operation lease. */
   prepareDatabase?: boolean;
-  /** Maintenance can block the event loop for longer than the lease duration. */
   heartbeat?: "worker";
-  /** Opt in only when no write-capable work can outlive the owning process. */
   processBound?: boolean;
   prepareCommand?: OpenClawStateLeasePreparedCommand;
-  /** Stable diagnostic noun used in errors. */
   leaseLabel?: string;
-  /** Stable transaction label used by SQLite diagnostics. */
   operationLabel?: string;
 };
 
@@ -91,7 +86,6 @@ export function validateOpenClawStateLeaseOptions(options: OpenClawStateLeaseOpt
     processBound: options.processBound === true,
     leaseLabel,
     operationLabel,
-    // Existing-schema recovery uses the native writer and cannot submit worker writes.
     prepareCommand: database.schemaPolicy === "existing" ? undefined : options.prepareCommand,
   };
 }

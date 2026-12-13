@@ -68,7 +68,6 @@ try {
           fs.writeFileSync(wrapper, `await import(${JSON.stringify(preload)});\n${load}\n`);
           workers.set(original.href, wrapper);
         }
-        // Carry the observation into real CLI workers through their existing source owner.
         bind((url) => workers.get(url.href) ?? url);
         await run();
       },

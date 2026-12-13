@@ -218,7 +218,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       state,
       sessionParticipationBlocked,
       onDenied: (reason) => this.publishHeaderError(reason, undefined, true),
-      onAbort: () => void state.handleAbortChat({ preserveDraft: true }),
       onRewind: (entryId) => this.rewindToMessage(entryId),
       onFork: (entryId) => this.forkFromMessage(entryId),
     });

@@ -115,8 +115,6 @@ it.each(["capture failure", "frozen receipt mismatch"] as const)(
       const readDirectory = fs.readdirSync;
       const captureError = new Error("Host reconstruction cannot read source");
       const captures = new Set<string>();
-      // Workers keep the real filesystem view. Only host reconstruction fails or
-      // misses a file, exercising both cleanup owners after custody transfers.
       vi.spyOn(fs, "readdirSync").mockImplementation((...args) => {
         const entries = readDirectory(...args);
         if (
@@ -217,7 +215,6 @@ it("keeps the worker available while concurrent snapshot descriptors prepare", a
       expect(
         await Promise.race([entered.promise.then(() => "held"), preparing.then(() => "settled")]),
       ).toBe("held");
-      // This snapshot must not occupy the sole worker while its host filesystem is held.
       expect(
         posts.mock.calls.some(
           ([message]) =>

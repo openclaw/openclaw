@@ -286,8 +286,6 @@ describe("session history snapshot reads", () => {
           await appendTranscriptEvent(target, fixture.change);
           await waitForSessionTranscriptProjection(target);
           if (fixture.change.type === "leaf") {
-            // Complete the branch fixture before testing continuity; a pending projection
-            // would let a broad rejection assertion pass without reaching the stale window.
             const { db } = openOpenClawAgentDatabase({ agentId: target.agentId, env: state.env });
             runSqliteImmediateTransactionSync(db, () =>
               reconcileSessionTranscriptIndexInTransaction(db, target.sessionId),

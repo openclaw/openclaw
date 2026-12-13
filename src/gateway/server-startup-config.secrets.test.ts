@@ -258,7 +258,6 @@ function activatorOptions() {
   };
 }
 
-/** Isolate discovery so ambient auth stores cannot force the slow path. */
 function installIsolatedStartupFastPathEnv() {
   const root = autoCleanupTempDirs.make("openclaw-startup-fast-path-env-");
   const env = captureEnv([
@@ -1006,7 +1005,6 @@ it("keeps the full secrets runtime path when auth profile files are present", as
   vi.resetModules();
   const agentDir = autoCleanupTempDirs.make("openclaw-startup-auth-store-");
   const mock = mockImportedRuntime(async ({ config }) => {
-    // Capture revisions from the same module generation as activation.
     const revisions = await import("../agents/auth-profiles/runtime-snapshots.js");
     return {
       ...preparedSnapshot(config),

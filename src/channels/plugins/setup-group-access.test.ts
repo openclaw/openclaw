@@ -1,4 +1,3 @@
-// Setup group access tests cover group access setup flow decisions and outputs.
 import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
 import { promptChannelAccessConfig } from "./setup-group-access.js";

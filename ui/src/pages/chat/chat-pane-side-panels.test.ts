@@ -8,7 +8,6 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import { renderPanelFixture } from "../../test-helpers/chat-pane-embedded-panels.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
-import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import {
   connectPaneTestView,
@@ -62,7 +61,7 @@ function dashboard(options: Parameters<typeof createDashboardHarness>[0]) {
 }
 
 it("projects the Side Chat model catalog only when its panel mounts", async () => {
-  const { pane, state } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
+  const { pane, state } = createTestChatPane();
   const context = pane.context;
   state.hello!.features!.methods!.push("sessions.companion.state");
   context.gateway.snapshot.hello = state.hello;
@@ -122,7 +121,7 @@ it.each([true, false])(
   async (panePresented) => {
     installTranscriptDomMocks();
     onTestFinished(resetTranscriptTestDom);
-    const { pane, state } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
+    const { pane, state } = createTestChatPane();
     const hidden = setSidebarExpanded(
       promoteSidebarPanel(openSlot({ columns: [] }, "terminal"), "terminal"),
       true,

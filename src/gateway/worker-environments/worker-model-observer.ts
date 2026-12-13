@@ -8,7 +8,6 @@ const MAX_MODEL_OBSERVATION_PAST_SKEW_MS = 300_000;
 const MAX_MODEL_OBSERVATION_FUTURE_SKEW_MS = 60_000;
 const UNAVAILABLE = { ok: false, reason: "gateway-unavailable" } as const;
 
-/** Bind the host's turn identity before dispatch. Workers supply only observation fields. */
 export function createWorkerModelObserver(target: {
   sessionId: string;
   runId: string;
@@ -51,7 +50,6 @@ export function createWorkerModelObservationRpc(
       owner(request);
       return { ok: true as const, result: { recorded: true as const } };
     } catch {
-      // An expired or unavailable observation must not interrupt the chat socket.
       return UNAVAILABLE;
     }
   };

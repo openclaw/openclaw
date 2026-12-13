@@ -710,6 +710,13 @@ files; unnamed images show their picture without a caption. The choice is
 remembered in this browser for every session's Files panel. The project tree
 keeps its folder structure.
 
+Image previews load as their rows scroll into view. Selecting an image whose
+preview is still loading opens the viewer as soon as it arrives. An image that
+can't be loaded shows its error; **Retry** appears only when loading it again
+can help, such as a missing or interrupted download, and never while an image
+is still loading. On a phone, the error is a mark on the row: tap it to read the
+reason. The list doesn't move when it appears.
+
 Use **Show in chat** beside an attachment to jump to the message that shared it.
 If a transcript search is filtering the conversation, the jump clears the filter
 so you can read the original message.
