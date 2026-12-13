@@ -436,6 +436,19 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     resolveReplyTransport: channelPlugin.threading?.resolveReplyTransport,
     replyToIsExplicit: initialReply?.source === "explicit",
   });
+  if (input.beforeTextSend) {
+    if (
+      dryRun ||
+      !accountId ||
+      resolvedThreadId != null ||
+      sendPayload.mediaUrls?.length ||
+      sendPayload.mediaUrl
+    ) {
+      throw new Error("Run requires a single text post to an unthreaded account destination.");
+    }
+    await input.beforeTextSend({ channel, accountId, target: to, message: sendPayload.message });
+    throwIfAborted(abortSignal);
+  }
   const outboundRoute =
     agentId && !dryRun
       ? await resolveOutboundSessionRoute({

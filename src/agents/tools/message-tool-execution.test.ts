@@ -410,13 +410,24 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
     const storePath = state.agentDir() + "/openclaw-agent.sqlite";
     const config = { session: { store: storePath }, channels: { [channel]: { enabled: true } } };
     setRuntimeConfigSnapshot(config);
-    registerMessageChannel(
-      createChannelTestPluginBase({
+    const post = vi.fn(async () => ({ channel, messageId: "1" }));
+    registerMessageChannel({
+      ...createChannelTestPluginBase({
         id: channel,
         capabilities: { chatTypes: ["group"] },
-        config: { listAccountIds: () => [accountId], defaultAccountId: () => accountId },
+        config: {
+          listAccountIds: () => [accountId],
+          defaultAccountId: () => accountId,
+          resolveAccount: () => ({ enabled: true }),
+          isConfigured: () => true,
+        },
       }),
-    );
+      messaging: {
+        normalizeTarget: (raw) => raw.replace(/^room:/, "nextcloud-talk:"),
+        targetResolver: { looksLikeId: () => true },
+      },
+      outbound: { deliveryMode: "direct", sendText: post },
+    });
     await replaceSessionEntry(
       { agentId: "main", storePath, sessionKey },
       {
@@ -431,24 +442,6 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         },
       },
     );
-    const post = vi.spyOn(messageActionRunner, "runMessageAction").mockResolvedValue({
-      kind: "send",
-      channel,
-      accountId,
-      to,
-      action: "send",
-      handledBy: "core",
-      payload: { ok: true },
-      dryRun: false,
-      sendResult: {
-        channel,
-        to,
-        via: "direct",
-        mediaUrl: null,
-        deliveryStatus: "sent",
-        result: { messageId: "1" },
-      },
-    });
     const sessionsSend = vi.fn(async (_id: string, _args: unknown) =>
       jsonResult({ status: "accepted" }),
     );
@@ -476,19 +469,23 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         expect(post).toHaveBeenCalledOnce();
         const result = await tool.execute("opt-in", {
           ...args,
-          message: "<think>private</think>" + args.message,
+          target: "room:reviewroom",
+          message: "<think>private</think>" + args.message + " [[audio_as_voice]]",
           run: true,
         });
-        expect(result.details).toMatchObject({ delivery: { ok: true }, session: "accepted" });
+        expect(result.details).toMatchObject({ post: "confirmed", session: "accepted" });
         expect(sessionsSend.mock.calls[0]?.slice(0, 2)).toEqual([
           "opt-in:run",
           { sessionKey, message: args.message, timeoutSeconds: 0 },
         ]);
         expect(post).toHaveBeenCalledBefore(sessionsSend);
-        post.mockRejectedValueOnce(new Error("delivery failed"));
-        await expect(tool.execute("failed", { ...args, run: true })).rejects.toThrow(
-          "delivery failed",
-        );
+        post.mockResolvedValueOnce({ channel, messageId: "unknown" });
+        const unconfirmed = await tool.execute("unknown", {
+          ...args,
+          run: true,
+          message: "Second agenda.",
+        });
+        expect(unconfirmed.details).toMatchObject({ post: "unconfirmed", session: "not_started" });
         expect(sessionsSend).toHaveBeenCalledOnce();
       },
     );

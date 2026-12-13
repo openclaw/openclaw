@@ -5,7 +5,6 @@ import {
   normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveModelResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
-import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isScheduledMessageWriteAction } from "../../channels/plugins/message-action-dispatch.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
@@ -31,11 +30,11 @@ import {
 import {
   resolveMessageActionOutcome,
   type MessageActionResult,
+  type MessageActionInput,
 } from "../../infra/outbound/message-action-contracts.js";
 import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
-import { resolveMessageAgentBinding } from "../../infra/outbound/message-agent-binding.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-reply-mirror.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
@@ -527,7 +526,8 @@ function* createMessageToolSteps(
       ).resolvedConfig;
       assertActionCurrent();
 
-      let accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      let beforeTextSend: MessageActionInput["beforeTextSend"];
       let runTarget:
         | {
             sessionKey: string;
@@ -539,15 +539,9 @@ function* createMessageToolSteps(
         | undefined;
       if (run) {
         const caller = getGatewayToolCallerIdentity();
-        const channel = normalizeMessageChannel(
-          readToolStringParam(params, "channel", { required: true }),
-        );
-        const plugin = channel && getChannelPlugin(channel);
-        const { message } = readSessionsSendContent({ message: params.message });
-        const target = readToolStringParam(params, "target", { required: true });
+        readToolStringParam(params, "channel", { required: true });
+        readToolStringParam(params, "target", { required: true });
         if (
-          !channel ||
-          !plugin ||
           !sessionsSend ||
           !caller?.assertToolAllowed ||
           !resolvedAgentId ||
@@ -564,25 +558,27 @@ function* createMessageToolSteps(
           );
         }
         caller.assertToolAllowed("sessions_send");
-        accountId ??=
-          resolveMessageAgentBinding(cfg, resolvedAgentId, channel, plugin, target) ??
-          resolveChannelDefaultAccountId({ plugin, cfg });
-        const address = { channel, target, accountId };
-        const binding = await resolveCurrentConversationByDelivery(
-          await prepareConversationRegistryScope({ agentId: resolvedAgentId, config: cfg }),
-          address,
-        );
-        const room = binding.ambiguous ? undefined : binding.conversation;
-        if (
-          !room?.sessionKey ||
-          room.role !== "primary" ||
-          room.threadId ||
-          room.sessionKey === caller.sessionKey ||
-          room.sessionKey === options?.agentSessionKey
-        ) {
-          throw new Error("Run needs a different, already bound conversation. Nothing was posted.");
-        }
-        runTarget = { ...address, sessionKey: room.sessionKey, message };
+        beforeTextSend = async ({ channel, accountId, target, message }) => {
+          readSessionsSendContent({ message });
+          const address = { channel, accountId, target };
+          const binding = await resolveCurrentConversationByDelivery(
+            await prepareConversationRegistryScope({ agentId: resolvedAgentId, config: cfg }),
+            address,
+          );
+          const room = binding.ambiguous ? undefined : binding.conversation;
+          if (
+            !room?.sessionKey ||
+            room.role !== "primary" ||
+            room.threadId ||
+            room.sessionKey === caller.sessionKey ||
+            room.sessionKey === options?.agentSessionKey
+          ) {
+            throw new Error(
+              "Run needs a different, already bound conversation. Nothing was posted.",
+            );
+          }
+          runTarget = { ...address, sessionKey: room.sessionKey, message };
+        };
       }
       const pollVoteEchoRoute = resolvePollVoteEchoRoute({
         action,
@@ -649,6 +645,7 @@ function* createMessageToolSteps(
                   cfg,
                   action,
                   params: actionParams,
+                  beforeTextSend,
                   actionOrigin: "message-tool",
                   responsePrefixContext:
                     options?.modelProvider && options.modelId
@@ -899,16 +896,22 @@ function* createMessageToolSteps(
               }
             }
           }
-          if (runTarget && sessionsSend && result.kind === "send") {
+          if (run && sessionsSend && result.kind === "send") {
             const fact =
               messageDelivery ??
               embeddedMessageDelivery.projectPluginMessageDeliveryFact(result.payload);
             let session = "not_started";
-            if (
+            const id = fact?.primaryPlatformMessageId?.trim();
+            const confirmed =
               !result.dryRun &&
+              id &&
+              id.toLowerCase() !== "unknown" &&
               fact?.status === "settled" &&
               !fact.partialDelivery &&
-              resolveMessageActionOutcome(result).ok &&
+              resolveMessageActionOutcome(result).ok;
+            if (
+              confirmed &&
+              runTarget &&
               result.channel === runTarget.channel &&
               result.to === runTarget.target &&
               (result.accountId ?? accountId) === runTarget.accountId
@@ -937,12 +940,14 @@ function* createMessageToolSteps(
             }
             response = jsonResult({
               delivery: response.details,
+              post: confirmed ? "confirmed" : "unconfirmed",
               session,
               ...(session === "accepted"
                 ? {}
                 : {
-                    notice:
-                      session === "not_started"
+                    notice: !confirmed
+                      ? "Post unconfirmed. Check the destination before retrying."
+                      : session === "not_started"
                         ? "No turn started. Check the session permissions and target; do not repeat a successful post."
                         : "Check the destination. Do not repeat a successful post.",
                   }),

@@ -92,6 +92,12 @@ export type MessageActionInput = Pick<
   messageActionAuthorization?: MessageActionAuthorization;
   sessionId?: string;
   toolContext?: ChannelThreadingToolContext;
+  beforeTextSend?: (post: {
+    channel: ChannelId;
+    accountId: string;
+    target: string;
+    message: string;
+  }) => Promise<void>;
   /** @internal Workspace transport reader whose use remains subject to sender policy. */
   workspaceMediaAccess?: OutboundMediaAccess;
   gateway?: MessageActionGateway;
