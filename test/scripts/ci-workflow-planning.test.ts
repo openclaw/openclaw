@@ -11600,9 +11600,9 @@ describe("ci workflow guards", () => {
     const uiE2e = workflow.jobs["checks-ui-e2e"];
     const uiE2eRealGateway = workflow.jobs["checks-ui-e2e-real-gateway"];
 
-    expect(readFileSync("test/vitest/vitest.ui-e2e.config.ts", "utf8")).toContain(
-      "ui-e2e-projects-contract-v1",
-    );
+    const uiE2eConfig = readFileSync("test/vitest/vitest.ui-e2e.config.ts", "utf8");
+    expect(uiE2eConfig).toContain("ui-e2e-projects-contract-v1");
+    expect(uiE2eConfig).toContain("ui-e2e-production-artifact-contract-v1");
 
     expect(uiE2e.permissions).toEqual({ contents: "read" });
     expect(uiE2e.needs).toEqual(["preflight"]);

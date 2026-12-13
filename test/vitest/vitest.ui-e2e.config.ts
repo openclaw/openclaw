@@ -201,6 +201,7 @@ export function createUiE2eVitestConfig(
     includeFromEnv ??
     narrowIncludePatternsForCli(uiE2eIncludePatterns, argv) ??
     uiE2eIncludePatterns;
+  // ui-e2e-production-artifact-contract-v1: older frozen targets keep these tests in ordinary shards.
   const include = env.OPENCLAW_UI_E2E_PRODUCTION_ARTIFACT_ROOT
     ? (intersectIncludePatterns(
         uiE2eProductionArtifactTestFiles,
@@ -247,6 +248,7 @@ export function createUiE2eVitestConfig(
         env.OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT === "1" &&
         include.length > 0 &&
         include.every((file) => uiE2eProductionArtifactTestFiles.includes(file)),
+      // ui-e2e-projects-contract-v1: frozen-target preflight may select these projects.
       projects: [
         {
           ...base,
