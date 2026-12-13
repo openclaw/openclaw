@@ -49,7 +49,6 @@ export type FollowupExecutionResult = {
   runStartedAt: number;
   sessionCtx: TemplateContext;
   pendingToolTasks: Set<Promise<void>>;
-  /** Shared by runtime presentation and final delivery; preflight-only outcomes have no context. */
   replyMediaContext?: ReplyMediaContext;
   progress: {
     drain(): Promise<void>;

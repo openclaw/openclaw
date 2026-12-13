@@ -72,6 +72,26 @@ function makeTarget(state: OpenClawTestState, sessionId: string) {
   return sessionScope(path.join(state.agentDir("main"), "openclaw-agent.sqlite"), sessionId);
 }
 
+it("gives concurrent compaction readers independent transcript payloads", () =>
+  withOpenClawTestState({ label: "compaction-hydration-ownership" }, async (state) => {
+    const target = makeTarget(state, "compaction-hydration");
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const source = await SessionManager.openAsync(target);
+    await source.appendMessageAsync(makeUserMessage("original", 1));
+    const reader = prepareSessionTranscriptHydration(target, { compaction: true });
+    const [left, right] = await Promise.all([reader.read(), reader.read()]);
+    const original = source.getPersistedEntries();
+    expect(left.snapshot.events).toEqual(original);
+    expect(right.snapshot.events).toEqual(original);
+    const event = left.snapshot.events.find((entry) => isRecord(entry) && entry.type === "message");
+    if (!isRecord(event) || !isRecord(event.message)) {
+      throw new Error("Expected a decoded message");
+    }
+    expect(Reflect.set(event.message, "content", "private edit")).toBe(true);
+    expect(right.snapshot.events).toEqual(original);
+    expect((await reader.read()).snapshot.events).toEqual(original);
+  }));
+
 it("preserves deferred and interleaved hydration callers through real worker reads", () =>
   withOpenClawTestState({ label: "hydration-callers" }, async (state) => {
     const target = makeTarget(state, "attribution");

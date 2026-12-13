@@ -373,7 +373,6 @@ export function filterMessagingToolReplyPayload(
   };
   const normalizeSentMediaUrls = params.normalizeSentMediaUrls;
   if (params.preparePayload && normalizeSentMediaUrls) {
-    // Already-delivered raw files may no longer exist. Filter them before source I/O.
     const [unstaged = params.payload] = filterMessagingToolMediaDuplicates({
       payloads: [params.payload],
       sentMediaUrls,

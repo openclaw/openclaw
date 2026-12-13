@@ -136,7 +136,14 @@ export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
             token.attrSet("data-template-package", template);
             token.attrSet("aria-haspopup", "dialog");
           } else {
-            decorate(token, href, url);
+            const session = decorate(token, href, url);
+            if (
+              (session || token.attrGet("data-session-href")) &&
+              token.markup !== "autolink" &&
+              token.markup !== "linkify"
+            ) {
+              token.attrJoin("class", "markdown-session-link--stored");
+            }
           }
           linkDepth++;
         } else if (token.type === "link_close") {

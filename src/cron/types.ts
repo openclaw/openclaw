@@ -194,7 +194,8 @@ export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>
 /** Explicit execution-error disposition used consistently by retry, history, and alerts. */
 export type CronRunErrorClassification =
   | { kind: "reason"; reason: FailoverReason }
-  | { kind: "permanent"; retryOnEnable?: true }
+  /** No transient retry. A later occurrence may still run on schedule or after Enable. */
+  | { kind: "permanent"; recovery?: "schedule" | "enable" }
   | { kind: "session-conflict" }
   | { kind: "transient-preflight" }
   /** Operator cancellation or lifecycle retirement, never an execution timeout. */

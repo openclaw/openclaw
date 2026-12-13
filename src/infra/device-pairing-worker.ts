@@ -244,14 +244,15 @@ export async function withCurrentDevicePairingSnapshot<T>(
   baseDir: string | undefined,
   prepare: (paired: readonly PairedDevice[]) => { start: () => T | Promise<T> } | undefined,
   preparePublication?: () => Promise<void>,
+  withPublication?: <Result>(start: () => Result) => Promise<Result>,
 ): Promise<T | undefined> {
   const begun = await withDevicePairingLock(async () => {
     const { paired } = await listDevicePairingStoreRecordsReadOnly(baseDir, true);
     if (preparePublication) {
       await preparePublication();
     }
-    const action = prepare(paired);
-    return { value: action?.start() };
+    const start = () => ({ value: prepare(paired)?.start() });
+    return withPublication ? await withPublication(start) : start();
   }, "devicePairing.list");
   return begun.value;
 }

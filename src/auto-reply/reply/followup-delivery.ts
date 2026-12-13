@@ -428,7 +428,7 @@ export async function deliverFollowupDecision(params: {
   runId: string;
   runFollowup: (run: FollowupRun) => Promise<void>;
   kind?: ReplyDispatchKind;
-  onObservedReplyDelivery?: () => Promise<void> | void;
+  onObservedReplyDelivery?: (terminal: boolean) => Promise<void> | void;
 }) {
   const { decision, turn, defaults, onObservedReplyDelivery } = params;
   if (decision.kind === "suppress") {
@@ -500,6 +500,10 @@ export async function deliverFollowupDecision(params: {
   }
   const runId = params.runId;
   const kind = params.kind ?? "final";
+  const observe = (payload: ReplyPayload) =>
+    onObservedReplyDelivery?.(
+      kind === "final" && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload),
+    );
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;
   const resolved = decision.resolved;
@@ -567,7 +571,7 @@ export async function deliverFollowupDecision(params: {
         !delivery.pending &&
         (!originRoutable || sameChannelOrigin)
       ) {
-        await onObservedReplyDelivery?.();
+        await observe(payload);
       }
     }
   };
@@ -635,7 +639,7 @@ export async function deliverFollowupDecision(params: {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);
         }
-        await onObservedReplyDelivery?.();
+        await observe(payload);
         continue;
       }
     }
@@ -707,7 +711,7 @@ export async function deliverFollowupDecision(params: {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);
         }
-        await onObservedReplyDelivery?.();
+        await observe(payload);
         if (!result.ok) {
           logVerbose(
             `followup queue: route-reply partially failed after delivery: ${

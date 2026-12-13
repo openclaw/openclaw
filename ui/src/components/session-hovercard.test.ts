@@ -68,6 +68,9 @@ function renderCard(input: SessionHovercardInput, container = document.createEle
           get row() {
             return current().row;
           },
+          get title() {
+            return current().title;
+          },
           get selfUserId() {
             return current().selfUserId;
           },
@@ -104,6 +107,13 @@ function attributionSummary(container: ParentNode): string {
 }
 
 describe("session hovercard", () => {
+  it("shows the fetched name without requiring a sidebar row", () => {
+    const container = renderCard({ title: "Current name" });
+    expect(container.querySelector(".session-hovercard__title")?.textContent).toBe("Current name");
+    renderCard({}, container);
+    expect(container.querySelector(".session-hovercard")).toBeNull();
+  });
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-17T12:00:00Z"));

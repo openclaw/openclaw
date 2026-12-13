@@ -5,6 +5,13 @@ export const REPETITIVE_OUTPUT_ERROR_MESSAGE =
   "Repetitive output stopped. Shorten or rephrase your request before retrying.";
 export const REPETITIVE_OUTPUT_STOPPED_TEXT = "[Repetitive output stopped]";
 
+export function temporaryAuthorizationFailureKind(code: unknown) {
+  if (code === "MCP_AUTHORIZATION_UNAVAILABLE") {
+    return "auth_unavailable" as const;
+  }
+  return code === "refresh_contention" ? ("refresh_contention" as const) : undefined;
+}
+
 /** A tool rejected model-authored arguments during prepareArguments, before execution. */
 export class ToolArgumentValidationError extends Error {
   constructor(message: string, options?: ErrorOptions) {
