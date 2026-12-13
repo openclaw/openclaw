@@ -621,28 +621,24 @@ export async function runAcpHarnessAttempt(params: {
       ? Buffer.byteLength(mediaOmittedNotice) + separatorBytes
       : 0;
     const noticeTokens = input.hostCapabilities.prepareContextMedia
-      ? estimateTextTokens(mediaOmittedNotice)
+      ? estimateTextTokens(`${PART_SEPARATOR}${mediaOmittedNotice}`)
       : 0;
-    const historyBytes = Math.max(
-      0,
+    const textAllowanceBytes =
       Math.min(
         (windowTokens - inputImages.length * IMAGE_BLOCK_TOKENS) * 4,
         params.promptTextLimitBytes ?? Number.POSITIVE_INFINITY,
       ) -
-        Buffer.byteLength(fixedText) -
-        separatorBytes -
-        Buffer.byteLength(CONTEXT_HEADER) -
-        noticeBytes,
-    );
+      Buffer.byteLength(fixedText) -
+      separatorBytes -
+      Buffer.byteLength(CONTEXT_HEADER);
+    const historyBytes = Math.max(0, textAllowanceBytes - noticeBytes);
+    const textAllowanceTokens = (occupiedTokens: number) =>
+      windowTokens -
+      occupiedTokens -
+      inputImages.length * IMAGE_BLOCK_TOKENS -
+      estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
     const historyTokens = (occupiedTokens: number) =>
-      Math.max(
-        0,
-        windowTokens -
-          occupiedTokens -
-          inputImages.length * IMAGE_BLOCK_TOKENS -
-          estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`) -
-          noticeTokens,
-      );
+      Math.max(0, textAllowanceTokens(occupiedTokens) - noticeTokens);
     const seedTokens = Math.min(Math.floor(historyBytes / 4), historyTokens(0));
     const previous = (
       !lastRequestId && input.hostCapabilities.prepareBoundedSeed
@@ -664,8 +660,7 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     const sameNativeContext =
       Boolean(lastRequestId) && lastRequestId === prepared.status.lastRequestId;
-    const occupiedTokens =
-      sameNativeContext && measured?.state === "available" ? measured.promptTokens : 0;
+    const occupiedTokens = measured?.state === "available" ? measured.promptTokens : 0;
     const replayTokens = historyTokens(occupiedTokens);
     const replay = previous.length
       ? boundReplayContext(serializeReplay(previous), historyBytes, replayTokens)
@@ -679,13 +674,14 @@ export async function runAcpHarnessAttempt(params: {
     if (previous.length > 0 && input.hostCapabilities.prepareContextMedia) {
       const mediaHeader = "Earlier attachment context:\n";
       const historyIndex = promptParts.length - 1;
-      let remainingBytes = Math.max(
-        0,
+      const windowBytes =
         (windowTokens - occupiedTokens) * 4 -
-          Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
-          images.length * IMAGE_BLOCK_TOKENS * 4 -
-          noticeBytes,
-      );
+        Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
+        images.length * IMAGE_BLOCK_TOKENS * 4;
+      let remainingBytes = Math.max(0, windowBytes - noticeBytes);
+      const reservedWindowBytes = Math.max(0, windowBytes) - remainingBytes;
+      const reservedTextBytes = Math.max(0, textAllowanceBytes) - historyBytes;
+      const reservedTokens = Math.max(0, textAllowanceTokens(occupiedTokens)) - replayTokens;
       let textBytes = Math.max(0, historyBytes - (replay ? Buffer.byteLength(replay) : 0));
       let remainingTokens = Math.max(
         0,
@@ -704,7 +700,7 @@ export async function runAcpHarnessAttempt(params: {
         });
         let mediaText = media.text ? `${mediaHeader}${media.text}` : undefined;
         let textSize = mediaText ? Buffer.byteLength(mediaText) + separatorBytes : 0;
-        let textTokens = mediaText ? estimateTextTokens(mediaText) : 0;
+        let textTokens = mediaText ? estimateTextTokens(`${PART_SEPARATOR}${mediaText}`) : 0;
         if (textSize > textBytes || textTokens > remainingTokens) {
           mediaText = undefined;
           textSize = 0;
@@ -727,7 +723,12 @@ export async function runAcpHarnessAttempt(params: {
         promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
         images.unshift(...media.images);
       }
-      if (mediaOmitted) {
+      if (
+        mediaOmitted &&
+        remainingBytes + reservedWindowBytes >= noticeBytes &&
+        textBytes + reservedTextBytes >= noticeBytes &&
+        remainingTokens + reservedTokens >= noticeTokens
+      ) {
         promptParts.splice(historyIndex, 0, mediaOmittedNotice);
       }
     }

@@ -2157,6 +2157,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     messages: Array<Record<string, unknown>>,
     occupiedTokens?: number,
     availableCommands: Array<{ name: string }> = [],
+    statusRequestId?: string,
   ) => {
     const lastRequestId = "synced-user:acp:prev";
     const synced = occupiedTokens
@@ -2210,7 +2211,10 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     });
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
     return Object.assign(makeRuntime(), {
-      getStatus: vi.fn(async () => ({ lastRequestId, availableCommands })),
+      getStatus: vi.fn(async () => ({
+        lastRequestId: statusRequestId ?? lastRequestId,
+        availableCommands,
+      })),
     });
   };
   const tokens = (text: string) => estimateTokens({ role: "user", content: text, timestamp: 0 });
@@ -2415,5 +2419,54 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(text).not.toContain("附件内容");
     expect(text).toContain("[Earlier attachment contents omitted to fit the model context]");
     expect(text).toContain("short missed turn");
+  });
+
+  it("keeps the measured occupancy after a separate compaction without compacting again", async () => {
+    const runtime = missed(
+      largeMissedHistory,
+      12_000,
+      [{ name: "compact" }],
+      "synced-user:acp:prev:acp-compact:between-turns",
+    );
+    await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    const text = sent();
+    expect(text).not.toBe("/compact");
+    expect(tokens(text)).toBeLessThanOrEqual(4_000);
+    expect(text).toContain("NEWEST-TURN");
+  });
+
+  it("omits the attachment notice when the fixed prompt leaves no room for it", async () => {
+    const runtime = missed([{ role: "user", content: "missed screenshot turn", timestamp: 10 }]);
+    const input = makeInput({ contextTokenBudget: 1_000_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({ text: "restored attachment text", images: [] }),
+    };
+    await runAttempt(input, runtime, ["fixture"], "fixture", 20);
+    const text = sent();
+    expect(text).not.toContain("[Earlier attachment contents omitted");
+    expect(text.endsWith("Current turn:\nhello")).toBe(true);
+  });
+
+  it("charges every restored attachment and its separator against the remaining tokens", async () => {
+    const runtime = missed(
+      Array.from({ length: 300 }, (_, index) => ({
+        role: "user",
+        content: `turn ${index}`,
+        timestamp: 10 + index,
+      })),
+      12_000,
+    );
+    const input = makeInput({ contextTokenBudget: 16_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({ text: "附件".repeat(6), images: [] }),
+    };
+    await runAttempt(input, runtime);
+    const text = sent();
+    expect(tokens(text)).toBeLessThanOrEqual(4_000);
+    expect(text).toContain("Earlier attachment context:");
+    expect(text.endsWith("Current turn:\nhello")).toBe(true);
   });
 });
