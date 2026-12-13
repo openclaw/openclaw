@@ -328,15 +328,12 @@ async function runRealtimeVoiceAgentConsult(
   if (runsAgentTurn && params.prepareToolContext) {
     throw new Error("An agent-turn consult cannot adapt embedded tool context.");
   }
-  const [
-    { beginSessionEffect },
-    { createSessionChangeRejection, resolveSessionWorkStartError },
-    { readIngressSenderAdmission },
-  ] = await Promise.all([
-    import("../sessions/session-controller.lifecycle.js"),
-    import("../config/sessions/lifecycle.js"),
-    import("../gateway/operator-admission.js"),
-  ]);
+  const [{ beginSessionEffect }, { resolveSessionWorkStartError }, { readIngressSenderAdmission }] =
+    await Promise.all([
+      import("../sessions/session-controller.lifecycle.js"),
+      import("../config/sessions/lifecycle.js"),
+      import("../gateway/operator-admission.js"),
+    ]);
   const senderIsOwner =
     params.senderIsOwner === true ||
     readIngressSenderAdmission(params.cfg, {
@@ -443,14 +440,7 @@ async function runRealtimeVoiceAgentConsult(
         ? !currentEntry || currentEntry.sessionId !== initialSessionEntry.sessionId
         : Boolean(currentEntry);
       if (changed) {
-        throw createSessionChangeRejection(
-          params.sessionKey,
-          !initialSessionEntry
-            ? "session_row_created"
-            : currentEntry
-              ? "session_replaced"
-              : "session_row_missing",
-        );
+        throw new Error(`Session "${params.sessionKey}" changed while starting work. Retry.`);
       }
       const archivedSessionError = resolveSessionWorkStartError(params.sessionKey, currentEntry);
       if (archivedSessionError) {

@@ -236,7 +236,6 @@ it("skips a queued follow-up for a replaced session with the cause as data and n
   expect(result).toEqual({
     status: "skipped",
     reason: "lifecycle-invalidated",
-    changeReason: "session_replaced",
   });
 });
 function rotate(operation: registry.ReplyOperation, storePath: string, id = successorId) {

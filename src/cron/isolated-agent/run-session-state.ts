@@ -150,7 +150,7 @@ export async function beginCronPreparationEffect(params: {
         throw new CronSessionLifecycleClaimError(
           agentSessionKey,
           undefined,
-          "lifecycle_claim_lost",
+          "session_snapshot_changed",
         );
       }
       const archivedSessionError = resolveSessionWorkStartError(agentSessionKey, currentEntry);

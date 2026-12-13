@@ -211,7 +211,6 @@ it("settles a queued event's cause-only admission skip without calling its failu
   state.admitReply.mockResolvedValue({
     status: "skipped",
     reason: "lifecycle-invalidated",
-    changeReason: "session_replaced",
   });
   const queued = createRun();
   const onFailed = vi.fn();
@@ -220,7 +219,6 @@ it("settles a queued event's cause-only admission skip without calling its failu
   await expect(prepare(queued)).resolves.toEqual({
     kind: "skipped",
     reason: "lifecycle-invalidated",
-    changeReason: "session_replaced",
   });
   expect(onFailed).not.toHaveBeenCalled();
 });

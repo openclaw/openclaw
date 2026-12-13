@@ -1,5 +1,6 @@
 import os from "node:os";
 import { describe, expect, it, vi } from "vitest";
+import type { SessionEntry } from "../config/sessions/types.js";
 import { CronSessionLifecycleClaimError } from "./run-authority.js";
 import { prepareCronSessionWorktree } from "./run-workspace.js";
 
@@ -21,7 +22,7 @@ describe("prepareCronSessionWorktree", () => {
         sessionId: "s1",
         updatedAt: 1,
         worktree: { id: "wt-1", branch: "main", repoRoot: os.tmpdir() },
-      } as never,
+      } satisfies SessionEntry,
       workspaceDir: os.tmpdir(),
       assertCurrent: () => {},
     }).then(

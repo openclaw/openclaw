@@ -9,6 +9,7 @@ export type SessionWorkStartChangedReason =
   | "store_incarnation_changed"
   | "operation_changed"
   | "lifecycle_claim_lost"
+  | "session_snapshot_changed"
   | "persist_rejected";
 
 export class SessionWorkStartInvalidatedError extends Error {
@@ -66,6 +67,7 @@ const SESSION_WORK_START_CHANGED_REASONS: ReadonlySet<string> =
     "store_incarnation_changed",
     "operation_changed",
     "lifecycle_claim_lost",
+    "session_snapshot_changed",
     "persist_rejected",
   ]);
 
@@ -80,17 +82,6 @@ export function readSessionWorkStartChangedReason(
     current = current.cause;
   }
   return undefined;
-}
-
-export type SessionChangeRejection = Error & { readonly reason: SessionWorkStartChangedReason };
-
-export function createSessionChangeRejection(
-  sessionKey: string,
-  reason: SessionWorkStartChangedReason,
-): SessionChangeRejection {
-  return Object.assign(new Error(`Session "${sessionKey}" changed while starting work. Retry.`), {
-    reason,
-  });
 }
 
 export function isSessionWorkStartInvalidatedError(

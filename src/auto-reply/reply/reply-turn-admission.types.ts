@@ -1,7 +1,6 @@
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { SessionAdmissionDatabaseClaim } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import type { SessionWorkStartChangedReason } from "../../config/sessions/work-start-error.js";
 import type { TypingMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
@@ -29,7 +28,6 @@ export type ReplyTurnAdmission =
       status: "skipped";
       reason: "active-run" | "aborted" | "lifecycle-invalidated";
       error?: unknown;
-      changeReason?: SessionWorkStartChangedReason;
       activeOperation?: ReplyOperation;
       sessionEntry?: SessionEntry;
       lifecycleAdmission?: SessionEffectRef;
@@ -115,6 +113,5 @@ export type PreparedReplyAgentTurn<TConfigured> =
   | {
       kind: "skipped";
       reason: "active-run" | "aborted" | "lifecycle-invalidated" | "goal-inactive";
-      changeReason?: SessionWorkStartChangedReason;
       operation?: ReplyOperation;
     };

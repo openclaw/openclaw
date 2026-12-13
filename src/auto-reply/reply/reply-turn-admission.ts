@@ -458,7 +458,6 @@ export async function admitReplyTurn(
             status: "skipped",
             reason: "lifecycle-invalidated",
             error: error.cause,
-            ...(error.reason ? { changeReason: error.reason } : {}),
           };
         }
         if (error instanceof ReplyOperationChangedDuringAdmissionError) {

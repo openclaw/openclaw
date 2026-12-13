@@ -5,17 +5,7 @@ import {
 } from "../../config/sessions/work-start-error.js";
 import type { ReplyTurnKind } from "../../sessions/session-controller.js";
 
-export class QueuedFollowupLifecycleInvalidatedError extends Error {
-  readonly reason?: SessionWorkStartChangedReason;
-
-  constructor(
-    message: string,
-    options?: ErrorOptions & { reason?: SessionWorkStartChangedReason },
-  ) {
-    super(message, options);
-    this.reason = options?.reason;
-  }
-}
+export class QueuedFollowupLifecycleInvalidatedError extends Error {}
 
 export function rejectLifecycleInvalidatedWork(params: {
   kind: ReplyTurnKind;
@@ -27,7 +17,6 @@ export function rejectLifecycleInvalidatedWork(params: {
   if (params.kind === "queued_followup") {
     const error = new QueuedFollowupLifecycleInvalidatedError(params.message, {
       cause: params.error,
-      reason: params.reason,
     });
     throw error;
   }
