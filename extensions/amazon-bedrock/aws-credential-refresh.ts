@@ -470,7 +470,8 @@ export function createSharedBedrockCredentialProvider(
               !attemptObservation.earlierProviderFailed &&
               hasRetryableImdsFailure(attemptObservation.outcomes),
             shouldRetryTransient: () =>
-              attemptObservation.inInstanceMetadata || attemptObservation.outcomes.length > 0,
+              hasRetryableImdsFailure(attemptObservation.outcomes) ||
+              (attemptObservation.inInstanceMetadata && attemptObservation.outcomes.length === 0),
           },
         );
       })();

@@ -1,6 +1,8 @@
+import { createServer } from "node:http";
 import * as bedrockRuntimeSdk from "@aws-sdk/client-bedrock-runtime";
 import { NodeHttp2Handler } from "@smithy/node-http-handler";
 import { afterEach, expect, it, vi } from "vitest";
+import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 import { createBedrockEmbeddingProvider, hasAwsCredentials } from "./embedding-provider.js";
 
 vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
@@ -196,6 +198,29 @@ it.each([
   const loadCredentialProvider = vi.fn().mockResolvedValue(loadedProvider);
   await expect(hasAwsCredentials(env, loadCredentialProvider)).resolves.toBe(expected);
   expect(loadCredentialProvider).toHaveBeenCalledTimes(calls);
+});
+
+it("probes ECS credentials once, keeping the eligibility SDK retry budget", async () => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url ?? "");
+    res.writeHead(500, { "content-type": "text/plain" });
+    res.end("metadata unavailable");
+  });
+  const port = await listenOnLoopback(server);
+  for (const name of Object.keys(process.env).filter((key) => key.startsWith("AWS_"))) {
+    vi.stubEnv(name, undefined);
+  }
+  vi.stubEnv("AWS_CONTAINER_CREDENTIALS_FULL_URI", `http://127.0.0.1:${port}/ecs-credentials`);
+  vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN", "proof-token");
+  vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+  try {
+    await expect(hasAwsCredentials({})).resolves.toBe(false);
+    // maxRetries: 0 keeps both eligibility lookups single-shot (fromHttp + container fallback).
+    expect(requests).toHaveLength(2);
+  } finally {
+    server.close();
+  }
 });
 
 const titan = "amazon.titan-embed-text-v2:0";

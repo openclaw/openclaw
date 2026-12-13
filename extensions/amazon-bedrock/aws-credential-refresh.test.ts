@@ -1275,3 +1275,57 @@ it("keeps a transient STS failure on the SDK's own retry budget", async () => {
     expect(stsRequests).toBe(3);
   });
 });
+
+it("does not rerun a successful IMDS chain after a transient AssumeRole failure", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-sts-imds-");
+  await writeFile(
+    configFile,
+    "[profile ec2role]\nrole_arn = arn:aws:iam::123456789012:role/proof\ncredential_source = Ec2InstanceMetadata\n",
+  );
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  vi.stubEnv("AWS_PROFILE", "ec2role");
+  let tokenRequests = 0;
+  let roleRequests = 0;
+  let credentialRequests = 0;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      roleRequests += 1;
+      res.end("synthetic-role");
+      return;
+    }
+    credentialRequests += 1;
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_IMDS_SOURCE",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  let stsRequests = 0;
+  const sts: RequestListener = (req) => {
+    stsRequests += 1;
+    req.socket.destroy();
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await withServer(sts, async (url) => {
+      vi.stubEnv("AWS_ENDPOINT_URL_STS", url);
+      const provider = bedrockCredentialDefaultProvider({});
+      await expect(provider({})).rejects.toThrow();
+      // A completed IMDS lookup is not retry evidence: only the STS client's own
+      // attempts may run, and the metadata service must not be asked again.
+      expect(stsRequests).toBe(3);
+      expect(tokenRequests).toBe(1);
+      expect(roleRequests).toBe(1);
+      expect(credentialRequests).toBe(1);
+    });
+  });
+});

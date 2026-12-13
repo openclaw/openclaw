@@ -17,10 +17,10 @@ export async function loadBedrockControlPlaneSdk() {
     ListInferenceProfilesCommand,
   } = await import("@aws-sdk/client-bedrock");
   return {
-    createClient: (region?: string) =>
+    createClient: (region?: string, signal?: AbortSignal) =>
       new BedrockClient({
         ...(region ? { region } : {}),
-        credentialDefaultProvider: bedrockCredentialDefaultProvider,
+        credentialDefaultProvider: (init) => bedrockCredentialDefaultProvider(init, signal),
       }),
     createGetInferenceProfileCommand: (input: GetInferenceProfileCommandInput) =>
       new GetInferenceProfileCommand(input),

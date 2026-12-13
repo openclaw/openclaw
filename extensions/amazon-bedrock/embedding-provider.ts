@@ -288,7 +288,11 @@ export async function hasAwsCredentials(
     return false;
   }
   try {
-    const credentials = await defaultProvider({ ignoreCache: true })();
+    const credentials = await defaultProvider({
+      ignoreCache: true,
+      timeout: 1000,
+      maxRetries: 0,
+    })();
     return typeof credentials.accessKeyId === "string" && credentials.accessKeyId.trim().length > 0;
   } catch {
     return false;

@@ -1,9 +1,13 @@
 import { createServer } from "node:http";
 import { BedrockClient, GetInferenceProfileCommand } from "@aws-sdk/client-bedrock";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
-import { runBedrockControlPlaneRequest } from "./control-plane.js";
+import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("Bedrock control-plane transport", () => {
   it("does not send when the parent signal is already aborted", async () => {
@@ -82,6 +86,50 @@ describe("Bedrock control-plane transport", () => {
 
       await expect(response).rejects.toMatchObject({ name: "AbortError", cause: reason });
       await request.socketClosed;
+    } finally {
+      client.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  });
+
+  it("stops credential retries when the control-plane operation is canceled", async () => {
+    let tokenRequests = 0;
+    const server = createServer((request) => {
+      if (request.url === "/latest/api/token") {
+        tokenRequests += 1;
+        // Hold the metadata lookup so cancellation must reach the credential waiter.
+        return;
+      }
+      request.socket.destroy();
+    });
+    const port = await listenOnLoopback(server);
+    for (const name of Object.keys(process.env).filter((key) => key.startsWith("AWS_"))) {
+      vi.stubEnv(name, undefined);
+    }
+    vi.stubEnv("AWS_PROFILE", "proof-profile");
+    vi.stubEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT", `http://127.0.0.1:${port}`);
+    const controller = new AbortController();
+    const reason = new Error("control-plane operation canceled");
+    const sdk = await loadBedrockControlPlaneSdk();
+    const client = sdk.createClient("us-east-1", controller.signal);
+    try {
+      const createCredentialProvider = client.config.credentialDefaultProvider;
+      if (!createCredentialProvider) {
+        throw new Error("control-plane client has no credential default provider");
+      }
+      const pending = createCredentialProvider({ timeout: 10_000, maxRetries: 0 })();
+      const deadline = Date.now() + 5_000;
+      while (tokenRequests === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const requestsAtAbort = tokenRequests;
+      controller.abort(reason);
+      await expect(pending).rejects.toBe(reason);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(tokenRequests).toBe(requestsAtAbort);
     } finally {
       client.destroy();
       server.closeAllConnections();
