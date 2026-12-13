@@ -853,11 +853,11 @@ describe("realtime voice agent consult root admission", () => {
     markGatewayRestartDraining();
     try {
       await expect(runConsult(runtime)).rejects.toThrowError(GatewayDrainingError);
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
     } finally {
       resetGatewayWorkAdmission();
     }
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 
   it("releases the consultation root after a failed run", async () => {
