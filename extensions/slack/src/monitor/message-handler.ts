@@ -8,6 +8,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { resolveSlackAccount } from "../accounts.js";
 import { isSlackAppContext, normalizeSlackAppContextEntities } from "../agent-context.js";
 import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
@@ -55,6 +56,7 @@ type QueuedSlackMessageOptions = Parameters<SlackMessageHandler>[1] & {
 };
 
 const RETRYABLE_FLUSH_MAX_ATTEMPTS = 3;
+const QUEUED_REFRESH_BUDGET_MS = 3_000;
 
 function shouldDebounceSlackMessage(message: SlackMessageEvent, cfg: SlackMonitorContext["cfg"]) {
   const text = message.text ?? "";
@@ -102,21 +104,29 @@ function slackQueuedMessage(
     },
     original: agentText,
     async read(signal: AbortSignal) {
+      const deadline = performance.now() + QUEUED_REFRESH_BUDGET_MS;
+      const lookup = async <T>(read: () => Promise<T>) => {
+        signal.throwIfAborted();
+        const remaining = deadline - performance.now();
+        return remaining > 0
+          ? raceWithTimeout(read, remaining, () => undefined, { signal })
+          : undefined;
+      };
       const { readSlackMessages } = await import("../actions.js");
       const parts: string[] = [];
       for (const [i, { message, opts }] of entries.entries()) {
-        signal.throwIfAborted();
-        const current = message.ts
-          ? await readSlackMessages(message.channel, {
-              messageId: message.ts,
-              threadId: message.thread_ts !== message.ts ? message.thread_ts : undefined,
-              client: opts.eventScope?.client,
-              accountId: ctx.accountId,
-              token: prepared.ctx.botToken,
-            })
-              .then((result) => result.messages[0])
-              .catch(() => undefined)
+        const result = message.ts
+          ? await lookup(() =>
+              readSlackMessages(message.channel, {
+                messageId: message.ts,
+                threadId: message.thread_ts !== message.ts ? message.thread_ts : undefined,
+                client: opts.eventScope?.client,
+                accountId: ctx.accountId,
+                token: prepared.ctx.botToken,
+              }),
+            ).catch(() => undefined)
           : undefined;
+        const current = result?.messages[0];
         parts.push(
           current && current.user === message.user
             ? (resolveSlackMessageText(current, { preserveMessageTextWhitespace: true }) ?? "")
@@ -129,8 +139,10 @@ function slackQueuedMessage(
       }
       const { resolveSlackUserMentions } = await import("./message-handler/prepare-content.js");
       signal.throwIfAborted();
-      const { render } = await resolveSlackUserMentions([latest], (id) =>
-        prepared.ctx.resolveUserName(id, prepared.eventScope),
+      const { render } = await resolveSlackUserMentions(
+        [latest],
+        async (id) =>
+          (await lookup(() => prepared.ctx.resolveUserName(id, prepared.eventScope))) ?? {},
       );
       const supplemental = rawText.slice(primary.length).replace(/^\n/, "");
       const body = [render(latest), supplemental].filter(Boolean).join("\n");

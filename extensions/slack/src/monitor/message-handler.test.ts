@@ -564,7 +564,7 @@ describe("createSlackMessageHandler", () => {
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
-  it.each(["table", "caption"])(
+  it.each(["table", "caption", "caption after a stalled read"])(
     "updates a queued %s while keeping prepared attachments",
     async (kind) => {
       const { resolveSlackMessageContent } = await import("./message-handler/prepare-content.js");
@@ -573,7 +573,7 @@ describe("createSlackMessageHandler", () => {
         blocks: [{ type: "table", rows: [[{ type: "raw_text", text }]] }],
       });
       const file = { id: "F123", name: "note.txt" };
-      const clear = kind === "caption";
+      const clear = kind !== "table";
       const message = makeMessage(clear ? "51.002" : "51.001", "Check", {
         channel: "D111",
         files: clear ? [file] : undefined,
@@ -610,15 +610,42 @@ describe("createSlackMessageHandler", () => {
       await runOnFlush();
       const queuedLifecycle = dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!;
       queuedLifecycle.onDeferred?.();
-      vi.spyOn(actions, "readSlackMessages").mockResolvedValueOnce({
-        messages: [
-          clear
-            ? { ts: message.ts, user: message.user, files: [file], text: "" }
-            : { ts: message.ts, user: message.user, text: "Check", attachments: [table("new")] },
-        ],
-        hasMore: false,
-      });
-      const updated = await queuedLifecycle.queuedMessage?.read(new AbortController().signal);
+      const lookup = vi.spyOn(actions, "readSlackMessages");
+      const stalled = kind === "caption after a stalled read";
+      const started = createDeferred<void>();
+      const late = createDeferred<Awaited<ReturnType<typeof actions.readSlackMessages>>>();
+      if (stalled) {
+        lookup.mockImplementationOnce(() => {
+          started.resolve();
+          return late.promise;
+        });
+        vi.useFakeTimers();
+      } else {
+        lookup.mockResolvedValueOnce({
+          messages: [
+            clear
+              ? { ts: message.ts, user: message.user, files: [file], text: "" }
+              : { ts: message.ts, user: message.user, text: "Check", attachments: [table("new")] },
+          ],
+          hasMore: false,
+        });
+      }
+      const read = queuedLifecycle.queuedMessage!.read(new AbortController().signal);
+      if (stalled) {
+        try {
+          await started.promise;
+          const [pending] = Array.from(ctx.queuedMessages!.values());
+          pending!.text = "";
+          await vi.advanceTimersByTimeAsync(3_000);
+          late.resolve({
+            messages: [{ ts: message.ts, user: message.user, text: "Check" }],
+            hasMore: false,
+          });
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+      const updated = await read;
       await queuedLifecycle.onSettled?.();
       expect(updated).toBe(
         clear ? "[Slack file: note.txt]" : "Check\nnew\n[Forwarded message from Ada]\nKeep this",
