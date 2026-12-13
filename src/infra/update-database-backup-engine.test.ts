@@ -175,8 +175,6 @@ it.each(["auto", "off"] as const)(
     } finally {
       configureFsSafeNative(previous);
     }
-    // Fresh source-family verification reuses the first committed receipt;
-    // neither snapshot publication nor its after-check needs another image hash.
     expect(f.generationImages.mock.calls.filter(([file]) => file === payload)).toHaveLength(1);
     expect(privateHashes).toBe(1);
     expect(privateReadBytes).toBeGreaterThanOrEqual(before.length);
@@ -291,7 +289,6 @@ it.each(["new content", "same-content WAL commit"] as const)(
           return;
         }
         wrote = true;
-        // Keep the writer open so WAL commit identity survives even when rows match.
         writer.exec("UPDATE payload SET value = 'new-value';");
         if (write === "same-content WAL commit") {
           writer.exec("UPDATE payload SET value = 'retained';");
@@ -311,7 +308,6 @@ it.each(["new content", "same-content WAL commit"] as const)(
     expect(source.prepare("SELECT value FROM payload").get()).toEqual({
       value: write === "new content" ? "new-value" : "retained",
     });
-    // Only WAL frames need a private image; a drained new generation is read in place.
     expect(f.generationImages).toHaveBeenCalledTimes(write === "new content" ? 1 : 2);
   },
 );

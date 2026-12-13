@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Builds cheap rerun commands from a Docker E2E GitHub run or local summary.
-// For GitHub runs, the script downloads Docker E2E artifacts, reads
-// summary/failures JSON, and prints targeted workflow commands for failed
-// lanes, repacking the exact artifact target and reusing GHCR-backed prepared
-// image refs when artifacts expose them.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";

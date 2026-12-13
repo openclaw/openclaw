@@ -58,7 +58,6 @@ it("keeps the adjacent author’s dashboard reachable without reading offscreen 
   expect(document.activeElement).toBe(previous);
   expect(link(0)).not.toBeNull();
 
-  // While the old measured range is still at the far end, accept a shorter roster.
   setResult(
     sessionsResult([
       ...rows.slice(0, 65),

@@ -38,7 +38,6 @@ export async function* parseGoogleSseChunks(
       async () => {
         signal?.throwIfAborted();
         const chunk = await reader.read();
-        // Cancellation settles a pending read as done; never mistake that for EOF.
         signal?.throwIfAborted();
         return chunk;
       },
@@ -67,7 +66,6 @@ export async function* parseGoogleSseChunks(
         if (!trailingPayload || (!data && !trailingPayload.startsWith("{"))) {
           continue;
         }
-        // Bare error envelopes may include a delimiter; partial data frames must also reject them.
         chunk = safeParseJson(trailingPayload);
         if (!isRecord(chunk) || !isRecord(chunk.error)) {
           throw new Error("Google SSE stream ended with an incomplete frame");
@@ -77,7 +75,6 @@ export async function* parseGoogleSseChunks(
           if (requireEof && continuationSeen) {
             continue;
           }
-          // Compatible proxies use this boundary even when their HTTP body stays open.
           return;
         }
         if (!data) {

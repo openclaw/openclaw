@@ -23,12 +23,10 @@ export function definedRoles(roles: Role[]) {
   return sortedRoles(roles).filter((role) => isMemberRole(role.name));
 }
 
-/** Roles that cannot be granted until their sandbox can start. */
 export function unreadySandboxRoles(roles: Role[]) {
   return definedRoles(roles).filter((role) => role.sandbox?.ready === false);
 }
 
-/** Roles an owner can invite someone to or move a member to right now. */
 export function grantableRoles(roles: Role[]) {
   return definedRoles(roles).filter((role) => role.sandbox?.ready !== false);
 }

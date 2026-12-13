@@ -52,7 +52,6 @@ it("preserves valid legacy sources without letting unusable receipts veto discov
   await git(root, "fetch", "upstream");
   await git(root, "config", "--add", "remote.upstream.fetch", "+main:refs/status/main");
   await git(root, "config", "--add", "remote.upstream.fetch", "+HEAD:refs/status/head");
-  // Native Git is the source-spelling oracle, independently of update discovery.
   await git(root, "fetch", "--quiet", "--no-tags", "upstream", "main", "HEAD");
   expect(await git(root, "rev-parse", "refs/status/main")).toBe(customTarget);
   expect(await git(root, "rev-parse", "refs/status/head")).toBe(customTarget);

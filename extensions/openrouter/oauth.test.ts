@@ -211,7 +211,6 @@ it("bounds plain-text OAuth error bodies without response.text()", async () => {
 
 it("exchanges the local callback code and keeps listening after a refusal", async () => {
   const { run, openUrl, text, progress } = local(async (params) => {
-    // Core keeps the listener open after a refusal and reports it as progress.
     params.onProgress?.(DENIED, "consent_denied");
     return { code: "AUTHCODE", state: "state-1" };
   });

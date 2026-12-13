@@ -27,7 +27,6 @@ function renderDiscovery(
   return container;
 }
 
-/** Installed skills sit in one summary line until the Installed chip lists them. */
 function showInstalled(container: HTMLElement) {
   [...container.querySelectorAll<HTMLButtonElement>(".plugin-catalog-chip")]
     .find((chip) => chip.textContent === "Installed")!
@@ -325,7 +324,6 @@ describe("unified skill discovery", () => {
       },
       clawhubResults: [remoteSkill()],
     });
-    // The local namesake stays an installed skill; the registry row keeps its own Add action.
     expect(shelfText(container)).toContain("Repo");
     expect(container.querySelectorAll(".plugin-catalog-card")).toHaveLength(1);
     expect(container.querySelectorAll(".plugin-catalog-card__install")).toHaveLength(1);
@@ -385,7 +383,6 @@ describe("unified skill discovery", () => {
     });
     expect(shelfText(container)).toContain("62");
     expect(container.querySelector('[data-skill-id="remote:@alice/remote-0"]')).not.toBeNull();
-    // Registry joins may inspect each installed origin, not rescan all origins per feed row.
     expect(originReads).toBeLessThanOrEqual(skills.length * 3);
     expect(sourceReads).toBeLessThanOrEqual(skills.length * 3);
   });

@@ -331,7 +331,6 @@ describe("Where chip", () => {
     const row = option(container, "device:macbook");
     expect(row?.matches(':disabled, [aria-disabled="true"]')).toBe(true);
     expect(row?.querySelector(".session-menu__description")).toBeNull();
-    // Unavailable cards show only the actionable reason.
     expect(capacityCaption(row)).toBeUndefined();
     expect(hoverDetails(row)).toContain("This harness doesn’t support paired devices.");
   });

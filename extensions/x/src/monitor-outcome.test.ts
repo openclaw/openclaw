@@ -25,7 +25,6 @@ vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => ({
 const routeSend = vi.mocked(sendDurableMessageBatch);
 const routedText = (index = 0) => routeSend.mock.calls[index]![0].payloads[0]!.text;
 
-// Verbatim shape of a deleted public tweet: model prose, not an isError payload.
 const deletedTweet =
   "Tried to open the dev-gateway and narrated-video session, but session creation failed: 'X runtime not initialized.' No work session was created; please resend.";
 const failureRoute = { channel: "discord", to: "channel:1456744319972282449" };
@@ -178,7 +177,6 @@ describe("X routed mention replies", () => {
         { text: "Done.", parent: "504" },
         { text: "Explicit public reply.", parent: "503" },
       ]);
-      // Routed suppression must not feed model text to the separate failure-notice sender.
       expect(routeSend).not.toHaveBeenCalled();
     },
   );

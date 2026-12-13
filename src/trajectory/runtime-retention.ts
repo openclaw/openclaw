@@ -45,7 +45,6 @@ export function recordTrajectoryArchiveAcknowledgement(
   );
 }
 
-/** One lifecycle-owned sweep; reads never hold the canonical writer reservation. */
 export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   identity: AgentDatabaseExecutionFileIdentity;
   options: OpenClawAgentDatabaseOptions;
@@ -54,7 +53,6 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   assertCurrent?(this: void): void;
 }): Promise<void> | undefined {
   const { identity, options, readRetentionPolicy, assertCurrent: assertSourceCurrent } = params;
-  // The executor reuses this receipt object until its physical owner retires.
   const state = trajectoryRuntimeRetentionState(identity);
   if (state.pending) {
     return state.pending;

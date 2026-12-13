@@ -16,7 +16,6 @@ const suite = createControlUiE2eSuite({
     },
   },
 });
-// Virtual-core defers its scroll corrections during iOS scrolling by user agent.
 const IPHONE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
 const topics = [
@@ -33,10 +32,6 @@ const prose = [
   "The output shows three independent stages: loading the configuration, preparing the workspace, and running the selected action.",
 ];
 
-/**
- * A long agent session: prose, tables and code between runs of settled tool calls, whose rows
- * are estimated far taller than they render.
- */
 function history() {
   const messages: Record<string, unknown>[] = [];
   const add = (role: string, content: unknown[], extra: Record<string, unknown> = {}) =>
@@ -198,7 +193,6 @@ suite.define(() => {
   it.each(["chromium", "webkit"] as const)(
     "never moves visible text against an upward scroll (%s)",
     async (engine) => {
-      // WebKit runs at phone size with the momentum scrolling of a flick, one step per frame.
       const options = {
         viewport: engine === "webkit" ? { width: 390, height: 844 } : { width: 1280, height: 900 },
         hasTouch: engine === "webkit",
@@ -217,8 +211,6 @@ suite.define(() => {
         await page.getByText("Answer 280:", { exact: false }).waitFor();
         const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
         await page.waitForTimeout(1500);
-        // Record what each frame paints: every text block the reader can see, including the one
-        // the top edge cuts and rows painted at their slot outside the flow.
         await thread.evaluate((element) => {
           const ids = new WeakMap<Element, string>();
           const state = { active: true, samples: [] as Sample[] };
@@ -260,11 +252,8 @@ suite.define(() => {
           channel.port1.start();
           requestAnimationFrame(() => channel.port2.postMessage(0));
         });
-        // Read slowly up from the end, then fast. Native scrolling clamps corrections at the
-        // transcript start, so the sweep stops well before it.
         await thread.hover({ position: { x: engine === "webkit" ? 200 : 400, y: 250 } });
         if (engine === "webkit") {
-          // Repeated flicks: a dragged start, then decaying momentum, one step per frame.
           await thread.evaluate(async (element) => {
             const frame = () => new Promise(requestAnimationFrame);
             const end = Math.max(5000, element.scrollTop - 80_000);
@@ -304,7 +293,6 @@ suite.define(() => {
             const before = state.samples[index - 1]!.blocks;
             const after = state.samples[index]!.blocks;
             for (const key of Object.keys(before)) {
-              // Scrolling up moves content down; text moving up jumped against the scroll.
               if (key in after) {
                 against = Math.max(against, before[key]! - after[key]!);
               }

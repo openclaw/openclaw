@@ -388,9 +388,6 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
   }
   const configuredBotOpenId = botOpenId?.trim();
   const eventRecipientBotOpenId = event.notice_meta?.to_user_id?.open_id?.trim();
-  // Mentioned comment notices identify their recipient even when the startup
-  // identity probe is unavailable. Keep this fallback event-local so an
-  // unverified envelope can never seed process or persisted bot identity.
   const effectiveBotOpenId =
     configuredBotOpenId || (event.is_mentioned === true ? eventRecipientBotOpenId : undefined);
   if (!effectiveBotOpenId) {

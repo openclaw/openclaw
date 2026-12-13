@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover run lifecycle behavior.
 import { describe, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";

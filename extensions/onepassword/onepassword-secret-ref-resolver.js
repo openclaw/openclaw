@@ -92,7 +92,6 @@ function resolveStateDir() {
   const home = resolveOpenClawHome();
   const profile = process.env.OPENCLAW_PROFILE?.trim();
   if (profile && profile.toLowerCase() !== "default") {
-    // Keep the static resolver aligned with the root CLI profile contract without importing core.
     if (!/^[A-Za-z0-9_-]+$/u.test(profile)) {
       throw new Error("invalid OpenClaw profile name");
     }
@@ -104,8 +103,6 @@ function resolveStateDir() {
 }
 
 function readServiceAccountToken() {
-  // Keep this child-process path aligned with the broker path in index.ts.
-  // The resolver is a static asset and cannot import the plugin runtime.
   const tokenFile = path.join(
     resolveStateDir(),
     "credentials",
@@ -130,8 +127,6 @@ function readServiceAccountToken() {
 }
 
 function opEnvironment(token) {
-  // The managed resolver is non-interactive. Never let a host desktop integration turn a
-  // Gateway secret read into an authorization or macOS App Data prompt.
   const home = resolveOsHome();
   const env = {
     HOME: home,
@@ -195,7 +190,6 @@ async function runOpRead(opCommand, token, secretReference) {
     if (secret) {
       detail = detail.replaceAll(secret, "***");
     }
-    // Redact before truncation so a cut cannot hide the prefix identifying a credential.
     detail = redactSensitiveText(detail, { mode: "tools" }).trim().slice(-MAX_ERROR_DETAIL_CHARS);
     throw new Error(
       `op read failed with exit code ${String(result.code)}.${detail ? ` ${detail}` : ""}`,

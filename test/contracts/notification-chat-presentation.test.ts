@@ -16,7 +16,6 @@ const payload = buildNotificationChatPayload({
   url: URL,
 });
 
-/** Slack's outbound normalization runs before rendering in real delivery. */
 async function deliverThroughSlack(input: typeof payload) {
   const outbound = slackPlugin.outbound!;
   const normalized = outbound.normalizePayload
@@ -25,7 +24,6 @@ async function deliverThroughSlack(input: typeof payload) {
   return await deliverThrough(outbound, normalized as typeof payload);
 }
 
-/** The same handler shape the outbound delivery owner builds from a channel's adapter. */
 async function deliverThrough(
   outbound: ChannelOutboundAdapter | undefined,
   input: typeof payload = payload,

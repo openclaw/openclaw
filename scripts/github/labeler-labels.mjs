@@ -40,8 +40,6 @@ export async function applySizeLabel({
     targetSizeLabel = "size: L";
   }
 
-  // Remove stale sizes first to free a slot at the cap. Update the shared facts only
-  // after each successful write so later backfill steps see the labels that exist.
   for (const name of labelNames) {
     if (sizeLabels.includes(name) && name !== targetSizeLabel) {
       await github.rest.issues.removeLabel({ owner, repo, issue_number: issueNumber, name });
@@ -63,8 +61,6 @@ export async function applySizeLabel({
   }
 }
 
-// One owner for GitHub's 100-labels-per-issue cap. Labeler steps are cosmetic: hitting the cap
-// is a visible warning naming the skipped label, never a red check. Unrelated errors still throw.
 export async function addLabelsWithinCap({ github, core, owner, repo, issueNumber, labels }) {
   try {
     await github.rest.issues.addLabels({ owner, repo, issue_number: issueNumber, labels });
