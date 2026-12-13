@@ -1636,7 +1636,8 @@ describe("keep-warm eligibility", () => {
       promptTokens: 160_000,
       pings: 2,
       firstAnswer: { provider: "openai", bytes: 9_000_000 },
-      historyLimit: 3,
+      // The window keeps up to 1.5 times its limit: three of the four turns.
+      historyLimit: 2,
       slot: "ping",
     },
     {
