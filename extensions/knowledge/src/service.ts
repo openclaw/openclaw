@@ -38,6 +38,7 @@ import {
   deriveMemoryFlushRequestId,
   publicationRequestId,
   rememberRequest,
+  toolRequestId,
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
@@ -571,7 +572,18 @@ export function createKnowledgeService(
             ? Promise.reject(chatOnly())
             : call("relink")(input, context)
           : agentChange("relink")(input, context),
-      create_claim: authored("createClaim"),
+      create_claim: (input, context) => {
+        if (input.requestId !== undefined) {
+          return authored("createClaim")(input, context);
+        }
+        if (context.source !== "tool") {
+          throw new Error("Creating a claim outside a tool call requires requestId.");
+        }
+        return authored("createClaim")(
+          { ...input, requestId: toolRequestId("create-claim", context) },
+          context,
+        );
+      },
       create_relationship: authored("createRelationship"),
       correct: agentChange("correct"),
       withdraw: agentChange("withdraw"),

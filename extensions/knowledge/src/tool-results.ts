@@ -588,7 +588,9 @@ export function leanToolResults(
     edit_body: receipt(h.edit_body),
     extract_section: receipt(h.extract_section),
     save_page: receipt(h.save_page),
-    create_claim: receipt(h.create_claim),
+    create_claim: project(h.create_claim, (o, input) =>
+      leanReceipt(o, input.requestId === undefined),
+    ),
     create_relationship: receipt(h.create_relationship),
     correct: receipt(h.correct),
     withdraw: receipt(h.withdraw),
