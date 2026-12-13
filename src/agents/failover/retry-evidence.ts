@@ -218,8 +218,10 @@ export function hasSharedRateLimitEvidence(message: string | undefined): boolean
   return Boolean(
     message &&
     (ORGANIZATION_MINUTE_LIMIT.test(message) ||
-      // LiteLLM proxy's own project throttle names its limiter descriptor, not prose.
-      /\brate limit exceeded for model_per_project(?:_[io]tpm)?:/i.test(message) ||
+      // LiteLLM proxy's own project and organization throttles name their limiter descriptor, not prose.
+      /\brate limit exceeded for (?:model_per_project(?:_[io]tpm)?|model_per_organization|organization):/i.test(
+        message,
+      ) ||
       /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:quota\b|(?:rate|usage|spend|token|request)\s*limit)/i.test(
         message,
       )),
