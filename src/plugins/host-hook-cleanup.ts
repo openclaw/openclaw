@@ -99,7 +99,10 @@ async function clearPluginSessionStores(params: {
       params.failures.push({
         pluginId: params.pluginId ?? "plugin-host",
         hookId: "session-store",
-        error,
+        error: new Error(
+          `Cleanup incomplete for agent ${target.agentId}: ${formatErrorMessage(error)}`,
+          { cause: error },
+        ),
       });
     }
   }
@@ -147,7 +150,6 @@ export async function runPluginHostLifecycleCleanup(params: {
   pluginId?: string;
   reason: PluginHostCleanupReason;
   sessionKey?: string;
-  runId?: string;
   shouldCleanup?: () => boolean;
 }): Promise<PluginHostCleanupResult> {
   const failures: PluginHostCleanupFailure[] = [];
@@ -165,7 +167,7 @@ export async function runPluginHostLifecycleCleanup(params: {
       pluginId,
       hookId: `runtime:${lifecycle.id}`,
       cleanup: lifecycle.cleanup,
-      context: { ...context, runId: params.runId },
+      context: { ...context, runId: undefined },
     })),
   ];
   for (const { pluginId, hookId, cleanup, context: cleanupContext } of cleanups) {
@@ -194,7 +196,6 @@ export async function runPluginHostCleanup(params: {
   pluginId?: string;
   reason: PluginHostCleanupReason;
   sessionKey?: string;
-  runId?: string;
   preserveSchedulerJobIds?: ReadonlySet<string>;
   shouldCleanup?: () => boolean;
   restartPromotedSessionEntrySlotKeys?: ReadonlySet<string>;
@@ -280,11 +281,7 @@ export async function runPluginHostCleanup(params: {
       });
       failures.push(...runtimeSchedulerFailures);
     }
-    if (
-      shouldCleanup() &&
-      (params.pluginId || params.runId) &&
-      (params.reason !== "restart" || params.runId)
-    ) {
+    if (shouldCleanup() && params.pluginId && params.reason !== "restart") {
       clearPluginRunContext(params);
     }
     return { cleanupCount, failures };
@@ -426,9 +423,12 @@ export function createPluginHostRegistryRetirement(params: {
             skipPersistentSessionState: params.skipPersistentSessionState,
           });
           for (const failure of result.failures) {
-            log.warn(
-              `Plugin ${failure.pluginId} cleanup failed (${failure.hookId}): ${formatErrorMessage(failure.error)}`,
-            );
+            const message = `Plugin ${failure.pluginId} cleanup failed (${failure.hookId}): ${formatErrorMessage(failure.error)}`;
+            if (failure.hookId === "session-store") {
+              log.error(message);
+            } else {
+              log.warn(message);
+            }
           }
         }
       : undefined;

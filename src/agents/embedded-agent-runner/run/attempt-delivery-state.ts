@@ -1,3 +1,4 @@
+import { visibleMessagingToolEvidence } from "../../embedded-agent-messaging-evidence.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "../../embedded-agent-messaging-history.js";
 import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
@@ -21,17 +22,13 @@ export function copyAttemptDeliveryState(
       attempt.didDeliverSourceReplyViaMessageTool === true,
     didSendDeterministicApprovalPrompt:
       previous?.didSendDeterministicApprovalPrompt || attempt.didSendDeterministicApprovalPrompt,
-    messagingToolSentTexts: append(
-      attempt.messagingToolSentTexts,
-      previous?.messagingToolSentTexts,
+    ...visibleMessagingToolEvidence(
+      append(attempt.messagingToolSentTargets, previous?.messagingToolSentTargets),
+      append(attempt.messagingToolSentTexts, previous?.messagingToolSentTexts),
     ),
     messagingToolSentMediaUrls: append(
       attempt.messagingToolSentMediaUrls,
       previous?.messagingToolSentMediaUrls,
-    ),
-    messagingToolSentTargets: append(
-      attempt.messagingToolSentTargets,
-      previous?.messagingToolSentTargets,
     ),
     messagingToolSourceReplyPayloads: previous
       ? append(
@@ -39,7 +36,6 @@ export function copyAttemptDeliveryState(
           previous.messagingToolSourceReplyPayloads,
         )
       : attempt.messagingToolSourceReplyPayloads,
-    heartbeatToolResponse: attempt.heartbeatToolResponse ?? previous?.heartbeatToolResponse,
     successfulCronAdds: previous?.successfulCronAdds
       ? previous.successfulCronAdds + (attempt.successfulCronAdds ?? 0)
       : attempt.successfulCronAdds,

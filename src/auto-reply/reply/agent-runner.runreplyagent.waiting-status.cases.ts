@@ -43,6 +43,7 @@ export async function mockAcceptedWaitingStatusRun(
   result:
     | EmbeddedAgentRunResult
     | ((params: RunEmbeddedAgentInternalParams) => Promise<EmbeddedAgentRunResult>),
+  completionTarget?: "parent",
 ): Promise<void> {
   const testState = await createOpenClawTestState({ label: "reply-waiting-child" });
   await resetSubagentRegistryForTests({ persist: false });
@@ -65,7 +66,9 @@ export async function mockAcceptedWaitingStatusRun(
       requesterAgentId: params.agentId,
       requesterTurnRunId: params.runId,
     };
-    await registerSubagentRun(createSubagentRunParams({ ...spawn, ...requester, queued: true }));
+    await registerSubagentRun(
+      createSubagentRunParams({ ...spawn, ...requester, queued: true, completionTarget }),
+    );
     const runResult = typeof result === "function" ? await result(params) : result;
     if (runResult.meta.yielded) {
       expect(await markRequesterTurnYielded(requester)).toBe(1);
@@ -207,8 +210,9 @@ export function registerWaitingStatusCases({
         },
       );
       const onPendingContinuation = vi.fn();
+      const onReplyPending = vi.fn();
       const { run } = createMinimalRun({
-        opts: { onPendingContinuation },
+        opts: { onPendingContinuation, onReplyPending },
         runtimePolicySessionKey,
       });
 
@@ -216,6 +220,7 @@ export function registerWaitingStatusCases({
       expect(result).toMatchObject({
         text: "I’m continuing this work and will send the result when it is ready.",
       });
+      expect(onReplyPending).toHaveBeenCalledOnce();
       // Delivering the status must not require a child that never owns the reply.
       await onPendingContinuation.mock.calls[0]?.[0]?.settle(true);
       assert(result && !Array.isArray(result) && handle);
@@ -225,11 +230,11 @@ export function registerWaitingStatusCases({
       expect(draft.push.mock.calls).toEqual([[{ ...item, phase: "update", status: "running" }]]);
       const lifecycle = createMediaGenerationTaskLifecycle("image");
       if (delivered) {
-        lifecycle.completeTaskRun({ handle, provider: "fixture", model: "fixture", count: 1 });
+        lifecycle.completeTaskRun({ handle, count: 1 });
         expect(draft.retire).toHaveBeenCalledOnce();
       } else {
         // An undelivered result keeps the card as the chat's visible outcome.
-        lifecycle.failTaskRun({ handle, error: new Error("provider failed") });
+        lifecycle.failTaskRun({ handle });
         expect(draft.push.mock.calls.at(-1)).toEqual([{ ...item, phase: "end", status: "failed" }]);
         expect(draft.retire).not.toHaveBeenCalled();
       }

@@ -81,7 +81,7 @@ it("opens New Agent through the real Gateway and runner using a protected provid
                     reasoning: false,
                     input: ["text"],
                     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                    contextWindow: 32000,
+                    contextWindow: 64000,
                     maxTokens: 1000,
                   },
                 ],
@@ -109,7 +109,7 @@ it("opens New Agent through the real Gateway and runner using a protected provid
           role: "operator",
           scopes: ["operator.admin", "operator.read", "operator.write"],
           deviceIdentity: loadOrCreateDeviceIdentity({
-            path: instance.state.statePath("test-device.sqlite"),
+            path: instance.state.statePath("test-device", "client", "credentials.sqlite"),
           }),
         },
         {

@@ -11,11 +11,15 @@ import {
 } from "../../infra/diagnostic-events.js";
 import { runWithDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import * as projectionAccess from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import {
+  catalogProvider as provider,
+  catalogSession,
+} from "./session-catalog.fixtures.test-support.js";
+import {
   hoisted,
-  provider,
   resetSessionCatalogTestState,
   startCall,
   type SessionCatalogProvider,
@@ -63,8 +67,10 @@ describe("registered catalog list phase diagnostics", () => {
       phases.push(event);
     }
   };
-  const observe = () =>
-    onTrustedInternalDiagnosticEvent(collect, { include: ["diagnostic.phase.completed"] });
+  const observe = (trusted = true) =>
+    trusted
+      ? onTrustedInternalDiagnosticEvent(collect, { include: ["diagnostic.phase.completed"] })
+      : onInternalDiagnosticEvent(collect);
 
   beforeEach(() => {
     resetSessionCatalogTestState();
@@ -91,6 +97,7 @@ describe("registered catalog list phase diagnostics", () => {
     projection.dispose();
     resetDiagnosticEventsForTest();
     vi.restoreAllMocks();
+    expect(JSON.stringify(phases)).not.toContain(privateText);
   });
 
   it("separates projection and provider waits from synchronous planning and final response CPU", async () => {
@@ -120,7 +127,12 @@ describe("registered catalog list phase diagnostics", () => {
       listed.resolve();
       await listing.promise;
       dirty = true;
-      return [host];
+      return [
+        {
+          ...host,
+          sessions: [catalogSession("native-thread", { sessionKey: "agent:main:local" })],
+        },
+      ];
     });
     const call = start(leaderTrace);
     call.respond.mockImplementation(() => {
@@ -141,7 +153,12 @@ describe("registered catalog list phase diagnostics", () => {
       final.resolve();
       await call.completion;
       expect(call.respond).toHaveBeenCalledWith(true, {
-        catalogs: [expect.objectContaining({ id: privateText, hosts: [host] })],
+        catalogs: [
+          expect.objectContaining({
+            id: privateText,
+            hosts: [{ ...host, sessions: [catalogSession("native-thread")] }],
+          }),
+        ],
       });
       await waitForDiagnosticEventsDrained();
       expect(trustedFlags).toEqual(Array.from({ length: phases.length }, () => true));
@@ -152,10 +169,9 @@ describe("registered catalog list phase diagnostics", () => {
         { name: "sessions.catalog.list.planning", durationMs: 2, details: { threadCpuMs: 1 } },
         { name: "sessions.catalog.list.provider", durationMs: 100, details: undefined },
         { name: "sessions.catalog.list.projection_final", durationMs: 20, details: undefined },
-        { name: "sessions.catalog.list.delivery", durationMs: 3, details: { threadCpuMs: 2 } },
+        { name: "sessions.catalog.list.delivery", durationMs: 5, details: { threadCpuMs: 3 } },
       ]);
       expect(phases.every((phase) => phase.trace?.traceId === leaderTrace.traceId)).toBe(true);
-      expect(JSON.stringify(phases)).not.toContain(privateText);
     } finally {
       initial.resolve();
       listing.resolve();
@@ -174,7 +190,7 @@ describe("registered catalog list phase diagnostics", () => {
       return [host];
     });
     install(list);
-    const client = { connId: "shared-caller" };
+    const client = { connId: "shared-caller", connect: gatewayConnect([]) };
     const leader = start(leaderTrace, client);
     const settledWork: Promise<unknown>[] = [Promise.allSettled([leader.completion])];
     try {
@@ -199,7 +215,7 @@ describe("registered catalog list phase diagnostics", () => {
     }
   });
 
-  it("preserves a failed readiness result and omits unvisited stages", async () => {
+  it("requires session readiness only for registered catalogs", async () => {
     observe();
     const failure = new Error(privateText);
     dirty = true;
@@ -207,6 +223,11 @@ describe("registered catalog list phase diagnostics", () => {
       clock = 25;
       throw failure;
     });
+    const empty = start();
+    await empty.completion;
+    expect(empty.respond).toHaveBeenCalledWith(true, { catalogs: [] });
+
+    install();
     const call = start();
     await expect(call.completion).rejects.toBe(failure);
     expect(call.respond).not.toHaveBeenCalled();
@@ -214,32 +235,24 @@ describe("registered catalog list phase diagnostics", () => {
     expect(phases).toEqual([
       expect.objectContaining({ name: "sessions.catalog.list.projection_initial", durationMs: 25 }),
     ]);
-    expect(JSON.stringify(phases)).not.toContain(privateText);
   });
 
   it.each(["untrusted", "unavailable"] as const)(
     "delivers with %s CPU sampling",
     async (sampling) => {
-      if (sampling === "untrusted") {
-        onInternalDiagnosticEvent(collect);
-      } else {
-        observe();
-        threadCpuUsage.mockImplementation(() => {
-          throw new Error(privateText);
-        });
-      }
+      observe(sampling !== "untrusted");
+      threadCpuUsage.mockImplementation(() => {
+        throw new Error(privateText);
+      });
       install();
       const call = start();
       await call.completion;
       await waitForDiagnosticEventsDrained();
       expect(call.respond).toHaveBeenCalledWith(true, expect.anything());
+      expect(phases).toHaveLength(sampling === "untrusted" ? 0 : 3);
+      expect(phases.every((event) => event.details === undefined)).toBe(true);
       if (sampling === "untrusted") {
         expect(threadCpuUsage).not.toHaveBeenCalled();
-        expect(phases).toEqual([]);
-      } else {
-        expect(phases).toHaveLength(3);
-        expect(phases.every((event) => event.details === undefined)).toBe(true);
-        expect(JSON.stringify(phases)).not.toContain(privateText);
       }
     },
   );

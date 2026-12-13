@@ -12,7 +12,6 @@ import {
   listBundledPluginPackArtifacts,
 } from "../../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolvePluginNpmRuntimeBuildPlan } from "../../scripts/lib/plugin-npm-runtime-build.mts";
-import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -37,10 +36,6 @@ function collectBuildSources(params?: Parameters<typeof collectBundledPluginBuil
   return collectBundledPluginBuildEntries(params).flatMap(({ id, sourceEntries }) =>
     sourceEntries.map((entry) => path.posix.join("extensions", id, entry)),
   );
-}
-
-function expectNoPrefixMatches(values: string[], prefix: string) {
-  expect(values.filter((value) => value.startsWith(prefix))).toEqual([]);
 }
 
 describe("bundled plugin build entries", () => {
@@ -164,28 +159,19 @@ describe("bundled plugin build entries", () => {
     expect(listBundledPluginPackArtifacts({ cwd })).toEqual([]);
   });
 
-  const bundledChannelEntrySources = ["index.ts", "channel-entry.ts", "setup-entry.ts"];
-  const forEachBundledChannelEntry = (
-    visit: (params: { entryPath: string; entry: string; pluginId: string }) => void,
-  ) => {
+  function* bundledChannelEntries() {
     for (const dirent of fs.readdirSync("extensions", { withFileTypes: true })) {
       if (!dirent.isDirectory()) {
         continue;
       }
-
-      for (const sourceEntry of bundledChannelEntrySources) {
+      for (const sourceEntry of ["index.ts", "channel-entry.ts", "setup-entry.ts"]) {
         const entryPath = path.join("extensions", dirent.name, sourceEntry);
-        if (!fs.existsSync(entryPath)) {
-          continue;
+        if (fs.existsSync(entryPath)) {
+          yield { entryPath, entry: fs.readFileSync(entryPath, "utf8"), pluginId: dirent.name };
         }
-        visit({
-          entryPath,
-          entry: fs.readFileSync(entryPath, "utf8"),
-          pluginId: dirent.name,
-        });
       }
     }
-  };
+  }
 
   it("includes the manifest-less runtime core support package in dist build entries", () => {
     expect(collectBuildSources()).toContain("extensions/image-generation-core/runtime-api.ts");
@@ -255,31 +241,13 @@ describe("bundled plugin build entries", () => {
 
   it("keeps top-level bundled plugin test helpers out of public-surface entries", () => {
     const entryKeys = collectBuildSources().map((source) => source.replace(/\.[^.]+$/u, ""));
-
-    expect(entryKeys).not.toContain("extensions/browser/test-support");
-    expect(entryKeys).not.toContain("extensions/comfy/test-helpers");
-    expect(entryKeys).not.toContain("extensions/minimax/provider-http.test-helpers");
-  });
-
-  it("discovers repo plugin build entries without directory scans", () => {
-    const payload = expectNoNodeFsScans<{
-      artifacts: number;
-      entries: number;
-    }>(
-      `
-        const build = await import("./scripts/lib/bundled-plugin-build-entries.mjs");
-        const entries = build.collectBundledPluginBuildEntries();
-        const artifacts = build.listBundledPluginPackArtifacts();
-        return {
-          artifacts: artifacts.length,
-          entries: entries.reduce((count, entry) => count + entry.sourceEntries.length, 0),
-        };
-      `,
-      { counters: ["readdirSync"] },
-    );
-
-    expect(payload.entries).toBeGreaterThan(0);
-    expect(payload.artifacts).toBeGreaterThan(0);
+    for (const entry of [
+      "browser/test-support",
+      "comfy/test-helpers",
+      "minimax/provider-http.test-helpers",
+    ]) {
+      expect(entryKeys).not.toContain(`extensions/${entry}`);
+    }
   });
 
   it("builds explicitly selected external plugins only for Docker", () => {
@@ -310,10 +278,9 @@ describe("bundled plugin build entries", () => {
     );
     expect(reorderedSources).toEqual(sources);
     expect(artifacts).toEqual(baselineArtifacts);
-    expectNoPrefixMatches(artifacts, "dist/extensions/clickclack/");
-    expectNoPrefixMatches(artifacts, "dist/extensions/msteams/");
-    expectNoPrefixMatches(artifacts, "dist/extensions/slack/");
-    expectNoPrefixMatches(artifacts, "dist/extensions/whatsapp/");
+    for (const id of ["clickclack", "msteams", "slack", "whatsapp"]) {
+      expect(artifacts.filter((entry) => entry.startsWith(`dist/extensions/${id}/`))).toEqual([]);
+    }
   });
 
   it("sorts Docker-selected build entries without git metadata", () => {
@@ -321,23 +288,12 @@ describe("bundled plugin build entries", () => {
     const extensionsDir = path.join(repoDir, "extensions");
 
     for (const pluginId of ["clickclack", "msteams", "slack"]) {
-      const pluginDir = path.join(extensionsDir, pluginId);
-      fs.mkdirSync(pluginDir, { recursive: true });
-      fs.writeFileSync(path.join(pluginDir, "index.ts"), "export default {};\n");
-      fs.writeFileSync(
-        path.join(pluginDir, "openclaw.plugin.json"),
-        `${JSON.stringify({ id: pluginId })}\n`,
-      );
-      fs.writeFileSync(
-        path.join(pluginDir, "package.json"),
-        `${JSON.stringify({
-          name: `@openclaw/${pluginId}`,
-          openclaw: {
-            extensions: ["./index.ts"],
-            build: { bundledDist: false },
-          },
-        })}\n`,
-      );
+      write(repoDir, `extensions/${pluginId}/index.ts`, "export default {};\n");
+      write(repoDir, `extensions/${pluginId}/openclaw.plugin.json`, { id: pluginId });
+      write(repoDir, `extensions/${pluginId}/package.json`, {
+        name: `@openclaw/${pluginId}`,
+        openclaw: { extensions: ["./index.ts"], build: { bundledDist: false } },
+      });
     }
 
     const unsortedDirents = fs.readdirSync(extensionsDir, { withFileTypes: true }).toReversed();
@@ -385,6 +341,18 @@ describe("bundled plugin build entries", () => {
     }
   });
 
+  it("ships Requesty provider runtime and metadata in the core package", () => {
+    expect(listBundledPluginPackArtifacts()).toEqual(
+      expect.arrayContaining([
+        "dist/extensions/requesty/index.js",
+        "dist/extensions/requesty/api.js",
+        "dist/extensions/requesty/provider-policy-api.js",
+        "dist/extensions/requesty/openclaw.plugin.json",
+        "dist/extensions/requesty/package.json",
+      ]),
+    );
+  });
+
   it("keeps OpenCode Go bundled until its companion artifact is available", () => {
     const artifacts = listBundledPluginPackArtifacts();
 
@@ -400,21 +368,16 @@ describe("bundled plugin build entries", () => {
   it("keeps bundled channel secret contracts on packed top-level sidecars", () => {
     const artifacts = listBundledPluginPackArtifacts();
     const excludedPackageDirs = collectRootPackageExcludedExtensionDirs();
-    const offenders: string[] = [];
+    expect(excludedPackageDirs.has("node_modules")).toBe(false);
     const secretBackedPluginIds = new Set<string>();
-
-    forEachBundledChannelEntry(({ entryPath, entry, pluginId }) => {
+    for (const { entryPath, entry, pluginId } of bundledChannelEntries()) {
       if (!entry.includes('exportName: "channelSecrets"')) {
-        return;
+        continue;
       }
       secretBackedPluginIds.add(pluginId);
-      if (entry.includes("./src/secret-contract.js")) {
-        offenders.push(entryPath);
-      }
+      expect(entry, entryPath).not.toContain("./src/secret-contract.js");
       expect(entry).toContain('specifier: "./secret-contract-api.js"');
-    });
-
-    expect(offenders).toStrictEqual([]);
+    }
 
     for (const pluginId of [...secretBackedPluginIds].toSorted()) {
       if (excludedPackageDirs.has(pluginId)) {

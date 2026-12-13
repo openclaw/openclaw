@@ -49,6 +49,7 @@ describe("MCP current-conversation provenance", () => {
         {
           senderIsOwner: false,
           boundClientGrant: {
+            toolPolicyConfig: {},
             context: {
               sessionKey: "agent:main:discord:channel:bound",
               senderIsOwner: false,
@@ -56,6 +57,7 @@ describe("MCP current-conversation provenance", () => {
               currentThreadTs: "bound-thread",
             },
             captureKey: "capture-test",
+            row: {},
             admittedRunContext: {
               operationalRunInstance: { instanceId: "instance-test", runId: "run-test" },
             },

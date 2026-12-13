@@ -3,14 +3,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { validateQaEvidenceSummaryJson } from "./evidence-summary.js";
 import { readQaScenarioPack } from "./scenario-catalog.js";
-import {
-  runQaTestFileScenarios,
-  type QaScenarioCommandExecution,
-} from "./test-file-scenario-runner.js";
+import type { QaScenarioCommandExecution } from "./test-file-scenario-command-lifecycle.js";
 import {
   QA_TEST_RUNNER_DEFAULTS,
   createScenarioRunnerTestHarness,
   makeTestFileScenario,
+  runQaTestFileScenariosWithCommand as runQaTestFileScenarios,
   writeNativeVitestReport,
 } from "./test-file-scenario-runner.test-support.js";
 
@@ -54,10 +52,10 @@ function expectFailed(result: Awaited<ReturnType<typeof runPlaywright>>, failure
 afterEach(() => harness.cleanup());
 
 describe("qa test file scenario runner", () => {
-  it("keeps every Playwright scenario pattern aligned with an executable test", async () => {
+  it("keeps native scenario patterns aligned with executable tests", async () => {
     for (const scenario of readQaScenarioPack().scenarios) {
       const execution = scenario.execution;
-      if (execution.kind !== "playwright" || !execution.testNamePattern) {
+      if (execution.kind === "flow" || execution.kind === "script" || !execution.testNamePattern) {
         continue;
       }
       const testSource = await fs.readFile(execution.path, "utf8");

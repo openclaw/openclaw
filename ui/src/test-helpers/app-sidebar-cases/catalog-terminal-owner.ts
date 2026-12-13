@@ -7,7 +7,7 @@ import { createDeferred as deferred } from "../../../../test/helpers/promise.js"
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { CATALOG_SESSION_CONTINUED_EVENT } from "../../lib/sessions/catalog-key.ts";
-import "../../lib/toast-host.ts";
+import "../../lib/toast-host.tsx";
 import { catalogPage, createGatewayHarness, createSessions, mountSidebar } from "../app-sidebar.ts";
 import { settleLitElement } from "../lit-settle.ts";
 import {
@@ -63,11 +63,8 @@ function adopt(agentId = "main") {
   );
 }
 
-async function mountWithCatalog(
-  result = thread(),
-  sessionKeys = ["agent:main:main"],
-  request = vi.fn().mockResolvedValue(result),
-) {
+async function mountWithCatalog(result = thread(), sessionKeys = ["agent:main:main"]) {
+  const request = vi.fn().mockResolvedValue(result);
   const gateway = createGatewayHarness({ request } as unknown as GatewayBrowserClient);
   gateway.publish({
     hello: {
@@ -308,7 +305,9 @@ describe("AppSidebar catalog deletion", () => {
   });
 
   it("restores a failed delete without bringing back another deleted row", async () => {
-    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    const shell = document.body.appendChild(document.createElement("div"));
+    shell.className = "shell";
+    const toast = shell.appendChild(document.createElement("openclaw-toast-host"));
     await toast.updateComplete;
     try {
       const result = catalogList([
@@ -342,6 +341,7 @@ describe("AppSidebar catalog deletion", () => {
       expect(toast.textContent).toContain("Delete unavailable");
     } finally {
       toast.remove();
+      shell.remove();
     }
   });
 });

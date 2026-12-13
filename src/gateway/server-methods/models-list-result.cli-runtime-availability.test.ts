@@ -109,12 +109,14 @@ afterEach(() => {
 });
 
 it.each([
-  [true, false, false, true, undefined],
-  [false, true, false, false, "missing-auth"],
-  [true, false, true, false, "missing-auth"],
+  ["api_key", false, false, true, undefined],
+  [{ source: "native", mode: "oauth" }, false, false, true, undefined],
+  [undefined, true, false, false, "missing-auth"],
+  ["api_key", false, true, false, "missing-auth"],
+  [{ source: "native", mode: "oauth" }, false, true, false, "missing-auth"],
 ] as const)(
-  "reports native login=%s, provider key=%s, plugin disabled=%s",
-  async (authenticated, providerApiKey, pluginDisabled, available, reason) => {
+  "reports CLI auth=%j, provider key=%s, plugin disabled=%s",
+  async (authMode, providerApiKey, pluginDisabled, available, reason) => {
     vi.stubEnv("ANTHROPIC_API_KEY", providerApiKey ? "test-key" : "");
     const result = await listModels({
       catalog: [],
@@ -122,7 +124,7 @@ it.each([
       cfg: pluginDisabled
         ? { ...config, plugins: { entries: { anthropic: { enabled: false } } } }
         : config,
-      preparedAuthModes: authenticated ? { "claude-cli": "api_key" } : {},
+      preparedAuthModes: authMode ? { "claude-cli": authMode } : {},
       catalogComplete: true,
       view: "configured",
       includeDefaultModels: false,
@@ -134,6 +136,40 @@ it.each([
     expect(result.models[0]?.unavailableUntil).toBeUndefined();
   },
 );
+
+it("lists the router's Claude model with router credentials despite a direct CLI pin", async () => {
+  const result = await listModels({
+    cfg: {
+      agents: {
+        defaults: {
+          model: "clawrouter/google/example",
+          models: {
+            [opus]: { agentRuntime: { id: "claude-cli" } },
+            [`clawrouter/${opus}`]: {},
+          },
+        },
+      },
+    },
+    catalog: [
+      providerCatalogEntry("anthropic", "claude-opus-5"),
+      providerCatalogEntry("clawrouter", opus),
+    ],
+    catalogComplete: true,
+    preparedAuthStore: {
+      version: 1,
+      profiles: {
+        router: { type: "api_key", provider: "clawrouter", key: "synthetic-router-key" },
+      },
+    },
+    view: "default",
+  });
+  expect(
+    result.models.find((row) => row.provider === "clawrouter" && row.id === opus),
+  ).toMatchObject({
+    available: true,
+    agentRuntime: { id: "openclaw" },
+  });
+});
 
 it("keeps every Claude CLI model listed as needing login before the full catalog arrives", async () => {
   const pinned = ["claude-fable-5", "claude-opus-5", "claude-sonnet-5"];
@@ -159,6 +195,49 @@ it("keeps every Claude CLI model listed as needing login before the full catalog
   ).toEqual(pinned.map((id) => ({ id, available: false, unavailableReason: "missing-auth" })));
 });
 
+it.each<{
+  name: string;
+  available: boolean;
+  oauth?: boolean;
+  order?: Record<string, string[]>;
+  disabled?: boolean;
+}>([
+  { name: "saved setup tokens", available: true },
+  { name: "saved OAuth subscription", oauth: true, available: true },
+  { name: "empty CLI account order", order: { "claude-cli": [] }, available: false },
+  { name: "empty provider account order", order: { anthropic: [] }, available: false },
+  { name: "API-key-only account order", order: { anthropic: ["api"] }, available: false },
+  { name: "disabled plugin", disabled: true, available: false },
+])("evaluates unpinned Claude CLI models with $name and no native login", async (testCase) => {
+  const result = await listModels({
+    cfg: {
+      ...config,
+      auth: { order: testCase.order },
+      ...(testCase.disabled ? { plugins: { entries: { anthropic: { enabled: false } } } } : {}),
+    },
+    catalog: [providerCatalogEntry("anthropic", "claude-opus-5")],
+    preparedAuthModes: {},
+    preparedAuthStore: {
+      version: 1,
+      profiles: {
+        first: testCase.oauth ? oauthCredential("anthropic") : token("anthropic"),
+        second: token("anthropic", testCase.oauth),
+        api: { type: "api_key", provider: "anthropic", key: "synthetic-api-key" },
+      },
+    },
+    view: "configured",
+    includeDefaultModels: false,
+  });
+  expect(result.models).toEqual([
+    expect.objectContaining({
+      id: "claude-opus-5",
+      available: testCase.available,
+      agentRuntime: expect.objectContaining({ id: "claude-cli" }),
+    }),
+  ]);
+  expect(result.models[0]?.unavailableReason).toBe(testCase.available ? undefined : "missing-auth");
+});
+
 it.each([
   { selection: "default", expired: false, sharedOrder: false },
   { selection: "draft", expired: false, sharedOrder: true },
@@ -182,9 +261,11 @@ it.each([
         if (selection === "draft") {
           clearUserProfileAuthLink({ profileId: owner.id, provider: "anthropic" });
         }
-        const cfg: OpenClawConfig = sharedOrder
-          ? { ...config, auth: { order: { anthropic: ["anthropic:shared"] } } }
-          : config;
+        const cfg: OpenClawConfig = {
+          ...config,
+          agents: { ...config.agents, defaults: { model: `${opus}@anthropic:missing` } },
+          ...(sharedOrder ? { auth: { order: { anthropic: ["anthropic:shared"] } } } : {}),
+        };
         if (sharedOrder) {
           await state.writeAuthProfiles({
             version: 1,
@@ -199,8 +280,13 @@ it.each([
         });
         expect(model).toMatchObject({
           agentRuntime: expect.objectContaining({ id: "claude-cli" }),
-          available: !expired,
         });
+        if (expired && oauth) {
+          expect(model).not.toHaveProperty("available");
+          expect(model).not.toHaveProperty("unavailableReason");
+        } else {
+          expect(model).toHaveProperty("available", !expired);
+        }
         expect(model?.unavailableReason).toBe(expired && !oauth ? "auth-failed" : undefined);
       },
     );
@@ -212,9 +298,9 @@ const cli = "claude-cli",
 it.each([
   ["direct ready", cli, cli, cli, false, false, true, undefined],
   ["direct unavailable", cli, cli, cli, true, true, false, "auth-failed"],
-  ["direct refresh-needed", cli, cli, cli, true, false, false, undefined],
+  ["direct refresh-needed", cli, cli, cli, true, false, undefined, undefined],
   ["canonical pin", api, api, cli, true, false, true, undefined],
-  ["CLI pin", api, cli, api, true, false, false, undefined],
+  ["CLI pin", api, cli, api, true, false, undefined, undefined],
 ] as const)(
   "uses the selected execution owner for %s",
   async (_name, provider, pinProvider, sharedProvider, expired, noRefresh, available, reason) =>
@@ -244,6 +330,75 @@ it.each([
         preferredProfileId: "selected",
         pinnedProfileId: "selected",
       });
-      expect([model?.available, model?.unavailableReason]).toEqual([available, reason]);
+      expect(model).toMatchObject({ id: modelId });
+      if (available === undefined) {
+        expect(model).not.toHaveProperty("available");
+        expect(model).not.toHaveProperty("unavailableReason");
+      } else {
+        expect(model).toHaveProperty("available", available);
+      }
+      expect(model?.unavailableReason).toBe(reason);
     }),
 );
+
+it.each([
+  { name: "inherited default", available: true },
+  { name: "agent primary", agentPrimary: true, available: true },
+  { name: "aliased primary", alias: true, available: true },
+  { name: "expired configured pin", expired: true, available: false },
+  { name: "missing configured pin", missing: true, nativeLogin: true, available: false },
+  { name: "explicit session pin", explicit: true, available: false },
+  { name: "automatic session preference", automatic: true, available: true },
+  { name: "unrelated sibling", sibling: true, available: true },
+  { name: "overridden default", unpinned: true, available: true },
+])("evaluates the effective configured primary account: $name", async (testCase) => {
+  await withOpenClawTestState(
+    { layout: "state-only", prefix: "configured-cli-pin-" },
+    async (state) => {
+      const profileId = "anthropic:configured";
+      const raw = `${testCase.alias ? "primary-alias" : opus}@${profileId}`;
+      const cfg: OpenClawConfig = {
+        // A pin bypasses automatic account order; unpinned rows retain saved-subscription selection.
+        auth: { order: testCase.sibling || testCase.unpinned ? undefined : { anthropic: [] } },
+        agents: {
+          defaults: { model: { primary: raw } },
+          entries: {
+            main: {
+              ...(testCase.agentPrimary ? { model: raw } : {}),
+              ...(testCase.unpinned ? { model: opus } : {}),
+              models: {
+                [opus]: { alias: "primary-alias", agentRuntime: { id: "claude-cli" } },
+                "anthropic/claude-haiku-4-5": { agentRuntime: { id: "claude-cli" } },
+              },
+            },
+          },
+        },
+      };
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          ...(testCase.missing ? {} : { [profileId]: token("anthropic", testCase.expired) }),
+          "anthropic:session": token("anthropic", true),
+        },
+      });
+      const modelId = testCase.sibling ? "claude-haiku-4-5" : "claude-opus-5";
+      const model = await listPrepared(
+        cfg,
+        state,
+        "anthropic",
+        modelId,
+        Boolean(testCase.expired || testCase.nativeLogin),
+        {
+          ...(testCase.explicit || testCase.automatic
+            ? { preferredProfileId: "anthropic:session" }
+            : {}),
+          ...(testCase.explicit ? { pinnedProfileId: "anthropic:session" } : {}),
+        },
+      );
+      expect(model?.available).toBe(testCase.available);
+      if (testCase.available) {
+        expect(model?.unavailableReason).toBeUndefined();
+      }
+    },
+  );
+});

@@ -14,6 +14,7 @@ import {
   setNodeRunnerStateChangedListener,
 } from "../node-registry-private.js";
 import { NodeRegistry } from "../node-registry.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { resolveDevicePlacementEligibility } from "../worker-environments/device-placement-eligibility.js";
 import {
@@ -42,6 +43,11 @@ vi.mock("../../infra/device-pairing-node-facts.js", async (importOriginal) => ({
 vi.mock("../../infra/device-pairing-store-readonly.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/device-pairing-store-readonly.js")>()),
   readDevicePairingNodeSnapshot: vi.fn(),
+}));
+
+vi.mock("../../plugins/worker-profile-suggestions.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/worker-profile-suggestions.js")>()),
+  resolveSuggestedWorkerProfile: vi.fn(async () => undefined),
 }));
 
 const AVAILABLE_CAPACITY = { total: 2, available: 2 } as const;
@@ -213,9 +219,6 @@ describe("nodeHandlers node.runnerInventory.update", () => {
     expect(transport.getBundleStatus?.("node-1")).toEqual(bundleStatus("a", "installed"));
     const state = readCatalog(registry);
     expect(state.workerBundleByNodeId).toEqual(new Map([["node-1", installed]]));
-    const bundle = expectDefined(state.workerBundleByNodeId.get("node-1"), "projected bundle");
-    bundle.status = "missing";
-    expect(transport.getBundleStatus?.("node-1")?.status).toEqual(installed);
 
     promote(registry, "generation-1");
     expect(transport.acceptBundleStatus?.(proof, bundleStatus("b", "missing"))).toBe(false);
@@ -314,8 +317,9 @@ describe("nodeHandlers node.runnerInventory.update", () => {
     await expectCurrentNodes(transport);
     for (const method of ["environments.list", "environments.status"] as const) {
       const respond = vi.fn();
+      const params = method === "environments.list" ? {} : { environmentId: "node:node-1" };
       await environmentsHandlers[method]?.({
-        params: method === "environments.list" ? {} : { environmentId: "node:node-1" },
+        ...gatewayHandlerRequest(method, params),
         respond,
         context: { nodeRegistry: registry, getRuntimeConfig: () => config },
       } as never);

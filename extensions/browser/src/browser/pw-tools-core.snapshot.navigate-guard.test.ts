@@ -25,7 +25,7 @@ const PROXY_ENV_KEYS = [
   "all_proxy",
 ] as const;
 
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "tab-1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "tab-1" };
 
 function prepareReconnect() {
   const owner: { targetId?: string } = { targetId: "original-target" };
@@ -73,12 +73,28 @@ describe("pw-tools-core.snapshot navigate guard", () => {
     await expect(
       mod.navigateViaPlaywright({
         cdpUrl: "http://127.0.0.1:18792",
+        cdpPolicy: {},
         url: "file:///etc/passwd",
       }),
     ).rejects.toBeInstanceOf(InvalidBrowserNavigationUrlError);
 
     expect(getPwToolsCoreSessionMocks().getPageForTargetId).not.toHaveBeenCalled();
     expect(goto).not.toHaveBeenCalled();
+  });
+
+  it("cancels the navigation policy preflight before acquiring a page", async () => {
+    const controller = new AbortController();
+    const reason = new Error("navigation caller cancelled");
+    controller.abort(reason);
+
+    await expect(
+      mod.navigateViaPlaywright({
+        ...target,
+        url: "https://example.com",
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
+    expect(getPwToolsCoreSessionMocks().getPageForTargetId).not.toHaveBeenCalled();
   });
 
   it("returns managed download metadata when navigation starts an attachment download", async () => {
@@ -119,12 +135,10 @@ describe("pw-tools-core.snapshot navigate guard", () => {
   });
 
   it("handles capture timeouts that win before ordinary navigation settles", async () => {
-    let rejectCapture!: (err: Error) => void;
+    const { promise: capture, reject: rejectCapture } = Promise.withResolvers<never>();
     const downloadCapture = {
       armed: true,
-      promise: new Promise<never>((_, reject) => {
-        rejectCapture = reject;
-      }),
+      promise: capture,
       cancel: vi.fn(),
     };
     setPwToolsCoreDownloadCapture(downloadCapture);
@@ -138,6 +152,7 @@ describe("pw-tools-core.snapshot navigate guard", () => {
 
     const result = await mod.navigateViaPlaywright({
       cdpUrl: "http://127.0.0.1:18792",
+      cdpPolicy: {},
       url: "https://example.com/final",
       ssrfPolicy: { allowPrivateNetwork: true },
     });
@@ -206,7 +221,6 @@ describe("pw-tools-core.snapshot navigate guard", () => {
     );
     expect(getPwToolsCoreSessionMocks().forceDisconnectPlaywrightForTarget).toHaveBeenCalledWith({
       ...target,
-      ssrfPolicy: { allowPrivateNetwork: true },
       page: expect.objectContaining({ goto }),
     });
     expect(getPwToolsCoreSessionMocks().gotoPageWithNavigationGuard).toHaveBeenCalledTimes(2);
@@ -231,13 +245,14 @@ describe("pw-tools-core.snapshot navigate guard", () => {
     try {
       const navigation = {
         cdpUrl: "http://127.0.0.1:18792",
+        cdpPolicy: {},
         targetId: "original-target",
         url: "https://example.com/recovered",
         resolveOperationTarget: () => owner.targetId,
       };
       const result = await mod.navigateViaPlaywright(navigation);
 
-      expect(reconnect).toHaveBeenCalledWith("http://127.0.0.1:18792", undefined, undefined);
+      expect(reconnect).toHaveBeenCalledWith("http://127.0.0.1:18792", {}, undefined);
       expect(session.getPageForTargetId).toHaveBeenLastCalledWith(
         expect.objectContaining({ targetId: "replacement-target" }),
       );
@@ -279,6 +294,7 @@ describe("pw-tools-core.snapshot navigate guard", () => {
       await expect(
         mod.navigateViaPlaywright({
           cdpUrl: "http://127.0.0.1:18792",
+          cdpPolicy: {},
           targetId: "original-target",
           url: "https://example.com/recovered",
           resolveOperationTarget: () => owner.targetId,
@@ -306,6 +322,7 @@ describe("pw-tools-core.snapshot navigate guard", () => {
       await expect(
         mod.navigateViaPlaywright({
           cdpUrl: "http://127.0.0.1:18792",
+          cdpPolicy: {},
           targetId: "original-target",
           url: "https://example.com/recovered",
           resolveOperationTarget: () => owner.targetId,
@@ -337,6 +354,7 @@ describe("pw-tools-core.snapshot navigate guard", () => {
     await expect(
       mod.navigateViaPlaywright({
         cdpUrl: "http://127.0.0.1:18792",
+        cdpPolicy: {},
         url: "https://example.com/final",
       }),
     ).rejects.toThrow("transient playwright error");

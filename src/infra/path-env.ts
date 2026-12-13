@@ -7,42 +7,20 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { resolveBrewPathDirs } from "./brew.js";
 import { isTruthyEnvValue } from "./env.js";
-import { canAccessSync } from "./path-existence.js";
+import { canAccessSync, realpathExistingAncestorSync } from "./path-existence.js";
 import { isPathInside, safeStatSync } from "./path-guards.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 
-type EnsureOpenClawPathOpts = {
-  /** Executable whose directory should stay first for shebang-compatible child processes. */
-  execPath?: string;
-  /** Working directory used only when project-local bin fallback is explicitly enabled. */
-  cwd?: string;
-  /** Home directory used for package-manager and user-bin fallback candidates. */
-  homeDir?: string;
-  /** Platform override for tests and platform-specific candidate filtering. */
-  platform?: NodeJS.Platform;
-  /** Existing PATH value to merge with; defaults to process.env.PATH. */
-  pathEnv?: string;
-};
+export function resolveDefaultNpmInstallPrefix(): string {
+  const stateDir =
+    process.platform !== "win32" && process.getuid?.() === 0
+      ? "/var/lib/openclaw"
+      : path.join(os.homedir(), ".openclaw");
+  return path.join(stateDir, "tools", "node", "npm");
+}
 
 function isKnownPathDir(existingPathParts: ReadonlySet<string>, dirPath: string): boolean {
   return existingPathParts.has(dirPath) || safeStatSync(dirPath)?.isDirectory() === true;
-}
-
-function realpathExistingPath(candidate: string): string | undefined {
-  const suffix: string[] = [];
-  let current = candidate;
-  while (true) {
-    try {
-      return path.resolve(fs.realpathSync.native(current), ...suffix.toReversed());
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return undefined;
-      }
-      suffix.push(path.basename(current));
-      current = parent;
-    }
-  }
 }
 
 function isFilesystemRoot(dirPath: string): boolean {
@@ -75,9 +53,9 @@ function normalizeTrustedPackageManagerRoot(params: {
     return undefined;
   }
 
-  const realCandidate = realpathExistingPath(normalized);
-  const realCwd = realpathExistingPath(cwd);
-  const realHome = realpathExistingPath(homeDir);
+  const realCandidate = realpathExistingAncestorSync(normalized);
+  const realCwd = realpathExistingAncestorSync(cwd);
+  const realHome = realpathExistingAncestorSync(homeDir);
   if (
     realCwd &&
     realCwd !== realHome &&
@@ -109,14 +87,14 @@ function resolveMiseDataDir(params: { homeDir: string; platform: NodeJS.Platform
   return path.join(params.homeDir, ".local", "share", "mise");
 }
 
-function candidateBinDirs(
-  opts: EnsureOpenClawPathOpts,
-  existingPathParts: ReadonlySet<string>,
-): { prepend: string[]; append: string[] } {
-  const execPath = opts.execPath ?? process.execPath;
-  const cwd = opts.cwd ?? tryProcessCwd();
-  const homeDir = opts.homeDir ?? os.homedir();
-  const platform = opts.platform ?? process.platform;
+function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
+  prepend: string[];
+  append: string[];
+} {
+  const execPath = process.execPath;
+  const cwd = tryProcessCwd();
+  const homeDir = os.homedir();
+  const platform = process.platform;
 
   const prepend: string[] = [];
   const append: string[] = [];
@@ -174,9 +152,13 @@ function candidateBinDirs(
   if (npmPrefix) {
     append.push(path.join(npmPrefix, "bin"));
   }
-  const miseDataDir = resolveMiseDataDir({ homeDir, platform });
-  const miseShims = path.join(miseDataDir, "shims");
-  if (isKnownPathDir(existingPathParts, miseShims)) {
+  // Validate the complete candidate so significant spaces in the data root survive.
+  const miseShims = normalizeTrustedPackageManagerRoot({
+    value: path.join(resolveMiseDataDir({ homeDir, platform }), "shims"),
+    cwd,
+    homeDir,
+  });
+  if (miseShims) {
     append.push(miseShims);
   }
   if (platform === "darwin") {
@@ -185,8 +167,13 @@ function candidateBinDirs(
       path.join(homeDir, "Library", "pnpm"),
     );
   }
-  if (process.env.XDG_BIN_HOME) {
-    append.push(process.env.XDG_BIN_HOME);
+  const xdgBinHome = normalizeTrustedPackageManagerRoot({
+    value: process.env.XDG_BIN_HOME,
+    cwd,
+    homeDir,
+  });
+  if (xdgBinHome) {
+    append.push(xdgBinHome);
   }
   append.push(path.join(homeDir, ".local", "bin"));
   append.push(path.join(homeDir, ".npm-global", "bin"));
@@ -195,9 +182,20 @@ function candidateBinDirs(
   append.push(path.join(homeDir, ".bun", "bin"));
   append.push(path.join(homeDir, ".yarn", "bin"));
 
+  const managedNpmPrefix = resolveDefaultNpmInstallPrefix();
+  const managedNpmBin = normalizeTrustedPackageManagerRoot({
+    value: platform === "win32" ? managedNpmPrefix : path.join(managedNpmPrefix, "bin"),
+    cwd,
+    homeDir,
+  });
+
   return {
     prepend: prepend.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
-    append: append.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
+    append: [
+      ...append.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
+      // Keep the managed destination searchable before the first skill install creates it.
+      ...(managedNpmBin ? [managedNpmBin] : []),
+    ],
   };
 }
 
@@ -205,7 +203,7 @@ function candidateBinDirs(
  * Best-effort PATH bootstrap so skills that require the `openclaw` CLI can run
  * under launchd/minimal environments (and inside the macOS app bundle).
  */
-export function ensureOpenClawCliOnPath(opts: EnsureOpenClawPathOpts = {}) {
+export function ensureOpenClawCliOnPath() {
   if (isTruthyEnvValue(process.env.OPENCLAW_PATH_BOOTSTRAPPED)) {
     return;
   }
@@ -213,9 +211,9 @@ export function ensureOpenClawCliOnPath(opts: EnsureOpenClawPathOpts = {}) {
   // not keep reshuffling PATH.
   process.env.OPENCLAW_PATH_BOOTSTRAPPED = "1";
 
-  const existing = opts.pathEnv ?? process.env.PATH ?? "";
+  const existing = process.env.PATH ?? "";
   const existingPathParts = new Set(normalizeStringEntries(existing.split(path.delimiter)));
-  const { prepend, append } = candidateBinDirs(opts, existingPathParts);
+  const { prepend, append } = candidateBinDirs(existingPathParts);
   if (prepend.length === 0 && append.length === 0) {
     return;
   }

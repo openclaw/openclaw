@@ -98,7 +98,7 @@ export function projectSettledTurnFinalizationAttemptResult(
     terminal.kind !== "ok" ||
     (result.compactionCount ?? 0) > 0 ||
     result.promptTimeoutOutcome ||
-    result.preflightRecovery ||
+    result.requestBoundaryCompacted ||
     result.beforeAgentFinalizeRevisionReason ||
     result.codexAppServerFailure ||
     result.cloudCodeAssistFormatError
@@ -123,7 +123,6 @@ export function projectSettledTurnFinalizationAttemptResult(
     result.messagingToolSentMediaUrls.length > 0 ||
     result.messagingToolSentTargets.length > 0 ||
     (result.messagingToolSourceReplyPayloads?.length ?? 0) > 0 ||
-    result.heartbeatToolResponse ||
     (result.toolMediaUrls?.length ?? 0) > 0 ||
     (result.hostOwnedToolMediaUrls?.length ?? 0) > 0 ||
     result.toolAudioAsVoice ||

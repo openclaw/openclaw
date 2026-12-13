@@ -1,13 +1,17 @@
 // Session-owned virtualizer lifecycle for chat transcripts.
-import { registerListener } from "../../../../../src/shared/listeners.js";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import {
   getChatSessionScrollPosition,
   saveChatSessionScrollPosition,
   type ChatScrollToEndOptions,
-  type ChatSessionScrollPosition,
 } from "../scroll.ts";
-import type { ChatTranscriptSession, TranscriptCallbacks } from "./chat-transcript-session.ts";
+import type { SearchTablePans } from "./chat-search-table-pans.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
+import type {
+  ChatTranscriptSession,
+  TranscriptCallbacks,
+  TranscriptMessageTarget,
+} from "./chat-transcript-session.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 
 export type ChatTranscript = ReturnType<typeof createChatTranscript>;
@@ -27,16 +31,17 @@ export function createChatTranscript(
   };
 
   return {
-    subscribe: (listener: () => void) => registerListener(listeners, listener),
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     get renderedSessionKey(): string | null {
       return activeSessionKey;
     },
     renderSession<T>(sessionKey: string, render: (transcript: ChatTranscriptSession) => T): T {
-      if (
-        !sessionVirtualizer ||
-        activeSessionKey === null ||
-        !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)
-      ) {
+      if (!sessionVirtualizer || !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)) {
         sessionVirtualizer?.dispose();
         // Presentation identities include the session; the cache is instead
         // bounded by physical panes, with a separate session LRU inside each pane.
@@ -64,6 +69,12 @@ export function createChatTranscript(
     get isProgrammaticScroll(): boolean {
       return sessionVirtualizer?.isProgrammaticScroll ?? false;
     },
+    get hasMessageRows(): boolean {
+      return sessionVirtualizer?.hasMessageRows ?? false;
+    },
+    get observedScrollTop(): number | null {
+      return sessionVirtualizer?.observedScrollTop ?? null;
+    },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
     },
@@ -76,14 +87,22 @@ export function createChatTranscript(
     ): void {
       sessionVirtualizer?.restoreScrollOffset(offset, onSettled);
     },
-    revealMessage(messageId: string): boolean {
-      return sessionVirtualizer?.revealMessage(messageId) ?? false;
+    trackSearchTables(pans: SearchTablePans): void {
+      if (sessionVirtualizer) {
+        sessionVirtualizer.searchReturn.tablePans = pans;
+      }
+    },
+    revealMessage(target: TranscriptMessageTarget): boolean {
+      return sessionVirtualizer?.revealMessage(target) ?? false;
     },
     cancelScroll(): void {
       sessionVirtualizer?.cancelScroll();
     },
     get scrollElement(): HTMLDivElement | null {
       return sessionVirtualizer?.scrollElement ?? null;
+    },
+    get messageElements() {
+      return sessionVirtualizer?.messageElements;
     },
     syncViewportGeometry(): void {
       sessionVirtualizer?.syncViewportGeometry();

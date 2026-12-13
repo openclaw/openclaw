@@ -1,6 +1,10 @@
 import { Icon } from "../../../components/solid/icon.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { fallbackSpeedLabel } from "../chat-fallback-speed.ts";
 import type { FallbackStatus } from "../tool-stream-contract.ts";
+
+registerEnglishCatalog(registerChatComposerEnglish);
 
 const FALLBACK_TOAST_DURATION_MS = 8000;
 
@@ -13,11 +17,13 @@ export function renderFallbackIndicatorSolid(status: FallbackStatus | null | und
   if (elapsed >= FALLBACK_TOAST_DURATION_MS) {
     return null;
   }
+  const speed = fallbackSpeedLabel(status.requestedFastMode);
   const details = [
     t("chat.composer.fallbackSelected", { model: status.selected }),
     t("chat.composer.fallbackCurrent", {
       model: phase === "cleared" ? status.selected : status.active,
     }),
+    speed,
     phase === "cleared" && status.previous
       ? t("chat.composer.fallbackPrevious", { model: status.previous })
       : null,
@@ -29,7 +35,7 @@ export function renderFallbackIndicatorSolid(status: FallbackStatus | null | und
       : null,
   ]
     .filter(Boolean)
-    .join(" • ");
+    .join(speed === undefined ? " • " : " · ");
   const message =
     phase === "cleared"
       ? t("chat.composer.fallbackCleared", { model: status.selected })
@@ -49,7 +55,7 @@ export function renderFallbackIndicatorSolid(status: FallbackStatus | null | und
         aria-live="polite"
         aria-label={details}
       >
-        {icon} {message}
+        {icon} {[message, speed].filter(Boolean).join(" · ")}
       </div>
     </openclaw-tooltip>
   );

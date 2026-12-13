@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RealtimeVoiceSelectionHandle } from "openclaw/plugin-sdk/realtime-voice";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,7 +7,15 @@ type MockIngressInput = {
   message?: string;
   sessionKey?: string;
   runId?: string;
-  senderIsOwner?: boolean;
+  runContext?: {
+    channelContext?: { chat?: { voiceChannelId?: string } };
+    senderId?: string;
+    senderName?: string;
+    senderUsername?: string;
+    groupId?: string;
+    groupSpace?: string;
+    groupChannel?: string;
+  };
 };
 
 const mocks = vi.hoisted(() => ({
@@ -30,6 +39,7 @@ vi.mock("../runtime.js", () => ({
   }),
 }));
 
+import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { resolveDiscordVoiceRealtimeAgentContext, runDiscordVoiceAgentTurn } from "./ingress.js";
 
 describe("Discord realtime agent context", () => {
@@ -70,6 +80,11 @@ describe("Discord voice ingress execution correlation", () => {
     const entry = {
       guildId: "guild-1",
       channelId: "channel-1",
+      agentSessionContext: {
+        groupId: "channel-1",
+        groupSpace: "guild-1",
+        groupChannel: "#lounge",
+      },
       captureOnly: false,
       sessionLifecycle: { status: "active" },
       route: { agentId: "main", sessionKey: "agent:main:discord:channel:channel-1" },
@@ -93,31 +108,29 @@ describe("Discord voice ingress execution correlation", () => {
   it.each([
     { owner: true, fail: false },
     { owner: false, fail: true },
-  ])(
-    "binds an admitted voice command for its lifetime (owner=$owner, failure=$fail)",
-    async ({ owner, fail }) => {
-      const release = vi.fn();
-      const bindRun = vi.fn(() => release);
-      const { run } = fixture(owner);
-      mocks.agentCommandFromIngress.mockImplementationOnce(async (input) => {
-        expect(bindRun).toHaveBeenCalledWith(expect.objectContaining({ runId: input.runId }));
-        expect(input.runId).toEqual(expect.any(String));
-        expect(input.senderIsOwner).toBe(owner);
-        expect(release).not.toHaveBeenCalled();
-        if (fail) {
-          throw new Error("Agent turn failed");
-        }
-        return { payloads: [{ text: "Voice changed." }] };
-      });
-      const turn = run({ voiceSelection: { bindRun, unregister: vi.fn() } });
+  ])("binds until turn ends ($owner/$fail)", async ({ owner, fail }) => {
+    const release = vi.fn();
+    const bindRun = vi.fn(() => release);
+    const { run } = fixture(owner);
+    mocks.agentCommandFromIngress.mockImplementationOnce(async (input) => {
+      expect(bindRun).toHaveBeenCalledWith(expect.objectContaining({ runId: input.runId }));
+      expect(input.runId).toEqual(expect.any(String));
+      expect(input.runContext?.senderId).toBe(owner ? "owner" : "guest");
+      expect(input).not.toHaveProperty("senderIsOwner");
+      expect(release).not.toHaveBeenCalled();
       if (fail) {
-        await expect(turn).rejects.toThrow("Agent turn failed");
-      } else {
-        await expect(turn).resolves.toBe("Voice changed.");
+        throw new Error("Agent turn failed");
       }
-      expect(release).toHaveBeenCalledOnce();
-    },
-  );
+      return { payloads: [{ text: "Voice changed." }] };
+    });
+    const turn = run({ voiceSelection: { bindRun, unregister: vi.fn() } });
+    if (fail) {
+      await expect(turn).rejects.toThrow("Agent turn failed");
+    } else {
+      await expect(turn).resolves.toBe("Voice changed.");
+    }
+    expect(release).toHaveBeenCalledOnce();
+  });
 
   it.each(["policy", "call", "abort"] as const)(
     "revokes a non-owner voice binding when %s authority ends during the turn",
@@ -157,30 +170,72 @@ describe("Discord voice ingress execution correlation", () => {
     await run({ message: "first turn" });
     await run({ message: "second turn" });
 
-    expect(mocks.agentCommandFromIngress).toHaveBeenCalledTimes(2);
     const inputs = mocks.agentCommandFromIngress.mock.calls.map(([input]) => input);
-    expect(inputs.map((input) => input.message)).toEqual(["first turn", "second turn"]);
-    expect(inputs.map((input) => input.sessionKey)).toEqual([
-      "agent:main:discord:channel:channel-1",
-      "agent:main:discord:channel:channel-1",
-    ]);
-    expect(inputs.map((input) => input.accountId)).toEqual(["work", "work"]);
+    expect(inputs).toMatchObject(
+      ["first turn", "second turn"].map((message) => ({
+        message,
+        sessionKey: "agent:main:discord:channel:channel-1",
+        accountId: "work",
+      })),
+    );
     for (const input of inputs) {
       expect(input).not.toHaveProperty("runId");
     }
   });
 
+  it.each(["guild", "channel", "id", "name", "username", "allowed"] as const)(
+    "applies the routed conversation's %s tool policy",
+    async (kind) => {
+      const deny = { deny: ["exec"] };
+      const cfg: OpenClawConfig = {
+        channels: {
+          discord: {
+            guilds: {
+              "guild-1": { tools: { allow: ["exec"] } },
+              "guild-2": {
+                ...(kind === "guild" ? { tools: deny } : {}),
+                ...(kind === "channel" ? { channels: { target: { tools: deny } } } : {}),
+                ...(kind === "id" ? { toolsBySender: { "id:guest": deny } } : {}),
+                ...(kind === "name" ? { toolsBySender: { "name:Guest Name": deny } } : {}),
+                ...(kind === "username" ? { toolsBySender: { "username:guest-user": deny } } : {}),
+              },
+            },
+          },
+        },
+      };
+      const { entry, run } = fixture();
+      entry.route.sessionKey = "agent:main:discord:channel:target-id";
+      entry.agentSessionContext = {
+        groupId: "target-id",
+        groupSpace: "guild-2",
+        groupChannel: "#target",
+      };
+      mocks.agentCommandFromIngress.mockImplementationOnce(async (input) => {
+        expect(input.runContext?.channelContext?.chat).toEqual({ voiceChannelId: entry.channelId });
+        const policy = resolveDiscordGroupToolPolicy({ cfg, ...input.runContext });
+        return { payloads: [{ text: policy?.deny?.includes("exec") ? "denied" : "allowed" }] };
+      });
+      await expect(
+        run({
+          context: {
+            senderIsOwner: false,
+            speakerLabel: "Source nickname",
+            senderName: "Guest Name",
+            senderUsername: "guest-user",
+          },
+        }),
+      ).resolves.toBe(kind === "allowed" ? "allowed" : "denied");
+    },
+  );
+
   it.each([
     { state: "stopped", captureOnly: false },
     { state: "active", captureOnly: true },
-  ] as const)(
-    "rejects nonconversational ingress (state=$state, captureOnly=$captureOnly)",
-    async ({ state, captureOnly }) => {
-      const { entry, run } = fixture();
-      entry.captureOnly = captureOnly;
-      entry.sessionLifecycle.status = state;
-      await expect(run()).resolves.toBeNull();
-      expect(mocks.agentCommandFromIngress).not.toHaveBeenCalled();
-    },
-  );
+  ] as const)("rejects $state/$captureOnly ingress", async ({ state, captureOnly }) => {
+    const { entry, run } = fixture();
+    entry.captureOnly = captureOnly;
+    entry.sessionLifecycle.status = state;
+    await expect(run()).resolves.toBeNull();
+    expect(mocks.agentCommandFromIngress).not.toHaveBeenCalled();
+  });
 });

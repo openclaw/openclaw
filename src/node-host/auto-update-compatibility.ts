@@ -1,11 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
-import { hasErrnoCode } from "../infra/errno.js";
 import { tryReadJson } from "../infra/json-files.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { statIfExists } from "../infra/path-existence.js";
+import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
 import {
   resolveSqliteInspectionBudget,
@@ -67,14 +69,7 @@ export async function readNodeRuntimeUpdateManifest(packageRoot: string): Promis
   }
   const entrypoints = await Promise.all(
     ["dist/entry.js", "dist/entry.mjs"].map(async (relativePath) => {
-      try {
-        return (await fs.stat(path.join(packageRoot, relativePath))).isFile();
-      } catch (error) {
-        if (hasErrnoCode(error, "ENOENT")) {
-          return false;
-        }
-        throw error;
-      }
+      return (await statIfExists(path.join(packageRoot, relativePath)))?.isFile() ?? false;
     }),
   );
   if (!entrypoints.some(Boolean)) {
@@ -114,18 +109,14 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
     current.indeterminate.length ||
     current.pendingMigrations?.length
   ) {
-    throw new Error(
-      `Node auto-update deferred: existing databases require migration or repair. ${MANUAL_UPDATE_GUIDANCE}`,
-    );
+    const reason = current.indeterminate.length
+      ? `could not check existing databases. ${current.indeterminate.map((database) => database.reason).join(" ")}`
+      : "existing databases require migration or repair.";
+    throw new Error(`Node auto-update deferred: ${reason} ${MANUAL_UPDATE_GUIDANCE}`);
   }
   const statePath = resolveOpenClawStateSqlitePath(env);
-  try {
-    await fs.stat(statePath);
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return;
-    }
-    throw error;
+  if (!(await statIfExists(statePath))) {
+    return;
   }
 
   const preflightCopy = async (sourcePath: string, agentId?: string) => {
@@ -149,7 +140,9 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
       );
       const invocation = resolveOpenClawCliInvocation({
         execArgv: resolveRuntimeArgs(),
-        entryPath: path.join(params.packageRoot, "openclaw.mjs"),
+        entryPath: fileURLToPath(
+          resolveExternalPackageRuntimeEntrypointUrl("cliLauncher", params.packageRoot),
+        ),
         args: [
           "database",
           agentId === undefined ? "preflight" : "preflight-agent",
@@ -214,13 +207,8 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
   };
   const agents = await preflightCopy(statePath);
   for (const agent of agents) {
-    try {
-      await fs.stat(agent.path);
-    } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) {
-        continue;
-      }
-      throw error;
+    if (!(await statIfExists(agent.path))) {
+      continue;
     }
     await preflightCopy(agent.path, agent.agentId);
   }

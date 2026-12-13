@@ -25,24 +25,33 @@ monitors session context usage, and once it crosses a soft threshold below the
 compaction threshold, it sends a silent "write memory now" directive using the
 exact silent token `NO_REPLY` so the user sees nothing.
 
+The flush runs after the reply has been delivered, so it never delays the
+user's answer. Because its threshold sits below the compaction threshold, the
+flush normally runs in the turn before the one that compacts.
+
 Memory flushing runs against a private, detached view of the conversation. Its
 internal prompts and replies never enter the original transcript, including when
-a new user message interrupts it. Memory-file writes remain durable. Required
-preflight excludes the already-admitted waiting user; post-reply flushing includes
-the completed turn. Any compaction inside the flush affects only its private view;
-the original conversation has a separate compaction step.
+a new user message interrupts it. Memory-file writes remain durable. The flush
+includes the completed turn. Any compaction inside the flush affects only its
+private view; the original conversation has a separate compaction step.
+
+When a provider rejects an oversized prompt, the reply owner also attempts this
+checkpoint once per turn before recovery compaction. It uses the active session
+model and the same context budget. This
+recovery checkpoint disables automatic SDK, provider-native, and overflow-recovery
+compaction: if the conversation does not fit, it fails and recovery continues. Gateway logs record completed,
+skipped, and failed checkpoint outcomes before compaction.
 
 Config (`agents.defaults.compaction.memoryFlush`), full reference at [/gateway/config-agents](/gateway/config-agents/heartbeat-compaction-and-streaming#agents-defaults-compaction):
 
 | Key                         | Default | Notes                                                                                                                                                  |
 | --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `enabled`                   | `true`  |                                                                                                                                                        |
-| `model`                     | unset   | exact provider/model override for the flush turn only, for example `ollama/qwen3:8b`                                                                   |
 | `softThresholdTokens`       | `4000`  | gap below the compaction threshold that triggers a flush                                                                                               |
 | `forceFlushTranscriptBytes` | `"2mb"` | force a flush once active transcript history reaches this estimated byte size (or string like `"2mb"`), even if token counters are stale; `0` disables |
 
-The host resolves the reserve, soft margin, transcript-byte guard, and optional
-model from this config and the active context window before it asks the selected
+The host resolves the reserve, soft margin, and transcript-byte guard
+from this config and the active context window before it asks the selected
 memory provider for flush content and persistence. Providers inherit those
 values unless they deliberately override an optional timing field in their
 plan. When `enabled` is `false`, the host skips the provider resolver. Without a
@@ -64,7 +73,7 @@ The following compaction check therefore accounts for that later transcript grow
 Notes:
 
 - The built-in prompt and system prompt include a `NO_REPLY` hint to suppress delivery.
-- When `model` is set, the flush turn uses that model without inheriting the active session's fallback chain, so local-only housekeeping does not silently fall back to a paid conversation model on failure.
+- The flush uses the active session model and its normal fallback chain. Use a local session model and local fallbacks to keep memory extraction local.
 - The flush runs once per compaction cycle (tracked in the session row).
 - The flush runs only for embedded OpenClaw sessions; CLI backends and heartbeat turns skip it.
 - Memory Core's file flush is skipped when the session workspace is read-only (`workspaceAccess: "ro"` or `"none"`). A tools-arm provider does not require writable workspace access.

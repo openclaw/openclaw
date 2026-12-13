@@ -1,106 +1,190 @@
+import { rm, symlink } from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
   FailoverError,
 } from "../../agents/failover/error.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
-  loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { captureAbortedPartial, deferAbortedPartialPersistence } from "./chat-aborted-partial.js";
+import { registerChatAbortController } from "../chat-abort.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
+import * as partial from "./chat-aborted-partial.js";
+import { createAbortTestRunState } from "./chat.abort.test-helpers.js";
+
+async function armStoppedRun(
+  sessionsDir: string,
+  completed: Promise<unknown>,
+  store?: { original: string; current: () => string; capturePhysical: boolean },
+) {
+  const scope = {
+    agentId: "main",
+    sessionKey: "agent:main:abort-partial",
+    sessionId: "abort-session",
+    storePath: store?.original ?? path.join(sessionsDir, "sessions.json"),
+  };
+  await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const cfg = { agents: { entries: { main: {} } } };
+  const getRuntimeConfig = () => (store ? { ...cfg, session: { store: store.current() } } : cfg);
+  const loaded = store?.capturePhysical
+    ? await loadGatewaySessionEntryReadOnlyInWorker({
+        cfg: getRuntimeConfig(),
+        key: scope.sessionKey,
+        agentId: scope.agentId,
+      })
+    : undefined;
+  const text = "Unvalidated partial";
+  const runId = "rejected-partial";
+  const registration = registerChatAbortController({
+    target: captureSessionTarget({
+      storeScope: loaded?.storePath ?? scope.storePath,
+      physicalStorePath: loaded && expectDefined(loaded.readSource, "original physical store").path,
+      sessionKey: scope.sessionKey,
+      agentId: scope.agentId,
+      incarnation: scope.sessionId,
+    }),
+    runId,
+    ...scope,
+    timeoutMs: 30_000,
+  });
+  const entry = expectDefined(registration.entry, "registered source");
+  const warn = vi.fn();
+  const broadcast = vi.fn();
+  const before = await loadTranscriptEvents(scope);
+  partial.armAbortedPartialFallback({
+    context: {
+      chatRunState: createAbortTestRunState([[runId, { buffer: text }]]),
+      trackExecution: trackAsyncWork,
+      logGateway: { ...createSubsystemLogger("test/abort-partial"), warn },
+      broadcast,
+      nodeSendToSession: vi.fn(),
+      agentRunSeq: new Map(),
+      getRuntimeConfig,
+    },
+    runId,
+    entry,
+    producer: { abortSignal: new AbortController().signal, completed },
+  });
+  const stop = () => registration.controller.abort(createAgentRunDirectAbortError("rpc"));
+  return { scope, text, runId, registration, entry, warn, broadcast, before, stop };
+}
 
 it.each([
-  {
-    name: "rejected partial",
-    code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
-    wrapped: false,
-    retained: false,
-  },
-  {
-    name: "wrapped rejected partial",
-    code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
-    wrapped: true,
-    retained: false,
-  },
-  { name: "unrelated format failure", code: undefined, wrapped: false, retained: true },
-])("honors the settled producer's $name", async ({ code, wrapped, retained }) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const scope = {
-      agentId: "main",
-      sessionKey: "agent:main:abort-partial",
-      sessionId: "abort-session",
-      storePath: path.join(state.sessionsDir(), "sessions.json"),
-    };
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const cfg = { agents: { entries: { main: {} } } };
+  ["rejected partial", CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE, false, false],
+  ["wrapped rejected partial", CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE, true, false],
+  ["unrelated format failure", undefined, false, true],
+] as const)("honors the settled producer's %s", (_name, code, wrapped, retained) =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const producer = createDeferred<unknown>();
-    let settlement: Promise<void> | undefined;
-    const text = "Buffered text is not validation evidence";
-    const snapshot = captureAbortedPartial({
-      ...scope,
-      runId: "rejected-partial",
-      text,
-      abortOrigin: "rpc",
-      session: {
-        ok: true,
-        value: {
-          cfg,
-          storePath: scope.storePath,
-          entry: loadSessionEntry(scope),
-          canonicalKey: scope.sessionKey,
-          agentId: scope.agentId,
-        },
-      },
-      resolveTerminalProducer: () => ({
-        sessionId: scope.sessionId,
-        sessionKey: scope.sessionKey,
-        handoff: (settle) => {
-          settlement = settle(producer.promise);
-          return true;
-        },
-      }),
-    });
-    const warn = vi.fn();
-    const before = await loadTranscriptEvents(scope);
+    const run = await armStoppedRun(state.sessionsDir(), producer.promise);
     try {
-      deferAbortedPartialPersistence(snapshot, {
-        trackExecution: trackAsyncWork,
-        logGateway: { ...createSubsystemLogger("test/abort-partial"), warn },
-        broadcast: vi.fn(),
-        nodeSendToSession: vi.fn(),
-        agentRunSeq: new Map(),
-        getRuntimeConfig: () => cfg,
-      });
-      expect(settlement).toBeDefined();
-      expect(await loadTranscriptEvents(scope)).toEqual(before);
+      run.stop();
+      const save = run.entry.adapter.abortedPartialSave;
+      expect(save).toBeDefined();
+      expect(await loadTranscriptEvents(run.scope)).toEqual(run.before);
       const failure = new FailoverError("Producer validation failed", { reason: "format", code });
       producer.resolve(
         wrapped ? new Error("Wrapped producer failure", { cause: failure }) : failure,
       );
-      await settlement;
-      const events = await loadTranscriptEvents(scope);
-      if (retained) {
-        expect(events).toContainEqual(
-          expect.objectContaining({
-            message: expect.objectContaining({
-              role: "assistant",
-              content: [{ type: "text", text }],
-            }),
-          }),
-        );
-      } else {
-        expect(events).toEqual(before);
-      }
-      expect(warn).not.toHaveBeenCalled();
+      await save;
+      const message = expect.objectContaining({
+        role: "assistant",
+        openclawDisplayContent: [{ type: "text", text: run.text }],
+      });
+      expect(await loadTranscriptEvents(run.scope)).toEqual(
+        retained ? expect.arrayContaining([expect.objectContaining({ message })]) : run.before,
+      );
+      expect(run.warn).not.toHaveBeenCalled();
     } finally {
       producer.resolve(undefined);
-      await settlement;
+      await run.entry.adapter.abortedPartialSave;
+      run.registration.cleanup();
     }
-  });
-});
+  }),
+);
+
+it("reports the partial as unsaved when the producer's completion rejects", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const producer = createDeferred<unknown>();
+    const run = await armStoppedRun(state.sessionsDir(), producer.promise);
+    try {
+      run.stop();
+      producer.reject(new Error("Producer settlement failed"));
+      await expect(run.entry.adapter.abortedPartialSave).resolves.toBe(
+        partial.ABORTED_PARTIAL_PERSISTENCE_WARNING,
+      );
+      expect(run.broadcast).toHaveBeenCalledWith(
+        "chat",
+        expect.objectContaining({
+          runId: run.runId,
+          state: "error",
+          stopReason: "aborted-partial-persistence-failed",
+        }),
+        expect.anything(),
+      );
+      expect(run.warn).toHaveBeenCalledWith(expect.stringContaining("Producer settlement failed"));
+      expect(await loadTranscriptEvents(run.scope)).toEqual(run.before);
+    } finally {
+      run.registration.cleanup();
+    }
+  }));
+
+it.each(["logical", "physical"] as const)(
+  "does not save a stopped reply after a %s store switch with the same session ID",
+  (change) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const original = state.statePath("original", "catalog.sqlite");
+      const replacement = state.statePath("replacement", "catalog.sqlite");
+      const alias = state.statePath("selected");
+      const physicalOnly = change === "physical";
+      let selected = physicalOnly ? path.join(alias, "catalog.sqlite") : original;
+      if (physicalOnly) {
+        await symlink(path.dirname(original), alias, "junction");
+      }
+      const producer = createDeferred<unknown>();
+      const run = await armStoppedRun(state.sessionsDir(), producer.promise, {
+        original,
+        current: () => selected,
+        capturePhysical: physicalOnly,
+      });
+      try {
+        const replacementScope = { ...run.scope, storePath: replacement };
+        await replaceSessionEntry(replacementScope, {
+          sessionId: run.scope.sessionId,
+          updatedAt: 1,
+        });
+        const before = await loadTranscriptEvents(replacementScope);
+        if (physicalOnly) {
+          await rm(alias);
+          await symlink(path.dirname(replacement), alias, "junction");
+        } else {
+          selected = replacement;
+        }
+
+        run.stop();
+        producer.resolve(undefined);
+        const saveWarning = await run.entry.adapter.abortedPartialSave;
+        expect(await loadTranscriptEvents(replacementScope)).toEqual(before);
+        expect(await loadTranscriptEvents(run.scope)).toEqual(run.before);
+        expect(saveWarning).toBe(partial.ABORTED_PARTIAL_PERSISTENCE_WARNING);
+        expect(run.broadcast).toHaveBeenCalledWith(
+          "chat",
+          expect.objectContaining({ stopReason: "aborted-partial-persistence-failed" }),
+          expect.anything(),
+        );
+      } finally {
+        producer.resolve(undefined);
+        await run.entry.adapter.abortedPartialSave;
+        run.registration.cleanup();
+      }
+    }),
+);

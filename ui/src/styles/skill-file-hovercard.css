@@ -1,19 +1,10 @@
 .skill-file-hovercard {
-  position: fixed;
-  inset: auto;
-  z-index: 1990;
   display: flex;
   flex-direction: column;
   width: min(480px, calc(100vw - 24px));
   max-height: min(410px, calc(100dvh - 24px));
   padding: 0;
-  margin: 0;
   overflow: hidden;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-lg);
-  color: var(--text);
   font-size: 12px;
 }
 
@@ -85,7 +76,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   background: var(--bg);
-  scrollbar-width: thin;
+  --scrollbar-size: var(--scrollbar-size-compact);
 }
 
 .skill-file-hovercard__line {

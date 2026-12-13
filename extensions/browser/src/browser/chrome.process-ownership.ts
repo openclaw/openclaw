@@ -9,17 +9,26 @@ import type { ResolvedBrowserProfile } from "./config.js";
 const TCP_LISTEN_STATE_HEX = "0A";
 
 function readLinuxProcessArgv(pid: number): string[] | null {
-  let cmdline: Buffer;
   try {
-    cmdline = fs.readFileSync(`/proc/${pid}/cmdline`);
+    const argv = fs
+      .readFileSync(`/proc/${pid}/cmdline`)
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean);
+    const [title] = argv;
+    // Chromium rewrites argv as one title. Only split its managed launch prefix
+    // when the title names the kernel-reported executable; leave real argv intact.
+    if (argv.length === 1 && title?.includes(" --remote-debugging-port=")) {
+      const executable = fs.readlinkSync(`/proc/${pid}/exe`);
+      if (!title.startsWith(`${executable} --remote-debugging-port=`)) {
+        return null;
+      }
+      return [executable, ...title.slice(executable.length + 1).split(/ (?=--)/)];
+    }
+    return argv.length > 0 ? argv : null;
   } catch {
     return null;
   }
-  const argv = cmdline
-    .toString("utf8")
-    .split("\0")
-    .filter((arg) => arg.length > 0);
-  return argv.length > 0 ? argv : null;
 }
 
 function readPsCommandLine(pid: number): string | null {
@@ -76,23 +85,6 @@ export function processCommandHasFlag(
   // macOS ps flattens argv; a sibling path or a duplicate flag is not ownership proof.
   const values = processCommandFlagValues(command, name);
   return values.length === 1 && values[0] === value;
-}
-
-function commandLineMatchesManagedChrome(params: {
-  command: { argv: string[] | null; text: string };
-  exe: BrowserExecutable;
-  profile: ResolvedBrowserProfile;
-  userDataDir: string;
-}): boolean {
-  return (
-    isChromeExecutableFamilyMatch(params.command.text, params.exe) &&
-    processCommandHasFlag(
-      params.command,
-      "remote-debugging-port",
-      String(params.profile.cdpPort),
-    ) &&
-    processCommandHasFlag(params.command, "user-data-dir", params.userDataDir)
-  );
 }
 
 function parseLinuxTcpListenInodesForPort(table: string, port: number): Set<string> {
@@ -245,7 +237,8 @@ function readHeadlessShellProfilePids(userDataDir: string): number[] | null {
       const output = execFileSync("ps", ["-axww", "-o", "pid=,command="], {
         encoding: "utf8",
         timeout: 1000,
-        maxBuffer: 1024 * 1024,
+        // Match the browser MCP census budget for a host-wide argument listing.
+        maxBuffer: 4 * 1024 * 1024,
       });
       for (const line of output.split(/\r?\n/)) {
         const match = /^\s*(\d+)\s+(.+)$/.exec(line);
@@ -295,12 +288,11 @@ export function readOwnedManagedChromeIdentity(params: {
   if (
     !command ||
     (params.headlessShellOnly && !headlessShellExecutable(command)) ||
-    !commandLineMatchesManagedChrome({
-      command,
-      exe: params.exe,
-      profile: params.profile,
-      userDataDir: params.userDataDir,
-    })
+    !(
+      isChromeExecutableFamilyMatch(command.argv?.[0] ?? command.text, params.exe) &&
+      processCommandHasFlag(command, "remote-debugging-port", String(params.profile.cdpPort)) &&
+      processCommandHasFlag(command, "user-data-dir", params.userDataDir)
+    )
   ) {
     return null;
   }

@@ -1,15 +1,16 @@
 import type { LlmRuntime } from "@openclaw/ai";
 import { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
-import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
+import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
 import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
 import { hasNonEmptyString as hasResolvedRuntimeApiKey } from "@openclaw/normalization-core/string-coerce";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { admitProviderRateLimitStream } from "../../llm/provider-rate-limit-stream.js";
-import "../ai-transport-runtime-host.js";
+import { getProviderRequestAuth } from "../../plugins/provider-auth-authority.js";
+import type { ProviderCreateStreamFnContext } from "../../plugins/provider-transport.types.js";
+import { configureAiTransportRuntimeHost } from "../ai-transport-runtime-host.js";
 import { createAnthropicVertexStreamFnForModel } from "../anthropic-vertex-stream.js";
 import type { StreamFn } from "../runtime/index.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
-import { wrapStreamFnWithSessionFork, type EmbeddedSessionForkIdentity } from "./session-fork.js";
 
 const embeddedAgentBaseStreamFnCache = new WeakMap<object, StreamFn | undefined>();
 
@@ -80,7 +81,6 @@ type EmbeddedAgentStreamParams = EmbeddedStreamRuntimeOwner & {
   authProfileId?: string;
   authStorage?: { getApiKey(provider: string): Promise<string | undefined> };
   assertCurrent?: () => void;
-  sessionFork?: EmbeddedSessionForkIdentity;
 };
 
 export function resolveEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
@@ -102,6 +102,7 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   /** Attaches the run credential when the selected transport sends it. */
   wrapApiKey: (streamFn: StreamFn) => StreamFn;
 } {
+  configureAiTransportRuntimeHost();
   const llmRuntime = params.llmRuntime ?? getStreamLlmRuntime(params.currentStreamFn);
   if (!llmRuntime) {
     throw new Error("Embedded stream has no lifecycle runtime owner.");
@@ -111,13 +112,14 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     authProfileId: params.authProfileId,
     promptCacheKey: params.promptCacheKey,
     assertCurrent: params.assertCurrent,
-    sessionFork: params.sessionFork,
   };
+  const requestAuth = getProviderRequestAuth(params.model);
   const wrapRunApiKey = (streamFn: StreamFn) =>
     wrapEmbeddedAgentStreamApiKey(streamFn, {
       providerId: params.model.provider,
       resolvedApiKey: params.resolvedApiKey,
       authStorage: params.authStorage,
+      requestAuth,
       assertCurrent: params.assertCurrent,
     });
   const wrapCredentialedStream = (
@@ -131,17 +133,9 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   });
   // Vertex and session-owned streams resolve their own auth.
   const keepStreamAuth = (streamFn: StreamFn) => streamFn;
-  const stripCacheBoundary = (context: Parameters<StreamFn>[1]) =>
-    context.systemPrompt
-      ? { ...context, systemPrompt: stripSystemPromptCacheBoundary(context.systemPrompt) }
-      : context;
   if (params.providerStreamFn) {
     // Provider stream creation owns the plugin's cache-boundary capability.
-    return wrapCredentialedStream(
-      params.providerStreamFn,
-      { ...wrapOptions, sessionFork: undefined },
-      "provider",
-    );
+    return wrapCredentialedStream(params.providerStreamFn, wrapOptions, "provider");
   }
 
   const currentStreamFn = params.currentStreamFn ?? llmRuntime.streamSimple;
@@ -170,7 +164,11 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   ) {
     return wrapCredentialedStream(
       currentStreamFn,
-      { ...wrapOptions, sessionId: params.sessionId, transformContext: stripCacheBoundary },
+      {
+        ...wrapOptions,
+        sessionId: params.sessionId,
+        transformContext: createSystemPromptCacheBoundaryStripper(),
+      },
       "openclaw-native-codex-responses",
     );
   }
@@ -201,13 +199,12 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   const promptCacheKey = params.promptCacheKey?.trim();
   return {
     streamFn:
-      !promptCacheKey && !params.signal && !params.assertCurrent && !params.sessionFork
+      !promptCacheKey && !params.signal && !params.assertCurrent
         ? currentStreamFn
         : wrapEmbeddedAgentStreamFn(currentStreamFn, {
             runSignal: params.signal,
             promptCacheKey,
             assertCurrent: params.assertCurrent,
-            sessionFork: params.sessionFork,
           }),
     strategy: isDefault ? "stream-simple" : "session-custom",
     wrapApiKey: keepStreamAuth,
@@ -219,9 +216,9 @@ function composeRunSignal(callerSignal: AbortSignal, runSignal: AbortSignal): Ab
   const composedSignal = AbortSignal.any([callerSignal, runSignal]);
   // The activity registry owns this bridge weakly; an abort listener on either
   // reusable source would retain its composite after a successful request.
-  onLlmRequestActivity(composedSignal, (progress) => {
+  onLlmRequestActivity(composedSignal, (...activity) => {
     if (!composedSignal.aborted) {
-      notifyLlmRequestActivity(callerSignal, progress);
+      notifyLlmRequestActivity(callerSignal, ...activity);
     }
   });
   return composedSignal;
@@ -236,14 +233,10 @@ function wrapEmbeddedAgentStreamFn(
     promptCacheKey?: string;
     transformContext?: (context: Parameters<StreamFn>[1]) => Parameters<StreamFn>[1];
     assertCurrent?: () => void;
-    sessionFork?: EmbeddedSessionForkIdentity;
   },
 ): StreamFn {
   const transformContext =
     params.transformContext ?? ((context: Parameters<StreamFn>[1]) => context);
-  const transport = params.sessionFork
-    ? wrapStreamFnWithSessionFork(inner, params.sessionFork)
-    : inner;
   const mergeRunSignal = (options: Parameters<StreamFn>[2]) => {
     const embeddedOptions = options as EmbeddedStreamOptions | undefined;
     const callerSignal = embeddedOptions?.signal;
@@ -270,7 +263,7 @@ function wrapEmbeddedAgentStreamFn(
     return admitProviderRateLimitStream(
       m,
       mergedOptions,
-      (admittedOptions) => transport(m, transformContext(context), admittedOptions),
+      (admittedOptions) => inner(m, transformContext(context), admittedOptions),
       params.assertCurrent,
     );
   };
@@ -283,21 +276,30 @@ function wrapEmbeddedAgentStreamApiKey(
     providerId: string;
     resolvedApiKey?: string;
     authStorage?: { getApiKey(provider: string): Promise<string | undefined> };
+    requestAuth?: ProviderCreateStreamFnContext["requestAuth"];
     assertCurrent?: () => void;
   },
 ): StreamFn {
-  if (!params.authStorage && !params.resolvedApiKey) {
+  if (!params.authStorage && !params.resolvedApiKey && !params.requestAuth) {
     return inner;
   }
-  const { authStorage, providerId, resolvedApiKey } = params;
+  const { authStorage, providerId, resolvedApiKey, requestAuth } = params;
   return async (m, context, options) => {
     params.assertCurrent?.();
-    const apiKey = await resolveEmbeddedAgentApiKey({
-      provider: providerId,
-      resolvedApiKey,
-      authStorage,
-    });
-    params.assertCurrent?.();
+    let apiKey: string | undefined;
+    if (requestAuth) {
+      const currentAuth = await requestAuth.resolve({ signal: options?.signal });
+      params.assertCurrent?.();
+      currentAuth.assertCurrent();
+      apiKey = currentAuth.apiKey;
+    } else {
+      apiKey = await resolveEmbeddedAgentApiKey({
+        provider: providerId,
+        resolvedApiKey,
+        authStorage,
+      });
+      params.assertCurrent?.();
+    }
     return inner(m, context, { ...options, apiKey: apiKey ?? options?.apiKey });
   };
 }

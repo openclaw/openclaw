@@ -1,6 +1,6 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { summarizeMcpServers } from "../../lib/config/mcp-servers.ts";
-import { validateCronForm } from "../../lib/cron/index.ts";
+import { validateCronForm } from "../../lib/cron/form.ts";
 import type { CronState } from "../../lib/cron/types.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
@@ -34,40 +34,6 @@ export function createCronEventEditor(deps: CronEventEditorDependencies) {
     );
   }
 
-  function view(): CronEventSourceView {
-    const cron = deps.currentCronState();
-    const canDiscover = available();
-    const active =
-      Boolean(cron.cronCreateOpen || cron.cronEditingJob) &&
-      cron.cronForm.scheduleKind === "event" &&
-      cron.cronForm.eventSource === "mcp-events" &&
-      deps.isConnected() &&
-      canDiscover;
-    return {
-      available: canDiscover,
-      servers: active
-        ? (
-            summarizeMcpServers(
-              deps.context().runtimeConfig.state.configSnapshot?.config ?? null,
-            ) ?? []
-          )
-            .filter((server) => server.enabled)
-            .map((server) => server.name)
-        : [],
-      loading: source.loading,
-      error: source.error,
-      events: source.events,
-      subscriptions: source.subscriptions,
-      statusError: source.statusError,
-      onRefresh: () => {
-        deps.currentCronState().cronFieldErrors = validateCronForm(
-          deps.currentCronState().cronForm,
-        );
-        sync(true);
-      },
-    };
-  }
-
   function sync(force = false) {
     const cron = deps.currentCronState();
     const form = cron.cronForm;
@@ -89,6 +55,7 @@ export function createCronEventEditor(deps: CronEventEditorDependencies) {
     const jobRevision = editingJob?.configRevision;
     const jobEnabled = editingJob?.enabled;
     const key = JSON.stringify([
+      connection.epoch,
       agentId,
       serverName,
       editingJob?.id,
@@ -96,12 +63,17 @@ export function createCronEventEditor(deps: CronEventEditorDependencies) {
       sourceIdentity,
       jobEnabled,
     ]);
-    if (!force && key === scopeKey) {
+    if (key !== scopeKey) {
+      source.reset();
+      scopeKey = key;
+    } else if (!force) {
       return;
     }
-    scopeKey = key;
     if (deps.canManage()) {
-      void deps.context().runtimeConfig.ensureLoaded();
+      const config = deps.context().runtimeConfig;
+      void (force && !config.state.configSnapshot && config.state.lastError
+        ? config.refresh()
+        : config.ensureLoaded());
     }
     void source.load({
       client: connection.client,
@@ -133,8 +105,33 @@ export function createCronEventEditor(deps: CronEventEditorDependencies) {
   return {
     reset,
     sync,
-    get view() {
-      return view();
+    get view(): CronEventSourceView {
+      const cron = deps.currentCronState();
+      const canDiscover = available();
+      const active =
+        Boolean(cron.cronCreateOpen || cron.cronEditingJob) &&
+        cron.cronForm.scheduleKind === "event" &&
+        cron.cronForm.eventSource === "mcp-events" &&
+        deps.isConnected() &&
+        canDiscover;
+      const config = active ? deps.context().runtimeConfig.state : null;
+      const servers = summarizeMcpServers(config?.configSnapshot?.config ?? null);
+      return {
+        available: canDiscover,
+        servers: servers?.filter((server) => server.enabled).map((server) => server.name) ?? null,
+        serversError: servers === null ? (config?.lastError ?? null) : null,
+        loading: source.loading,
+        error: source.error,
+        events: source.events,
+        subscriptions: source.subscriptions,
+        statusError: source.statusError,
+        onRefresh: () => {
+          deps.currentCronState().cronFieldErrors = validateCronForm(
+            deps.currentCronState().cronForm,
+          );
+          sync(true);
+        },
+      };
     },
   };
 }

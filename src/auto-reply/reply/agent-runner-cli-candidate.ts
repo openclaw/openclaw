@@ -1,3 +1,4 @@
+import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -9,15 +10,20 @@ import {
   settleCliSessionResult,
 } from "../../agents/cli-session-store.js";
 import { shouldClearFailedCliSessionBinding } from "../../agents/cli-session.js";
-import { resolveDelegationCapability } from "../../agents/delegation-capability.js";
+import {
+  isFallbackAttempt,
+  resolveDelegationCapability,
+} from "../../agents/delegation-capability.js";
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
-import type { CompactionAccountingTarget } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../../agents/media-generation-activity.js";
-import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { findModelByNativeAlias, findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { assertParticipationRuntime } from "../../agents/participation-ceiling.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
@@ -34,22 +40,30 @@ import {
   buildFallbackCandidateTurnParams,
   buildReplyRunStateParams,
   resolveRunModelHasVision,
+  resolveReplyScheduledToolPolicy,
 } from "./agent-runner-run-params.js";
 import { buildReplyRouteThreadingToolContext } from "./agent-runner-utils.js";
 import { prepareCliReplyPayload } from "./cli-reply-payload.js";
-import { shouldBridgeCliPreambleEvents } from "./get-reply.types.js";
+import {
+  createCompactionNoticePayload,
+  deliverCompactionNoticePayload,
+  shouldNotifyUserAboutCompaction,
+} from "./compaction-notice.js";
+import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
+import { readSourceReplyDeliveryRuntime } from "./source-reply-delivery-runtime.js";
 
 export async function runCliFallbackCandidate(
   params: AgentFallbackCandidateCommonParams & {
     cliExecutionProvider: string;
     lifecycleGeneration: string;
-    onSessionWriter: (writer: CompactionAccountingTarget) => void;
+    onCompactionAccounting: (fact: CompactionAccountingFact) => void;
   },
 ): ReturnType<typeof runCliAgentWithLifecycle> {
+  assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const turn = params.turn;
   const onPreparedBlockReply = turn.opts?.onPreparedBlockReply;
   const onNativeBlockReply: NonNullable<typeof turn.opts>["onBlockReply"] =
@@ -57,12 +71,29 @@ export async function runCliFallbackCandidate(
     (onPreparedBlockReply
       ? (payload, context) => deliverPreparedBlockReply({ onPreparedBlockReply }, payload, context)
       : undefined);
+  const sendCompactionNotice = async (phase: "start" | "end" | "incomplete") => {
+    if (!shouldNotifyUserAboutCompaction(params.runtimeConfig)) {
+      return;
+    }
+    await deliverCompactionNoticePayload(
+      createCompactionNoticePayload({
+        phase,
+        currentMessageId: turn.sessionCtx.MessageSidFull ?? turn.sessionCtx.MessageSid,
+        applyReplyToMode: turn.applyReplyToMode,
+      }),
+      turn.opts?.onBlockReply ?? turn.onCompactionNoticePayload,
+      phase,
+    );
+  };
   const expectedLifecycleRevision = turn.getActiveSessionEntry()?.lifecycleRevision;
-  const selectedModelEntry = findModelInCatalog(
+  const nativeAliasEntry = findModelByNativeAlias(
     params.candidateRun.thinkingCatalog ?? [],
-    params.provider,
+    params.cliExecutionProvider,
     params.model,
   );
+  const selectedModelEntry =
+    findModelInCatalog(params.candidateRun.thinkingCatalog ?? [], params.provider, params.model) ??
+    nativeAliasEntry;
   const modelHasVision = await resolveRunModelHasVision({
     run: params.candidateRun,
     provider: params.provider,
@@ -82,6 +113,7 @@ export async function runCliFallbackCandidate(
   const lifecycleBackstop = createAgentLifecycleTerminalBackstop({
     runId: params.runId,
     sessionKey: turn.sessionKey,
+    onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
     startedAt: cliLifecycleStartedAt,
     getLifecycleGeneration: () => params.lifecycleGeneration,
     resolveTerminationFields: (error) =>
@@ -146,7 +178,7 @@ export async function runCliFallbackCandidate(
     }
   };
   const bridgeCliPreambleProgress =
-    Boolean(turn.opts?.onItemEvent) && shouldBridgeCliPreambleEvents(turn.opts);
+    Boolean(turn.opts?.onItemEvent) && shouldBridgePreambleEvents(turn.opts);
   const bridgeCliDurableCommentary =
     Boolean(params.presentation.blockReplyHandler) &&
     (turn.blockStreamingEnabled || turn.opts?.commentaryPayloadsEnabled === true);
@@ -176,12 +208,15 @@ export async function runCliFallbackCandidate(
         readMode: "read-only",
         getSessionEntry: () => turn.getActiveSessionEntry(),
         classifyResult: params.classifyResult,
+        onCompactionAccounting: params.onCompactionAccounting,
       },
       async ({
         sessionEntry: initialSessionEntry,
+        publishContext,
         cliSessionBinding,
         assertSettlementCurrent,
         settleResult,
+        persistStoppedFirstSession,
       }) => {
         let sessionEntry = initialSessionEntry;
         const clearCliBinding = () =>
@@ -196,14 +231,22 @@ export async function runCliFallbackCandidate(
             storePath: turn.storePath,
             activeSessionEntry: sessionEntry,
           });
-        // The CLI owner must see explicit pins before provider scoping can discard them.
+        // Only a session pin follows the conversation into another provider's CLI, where the
+        // CLI owner rejects it. A configured model account stays with that model's provider.
+        const sessionPinned =
+          params.candidateRun.authProfileId?.trim() === sessionEntry?.authProfileOverride?.trim() &&
+          resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
         const authProfileId = allowCliAuthProfileForwarding
           ? await resolveCliExecutionAuthProfileId({
               cliExecutionProvider: params.cliExecutionProvider,
               authProfileProvider: params.provider,
               config: params.runtimeConfig,
               agentDir: params.candidateRun.agentDir,
-              selected: params.candidateRun,
+              selected: sessionPinned
+                ? params.candidateRun
+                : resolveRunAuthProfile(params.candidateRun, params.provider, {
+                    config: params.runtimeConfig,
+                  }),
               sessionBinding: cliSessionBinding,
             })
           : resolveRunAuthProfile(params.candidateRun, params.cliExecutionProvider, {
@@ -243,6 +286,9 @@ export async function runCliFallbackCandidate(
           lifecycleGeneration: params.lifecycleGeneration,
           startedAt: cliLifecycleStartedAt,
           onAgentRunStart: params.notifyAgentRunStart,
+          deferLifecycleStartUntilExecution: turn.followupRun.run.scheduledAutomation
+            ? true
+            : undefined,
           suppressAssistantBridge: turn.followupRun.run.silentExpected,
           onActivity: () => turn.replyOperation?.recordActivity(),
           onErrorBeforeLifecycle:
@@ -275,8 +321,14 @@ export async function runCliFallbackCandidate(
           onReasoningText: createCliReasoningStreamBridge(turn.opts?.onReasoningStream),
           onPlanUpdate: turn.opts?.onPlanUpdate,
           onReasoningProgress: (payload) => turn.opts?.onReasoningProgress?.(payload),
-          onCompactionStart: turn.opts?.onCompactionStart,
-          onCompactionEnd: turn.opts?.onCompactionEnd,
+          onCompactionStart: async () => {
+            await turn.opts?.onCompactionStart?.();
+            await sendCompactionNotice("start");
+          },
+          onCompactionEnd: async (event) => {
+            await turn.opts?.onCompactionEnd?.(event);
+            await sendCompactionNotice(event?.completed === true ? "end" : "incomplete");
+          },
           onToolEvent: async (payload) => {
             const summaryPromise = cliToolSummaryTracker.noteToolEvent(payload);
             if (payload.phase === "result") {
@@ -350,9 +402,23 @@ export async function runCliFallbackCandidate(
               : undefined,
           runParams: {
             ...buildFallbackCandidateTurnParams(params),
+            ...readSourceReplyDeliveryRuntime(params.turn.followupRun.run)?.projectSessionPrompt(
+              {
+                extraSystemPrompt: params.turn.followupRun.run.extraSystemPrompt,
+                extraSystemPromptTurnContext:
+                  params.turn.followupRun.run.extraSystemPromptTurnContext,
+              },
+              params.turn.followupRun.run.cliSessionBindingFacts?.sourceReplyDeliveryMode,
+            ),
             ...buildReplyRunStateParams(turn.followupRun.run),
             diagnosticOwner,
+            publishContext,
             sessionId: turn.followupRun.run.sessionId,
+            // The stranded-reply retry keeps the human turn's provenance and authority; only
+            // its native input is host-generated, so the CLI must not save it as user text.
+            ...(turn.followupRun.strandedReplyRetry === true
+              ? { promptOrigin: "host" as const }
+              : {}),
             sessionKey,
             sessionTarget,
             sessionEntry,
@@ -363,26 +429,33 @@ export async function runCliFallbackCandidate(
             runtimePolicySessionKey:
               turn.followupRun.run.runtimePolicySessionKey ?? turn.runtimePolicySessionKey,
             agentId: turn.followupRun.run.agentId,
+            jobId: turn.followupRun.run.scheduledAutomation?.job.id,
+            onExecutionStarted: turn.followupRun.run.scheduledAutomation
+              ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
+              : undefined,
+            scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
+            // Room events suppress assistant text, not the measured cost of the turn.
             persistAssistantTranscript:
-              turn.followupRun.currentInboundEventKind !== "room_event" &&
+              turn.followupRun.currentInboundEventKind === "room_event" ||
               turn.followupRun.run.suppressTranscriptOnlyAssistantPersistence !== true,
             storePath: turn.storePath,
-            // Candidate zero is the primary attempt; later candidates are
-            // fallbacks. Carry the runner-owned fact instead of inferring from
-            // this shared dispatch path, or primary CLI runs lose delegation.
+            // Carry the runner-owned facts instead of inferring from this shared
+            // dispatch path, or primary CLI runs lose delegation.
             ...buildCliMcpDelegationCapabilityBinding(
               resolveDelegationCapability({
-                fallbackActive: params.isFallbackRetry,
+                fallbackActive: isFallbackAttempt(params),
                 inputProvenance: turn.followupRun.run.inputProvenance,
                 disableTools: turn.opts?.disableTools,
                 toolsAllow: turn.opts?.toolsAllow,
               }),
             ),
             modelProvider: params.provider,
+            cyberAccessProgram: params.candidateRun.cyberAccessProgram,
             requesterModel: { provider: params.provider, model: params.model },
             modelHasVision,
             modelContextWindow: selectedModelEntry?.contextWindow,
+            ...(nativeAliasEntry ? { nativeModelId: nativeAliasEntry.id } : {}),
             modelContextTokens: selectedModelEntry?.contextTokens,
             contextWindow: sessionEntry?.contextWindow,
             provider: params.cliExecutionProvider,
@@ -401,6 +474,20 @@ export async function runCliFallbackCandidate(
             cliSessionBinding,
             forkCliSessionOnResume,
             ...forkRunParams,
+            // Room events and preserved provenance never publish a new native session.
+            ...(turn.followupRun.currentInboundEventKind === "room_event" ||
+            shouldPreserveUserFacingSessionStateForInputProvenance(
+              turn.followupRun.run.inputProvenance,
+            )
+              ? {}
+              : {
+                  persistStoppedFirstCliSession: (binding) =>
+                    persistStoppedFirstSession({
+                      binding,
+                      expectedSession: sessionEntry,
+                      sessionStore: turn.activeSessionStore,
+                    }),
+                }),
             authProfileId,
             mediaImageLayout: params.currentTurnImages.mediaImageLayout,
             messageChannel: turn.followupRun.originatingChannel,
@@ -430,14 +517,6 @@ export async function runCliFallbackCandidate(
             onExecutionPhase: params.signalExecutionPhaseForTyping,
           },
         });
-        if (sessionTarget && sessionEntry) {
-          // History preparation publishes its committed writer into this candidate's detached row.
-          params.onSessionWriter({
-            ...sessionTarget,
-            lifecycleRevision: sessionEntry.lifecycleRevision,
-            activeWriterRunId: sessionEntry.activeWriterRunId,
-          });
-        }
         if (droppedCliSessionReplacement) {
           // The room-event transform removed native continuity; only its guarded
           // invalidation remains, and failure must retain the returned turn.

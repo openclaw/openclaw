@@ -38,29 +38,13 @@ function renderMiddle(lines: string[], maxChars: number) {
 }
 
 describe("buildBootstrapContextFiles", () => {
-  it.each([1500, 3000])("keeps seeded workspace safety guidance within %i chars", (maxChars) => {
+  it("serves the seeded AGENTS.md whole, without truncation, within 1500 chars", () => {
     const template = fs.readFileSync(
       new URL("../../docs/reference/templates/AGENTS.md", import.meta.url),
       "utf-8",
     );
     const content = extractFrontmatterBlock(template)?.body.trimStart() ?? template;
-    const injected = renderFile({ content }, { maxChars });
-    expect(injected?.length).toBeLessThanOrEqual(maxChars);
-    for (const instruction of [
-      "Don't share private data with people or services the user didn't ask for.",
-      "Confirm destructive or irreversible actions the user didn't ask for.",
-      "Before changing config or schedulers (crontab, systemd units, nginx configs, shell rc files), inspect existing state first and preserve/merge by default.",
-      "Prefer `trash` over `rm` - recoverable beats gone forever.",
-      ...(maxChars === 3000
-        ? [
-            "**Do freely:** anything the user asked for, including sending messages, emails, or posts on their behalf; read files, explore, organize, learn; search the web, check calendars; work within this workspace.",
-            "**Ask first:** public or outbound actions the user did not request.",
-            "Recommend paid services only with explicit spend approval.",
-          ]
-        : []),
-    ]) {
-      expect(injected).toContain(instruction);
-    }
+    expect(renderFile({ content }, { maxChars: 1500 })).toBe(content.trimEnd());
   });
 
   it("skips empty or whitespace-only content", () => {
@@ -68,20 +52,16 @@ describe("buildBootstrapContextFiles", () => {
   });
   it("truncates large bootstrap content with a warning and bounded head/tail", () => {
     const content = `HEAD-${"a".repeat(600)}${"b".repeat(300)}-TAIL`;
-    const warnings: string[] = [];
-    const result = renderFile(
-      { name: "SOUL.md", content },
-      {
-        maxChars: 200,
-        warn: (message) => warnings.push(message),
-      },
-    );
+    const warn = vi.fn();
+    const result = renderFile({ name: "SOUL.md", content }, { maxChars: 200, warn });
     expect(result).toHaveLength(199);
     expect(result).toContain("[...truncated, read SOUL.md for full content...]");
     expect(result).toContain("kept 75+25 chars");
     expect(result?.startsWith(content.slice(0, 75))).toBe(true);
     expect(result?.endsWith(content.slice(-25))).toBe(true);
-    expect(warnings).toEqual([expect.stringMatching(/SOUL\.md.*limit 200/)]);
+    expect(warn.mock.calls.map(([message]) => message)).toEqual([
+      expect.stringMatching(/SOUL\.md.*limit 200/),
+    ]);
   });
   it("warns once per path, content revision, and effective limit across context builds", () => {
     const file = makeFile({ path: "/warning-revisions/AGENTS.md", content: "a".repeat(1000) });

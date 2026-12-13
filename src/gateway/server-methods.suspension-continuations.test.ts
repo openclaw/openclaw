@@ -2,6 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import {
+  prepareGatewaySuspend,
+  resetGatewaySuspendCoordinatorForLifecycleRestart,
+} from "../infra/gateway-suspend-coordinator.js";
 import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND } from "../infra/node-commands.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../infra/node-runner-inventory.js";
 import {
@@ -24,7 +28,7 @@ import { createGatewayMethodRegistry } from "./methods/registry.js";
 import { createNodeRegistryRuntime, updateNodeRunnerInventory } from "./node-registry-private.js";
 import { NodeRegistry } from "./node-registry.js";
 import { QuestionManager } from "./question-manager.js";
-import { handleGatewayRequest } from "./server-methods.js";
+import { dispatchAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { expectRejected } from "./server-methods.request-gate.test-support.js";
 import { handleNodeInvokeProgress } from "./server-methods/nodes.handlers.invoke-progress.js";
 import { handleNodeInvokeResult } from "./server-methods/nodes.handlers.invoke-result.js";
@@ -36,12 +40,24 @@ afterEach(async () => {
   try {
     await Promise.all(managerCleanups.splice(0).map(async (close) => await close()));
   } finally {
+    resetGatewaySuspendCoordinatorForLifecycleRestart();
     resetGatewayWorkAdmission();
   }
 });
 
-function closeAdmission(mode: "suspension" | "restart signal" | "restart drain" | "direct close") {
-  if (mode === "restart signal") {
+function closeAdmission(
+  mode: "suspension" | "prepared drain" | "restart signal" | "restart drain" | "direct close",
+) {
+  if (mode === "prepared drain") {
+    expect(
+      prepareGatewaySuspend({
+        requestId: "pending-completion",
+        drain: true,
+        pauseScheduling: () => {},
+        resumeScheduling: () => {},
+      }),
+    ).toMatchObject({ status: "ready", activeCount: 1, writeCustody: [] });
+  } else if (mode === "restart signal") {
     expect(beginGatewayRestartSignalAdmission()).not.toBeNull();
   } else if (mode === "restart drain") {
     markGatewayRestartDraining();
@@ -98,30 +114,25 @@ function bindDispatch(
   client: GatewayWsClient,
   admission?: "continuation",
 ) {
-  return async (
-    method: string,
-    requestParams: Record<string, unknown>,
-    handler: GatewayRequestHandler,
-  ) => {
-    const respond = vi.fn();
-    await handleGatewayRequest({
-      req: { type: "req", id: `request-${method}`, method, params: requestParams },
-      respond,
-      client,
-      context,
-      admission,
-      isWebchatConnect: () => false,
-      methodRegistry: createGatewayMethodRegistry([
-        createPluginGatewayMethodDescriptor({
-          pluginId: "suspension-continuation-proof",
-          name: method,
-          handler,
-          scope: "operator.admin",
-        }),
-      ]),
-    });
-    return respond;
-  };
+  return (method: string, requestParams: Record<string, unknown>, handler: GatewayRequestHandler) =>
+    dispatchAuthorizationRequest(
+      method,
+      requestParams,
+      {
+        client,
+        context,
+        admission,
+        methodRegistry: createGatewayMethodRegistry([
+          createPluginGatewayMethodDescriptor({
+            pluginId: "suspension-continuation-proof",
+            name: method,
+            handler,
+            scope: "operator.admin",
+          }),
+        ]),
+      },
+      `request-${method}`,
+    );
 }
 
 async function createLifecycleInvoke() {
@@ -211,6 +222,7 @@ describe("draining Gateway completion ownership", () => {
   it.for([
     { mode: "suspension", method: "exec.approval.resolve" },
     { mode: "restart signal", method: "approval.resolve" },
+    { mode: "prepared drain", method: "approval.resolve" },
   ] as const)(
     "admits only an exact live approval continuation through $method during $mode",
     async ({ mode, method }, testContext) => {
@@ -242,6 +254,15 @@ describe("draining Gateway completion ownership", () => {
       expectRejected(wrong);
       expect(handler).not.toHaveBeenCalled();
 
+      if (mode === "prepared drain") {
+        const lookup = (id: string) =>
+          call("approval.get", { id }, ({ respond }) => respond(true, manager.getLiveSnapshot(id)));
+        expectRejected(await lookup("approval-unrelated"));
+        expect(await lookup("approval-owned")).toHaveBeenCalledWith(
+          true,
+          expect.objectContaining({ id: "approval-owned" }),
+        );
+      }
       const accepted = await call(method, { id: "approval-owned", ...shape }, handler);
       expect(accepted).toHaveBeenCalledWith(true, { applied: true });
       await expect(owner).resolves.toBe("allow-once");
@@ -356,7 +377,8 @@ describe("draining Gateway completion ownership", () => {
     }
   });
 
-  it("admits only the registered node's exact live progress and result during suspension", async () => {
+  const nodeModes = ["suspension", "prepared drain"] as const;
+  it.each(nodeModes)("settles only the live node invoke during %s", async (mode) => {
     const node = createClient("node");
     const registry = new NodeRegistry({
       resolveCurrentPairingState: async () => ({
@@ -390,7 +412,7 @@ describe("draining Gateway completion ownership", () => {
       "node invocation finished before its dispatch became ready",
     );
     expect(getActiveGatewayRootWorkCount()).toBe(1);
-    const suspension = closeAdmission("suspension");
+    const suspension = closeAdmission(mode);
 
     try {
       const ignored = await call(
@@ -446,7 +468,6 @@ describe("restart lifecycle completion ownership", () => {
       const admission = mode === "direct close" ? "continuation" : undefined;
       await using invoke = await createLifecycleInvoke();
       const call = bindDispatch(invoke.context, invoke.client, admission);
-      expect(getActiveGatewayRootWorkCount()).toBe(0);
       const newWork = vi.fn();
       const refused = await call("node.runnerInventory.update", {}, newWork);
       expectRejected(refused);

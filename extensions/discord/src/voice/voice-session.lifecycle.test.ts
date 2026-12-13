@@ -1,5 +1,7 @@
+import { PassThrough } from "node:stream";
 import { setImmediate as waitImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { onTestFinished } from "vitest";
 import { DiscordError } from "../internal/discord.js";
 import type { MockCallSource } from "./manager.e2e.test-support.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
@@ -116,31 +118,19 @@ defineDiscordVoiceTests((h) => {
     message: "Missing Access",
     code: 50001,
   });
-  it.each([
-    {
-      name: "rejects a fetched GuildText channel",
-      response: { id: "1001", guildId: "g1", type: h.ChannelType.GuildText },
-      expected: { ok: false, message: "Channel 1001 is not a voice channel." },
+  it.each([h.ChannelType.GuildText, h.ChannelType.GuildStageVoice])(
+    "validates fetched channel type %s",
+    async (type) => {
+      const client = h.createClient();
+      client.fetchChannel.mockResolvedValueOnce({ id: "1001", guildId: "g1", type } as never);
+      const manager = h.createManager(undefined, client);
+      await expect(manager.join({ guildId: "g1", channelId: "1001" })).resolves.toEqual(
+        type === h.ChannelType.GuildText
+          ? { ok: false, message: "Channel 1001 is not a voice channel." }
+          : { ok: true, message: "Joined <#1001>.", guildId: "g1", channelId: "1001" },
+      );
     },
-    {
-      name: "accepts a fetched GuildStageVoice channel",
-      response: { id: "1001", guildId: "g1", type: h.ChannelType.GuildStageVoice },
-      expected: {
-        ok: true,
-        message: "Joined <#1001>.",
-        guildId: "g1",
-        channelId: "1001",
-      },
-    },
-  ])("$name", async ({ response, expected }) => {
-    const client = h.createClient();
-    client.fetchChannel.mockImplementationOnce(async () => {
-      return response as never;
-    });
-    const manager = h.createManager(undefined, client);
-
-    await expect(manager.join({ guildId: "g1", channelId: "1001" })).resolves.toEqual(expected);
-  });
+  );
 
   it("keeps cancellation authoritative when channel lookup later rejects", async () => {
     const lookup = createDeferred<never>();
@@ -253,11 +243,36 @@ defineDiscordVoiceTests((h) => {
     expect(trailingSilence).toStrictEqual(Buffer.alloc(33_600));
   });
 
-  it("ignores realtime capture during playback when barge-in is disabled", async () => {
+  it("admits provider-controlled interruption without local barge-in", async () => {
     const connection = h.useConnection();
     const { entry, manager, player } = await h.createJoinedBidiFixture({
       allowFrom: ["discord:u1"],
-      voice: { realtime: { bargeIn: false } },
+      voice: {
+        realtime: {
+          bargeIn: false,
+          providers: { openai: { interruptResponseOnInputAudio: true } },
+        },
+      },
+    });
+    player.state.status = "playing";
+
+    await h.handleSpeakingStart(manager, entry, "u1");
+
+    expect(h.realtimeSessionMock.handleBargeIn).not.toHaveBeenCalled();
+    expect(player.stop).not.toHaveBeenCalled();
+    expect(connection.receiver.subscribe).toHaveBeenCalledWith("u1", expect.any(Object));
+  });
+
+  it("ignores realtime capture during playback when all interruption is disabled", async () => {
+    const connection = h.useConnection();
+    const { entry, manager, player } = await h.createJoinedBidiFixture({
+      allowFrom: ["discord:u1"],
+      voice: {
+        realtime: {
+          bargeIn: false,
+          providers: { openai: { interruptResponseOnInputAudio: false } },
+        },
+      },
     });
     player.state.status = "playing";
 
@@ -313,36 +328,30 @@ defineDiscordVoiceTests((h) => {
     for (let index = 0; index < 3; index++) {
       h.useConnection();
     }
-    const first = h.blockOperation(h.entersStateMock);
-    const second = h.blockOperation(h.entersStateMock);
-    const third = h.blockOperation(h.entersStateMock);
+    const gates = [
+      h.blockOperation(h.entersStateMock),
+      h.blockOperation(h.entersStateMock),
+      h.blockOperation(h.entersStateMock),
+    ] as const;
     const manager = h.createManager();
-
-    const firstJoin = manager.join({ guildId: "g1", channelId: "1001" });
-    const secondJoin = manager.join({ guildId: "g1", channelId: "1002" });
-    const thirdJoin = manager.join({ guildId: "g1", channelId: "1003" });
-    await first.entered;
-
+    const joins = ["1001", "1002", "1003"].map((channelId) =>
+      manager.join({ guildId: "g1", channelId }),
+    );
+    await gates[0].entered;
     try {
       expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(1);
-
-      first.release();
-      await firstJoin;
-      await vi.waitFor(() => expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2));
-      expect(h.entersStateMock).toHaveBeenCalledTimes(2);
-
-      second.release();
-      await vi.waitFor(() => expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(3));
-      third.release();
-      const [secondResult, thirdResult] = await Promise.all([secondJoin, thirdJoin]);
-
-      expect([secondResult, thirdResult]).toMatchObject([{ ok: true }, { ok: true }]);
+      for (const index of [0, 1] as const) {
+        gates[index].release();
+        await joins[index];
+        await vi.waitFor(() => expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(index + 2));
+        expect(h.entersStateMock).toHaveBeenCalledTimes(index + 2);
+      }
+      gates[2].release();
+      expect((await Promise.all(joins)).slice(1)).toMatchObject([{ ok: true }, { ok: true }]);
       expect(h.entersStateMock).toHaveBeenCalledTimes(3);
     } finally {
-      first.release();
-      second.release();
-      third.release();
-      await Promise.all([firstJoin, secondJoin, thirdJoin]);
+      gates.forEach((gate) => gate.release());
+      await Promise.all(joins);
     }
   });
 
@@ -461,18 +470,14 @@ defineDiscordVoiceTests((h) => {
     },
   );
 
-  it.each(["retry", "timeout", "destroyed"] as const)(
-    "handles aborted readiness after %s",
+  it.each(["early-abort", "timeout", "destroyed"] as const)(
+    "fails aborted readiness after %s without another join",
     async (outcome) => {
       const firstConnection = h.useConnection();
       const secondConnection = outcome === "timeout" ? undefined : h.useConnection();
       const now =
         outcome === "timeout"
-          ? vi
-              .spyOn(performance, "now")
-              .mockReturnValueOnce(0)
-              .mockReturnValueOnce(0)
-              .mockReturnValueOnce(30_000)
+          ? vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(30_000)
           : undefined;
       const manager = h.createManager();
       h.entersStateMock.mockImplementationOnce(async () => {
@@ -482,19 +487,14 @@ defineDiscordVoiceTests((h) => {
         throw new Error("The operation was aborted");
       });
       try {
-        expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(
-          outcome === "retry",
-        );
-        expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(outcome === "retry" ? 2 : 1);
+        expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(false);
+        expect(h.joinVoiceChannelMock).toHaveBeenCalledOnce();
         if (outcome !== "destroyed") {
-          expect(h.entersStateMock).toHaveBeenCalledTimes(outcome === "retry" ? 2 : 1);
+          expect(h.entersStateMock).toHaveBeenCalledOnce();
         }
         expect(firstConnection.destroy).toHaveBeenCalledOnce();
         if (secondConnection) {
           expect(secondConnection.destroy).not.toHaveBeenCalled();
-        }
-        if (outcome === "retry") {
-          h.expectConnectedStatus(manager, "1001");
         }
       } finally {
         now?.mockRestore();
@@ -559,4 +559,106 @@ defineDiscordVoiceTests((h) => {
       }
     },
   );
+
+  const pcmOf = (s: number) => Buffer.from(Int16Array.from({ length: 9_600 }, () => s).buffer);
+  const startPending = async (overflow = false) => {
+    const conn = h.useConnection();
+    const connect = createDeferred<undefined>();
+    h.realtimeSessionMock.connect.mockImplementationOnce(() => connect.promise);
+    h.decodeOpusStreamChunksMock.mockImplementation(async (input, cb) => {
+      for await (const pkt of input) {
+        const b = pkt as Buffer;
+        await cb.onChunk(overflow && b.length === 1 ? Buffer.alloc(96_000, 1) : Buffer.from(b), b);
+      }
+    });
+    const client = h.createClient();
+    const manager = h.createAgentProxyManager(client, { allowFrom: ["discord:u-owner"] });
+    const stream = new PassThrough({ objectMode: true });
+    conn.receiver.subscribe.mockReturnValueOnce(stream);
+    const joining = manager.join({ guildId: "g1", channelId: "1001" });
+    onTestFinished(async () => {
+      stream.destroy();
+      connect.resolve(undefined);
+      await joining;
+    });
+    await vi.waitFor(() => expect(h.realtimeSessionMock.connect).toHaveBeenCalledOnce());
+    return { client, conn, connect, manager, stream, joining };
+  };
+
+  it.each(["ongoing", "short-utterance"] as const)("buffers early realtime (%s)", async (kind) => {
+    const { conn, connect, stream, joining } = await startPending();
+    const send = h.realtimeSessionMock.sendAudio;
+    expect(conn.daveSetPassthroughMode).toHaveBeenCalledWith(true, 30);
+    conn.receiver.speaking.emit("start", "u-owner");
+    await vi.waitFor(() => expect(conn.receiver.subscribe).toHaveBeenCalledOnce());
+    stream.write(pcmOf(1_000));
+    stream.write(pcmOf(2_000));
+    if (kind === "short-utterance") {
+      conn.receiver.speaking.emit("end", "u-owner");
+      stream.end();
+      await vi.waitFor(() => expect(stream.destroyed).toBe(true));
+    } else {
+      await waitImmediate();
+    }
+    expect(send).not.toHaveBeenCalled();
+    connect.resolve(undefined);
+    expect((await joining).ok).toBe(true);
+    if (kind === "ongoing") {
+      await vi.waitFor(() => expect(send).toHaveBeenCalled());
+      stream.end(pcmOf(3_000));
+    }
+    await vi.waitFor(() => expect(send.mock.calls.at(-1)?.[0]).toStrictEqual(Buffer.alloc(33_600)));
+    const sent = Buffer.concat(send.mock.calls.map(([pcm]) => pcm as Buffer));
+    expect(Math.abs(sent.readInt16LE(2_400) - 1_000)).toBeLessThan(50);
+    expect(Math.abs(sent.readInt16LE(7_200) - 2_000)).toBeLessThan(50);
+    if (kind === "ongoing") {
+      expect(Math.abs(sent.readInt16LE(12_000) - 3_000)).toBeLessThan(50);
+    }
+  });
+
+  it.each(["unauthorized", "failed", "cancelled", "overflow"] as const)("drops (%s)", async (o) => {
+    const { client, conn, connect, manager, stream, joining } = await startPending(
+      o === "overflow",
+    );
+    const send = h.realtimeSessionMock.sendAudio;
+    const { speaking: spk, subscribe: sub } = conn.receiver;
+    if (o === "unauthorized") {
+      spk.emit("start", "u-denied");
+      await vi.waitFor(() => expect(client.fetchMember).toHaveBeenCalledWith("g1", "u-denied"));
+      connect.resolve(undefined);
+      expect([(await joining).ok, sub.mock.calls.length]).toEqual([true, 0]);
+    } else {
+      spk.emit("start", "u-owner");
+      await vi.waitFor(() => expect(sub).toHaveBeenCalledOnce());
+      if (o === "overflow") {
+        const next = new PassThrough({ objectMode: true });
+        onTestFinished(() => {
+          next.destroy();
+        });
+        sub.mockReturnValueOnce(next);
+        Array.from({ length: 12 }, () => stream.write(Buffer.from([1])));
+        await vi.waitFor(() => expect(stream.destroyed).toBe(true));
+        expect(h.loggerWarnMock.mock.calls[0]?.[0]).toContain("backlog exceeded");
+        connect.resolve(undefined);
+        expect([(await joining).ok, send.mock.calls.length]).toEqual([true, 0]);
+        spk.emit("start", "u-owner");
+        await vi.waitFor(() => expect(sub).toHaveBeenCalledTimes(2));
+        next.end(pcmOf(1_000));
+        await vi.waitFor(() => expect(send).toHaveBeenCalled());
+        return;
+      }
+      stream.write(pcmOf(1_000));
+      await waitImmediate();
+      if (o === "failed") {
+        connect.reject(new Error("provider unavailable"));
+      } else {
+        await manager.leave({ guildId: "g1" });
+        connect.resolve(undefined);
+      }
+      expect([(await joining).ok, stream.destroyed]).toEqual([false, true]);
+      h.expectOffEventWithFunction(spk.off, "start");
+      h.expectOffEventWithFunction(spk.off, "end");
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
 });

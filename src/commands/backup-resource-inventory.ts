@@ -1,10 +1,11 @@
-/** Frozen backup ownership and resource policy shared by archive traversal and SQLite discovery. */
+/** Captured backup ownership and resource policy shared by archive traversal and SQLite discovery. */
 import { realpathSync, statSync, type BigIntStats, type Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isNotFoundPathError, isPathInside } from "@openclaw/fs-safe/path";
 import { normalizeWindowsNamespaceAlias } from "../infra/backup-archive-path-policy.js";
+import type { ReportBackupProgress } from "../infra/backup-progress.js";
 import { isTransientBackupPath, isVolatileBackupPath } from "../infra/backup-volatile-filter.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { walkDirectory } from "../infra/fs-safe.js";
@@ -20,6 +21,7 @@ export type BackupAgentRoot = Readonly<{
 }>;
 
 export type BackupRegenerableKind =
+  | "worktree template"
   | "agent temporary files"
   | "managed state"
   | "plugin skills"
@@ -35,7 +37,10 @@ export type BackupCoreDatabase = Readonly<
   {
     sourcePath: string;
     identity?: BigIntStats;
-  } & ({ role: "global" | "quarantine" | "client" } | { role: "agent"; agentId: string })
+  } & (
+    | { role: "global" | "quarantine" | "client" | "services" }
+    | { role: "agent"; agentId: string }
+  )
 >;
 
 /** Ephemeral coverage of a captured canonical image; never part of the archive manifest. */
@@ -50,6 +55,8 @@ type BackupResourcePolicy = Readonly<{
   stateDir: string;
   agentRoots: readonly BackupAgentRoot[];
   regenerableRoots: readonly BackupRegenerableRoot[];
+  /** Owner selection for absolute paths; traversal separately enforces filesystem privacy. */
+  isIncludedByOwner: (sourcePath: string) => boolean;
   isIncluded: (sourcePath: string) => boolean;
   isTraversable: (sourcePath: string) => boolean;
   isPackageContent: (sourcePath: string) => boolean;
@@ -73,11 +80,22 @@ export type BackupResourceInventory = BackupResourcePolicy &
     ) => BackupCoreDatabase | { role: "plugin" } | { role: "unresolvable-link" } | undefined;
   }>;
 
-const MANAGED_STATE_ROOTS = ["dev", "git", "npm", "npm-runtime", "tmp", "tools"] as const;
+const MANAGED_STATE_ROOTS = [
+  "dev",
+  "git",
+  "git-install",
+  "npm",
+  "npm-runtime",
+  // Legacy bundled-plugin dependency cache (before 2026.5.2): never read, kept on disk.
+  "plugin-runtime-deps",
+  "tmp",
+  "tools",
+] as const;
 
 async function listDefaultAgentTemporaryRoots(
   stateDir: string,
   agentRoots: readonly BackupAgentRoot[],
+  onProgress?: ReportBackupProgress,
 ): Promise<string[]> {
   // Name-based scratch ownership belongs only to the shipped default layout;
   // a configured custom root keeps its durable tmp trees even when nested there.
@@ -87,28 +105,52 @@ async function listDefaultAgentTemporaryRoots(
   const isCustomAgentPath = (candidate: string) =>
     customAgentRoots.some(({ sourcePath }) => isPathInside(sourcePath, candidate));
   const temporaryRoots: string[] = [];
+  const discovery = { directories: 0, files: 0, probes: 0 };
+  const report = (phase: "start" | "progress" | "done") =>
+    onProgress?.({ stage: "agent-temporary-discovery", phase, discovery: { ...discovery } });
+  report("start");
   let agentDirectories: Dirent[];
   try {
     agentDirectories = await fs.readdir(path.join(stateDir, "agents"), { withFileTypes: true });
   } catch (error) {
     if (isNotFoundPathError(error)) {
+      report("done");
       return temporaryRoots;
     }
     throw error;
   }
+  discovery.directories += 1;
   for (const directory of agentDirectories) {
     const agentRoot = path.join(stateDir, "agents", directory.name, "agent");
     if (!directory.isDirectory() || isCustomAgentPath(agentRoot)) {
       continue;
     }
+    discovery.directories += 1;
     const scan = await walkDirectory(agentRoot, {
       symlinks: "skip",
-      include: (entry) =>
-        entry.kind === "directory" &&
-        (entry.name === "tmp" || entry.name === ".tmp") &&
-        !isCustomAgentPath(entry.path),
-      descend: (entry) =>
-        entry.name !== "tmp" && entry.name !== ".tmp" && !isCustomAgentPath(entry.path),
+      include: (entry) => {
+        if (entry.kind === "file") {
+          discovery.files += 1;
+          if (discovery.files % 256 === 0) {
+            report("progress");
+          }
+        }
+        return (
+          entry.kind === "directory" &&
+          (entry.name === "tmp" || entry.name === ".tmp") &&
+          !isCustomAgentPath(entry.path)
+        );
+      },
+      descend: (entry) => {
+        if (entry.name === "tmp" || entry.name === ".tmp" || isCustomAgentPath(entry.path)) {
+          return false;
+        }
+        discovery.directories += 1;
+        if (discovery.directories % 64 === 0) {
+          report("progress");
+        }
+        return true;
+      },
     });
     const failure = scan.failedDirs.find(({ error }) => !isNotFoundPathError(error));
     if (failure) {
@@ -116,6 +158,7 @@ async function listDefaultAgentTemporaryRoots(
     }
     temporaryRoots.push(...scan.entries.map((entry) => entry.path));
   }
+  report("done");
   return temporaryRoots;
 }
 
@@ -126,23 +169,23 @@ export async function createBackupResourcePlan(params: {
   oauthDirs: readonly string[];
   workspaceDirs: readonly string[];
   excludedWorkspaceDirs: readonly string[];
+  excludedWorktreeTemplateDirs?: readonly string[];
+  excludedMigrationBackupPaths?: readonly string[];
   agentRoots: readonly BackupAgentRoot[];
   pluginResources: readonly ResolvedPluginBackupResource[];
   pluginRoots: readonly string[];
   onlyConfig?: boolean;
+  localCompanion?: boolean;
+  onProgress?: ReportBackupProgress;
 }): Promise<BackupResourcePlan> {
   const stateDir = path.resolve(params.stateDir);
   const pluginResourceRoots: string[] = [];
   const configPaths = new Set(params.configPaths.map((configPath) => path.resolve(configPath)));
-  const agentRoots = Object.freeze(
-    params.agentRoots.map((root) =>
-      Object.freeze({
-        agentId: root.agentId,
-        sourcePath: path.resolve(root.sourcePath),
-        databasePath: path.resolve(root.databasePath),
-      }),
-    ),
-  );
+  const agentRoots = params.agentRoots.map((root) => ({
+    agentId: root.agentId,
+    sourcePath: path.resolve(root.sourcePath),
+    databasePath: path.resolve(root.databasePath),
+  }));
   const protectedPathSet = new Set<string>([
     ...configPaths,
     resolveOpenClawStateSqlitePath({ ...process.env, OPENCLAW_STATE_DIR: stateDir }),
@@ -163,12 +206,22 @@ export async function createBackupResourcePlan(params: {
     for (const root of MANAGED_STATE_ROOTS) {
       exclude("managed state", path.join(stateDir, root));
     }
-    for (const temporaryRoot of await listDefaultAgentTemporaryRoots(stateDir, agentRoots)) {
+    for (const templateDir of params.excludedWorktreeTemplateDirs ?? []) {
+      exclude("worktree template", templateDir);
+    }
+    for (const temporaryRoot of await listDefaultAgentTemporaryRoots(
+      stateDir,
+      agentRoots,
+      params.onProgress,
+    )) {
       exclude("agent temporary files", temporaryRoot);
     }
     exclude("plugin skills", path.join(stateDir, "plugin-skills"));
 
     for (const resource of params.pluginResources) {
+      if (resource.profile === "local-companion" && !params.localCompanion) {
+        continue;
+      }
       const anchors = resource.scope === "state" ? [{ sourcePath: stateDir }] : agentRoots;
       for (const anchor of anchors) {
         const sourcePath = path.resolve(anchor.sourcePath, ...resource.relativePath.split("/"));
@@ -190,24 +243,24 @@ export async function createBackupResourcePlan(params: {
     }
   }
 
-  const uniqueRegenerableRoots = Object.freeze(
-    dedupeByKey(
-      regenerableRoots.toSorted(
-        (left, right) =>
-          left.sourcePath.localeCompare(right.sourcePath) || left.kind.localeCompare(right.kind),
-      ),
-      (resource) => `${resource.kind}\0${resource.sourcePath}`,
+  const uniqueRegenerableRoots = dedupeByKey(
+    regenerableRoots.toSorted(
+      (left, right) =>
+        left.sourcePath.localeCompare(right.sourcePath) || left.kind.localeCompare(right.kind),
     ),
+    (resource) => `${resource.kind}\0${resource.sourcePath}`,
   );
-  const protectedPaths = Object.freeze([...protectedPathSet].toSorted());
-  // Workspace exclusions stop traversal but are not regenerable resources;
-  // protected nested owners remain reachable through isIncluded below.
-  const excludedPaths = Object.freeze(
-    [
-      ...uniqueRegenerableRoots.map((resource) => resource.sourcePath),
-      ...new Set(params.excludedWorkspaceDirs.map((dir) => path.resolve(dir))),
-    ].toSorted((left, right) => right.length - left.length || left.localeCompare(right)),
-  );
+  const protectedPaths = [...protectedPathSet].toSorted();
+  // Workspace exclusions and requested migration-original omissions stop traversal
+  // but are not regenerable resources; protected nested owners remain reachable.
+  const excludedPaths = [
+    ...uniqueRegenerableRoots.map((resource) => resource.sourcePath),
+    ...new Set(
+      [...params.excludedWorkspaceDirs, ...(params.excludedMigrationBackupPaths ?? [])].map(
+        (excluded) => path.resolve(excluded),
+      ),
+    ),
+  ].toSorted((left, right) => right.length - left.length || left.localeCompare(right));
 
   const resources = {
     stateDir,
@@ -215,9 +268,9 @@ export async function createBackupResourcePlan(params: {
     regenerableRoots: uniqueRegenerableRoots,
     protectedPaths,
     excludedPaths,
-    pluginResourceRoots: Object.freeze(pluginResourceRoots),
+    pluginResourceRoots,
   };
-  return Object.freeze({ ...resources, ...createBackupPathPolicy(resources) });
+  return { ...resources, ...createBackupPathPolicy(resources) };
 }
 
 function createBackupPathPolicy({
@@ -308,6 +361,7 @@ function createBackupPathPolicy({
     stateDir,
     agentRoots,
     regenerableRoots,
+    isIncludedByOwner,
     isIncluded,
     isTraversable,
     isPackageContent,
@@ -346,7 +400,7 @@ export function sealBackupResourceInventory(
     // Registry rows can spell the same owner's path differently. Keep one owner
     // and retain every distinct archive name so aliases reuse its verified snapshot.
     // `\\?\` and `\\.\` prefixes encode as that drive or UNC path, so they share its key.
-    const owner = previous ?? Object.freeze({ ...database, sourcePath });
+    const owner = previous ?? { ...database, sourcePath };
     const archiveOwner = ownersByPath.get(sourcePath);
     if (archiveOwner && archiveOwner !== owner) {
       throw new Error(`SQLite path aliases multiple core database owners: ${sourcePath}`);
@@ -357,9 +411,9 @@ export function sealBackupResourceInventory(
     ownersByPath.set(sourcePath, owner);
     ownersByRealpath.set(realPath, owner);
   }
-  const protectedPaths = Object.freeze(
-    [...new Set([...resources.protectedPaths, ...ownersByPath.keys()])].toSorted(),
-  );
+  const protectedPaths = [
+    ...new Set([...resources.protectedPaths, ...ownersByPath.keys()]),
+  ].toSorted();
   const resolveSqliteSource: BackupResourceInventory["resolveSqliteSource"] = (
     sourcePath,
     identity,
@@ -395,14 +449,14 @@ export function sealBackupResourceInventory(
     );
   };
 
-  return Object.freeze({
+  return {
     ...createBackupPathPolicy({ ...resources, protectedPaths }),
-    coreDatabases: Object.freeze(owners),
-    coreDatabaseSourcePaths: Object.freeze(
-      [...ownersByPath].filter(([, owner]) => owner.identity).map(([sourcePath]) => sourcePath),
-    ),
+    coreDatabases: owners,
+    coreDatabaseSourcePaths: [...ownersByPath]
+      .filter(([, owner]) => owner.identity)
+      .map(([sourcePath]) => sourcePath),
     resolveSqliteSource,
-  });
+  };
 }
 
 /** Report only canonical sources present in the completed snapshot generation. */
@@ -411,22 +465,20 @@ export function describeCapturedBackupSqliteSnapshots(
   capturedSourcePaths: readonly string[],
 ): readonly BackupSqliteSnapshotFact[] {
   const capturedPaths = new Set(capturedSourcePaths);
-  return Object.freeze(
-    inventory.coreDatabases.flatMap((owner) =>
-      (owner.role === "global" || owner.role === "agent") &&
-      owner.identity &&
-      capturedPaths.has(owner.sourcePath)
-        ? [
-            Object.freeze({
-              sourcePath: owner.sourcePath,
-              dev: owner.identity.dev,
-              ino: owner.identity.ino,
-              ...(owner.role === "agent"
-                ? { role: "agent" as const, agentId: owner.agentId }
-                : { role: "global" as const }),
-            }),
-          ]
-        : [],
-    ),
+  return inventory.coreDatabases.flatMap((owner) =>
+    (owner.role === "global" || owner.role === "agent") &&
+    owner.identity &&
+    capturedPaths.has(owner.sourcePath)
+      ? [
+          {
+            sourcePath: owner.sourcePath,
+            dev: owner.identity.dev,
+            ino: owner.identity.ino,
+            ...(owner.role === "agent"
+              ? { role: "agent" as const, agentId: owner.agentId }
+              : { role: "global" as const }),
+          },
+        ]
+      : [],
   );
 }

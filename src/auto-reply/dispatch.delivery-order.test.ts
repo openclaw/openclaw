@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import { setReplyPayloadMetadata } from "./reply-payload.js";
 import { expectedNoQueuedReplyResult } from "./reply/dispatch-result-expectations.test-support.js";
 import { buildTestCtx } from "./reply/test-ctx.js";
 import type { FinalizedMsgContext, MsgContext } from "./templating.js";
@@ -30,12 +31,17 @@ function sendFinal(params: DispatchReplyFromConfigParams, text: string) {
   return queuedFinalResult();
 }
 
-function finalReply(text: string, wait?: () => Promise<unknown>): DispatchReplyFromConfigFn {
+function finalReply(
+  text?: string,
+  wait?: () => Promise<unknown>,
+  started?: () => void,
+): DispatchReplyFromConfigFn {
   return async (params) => {
+    started?.();
     if (wait) {
       await wait();
     }
-    return sendFinal(params, text);
+    return text === undefined ? expectedNoQueuedReplyResult() : sendFinal(params, text);
   };
 }
 
@@ -90,12 +96,6 @@ function buildForegroundCtx(
   return buildTestCtx({
     MessageSid: messageId,
     SessionKey: "agent:main:whatsapp:direct:+1000",
-    AccountId: "default",
-    From: "whatsapp:+1000",
-    To: "whatsapp:bot",
-    ChatType: "direct",
-    Provider: "whatsapp",
-    Surface: "whatsapp",
     OriginatingChannel: "whatsapp",
     OriginatingTo: "whatsapp:+1000",
     ...overrides,
@@ -108,10 +108,11 @@ function dispatch(
   dispatcherOptions: Partial<
     Parameters<typeof dispatchInboundMessageWithBufferedDispatcher>[0]["dispatcherOptions"]
   > = {},
+  cfg: Parameters<typeof dispatchInboundMessageWithBufferedDispatcher>[0]["cfg"] = {},
 ) {
   return dispatchInboundMessageWithBufferedDispatcher({
     ctx: typeof message === "string" ? buildForegroundCtx(message) : message,
-    cfg: {},
+    cfg,
     dispatcherOptions: {
       ...dispatcherOptions,
       deliver:
@@ -139,14 +140,8 @@ describe("foreground reply delivery order", () => {
 
     mockReplies({
       "old-message": finalReply("old final"),
-      "waiting-message": async () => {
-        await waiting.wait();
-        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-      },
-      "new-message": async (params) => {
-        newestStarted.resolve();
-        return sendFinal(params, "new final");
-      },
+      "waiting-message": finalReply(undefined, waiting.wait),
+      "new-message": finalReply("new final", undefined, newestStarted.resolve),
     });
 
     const olderDispatch = dispatch("old-message", deliveries, {
@@ -218,12 +213,8 @@ describe("foreground reply delivery order", () => {
 
     mockReplies({
       "old-message": finalReply("old final", older.wait),
-      "new-message": async () => {
-        newerStarted.resolve();
-        // Same-session follow-up admission waits for the owning final delivery.
-        await olderDelivered.promise;
-        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-      },
+      // Same-session follow-up admission waits for the owning final delivery.
+      "new-message": finalReply(undefined, () => olderDelivered.promise, newerStarted.resolve),
     });
 
     const olderDispatch = dispatch("old-message", deliveries, {
@@ -256,10 +247,7 @@ describe("foreground reply delivery order", () => {
 
       mockReplies({
         "old-message": finalReply("old final"),
-        "new-message": async () => {
-          newerStarted.resolve();
-          return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-        },
+        "new-message": finalReply(undefined, undefined, newerStarted.resolve),
       });
 
       const olderDispatch = dispatch("old-message", deliveries, {
@@ -338,42 +326,139 @@ describe("foreground reply delivery order", () => {
     expect(deliveries).toEqual(finals("second chat final", "first chat final"));
   });
 
-  it("delivers same-session /status while an earlier foreground turn still holds the fence", async () => {
+  it.each(["status command", "queue admission notice", "queued"] as const)(
+    "delivers %s immediately while later ordinary output retains the active turn's fence",
+    async (noticeKind) => {
+      const deliveries: Delivery[] = [];
+      const older = pause();
+      const newerStarted = createDeferred();
+      const beforeDeliver = vi.fn(async (payload: ReplyPayload) => payload);
+      const onSettled = vi.fn();
+      const onFreshSettledDelivery = vi.fn();
+      const notice = "Runtime notice";
+      const pending: Promise<unknown>[] = [];
+      mockReplies({
+        "old-message": finalReply("old final", older.wait),
+        "notice-message": async (params) => {
+          const payload = { text: notice, isStatusNotice: true };
+          params.dispatcher.sendFinalReply(
+            noticeKind !== "status command"
+              ? setReplyPayloadMetadata(payload, {
+                  queueAdmissionNotice: noticeKind === "queued" ? "queued" : true,
+                })
+              : payload,
+          );
+          return queuedFinalResult();
+        },
+        "new-message": async (params) => {
+          newerStarted.resolve();
+          // A generic status flag is not an admission acknowledgment.
+          params.dispatcher.sendFinalReply({ text: "new status", isStatusNotice: true });
+          return queuedFinalResult();
+        },
+      });
+      try {
+        const olderDispatch = dispatch("old-message", deliveries);
+        pending.push(olderDispatch);
+        await older.started;
+        const noticeDispatch = dispatch(
+          buildForegroundCtx(
+            "notice-message",
+            noticeKind === "status command"
+              ? {
+                  CommandTurn: {
+                    kind: "text-slash",
+                    source: "text",
+                    authorized: true,
+                    commandName: "status",
+                    body: "/status",
+                  },
+                }
+              : {},
+          ),
+          deliveries,
+          { beforeDeliver, onSettled, onFreshSettledDelivery },
+        );
+        pending.push(noticeDispatch);
+        await expect(noticeDispatch).resolves.toEqual(settledFinalResult());
+        expect(beforeDeliver).toHaveBeenCalledOnce();
+        expect(onSettled).toHaveBeenCalledOnce();
+        expect(onFreshSettledDelivery).toHaveBeenCalledOnce();
+        const newerDispatch = dispatch("new-message", deliveries);
+        pending.push(newerDispatch);
+        await newerStarted.promise;
+        expect(deliveries).toEqual(finals(notice));
+        older.release();
+        await Promise.all([olderDispatch, newerDispatch]);
+        expect(deliveries).toEqual(finals(notice, "old final", "new status"));
+      } finally {
+        older.release();
+        await Promise.allSettled(pending);
+      }
+    },
+  );
+
+  it("delivers unmarked authorized /login cancel immediately while keeping unmarked unauthorized turns fenced", async () => {
     const deliveries: Delivery[] = [];
     const older = pause();
-
+    const unauthorizedStarted = createDeferred();
+    const pending: Promise<unknown>[] = [];
     mockReplies({
-      "old-message": finalReply("old final", older.wait),
-      "status-message": finalReply("🧠 Model: mock | ⚙️ Status: ok"),
+      "login-turn": finalReply("login ended", older.wait),
+      "cancel-authorized": finalReply("Provider login cancelled for this chat."),
+      "cancel-unauthorized": finalReply(
+        "unauthorized reply",
+        undefined,
+        unauthorizedStarted.resolve,
+      ),
     });
-
-    const olderDispatch = dispatch("old-message", deliveries);
-    await older.started;
-
-    const statusDispatch = dispatch(
-      buildForegroundCtx("status-message", {
-        CommandAuthorized: true,
-        CommandSource: "text",
+    const ircCtx = (messageId: string, overrides: Partial<MsgContext> = {}) =>
+      buildForegroundCtx(messageId, {
+        SessionKey: "agent:main:irc:direct:owner",
+        Provider: "irc",
+        Surface: "irc",
+        OriginatingChannel: "irc",
+        OriginatingTo: "irc:owner",
+        ...overrides,
+      });
+    const unmarkedCancel = (messageId: string, authorized: boolean) =>
+      ircCtx(messageId, {
+        Body: "/login cancel",
+        RawBody: "/login cancel",
+        CommandBody: "/login cancel",
+        CommandSource: undefined,
+        CommandAuthorized: authorized,
         CommandTurn: {
-          kind: "text-slash",
-          source: "text",
-          authorized: true,
-          commandName: "status",
-          body: "/status",
+          kind: "normal",
+          source: "message",
+          authorized: false,
+          commandName: "login",
+          body: "/login cancel",
         },
-        Body: "/status",
-        RawBody: "/status",
-        CommandBody: "/status",
-        BodyForAgent: "/status",
-      }),
-      deliveries,
-    );
+      });
+    try {
+      const loginDispatch = dispatch(ircCtx("login-turn"), deliveries);
+      pending.push(loginDispatch);
+      await older.started;
 
-    await expect(statusDispatch).resolves.toEqual(settledFinalResult());
-    expect(deliveries).toEqual(finals("🧠 Model: mock | ⚙️ Status: ok"));
+      const cancelDispatch = dispatch(unmarkedCancel("cancel-authorized", true), deliveries);
+      pending.push(cancelDispatch);
+      await expect(cancelDispatch).resolves.toEqual(settledFinalResult());
+      expect(deliveries).toEqual(finals("Provider login cancelled for this chat."));
 
-    older.release();
-    await expect(olderDispatch).resolves.toEqual(settledFinalResult());
-    expect(deliveries).toEqual(finals("🧠 Model: mock | ⚙️ Status: ok", "old final"));
+      const deniedDispatch = dispatch(unmarkedCancel("cancel-unauthorized", false), deliveries);
+      pending.push(deniedDispatch);
+      await unauthorizedStarted.promise;
+      expect(deliveries).toEqual(finals("Provider login cancelled for this chat."));
+
+      older.release();
+      await Promise.all([loginDispatch, deniedDispatch]);
+      expect(deliveries).toEqual(
+        finals("Provider login cancelled for this chat.", "login ended", "unauthorized reply"),
+      );
+    } finally {
+      older.release();
+      await Promise.allSettled(pending);
+    }
   });
 });

@@ -1,10 +1,9 @@
 import { expect, vi } from "vitest";
 import type { CodeModeConfig as CodeModeToolsConfig } from "../config/types.tools.js";
-import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { MCP_LISTED_INPUT_SCHEMA, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
 import type { CodeModeExecutorContinuation } from "./code-mode-executor-types.js";
 import { runCodeModeExecutor } from "./code-mode-executor.js";
-import { resolveCodeModeHeadlessConfig } from "./code-mode-runtime.js";
 import type { CodeModeSkill } from "./code-mode-skills.js";
 import {
   activeRuns,
@@ -13,6 +12,7 @@ import {
   resumingRunIds,
 } from "./code-mode-state.js";
 import { applyCodeModeCatalog, createCodeModeTools } from "./code-mode.js";
+import { fakeTool } from "./test-helpers/fake-tool.js";
 import {
   createToolSearchCatalogRef,
   registerHeadlessToolSearchCatalog,
@@ -35,23 +35,12 @@ export const testing = {
     }
     return result;
   },
-  resolveCodeModeHeadlessConfig,
 };
 
 export async function resetCodeModeTestState(): Promise<void> {
   await disposeAllCodeModeRuns();
   await Promise.all([...directContinuations].map((continuation) => continuation.dispose()));
   directContinuations.clear();
-}
-
-export function fakeTool(name: string, description: string): AnyAgentTool {
-  return {
-    name,
-    label: name,
-    description,
-    parameters: { type: "object", properties: { value: { type: "string" } } },
-    execute: vi.fn(async (_toolCallId, input) => jsonResult({ name, input })),
-  };
 }
 
 export function pluginTool(
@@ -103,13 +92,15 @@ export function mcpTool(params: {
   description?: string;
   parameters?: AnyAgentTool["parameters"];
   operation?: "tool" | "resources_list" | "resources_read" | "prompts_list" | "prompts_get";
+  instructions?: string;
   execute?: AnyAgentTool["execute"];
 }): AnyAgentTool {
+  const parameters = params.parameters ?? { type: "object", properties: {} };
   const tool: AnyAgentTool = {
     name: params.name,
     label: params.toolName,
     description: params.description ?? `MCP ${params.toolName}`,
-    parameters: params.parameters ?? { type: "object", properties: {} },
+    parameters,
     execute:
       params.execute ??
       vi.fn(async (_toolCallId, input) =>
@@ -120,10 +111,15 @@ export function mcpTool(params: {
     pluginId: "bundle-mcp",
     optional: false,
     mcp: {
+      // Match buildBundleMcpToolsFromCatalog: carry the listed schema only when the
+      // caller supplies one. Tests that later reassign parameters are responsible for
+      // updating this symbol, just as the materializer owns it for real bundle tools.
+      [MCP_LISTED_INPUT_SCHEMA]: params.parameters,
       serverName: params.serverName,
       safeServerName: params.safeServerName ?? params.serverName,
       toolName: params.toolName,
       operation: params.operation ?? "tool",
+      ...(params.instructions ? { instructions: params.instructions } : {}),
     },
   });
   return tool;
@@ -149,10 +145,17 @@ export function expectOriginalCodeModeMarker(marker: unknown, original: unknown)
     truncated: true,
     guidance: "Output truncated; rerun with narrower args.",
   });
-  const { prefix, omittedBytes } = marker as { prefix: string; omittedBytes: number };
+  const { prefix, omittedBytes, suffix } = marker as {
+    prefix: string;
+    omittedBytes: number;
+    suffix: string;
+  };
   const serialized = JSON.stringify(original);
   expect(serialized.startsWith(prefix), "summary must retain the original JSON prefix").toBe(true);
-  expect(omittedBytes).toBe(Buffer.byteLength(serialized) - Buffer.byteLength(prefix));
+  expect(serialized.endsWith(suffix), "summary must retain the original JSON suffix").toBe(true);
+  expect(omittedBytes).toBe(
+    Buffer.byteLength(serialized) - Buffer.byteLength(prefix) - Buffer.byteLength(suffix),
+  );
   expect(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(prefix))).toBe(prefix);
 }
 
@@ -196,7 +199,6 @@ export function createCodeModeHarness(
     catalogRef?: ToolSearchCatalogRef;
     codeModeSkills?: readonly CodeModeSkill[];
     codeMode?: CodeModeToolsConfig;
-    forceRestartSafeTools?: boolean;
     abortSignal?: AbortSignal;
     modelContextWindowTokens?: number;
   } = {},
@@ -218,7 +220,6 @@ export function createCodeModeHarness(
     sessionKey: params.agentId ? `agent:${params.agentId}:main` : "agent:main:main",
     runId: "run-code-mode",
     catalogRef,
-    forceRestartSafeTools: params.forceRestartSafeTools,
     codeModeSkills: params.codeModeSkills,
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     ...(params.modelContextWindowTokens === undefined
@@ -259,11 +260,8 @@ export async function runUntilCompleted(params: {
   execTool: AnyAgentTool;
   waitTool: AnyAgentTool;
   code: string;
-  restartSafe?: boolean;
 }) {
-  const details = await codeModeRunner([params.execTool]).run(params.code, "code-call-1", {
-    restartSafe: params.restartSafe,
-  });
+  const details = await codeModeRunner([params.execTool]).run(params.code, "code-call-1");
   return await waitUntilCompleted({ details, waitTool: params.waitTool });
 }
 

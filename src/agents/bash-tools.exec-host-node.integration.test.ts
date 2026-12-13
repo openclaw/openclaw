@@ -8,13 +8,13 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../gateway/agent-runtime-approval-authority.js";
 import { createPreparedTestApprovalManager } from "../gateway/exec-approval-manager.test-support.js";
 import { createChatRunState } from "../gateway/server-chat-state.js";
+import { waitForApprovalAccepted } from "../gateway/server-methods/approval-request.test-support.js";
 import { createExecApprovalHandlers } from "../gateway/server-methods/exec-approval.js";
 import {
   createApprovalRuntimeClient,
   requestExecApproval,
   resolveExecApproval,
 } from "../gateway/server-methods/exec-approval.test-support.js";
-import type { RespondFn } from "../gateway/server-methods/response-types.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -23,6 +23,7 @@ import {
 import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer, ExecAutoReviewTranscript } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
@@ -42,10 +43,12 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
+import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
+import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("./tools/gateway.js", () => ({
@@ -54,6 +57,7 @@ vi.mock("./tools/gateway.js", () => ({
 }));
 
 let state: OpenClawTestState;
+let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
@@ -62,6 +66,8 @@ let request: ExecuteNodeHostCommandParams & { workdir: string };
 let resolveDecision: (result: { decision: string }) => void;
 let decisionEntered: Deferred;
 beforeEach(async ({ onTestFinished }) => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
   const previousRegistry = captureActivePluginRegistrySnapshot();
   onTestFinished(() => {
     rollbackStagedPluginRegistry(previousRegistry);
@@ -76,6 +82,7 @@ beforeEach(async ({ onTestFinished }) => {
     "default",
   );
   state = await createOpenClawTestState({ label: "node-exec-policy" });
+  printfRealPath = await fs.realpath("/usr/bin/printf");
   await state.writeConfig({});
   await captureRuntimeConfigAsyncReader()();
   saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
@@ -175,6 +182,39 @@ afterEach(async () => {
   await state.cleanup();
 });
 
+function execute(overrides: Partial<ExecuteNodeHostCommandParams> = {}) {
+  return executeNodeHostCommand({ ...request, ...overrides });
+}
+
+function executeWithApproval(overrides: Partial<ExecuteNodeHostCommandParams> = {}) {
+  return execute({ security: "allowlist", ask: "on-miss", ...overrides });
+}
+
+type PolicyDefaults = NonNullable<Parameters<typeof saveExecApprovals>[0]["defaults"]>;
+function savePolicy(defaults: PolicyDefaults) {
+  saveExecApprovals({ version: 1, defaults });
+}
+
+function saveRules(
+  allowlist: ExecAllowlistEntry[],
+  defaults: PolicyDefaults = { security: "allowlist", ask: "on-miss" },
+) {
+  saveExecApprovals({ version: 1, defaults, agents: { main: { allowlist } } });
+}
+
+function calledRpc(method: string) {
+  return rpc.mock.calls.some(([called]) => called === method);
+}
+
+async function waitForDecision(execution: Promise<unknown>) {
+  await Promise.race([decisionEntered.promise, execution]);
+  expect(calledRpc("exec.approval.waitDecision")).toBe(true);
+}
+
+function makeAutoReviewer(rationale = "would allow if called") {
+  return vi.fn(async () => ({ decision: "allow-once" as const, risk: "low" as const, rationale }));
+}
+
 it.each([
   { host: "gateway", surface: "subagent" },
   { host: "node", surface: "dashboard" },
@@ -255,8 +295,7 @@ it("prepares managed GitHub exec with the node's own sanitized environment", asy
       GATEWAY_ONLY: undefined,
     },
     async () => {
-      const result = await executeNodeHostCommand({
-        ...request,
+      const result = await execute({
         ...environment,
         command: `${JSON.stringify(process.execPath)} -e 'process.stdout.write(JSON.stringify([process.env.GH_TOKEN, process.env.GITHUB_TOKEN, process.env.GH_CONFIG_DIR, process.env.GIT_AUTHOR_NAME, process.env.GATEWAY_ONLY]))'`,
       });
@@ -312,19 +351,19 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
 
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
-  saveExecApprovals({ version: 1, defaults: { security: "allowlist", ask: "on-miss" } });
-  const autoReviewer = vi.fn(async () => ({
-    decision: "allow-once" as const,
-    risk: "low" as const,
-    rationale: "prints fixture output",
-  }));
-  const result = await executeNodeHostCommand({
-    ...request,
-    security: "allowlist",
-    ask: "on-miss",
-    autoReview: true,
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer("prints fixture output");
+  const tool = createExecTool({
+    host: "node",
+    node: "node-1",
+    mode: "auto",
+    nodeCwd: request.workdir,
+    agentId: request.agentId,
+    sessionKey: request.sessionKey,
+    safeBins: [],
     autoReviewer,
   });
+  const result = await tool.execute("node-no-subscriber", { command: request.command });
 
   expect(autoReviewer).toHaveBeenCalledOnce();
   expect(autoReviewer).toHaveBeenCalledWith(
@@ -334,8 +373,29 @@ it("auto-reviews an absolute direct command through real node preparation and ex
     }),
   );
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.waitDecision")).toBe(false);
-  expect(result.details).toMatchObject({ status: "completed", aggregated: "node-policy-proof" });
+  expect(result.details).toMatchObject({
+    status: "completed",
+    aggregated: "node-policy-proof",
+    approvalReviews: [{ id: "guardian:node-no-subscriber", label: "Guardian", status: "approved" }],
+  });
   expect(invokeCount).toBe(1);
+});
+
+it("lets a human make a reviewer-ineligible bare command durable", async () => {
+  resolveDecision({ decision: "allow-always" });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer();
+  const run = () =>
+    executeWithApproval({ command: "printf node-policy-proof", autoReview: true, autoReviewer });
+
+  expect((await run()).details).toMatchObject({ status: "completed" });
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval?.unavailableDecisions).toBeUndefined();
+  rpc.mockClear();
+  expect((await run()).details).toMatchObject({ status: "completed" });
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(autoReviewer).not.toHaveBeenCalled();
+  expect(invokeCount).toBe(2);
 });
 
 it("honors a retained policy-owner deny when another agent is permissive", async () => {
@@ -347,15 +407,10 @@ it("honors a retained policy-owner deny when another agent is permissive", async
       worker: { security: "full", ask: "off" },
     },
   });
-  const autoReviewer = vi.fn(async () => ({
-    decision: "allow-once" as const,
-    risk: "low" as const,
-    rationale: "would allow if called",
-  }));
+  const autoReviewer = makeAutoReviewer();
 
   await expect(
-    executeNodeHostCommand({
-      ...request,
+    execute({
       agentId: "main",
       sessionKey: "agent:main:node-proof",
       security: "full",
@@ -414,28 +469,18 @@ for (const { policyState, shouldExecute } of [
         rpc.mockImplementation(async (method, options, params) => {
           if (method === "exec.approval.request") {
             approvalId = params.id;
-            const firstResponse = createDeferred<Parameters<RespondFn>>();
-            const pending = approvalFixture.track(
-              requestExecApproval({
-                handlers: approvalHandlers,
-                respond: (...response) => {
-                  firstResponse.resolve(response);
-                },
-                context: approvalContext,
-                params,
-                client: runtimeClient,
-              }),
+            const { response } = await waitForApprovalAccepted(vi.fn(), (respond) =>
+              approvalFixture.track(
+                requestExecApproval({
+                  handlers: approvalHandlers,
+                  respond,
+                  context: approvalContext,
+                  params,
+                  client: runtimeClient,
+                }),
+              ),
             );
-            const [ok, payload, error] = await Promise.race([
-              firstResponse.promise,
-              pending.then(() => {
-                throw new Error("Exec approval request ended before acceptance");
-              }),
-            ]);
-            if (!ok) {
-              throw new Error(error?.message ?? "Exec approval registration failed");
-            }
-            return payload;
+            return response[1];
           }
           if (method === "exec.approval.resolve") {
             const respond = vi.fn();
@@ -466,18 +511,11 @@ for (const { policyState, shouldExecute } of [
           return await baseRpc(method, options, params);
         });
 
-        saveExecApprovals({ version: 1, defaults: { security: "allowlist", ask: "on-miss" } });
-        const autoReviewer = vi.fn(async () => ({
-          decision: "allow-once" as const,
-          risk: "low" as const,
-          rationale: "prints fixture output",
-        }));
-        const execution = executeNodeHostCommand({
-          ...request,
+        savePolicy({ security: "allowlist", ask: "on-miss" });
+        const autoReviewer = makeAutoReviewer("prints fixture output");
+        const execution = executeWithApproval({
           agentId: policyAgentId,
           sessionKey: policySessionKey,
-          security: "allowlist",
-          ask: "on-miss",
           autoReview: true,
           autoReviewer,
         });
@@ -529,18 +567,11 @@ it.each([
   "/usr/bin/env /usr/bin/printf node-policy-proof",
   "/bin/sh -c '/usr/bin/printf node-policy-proof'",
 ])("keeps remote unpinned or wrapped %s on the human path", async (command) => {
-  saveExecApprovals({ version: 1, defaults: { security: "allowlist", ask: "on-miss" } });
-  const autoReviewer = vi.fn(async () => ({
-    decision: "allow-once" as const,
-    risk: "low" as const,
-    rationale: "would allow if called",
-  }));
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer();
   const warnings: string[] = [];
-  const execution = executeNodeHostCommand({
-    ...request,
+  const execution = executeWithApproval({
     command,
-    security: "allowlist",
-    ask: "on-miss",
     autoReview: true,
     autoReviewer,
     warnings,
@@ -563,14 +594,9 @@ it.each([
   "'http://127.0.0.1:9876/oauth2/callback?state=x&code=y'",
   String.raw`http://127.0.0.1:9876/oauth2/callback?state=x\&code=y`,
 ])("requests human approval with unchanged argv for callback %s", async (callback) => {
-  saveExecApprovals({ version: 1, defaults: { security: "allowlist", ask: "on-miss" } });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
   const command = `/usr/bin/printf %s ${callback}`;
-  const execution = executeNodeHostCommand({
-    ...request,
-    command,
-    security: "allowlist",
-    ask: "on-miss",
-  });
+  const execution = executeWithApproval({ command });
   const drained = execution.catch(() => undefined);
   try {
     await Promise.race([decisionEntered.promise, execution]);
@@ -588,6 +614,7 @@ it.each([
 });
 
 it("collects live conversation context only when the node exec tool reaches review", async () => {
+  using audit = collectToolAuditEvents();
   let currentTranscript: ExecAutoReviewTranscript | undefined;
   const reviewTranscript = vi.fn(() => currentTranscript);
   const autoReviewer = vi.fn<ExecAutoReviewer>(async () => ({
@@ -603,6 +630,8 @@ it("collects live conversation context only when the node exec tool reaches revi
     agentId: request.agentId,
     sessionKey: request.sessionKey,
     safeBins: [],
+    sessionId: "node-session",
+    runId: "node-run",
     autoReviewer,
     reviewTranscript,
   });
@@ -616,7 +645,8 @@ it("collects live conversation context only when the node exec tool reaches revi
     };
   };
 
-  const result = await tool.execute("node-live-review-context", { command: request.command });
+  const toolCallId = "😀".repeat(256);
+  const result = await tool.execute(toolCallId, { command: request.command });
 
   expect(reviewTranscript).toHaveBeenCalledTimes(1);
   expect(autoReviewer).toHaveBeenCalledWith(
@@ -624,12 +654,130 @@ it("collects live conversation context only when the node exec tool reaches revi
   );
   expect(result.details).toMatchObject({ status: "failed", approvalReviewOutcome: "denied" });
   expect(invokeCount).toBe(0);
+  expect(audit.events).toHaveLength(1);
+  expect(audit.events[0]).toMatchObject({
+    runId: "node-run",
+    sessionId: "node-session",
+    data: {
+      phase: "review",
+      toolCallId,
+      reviewId: result.details.approvalReviews?.[0]?.id,
+      decision: "deny",
+      reviewTrigger: autoReviewer.mock.calls[0]?.[0].reason,
+    },
+  });
+  expect(audit.events[0]?.data.reviewId).toEqual(expect.any(String));
+});
+
+it.each([
+  ["selected", "selected", "full", "off", false, "automatic"],
+  ["inferred", undefined, "full", "off", false, "blocked"],
+  ["stale", "retired", "full", "off", false, "blocked"],
+  ["remote-ask", "selected", "full", "always", false, "blocked"],
+  ["remote-deny", "selected", "deny", "off", false, "denied"],
+  ["remote-strict", "selected", "full", "off", true, "remote-strict"],
+] as const)(
+  "keeps source Full consent separate from node authority: %s",
+  async (_name, receipt, security, ask, strictInlineEval, outcome) => {
+    savePolicy({ security, ask });
+    if (strictInlineEval) {
+      const config = { tools: { exec: { strictInlineEval: true } } };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+    }
+    const policy = projectAgentToolsExecPolicy({
+      options: {
+        sessionId: "selected",
+        sessionPermissionPolicy: {
+          mode: "full",
+          root: request.workdir,
+          fullAccessConsentSessionId: receipt,
+        },
+      },
+      execConfig: { host: "node" },
+      model: {},
+    });
+    const tool = createExecTool({
+      ...policy,
+      host: "node",
+      node: "node-1",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      strictInlineEval: true,
+      notifyOnExit: false,
+    });
+    const execution = tool.execute("source-full-consent", {
+      command: `${quoteCliArg(process.execPath)} -e ${quoteCliArg("process.stdout.write('explicit-full-node')")}`,
+    });
+    const settled = execution.then(
+      (result) => ({ kind: "result" as const, result }),
+      (error: unknown) => ({ kind: "error" as const, error }),
+    );
+    try {
+      const first = await Promise.race([
+        decisionEntered.promise.then(() => ({ kind: "ask" as const })),
+        settled,
+      ]);
+      expect(first.kind).not.toBe("ask");
+      if (outcome === "automatic") {
+        expect(first).toMatchObject({
+          kind: "result",
+          result: { details: { status: "completed", aggregated: "explicit-full-node" } },
+        });
+        const invocations = rpc.mock.calls.filter(([method]) => method === "node.invoke");
+        expect(
+          invocations.find((call) => call[2].command === "system.run.prepare")?.[2].params,
+        ).not.toHaveProperty("strictInlineEval", true);
+        const dispatched = invocations.find((call) => call[2].command === "system.run")?.[2].params;
+        expect(dispatched).not.toHaveProperty("approved", true);
+        expect(dispatched).toBeDefined();
+        expect(dispatched?.approvalDecision).toBeUndefined();
+        expect(dispatched?.approvalSource).toBeUndefined();
+      } else {
+        expect(first).toMatchObject({
+          kind: "error",
+          error: expect.objectContaining({
+            message: expect.stringMatching(/security=deny|safely bind|strictInlineEval/),
+          }),
+        });
+      }
+      expect(calledRpc("exec.approval.request")).toBe(false);
+    } finally {
+      resolveDecision({ decision: "deny" });
+      await settled;
+    }
+  },
+);
+
+it("keeps ordinary node timeouts when background is requested", async () => {
+  // host=node ignores background and runs synchronously, so it is not a service.
+  const tool = createExecTool({
+    host: "node",
+    node: "node-1",
+    security: "full",
+    ask: "off",
+    notifyOnExit: false,
+    nodeCwd: request.workdir,
+    agentId: request.agentId,
+    sessionKey: request.sessionKey,
+  });
+
+  const result = await tool.execute("node-background", {
+    command: request.command,
+    background: true,
+  });
+
+  expect(result.details).toMatchObject({ status: "completed", aggregated: "node-policy-proof" });
+  const run = rpc.mock.calls.find(
+    ([method, , invoke]) => method === "node.invoke" && invoke.command === "system.run",
+  );
+  expect(run?.[2].params.timeoutMs).toBe(1_800_000);
+  expect(run?.[2].timeoutMs).toBe(1_805_000);
 });
 
 it("denies caller allowlist/off misses before dispatch to a permissive node", async () => {
-  await expect(executeNodeHostCommand({ ...request, security: "allowlist" })).rejects.toThrow(
-    "allowlist",
-  );
+  await expect(execute({ security: "allowlist" })).rejects.toThrow("allowlist");
   expect(invokeCount).toBe(0);
 });
 
@@ -640,17 +788,11 @@ it.each([
   "keeps $channel node approval $decision inside the originating tool lifetime",
   async ({ channel, decision }) => {
     let completed = false;
-    const result = executeNodeHostCommand({
-      ...request,
-      ask: "on-miss",
-      security: "allowlist",
-      turnSourceChannel: channel,
-    }).finally(() => {
+    const result = executeWithApproval({ turnSourceChannel: channel }).finally(() => {
       completed = true;
     });
-    await Promise.race([decisionEntered.promise, result]);
+    await waitForDecision(result);
     resolveDecision({ decision });
-    expect(rpc.mock.calls.some(([method]) => method === "exec.approval.waitDecision")).toBe(true);
     expect(completed).toBe(false);
     expect((await result).details).toMatchObject({
       status: "completed",
@@ -662,7 +804,7 @@ it.each([
 
 it("prompts for target ask=always even when the caller is full/off", async () => {
   setRuntimeConfigSnapshot({ tools: { exec: { security: "full", ask: "always" } } });
-  const result = executeNodeHostCommand(request);
+  const result = execute();
   await Promise.race([decisionEntered.promise, result]);
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.waitDecision")).toBe(true);
   expect(invokeCount).toBe(0);
@@ -673,17 +815,13 @@ it("prompts for target ask=always even when the caller is full/off", async () =>
 it("does not dispatch a late A2A approval after cancellation", async () => {
   const controller = new AbortController();
   const reason = new Error("originating turn closed");
-  const execution = executeNodeHostCommand({
-    ...request,
-    security: "allowlist",
-    ask: "on-miss",
+  const execution = executeWithApproval({
     signal: controller.signal,
     turnSourceChannel: "a2a",
   });
   const drained = execution.catch(() => undefined);
   try {
-    await Promise.race([decisionEntered.promise, execution]);
-    expect(rpc.mock.calls.some(([method]) => method === "exec.approval.waitDecision")).toBe(true);
+    await waitForDecision(execution);
     controller.abort(reason);
     resolveDecision({ decision: "allow-once" });
     await expect(execution).rejects.toBe(reason);
@@ -696,13 +834,8 @@ it("does not dispatch a late A2A approval after cancellation", async () => {
 });
 
 it("preserves a target deny introduced while approval was pending", async () => {
-  const execution = executeNodeHostCommand({
-    ...request,
-    security: "allowlist",
-    ask: "on-miss",
-  });
-  await Promise.race([decisionEntered.promise, execution]);
-  expect(rpc.mock.calls.some(([method]) => method === "exec.approval.waitDecision")).toBe(true);
+  const execution = executeWithApproval();
+  await waitForDecision(execution);
   setRuntimeConfigSnapshot({ tools: { exec: { security: "deny", ask: "off" } } });
   resolveDecision({ decision: "allow-once" });
   const result = await execution;
@@ -725,13 +858,12 @@ it("executes full/off through a symlink cwd using the prepared canonical directo
     await fs.unlink(link);
     await fs.symlink(otherDir, link, "dir");
   };
-  const result = await executeNodeHostCommand({
-    ...request,
+  const result = await execute({
     command: "/bin/pwd -P",
     workdir: link,
   });
   expect(result.details).toMatchObject({ status: "completed", aggregated: `${targetDir}\n` });
-  expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
+  expect(calledRpc("exec.approval.request")).toBe(false);
 });
 
 it("does not bind a full/off script to approval-time contents", async () => {
@@ -740,8 +872,7 @@ it("does not bind a full/off script to approval-time contents", async () => {
   afterPrepare = async () => {
     await fs.writeFile(script, 'process.stdout.write("after")');
   };
-  const result = await executeNodeHostCommand({
-    ...request,
+  const result = await execute({
     command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`,
   });
   expect(result.details).toMatchObject({ status: "completed", aggregated: "after" });
@@ -769,11 +900,10 @@ it.each(["caller", "node", "approvals"] as const)(
     if (owner === "node") {
       setRuntimeConfigSnapshot({ tools: { exec: { security: "full", ask: "always" } } });
     } else if (owner === "approvals") {
-      saveExecApprovals({ version: 1, defaults: { security: "full", ask: "always" } });
+      savePolicy({ security: "full", ask: "always" });
     }
     await expect(
-      executeNodeHostCommand({
-        ...request,
+      execute({
         workdir: link,
         ...(owner === "caller" ? { ask: "always" as const } : {}),
       }),
@@ -795,7 +925,7 @@ it.each(["deny", "ask"] as const)(
         },
       });
     };
-    const result = await executeNodeHostCommand(request);
+    const result = await execute();
     expect(result.details).toMatchObject({ status: "failed", failureKind: "policy-denied" });
   },
 );
@@ -804,9 +934,8 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
   const approved = path.join(request.workdir, "approved");
   const moved = path.join(request.workdir, "moved");
   await fs.mkdir(approved);
-  const execution = executeNodeHostCommand({ ...request, workdir: approved, ask: "always" });
-  await Promise.race([decisionEntered.promise, execution]);
-  expect(rpc.mock.calls.some(([method]) => method === "exec.approval.waitDecision")).toBe(true);
+  const execution = execute({ workdir: approved, ask: "always" });
+  await waitForDecision(execution);
   await fs.rename(approved, moved);
   await fs.symlink(moved, approved, "dir");
   resolveDecision({ decision: "allow-once" });
@@ -822,16 +951,13 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
 it("uses prepared node policy without administrator access", async () => {
   rawPolicyReadable = false;
   resolveDecision({ decision: "deny" });
-  saveExecApprovals({
-    version: 1,
-    defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
-    agents: {
-      main: { allowlist: [{ pattern: "/usr/bin/printf", argPattern: "^node-policy-proof$" }] },
-    },
+  saveRules([{ pattern: printfRealPath, argPattern: "^node-policy-proof$" }], {
+    security: "allowlist",
+    ask: "on-miss",
+    askFallback: "deny",
   });
 
-  const result = await executeNodeHostCommand({
-    ...request,
+  const result = await execute({
     security: "allowlist",
     ask: "on-miss",
   });
@@ -847,22 +973,14 @@ it.each(["empty", "always", "deny"] as const)(
   async (mode) => {
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
-    saveExecApprovals({
-      version: 1,
-      defaults: {
-        security: mode === "deny" ? "deny" : "allowlist",
-        ask: mode === "always" ? "always" : "on-miss",
-      },
-      agents: { main: { allowlist: mode === "empty" ? [] : [{ pattern: "/usr/bin/printf" }] } },
+    saveRules(mode === "empty" ? [] : [{ pattern: printfRealPath }], {
+      security: mode === "deny" ? "deny" : "allowlist",
+      ask: mode === "always" ? "always" : "on-miss",
     });
-    await expect(
-      executeNodeHostCommand({ ...request, security: "allowlist", ask: "on-miss" }),
-    ).rejects.toThrow(/exec denied/);
+    await expect(executeWithApproval()).rejects.toThrow(/exec denied/);
     expect(invokeCount).toBe(0);
-    expect(rpc.mock.calls.some(([method]) => method === "exec.approvals.node.get")).toBe(false);
-    expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(
-      mode !== "deny",
-    );
+    expect(calledRpc("exec.approvals.node.get")).toBe(false);
+    expect(calledRpc("exec.approval.request")).toBe(mode !== "deny");
   },
 );
 
@@ -871,30 +989,19 @@ it.each(["hit", "argv-miss", "cwd-miss"] as const)(
   async (match) => {
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
-    saveExecApprovals({
-      version: 1,
-      defaults: { security: "allowlist", ask: "on-miss" },
-      agents: {
-        main: {
-          allowlist: [
-            {
-              pattern: "/usr/bin/printf",
-              source: "allow-always",
-              argPattern: buildCwdBoundHashedArgPattern(
-                ["/usr/bin/printf", "node-policy-proof"],
-                request.workdir,
-              ),
-            },
-          ],
-        },
+    saveRules([
+      {
+        pattern: printfRealPath,
+        source: "allow-always",
+        argPattern: buildCwdBoundHashedArgPattern(
+          ["/usr/bin/printf", "node-policy-proof"],
+          request.workdir,
+        ),
       },
-    });
+    ]);
     const other = path.join(request.workdir, "other-cwd");
     await fs.mkdir(other);
-    const execution = executeNodeHostCommand({
-      ...request,
-      security: "allowlist",
-      ask: "on-miss",
+    const execution = executeWithApproval({
       ...(match === "argv-miss" ? { command: "/usr/bin/printf changed" } : {}),
       ...(match === "cwd-miss" ? { workdir: other } : {}),
     });
@@ -929,7 +1036,7 @@ it.each(["exact-command", "patterns"] as const)(
               commandText,
               patterns: [
                 {
-                  pattern: "/usr/bin/printf",
+                  pattern: printfRealPath,
                   argPattern: buildCwdBoundHashedArgPattern(
                     ["/usr/bin/printf", "node-policy-proof"],
                     request.workdir,
@@ -942,12 +1049,13 @@ it.each(["exact-command", "patterns"] as const)(
       throw new Error("Expected canonical durable grant");
     }
     saveExecApprovals(file);
-    expect(
-      (await executeNodeHostCommand({ ...request, security: "allowlist", ask: "on-miss" })).details,
-    ).toMatchObject({ status: "completed", aggregated: "node-policy-proof" });
+    expect((await executeWithApproval()).details).toMatchObject({
+      status: "completed",
+      aggregated: "node-policy-proof",
+    });
     expect(invokeCount).toBe(1);
-    expect(rpc.mock.calls.some(([method]) => method === "exec.approvals.node.get")).toBe(false);
-    expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
+    expect(calledRpc("exec.approvals.node.get")).toBe(false);
+    expect(calledRpc("exec.approval.request")).toBe(false);
   },
 );
 
@@ -955,12 +1063,8 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
   legacyPrepare = true;
   rawPolicyReadable = readable;
   resolveDecision({ decision: "deny" });
-  saveExecApprovals({
-    version: 1,
-    defaults: { security: "allowlist", ask: "on-miss" },
-    agents: { main: { allowlist: [{ pattern: "/usr/bin/printf" }] } },
-  });
-  const execution = executeNodeHostCommand({ ...request, security: "allowlist", ask: "on-miss" });
+  saveRules([{ pattern: printfRealPath }]);
+  const execution = execute({ security: "allowlist", ask: "on-miss" });
   if (readable) {
     expect((await execution).details.status).toBe("completed");
     expect(invokeCount).toBe(1);
@@ -973,19 +1077,13 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
 
 it("does not let prepared allowlist facts survive policy revocation", async () => {
   rawPolicyReadable = false;
-  saveExecApprovals({
-    version: 1,
-    defaults: { security: "allowlist", ask: "on-miss" },
-    agents: { main: { allowlist: [{ pattern: "/usr/bin/printf" }] } },
-  });
+  saveRules([{ pattern: printfRealPath }]);
   afterPrepare = async () => {
-    saveExecApprovals({ version: 1, defaults: { security: "deny", ask: "off" } });
+    savePolicy({ security: "deny", ask: "off" });
   };
-  await expect(
-    executeNodeHostCommand({ ...request, security: "allowlist", ask: "on-miss" }),
-  ).rejects.toThrow("security=deny");
+  await expect(executeWithApproval()).rejects.toThrow("security=deny");
   expect(invokeCount).toBe(0);
-  expect(rpc.mock.calls.some(([method]) => method === "exec.approvals.node.get")).toBe(false);
+  expect(calledRpc("exec.approvals.node.get")).toBe(false);
 });
 
 it("warns only about obsolete prepared rules for the current agent", async () => {
@@ -1000,9 +1098,7 @@ it("warns only about obsolete prepared rules for the current agent", async () =>
     },
   });
   const warnings: string[] = [];
-  await expect(
-    executeNodeHostCommand({ ...request, security: "allowlist", ask: "on-miss", warnings }),
-  ).rejects.toThrow("user-denied");
+  await expect(executeWithApproval({ warnings })).rejects.toThrow("user-denied");
   expect(warnings).toContainEqual(
     expect.stringContaining("1 older generated exec rule is inactive for this agent"),
   );

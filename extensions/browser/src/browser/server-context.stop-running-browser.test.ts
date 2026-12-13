@@ -31,9 +31,9 @@ vi.mock("./chrome.js", () => ({
   stopOwnedOpenClawChrome: chromeMocks.stopOwnedOpenClawChrome,
   stopOpenClawChrome: vi.fn(async () => {}),
 }));
-vi.mock("./chrome-mcp.js", () => ({
+vi.mock("./chrome-mcp.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./chrome-mcp.js")>()),
   closeChromeMcpSession: vi.fn(async () => false),
-  countChromeMcpTabs: vi.fn(async () => 0),
   ensureChromeMcpAvailable: vi.fn(async () => {}),
   listChromeMcpTabs: vi.fn(async () => []),
 }));
@@ -50,6 +50,17 @@ function createStopHarness(profile: ReturnType<typeof makeBrowserProfile>) {
 }
 
 describe("createProfileAvailability.stopRunningBrowser", () => {
+  it("reports unverified ownership and lets the operator retry stop", async () => {
+    const { profileCtx } = createStopHarness(makeBrowserProfile());
+    chromeMocks.stopOwnedOpenClawChrome.mockResolvedValueOnce({
+      status: "unverified",
+      reason: "The active Chromium profile owner could not be verified",
+    });
+    await expect(profileCtx.stopRunningBrowser()).rejects.toThrow("could not be verified");
+    chromeMocks.stopOwnedOpenClawChrome.mockResolvedValueOnce({ status: "stopped" });
+    await expect(profileCtx.stopRunningBrowser()).resolves.toEqual({ stopped: true });
+  });
+
   it.each([
     { name: "attach-only", overrides: { attachOnly: true } },
     {

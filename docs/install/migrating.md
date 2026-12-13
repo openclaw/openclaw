@@ -38,6 +38,12 @@ Copy the **state directory** (`~/.openclaw/` by default) and your **workspace** 
 Run `openclaw status` on the old machine to confirm your state directory path. Custom profiles use `~/.openclaw-<profile>/` or a path set via `OPENCLAW_STATE_DIR`.
 </Tip>
 
+After moving or renaming the state directory, run `openclaw gateway restart`.
+The Gateway keeps its state and install paths from startup, so a full restart is
+required; a reload is not enough. Then run `openclaw doctor` to confirm there is
+no CLI/Gateway state-directory mismatch. Use the intended profile or
+`OPENCLAW_STATE_DIR` for both commands.
+
 ### Migration steps
 
 <Steps>
@@ -83,6 +89,16 @@ Run `openclaw status` on the old machine to confirm your state directory path. C
     [backup symbolic-link caveat](/cli/backup#what-gets-backed-up).
 
     <Warning>
+    Full archives carry saved model sign-ins, including shared credentials in
+    `state/openclaw.sqlite` (`config_machine_state`, `authProfiles.*`), not just
+    the per-agent auth tables. Full archive creation and restore do not support
+    `--exclude-secrets`; see [Secrets in full archives](/cli/backup#secrets-in-full-archives).
+
+    Keep the old Gateway stopped after moving its sign-ins. With providers that
+    rotate OAuth refresh tokens, running both copies can invalidate the other
+    host's sign-in. If both hosts must run, use separate provider-authorized
+    sign-ins rather than relying on copied credentials.
+
     Restoring older channel state can desynchronize ratcheting credentials such
     as WhatsApp. Approvals and delivery/dedupe state also roll back, and plugin
     `node_modules` trees must be reinstalled. See [Restore a full archive](/install/backups#restore-a-full-archive).
@@ -141,6 +157,10 @@ On the new machine, confirm:
 - [ ] `openclaw status` shows the gateway running.
 - [ ] Channels are still connected (no re-pairing needed).
 - [ ] The dashboard opens and shows existing sessions.
+- [ ] Before pairing a new device, review `plugins.entries.device-pair.config.publicUrl` if set.
+      Keep a custom proxy URL that still routes to the new Gateway. If you use
+      [managed Tailscale Serve](/gateway/tailscale) and the override still points to the
+      old machine, remove only that setting, then generate a fresh setup code on the new Gateway.
 - [ ] Workspace files (memory, configs) are present.
 
 ## Upgrade a plugin in place

@@ -1,9 +1,12 @@
+import { withTimeout } from "@openclaw/fs-safe/advanced";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import {
   captureControlUiE2eFailureDiagnostics,
   installMockGateway,
   type MockGatewayControls,
+  waitForConfirmModal,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createUpdateRunFixture } from "../test-helpers/update-run.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -20,7 +23,7 @@ const updateCard = (page: Page) =>
 const updateDialog = (page: Page) => page.locator("openclaw-modal-dialog");
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const text = (root: Page | Locator, value: string) => root.getByText(value, { exact: true });
-const failureText = "⚠️ OpenClaw update failed: global-install-failed.";
+const failureText = "⚠️ OpenClaw couldn't finish updating.";
 const restartingText = "⬆️ OpenClaw update in progress: restarting.";
 const runResponses = (
   run: ReturnType<typeof createUpdateRunFixture> | null,
@@ -46,7 +49,7 @@ function watchPageErrors(page: Page) {
 }
 async function announceUpdate(page: Page, gateway: MockGatewayControls, mobile = false) {
   expect((await page.goto(`${suite.server.baseUrl}chat`))?.status()).toBe(200);
-  await gateway.waitForRequest("chat.startup");
+  await gateway.waitForRequest("sessions.messages.subscribe");
   if (mobile) {
     await page.getByRole("button", { name: "Expand sidebar" }).click();
   }
@@ -58,9 +61,13 @@ async function startUpdate(page: Page) {
   await openUpdateConfirmation(page);
   await updateDialog(page).getByRole("button", { name: "Update and restart", exact: true }).click();
 }
-async function openUpdateConfirmation(page: Page): Promise<void> {
+async function openUpdateConfirmation(page: Page, recorded = false): Promise<void> {
   const updateIssue = await openUpdateIssue(page);
-  await updateIssue.locator(".sidebar-update-card__action").click();
+  const action = recorded
+    ? updateIssue.getByRole("button", { name: "View update details", exact: true })
+    : updateIssue.locator(".sidebar-update-card__action");
+  await action.click();
+  await waitForConfirmModal(page);
 }
 async function openUpdateIssue(page: Page) {
   await page.locator(".sidebar-issues-button").click();
@@ -96,7 +103,7 @@ suite.define(() => {
       });
       await updateIssue.locator(".sidebar-update-card__actions").tap();
       await expect.poll(() => tooltipHost.getAttribute("data-e2e-after-show")).not.toBeNull();
-      expect(await tooltip.textContent()).toContain("Administrator access is required");
+      expect(await tooltip.textContent()).toContain("Admin access required");
       expect(await gateway.getRequests("update.run")).toHaveLength(0);
     });
   });
@@ -125,7 +132,7 @@ suite.define(() => {
       await startUpdate(page);
       const dialog = updateDialog(page);
       await text(dialog, failureText).first().waitFor();
-      expect(await dialog.textContent()).toContain("openclaw triage");
+      expect(await dialog.textContent()).toContain("openclaw update status");
       expect(await dialog.textContent()).toContain("Package install did not verify on disk.");
       expect(await gateway.getRequests("update.run")).toHaveLength(1);
       expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
@@ -134,8 +141,12 @@ suite.define(() => {
       await page.waitForURL("**/settings/updates");
       await page.locator("openclaw-config-page").waitFor();
       expect(await dialog.count()).toBe(0);
-      expect(await page.locator("openclaw-sidebar-attention").count()).toBe(0);
-      await text(page.locator("openclaw-update-run-view"), failureText).first().waitFor();
+      expect(await page.locator(".sidebar-rail openclaw-sidebar-attention").count()).toBe(1);
+      await page
+        .locator(".updates-timeline > .updates-event .updates-event__title", {
+          hasText: "Couldn’t update to",
+        })
+        .waitFor();
       expect(pageErrors).toEqual([]);
     });
   });
@@ -157,10 +168,16 @@ suite.define(() => {
       await startUpdate(page);
       await button(page, "Updating…").waitFor();
       expect(await gateway.getRequests("update.run")).toHaveLength(1);
-      await button(page, "Close").click();
+      await page
+        .locator("openclaw-modal-dialog openclaw-modal-actions")
+        .getByRole("button", { name: "Close", exact: true })
+        .click();
       const updateIssue = await openUpdateIssue(page);
-      await text(updateIssue, restartingText).first().waitFor();
-      await updateIssue.locator(".sidebar-update-card__action").click();
+      await text(
+        updateIssue.locator("summary"),
+        "OpenClaw update in progress: restarting.",
+      ).waitFor();
+      await updateIssue.getByRole("button", { name: "View update details", exact: true }).click();
       await text(updateDialog(page), restartingText).waitFor();
       expect(await gateway.getRequests("update.run")).toHaveLength(1);
       expect(await page.locator(".sidebar-issues-button__count").count()).toBe(1);
@@ -217,6 +234,10 @@ suite.define(() => {
 
       try {
         const dialog = updateDialog(page);
+        await dialog.locator('[data-run-status="failed"]').waitFor();
+        const diagnostics = dialog.locator(".update-run-view__diagnostics");
+        expect(await diagnostics.getAttribute("open")).toBeNull();
+        await diagnostics.locator("summary").click();
         await text(dialog.locator(".update-run-view__details"), expectedText).waitFor();
         expect(await dialog.locator('[data-oracle="version"]').getAttribute("data-state")).toBe(
           "fail",
@@ -276,12 +297,12 @@ suite.define(() => {
       try {
         await announceUpdate(page, gateway);
 
-        await openUpdateConfirmation(page);
+        await openUpdateConfirmation(page, run !== null);
         if (run) {
           await button(page, "Retry update").click();
         }
         expect(await page.locator("openclaw-modal-dialog").getAttribute("label")).toBe(
-          "Update Mac app + Gateway",
+          "Update Mac app and restart?",
         );
         expect(await gateway.getRequests("update.run")).toHaveLength(0);
         await button(page, "Update Mac app and restart").click();
@@ -295,13 +316,41 @@ suite.define(() => {
 
         await page.keyboard.press("Control+Shift+,");
         await page.locator(".shell--settings").waitFor();
-        expect(await page.locator("openclaw-sidebar-attention").count()).toBe(0);
+        expect(await page.locator(".sidebar-rail openclaw-sidebar-attention").count()).toBe(1);
         await page.evaluate(
           (eventName) => window.dispatchEvent(new CustomEvent(eventName)),
           NATIVE_UPDATE_DECLINED_EVENT,
         );
         await expect.poll(async () => (await gateway.getRequests("update.run")).length).toBe(1);
         expect(pageErrors).toEqual([]);
+      } catch (error) {
+        await withTimeout(
+          page.evaluate(() => {
+            const modal = document.querySelector("openclaw-modal-dialog");
+            const buttons = [...(modal?.querySelectorAll("button") ?? [])];
+            const confirm = buttons.find(
+              (element) => element.textContent?.trim() === "Update Mac app and restart",
+            );
+            const retry = buttons.find((element) => element.textContent?.trim() === "Retry update");
+            return {
+              nativeUpdateDialogPresent: Boolean(modal),
+              nativeUpdateDialogOpen: modal?.querySelector("dialog")?.open ?? false,
+              nativeUpdateConfirmPresent: Boolean(confirm),
+              nativeUpdateConfirmDisabled: confirm?.disabled ?? null,
+              nativeUpdateRetryPresent: Boolean(retry),
+              nativeUpdateRetryDisabled: retry?.disabled ?? null,
+            };
+          }),
+          1_000,
+        )
+          .then((facts) => recordControlUiE2eFailureFacts(page, facts))
+          .catch(() => undefined);
+        await captureControlUiE2eFailureDiagnostics(page, {
+          error: error instanceof Error ? error : new Error(String(error)),
+          label: `native-update-${outcome}`,
+          pageErrors,
+        });
+        throw error;
       } finally {
         await context.close();
       }

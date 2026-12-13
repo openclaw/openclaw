@@ -1,26 +1,21 @@
 import fs from "node:fs/promises";
 import { expect, it } from "vitest";
-import { resolveEffectiveCompactionMode } from "../agents/agent-settings.js";
+import { loadPublishedGatewayReplyDispatchRuntime } from "../agents/prepared-model-runtime.js";
 import { writeConfigFile } from "../config/config.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
+import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
 
 it("preserves computed defaults from cold startup through a live config reload", async () => {
   const token = "provider-defaults-startup-token";
   const state = await createOpenClawTestState({
     label: "provider-defaults-reload",
-    env: {
-      OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-      OPENCLAW_SKIP_CHANNELS: "1",
-      OPENCLAW_SKIP_GMAIL_WATCHER: "1",
-      OPENCLAW_SKIP_CRON: "1",
-      OPENCLAW_SKIP_CANVAS_HOST: "1",
-      OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
-      OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-    },
+    env: createPluginEnabledGatewayTestEnv(),
   });
   const sourceConfig: OpenClawConfig = {
     agents: {
@@ -52,25 +47,39 @@ it("preserves computed defaults from cold startup through a live config reload",
         },
       },
     });
-    server = await startGatewayServerCore(await getFreePort(), {
-      bind: "loopback",
-      auth: { mode: "token", token },
-      controlUiEnabled: false,
+    const kernel = await captureGatewayKernel(async () => {
+      server = await startGatewayServerCore(await getFreePort(), {
+        bind: "loopback",
+        auth: { mode: "token", token },
+        controlUiEnabled: false,
+      });
     });
-    await server.startupSettled;
+    await server!.startupSettled;
     const initialConfig = getRuntimeConfig();
-    expect(initialConfig.plugins?.entries?.anthropic?.enabled).toBe(true);
-    expect(resolveEffectiveCompactionMode(initialConfig)).toBe("safeguard");
+    expect(initialConfig).not.toBe(kernel.cfgAtStart);
+    expect(kernel.gatewayRequestContext.getCommittedRuntimeConfig?.()).toBe(initialConfig);
+    // The provider plugin is active by default; the config need not name it.
+    expect(
+      getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "anthropic"),
+    ).toMatchObject({ enabled: true, status: "loaded" });
     expect(initialConfig.models?.providers?.anthropic?.models).toEqual([]);
     expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(sourceConfig);
 
     const nextSourceConfig: OpenClawConfig = { ...sourceConfig, logging: { level: "warn" } };
     await state.writeConfig(nextSourceConfig);
     await expect.poll(() => getRuntimeConfig().logging?.level, { timeout: 30_000 }).toBe("warn");
+    await expect
+      .poll(() => kernel.gatewayRequestContext.isConfigReloadSettled(), { timeout: 30_000 })
+      .toBe(true);
     const reloadedConfig = getRuntimeConfig();
+    expect.soft(kernel.gatewayRequestContext.getCommittedRuntimeConfig?.()).toBe(reloadedConfig);
+    expect
+      .soft((await loadPublishedGatewayReplyDispatchRuntime({ agentId: "main" }))?.config)
+      .toBe(reloadedConfig);
     expect(reloadedConfig).not.toBe(initialConfig);
-    expect(reloadedConfig.plugins?.entries?.anthropic?.enabled).toBe(true);
-    expect(resolveEffectiveCompactionMode(reloadedConfig)).toBe("safeguard");
+    expect(
+      getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "anthropic"),
+    ).toMatchObject({ enabled: true, status: "loaded" });
     expect(reloadedConfig.models?.providers?.anthropic?.models).toEqual([]);
     const accessConfig = {
       ...nextSourceConfig,

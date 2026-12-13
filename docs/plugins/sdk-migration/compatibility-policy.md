@@ -43,6 +43,82 @@ Awaited mutations complete only after committed facts have been installed.
 SessionManager and its extension/provider adapters share the session-persistence
 family, with a separate warning for each deprecated method.
 
+### Session-controller cutover exception
+
+The session-controller cutover has three explicitly approved immediate breaks,
+without compatibility aliases or a deprecation window:
+
+- Session-keyed `setActiveEmbeddedRun(...)` requires a host-admitted harness
+  attempt. Unadmitted calls throw `AgentHarnessPreflightError` with code
+  `SESSION_CONTROLLER_ADMISSION_REQUIRED` and migration guidance.
+- Gateway handler context no longer exposes mutable `chatAbortControllers` or
+  `chatQueuedTurns` maps. Compose authorized Gateway methods and read session
+  projections instead of mutating session ownership.
+- `AgentTurnStartOwner.observe()` replaces `expiresAtMs` with
+  `startDeadlineAtMs`, which describes the controller's execution-start budget.
+  It is optional and nullable; it is not an execution-authority expiry.
+
+Reading a removed map or the old observation property fails with code
+`PLUGIN_CAPABILITY_REMOVED` and identifies the removed capability. Follow the
+[session-controller migration](/plugins/sdk-migration#session-keyed-harness-registration)
+before upgrading. This exception does not change other compatibility records,
+including Gateway placement and publication services, opaque model-request
+generation identity, or the `recoveringModelAttempt` result from
+`abortAndDrainAgentHarnessRun`.
+
+With `forceClear: true`, `abortAndDrainAgentHarnessRun` asks the session controller
+to revoke the captured writer's authority. `forceCleared: true` records that
+successful cleanup; `drained` remains false while the backend is still settling.
+Cleanup preserves committed outcomes and successor sessions. If the writer cannot
+be safely revoked, `forceCleared` stays false and its custody remains retained.
+
+### Implicit default model
+
+OpenClaw no longer picks a model when config names none. As of November 21, 2026,
+`resolveDefaultModelForAgent` from `openclaw/plugin-sdk/agent-runtime` and
+`runtime.modelConfig.resolveDefaultModelForAgent` return `undefined` when no model
+is configured; a plugin that needs a model must handle that case, usually by telling
+the user to choose one. This return-type change ships without an alias because
+returning a model nobody configured was the defect.
+
+`openclaw/plugin-sdk/agent-runtime.DEFAULT_PROVIDER` and `runtime.agent.defaults`
+are deprecated under the `plugin-sdk-implicit-default-model` record. They keep
+their values (`openai` and the retired implicit model) until a later stable release,
+after a separately announced deprecation window and explicit maintainer approval
+for removal. `DEFAULT_PROVIDER` remains only the provider assumed for a legacy bare
+model id. Neither value is a configured model; do not run one as a fallback.
+
+### Channel prepared tool policy
+
+`BuildChannelInboundEventContextParams.access.toolPolicy` and
+`MsgContext.ConversationToolPolicy` are deprecated as of October 12, 2026.
+They remain source-compatible until a **later stable release**, after a separately
+announced deprecation window and explicit maintainer approval for removal. No
+removal date is set; the `stable-deprecation-period` gate does not itself authorize
+removal. The synchronous SQLite cutoff does not apply to these fields. Legacy use
+emits the bounded `DEP_CHANNEL_PREPARED_TOOL_POLICY` warning.
+
+The compatibility adapter retains the supplied policy for the **original external
+request**, including time waiting in its queued turn. That snapshot does not
+refresh when configuration changes. It remains local to that execution and is not
+copied into requester provenance or passed to a new delegation.
+
+Move configuration-derived policy to `security.resolveDirectToolPolicy` for direct
+conversations or `groups.resolveToolPolicy` for shared conversations. The host calls
+these adapters at execution admission with current configuration and preserved
+authenticated sender, account, and conversation facts. An admitted execution keeps
+that prepared policy; a newly admitted delegated execution resolves policy again
+for its original requester at the destination. These callbacks do not change the
+separate spawned-child authority envelope contract.
+
+Bundled Telegram direct messages use `security.resolveDirectToolPolicy`; X guest
+mentions use their existing `groups.resolveToolPolicy` adapter. External
+plugins still supplying the deprecated field retain snapshot behavior, so fresh
+configuration at admission requires migrating that producer. A plugin with a
+restriction supplied by an external authority must define its original-request
+lifetime with that authority; the deprecated field does not grant an indefinite
+restriction over descendant work.
+
 ### Harness deletion companions
 
 Unbound `AgentHarnessSessionDeletionMutation` callbacks are deprecated. During
@@ -72,7 +148,7 @@ remain available for existing third-party plugins without a contract change. Bun
 channels no longer use question reactions. New integrations should declare
 native question input through
 [`agentPrompt.questionInputMode`](/plugins/sdk-channel-plugins#what-your-plugin-owns)
-or let the agent ask in plain text. No removal date has been announced.
+or let the agent ask in plain text. Native controls use `questionGatewayRuntime.resolveOption` with `version: 2` and the verified channel, account, and sender identity in `caller`. This hosted path honors the question creator’s strict-collaboration setting and can return `denied`; keep the controls usable after denial. The existing operator-level resolver and reaction contracts are unchanged. No removal date has been announced.
 
 `openclaw/plugin-sdk/sandbox.resolveSandboxRuntimeStatus` is deprecated. Await
 `resolveSandboxRuntimeStatusAsync` for a session lookup, or use
@@ -832,19 +908,19 @@ reader sweep finds no remaining users.
 
 `await AuthStorage.forAgentAsync(agentDir)` is the standard constructor for host session
 storage. It persists provider-default credentials through the agent's
-`openclaw-agent.sqlite` auth-profile rows and never creates `auth.json`.
+auth-profile rows in the selected agent engine and never creates `auth.json`.
 Harness plugins receive the prepared storage instance as `params.authStorage`.
 
 `AuthStorage.create(authPath)` remains as a named deprecated adapter for
 existing plugins. The path is used only to derive the owning agent directory;
-the adapter reads and writes SQLite, not the named JSON file. Migrate to
+the adapter reads and writes the auth-profile database, not the named JSON file. Migrate to
 `await AuthStorage.forAgentAsync(...)` now. The path-taking form emits
 `AUTH_STORAGE_CREATE_DEPRECATED`. The earlier October review condition is
 superseded by the common synchronous SQLite compatibility window: the final
 compatibility day is 2026-12-31, with removal in the first January 2027 stable
 release and no Plugin SDK major version.
 
-`FileAuthStorageBackend` is an internal SQLite-backed adapter, not an exported
+`FileAuthStorageBackend` is an internal database-backed adapter, not an exported
 Plugin SDK backend. It is not available as a named import from
 `openclaw/plugin-sdk/agent-sessions`. Harness plugins should use the
 host-prepared `params.authStorage`; host code that constructs storage should
@@ -894,7 +970,7 @@ while those migrations remain unverified; their original dates are unchanged.
 | `memory-host-compatibility-aliases`               | Current memory cache/FTS tables                                   | Supported artifacts no longer pass table overrides, and legacy table data remains preserved.                         |
 | `plugin-runtime-api-compat-aliases`               | Namespaced plugin APIs and focused runtime methods                | All enumerated flat API/runtime aliases have no readers.                                                             |
 | `plugin-provider-manifest-compat-aliases`         | Manifest-owned kind/setup metadata and model catalog registration | Providers no longer publish runtime kind or legacy catalog hooks.                                                    |
-| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                        | Deprecated and warnings start 2026-09-09; supported through 2026-11-30. Remove after that date once callers migrate. |
+| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                        | Deprecated since 2026-09-09; removal is pending after 2026-11-30 until a published-plugin sweep verifies migrations. |
 
 The deprecated GitHub Copilot token-exchange exports have been removed from
 `provider-auth`: `DEFAULT_COPILOT_API_BASE_URL`, `deriveCopilotApiBaseUrlFromToken`,

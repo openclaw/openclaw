@@ -56,7 +56,8 @@ Calls the Discord REST API (`https://discord.com/api/v10`) to fetch the bot
 user, the guild, the guild's channels, and the target channel, asserts the
 channel belongs to the guild, then (unless `--skip-post`) posts a message and
 adds a `👀` reaction. Writes `mantis-discord-smoke-summary.json` and
-`mantis-discord-smoke-report.md`.
+`mantis-discord-smoke-report.md`. If the reaction fails after a successful post,
+the smoke fails but the artifacts still record the posted message.
 
 Token resolution order: `--token-file` value, then `OPENCLAW_QA_DISCORD_MANTIS_BOT_TOKEN`
 (override with `--token-env`), then a file named by `OPENCLAW_QA_DISCORD_MANTIS_BOT_TOKEN_FILE`
@@ -360,15 +361,13 @@ Do not rely on the former `@clawsweeper mantis ...` example as a dedicated
 dispatch command. ClawSweeper's current command parser routes an unrecognized
 mention to general assistance, not a typed Mantis dispatch.
 
-The separate request-bound integration in
-[ClawSweeper #1425](https://github.com/openclaw/clawsweeper/pull/1425) and
-[OpenClaw #138953](https://github.com/openclaw/openclaw/pull/138953) lets the
+The request-bound integration between ClawSweeper and OpenClaw lets the
 reviewer select relevant proof before completing its original review. It does
 not restore automatic post-review recording or require every check on every PR.
-Hosted execution requires the trusted producer workflows on `main` and the
-matching ClawSweeper Worker/runtime deployment; merging documentation does not
-activate it. The existing Convex credential service is still required, but its
-APIs are reused without a Convex schema change or deployment.
+Hosted execution requires trusted producer workflows on the `main` branch of
+`openclaw/openclaw` and the matching ClawSweeper Worker/runtime deployment.
+Merging docs does not activate either side. The integration reuses the existing
+Convex credential service and its APIs without a Convex schema change or deployment.
 
 Once that integration is deployed, a human maintainer can request a review with
 proof available, without supplying a SHA:
@@ -478,12 +477,14 @@ Local CLI Crabbox defaults are `--provider hetzner --class beast`, except
 Override with `--provider`, `--class`/`--machine-class`, or
 `OPENCLAW_MANTIS_CRABBOX_PROVIDER` / `OPENCLAW_MANTIS_CRABBOX_CLASS`. GitHub
 workflows commonly override both (for example `--class standard`, and the
-Slack workflow's `aws`/`hetzner` provider choice input). If a provider is too
-slow or unavailable, add it behind the same Crabbox interface rather than
-hardcoding a fallback.
+Slack workflow's `aws`/`hetzner` provider choice input). Fresh AWS Linux leases for
+Slack's `--hydrate-mode source` build request at least 16 GiB; a higher configured
+minimum is preserved. Prehydrated runs and lease reuse keep their existing sizing.
+If a provider is too slow or unavailable, add it behind the same Crabbox
+interface rather than hardcoding a fallback.
 
 VM baseline: Linux with a desktop-capable Chrome/Chromium, CDP access, VNC/
-noVNC, Node 24.16+ or 26.1+ and pnpm, an OpenClaw checkout, and
+noVNC, Node 24.22.1+ or 26.12.1+ and pnpm, an OpenClaw checkout, and
 outbound access to the target transport, GitHub, model providers, and the
 credential broker.
 

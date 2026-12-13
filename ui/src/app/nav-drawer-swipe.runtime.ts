@@ -1,10 +1,44 @@
+import { isAndroidBrowserPlatform } from "../lib/browser-platform.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { isMobileNavLayout } from "./mobile-nav-layout.ts";
 
+const EDGE_SWIPE_START_PX = 32;
+const ANDROID_CHAT_EDGE_PX = 80;
 const MIN_OPEN_DISTANCE_PX = 44;
 const OPEN_RATIO = 0.15;
 const LOCK_DISTANCE_PX = 7;
 const DIRECTION_RATIO = 1.25;
+// Controls that use horizontal drags themselves. Links and buttons are absent
+// on purpose: a drag past the tap slop never activates them.
+const HORIZONTAL_DRAG_CONTROLS =
+  "input, textarea, select, [role='slider'], [contenteditable]:not([contenteditable='false'])";
+
+function ownsHorizontalDrag(target: Element, extendedEdge: boolean): boolean {
+  if (target.matches(HORIZONTAL_DRAG_CONTROLS)) {
+    return true;
+  }
+  if (
+    extendedEdge &&
+    target.matches("canvas, video, audio, pre, table, openclaw-canvas-widget-view")
+  ) {
+    return true;
+  }
+  const overflows = target instanceof HTMLElement && target.scrollWidth > target.clientWidth + 1;
+  if (!extendedEdge && !overflows) {
+    return false;
+  }
+  const style = getComputedStyle(target);
+  if (extendedEdge && style.touchAction === "none") {
+    return true;
+  }
+  if (!overflows || (style.overflowX !== "auto" && style.overflowX !== "scroll")) {
+    return false;
+  }
+  // RTL scrollers rest at scrollLeft 0 and scroll left through negative offsets.
+  const leftEdge = style.direction === "rtl" ? target.clientWidth - target.scrollWidth : 0;
+  // Outside the original edge, leave the whole scroller to its content.
+  return extendedEdge || target.scrollLeft > leftEdge + 1;
+}
 
 type Swipe = {
   identifier: number;
@@ -17,6 +51,7 @@ export type NavDrawerHost = Pick<HTMLElement, "isConnected"> & {
   readonly element: HTMLElement;
   readonly navDrawerElement?: HTMLElement;
   readonly onboardingMode: boolean;
+  readonly initialConnectionPending?: boolean;
   readonly navDrawerOpen: boolean;
 };
 
@@ -34,6 +69,7 @@ export class NavDrawerSwipeOwner {
       isMobileNavLayout() &&
       !this.host.navDrawerOpen &&
       !this.host.onboardingMode &&
+      !this.host.initialConnectionPending &&
       !document.openClawModalLayers?.size
     );
   }
@@ -73,6 +109,10 @@ export class NavDrawerSwipeOwner {
     if (!this.canOpen() || event.touches.length !== 1) {
       return;
     }
+    const touch = event.touches[0];
+    if (!touch) {
+      return;
+    }
     const path = event.composedPath();
     const content = path.find(
       (target): target is HTMLElement =>
@@ -81,21 +121,24 @@ export class NavDrawerSwipeOwner {
     if (!content) {
       return;
     }
-    const blocked = path.slice(0, path.indexOf(content)).some((target) => {
-      if (!(target instanceof Element)) {
-        return false;
-      }
-      if (
-        target.matches(
-          "a, button, input, textarea, select, pre, [role='slider'], [contenteditable]:not([contenteditable='false'])",
-        )
-      ) {
-        return true;
-      }
-      return target instanceof HTMLElement && target.scrollWidth > target.clientWidth + 1;
-    });
-    const touch = event.touches[0];
-    if (blocked || !touch) {
+    const offset = touch.clientX - content.getBoundingClientRect().left;
+    const extendedEdge = offset > EDGE_SWIPE_START_PX;
+    // Android owns Back at the screen edge. Give the transcript a reachable
+    // strip beside it, still measured from the content's safe-area inset.
+    if (
+      extendedEdge &&
+      (offset > ANDROID_CHAT_EDGE_PX ||
+        !isAndroidBrowserPlatform() ||
+        !path.some(
+          (target) => target instanceof Element && target.classList.contains("chat-thread"),
+        ))
+    ) {
+      return;
+    }
+    const blocked = path
+      .slice(0, path.indexOf(content))
+      .some((target) => target instanceof Element && ownsHorizontalDrag(target, extendedEdge));
+    if (blocked) {
       return;
     }
     this.swipe = {

@@ -1,9 +1,9 @@
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { applyToolAvailabilityDescriptions } from "../../agents/agent-tools.deferred-followup.js";
 import { resolveEffectiveToolPolicy } from "../../agents/agent-tools.policy.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { resolveConversationQuestionInputMode } from "../../agents/conversation-capability-profile.js";
-import type { createOpenClawToolsAsync } from "../../agents/openclaw-tools.js";
-import { filterRequesterYieldTools } from "../../agents/openclaw-tools.requester-yield.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
@@ -48,37 +48,30 @@ type SkillDispatchMessageContext = {
   memberRoleIds?: string[];
 };
 
-export type SkillToolDispatchDependencies = {
-  createOpenClawToolsAsync: typeof createOpenClawToolsAsync;
-};
-
 /**
  * Policy-enforcement seam for skill `command-dispatch: tool` invocations.
  * Keep this aligned with normal tool surfaces across sender, group, sandbox,
  * and subagent policy layers.
  */
-export async function resolveSkillDispatchTools(
-  params: {
-    message: SkillDispatchMessageContext;
-    cfg: OpenClawConfig;
-    agentId: string;
-    agentDir?: string;
-    authProfileStoreSource?: boolean;
-    sessionEntry?: SessionEntry;
-    sessionKey: string;
-    workspaceDir: string;
-    provider: string;
-    model: string;
-    senderIsOwner: boolean;
-    senderId?: string;
-    currentChannelId?: string;
-    skillCommand?: Pick<SkillCommandSpec, "name" | "skillFile" | "skillName" | "skillSource"> & {
-      toolName?: string;
-    };
-    groupId?: string;
-  },
-  dependencies: SkillToolDispatchDependencies,
-): Promise<AnyAgentTool[]> {
+export async function resolveSkillDispatchTools(params: {
+  message: SkillDispatchMessageContext;
+  cfg: OpenClawConfig;
+  agentId: string;
+  agentDir?: string;
+  sessionEntry?: SessionEntry;
+  sessionKey: string;
+  workspaceDir: string;
+  provider: string;
+  model: string;
+  senderIsOwner: boolean;
+  senderId?: string;
+  currentChannelId?: string;
+  skillCommand?: Pick<SkillCommandSpec, "name" | "skillFile" | "skillName" | "skillSource"> & {
+    toolName?: string;
+  };
+  requesterOrigin?: RequesterOrigin;
+}): Promise<AnyAgentTool[]> {
+  const { createOpenClawToolsAsync } = await import("../../agents/openclaw-tools.js");
   const channel =
     resolveGatewayMessageChannel(params.message.surface) ??
     resolveGatewayMessageChannel(params.message.provider);
@@ -92,7 +85,7 @@ export async function resolveSkillDispatchTools(
     providerProfile,
     profileAlsoAllow,
     providerProfileAlsoAllow,
-    gatewayConfigReadAllowed,
+    gatewayManagementActionsAllowed,
   } = resolveEffectiveToolPolicy({
     config: params.cfg,
     sessionKey: params.sessionKey,
@@ -107,7 +100,6 @@ export async function resolveSkillDispatchTools(
     providerProfilePolicy,
     providerProfileAlsoAllow,
   );
-  const groupId = params.sessionEntry?.groupId ?? params.groupId;
   const requesterPolicies = await withPreparedSessionCapabilityRead(() =>
     resolveRequesterToolPolicies({
       config: params.cfg,
@@ -115,15 +107,7 @@ export async function resolveSkillDispatchTools(
       subagentSessionKey: params.sessionKey,
       agentId: resolvedAgentId,
       spawnedBy: params.sessionEntry?.spawnedBy,
-      messageProvider: channel,
-      groupId,
-      groupChannel: params.sessionEntry?.groupChannel,
-      groupSpace: params.sessionEntry?.space,
-      accountId: params.message.accountId,
-      senderId: params.message.senderId ?? params.senderId,
-      senderName: params.message.senderName,
-      senderUsername: params.message.senderUsername,
-      senderE164: params.message.senderE164,
+      requesterOrigin: params.requesterOrigin,
     }),
   );
   const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
@@ -170,8 +154,13 @@ export async function resolveSkillDispatchTools(
         },
       }
     : undefined;
-  const tools = await dependencies.createOpenClawToolsAsync({
-    gatewayConfigReadAllowed,
+  let messageToolAvailable = true;
+  const tools = await createOpenClawToolsAsync({
+    retainUnavailableMessageTool: true,
+    onMessageToolAvailability: (available) => {
+      messageToolAvailable = available;
+    },
+    gatewayManagementActionsAllowed,
     agentSessionKey: params.sessionKey,
     agentChannel: channel,
     questionInputMode: resolveConversationQuestionInputMode({
@@ -181,12 +170,11 @@ export async function resolveSkillDispatchTools(
     agentTo: params.message.originatingTo ?? params.message.to,
     agentThreadId: params.message.messageThreadId,
     nativeChannelId: params.message.nativeChannelId,
-    agentGroupId: groupId,
-    agentGroupChannel: params.sessionEntry?.groupChannel,
-    agentGroupSpace: params.sessionEntry?.space,
+    agentGroupId: params.requesterOrigin?.groupId ?? undefined,
+    agentGroupChannel: params.requesterOrigin?.groupChannel ?? undefined,
+    agentGroupSpace: params.requesterOrigin?.groupSpace ?? undefined,
     agentMemberRoleIds: params.message.memberRoleIds,
     agentDir: params.agentDir,
-    authProfileStoreSource: params.authProfileStoreSource,
     workspaceDir: params.workspaceDir,
     config: params.cfg,
     sessionConfigSource: "runtime",
@@ -238,15 +226,18 @@ export async function resolveSkillDispatchTools(
       toolDenylist: explicitDenylist,
     }),
   });
+  const callableTools = policyFiltered.filter(isAgentToolExecutionAvailable);
   if (explicitPolicyList.some(hasRestrictiveAllowPolicy)) {
-    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, policyFiltered);
+    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, callableTools);
   }
   replaceWithEffectiveCronCreatorToolAllowlist(
     cronCreatorToolAllowlist,
-    policyFiltered,
+    callableTools,
     getPluginToolMeta,
   );
   return applyToolAvailabilityDescriptions(
-    filterRequesterYieldTools(policyFiltered, params.sessionKey),
+    messageToolAvailable
+      ? policyFiltered
+      : policyFiltered.filter((tool) => tool.name !== "message"),
   );
 }

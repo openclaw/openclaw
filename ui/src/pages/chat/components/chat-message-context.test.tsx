@@ -39,7 +39,7 @@ describe("attached message context", () => {
       const details = container.querySelector("details")!;
       expect(details.open).toBe(false);
       expect(details.querySelector("summary")?.textContent).toContain("Context attached");
-      expect(details.textContent).toContain(snapshot.title);
+      expect(details.querySelector("dl")?.textContent).toContain(snapshot.title);
       expect(details.querySelector("pre")?.textContent).toBe(JSON.stringify(snapshot, null, 2));
       expect(container.querySelector("img")).toBeNull();
     },

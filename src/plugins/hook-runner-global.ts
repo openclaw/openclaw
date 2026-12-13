@@ -27,7 +27,7 @@ export function initializeGlobalHookRunner(registry: GlobalHookRunnerRegistry): 
  */
 export function ensureGlobalHookRunner(): HookRunner {
   if (!state.hookRunner) {
-    state.hookRunner = createHookRunner(createLiveHookRegistryFacade(state), {
+    state.hookRunner = createHookRunner(createLiveHookRegistryFacade(), {
       logger: createSubsystemLogger("plugins"),
       catchErrors: true,
       failurePolicyByHook: {
@@ -54,6 +54,14 @@ export function getGlobalHookRunner(): HookRunner | null {
  */
 export function getGlobalPluginRegistry(): GlobalHookRunnerRegistry | null {
   return state.registry;
+}
+
+export function hasActivePluginClaimOwner(pluginId: string): boolean {
+  return (
+    getGlobalPluginRegistry()?.typedHooks.some(
+      (hook) => hook.pluginId === pluginId && hook.hookName === "inbound_claim",
+    ) === true
+  );
 }
 
 export function hasGlobalHooks<K extends PluginHookName>(

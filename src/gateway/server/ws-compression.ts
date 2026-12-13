@@ -7,19 +7,21 @@ import {
   inflateRawSync,
 } from "node:zlib";
 import type { WebSocket } from "ws";
-import { gatewayFrameSegments } from "../serialized-json.js";
+import { copyOwnedBuffer } from "../../shared/owned-buffer.js";
+import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
+import { SerializedGatewayFrame } from "../serialized-json.js";
 import { gatewayReceiver } from "./ws-receiver.js";
 
 /**
  * Peers that negotiate permessage-deflate (browsers, ws, Foundation, OkHttp) get
  * frames from the threshold up compressed; others are unaffected. No context
  * takeover in either direction keeps every message independent, which the
- * per-connection codec below relies on.
+ * shared codec below relies on.
  */
 export const GATEWAY_PER_MESSAGE_DEFLATE = {
   serverNoContextTakeover: true,
   clientNoContextTakeover: true,
-  threshold: 4 * 1024,
+  threshold: 1024,
 };
 
 type ZlibCallback = (error: Error | null, result?: Buffer) => void;
@@ -35,15 +37,18 @@ const Z_SYNC_FLUSH = zlibConstants.Z_SYNC_FLUSH;
 const DEFLATE_LEVEL = 1;
 const MIN_OUTPUT_CHUNK_BYTES = 1024;
 const MAX_OUTPUT_CHUNK_BYTES = 64 * 1024;
+const DEFLATE_PAGE_BYTES = 4096;
+let unwrittenDeflatePage = EMPTY;
+let deflateWorkspace: Buffer<ArrayBuffer> | undefined;
 
-// SAFETY: node:zlib's own sync helpers drive this native handle through
-// _handle.writeSync and read [availOutAfter, availInAfter] from _writeState.
+// SAFETY: node:zlib's sync helpers pass ArrayBufferViews to _handle.writeSync
+// and read [availOutAfter, availInAfter] from _writeState.
 type NativeZlibStream = {
   readonly destroyed: boolean;
   _handle?: {
     writeSync?: (
       flush: number,
-      input: Buffer,
+      input: Uint8Array,
       inputOffset: number,
       inputLength: number,
       output: Buffer,
@@ -58,14 +63,13 @@ type NativeZlibStream = {
 };
 
 /**
- * One zlib context shared by every connection on this thread and reset after each
- * message, which no context takeover makes independent. Creating and freeing a full
- * context per message fragments the native heap; ws keeps one per socket instead.
- * Returns null when Node no longer exposes the handle; callers use the one-shot API.
+ * Share a zlib context per thread and codec options to avoid per-socket native
+ * heap fragmentation. No context takeover allows a reset after each message.
+ * Return null when Node's synchronous handle is unavailable.
  */
-function sharedZlib(open: () => NativeZlibStream) {
+function sharedZlib(open: () => NativeZlibStream, deflating = false) {
   let stream: NativeZlibStream | undefined;
-  return (input: Buffer, maxOutputLength: number): Buffer | null => {
+  return (input: Uint8Array, maxOutputLength: number, retained?: "segment"): Buffer[] | null => {
     if (!stream) {
       stream = open();
       // Failures surface through `destroyed`; the deferred error event needs a listener.
@@ -80,13 +84,20 @@ function sharedZlib(open: () => NativeZlibStream) {
       MAX_OUTPUT_CHUNK_BYTES,
       Math.max(MIN_OUTPUT_CHUNK_BYTES, input.length * 2),
     );
+    const packed = deflating && !retained && chunkBytes <= DEFLATE_PAGE_BYTES;
     const parts: Buffer[] = [];
     let total = 0;
     let offset = 0;
     let pending = input.length;
     try {
       do {
-        const output = Buffer.allocUnsafe(chunkBytes);
+        const output = packed
+          ? unwrittenDeflatePage.length >= chunkBytes
+            ? unwrittenDeflatePage
+            : Buffer.allocUnsafeSlow(DEFLATE_PAGE_BYTES)
+          : deflating
+            ? (deflateWorkspace ??= Buffer.allocUnsafe(MAX_OUTPUT_CHUNK_BYTES))
+            : Buffer.allocUnsafe(chunkBytes);
         handle.writeSync(Z_SYNC_FLUSH, input, offset, pending, output, 0, chunkBytes);
         if (stream.destroyed) {
           throw new Error("zlib stream failed");
@@ -96,7 +107,14 @@ function sharedZlib(open: () => NativeZlibStream) {
         if (total > maxOutputLength) {
           throw new RangeError("Max payload size exceeded");
         }
-        parts.push(output.subarray(0, produced));
+        // Queued frames share disjoint page ranges. Workspace chunks are transferred whole or copied.
+        if (packed) {
+          unwrittenDeflatePage = output.subarray(produced);
+        } else if (output === deflateWorkspace && produced === output.length) {
+          deflateWorkspace = undefined;
+        }
+        const part = output.subarray(0, produced);
+        parts.push(output === deflateWorkspace ? copyOwnedBuffer(part) : part);
         offset += pending - state[1]!;
         pending = state[1]!;
       } while (state[0] === 0);
@@ -106,25 +124,51 @@ function sharedZlib(open: () => NativeZlibStream) {
       stream = undefined;
       throw error;
     }
-    return parts.length === 1 ? parts[0]! : Buffer.concat(parts, total);
+    return parts;
   };
 }
 
 const inflateShared = sharedZlib(() => createInflateRaw());
-const deflateShared = new Map<number, ReturnType<typeof sharedZlib>>();
-const deflatedSegments = new WeakMap<Uint8Array, Map<number, Buffer>>();
+const deflateShared = new Map<string, ReturnType<typeof sharedZlib>>();
+type DeflatedPrefix = {
+  next?: WeakMap<Uint8Array, DeflatedPrefix>;
+  windows?: Map<number, Buffer[]>;
+};
+const deflatedPrefixes: DeflatedPrefix = {};
 
-/** Register immutable worker output, including its sync-flush trailer. */
+function prefixWindows(segments: readonly Uint8Array[]) {
+  let prefix = deflatedPrefixes;
+  for (const bytes of segments) {
+    const next = (prefix.next ??= new WeakMap<Uint8Array, DeflatedPrefix>());
+    let child = next.get(bytes);
+    if (!child) {
+      child = {};
+      next.set(bytes, child);
+    }
+    prefix = child;
+  }
+  return (prefix.windows ??= new Map<number, Buffer[]>());
+}
+
+const deflatedSegments = new WeakMap<Uint8Array, Map<number, Buffer[]>>();
+// Immutable frame identity owns the result; negotiated windows cannot share back-references.
+const deflatedFrames = new WeakMap<
+  SerializedGatewayFrame,
+  Map<number, Buffer | SerializedGatewayFrame>
+>();
+
+function ownDeflatedSegment(bytes: Buffer): Buffer {
+  return bytes.buffer.byteLength === bytes.byteLength ? bytes : copyOwnedBuffer(bytes);
+}
+
+/** Register immutable worker output with its sync-flush trailer, reusing exact backing. */
 export function registerDeflatedSegment(bytes: Uint8Array, deflated: Uint8Array): void {
   if (bytes.byteLength < GATEWAY_PER_MESSAGE_DEFLATE.threshold) {
     return;
   }
-  let windows = deflatedSegments.get(bytes);
-  if (!windows) {
-    windows = new Map();
-    deflatedSegments.set(bytes, windows);
-  }
-  windows.set(15, Buffer.from(deflated.buffer, deflated.byteOffset, deflated.byteLength));
+  const windows = getOrCreateWeakOwnerMap(deflatedSegments, bytes);
+  const output = Buffer.from(deflated.buffer, deflated.byteOffset, deflated.byteLength);
+  windows.set(15, [ownDeflatedSegment(output)]);
 }
 
 function isPerMessageDeflateCodec(value: unknown): value is PerMessageDeflateCodec {
@@ -150,15 +194,23 @@ function isPerMessageDeflateCodec(value: unknown): value is PerMessageDeflateCod
  * compression but the ws extension no longer has the expected shape; ws then
  * keeps its slower path.
  */
-export function installGatewayDeflateCodec(
-  socket: WebSocket,
-): { acceptsDeflatedSegments: boolean } | undefined {
+export function installGatewayDeflateCodec(socket: WebSocket):
+  | {
+      acceptsDeflatedSegments: boolean;
+      compress: (
+        frame: Buffer | SerializedGatewayFrame,
+      ) => Buffer | SerializedGatewayFrame | undefined;
+    }
+  | undefined {
   // SAFETY: ws owns the negotiated extension; validate its shape before replacing methods.
   const codec = (socket as WebSocket & { _extensions?: Record<string, unknown> })["_extensions"]?.[
     "permessage-deflate"
   ];
   if (codec === undefined) {
-    return { acceptsDeflatedSegments: false };
+    return {
+      acceptsDeflatedSegments: false,
+      compress: () => undefined,
+    };
   }
   const receiver = gatewayReceiver(socket);
   if (
@@ -170,7 +222,6 @@ export function installGatewayDeflateCodec(
     return undefined;
   }
   const streamDecompress = codec.decompress.bind(codec);
-  const streamCompress = codec.compress.bind(codec);
   // Never call back synchronously: ws would re-enter its frame loop. Admitted
   // operators parse a whole burst in one turn; other receivers yield one turn
   // per message, matching uncompressed delivery.
@@ -198,9 +249,12 @@ export function installGatewayDeflateCodec(
     const maxOutputLength = receiver["_maxPayload"] || kMaxLength;
     let output: Buffer;
     try {
-      output =
-        inflateShared(input, maxOutputLength) ??
-        inflateRawSync(input, { finishFlush: Z_SYNC_FLUSH, maxOutputLength });
+      const parts = inflateShared(input, maxOutputLength);
+      output = parts
+        ? parts.length === 1
+          ? parts[0]!
+          : Buffer.concat(parts)
+        : inflateRawSync(input, { finishFlush: Z_SYNC_FLUSH, maxOutputLength });
     } catch {
       // ws's own path reproduces its canonical error and close code (1007/1009).
       streamDecompress(input.subarray(0, -TRAILER.length), true, callback);
@@ -214,68 +268,94 @@ export function installGatewayDeflateCodec(
     typeof codec.params.server_max_window_bits === "number"
       ? codec.params.server_max_window_bits
       : zlibConstants.Z_DEFAULT_WINDOWBITS;
-  const deflateOptions = { finishFlush: Z_SYNC_FLUSH, level: DEFLATE_LEVEL, windowBits };
-  let deflate = deflateShared.get(windowBits);
-  if (!deflate) {
-    deflate = sharedZlib(() => createDeflateRaw(deflateOptions));
-    deflateShared.set(windowBits, deflate);
-  }
-  const compressPiece = (bytes: Uint8Array): Buffer => {
-    const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    return deflate(input, kMaxLength) ?? deflateRawSync(input, deflateOptions);
-  };
-  let fragmentedSend = false;
-  codec.compress = (data, fin, callback) => {
-    if (fragmentedSend || !fin) {
-      fragmentedSend = !fin;
-      streamCompress(data, fin, callback);
-      return;
+  const compressorFor = (memLevel: number) => {
+    const options = { finishFlush: Z_SYNC_FLUSH, level: DEFLATE_LEVEL, windowBits, memLevel };
+    const key = `${windowBits}:${memLevel}`;
+    let deflate = deflateShared.get(key);
+    if (!deflate) {
+      deflate = sharedZlib(() => createDeflateRaw(options), true);
+      deflateShared.set(key, deflate);
     }
-    const input = typeof data === "string" ? Buffer.from(data) : data;
-    const segments = gatewayFrameSegments(input);
-    let output: Buffer;
-    if (segments?.some((bytes) => bytes.byteLength >= GATEWAY_PER_MESSAGE_DEFLATE.threshold)) {
-      const pieces: Buffer[] = [];
+    return (input: Uint8Array, retained?: "segment"): Buffer[] => {
+      const parts = deflate(input, kMaxLength, retained);
+      if (parts) {
+        return parts;
+      }
+      const output = deflateRawSync(input, options);
+      return [retained ? ownDeflatedSegment(output) : output];
+    };
+  };
+  // Small envelopes need less hash-table clearing; large payloads retain zlib's default tables.
+  const compressSmall = compressorFor(5);
+  const compressLarge = compressorFor(8);
+  const compress = (
+    frame: Buffer | SerializedGatewayFrame,
+  ): Buffer | SerializedGatewayFrame | undefined => {
+    const { threshold } = GATEWAY_PER_MESSAGE_DEFLATE;
+    if (frame.byteLength < threshold) {
+      return undefined;
+    }
+    const frames =
+      frame instanceof SerializedGatewayFrame
+        ? getOrCreateWeakOwnerMap(deflatedFrames, frame)
+        : undefined;
+    const cached = frames?.get(windowBits);
+    if (cached) {
+      return cached;
+    }
+    const segments = frame instanceof SerializedGatewayFrame ? frame.segments : undefined;
+    const pieces: Buffer[] = [];
+    if (segments?.some((bytes) => bytes.byteLength >= threshold)) {
       let small: Uint8Array[] = [];
       const flushSmall = () => {
         if (small.length > 0) {
-          pieces.push(compressPiece(Buffer.concat(small)));
+          const windows = pieces.length === 0 ? prefixWindows(small) : undefined;
+          let output = windows?.get(windowBits);
+          if (!output) {
+            const input = small.length === 1 ? small[0]! : Buffer.concat(small);
+            output = (input.length < threshold ? compressSmall : compressLarge)(input);
+            windows?.set(windowBits, output);
+          }
+          pieces.push(...output);
           small = [];
         }
       };
       for (const bytes of segments) {
-        if (bytes.byteLength < GATEWAY_PER_MESSAGE_DEFLATE.threshold) {
+        if (bytes.byteLength < threshold) {
           small.push(bytes);
           continue;
         }
         flushSmall();
-        let windows = deflatedSegments.get(bytes);
-        if (!windows) {
-          windows = new Map();
-          deflatedSegments.set(bytes, windows);
-        }
+        const windows = getOrCreateWeakOwnerMap(deflatedSegments, bytes);
         let piece = windows.get(windowBits);
         if (!piece) {
-          // Avoid retaining pooled slabs for small copies; keep Node's native large-copy path.
-          const compressed = compressPiece(bytes);
-          if (compressed.length < Buffer.poolSize >>> 1) {
-            piece = Buffer.allocUnsafeSlow(compressed.length);
-            compressed.copy(piece);
-          } else {
-            piece = Buffer.from(compressed);
-          }
+          piece = compressLarge(bytes, "segment");
           windows.set(windowBits, piece);
         }
-        pieces.push(piece);
+        pieces.push(...piece);
       }
       flushSmall();
-      // Independent raw streams concatenate at sync-flush boundaries; keep interior trailers.
-      output = Buffer.concat(pieces);
     } else {
-      output = compressPiece(input);
+      pieces.push(
+        ...compressLarge(frame instanceof SerializedGatewayFrame ? frame.toBuffer() : frame),
+      );
     }
-    // Z_SYNC_FLUSH ends with the empty block that permessage-deflate strips.
-    process.nextTick(callback, null, output.subarray(0, -TRAILER.length));
+    // Keep interior flush boundaries; the final trailer can span output chunks.
+    let trailer = TRAILER.length;
+    while (trailer > 0) {
+      const last = pieces.pop()!;
+      const retained = Math.max(0, last.length - trailer);
+      trailer -= last.length - retained;
+      if (retained > 0) {
+        pieces.push(last.subarray(0, retained));
+      }
+    }
+    const result = pieces.length === 1 ? pieces[0]! : new SerializedGatewayFrame(pieces);
+    frames?.set(windowBits, result);
+    return result;
   };
-  return { acceptsDeflatedSegments: windowBits === zlibConstants.Z_DEFAULT_WINDOWBITS };
+  return {
+    acceptsDeflatedSegments: windowBits === zlibConstants.Z_DEFAULT_WINDOWBITS,
+    compress,
+  };
 }

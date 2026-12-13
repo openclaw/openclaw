@@ -1,4 +1,5 @@
 import { createMemo } from "@solidjs/signals";
+import { pathForRoute } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import {
@@ -7,40 +8,52 @@ import {
 } from "../../app/update-confirmation.ts";
 import { canReportUpdateFailure } from "../../app/update-failure-report-owner.ts";
 import { CONTROL_UI_BUILD_INFO } from "../../build-info.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   projectApplicationConfig,
   projectGateway,
   projectOverlays,
 } from "../../lib/reactive/application.ts";
+import type { UpdatesCommandPresentation } from "./updates-types.ts";
 import { Updates } from "./updates.tsx";
 
-export type UpdatesPageProps = {
+export function UpdatesPage(props: {
   context: ApplicationContext;
   configObject: Record<string, unknown>;
   configBusy: boolean;
   updateBusy: boolean;
+  statusRead: Promise<boolean> | null;
+  onCheckStatus: () => Promise<boolean>;
+  captureCommandPresentation: () => UpdatesCommandPresentation;
   nowMs?: number;
-};
-
-export function UpdatesPage(props: UpdatesPageProps) {
+  full?: boolean;
+}) {
   const gateway = createMemo(() => projectGateway(props.context.gateway));
   const overlays = createMemo(() => projectOverlays(props.context.overlays));
   const config = createMemo(() => projectApplicationConfig(props.context.config));
   const snapshot = () => gateway().read().snapshot;
   return (
     <Updates
+      full={props.full}
+      historyHref={`${pathForRoute("updates", props.context.basePath)}?tab=history`}
       update={overlays().read()}
+      statusRead={props.statusRead}
+      commandScope={snapshot().client ?? props.context.overlays}
+      historyClient={
+        canCallGatewayMethod(snapshot(), "update.runs.list", "operator.admin")
+          ? snapshot().client
+          : null
+      }
+      captureCommandPresentation={props.captureCommandPresentation}
       nativeDeviceSettings={props.context.nativeDeviceSettings}
       configObject={props.configObject}
-      gatewayVersion={config().read().serverVersion ?? snapshot().hello?.server?.version ?? null}
+      gatewayVersion={snapshot().hello?.server?.version ?? config().read().serverVersion ?? null}
+      gatewayBuildId={snapshot().hello?.server?.buildId}
       controlUiCommit={CONTROL_UI_BUILD_INFO.commit}
-      controlUiCommitAt={CONTROL_UI_BUILD_INFO.commitAt}
-      controlUiBuiltAt={CONTROL_UI_BUILD_INFO.builtAt}
       connected={snapshot().phase === "connected"}
       configBusy={props.configBusy}
       canAdmin={hasOperatorAdminAccess(snapshot().hello?.auth ?? null)}
-      canUpdate={canCallGatewayMethod(snapshot(), "update.run", "operator.admin")}
+      canUpdate={isGatewayMethodAdvertised(snapshot(), "update.run") === true}
       canCheckStatus={canCallGatewayMethod(snapshot(), "update.status", "operator.admin")}
       canHoldUpdate={canCallGatewayMethod(snapshot(), "update.hold", "operator.admin")}
       canReport={canReportUpdateFailure(snapshot())}
@@ -56,10 +69,13 @@ export function UpdatesPage(props: UpdatesPageProps) {
       onAutomaticUpdatesChange={(enabled) =>
         props.context.runtimeConfig.patchForm(["update", "auto", "enabled"], enabled)
       }
+      onAutomaticScheduleChange={(expression) =>
+        props.context.runtimeConfig.patchForm(["update", "auto", "schedule"], expression)
+      }
       onUpdateNow={() => {
         const context = props.context;
         const update = overlays().read();
-        void confirmAndStartUpdate({
+        return confirmAndStartUpdate({
           isCurrentTarget: context.overlays.captureUpdateTarget(),
           startGatewayUpdate: () => void context.overlays.runUpdate(),
           // The dialog outlives this page, so read live snapshots after each change.
@@ -73,7 +89,7 @@ export function UpdatesPage(props: UpdatesPageProps) {
         });
       }}
       onHoldUpdate={() => props.context.overlays.holdUpdate()}
-      onCheckStatus={() => props.context.overlays.refreshUpdateStatus()}
+      onCheckStatus={() => props.onCheckStatus()}
       onReportFailure={(attemptId) => props.context.overlays.reportUpdateFailure(attemptId)}
       onDiagnoseFailure={(attemptId) => props.context.overlays.diagnoseUpdateFailure(attemptId)}
     />

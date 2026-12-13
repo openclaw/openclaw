@@ -20,7 +20,7 @@ export type GitWorktreeOperations = {
     };
   };
   "worktree.eviction-repositories": {
-    input: { repoRoots: string[] };
+    input: { repoRoots: string[]; includeHeads?: boolean };
     output: Array<{
       repoRoot: string;
       commonDir?: string;
@@ -71,7 +71,7 @@ export type GitWorktreeOperations = {
     output: boolean;
   };
   "worktree.provisioning-inspection": {
-    input: { sourceRoot: string };
+    input: { sourceRoot: string; estimateBytes?: boolean };
     output: { paths: string[]; estimatedBytes: number };
   };
   "worktree.git-size": {
@@ -81,10 +81,6 @@ export type GitWorktreeOperations = {
   "worktree.checkout-transition-size": {
     input: { repoRoot: string; baseRef: string; targetRef: string; replacementRefBase?: string };
     output: { targetBytes: number; changedBytes: number; requiresFullCheckout: boolean };
-  };
-  "worktree.directory-size": {
-    input: { root: string; excludeGit?: boolean };
-    output: number;
   };
   "worktree.cleanup-inspection": {
     input:

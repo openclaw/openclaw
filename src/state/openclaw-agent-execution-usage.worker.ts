@@ -8,12 +8,16 @@ export async function loadUsageCacheOperations() {
     {
       pruneSessionCostUsageRollupsInDatabase,
       retireLegacySessionCostUsageCacheInDatabase,
-      writeSessionCostUsageRollupInDatabase,
+      writeSessionCostUsageRollupsInDatabase,
     },
     { withSqliteDatabaseWriteScope },
+    { writeSessionCostUsageQuartersInDatabase },
+    { readSessionUsageIndexInputs },
   ] = await Promise.all([
     import("../infra/session-cost-usage-cache.kernel.js"),
     import("../infra/sqlite-database-admission.js"),
+    import("../infra/session-cost-usage-quarters.worker.js"),
+    import("./openclaw-agent-session-usage-schema.js"),
   ]);
   // Usage cache and partition writes do not change resident session facts.
   return {
@@ -23,18 +27,27 @@ export async function loadUsageCacheOperations() {
         admit("commit");
       }),
     "usageCache.writeRollup": (
-      input: Parameters<typeof writeSessionCostUsageRollupInDatabase>[1][],
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("session-cost-usage.rollup.write", "Usage cache", ({ db }) => {
-        withSqliteDatabaseWriteScope(db, [], () => {
-          for (const row of input) {
-            writeSessionCostUsageRollupInDatabase(db, row);
-          }
-        });
+      input: Parameters<typeof writeSessionCostUsageRollupsInDatabase>[1],
+      { writeTransaction, admit, open },
+    ) => {
+      readSessionUsageIndexInputs(open().db);
+      return writeTransaction("session-cost-usage.rollup.write", "Usage cache", ({ db }) => {
+        writeSessionCostUsageRollupsInDatabase(db, input);
         admit("commit");
         return true;
-      }),
+      });
+    },
+    "usageCache.writeQuarters": (
+      input: Parameters<typeof writeSessionCostUsageQuartersInDatabase>[1],
+      { writeTransaction, admit, open },
+    ) => {
+      readSessionUsageIndexInputs(open().db);
+      return writeTransaction("session-cost-usage.quarters.write", "Usage cache", ({ db }) => {
+        writeSessionCostUsageQuartersInDatabase(db, input);
+        admit("commit");
+        return true;
+      });
+    },
     "usageCache.prune": (
       input: Parameters<typeof pruneSessionCostUsageRollupsInDatabase>[1],
       { writeTransaction, admit },

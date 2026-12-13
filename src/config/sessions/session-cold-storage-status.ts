@@ -1,24 +1,27 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { hasErrnoCode } from "../../infra/errno.js";
+import { iterateProjectedAgentRunSessionKeys } from "../../infra/agent-run-projection.js";
+import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
+import { statIfExists } from "../../infra/path-existence.js";
+import { collectSessionControllerTargets } from "../../sessions/session-controller.lifecycle.js";
 import { isIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { preparePersonalSessionPins } from "../../state/user-preferences-session-pins.js";
 import type { OpenClawConfig } from "../types.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
 import { withSessionColdStorageInventory } from "./session-cold-storage-targets.js";
 import { withSessionHistoryWorkerDatabases } from "./session-transcript-worker-runtime.js";
+import { resolveSessionColdStorageConfig } from "./store-maintenance.js";
 
 async function fileBytes(pathname: string): Promise<number> {
-  try {
-    return (await fs.stat(pathname)).size;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return 0;
-    }
-    throw error;
-  }
+  return (await statIfExists(pathname))?.size ?? 0;
 }
 
 export async function getSessionColdStorageStatus(config: OpenClawConfig) {
+  const storage = resolveSessionColdStorageConfig(config.session?.maintenance);
+  const detachDays = storage.enabled ? storage.detachArchivedAfterDays : undefined;
+  const cutoff =
+    detachDays === undefined ? undefined : Date.now() - detachDays * 24 * 60 * 60 * 1000;
   const { result } = await withSessionColdStorageInventory(
     config,
     "status",
@@ -32,26 +35,39 @@ export async function getSessionColdStorageStatus(config: OpenClawConfig) {
                 env,
               }),
           )
-          .map(({ database, target }) =>
-            Object.assign({}, database, { env, storePath: target.storePath }),
-          ),
+          .map(({ database, target, readIdentity, readCustody }) => ({
+            agentId: database.agentId,
+            path: database.path,
+            env,
+            storePath: target.storePath,
+            readIdentity,
+            readCustody,
+          })),
       );
+      const personalPins =
+        cutoff === undefined ? undefined : await preparePersonalSessionPins({ env });
       return withSessionHistoryWorkerDatabases(stores, async (owners) => {
         const results = await Promise.allSettled(
           stores.map(async ({ agentId, storePath }, index) => {
             const owner = owners[index]!;
-            const counts = await owner.readColdStorageInventory({ env });
+            const counts = await owner.readColdStorageInventory({
+              env,
+              ...(cutoff !== undefined && {
+                detachPreview: {
+                  cutoff,
+                  admissionIdentities: [
+                    ...(collectSessionControllerTargets(undefined, storePath).get(storePath) ?? []),
+                    ...iterateProjectedAgentRunSessionKeys(buildProjectedAgentRunIndex()),
+                    ...(personalPins?.sessionKeys ?? []),
+                  ],
+                },
+              }),
+            });
             assertCurrent();
             owner.assertCurrent();
             const directory = path.join(resolveSessionArtifactDirectory(storePath), "cold");
-            const files = await fs
-              .readdir(directory, { withFileTypes: true })
-              .catch((error: unknown) => {
-                if (hasErrnoCode(error, "ENOENT")) {
-                  return [];
-                }
-                throw error;
-              });
+            const files =
+              (await fs.readdir(directory, { withFileTypes: true }).catch(ignoreMissingPath)) ?? [];
             const archiveBytes = (
               await Promise.all(
                 files
@@ -60,7 +76,7 @@ export async function getSessionColdStorageStatus(config: OpenClawConfig) {
               )
             ).reduce((sum, bytes) => sum + bytes, 0);
             const { hotTranscripts, coldTranscripts, embeddedArchiveBytes } = counts;
-            return {
+            const stored = {
               agentId,
               storePath,
               hotTranscripts,
@@ -70,6 +86,9 @@ export async function getSessionColdStorageStatus(config: OpenClawConfig) {
               walBytes: await fileBytes(`${storePath}-wal`),
               archiveBytes,
             };
+            return counts.detachPreview
+              ? Object.assign(stored, { detachPreview: counts.detachPreview })
+              : stored;
           }),
         );
         assertCurrent();

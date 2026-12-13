@@ -1,15 +1,17 @@
-import type { UnifiedModelCatalogEntry } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeStringEntries,
   uniqueStrings,
 } from "../../packages/normalization-core/src/string-normalization.js";
+import {
+  isPluginManifestOnboardingScope,
+  normalizeProviderAssistantVisibility,
+} from "../plugins/manifest-capability-normalizers.js";
 import type {
   PluginManifestProviderAuthChoice,
   PluginManifestSetupProvider,
 } from "../plugins/manifest-types.js";
 import { createProviderApiKeyAuthMethod } from "../plugins/provider-api-key-auth.js";
-import { readProviderCatalogResultEntries } from "../plugins/provider-catalog-result.js";
 import {
   buildManifestModelProviderConfig,
   buildSingleProviderApiKeyCatalog,
@@ -21,7 +23,6 @@ import type {
   ProviderCatalogResult,
   ProviderAuthMethod,
   ProviderPluginCatalog,
-  UnifiedModelCatalogProviderContext,
   ProviderPluginWizardSetup,
 } from "../plugins/types.js";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "./lazy-runtime.js";
@@ -255,16 +256,8 @@ function resolveManifestProviderAuth(params: {
     throw new Error(`Incomplete manifest API-key auth for provider "${params.providerId}"`);
   }
   const defaultModel = readManifestProviderDefaultModelRef(params.manifest, params.providerId);
-  const assistantVisibility =
-    choice.assistantVisibility === "visible" ||
-    choice.assistantVisibility === "manual-only" ||
-    choice.assistantVisibility === "detected-only"
-      ? choice.assistantVisibility
-      : undefined;
-  const onboardingScopes = choice.onboardingScopes?.filter(
-    (scope): scope is NonNullable<ProviderPluginWizardSetup["onboardingScopes"]>[number] =>
-      scope === "text-inference" || scope === "image-generation" || scope === "music-generation",
-  );
+  const assistantVisibility = normalizeProviderAssistantVisibility(choice.assistantVisibility);
+  const onboardingScopes = choice.onboardingScopes?.filter(isPluginManifestOnboardingScope);
   return [
     {
       methodId: choice.method,
@@ -347,31 +340,6 @@ function resolveEnvVars(params: {
     ...(params.auth ?? []).map((entry) => entry.envVar),
   ]);
   return combined.length > 0 ? uniqueStrings(combined) : undefined;
-}
-
-async function runUnifiedTextCatalog(params: {
-  providerId: string;
-  catalog: ProviderPluginCatalog;
-  ctx: UnifiedModelCatalogProviderContext;
-  source: UnifiedModelCatalogEntry["source"];
-}): Promise<UnifiedModelCatalogEntry[]> {
-  const result = await params.catalog.run(params.ctx);
-  const rows: UnifiedModelCatalogEntry[] = [];
-  for (const [providerId, providerConfig] of readProviderCatalogResultEntries({
-    providerId: params.providerId,
-    result,
-  })) {
-    for (const model of providerConfig.models) {
-      rows.push({
-        kind: "text",
-        provider: providerId,
-        model: model.id,
-        ...(model.name ? { label: model.name } : {}),
-        source: params.source,
-      });
-    }
-  }
-  return rows;
 }
 
 /**
@@ -527,28 +495,6 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
                 ].includes(key),
             ),
           ),
-        });
-        api.registerModelCatalogProvider({
-          provider: providerId,
-          kinds: ["text"],
-          ...(staticCatalog
-            ? {
-                staticCatalog: (ctx: UnifiedModelCatalogProviderContext) =>
-                  runUnifiedTextCatalog({
-                    providerId,
-                    catalog: staticCatalog,
-                    ctx,
-                    source: "static",
-                  }),
-              }
-            : {}),
-          liveCatalog: (ctx: UnifiedModelCatalogProviderContext) =>
-            runUnifiedTextCatalog({
-              providerId,
-              catalog,
-              ctx,
-              source: "live",
-            }),
         });
       }
       options.register?.(api);

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import "./test-helpers/fast-coding-tools.js";
 import "./test-helpers/fast-openclaw-tools.js";
+import { prepareSkillReadIndex } from "../skills/runtime/skill-read-index.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { wrapToolWorkspaceRootGuardWithOptions } from "./agent-tools.read.js";
@@ -54,12 +55,17 @@ const write = (tool: AnyAgentTool, filePath: string, content: string) =>
   tool.execute("write", { path: filePath, content });
 const edit = (tool: AnyAgentTool, filePath: string, oldText: string, newText: string) =>
   tool.execute("edit", { path: filePath, edits: [{ oldText, newText }] });
+const rejectRead = (tool: AnyAgentTool, filePath: string, error = /Path escapes sandbox root/i) =>
+  expect(tool.execute("read", { path: filePath })).rejects.toThrow(error);
+async function putFile(filePath: string, content: string) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, content);
+}
 
 async function skillWorkspace() {
   const skillDir = path.join(rootDir, "global-skills/demo");
   const skillFile = path.join(skillDir, "SKILL.md");
-  await fs.mkdir(skillDir, { recursive: true });
-  await fs.writeFile(skillFile, "# Demo skill\noriginal skill\n");
+  await putFile(skillFile, "# Demo skill\noriginal skill\n");
   const tools = workspaceTools(workspaceDir, {
     skillsSnapshot: {
       prompt: "",
@@ -122,9 +128,7 @@ it("rejects @-prefixed absolute paths outside workspace when workspaceOnly is en
   const { readTool } = workspaceTools(workspaceDir);
 
   const outsideAbsolute = path.resolve(path.parse(workspaceDir).root, "outside-openclaw.txt");
-  await expect(
-    readTool.execute("ws-read-at-prefix", { path: `@${outsideAbsolute}` }),
-  ).rejects.toThrow(/Path escapes sandbox root/i);
+  await rejectRead(readTool, `@${outsideAbsolute}`);
 });
 
 it("guards decoded file URLs while forwarding the original URL", async () => {
@@ -143,9 +147,7 @@ it("guards decoded file URLs while forwarding the original URL", async () => {
 
   expect(await readText(read, "inside-url", insideUrl)).toContain("URL_INSIDE_MARKER");
   expect(execute).toHaveBeenCalledWith("inside-url", { path: insideUrl }, undefined, undefined);
-  await expect(read.execute("outside-url", { path: pathToFileURL(outside).href })).rejects.toThrow(
-    /Path escapes sandbox root/i,
-  );
+  await rejectRead(read, pathToFileURL(outside).href);
   expect(execute).toHaveBeenCalledTimes(1);
   await expectFile(inside, "URL_INSIDE_MARKER");
   await expectFile(outside, "URL_OUTSIDE_MARKER");
@@ -156,9 +158,7 @@ it.runIf(process.platform !== "win32")("rejects hardlinked file aliases", async 
   await fs.writeFile(outside, "top-secret");
   await fs.link(outside, path.join(workspaceDir, "linked.txt"));
   const { readTool, writeTool } = workspaceTools(workspaceDir);
-  await expect(readTool.execute("read", { path: "linked.txt" })).rejects.toThrow(
-    /hardlink|sandbox/i,
-  );
+  await rejectRead(readTool, "linked.txt", /hardlink|sandbox/i);
   await expect(write(writeTool, "linked.txt", "pwned")).rejects.toThrow(/hardlink|sandbox/i);
   await expectFile(outside, "top-secret");
 });
@@ -208,19 +208,14 @@ it("allows workspaceOnly reads for resolved skill roots without allowing other f
   const guideFile = path.join(skillDir, "guide.md");
   const siblingFile = path.join(rootDir, "global-skills/other/SKILL.md");
   const outsideFile = path.join(rootDir, "outside.txt");
-  await fs.mkdir(path.dirname(siblingFile));
   await fs.writeFile(guideFile, "skill guide");
-  await fs.writeFile(siblingFile, "sibling skill");
+  await putFile(siblingFile, "sibling skill");
   await fs.writeFile(outsideFile, "outside secret");
 
   expect(await readText(readTool, "read-skill", skillFile)).toContain("original skill");
   expect(await readText(readTool, "read-skill-guide", guideFile)).toContain("skill guide");
-  await expect(readTool.execute("read-sibling", { path: siblingFile })).rejects.toThrow(
-    /Path escapes sandbox root/i,
-  );
-  await expect(readTool.execute("read-outside", { path: outsideFile })).rejects.toThrow(
-    /Path escapes sandbox root/i,
-  );
+  await rejectRead(readTool, siblingFile);
+  await rejectRead(readTool, outsideFile);
   await expect(write(writeTool, skillFile, "overwritten")).rejects.toThrow(
     /Path escapes sandbox root|outside-workspace/i,
   );
@@ -240,10 +235,82 @@ it("rejects symlink escapes inside resolved skill roots", async () => {
   await fs.writeFile(outsideFile, "outside secret");
   await fs.symlink(outsideFile, linkPath);
 
-  await expect(readTool.execute("read-skill-symlink", { path: linkPath })).rejects.toThrow(
-    /symlink|sandbox|outside|escape/i,
-  );
+  await rejectRead(readTool, linkPath, /symlink|sandbox|outside|escape/i);
 });
+
+it.runIf(process.platform !== "win32")(
+  "reuses the same skill read roots on a second coding-tool assembly",
+  async () => {
+    const workspaceSkill = path.join(workspaceDir, "skills/project");
+    const agentRoot =
+      process.platform === "darwin" ? tempDirs.make("openclaw-skill-root-", "/var/tmp") : rootDir;
+    const agentSkill = path.join(agentRoot, ".agents/skills/local");
+    const pluginSkill = path.join(rootDir, "plugin/skills/bundled");
+    const remoteSkill = path.join(rootDir, "remote/skills/other");
+    const pluginAlias = path.join(rootDir, "plugin-alias");
+    for (const root of [workspaceSkill, agentSkill, pluginSkill, remoteSkill]) {
+      await putFile(path.join(root, "guide.txt"), path.basename(root));
+    }
+    await fs.symlink(pluginSkill, pluginAlias);
+    const outside = path.join(outsideDir, "private.txt");
+    await fs.writeFile(outside, "outside");
+    await fs.symlink(outside, path.join(pluginSkill, "escape.txt"));
+
+    const skillSources = [
+      ["workspace", workspaceSkill, "workspace"],
+      ["agent", agentSkill, "agents-project"],
+      ["plugin", pluginAlias, "plugin"],
+      ["remote", remoteSkill, "workspace"],
+    ] as const;
+    const resolvedSkills = skillSources.map(([name, baseDir, source]) => {
+      const skill = createCanonicalFixtureSkill({
+        name,
+        description: name,
+        baseDir,
+        filePath: path.join(baseDir, "SKILL.md"),
+        source,
+      });
+      if (name === "remote") {
+        skill.fileHost = "workspace";
+      }
+      return skill;
+    });
+    const snapshot = { skills: [], prompt: "", resolvedSkills };
+    prepareSkillReadIndex(snapshot);
+    const assemble = () => workspaceTools(workspaceDir, { skillsSnapshot: snapshot }).readTool;
+    const first = assemble();
+    const second = (() => {
+      using resolve = vi.spyOn(path, "resolve");
+      const read = assemble();
+      expect(
+        resolve.mock.calls.filter(
+          ([root, ...rest]) =>
+            root !== undefined &&
+            rest.length === 0 &&
+            [workspaceSkill, agentSkill, pluginAlias].includes(root),
+        ),
+      ).toEqual([]);
+      return read;
+    })();
+
+    const canonicalAgentSkill = await fs.realpath(agentSkill);
+    for (const read of [first, second]) {
+      for (const [file, expected] of [
+        [path.join(workspaceSkill, "guide.txt"), "project"],
+        [path.join(agentSkill, "guide.txt"), "local"],
+        [path.join(canonicalAgentSkill, "guide.txt"), "local"],
+        [path.join(pluginAlias, "guide.txt"), "bundled"],
+        [path.join(pluginSkill, "guide.txt"), "bundled"],
+      ] as const) {
+        expect(await readText(read, file, file)).toContain(expected);
+      }
+      await rejectRead(read, path.join(remoteSkill, "guide.txt"));
+      await rejectRead(read, outside);
+      await rejectRead(read, path.join(pluginAlias, "escape.txt"), /symlink|outside|escape/i);
+    }
+  },
+);
+
 it("guards file URLs before registered legacy bridge reads", async () => {
   await withUnsafeMountedSandboxHarness(async ({ sandboxRoot, agentRoot, sandbox }) => {
     // Older external bridges omit descriptors but may expose additional roots.
@@ -266,9 +333,7 @@ it("guards file URLs before registered legacy bridge reads", async () => {
     const statsBefore = stat.mock.calls.length;
     expect(readsBefore).toBeGreaterThan(0);
     expect(statsBefore).toBeGreaterThan(0);
-    await expect(
-      readTool.execute("legacy-outside-url", { path: pathToFileURL(outside).href }),
-    ).rejects.toThrow(/Path escapes sandbox root/i);
+    await rejectRead(readTool, pathToFileURL(outside).href);
     expect(readFile).toHaveBeenCalledTimes(readsBefore);
     expect(stat).toHaveBeenCalledTimes(statsBefore);
     await expectFile(inside, "LEGACY_URL_INSIDE_MARKER");
@@ -309,10 +374,7 @@ it("defaults to allowing sandbox mounts outside the workspace root", async () =>
   await withUnsafeMountedSandboxHarness(async ({ agentRoot, sandbox }) => {
     await fs.writeFile(path.join(agentRoot, "secret.txt"), "shh");
     const { readTool, writeTool } = expectReadWriteTools(
-      createOpenClawCodingTools({
-        workspaceDir: sandbox.workspaceDir,
-        sandbox,
-      }),
+      createOpenClawCodingTools({ workspaceDir: sandbox.workspaceDir, sandbox }),
     );
     expect(await readText(readTool, "read", "/agent/secret.txt")).toContain("shh");
     await write(writeTool, "/agent/owned.txt", "x");
@@ -327,11 +389,8 @@ it("allows read-only materialized sandbox skills for sandbox reads only", async 
       const skillPath = ".openclaw/sandbox-skills/skills/demo/SKILL.md";
       const skillFile = path.join(skillsWorkspaceDir!, "skills/demo/SKILL.md");
       const shadowFile = path.join(sandbox.workspaceDir, skillPath);
-      for (const file of [skillFile, shadowFile]) {
-        await fs.mkdir(path.dirname(file), { recursive: true });
-      }
-      await fs.writeFile(skillFile, "# Demo\nmaterialized\n");
-      await fs.writeFile(shadowFile, "# Demo\nuser-owned shadow\n");
+      await putFile(skillFile, "# Demo\nmaterialized\n");
+      await putFile(shadowFile, "# Demo\nuser-owned shadow\n");
 
       const { readTool } = workspaceTools(sandbox.workspaceDir, { sandbox });
       for (const filePath of [

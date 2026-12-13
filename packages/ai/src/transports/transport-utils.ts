@@ -1,6 +1,5 @@
-import type { Model } from "@openclaw/llm-core";
+import type { Model, ModelRequestHeaders } from "@openclaw/llm-core";
 import { consumeResponseBytes } from "@openclaw/normalization-core";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { raceWithTimeout } from "../../../retry/src/index.js";
 import { getAiTransportHost } from "../host.js";
 export { redactIdentifier, sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -25,8 +24,11 @@ export function resolveModelHeaderSentinels<TModel extends Model>(model: TModel)
   if (!model.headers) {
     return model;
   }
-  let headers: Record<string, string> | undefined;
+  let headers: ModelRequestHeaders | undefined;
   for (const [name, value] of Object.entries(model.headers)) {
+    if (value === null) {
+      continue;
+    }
     const resolved = getAiTransportHost().resolveSecretSentinel(value);
     if (resolved !== value) {
       headers ??= { ...model.headers };
@@ -51,27 +53,13 @@ export function isCodeModeModelVisibleToolName(
   return visibleToolNames.has(name);
 }
 
-async function readChunkWithIdleTimeout(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  timeoutMs: number,
-  onIdleTimeout?: (params: { chunkTimeoutMs: number }) => Error,
-): Promise<ReadableStreamReadResult<Uint8Array>> {
-  return await raceWithTimeout(reader.read(), timeoutMs, () => {
-    throw onIdleTimeout?.({ chunkTimeoutMs: timeoutMs }) ?? new Error("Read timed out");
-  });
-}
+const PROVIDER_ERROR_BODY_MAX_BYTES = 8 * 1024;
+const PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS = 10_000;
 
-export async function readResponseTextSnippet(
+export async function readProviderErrorSnippet(
   response: Response,
-  options?: {
-    maxBytes?: number;
-    maxChars?: number;
-    chunkTimeoutMs?: number;
-    onIdleTimeout?: (params: { chunkTimeoutMs: number }) => Error;
-  },
+  provider: string,
 ): Promise<string | undefined> {
-  const maxBytes = options?.maxBytes ?? 8 * 1024;
-  const maxChars = options?.maxChars ?? 200;
   const reader = response.body?.getReader();
   if (!reader) {
     return undefined;
@@ -80,23 +68,23 @@ export async function readResponseTextSnippet(
   let bytes = 0;
   let truncated = false;
   try {
-    if (bytes < maxBytes) {
-      const result = await consumeResponseBytes({
-        maxBytes,
-        stopAtLimit: true,
-        read: () =>
-          options?.chunkTimeoutMs
-            ? readChunkWithIdleTimeout(reader, options.chunkTimeoutMs, options.onIdleTimeout)
-            : reader.read(),
-        onChunk: (chunk) => chunks.push(chunk),
-        onLimit: () => {
-          // Capture tees must not delay the byte limit or timeout outcome.
-          void reader.cancel().catch(() => undefined);
-        },
-      });
-      bytes = Math.min(result.size, maxBytes);
-      truncated = result.truncated;
-    }
+    const result = await consumeResponseBytes({
+      maxBytes: PROVIDER_ERROR_BODY_MAX_BYTES,
+      stopAtLimit: true,
+      read: () =>
+        raceWithTimeout(reader.read(), PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS, () => {
+          throw new Error(
+            `${provider} error response stalled: no data received for ${PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS}ms`,
+          );
+        }),
+      onChunk: (chunk) => chunks.push(chunk),
+      onLimit: () => {
+        // Capture tees must not delay the byte limit or timeout outcome.
+        void reader.cancel().catch(() => undefined);
+      },
+    });
+    bytes = Math.min(result.size, PROVIDER_ERROR_BODY_MAX_BYTES);
+    truncated = result.truncated;
   } catch (error) {
     void reader.cancel(error).catch(() => undefined);
     throw error;
@@ -109,12 +97,9 @@ export async function readResponseTextSnippet(
     merged.set(chunk, offset);
     offset += chunk.length;
   }
-  const collapsed = new TextDecoder().decode(merged).replace(/\s+/g, " ").trim();
-  if (!collapsed) {
+  const text = new TextDecoder().decode(merged).trim();
+  if (!text) {
     return undefined;
   }
-  if (collapsed.length > maxChars) {
-    return `${truncateUtf16Safe(collapsed, maxChars)}…`;
-  }
-  return truncated ? `${collapsed}…` : collapsed;
+  return truncated ? `${text}…` : text;
 }

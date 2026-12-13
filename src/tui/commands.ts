@@ -6,7 +6,6 @@ import {
   listChatCommandsForConfig,
   resolveTextCommand,
 } from "../auto-reply/commands-registry.js";
-import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import {
   listThinkingLevelLabels,
   type ReasoningLevel,
@@ -31,18 +30,8 @@ const USAGE_COMMAND_VALUES = [
   "default",
 ];
 
-type ParsedCommand = {
-  name: string;
-  args: string;
-};
-
 export function isTuiBtwCommand(text: string): boolean {
   return /^\/(?:btw|side)(?::|\s|$)/i.test(text.trim());
-}
-
-export function isTuiSlashStopCommand(text: string): boolean {
-  const trimmed = text.trim();
-  return trimmed.startsWith("/") && isAbortRequestText(trimmed);
 }
 
 type SlashCommandOptions = {
@@ -175,6 +164,7 @@ const TUI_COMMAND_ROWS = [
   ],
   ["btw", undefined, "/btw <side question>", undefined, { shared: true }],
   ["queue", undefined, "/queue [mode]", undefined, { shared: true }],
+  ["followup", undefined, "/followup <message>", undefined, { shared: true }],
   ["stop", undefined, "/stop", undefined, { shared: true }],
   ["new", "Spawn a new isolated session", "/new or /reset"],
   ["reset", "Reset the current session"],
@@ -232,7 +222,7 @@ function appendSlashCommand(
   commands.push({ name: normalizedName, description, getArgumentCompletions });
 }
 
-export function parseCommand(input: string): ParsedCommand {
+export function parseCommand(input: string) {
   const sharedCommand = resolveTextCommand(input);
   if (sharedCommand) {
     return {

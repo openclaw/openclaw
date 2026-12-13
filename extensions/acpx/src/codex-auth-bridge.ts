@@ -28,7 +28,6 @@ import type { ResolvedAcpxPluginConfig } from "./config.js";
 
 const CLAUDE_ACP_PACKAGE = "@agentclientprotocol/claude-agent-acp";
 const CLAUDE_ACP_BIN = "claude-agent-acp";
-const requireFromHere = createRequire(import.meta.url);
 
 type PackageManifest = {
   name?: unknown;
@@ -77,9 +76,10 @@ function resolvePackageBinPath(
 async function resolveInstalledAcpPackageBinPath(
   packageName: string,
   binName: string,
+  runtimeSource = import.meta.url,
 ): Promise<string | undefined> {
   try {
-    const packageJsonPath = requireFromHere.resolve(`${packageName}/package.json`);
+    const packageJsonPath = createRequire(runtimeSource).resolve(`${packageName}/package.json`);
     const manifest = await tryReadJson<PackageManifest>(packageJsonPath);
     if (manifest?.name !== packageName) {
       return undefined;
@@ -245,7 +245,6 @@ async function writeAdapterWrapper(
   fileName: string,
   script: string,
 ): Promise<string> {
-  await fs.mkdir(baseDir, { recursive: true });
   const wrapperPath = path.join(baseDir, fileName);
   await fs.writeFile(wrapperPath, script, {
     encoding: "utf8",
@@ -437,9 +436,8 @@ function buildClaudeAcpWrapperCommand(
 /** Prepare ACPX agent commands and isolated auth homes for Codex/Claude adapters. */
 export async function prepareAcpxCodexAuthConfig(params: {
   pluginConfig: ResolvedAcpxPluginConfig;
+  runtimeSource?: string;
   stateDir: string;
-  resolveInstalledCodexAcpBinPath?: () => Promise<string | undefined>;
-  resolveInstalledClaudeAcpBinPath?: () => Promise<string | undefined>;
 }): Promise<ResolvedAcpxPluginConfig> {
   const codexBaseDir = path.join(params.stateDir, "acpx");
   const configuredCodexCommand = params.pluginConfig.agents.codex;
@@ -450,21 +448,26 @@ export async function prepareAcpxCodexAuthConfig(params: {
     workspaceDir: params.pluginConfig.cwd,
     migratedConfig: codexLaunch?.migratedConfig,
   });
-  const installedCodexBinPath = await (params.resolveInstalledCodexAcpBinPath
-    ? params.resolveInstalledCodexAcpBinPath()
-    : resolveInstalledAcpPackageBinPath(CODEX_ACP_PACKAGE, CODEX_ACP_BIN));
-  const installedClaudeBinPath = await (params.resolveInstalledClaudeAcpBinPath
-    ? params.resolveInstalledClaudeAcpBinPath()
-    : resolveInstalledAcpPackageBinPath(CLAUDE_ACP_PACKAGE, CLAUDE_ACP_BIN));
+  // The selected entry belongs to the installation; this module can be a disposable capture.
+  const codexBinPath = await resolveInstalledAcpPackageBinPath(
+    CODEX_ACP_PACKAGE,
+    CODEX_ACP_BIN,
+    params.runtimeSource,
+  );
+  const claudeBinPath = await resolveInstalledAcpPackageBinPath(
+    CLAUDE_ACP_PACKAGE,
+    CLAUDE_ACP_BIN,
+    params.runtimeSource,
+  );
   const wrapperPath = await writeAdapterWrapper(
     codexBaseDir,
     "codex-acp-wrapper.mjs",
-    buildCodexAcpWrapperScript(installedCodexBinPath),
+    buildCodexAcpWrapperScript(codexBinPath),
   );
   const claudeWrapperPath = await writeAdapterWrapper(
     codexBaseDir,
     "claude-agent-acp-wrapper.mjs",
-    buildClaudeAcpWrapperScript(installedClaudeBinPath),
+    buildClaudeAcpWrapperScript(claudeBinPath),
   );
 
   return {

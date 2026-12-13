@@ -16,11 +16,12 @@ import type {
 } from "./package-manifest.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import type { PluginTrust } from "./plugin-trust.js";
+import type { PluginManifestModelDefaults } from "./provider-manifest-defaults.types.js";
 import type { PluginDependencySpecMap } from "./status-dependencies.types.js";
 
 export type PluginManifestContractListKey = Exclude<
   keyof PluginManifestContracts,
-  "embeddedExtensionFactories" | "agentToolResultMiddleware" | "trustedToolPolicies" | "tools"
+  "agentToolResultMiddleware" | "trustedToolPolicies" | "tools"
 >;
 
 type PluginManifestRecordStatic = Omit<
@@ -69,6 +70,8 @@ export type PluginManifestRecord = PluginManifestRecordStatic & {
   channels: string[];
   providers: string[];
   providerDiscoverySource?: string;
+  /** Private generation-owned defaults; never serialized into installed plugin records. */
+  manifestModelDefaults?: PluginManifestModelDefaults;
   /** Undefined is undeclared; null retains a rejected declaration without enabling full-entry fallback. */
   capabilityCatalogSource?: string | null;
   cliBackends: string[];
@@ -80,6 +83,7 @@ export type PluginManifestRecord = PluginManifestRecordStatic & {
   trustedOfficialInstall?: boolean;
   trust?: PluginTrust;
   skills: string[];
+  agentSkillsDir?: string;
   settingsFiles?: string[];
   hooks: string[];
   origin: PluginOrigin;

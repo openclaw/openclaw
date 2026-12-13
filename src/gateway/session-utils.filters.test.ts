@@ -1,17 +1,22 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
+import { validateSessionsListParams } from "../../packages/gateway-protocol/src/validators/sessions.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { runSynchronousWork } from "../shared/synchronous-work.js";
 import {
   requestContext,
   sessionReadHandlers,
 } from "./server-methods/sessions-read-cache.test-support.js";
+import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import * as sessionIdentity from "./session-identity-projection.js";
 import { filterSessionEntries } from "./session-list-filters.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
-import { prepareSessionRowSelection, selectSessionEntries } from "./session-utils-list.js";
+import {
+  prepareProjectedSessionList,
+  prepareSessionRowSelection,
+  selectSessionEntries,
+} from "./session-utils-list.js";
 import { buildSessionListRowMetadataContext } from "./session-utils-projection.js";
 
 vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
@@ -50,7 +55,7 @@ function rows(fieldsByName: Record<string, Partial<SessionEntry>>) {
     ]),
   );
 }
-function list(store: Record<string, SessionEntry>, opts: SessionsListParams = {}, config = cfg) {
+function list(store: Record<string, SessionEntry>, opts: SessionsListParams, config = cfg) {
   return listSessionFixture({ cfg: config, storePath, store, opts });
 }
 function projectionFixture(
@@ -61,8 +66,36 @@ function projectionFixture(
   return projection;
 }
 function filteredKeys(params: Parameters<typeof filterSessionEntries>[0]) {
-  return runSynchronousWork(filterSessionEntries(params)).entries.map(([key]) => key);
+  return filterSessionEntries(params).entries.map(([key]) => key);
 }
+
+it("skips visibility memo work for unrestricted lists and retains request filters", () => {
+  const projection = projectionFixture({
+    store: rows({
+      own: { createdActor: actor(adaId), visibility: "draft" },
+      other: { createdActor: actor(bobId), visibility: "draft" },
+    }),
+  });
+  const client = createOperatorClient({ profileId: adaId, scopes: ["operator.admin"] });
+  client.preparedSessionProfile = { profileId: adaId, aliases: new Set([adaId]), role: null };
+  const visibility = new WeakMap<object, boolean>();
+  const reads = vi.spyOn(visibility, "get");
+  const select = (opts: SessionsListParams = {}) =>
+    selectSessionEntries(
+      prepareProjectedSessionList({ projection, opts, client, now, visibility }).filters,
+    );
+  expect(select().entries.map(([key]) => key)).toEqual([sessionKey("own"), sessionKey("other")]);
+  expect(reads).not.toHaveBeenCalled();
+  expect(select({ hasBoard: true }).entries).toEqual([]);
+  expect(select({ activeOnly: true }).entries).toEqual([]);
+
+  client.connect.scopes = ["operator.read"];
+  // Authority epochs own their memo; a changed caller receives a fresh one.
+  const restricted = prepareProjectedSessionList({ projection, opts: {}, client, now });
+  expect(selectSessionEntries(restricted.filters).entries.map(([key]) => key)).toEqual([
+    sessionKey("own"),
+  ]);
+});
 
 it.each([true, false])("pages owner-first rows with full-roster facets (ordered=%s)", (ordered) => {
   const store = rows(
@@ -85,9 +118,11 @@ it.each([true, false])("pages owner-first rows with full-roster facets (ordered=
   ] as const) {
     const opts = { limit: 2, offset, includePeople: true };
     const prepared = prepareSessionRowSelection(projection, opts, { ordered });
-    const selected = runSynchronousWork(
-      selectSessionEntries({ ...prepared, entriesSorted: ordered, ownerFirstActorId: adaId }),
-    );
+    const selected = selectSessionEntries({
+      ...prepared,
+      entriesSorted: ordered,
+      ownerFirstActorId: adaId,
+    });
     expect({
       ...selected,
       entries: selected.entries.map(([key]) => key),
@@ -107,6 +142,71 @@ it.each([true, false])("pages owner-first rows with full-roster facets (ordered=
       ],
     });
   }
+});
+
+it("pages snoozed sessions before counting and expires the window when any match wakes", () => {
+  const opts = { snoozedOnly: true, limit: 1 };
+  expect(validateSessionsListParams(opts)).toBe(true);
+  const projection = projectionFixture({
+    store: rows({
+      active: {},
+      expired: { snoozedUntil: now },
+      later: { snoozedUntil: now + 50 },
+      earlier: { snoozedUntil: now + 10 },
+    }),
+  });
+  const read = (at: number, offset = 0) =>
+    selectSessionEntries(
+      prepareSessionRowSelection(projection, { ...opts, offset }, { ordered: true, now: at }),
+    );
+  const first = read(now);
+  expect(first.entries.map(([key]) => key)).toEqual([sessionKey("later")]);
+  expect(first).toMatchObject({ totalCount: 2, nextOffset: 1, activityExpiresAt: now + 9 });
+  expect(read(now, 1).entries.map(([key]) => key)).toEqual([sessionKey("earlier")]);
+  expect(read(now + 10)).toMatchObject({
+    totalCount: 1,
+    hasMore: false,
+    activityExpiresAt: now + 49,
+  });
+  const expired = read(now + 50);
+  expect(expired.entries).toEqual([]);
+  expect(expired.activityExpiresAt).toBeUndefined();
+});
+
+it("stops ordered activity pages at expiry and keeps snoozed pin wakeups", () => {
+  const cutoff = now - 60_000;
+  const projection = projectionFixture({
+    store: rows({
+      oldest: { lastActivityAt: cutoff - 2, snoozedUntil: now + 10 },
+      expired: { lastActivityAt: cutoff - 1 },
+      current: { lastActivityAt: now },
+      boundary: { lastActivityAt: cutoff },
+    }),
+  });
+  const opts = { ...activityOpts, activeMinutes: 1 };
+  const select = (ordered: boolean, at: number, personalPins?: ReadonlyMap<string, number>) => {
+    const prepared = prepareSessionRowSelection(projection, opts, { ordered, now: at });
+    const getTarget = vi.fn(prepared.getTarget);
+    const page = selectSessionEntries({
+      ...prepared,
+      entriesSorted: ordered,
+      personalPins,
+      getTarget,
+    });
+    return { page, getTarget };
+  };
+
+  const first = select(true, now);
+  expect(first.page.entries.map(([key]) => key)).toEqual([sessionKey("current")]);
+  expect(first.page).toMatchObject({ totalCount: 2, activityExpiresAt: now });
+  expect(first.getTarget).not.toHaveBeenCalledWith(sessionKey("oldest"));
+  expect(select(false, now).page).toMatchObject({ totalCount: 2, activityExpiresAt: now });
+
+  const pins = new Map([[sessionKey("oldest"), 1]]);
+  expect(select(true, now + 1, pins).page).toMatchObject({
+    totalCount: 1,
+    activityExpiresAt: now + 9,
+  });
 });
 
 it("reports the age boundary of people outside the selected profile and returned page", async () => {
@@ -174,8 +274,8 @@ it("reuses involvement facts until session replacement or profile publication", 
   expect(select(mergedAdaId)).toEqual([]);
 });
 
-it("expires cached child owners without a session or registry publication", () => {
-  const key = "agent:main:subagent:child";
+it("expires bounded non-native child owners without a session or registry publication", () => {
+  const key = "agent:main:legacy-child";
   const parent = "agent:main:dashboard:parent";
   const projection = projectionFixture({
     store: { [key]: entry({ updatedAt: now, spawnedBy: parent }) },

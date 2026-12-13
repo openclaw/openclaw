@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as pidAlive from "../shared/pid-alive.js";
 import { installLaunchAgent } from "./launchd-install.js";
+import { stageScheduledTask } from "./schtasks-install.js";
 import { restoreGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
 import { fixture, native, readRetainedReceipt } from "./service-definition-backup.test-support.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
@@ -22,11 +23,14 @@ import {
   GatewayServiceAuthorityError,
   withGatewayServiceUpdateAuthority,
 } from "./service-update-authority.js";
+import { nativeExit } from "./systemd-exec.test-support.js";
 import { stageSystemdService } from "./systemd-install.js";
 import * as systemdScope from "./systemd-scope.js";
 
-vi.mock("./service-audit.js", () => ({
-  auditGatewayServiceConfig: async () => ({ issues: [], definitionDrift: [] }),
+const audit = vi.hoisted(() => ({ definitionDrift: [] as unknown[] }));
+vi.mock("./service-audit.js", async (original) => ({
+  ...(await original<typeof import("./service-audit.js")>()),
+  auditGatewayServiceConfig: async () => ({ issues: [], definitionDrift: audit.definitionDrift }),
 }));
 vi.mock("./service-layout.js", async (original) => ({
   ...(await original<typeof import("./service-layout.js")>()),
@@ -152,6 +156,39 @@ it.each(
   }
 });
 
+it("does not report Scheduled Task settings that staging left unchanged as reconciled", async () => {
+  const f = await fixture("win32");
+  audit.definitionDrift = [
+    { kind: "outdated", key: "Triggers.BootTrigger.Enabled", sourcePath: f.sourcePath },
+    { kind: "outdated", key: "Environment.OPERATOR_SETTING", sourcePath: f.sourcePath },
+  ];
+  const warnings: string[] = [];
+  try {
+    await reconcileGatewayServiceDefinition({
+      env: f.env,
+      root: "/old",
+      command: f.command,
+      expectedCommand: f.command,
+      install: (definitionTransaction) =>
+        stageScheduledTask({
+          env: f.env,
+          programArguments: ["/usr/bin/node", "/new/index.js", "gateway"],
+          stdout: new PassThrough(),
+          definitionTransaction,
+        }).then(() => undefined),
+      warn: (message) => warnings.push(message),
+    });
+  } finally {
+    audit.definitionDrift = [];
+  }
+  expect(f.task()).toBe(f.originalTask);
+  expect(warnings).toContainEqual(
+    expect.stringMatching(
+      /^Reconciled Gateway service definition: Environment\.OPERATOR_SETTING\. Scheduled Task settings were left unchanged: Triggers\.BootTrigger\.Enabled\. Run .*openclaw doctor --fix.* from a terminal opened with Run as administrator to apply them\./u,
+    ),
+  );
+});
+
 it.each(["desktop", "unattended"])(
   "warns with the retained %s launcher and recovery step when compensation cannot restore task XML",
   async (mode) => {
@@ -275,12 +312,7 @@ it.each(["publication", "activation"])(
         loaded = false;
       }
       if (args[0] !== "print" || loaded) {
-        return {
-          code: 0,
-          stdout: `${args[1]} = {\n\tstate = running\n\tpid = 42\n}`,
-          stderr: "",
-          termination: "exit",
-        };
+        return nativeExit(`${args[1]} = {\n\tstate = running\n\tpid = 42\n}`);
       }
       return { code: 113, stdout: "", stderr: "Could not find service", termination: "exit" };
     });
@@ -399,6 +431,8 @@ it.each([
               if (phase !== "before-publication") {
                 await f.install(hooks);
                 candidate = await fs.readFile(f.sourcePath);
+                // Staging reloads the manager; the assertions count the restore's reloads.
+                native.identity.mockClear();
               }
               if (phase === "cleanup-uncertain") {
                 throw cleanup;

@@ -32,7 +32,7 @@ export function expandOsHomePrefix(filePath: string): string {
   return home ? expandHomePrefix(filePath, { home }) : filePath;
 }
 
-function expandPath(filePath: string): string {
+export function expandFileToolPath(filePath: string): string {
   const normalized = normalizeFileReferencePrefix(filePath);
   if (normalized.startsWith("file://")) {
     try {
@@ -49,13 +49,27 @@ function expandPath(filePath: string): string {
  * Handles ~ expansion and absolute paths.
  */
 export function resolveToCwd(filePath: string, cwd: string): string {
-  const expanded = expandPath(filePath);
+  const expanded = expandFileToolPath(filePath);
   return isAbsolute(expanded) ? expanded : resolvePath(cwd, expanded);
+}
+
+/** Expand shell drive aliases before native Windows containment checks or I/O. */
+export function normalizeLocalWindowsDrivePath(filePath: string): string {
+  if (process.platform !== "win32") {
+    return filePath;
+  }
+  // Preserve dot segments so the existing containment owner can inspect the path.
+  return filePath.replace(
+    /^(@?)\/(?:(?:cygdrive|mnt)\/)?([a-z])(?:\/|$)(.*)$/i,
+    (_match, reference: string, drive: string, suffix: string) =>
+      `${reference}${drive.toUpperCase()}:\\${suffix.replaceAll("/", "\\")}`,
+  );
 }
 
 /** Resolve local file paths using the filesystem that owns literal @ names. */
 export function resolveLocalPathToCwd(filePath: string, cwd: string): string {
-  return resolveToCwd(preserveAtPrefixedRelativePath(filePath, cwd), cwd);
+  const localPath = normalizeLocalWindowsDrivePath(filePath);
+  return resolveToCwd(preserveAtPrefixedRelativePath(localPath, cwd), cwd);
 }
 
 function collectReadPathVariants(filePath: string, includeNfd: boolean): string[] {

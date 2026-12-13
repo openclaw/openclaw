@@ -81,8 +81,15 @@ export async function closeAcpRuntimeForSession(params: {
       sessionKey: acpSessionKey,
       agentId: params.agentId,
       reason: params.reason,
+      assertActive: params.assertCurrent,
     };
-    for (const step of ["cancel", "runtime close"] as const) {
+    // A finished one-shot session closed its runtime when its turn ended; a reset only needs the
+    // fresh-session preparation below. Cancelling or closing it would start an agent process.
+    const runtimeClosed =
+      params.reason === "session-reset" &&
+      acpMeta.mode === "oneshot" &&
+      acpMeta.state !== "running";
+    for (const step of runtimeClosed ? [] : (["cancel", "runtime close"] as const)) {
       params.assertCurrent?.();
       const outcome = await runAcpCleanupStep(async () => {
         if (step === "cancel") {

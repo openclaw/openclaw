@@ -8,6 +8,26 @@ import { CODEX_APP_SERVER_VERSION } from "./version.js";
 type ServerRequestHandler = (request: RpcRequest, signal: AbortSignal) => unknown;
 type NotificationHandler = (notification: CodexServerNotification) => Promise<void> | void;
 
+export function userMessage(text: string, timestamp: number) {
+  return {
+    role: "user" as const,
+    content: [{ type: "text" as const, text }],
+    timestamp,
+  };
+}
+
+export function mockCall(mock: unknown, label: string, index = 0): unknown[] {
+  const call = (mock as { mock?: { calls?: unknown[][] } }).mock?.calls?.at(index);
+  if (!call) {
+    throw new Error(`Expected ${label} call ${index + 1}`);
+  }
+  return call;
+}
+
+export function getMockRuntimeIdentity() {
+  return { serverVersion: CODEX_APP_SERVER_VERSION };
+}
+
 export function createCodexRequestRecorder() {
   const requests: Array<{ method: string; params: unknown }> = [];
   const waiters = new Map<string, ReturnType<typeof createDeferred<void>>>();
@@ -144,15 +164,21 @@ export function turnStartResult(turnId = "turn-1", status = "inProgress") {
 }
 
 export function createFakeCodexAppServerClient(
-  requestImpl: (method: string, params?: unknown, options?: unknown) => unknown = async () =>
-    undefined,
+  requestImpl: (
+    method: string,
+    params?: unknown,
+    options?: NonNullable<Parameters<CodexAppServerClient["request"]>[2]>,
+  ) => unknown = async () => undefined,
 ) {
   const notificationHandlers = new Set<NotificationHandler>();
   const requestHandlers = new Set<ServerRequestHandler>();
   const closeHandlers = new Set<(client: CodexAppServerClient) => void>();
+  const exitHandlers = new Set<(client: CodexAppServerClient) => void>();
   const notificationHandlerReady = createDeferred<void>();
   const requestHandlerReady = createDeferred<void>();
   let closeError: Error | undefined;
+  let exited = false;
+  let modelCatalogRevision = 0;
   const request = vi.fn(requestImpl);
   const client = {
     ...mockClientRuntimeMethods(),
@@ -171,7 +197,16 @@ export function createFakeCodexAppServerClient(
       closeHandlers.add(handler);
       return () => closeHandlers.delete(handler);
     },
+    addTransportExitHandler(handler: (client: CodexAppServerClient) => void) {
+      if (exited) {
+        handler(client);
+        return () => {};
+      }
+      exitHandlers.add(handler);
+      return () => exitHandlers.delete(handler);
+    },
     getCloseError: () => closeError,
+    getModelCatalogRevision: () => modelCatalogRevision,
   } as unknown as CodexAppServerClient;
 
   return {
@@ -182,6 +217,9 @@ export function createFakeCodexAppServerClient(
     request,
     requests: requestHandlers,
     async notify(notification: CodexServerNotification) {
+      if (notification.method === "account/updated") {
+        modelCatalogRevision += 1;
+      }
       await Promise.all(
         [...notificationHandlers].map((handler) => Promise.resolve(handler(notification))),
       );
@@ -202,6 +240,10 @@ export function createFakeCodexAppServerClient(
     close(this: void, error?: Error) {
       closeError = error;
       for (const handler of closeHandlers) {
+        handler(client);
+      }
+      exited = true;
+      for (const handler of exitHandlers) {
         handler(client);
       }
     },

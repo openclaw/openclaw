@@ -2,29 +2,30 @@
 // updates, gateway auth, plugin routing, and emitted agent events.
 import fs from "node:fs/promises";
 import path from "node:path";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  type Mock,
-  vi,
-} from "vitest";
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
-import type { AgentCommandGatewayIngressOpts } from "../agents/command/types.js";
+import * as replyDelivery from "../agents/tools/sessions-send-tool.a2a.js";
 import {
   loadSessionEntry,
+  patchSessionEntryCore,
   persistSessionTranscriptTurn,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
+import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
+import {
+  withPluginRuntimeGatewayContextResolver,
+  withPluginRuntimePluginScope,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { captureEnv } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
+import * as inProcessDispatch from "./server-in-process-dispatch.js";
+import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
+import type { GatewayContextResolver } from "./server-methods/types.js";
 import { runDirectSessionReplyScenario } from "./server.sessions-send.direct-reply.test-support.js";
 import {
   agentCommandMock,
@@ -35,13 +36,14 @@ import {
   writeSessionStore,
 } from "./test-helpers.js";
 import { releaseGatewaySessionStoreFixture } from "./test/server-sessions-resources.test-helpers.js";
+import * as toolInvocation from "./tools-invoke-shared.js";
 
 const { createOpenClawTools } = await import("../agents/openclaw-tools.js");
 
 installGatewayTestHooks({ scope: "suite" });
 
 let server: Awaited<ReturnType<typeof startTestGatewayServer>>;
-let kernel: Awaited<ReturnType<(typeof import("./server-kernel.js"))["createGatewayKernel"]>>;
+let resolveGatewayContext: GatewayContextResolver;
 let gatewayPort: number;
 const gatewayToken = "test-gateway-token-1234567890";
 let envSnapshot: ReturnType<typeof captureEnv>;
@@ -56,33 +58,45 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 
 const SESSION_SEND_E2E_TIMEOUT_MS = 10_000;
 const SESSION_SEND_DM_ROUTING_E2E_TIMEOUT_MS = 30_000;
+const allSessions: OpenClawConfig = { tools: { sessions: { visibility: "all" } } };
 
-function getSessionsSendTool(options?: Parameters<typeof createOpenClawTools>[0]) {
-  const tool = createOpenClawTools(
-    options?.config
-      ? {
-          ...options,
-          config: {
-            ...options.config,
-            session: { ...options.config.session, store: testState.sessionStorePath },
-          },
-        }
-      : options,
-  ).find((candidate) => candidate.name === "sessions_send");
-  if (!tool) {
-    throw new Error("missing sessions_send tool");
-  }
-  return tool;
+function withSessionStore(config: OpenClawConfig): OpenClawConfig {
+  return { ...config, session: { ...config.session, store: testState.sessionStorePath } };
 }
 
-function expectSessionsSendDetails(
-  result: { details?: unknown },
-  expected: { reply: string; sessionKey: string },
-): void {
+function writeMainSession(sessionId = "sess-main") {
+  return writeSessionStore({ entries: { main: { sessionId, updatedAt: Date.now() } } });
+}
+
+function loadSession(sessionKey: string) {
+  return loadSessionEntry({ sessionKey, storePath: testState.sessionStorePath });
+}
+
+function getSessionsSendTool(options?: Parameters<typeof createOpenClawTools>[0]) {
+  const config = options?.config;
+  return expectDefined(
+    createOpenClawTools(config ? { ...options, config: withSessionStore(config) } : options).find(
+      (candidate) => candidate.name === "sessions_send",
+    ),
+    "missing sessions_send tool",
+  );
+}
+
+function expectReply(result: { details?: unknown }, reply: string, sessionKey: string): void {
   expect(result.details, JSON.stringify(result.details)).toMatchObject({
     status: "ok",
-    ...expected,
+    reply,
+    sessionKey,
   });
+}
+
+function send(
+  target: { sessionKey: string } | { label: string } | { agentId: string },
+  message: string,
+  options?: Parameters<typeof getSessionsSendTool>[0],
+  timeoutSeconds = 5,
+) {
+  return getSessionsSendTool(options).execute("send-proof", { ...target, message, timeoutSeconds });
 }
 
 async function writeConfig(config: OpenClawConfig) {
@@ -91,80 +105,69 @@ async function writeConfig(config: OpenClawConfig) {
     throw new Error("OPENCLAW_CONFIG_PATH missing in gateway test environment");
   }
   await fs.mkdir(path.dirname(configPath), { recursive: true });
-  const fixtureConfig = {
-    ...config,
-    session: { ...config.session, store: testState.sessionStorePath },
-  };
-  await fs.writeFile(configPath, `${JSON.stringify(fixtureConfig)}\n`, "utf-8");
+  await fs.writeFile(configPath, `${JSON.stringify(withSessionStore(config))}\n`, "utf-8");
 }
 
-async function emitLifecycleAssistantReply(params: {
-  opts: unknown;
-  defaultSessionId: string;
-  includeTimestamp?: boolean;
-  resolveText: (extraSystemPrompt?: string) => string;
-}) {
-  const commandParams = params.opts as {
-    sessionId?: string;
-    sessionKey?: string;
-    runId?: string;
-    agentId?: string;
-    lifecycleGeneration?: string;
-    extraSystemPrompt?: string;
-  };
-  const sessionId = commandParams.sessionId ?? params.defaultSessionId;
-  const runId = commandParams.runId ?? sessionId;
-  if (!commandParams.sessionKey) {
-    throw new Error("expected session key for lifecycle reply");
-  }
+function mockLifecycleReply(defaultSessionId: string, text: string, persistInput = false) {
+  return agentCommandMock.mockImplementation(async (commandParams) => {
+    if (persistInput) {
+      await commandParams.userTurnTranscriptRecorder?.persistApproved();
+    }
+    const sessionId = commandParams.sessionId ?? defaultSessionId;
+    const runId = commandParams.runId ?? sessionId;
+    if (!commandParams.sessionKey) {
+      throw new Error("expected session key for lifecycle reply");
+    }
 
-  const routing = {
-    runId,
-    sessionKey: commandParams.sessionKey,
-    sessionId,
-    agentId: commandParams.agentId,
-    lifecycleGeneration: commandParams.lifecycleGeneration,
-  };
-  const startedAt = Date.now();
-  emitAgentEvent({
-    ...routing,
-    stream: "lifecycle",
-    data: { phase: "start", startedAt },
-  });
-
-  const text = params.resolveText(commandParams.extraSystemPrompt);
-  const message = {
-    role: "assistant",
-    phase: "final_answer",
-    stopReason: "stop",
-    content: [{ type: "text", text }],
-    ...(params.includeTimestamp ? { timestamp: Date.now() } : {}),
-  };
-  await persistSessionTranscriptTurn(
-    {
-      sessionId,
-      sessionKey: commandParams.sessionKey,
-      ...(testState.sessionStorePath ? { storePath: testState.sessionStorePath } : {}),
-    },
-    {
-      cwd: "/tmp",
+    const routing = {
       runId,
-      expectedSessionId: sessionId,
-      touchSessionEntry: false,
-      updateMode: "none",
-      messages: [{ message, now: Date.now() }],
-    },
-  );
+      sessionKey: commandParams.sessionKey,
+      sessionId,
+      agentId: commandParams.agentId,
+      lifecycleGeneration: commandParams.lifecycleGeneration,
+    };
+    const startedAt = Date.now();
+    emitAgentEvent({
+      ...routing,
+      stream: "lifecycle",
+      data: { phase: "start", startedAt },
+    });
 
-  emitAgentEvent({
-    ...routing,
-    stream: "lifecycle",
-    data: {
-      phase: "end",
-      startedAt,
-      endedAt: Date.now(),
-      terminalReply: prepareAgentRunTerminalReply({ rawText: text }).terminalReply,
-    },
+    const message = {
+      role: "assistant",
+      phase: "final_answer",
+      stopReason: "stop",
+      content: [{ type: "text", text }],
+      ...(persistInput ? { timestamp: Date.now() } : {}),
+    };
+    await persistSessionTranscriptTurn(
+      {
+        sessionId,
+        sessionKey: commandParams.sessionKey,
+        ...(testState.sessionStorePath ? { storePath: testState.sessionStorePath } : {}),
+      },
+      {
+        cwd: "/tmp",
+        runId,
+        expectedSessionId: sessionId,
+        touchSessionEntry: false,
+        updateMode: "none",
+        messages: [{ message, now: Date.now() }],
+      },
+    );
+
+    const { terminalReply } = prepareAgentRunTerminalReply({ rawText: text });
+    emitAgentEvent({
+      ...routing,
+      stream: "lifecycle",
+      data: {
+        phase: "end",
+        startedAt,
+        endedAt: Date.now(),
+        terminalReply,
+      },
+    });
+    return { payloads: [{ text, mediaUrl: null }], meta: { durationMs: 1, terminalReply } };
   });
 }
 
@@ -192,22 +195,15 @@ beforeAll(async () => {
   gatewayPort = portClaim.port;
   process.env.OPENCLAW_GATEWAY_PORT = String(gatewayPort);
   process.env.OPENCLAW_GATEWAY_TOKEN = gatewayToken;
-  const kernelModule = await import("./server-kernel.js");
-  const createKernel = kernelModule.createGatewayKernel;
-  const captureKernel = vi
-    .spyOn(kernelModule, "createGatewayKernel")
-    .mockImplementation(async (...args) => {
-      kernel = await createKernel(...args);
-      return kernel;
-    });
-  try {
-    server = await startTestGatewayServer(portClaim);
-  } finally {
-    captureKernel.mockRestore();
-  }
+  server = await startTestGatewayServer(portClaim);
+  resolveGatewayContext = expectDefined(
+    getGatewayContextResolver(expectDefined(getGatewayLifecycleRuntime(), "Gateway runtime")),
+    "Gateway context resolver",
+  );
   // Prepare real handlers before RPC deadlines; cold module loading is fixture setup.
   await import("./server-methods/chat.js");
   await import("./server-methods/sessions-create.js");
+  await import("./server-methods/tools-invoke.js");
 });
 
 beforeEach(async () => {
@@ -235,286 +231,382 @@ afterAll(async () => {
   envSnapshot.restore();
 });
 
-describe("sessions_send gateway loopback", () => {
-  it("rejects a missing explicit key without creating or running a session", async () => {
-    const dir = tempDirs.make("openclaw-sessions-send-missing-");
-    const missingKey = "agent:main:missing";
-    const spy = agentCommandMock as unknown as Mock<(opts: unknown) => Promise<void>>;
-    testState.sessionStorePath = path.join(dir, "sessions.json");
-    try {
-      await writeSessionStore({
-        entries: {
-          main: {
-            sessionId: "sess-main",
-            updatedAt: Date.now(),
-          },
-        },
-      });
-      spy.mockClear();
-      const tool = getSessionsSendTool({
-        agentSessionKey: "agent:main:main",
-        config: { tools: { sessions: { visibility: "all" } } },
-      });
-
-      const result = await tool.execute("call-missing-key", {
-        sessionKey: missingKey,
-        message: "ping",
-        timeoutSeconds: 0,
-      });
-
-      expect(result.details).toMatchObject({
-        status: "error",
-        error: `No session found: ${missingKey}`,
-      });
-      expect(spy).not.toHaveBeenCalled();
-      expect(
-        loadSessionEntry({ sessionKey: missingKey, storePath: testState.sessionStorePath }),
-      ).toBe(undefined);
-    } finally {
-      testState.sessionStorePath = undefined;
-    }
+it("rejects a missing explicit key without creating or running a session", async () => {
+  const missingKey = "agent:main:missing";
+  await writeMainSession();
+  agentCommandMock.mockClear();
+  const result = await send(
+    { sessionKey: missingKey },
+    "ping",
+    { agentSessionKey: "agent:main:main", config: allSessions },
+    0,
+  );
+  expect(result.details).toMatchObject({
+    status: "error",
+    error: `No session found: ${missingKey}`,
   });
+  expect(agentCommandMock).not.toHaveBeenCalled();
+  expect(loadSession(missingKey)).toBe(undefined);
+});
 
-  it("returns reply when lifecycle ends before agent.wait", async () => {
-    const body = "    const first = 1;\n        const second = 2;";
-    await writeSessionStore({
-      entries: { main: { sessionId: "main", updatedAt: Date.now() } },
-    });
-    const spy = agentCommandMock as unknown as Mock<
-      (opts: AgentCommandGatewayIngressOpts) => Promise<void>
-    >;
-    spy.mockImplementation(async (opts) => {
-      await opts.userTurnTranscriptRecorder?.persistApproved();
-      await emitLifecycleAssistantReply({
-        opts,
-        defaultSessionId: "main",
-        includeTimestamp: true,
-        resolveText: () => "pong",
-      });
-    });
+it("returns reply when lifecycle ends before agent.wait", async () => {
+  const body = "    const first = 1;\n        const second = 2;";
+  await writeMainSession("main");
+  const spy = mockLifecycleReply("main", "pong", true);
 
-    const tool = getSessionsSendTool();
+  const result = await send({ sessionKey: "main" }, body).catch((error: unknown) => {
+    throw new Error(`sessions_send tool execution failed: ${String(error)}`, { cause: error });
+  });
+  expectReply(result, "pong", "main");
 
-    const result = await tool
-      .execute("call-loopback", {
-        sessionKey: "main",
-        message: body,
-        timeoutSeconds: 5,
-      })
-      .catch((error: unknown) => {
-        throw new Error(`sessions_send tool execution failed: ${String(error)}`, { cause: error });
-      });
-    expectSessionsSendDetails(result, { reply: "pong", sessionKey: "main" });
+  const firstCall = spy.mock.calls.at(0)?.[0];
+  expect(firstCall?.lane).toMatch(/^nested(?::|$)/);
+  expect(firstCall?.inputProvenance?.kind).toBe("inter_session");
+  expect(firstCall?.inputProvenance?.sourceTool).toBe("sessions_send");
+  expect(firstCall?.runId).toBeTypeOf("string");
+  expect(result.details).toMatchObject({ runId: firstCall?.runId });
+  expect(firstCall?.userTurnTranscriptRecorder?.hasPersisted()).toBe(true);
 
-    const firstCall = spy.mock.calls.at(0)?.[0];
-    expect(firstCall?.lane).toMatch(/^nested(?::|$)/);
-    expect(firstCall?.inputProvenance?.kind).toBe("inter_session");
-    expect(firstCall?.inputProvenance?.sourceTool).toBe("sessions_send");
-    expect(firstCall?.runId).toBeTypeOf("string");
-    expect(result.details).toMatchObject({ runId: firstCall?.runId });
-    expect(firstCall?.userTurnTranscriptRecorder?.hasPersisted()).toBe(true);
-
-    expect(spy).toHaveBeenCalledOnce();
-    const { callGateway } = await import("./call.js");
-    const history = await callGateway<{ messages?: unknown[] }>({
-      method: "chat.history",
-      params: { sessionKey: "main", limit: 10 },
-      timeoutMs: 5_000,
-    }).catch((error: unknown) => {
-      throw new Error(`sessions_send history read failed: ${String(error)}`, { cause: error });
-    });
-    // Observe both receiving and persisted body failures before ending the case.
-    expect.soft(firstCall?.message?.split("\n").slice(-2).join("\n")).toBe(body);
-    expect.soft(history.messages).toContainEqual(
-      expect.objectContaining({
-        role: "assistant",
-        idempotencyKey: `${firstCall?.runId}:user`,
-        content: body,
-        provenance: expect.objectContaining({
-          kind: "inter_session",
-          sourceTool: "sessions_send",
-        }),
+  expect(spy).toHaveBeenCalledOnce();
+  const { callGateway } = await import("./call.js");
+  const history = await callGateway<{ messages?: unknown[] }>({
+    method: "chat.history",
+    params: { sessionKey: "main", limit: 10 },
+    timeoutMs: 5_000,
+  }).catch((error: unknown) => {
+    throw new Error(`sessions_send history read failed: ${String(error)}`, { cause: error });
+  });
+  // Observe both receiving and persisted body failures before ending the case.
+  expect.soft(firstCall?.message?.split("\n").slice(-2).join("\n")).toBe(body);
+  expect.soft(history.messages).toContainEqual(
+    expect.objectContaining({
+      role: "assistant",
+      idempotencyKey: `${firstCall?.runId}:user`,
+      content: body,
+      provenance: expect.objectContaining({
+        kind: "inter_session",
+        sourceTool: "sessions_send",
       }),
-    );
-  });
-
-  it(
-    "delivers a same-session reply to an account-scoped DM without stored delivery context",
-    { timeout: SESSION_SEND_DM_ROUTING_E2E_TIMEOUT_MS },
-    async () => {
-      await runDirectSessionReplyScenario({
-        dir: tempDirs.make("openclaw-direct-reply-"),
-        resolveGatewayContext: () => kernel.gatewayRequestContext,
-        sessionKey: "agent:main:feishu:work:dm:ou_reply_recipient",
-        expectedAccountId: "work",
-      });
-    },
+    }),
   );
 });
 
-describe("sessions_send label lookup", () => {
-  it(
-    "finds session by label and sends message",
-    { timeout: SESSION_SEND_E2E_TIMEOUT_MS },
-    async () => {
-      await writeConfig({ tools: { sessions: { visibility: "all" } } });
-      const spy = agentCommandMock as unknown as Mock<(opts: unknown) => Promise<void>>;
-      spy.mockImplementation(async (opts: unknown) =>
-        emitLifecycleAssistantReply({
-          opts,
-          defaultSessionId: "test-labeled",
-          resolveText: () => "labeled response",
-        }),
-      );
+it(
+  "delivers a same-session reply to an account-scoped DM without stored delivery context",
+  { timeout: SESSION_SEND_DM_ROUTING_E2E_TIMEOUT_MS },
+  async () => {
+    await runDirectSessionReplyScenario({
+      dir: tempDirs.make("openclaw-direct-reply-"),
+      resolveGatewayContext,
+      sessionKey: "agent:main:feishu:work:dm:ou_reply_recipient",
+      expectedAccountId: "work",
+    });
+  },
+);
+it(
+  "finds session by label and sends message",
+  { timeout: SESSION_SEND_E2E_TIMEOUT_MS },
+  async () => {
+    await writeConfig(allSessions);
+    mockLifecycleReply("test-labeled", "labeled response");
 
+    const { callGateway } = await import("./call.js");
+    await callGateway({
+      method: "sessions.patch",
+      params: { key: "test-labeled-session", label: "my-test-worker" },
+      timeoutMs: 5000,
+    });
+
+    const result = await send({ label: "my-test-worker" }, "hello labeled session", {
+      config: allSessions,
+    });
+    expectReply(result, "labeled response", "agent:main:test-labeled-session");
+  },
+);
+const sendDenied = "tools.agentToAgent.send";
+it.each<[string, OpenClawConfig["tools"], string[] | undefined, string | undefined]>([
+  ["default cross-agent access", undefined, undefined, undefined],
+  ["send-only, agent-scoped reads", { sessions: { visibility: "agent" } }, ["orion"], undefined],
+  ["empty send list, broad reads", allSessions.tools, [], sendDenied],
+  ["unlisted destination", allSessions.tools, ["different-agent"], sendDenied],
+  [
+    "disabled agent messaging",
+    { agentToAgent: { enabled: false } },
+    undefined,
+    "Agent-to-agent messaging is disabled",
+  ],
+  [
+    "restrictive allow list",
+    { agentToAgent: { allow: ["main"] } },
+    undefined,
+    "denied by tools.agentToAgent.allow",
+  ],
+])(
+  "sessions_send enforces %s when targeting a configured agent main session by agentId",
+  async (_name, tools, sendAllow, error) => {
+    const config: OpenClawConfig = {
+      ...(tools ? { tools } : {}),
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          systemAgent: { agentId: "main" },
+          sessionStore: { agentId: "main" },
+        },
+        entries: {
+          main: sendAllow ? { tools: { agentToAgent: { send: sendAllow } } } : {},
+          orion: {},
+        },
+      },
+    };
+
+    testState.agentsConfig = config.agents;
+    await writeConfig(config);
+    await writeMainSession();
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+
+    const spy = mockLifecycleReply("orion-created", "orion response");
+    spy.mockClear();
+
+    const result = await send({ agentId: "orion" }, "hello orion", {
+      agentSessionKey: "agent:main:main",
+      config,
+    });
+    if (error) {
+      expect(spy.mock.calls.map(([opts]) => opts)).not.toContainEqual(
+        expect.objectContaining({ sessionKey: "agent:orion:main" }),
+      );
+      expect(loadSession("agent:orion:main")).toBeUndefined();
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining(error),
+      });
+      return;
+    }
+    expectReply(result, "orion response", "agent:orion:main");
+
+    const orionCall = spy.mock.calls
+      .map(([opts]) => opts as { sessionId?: string; sessionKey?: string })
+      .find((call) => call.sessionKey === "agent:orion:main");
+    expect(orionCall).toBeDefined();
+    expect(orionCall?.sessionId).toBeTypeOf("string");
+
+    const stored = loadSession("agent:orion:main");
+    expect(stored?.sessionId).toBe(orionCall?.sessionId);
+  },
+  SESSION_SEND_E2E_TIMEOUT_MS,
+);
+
+it(
+  "does not copy a peer's final reply back into the sender",
+  { timeout: SESSION_SEND_E2E_TIMEOUT_MS },
+  async () => {
+    const target = "agent:main:dashboard:peer-target";
+    await writeConfig(allSessions);
+    await writeSessionStore({
+      entries: {
+        main: { sessionId: "peer-sender", updatedAt: Date.now() },
+        [target]: { sessionId: "peer-target", updatedAt: Date.now() },
+      },
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const spy = mockLifecycleReply("peer-target", "peer answer", true);
+
+    const result = await send(
+      { sessionKey: target },
+      "status please",
+      { agentSessionKey: "agent:main:main", config: allSessions },
+      0,
+    );
+    expect
+      .soft(result.details)
+      .toMatchObject({ status: "accepted", delivery: { status: "skipped" } });
+    await waitForGatewayActiveWork(SESSION_SEND_E2E_TIMEOUT_MS);
+
+    expect(spy.mock.calls.map(([opts]) => opts.sessionKey)).toEqual([target]);
+  },
+);
+
+it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
+  "delivers one queued own-child completion through the plugin Gateway runtime (%s)",
+  async (ownership) => {
+    const owned = ownership === "owned";
+    const caller = ownership === "foreign" ? "plugin-b" : "plugin-a";
+    const targetOwner =
+      ownership === "unowned" ? undefined : ownership === "replaced" ? "plugin-b" : "plugin-a";
+    const requester = "agent:main:main";
+    const child = `agent:main:dashboard:plugin-followup-${ownership}`;
+    const config: OpenClawConfig = {
+      ...allSessions,
+      gateway: { tools: { allow: ["sessions_send"] } },
+    };
+    await writeConfig(config);
+    await writeMainSession("plugin-requester");
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const runtime = createPluginRuntime();
+    const asPlugin = <T>(pluginId: string, run: () => Promise<T>) =>
+      withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+        withPluginRuntimePluginScope({ pluginId, pluginOrigin: "bundled" }, run),
+      );
+    const create = (pluginId: string) =>
+      asPlugin(pluginId, () =>
+        runtime.gateway.request(
+          "sessions.create",
+          {
+            key: child,
+            displayName: "Plugin ownership fixture",
+          },
+          { scopes: ["operator.admin"] },
+        ),
+      );
+    if (ownership === "unowned") {
       const { callGateway } = await import("./call.js");
       await callGateway({
-        method: "sessions.patch",
-        params: { key: "test-labeled-session", label: "my-test-worker" },
-        timeoutMs: 5000,
+        method: "sessions.create",
+        params: { key: child, displayName: "Unowned fixture" },
       });
-
-      const tool = getSessionsSendTool({
-        config: { tools: { sessions: { visibility: "all" } } },
+    } else {
+      await create("plugin-a");
+      const original = expectDefined(loadSession(child), "plugin-created child");
+      expect(original.pluginOwnerId).toBe("plugin-a");
+      const originalSessionId = original.sessionId;
+      if (ownership === "replaced") {
+        await asPlugin("plugin-a", () =>
+          runtime.gateway.request(
+            "sessions.delete",
+            { key: child },
+            { scopes: ["operator.admin"] },
+          ),
+        );
+        await create("plugin-b");
+        expect(loadSession(child)?.sessionId).not.toBe(originalSessionId);
+      }
+    }
+    // Seed only lineage; sessions.create above owns the plugin marker under test.
+    await patchSessionEntryCore(
+      { agentId: "main", sessionKey: child, storePath: testState.sessionStorePath },
+      () => ({
+        spawnedBy: requester,
+        parentSessionId: "plugin-requester",
+        spawnDepth: 1,
+      }),
+    );
+    const target = expectDefined(loadSession(child), "current child incarnation");
+    expect(target.pluginOwnerId).toBe(targetOwner);
+    mockLifecycleReply(target.sessionId, "finished", true);
+    const notices: string[] = [];
+    // Only the final notice transport is synthetic; real admission owns and settles the child.
+    const nativeNotice = vi
+      .spyOn(replyDelivery, "runSessionsSendA2AFlow")
+      .mockImplementation(async (reply) => {
+        expect(reply.reply).toMatchObject({
+          status: "ok",
+          terminalReply: { disposition: "visible" },
+        });
+        expect(reply.requesterSessionKey).toBe(requester);
+        notices.push("native:finished");
       });
-
-      const result = await tool.execute("call-by-label", {
-        label: "my-test-worker",
-        message: "hello labeled session",
-        timeoutSeconds: 5,
+    // Copy transport parameters without replacing any admission or ownership code.
+    const dispatch = inProcessDispatch.dispatchGatewayRequestInProcessRaw;
+    const clonedTransport = vi
+      .spyOn(inProcessDispatch, "dispatchGatewayRequestInProcessRaw")
+      .mockImplementation((method, params, options) =>
+        dispatch(method, structuredClone(params), options),
+      );
+    const invoke = toolInvocation.invokeGatewayTool;
+    let nestedCompleted = false;
+    const nestedInvocation = vi
+      .spyOn(toolInvocation, "invokeGatewayTool")
+      .mockImplementation(async (options) => {
+        if (owned && !nestedCompleted) {
+          nestedCompleted = true;
+          const nested = await asPlugin(caller, () =>
+            runtime.gateway.request<{
+              output: { details: { runId: string; delivery: { status: string } } };
+            }>(
+              "tools.invoke",
+              {
+                ...options.input,
+                args: {
+                  sessionKey: child,
+                  message: "nested unclaimed send",
+                  timeoutSeconds: 0,
+                  mode: "followup",
+                },
+              },
+              { scopes: ["operator.admin"] },
+            ),
+          );
+          expect(nested.output.details.delivery.status).toBe("pending");
+          await asPlugin(caller, () =>
+            runtime.gateway.request(
+              "agent.wait",
+              { runId: nested.output.details.runId, timeoutMs: 10_000 },
+              { scopes: ["operator.admin"] },
+            ),
+          );
+          await vi.waitFor(() => expect(notices).toEqual(["native:finished"]));
+          notices.length = 0;
+        }
+        return invoke(options);
       });
-      expectSessionsSendDetails(result, {
-        reply: "labeled response",
-        sessionKey: "agent:main:test-labeled-session",
-      });
-    },
-  );
-});
-
-describe("sessions_send agent targeting", () => {
-  it.each([
-    { name: "default cross-agent access", tools: undefined },
-    {
-      name: "send-only edge with agent-scoped reads",
-      tools: { sessions: { visibility: "agent" } },
-      send: ["orion"],
-    },
-    {
-      name: "empty send list with otherwise broad access",
-      tools: { sessions: { visibility: "all" } },
-      send: [],
-      error: "tools.agentToAgent.send",
-    },
-    {
-      name: "unlisted send destination",
-      tools: { sessions: { visibility: "all" } },
-      send: ["different-agent"],
-      error: "tools.agentToAgent.send",
-    },
-    {
-      name: "disabled agent-to-agent access",
-      tools: { agentToAgent: { enabled: false } },
-      error: "Agent-to-agent messaging is disabled",
-    },
-    {
-      name: "restrictive allow list",
-      tools: { agentToAgent: { allow: ["main"] } },
-      error: "denied by tools.agentToAgent.allow",
-    },
-  ] satisfies Array<{
-    name: string;
-    tools: OpenClawConfig["tools"];
-    send?: string[];
-    error?: string;
-  }>)(
-    "enforces $name when targeting a configured agent main session by agentId",
-    async ({ tools, error, send }) => {
-      const dir = tempDirs.make("openclaw-sessions-send-agent-");
-      const config: OpenClawConfig = {
-        ...(tools ? { tools } : {}),
-        agents: {
-          ownership: "explicit",
-          defaults: {
-            systemAgent: { agentId: "main" },
-            sessionStore: { agentId: "main" },
-          },
-          entries: {
-            main: send ? { tools: { agentToAgent: { send } } } : {},
-            orion: {},
-          },
-        },
-      };
-
-      testState.sessionStorePath = path.join(dir, "sessions.json");
-      testState.agentsConfig = config.agents;
-      try {
-        await writeConfig(config);
-        await writeSessionStore({
-          entries: {
-            main: {
-              sessionId: "sess-main",
-              updatedAt: Date.now(),
+    try {
+      await asPlugin(caller, async () => {
+        const sent = await runtime.gateway.request<{
+          ok: boolean;
+          output: {
+            details: {
+              runId: string;
+              status: string;
+              targetDisposition: string;
+              delivery: { status: string };
+            };
+          };
+        }>(
+          "tools.invoke",
+          {
+            name: "sessions_send",
+            sessionKey: requester,
+            args: {
+              sessionKey: child,
+              message: "finish this",
+              timeoutSeconds: 0,
+              mode: "followup",
             },
           },
-        });
-        await prepareGatewayReplyRuntimeForTest({ force: true });
-
-        const spy = agentCommandMock as unknown as Mock<(opts: unknown) => Promise<void>>;
-        spy.mockImplementation(async (opts: unknown) =>
-          emitLifecycleAssistantReply({
-            opts,
-            defaultSessionId: "orion-created",
-            resolveText: () => "orion response",
-          }),
+          {
+            scopes: ["operator.admin"],
+            ...(ownership !== "native" ? { completionOwner: "caller" as const } : {}),
+          },
         );
-        spy.mockClear();
-
-        const tool = getSessionsSendTool({
-          agentSessionKey: "agent:main:main",
-          config,
+        expect(sent.ok, JSON.stringify(sent)).toBe(true);
+        expect(sent.output.details).toMatchObject({
+          status: "accepted",
+          targetDisposition: "queued",
         });
-
-        const result = await tool.execute("call-agent-id", {
-          agentId: "orion",
-          message: "hello orion",
-          timeoutSeconds: 5,
-        });
-        if (error) {
-          expect(spy.mock.calls.map(([opts]) => opts)).not.toContainEqual(
-            expect.objectContaining({ sessionKey: "agent:orion:main" }),
-          );
-          expect(
-            loadSessionEntry({
-              sessionKey: "agent:orion:main",
-              storePath: testState.sessionStorePath,
-            }),
-          ).toBeUndefined();
-          expect(result.details).toMatchObject({
-            status: "forbidden",
-            error: expect.stringContaining(error),
-          });
-          return;
+        const terminal = await runtime.gateway.request(
+          "agent.wait",
+          {
+            runId: sent.output.details.runId,
+            timeoutMs: 10_000,
+          },
+          { scopes: ["operator.admin"] },
+        );
+        expect(terminal).toMatchObject({ status: "ok" });
+        if (owned) {
+          notices.push("plugin:finished");
         }
-        expectSessionsSendDetails(result, {
-          reply: "orion response",
-          sessionKey: "agent:orion:main",
+        await waitForGatewayActiveWork(SESSION_SEND_E2E_TIMEOUT_MS);
+        expect({ notices, delivery: sent.output.details.delivery.status }).toEqual({
+          notices: [owned ? "plugin:finished" : "native:finished"],
+          delivery: owned ? "skipped" : "pending",
         });
-
-        const orionCall = spy.mock.calls
-          .map(([opts]) => opts as { sessionId?: string; sessionKey?: string })
-          .find((call) => call.sessionKey === "agent:orion:main");
-        expect(orionCall).toBeDefined();
-        expect(orionCall?.sessionId).toBeTypeOf("string");
-
-        const stored = loadSessionEntry({
-          sessionKey: "agent:orion:main",
-          storePath: testState.sessionStorePath,
-        });
-        expect(stored?.sessionId).toBe(orionCall?.sessionId);
-      } finally {
-        testState.agentsConfig = undefined;
-      }
-    },
-    SESSION_SEND_E2E_TIMEOUT_MS,
-  );
-});
+      });
+      expect(loadSession(child)?.pluginOwnerId).toBe(targetOwner);
+    } finally {
+      nativeNotice.mockRestore();
+      nestedInvocation.mockRestore();
+      clonedTransport.mockRestore();
+    }
+  },
+  SESSION_SEND_DM_ROUTING_E2E_TIMEOUT_MS,
+);

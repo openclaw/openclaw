@@ -1,4 +1,8 @@
+import path from "node:path";
+import { afterAll, afterEach, beforeEach } from "vitest";
 import type { WorkerLiveEventParams as Params } from "../../../packages/gateway-protocol/src/schema.js";
+import { drainStoreWriterQueuesForTest } from "../../../test/helpers/promise.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -9,9 +13,18 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import {
+  onAgentRuntimeEvent,
+  type AgentEventRuntimePayload as Event,
+} from "../../infra/agent-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
+import { SQLITE_SESSION_WRITER_QUEUES } from "../../state/openclaw-agent-write-admission-state.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { WorkerConnectionIdentity as Identity } from "./connection-identity.js";
+import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
+import { createWorkerLiveEventReceiver } from "./live-events.js";
 import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
 
 export const SID = "session-worker-live";
@@ -19,31 +32,29 @@ export const KEY = "agent:main:worker-live";
 export const EPOCH = 7;
 export const RUN = "run-worker-live";
 export const LOCAL = { agentId: "main", sessionId: SID, sessionKey: KEY };
-export const ID: Identity = {
-  environmentId: "environment-live",
-  credentialHash: ["credential", "hash", "live"].join("-"),
-  bundleHash: "b".repeat(64),
-  sessionId: SID,
-  runId: RUN,
-  turnClaim: {
-    sessionId: SID,
-    claimId: "claim-worker-live",
-    runId: RUN,
+function connectionIdentity(n?: number): Identity {
+  const suffix = n === undefined ? "worker-live" : `farm-${n}`;
+  const environmentId = n === undefined ? "environment-live" : `environment-${suffix}`;
+  const turnClaim: NonNullable<Identity["turnClaim"]> = {
+    sessionId: `session-${suffix}`,
+    claimId: `claim-${suffix}`,
+    runId: `run-${suffix}`,
     placementGeneration: 4,
-    owner: { kind: "worker", environmentId: "environment-live", ownerEpoch: EPOCH },
-  },
-  ownerEpoch: EPOCH,
-  rpcSetVersion: 1,
-  protocolFeatures: ["worker-live-event-v1"],
-  credentialExpiresAtMs: 10_000,
-};
+    owner: { kind: "worker", environmentId, ownerEpoch: EPOCH },
+  };
+  return createWorkerConnectionIdentity(turnClaim, {
+    credentialHash: ["credential", "hash", "live"].join("-"),
+    bundleHash: "b".repeat(64),
+    protocolFeatures: ["worker-live-event-v1"],
+  });
+}
+export const ID = connectionIdentity();
+export const farmIdentity = (n: number) => connectionIdentity(n);
 
 export const msg = (seq: number, delta = "hello", ack = 0, runId = RUN, epoch = EPOCH): Params => ({
+  ...live(seq, { kind: "assistant", payload: { text: delta, delta } }, runId),
   runEpoch: epoch,
   lastAckedSeq: ack,
-  seq,
-  runId,
-  event: { kind: "assistant", payload: { text: delta, delta } },
 });
 
 export function live(seq: number, event: Params["event"], runId = RUN): Params {
@@ -73,10 +84,46 @@ export async function captureWorkerTranscriptSource(target: SessionTranscriptRun
     expectedWriterRunId: entry.activeWriterRunId,
   };
   const authority = await prepareWorkerTurnTranscriptSource(sessionTarget);
+  return { sessionTarget, receiptAuthority: authority, release: () => authority.release() };
+}
+
+export function useWorkerLiveReceiver(label: string) {
+  const sessionDirs = useSessionStoreTempDirs(afterAll, `openclaw-worker-live-${label}-`);
+  let source: Awaited<ReturnType<typeof captureWorkerTranscriptSource>>;
+  let rx: ReturnType<typeof createWorkerLiveEventReceiver>;
+  let events: Event[];
+  let unsubscribe: () => void;
+  beforeEach(async () => {
+    const storePath = path.join(sessionDirs.make(), "agents", "main", "sessions", "sessions.json");
+    const target = { ...LOCAL, storePath };
+    await upsertSessionEntryCore(target, {
+      sessionId: LOCAL.sessionId,
+      updatedAt: 10,
+      lifecycleRevision: `live-${label}-10`,
+      activeWriterRunId: RUN,
+    });
+    source = await captureWorkerTranscriptSource(target);
+    setRuntimeConfigSnapshot({ session: { store: storePath } });
+    rx = createWorkerLiveEventReceiver();
+    events = [];
+    unsubscribe = onAgentRuntimeEvent((event) => events.push(event));
+  });
+  afterEach(async () => {
+    unsubscribe();
+    rx.clear();
+    await source.release();
+    clearRuntimeConfigSnapshot();
+    await drainStoreWriterQueuesForTest(SQLITE_SESSION_WRITER_QUEUES, `live ${label} test cleanup`);
+    closeOpenClawAgentDatabasesForTest();
+  });
   return {
-    sessionTarget,
-    receiptAuthority: authority,
-    release: () => authority.release(),
+    get rx() {
+      return rx;
+    },
+    get events() {
+      return events;
+    },
+    apply: (request: Params) => rx.apply({ identity: ID, request, source, readAckedSeq: () => 0 }),
   };
 }
 
@@ -109,24 +156,5 @@ export async function seedWorkerLiveSession(storePath: string, n: number, update
   return captureWorkerTranscriptSource(target);
 }
 
-export const farmIdentity = (n: number): Identity => ({
-  ...ID,
-  environmentId: `environment-farm-${n}`,
-  sessionId: `session-farm-${n}`,
-  runId: `run-farm-${n}`,
-  turnClaim: {
-    sessionId: `session-farm-${n}`,
-    claimId: `claim-farm-${n}`,
-    runId: `run-farm-${n}`,
-    placementGeneration: 4,
-    owner: { kind: "worker", environmentId: `environment-farm-${n}`, ownerEpoch: EPOCH },
-  },
-});
-
-export const farmEvent = (n: number, seq: number, event: Params["event"]): Params => ({
-  runEpoch: EPOCH,
-  lastAckedSeq: seq - 1,
-  seq,
-  runId: `run-farm-${n}`,
-  event,
-});
+export const farmEvent = (n: number, seq: number, event: Params["event"]): Params =>
+  live(seq, event, `run-farm-${n}`);

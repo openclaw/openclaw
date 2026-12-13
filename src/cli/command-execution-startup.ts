@@ -47,14 +47,12 @@ export async function ensureCliExecutionBootstrap(params: {
   allowInvalid?: boolean;
   beforeStatePreparation?: StartupConfigPreflightOptions["beforeStatePreparation"];
   loadPlugins?: boolean;
-  skipConfigGuard?: boolean;
-  validateConfigOnly?: boolean;
+  serviceRefresh?: boolean;
 }) {
   const { runtime, commandPath, startupPolicy, allowInvalid, beforeStatePreparation } = params;
-  const { suppressDoctorStdout, pluginRegistry } = startupPolicy;
+  const { suppressDoctorStdout, pluginRegistry, skipConfigGuard, validateConfigOnly } =
+    startupPolicy;
   const loadPlugins = params.loadPlugins ?? startupPolicy.loadPlugins;
-  const skipConfigGuard = params.skipConfigGuard ?? startupPolicy.skipConfigGuard;
-  const validateConfigOnly = params.validateConfigOnly ?? startupPolicy.validateConfigOnly;
   if (!skipConfigGuard) {
     await measureCliCommandStartup("config-ready", async () => {
       const { ensureConfigReady } = await measureCliCommandStartup("config-guard-import", () =>
@@ -67,6 +65,7 @@ export async function ensureCliExecutionBootstrap(params: {
         ...(allowInvalid ? { allowInvalid: true } : {}),
         ...(validateConfigOnly ? { validateConfigOnly: true } : {}),
         ...(beforeStatePreparation ? { beforeStatePreparation } : {}),
+        ...(params.serviceRefresh ? { serviceRefresh: true } : {}),
         ...(suppressDoctorStdout ? { suppressDoctorStdout: true } : {}),
       });
     });

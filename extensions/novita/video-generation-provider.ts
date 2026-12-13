@@ -1,4 +1,4 @@
-import { toImageDataUrl } from "openclaw/plugin-sdk/image-generation";
+import { resolveImageSourceUrl } from "openclaw/plugin-sdk/image-generation";
 import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
@@ -118,9 +118,6 @@ const MODEL_CATALOG: Readonly<Record<string, VideoGenerationCatalogModelEntry>> 
 
 function resolveModel(req: VideoGenerationRequest): string {
   const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
-  if (!Object.hasOwn(MODEL_CATALOG, model)) {
-    throw new Error(`Novita video generation does not support model ${model}.`);
-  }
   if ((req.inputVideos?.length ?? 0) > 0) {
     throw new Error("Novita video generation does not support video reference inputs.");
   }
@@ -135,21 +132,6 @@ function resolveModel(req: VideoGenerationRequest): string {
     throw new Error("Novita image-to-video supports only an ordinary or first_frame image.");
   }
   return images.length > 0 ? model.replace(/-t2v$/, "-i2v") : model;
-}
-
-function resolveImage(req: VideoGenerationRequest): string | undefined {
-  const image = req.inputImages?.[0];
-  if (!image) {
-    return undefined;
-  }
-  const url = normalizeOptionalString(image.url);
-  if (url) {
-    return url;
-  }
-  if (!image.buffer) {
-    throw new Error("Novita image-to-video input is missing image data.");
-  }
-  return toImageDataUrl({ ...image, buffer: image.buffer, defaultMimeType: "image/png" });
 }
 
 function resolveResolution(req: VideoGenerationRequest, wan: boolean): string {
@@ -170,12 +152,15 @@ function resolveWanSize(req: VideoGenerationRequest): string {
 
 function buildBody(req: VideoGenerationRequest, model: string): Record<string, unknown> {
   const wan = model.startsWith("wan");
-  const image = resolveImage(req);
+  const image = resolveImageSourceUrl(
+    req.inputImages?.[0],
+    "Novita image-to-video input is missing image data.",
+  );
   const options = req.providerOptions ?? {};
   const mode = image ? "imageToVideo" : "generate";
-  const schema = MODEL_CATALOG[model]?.capabilities?.[mode]?.providerOptions ?? {};
-  for (const [key, value] of Object.entries(options)) {
-    if (typeof value !== schema[key]) {
+  const schema = MODEL_CATALOG[model]?.capabilities?.[mode]?.providerOptions;
+  for (const [key, value] of Object.entries(schema ? options : {})) {
+    if (typeof value !== schema?.[key]) {
       throw new Error(`Novita ${model} does not support provider option ${key} with this value.`);
     }
   }
@@ -188,7 +173,7 @@ function buildBody(req: VideoGenerationRequest, model: string): Record<string, u
   const duration = req.durationSeconds ?? (wan ? 5 : 6);
   const resolution = resolveResolution(req, wan);
   if (!wan) {
-    if (duration === 10 && resolution === "1080P") {
+    if (model.startsWith("minimax-hailuo") && duration === 10 && resolution === "1080P") {
       throw new Error("Novita Hailuo 1080P requires a 6-second duration; use 768P for 10 seconds.");
     }
     return { prompt: req.prompt, duration, resolution, ...options, ...(image ? { image } : {}) };
@@ -234,16 +219,20 @@ function buildBody(req: VideoGenerationRequest, model: string): Record<string, u
   };
 }
 
-function readTask(payload: Record<string, unknown>): Record<string, unknown> {
+function isTaskComplete(payload: Record<string, unknown>): boolean {
   if (!isRecord(payload.task)) {
     throw new Error("Novita video status response missing task.");
   }
   switch (payload.task.status) {
     case "TASK_STATUS_QUEUED":
     case "TASK_STATUS_PROCESSING":
+      return false;
     case "TASK_STATUS_SUCCEED":
+      return true;
     case "TASK_STATUS_FAILED":
-      return payload.task;
+      throw new Error(
+        `Novita video generation failed: ${normalizeOptionalString(payload.task.reason) ?? "task failed"}`,
+      );
     default:
       throw new Error("Novita video status response returned an unknown task status.");
   }
@@ -315,19 +304,13 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
         deadline,
         defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
         fetchFn: fetch,
-        allowPrivateNetwork,
+        ssrfPolicy: { allowPrivateNetwork },
         dispatcherPolicy,
         maxAttempts: 120,
         pollIntervalMs: 5_000,
         requestFailedMessage: "Novita video status request failed",
         timeoutMessage: `Novita video generation task ${taskId} did not finish in time`,
-        isComplete: (payload) => readTask(payload).status === "TASK_STATUS_SUCCEED",
-        getFailureMessage: (payload) => {
-          const task = readTask(payload);
-          return task.status === "TASK_STATUS_FAILED"
-            ? `Novita video generation failed: ${normalizeOptionalString(task.reason) ?? "task failed"}`
-            : undefined;
-        },
+        isComplete: isTaskComplete,
       });
       const output = Array.isArray(completed.videos) ? completed.videos[0] : undefined;
       const videoUrl = isRecord(output) ? normalizeOptionalString(output.video_url) : undefined;

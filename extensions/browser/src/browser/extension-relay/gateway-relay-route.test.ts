@@ -3,9 +3,10 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const getPluginRuntimeGatewayRequestScopeMock = vi.fn();
-vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
-  getPluginRuntimeGatewayRequestScope: () => getPluginRuntimeGatewayRequestScopeMock(),
+const resolveRequestClientIpMock = vi.fn();
+vi.mock("openclaw/plugin-sdk/webhook-ingress", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/webhook-ingress")>()),
+  resolveRequestClientIp: () => resolveRequestClientIpMock(),
 }));
 
 const getBrowserControlStateMock = vi.fn();
@@ -68,11 +69,12 @@ vi.mock("./relay-auth.js", async (importOriginal) => ({
   readExtensionRelayToken: () => readExtensionRelayTokenMock(),
 }));
 
-import { invalidateBrowserRelayAuthV2Authority } from "./auth-v2.js";
+import { BrowserRelayAuthV2Authority, invalidateBrowserRelayAuthV2Authority } from "./auth-v2.js";
 import {
   disposeGatewayExtensionRelay,
   handleGatewayExtensionUpgrade,
 } from "./gateway-relay-route.js";
+import { maskedFrame } from "./relay-http.test-support.js";
 
 const TOKEN = "a".repeat(64);
 const ROTATED_TOKEN = "b".repeat(64);
@@ -127,7 +129,7 @@ function stateWithExtensionProfile() {
 
 beforeEach(() => {
   configState.allowLegacyAuth = true;
-  getPluginRuntimeGatewayRequestScopeMock.mockReturnValue(undefined);
+  resolveRequestClientIpMock.mockReturnValue(undefined);
   readExtensionRelayTokenMock.mockReturnValue(TOKEN);
   getBrowserControlStateMock.mockReturnValue(stateWithExtensionProfile());
   resolveProfileMock.mockReturnValue({ ...PROFILE });
@@ -139,17 +141,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
-
-function oversizedMaskedTextFrame(): Buffer {
-  const payload = Buffer.alloc(18 * 1024, 0x20);
-  const mask = Buffer.from([0x12, 0x34, 0x56, 0x78]);
-  const header = Buffer.from([0x81, 0xfe, 0, 0, ...mask]);
-  header.writeUInt16BE(payload.length, 2);
-  for (let index = 0; index < payload.length; index += 1) {
-    payload[index] = payload[index]! ^ mask[index % 4]!;
-  }
-  return Buffer.concat([header, payload]);
-}
 
 async function mockSuccessfulUpgrade() {
   const wsMod = await import("openclaw/plugin-sdk/websocket-runtime");
@@ -202,9 +193,7 @@ describe("handleGatewayExtensionUpgrade", () => {
   });
 
   it("does not lazy-start or attach v2 before the in-band client proof succeeds", async () => {
-    getPluginRuntimeGatewayRequestScopeMock.mockReturnValue({
-      client: { clientIp: "203.0.113.20" },
-    });
+    resolveRequestClientIpMock.mockReturnValue("203.0.113.20");
     getBrowserControlStateMock.mockReturnValue(null);
     startBrowserControlServiceFromConfigMock.mockResolvedValue(stateWithExtensionProfile());
     const bridge = { id: "v2-bridge" };
@@ -231,11 +220,15 @@ describe("handleGatewayExtensionUpgrade", () => {
     attach();
     await expect
       .poll(() => attachExtensionWebSocketMock.mock.calls)
-      .toContainEqual([bridge, expect.objectContaining({ readyState: 1 })]);
+      .toContainEqual([
+        bridge,
+        expect.objectContaining({ readyState: 1 }),
+        expect.any(BrowserRelayAuthV2Authority),
+      ]);
   });
 
   it("rejects oversized direct-Gateway upgrade-head data before ws auth or lazy startup", async () => {
-    const result = await upgrade(v2Req(), oversizedMaskedTextFrame());
+    const result = await upgrade(v2Req(), maskedFrame(Buffer.alloc(18 * 1024, 0x20)));
     const { response } = result;
     expect(result).toMatchObject({ handled: true, destroyed: true });
     expect(response.startsWith("HTTP/1.1 400 Bad Request\r\n")).toBe(true);
@@ -304,6 +297,10 @@ describe("handleGatewayExtensionUpgrade", () => {
     expect(ensureExtensionRelayForProfileMock).toHaveBeenCalledOnce();
     await expect
       .poll(() => attachExtensionWebSocketMock.mock.calls)
-      .toContainEqual([bridge, expect.objectContaining({ readyState: 1 })]);
+      .toContainEqual([
+        bridge,
+        expect.objectContaining({ readyState: 1 }),
+        expect.any(BrowserRelayAuthV2Authority),
+      ]);
   });
 });

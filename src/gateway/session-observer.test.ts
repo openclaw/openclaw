@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
+import { defaultPrepareModel } from "./session-observer-model.js";
 import {
   advanceAndFlush as advance,
   broadcastDigest as lastDigest,
@@ -19,92 +23,165 @@ import {
 } from "./session-observer.test-utils.js";
 
 const { createHarness, activeHarnesses } = useObserverSuite();
+const message = (headline: string, health: "on-track" | "done" = "on-track") =>
+  modelMessage({ headline, health });
 
-function preamble(harness: Harness, progressText: string, route: EventRoute = {}) {
-  emitEvent(harness, "item", { kind: "preamble", phase: "update", progressText }, route);
+async function preamble(harness: Harness, progressText: string, route: EventRoute = {}) {
+  await emitEvent(harness, "item", { kind: "preamble", phase: "update", progressText }, route);
 }
 
-function addToolNotes(harness: Harness, runId = "run-1") {
+async function addToolNotes(harness: Harness, runId = "run-1") {
   for (let index = 0; index < 4; index += 1) {
-    emitEvent(harness, "tool", { phase: "start", name: "read", args: { index } }, { runId });
+    await emitEvent(harness, "tool", { phase: "start", name: "read", args: { index } }, { runId });
   }
 }
+
+it("runs the watched session's utility model, profile and CLI route when the agent has no utility route", async () => {
+  vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot").mockReturnValue(
+    createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "anthropic",
+          modelCatalog: {
+            providers: { anthropic: { defaultUtilityModel: "small", models: [{ id: "small" }] } },
+          },
+        },
+      ],
+    }),
+  );
+  const entry = {
+    sessionId: "session-id",
+    updatedAt: 0,
+    providerOverride: "other",
+    modelOverride: "large",
+    authProfileOverride: "anthropic:team",
+  };
+  const harness = createHarness({
+    config: {
+      agents: {
+        defaults: {
+          model: "other/large",
+          models: { "anthropic/large": { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+    },
+    readSession: vi.fn(() => entry),
+    prepareModel: vi.fn(defaultPrepareModel),
+  });
+  await startAndAddToolNotes(harness.observer);
+  expect(harness.readSession).toHaveBeenCalledOnce();
+  entry.providerOverride = "anthropic";
+  sessionChanges.emit({
+    sessionKey: "agent:main:session-1",
+    agentId: "main",
+    scope: "session-entry",
+  });
+  await addToolNotes(harness);
+  expect(harness.readSession).toHaveBeenCalledTimes(2); // Once on re-pin, not per tool event.
+  await advance(12_000);
+  await vi.dynamicImportSettled();
+  expect(harness.completeModel).toHaveBeenCalledWith(
+    expect.objectContaining({
+      provider: "anthropic",
+      model: "small",
+      authProfileId: "anthropic:team",
+      agentHarnessRuntimeOverride: "claude-cli",
+    }),
+  );
+});
+
+it("does not retain notes for a watched run with no offered utility model", async () => {
+  const defaults: { model: string; utilityModel?: string } = { model: "unoffered/large" };
+  const harness = createHarness({ config: { agents: { defaults } } });
+  await startAndAddToolNotes(harness.observer);
+  expect(harness.readSession).toHaveBeenCalledOnce();
+  expect(await harness.observer.getCompanionSnapshotAsync("agent:main:session-1", "main")).toEqual({
+    agentId: "main",
+    notes: [],
+  });
+  // Re-establish a miss after the snapshot, then make the utility route eligible.
+  await addToolNotes(harness);
+  defaults.utilityModel = "restored/small";
+  await addToolNotes(harness);
+  await advance(12_000);
+  expect(harness.completeModel).toHaveBeenCalledOnce();
+});
 
 it("keeps global observer streams scoped to their owning agents", async () => {
   vi.setSystemTime(1_000);
   const harness = createHarness({ subscribe: false });
-  harness.subscribers.subscribe("conn-main", "agent:main:global")?.commit();
-  harness.subscribers.subscribe("conn-legacy", "global")?.commit();
-  harness.subscribers.subscribe("conn-work", "agent:work:global")?.commit();
-  harness.subscribers.subscribe("conn-work-raw", "global")?.commit();
-  declareObserverVisibility(harness.observer, "conn-main");
-  declareObserverVisibility(harness.observer, "conn-legacy");
-  declareObserverVisibility(harness.observer, "conn-work");
-  declareObserverVisibility(harness.observer, "conn-work-raw");
-
-  preamble(harness, "Main agent work", {
-    runId: "run-main",
-    sessionKey: "global",
-    agentId: "main",
-  });
-  preamble(harness, "Work agent task", {
-    runId: "run-work",
-    sessionKey: "global",
-    agentId: "work",
-  });
+  for (const [conn, key] of [
+    ["main", "agent:main:global"],
+    ["legacy", "global"],
+    ["work", "agent:work:global"],
+    ["work-raw", "global"],
+  ] as const) {
+    harness.subscribers.subscribe(`conn-${conn}`, key)?.commit();
+    declareObserverVisibility(harness.observer, `conn-${conn}`);
+  }
+  for (const agentId of ["main", "work"]) {
+    await preamble(harness, `${agentId} work`, {
+      runId: `run-${agentId}`,
+      sessionKey: "global",
+      agentId,
+    });
+  }
   await flushObserver();
-
+  const delivery = (agentId: string, recipients: string[], sessionKeys: string[]) => [
+    "session.observer",
+    expect.objectContaining({ agentId, revision: 1, sessionKey: "global" }),
+    new Set(recipients),
+    expect.objectContaining({ sessionKeys }),
+  ];
   expect(harness.broadcastToConnIds.mock.calls).toEqual([
-    [
-      "session.observer",
-      expect.objectContaining({ agentId: "main", revision: 1, sessionKey: "global" }),
-      new Set(["conn-main", "conn-legacy", "conn-work-raw"]),
-      expect.objectContaining({ sessionKeys: ["agent:main:global", "global"] }),
-    ],
-    [
-      "session.observer",
-      expect.objectContaining({ agentId: "work", revision: 1, sessionKey: "global" }),
-      new Set(["conn-work"]),
-      expect.objectContaining({ sessionKeys: ["agent:work:global"] }),
-    ],
+    delivery(
+      "main",
+      ["conn-main", "conn-legacy", "conn-work-raw"],
+      ["agent:main:global", "global"],
+    ),
+    delivery("work", ["conn-work"], ["agent:work:global"]),
   ]);
 });
 
 it("terminalizes a preamble-only digest without a utility model", async () => {
-  const harness = createHarness({ subscribe: false, broadSubscribe: true, utilityModelRef: null });
-  preamble(harness, "**Running** [tests](https://example.com) [[reply_to_current]]");
+  const harness = createHarness({
+    subscribe: false,
+    broadSubscribe: true,
+    config: { agents: { defaults: { utilityModel: "" } } },
+  });
+  await preamble(harness, "**Running** [tests](https://example.com) [[reply_to_current]]");
   expectBroadcast(harness, { headline: "Running tests" }, 0);
   expect(harness.completeModel).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(100);
-  preamble(harness, "Wrapping up");
-  emitEvent(harness, "lifecycle", { phase: "end", startedAt: 0, endedAt: 40_000 });
+  await preamble(harness, "Wrapping up");
+  await emitEvent(harness, "lifecycle", { phase: "end", startedAt: 0, endedAt: 40_000 });
   await flushObserver();
 
   expect(harness.completeModel).not.toHaveBeenCalled();
   expectBroadcast(harness, { headline: "Wrapping up", health: "done", revision: 3 });
   const terminalCount = harness.broadcastToConnIds.mock.calls.length;
-  preamble(harness, "Late preamble");
-  emitEvent(harness, "lifecycle", { phase: "end", startedAt: 0, endedAt: 40_001 });
+  await preamble(harness, "Late preamble");
+  await emitEvent(harness, "lifecycle", { phase: "end", startedAt: 0, endedAt: 40_001 });
   await vi.advanceTimersByTimeAsync(2_000);
   expect(harness.broadcastToConnIds).toHaveBeenCalledTimes(terminalCount);
 });
 
 it("synthesizes terminal health when the final model request becomes stale", async ({ signal }) => {
-  let utilityModelRef: string | undefined = "openai/gpt-a";
-  const model = createDeferred<ReturnType<typeof modelMessage>>();
+  const config = { agents: { defaults: { utilityModel: "openai/gpt-a" } } };
+  const model = createDeferred<ReturnType<typeof message>>();
   const harness = createHarness({
+    config,
     completeModel: vi.fn(() => model.promise),
-    resolveUtilityModelRef: vi.fn(() => utilityModelRef),
   });
-  preamble(harness, "Running tests");
-  emitEvent(harness, "lifecycle", { phase: "end", startedAt: 0, endedAt: 40_000 });
+  await preamble(harness, "Running tests");
+  await emitEvent(harness, "lifecycle", { phase: "end", startedAt: 0, endedAt: 40_000 });
   await flushObserver();
   expect(harness.completeModel).toHaveBeenCalledOnce();
 
   const terminalBroadcast = createDeferred();
   harness.broadcastToConnIds.mockImplementationOnce(() => terminalBroadcast.resolve());
-  utilityModelRef = "openai/gpt-b";
-  model.resolve(modelMessage({ headline: "Stale final model", health: "done" }));
+  config.agents.defaults.utilityModel = "openai/gpt-b";
+  model.resolve(message("Stale final model", "done"));
   await withinTest(terminalBroadcast.promise, signal);
 
   expectBroadcast(harness, { headline: "Running tests", health: "done", revision: 2 });
@@ -116,25 +193,25 @@ it("omits tool result bodies while preserving summarized tool arguments", async 
   const commandOutput = "command-output-that-must-not-leave";
   const toolCommand = ["password", "test-password"].join("=");
 
-  emitEvent(harness, "lifecycle", { phase: "start" });
-  emitEvent(harness, "tool", {
+  await emitEvent(harness, "lifecycle", { phase: "start" });
+  await emitEvent(harness, "tool", {
     phase: "start",
     name: "exec",
     args: { token: "test-token", command: toolCommand, content: runtimeDetail },
   });
-  emitEvent(harness, "tool", {
+  await emitEvent(harness, "tool", {
     phase: "result",
     result: { content: "ok", details: runtimeDetail },
   });
-  emitEvent(harness, "command_output", {
+  await emitEvent(harness, "command_output", {
     phase: "end",
     title: "Command",
     status: "failed",
     exitCode: 1,
     output: commandOutput,
   });
-  emitEvent(harness, "tool", { phase: "start", name: "read", args: { path: "a" } });
-  emitEvent(harness, "tool", { phase: "start", name: "read", args: { path: "b" } });
+  await emitEvent(harness, "tool", { phase: "start", name: "read", args: { path: "a" } });
+  await emitEvent(harness, "tool", { phase: "start", name: "read", args: { path: "b" } });
 
   await advance(12_000);
   const prompt = String(harness.completeModel.mock.calls[0]?.[0]?.prompt);
@@ -144,45 +221,72 @@ it("omits tool result bodies while preserving summarized tool arguments", async 
   expect(prompt).toContain(toolCommand);
 });
 
+it("accepts a second assessment when the model echoes the previous digest", async () => {
+  const firstAssessment = {
+    headline: "Checking the fix",
+    assessment: "Tests are passing.",
+    health: "on-track" as const,
+  };
+  const completeModel = vi.fn(async ({ prompt }: { prompt: string }) => {
+    const { previousDigest } = JSON.parse(prompt) as {
+      previousDigest: typeof firstAssessment | null;
+    };
+    return modelMessage(previousDigest ?? firstAssessment);
+  });
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 1 });
+
+  await addToolNotes(harness);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 2 });
+  expect(completeModel).toHaveBeenCalledTimes(2);
+  const secondRequest = JSON.parse(completeModel.mock.calls[1]?.[0].prompt ?? "{}") as {
+    previousDigest?: unknown;
+  };
+  expect(secondRequest.previousDigest).toEqual(firstAssessment);
+});
+
 it("coalesces live completions and cancels in-flight work for the terminal digest", async ({
   signal,
 }) => {
-  const first = createDeferred<ReturnType<typeof modelMessage>>();
-  const second = createDeferred<ReturnType<typeof modelMessage>>();
+  const first = createDeferred<ReturnType<typeof message>>();
+  const second = createDeferred<ReturnType<typeof message>>();
   const completeModel = vi
-    .fn(async () => modelMessage({ headline: "Continuing the work", health: "on-track" }))
+    .fn(async () => message("Continuing the work"))
     .mockImplementationOnce(() => first.promise)
     .mockImplementationOnce(() => second.promise);
   const harness = createHarness({ completeModel });
   try {
-    startAndAddToolNotes(harness.observer);
+    await startAndAddToolNotes(harness.observer);
     await vi.advanceTimersByTimeAsync(11_999);
     expect(completeModel).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(completeModel).toHaveBeenCalledOnce();
 
-    addToolNotes(harness);
+    await addToolNotes(harness);
     await vi.advanceTimersByTimeAsync(9_000);
     expect(completeModel).toHaveBeenCalledOnce();
 
-    first.resolve(modelMessage({ headline: "Starting the work", health: "on-track" }));
+    first.resolve(message("Starting the work"));
     await flushObserver();
     expect(completeModel).toHaveBeenCalledOnce();
     await advance(3_000);
     expect(completeModel).toHaveBeenCalledTimes(2);
     const terminalPublished = createDeferred();
     harness.broadcastToConnIds.mockImplementationOnce(() => terminalPublished.resolve());
-    emitEvent(harness, "lifecycle", { phase: "end", endedAt: 30_000 });
-    expect(harness.completeModel.mock.calls[1]?.[0]?.abortSignal.aborted).toBe(true);
+    await emitEvent(harness, "lifecycle", { phase: "end", endedAt: 30_000 });
+    expect(harness.completeModel.mock.calls[1]?.[0]?.abortSignal?.aborted).toBe(true);
     await flushObserver();
     expect(completeModel).toHaveBeenCalledTimes(2);
-    second.resolve(modelMessage({ headline: "Canceled live result", health: "on-track" }));
+    second.resolve(message("Canceled live result"));
     await withinTest(terminalPublished.promise, signal);
     expect(completeModel).toHaveBeenCalledTimes(3);
     expectBroadcast(harness, { health: "done" });
   } finally {
-    first.resolve(modelMessage({ headline: "Cleanup", health: "on-track" }));
-    second.resolve(modelMessage({ headline: "Cleanup", health: "on-track" }));
+    first.resolve(message("Cleanup"));
+    second.resolve(message("Cleanup"));
     await harness.observer.disposeAsync();
     activeHarnesses.delete(harness);
   }
@@ -190,18 +294,18 @@ it("coalesces live completions and cancels in-flight work for the terminal diges
 
 it("suspends when hidden and resumes on the next event after becoming visible", async () => {
   const harness = createHarness();
-  startAndAddToolNotes(harness.observer);
+  await startAndAddToolNotes(harness.observer);
   await advance(12_000);
   expect(harness.completeModel).toHaveBeenCalledOnce();
 
   harness.observer.setConnectionVisibility("conn-1", false);
   expect(harness.observer.getCompanionSnapshot("agent:main:session-1").notes).toEqual([]);
-  addToolNotes(harness);
+  await addToolNotes(harness);
   await vi.advanceTimersByTimeAsync(12_000);
   expect(harness.completeModel).toHaveBeenCalledOnce();
 
   harness.observer.setConnectionVisibility("conn-1", true);
-  addToolNotes(harness);
+  await addToolNotes(harness);
   await advance(12_000);
 
   expect(harness.completeModel).toHaveBeenCalledTimes(2);
@@ -216,22 +320,16 @@ it("widens only critical health transitions to hidden session-list subscribers",
   const harness = createHarness({ completeModel });
   harness.sessionEventSubscribers.subscribe("conn-background");
 
-  const publishNext = async (initial = false) => {
-    if (initial) {
-      startAndAddToolNotes(harness.observer);
-    } else {
-      addToolNotes(harness);
+  await startAndAddToolNotes(harness.observer);
+  for (const [index, critical] of [true, false, false, true, false, false].entries()) {
+    if (index) {
+      await addToolNotes(harness);
     }
     await advance(12_000);
-    return harness.broadcastToConnIds.mock.calls.at(-1)?.[2] as ReadonlySet<string>;
-  };
-
-  expect(await publishNext(true)).toEqual(new Set(["conn-1", "conn-background"]));
-  expect(await publishNext()).toEqual(new Set(["conn-1"]));
-  expect(await publishNext()).toEqual(new Set(["conn-1"]));
-  expect(await publishNext()).toEqual(new Set(["conn-1", "conn-background"]));
-  expect(await publishNext()).toEqual(new Set(["conn-1"]));
-  expect(await publishNext()).toEqual(new Set(["conn-1"]));
+    expect(harness.broadcastToConnIds.mock.calls.at(-1)?.[2]).toEqual(
+      new Set(critical ? ["conn-1", "conn-background"] : ["conn-1"]),
+    );
+  }
   expect(completeModel).toHaveBeenCalledTimes(6);
 });
 
@@ -243,12 +341,42 @@ it("retries unparseable model JSON and enforces the accepted digest's string cap
       modelMessage({ headline: "h".repeat(140), assessment: "a".repeat(400), health: "on-track" }),
     );
   const harness = createHarness({ completeModel });
-  startAndAddToolNotes(harness.observer);
+  await startAndAddToolNotes(harness.observer);
   await advance(12_000);
 
   expect(completeModel).toHaveBeenCalledTimes(2);
   expect(harness.broadcastToConnIds).toHaveBeenCalledOnce();
   expectBroadcast(harness, { headline: "h".repeat(120), assessment: "a".repeat(320) }, 0);
+});
+
+it("publishes plan progress only from the run's own plan", async () => {
+  const completeModel = vi.fn(async () =>
+    modelMessage({
+      headline: "Working",
+      health: "on-track",
+      planProgress: { completed: 1, total: 1 },
+    }),
+  );
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  await advance(12_000);
+  expect(lastDigest(harness)).not.toHaveProperty("planProgress");
+  expect(harness.persistDigest.mock.calls.at(-1)?.[0]?.digest).not.toHaveProperty("planProgress");
+
+  await emitEvent(harness, "plan", {
+    steps: [
+      { step: "Read logs", status: "completed" },
+      { step: "Fix config", status: "in_progress" },
+      { step: "Verify", status: "pending" },
+    ],
+  });
+  await addToolNotes(harness);
+  await advance(12_000);
+  expect(completeModel).toHaveBeenCalledTimes(2);
+  const nextRequest = JSON.parse(String(harness.completeModel.mock.calls[1]?.[0]?.prompt));
+  expect(nextRequest.previousDigest).not.toHaveProperty("planProgress");
+  expect(nextRequest.planProgress).toEqual({ completed: 1, total: 3 });
+  expect(lastDigest(harness)?.planProgress).toEqual({ completed: 1, total: 3 });
 });
 
 it("demotes the least recently active model while retaining preamble state", async () => {
@@ -258,7 +386,7 @@ it("demotes the least recently active model while retaining preamble state", asy
     harness.subscribers.subscribe(`conn-${index}`, sessionKey)?.commit();
     declareObserverVisibility(harness.observer, `conn-${index}`);
     vi.setSystemTime(index);
-    startAndAddToolNotes(harness.observer, { runId: `run-${index}`, sessionKey });
+    await startAndAddToolNotes(harness.observer, { runId: `run-${index}`, sessionKey });
   }
 
   await advance(12_000);
@@ -270,10 +398,10 @@ it("demotes the least recently active model while retaining preamble state", asy
 
   const beforePreamble = harness.broadcastToConnIds.mock.calls.length;
   const demoted = { runId: "run-0", sessionKey: "agent:main:session-0" };
-  preamble(harness, "Checking files", demoted);
+  await preamble(harness, "Checking files", demoted);
   await vi.advanceTimersByTimeAsync(100);
-  preamble(harness, "Running", demoted);
-  preamble(harness, "Running tests", demoted);
+  await preamble(harness, "Running", demoted);
+  await preamble(harness, "Running tests", demoted);
   expect(harness.broadcastToConnIds).toHaveBeenCalledTimes(beforePreamble + 1);
   await vi.advanceTimersByTimeAsync(1_900);
   expect(harness.broadcastToConnIds).toHaveBeenCalledTimes(beforePreamble + 2);
@@ -282,19 +410,19 @@ it("demotes the least recently active model while retaining preamble state", asy
 
 it("preserves revisions across active and dormant run rollover", async () => {
   const harness = createHarness();
-  startAndAddToolNotes(harness.observer);
+  await startAndAddToolNotes(harness.observer);
   await vi.advanceTimersByTimeAsync(12_000);
-  addToolNotes(harness);
+  await addToolNotes(harness);
   await advance(12_000);
 
-  startAndAddToolNotes(harness.observer, { runId: "run-2" });
-  emitEvent(harness, "lifecycle", { phase: "end", endedAt: 30_000 });
+  await startAndAddToolNotes(harness.observer, { runId: "run-2" });
+  await emitEvent(harness, "lifecycle", { phase: "end", endedAt: 30_000 });
   await vi.advanceTimersByTimeAsync(12_000);
   harness.subscribers.unsubscribe("conn-1", "agent:main:session-1");
-  emitEvent(harness, "lifecycle", { phase: "start" }, { runId: "run-3" });
+  await emitEvent(harness, "lifecycle", { phase: "start" }, { runId: "run-3" });
   harness.subscribers.subscribe("conn-2", "agent:main:session-1")?.commit();
   declareObserverVisibility(harness.observer, "conn-2");
-  addToolNotes(harness, "run-3");
+  await addToolNotes(harness, "run-3");
   await advance(12_000);
 
   const revisions = harness.broadcastToConnIds.mock.calls.map(
@@ -303,20 +431,20 @@ it("preserves revisions across active and dormant run rollover", async () => {
   expect(revisions).toEqual([1, 2, 3, 4]);
 });
 it("accepts a model digest after the preamble generation advances", async () => {
-  const model = createDeferred<ReturnType<typeof modelMessage>>();
+  const model = createDeferred<ReturnType<typeof message>>();
   const completeModel = vi.fn(() => model.promise);
   const harness = createHarness({ completeModel });
-  emitEvent(harness, "lifecycle", { phase: "start" });
+  await emitEvent(harness, "lifecycle", { phase: "start" });
   await vi.advanceTimersByTimeAsync(11_500);
-  preamble(harness, "Checking files");
+  await preamble(harness, "Checking files");
   await vi.advanceTimersByTimeAsync(500);
-  addToolNotes(harness);
+  await addToolNotes(harness);
   await flushObserver();
   expect(completeModel).toHaveBeenCalledOnce();
 
   await vi.advanceTimersByTimeAsync(100);
-  preamble(harness, "Running focused tests");
-  model.resolve(modelMessage({ headline: "Stale model summary", health: "on-track" }));
+  await preamble(harness, "Running focused tests");
+  model.resolve(message("Stale model summary"));
   await flushObserver();
   expectBroadcast(harness, { headline: "Stale model summary" });
   await vi.advanceTimersByTimeAsync(1_900);
@@ -324,43 +452,40 @@ it("accepts a model digest after the preamble generation advances", async () => 
 });
 
 it("stops live model attempts at the budget when requests are superseded", async () => {
-  let utilityModelRef = "openai/gpt-a";
-  const attempts: ReturnType<typeof createDeferred<ReturnType<typeof modelMessage>>>[] = [];
+  const config = { agents: { defaults: { utilityModel: "openai/gpt-a" } } };
+  const attempts: ReturnType<typeof createDeferred<ReturnType<typeof message>>>[] = [];
   const completeModel = vi.fn(() => {
-    const attempt = createDeferred<ReturnType<typeof modelMessage>>();
+    const attempt = createDeferred<ReturnType<typeof message>>();
     attempts.push(attempt);
     return attempt.promise;
   });
-  const harness = createHarness({
-    completeModel,
-    resolveUtilityModelRef: vi.fn(() => utilityModelRef),
-  });
-  startAndAddToolNotes(harness.observer);
+  const harness = createHarness({ config, completeModel });
+  await startAndAddToolNotes(harness.observer);
   await vi.advanceTimersByTimeAsync(12_000);
   expect(completeModel).toHaveBeenCalledOnce();
 
   for (let attempt = 1; attempt <= 39; attempt += 1) {
-    utilityModelRef = "openai/gpt-b";
-    emitEvent(harness, "tool", { phase: "start", name: "read", args: { attempt } });
-    utilityModelRef = "openai/gpt-a";
-    emitEvent(harness, "tool", { phase: "start", name: "read", args: { attempt } });
-    attempts.at(-1)?.resolve(modelMessage({ headline: "Superseded", health: "on-track" }));
+    config.agents.defaults.utilityModel = "openai/gpt-b";
+    await emitEvent(harness, "tool", { phase: "start", name: "read", args: { attempt } });
+    config.agents.defaults.utilityModel = "openai/gpt-a";
+    await emitEvent(harness, "tool", { phase: "start", name: "read", args: { attempt } });
+    attempts.at(-1)?.resolve(message("Superseded"));
     await flushObserver();
     if (attempt === 39) {
       break;
     }
     for (let note = 0; note < 4; note += 1) {
-      emitEvent(harness, "tool", { phase: "start", name: "read", args: { attempt, note } });
+      await emitEvent(harness, "tool", { phase: "start", name: "read", args: { attempt, note } });
     }
     await vi.advanceTimersByTimeAsync(12_000);
     expect(completeModel).toHaveBeenCalledTimes(attempt + 1);
   }
 
-  startAndAddToolNotes(harness.observer, { count: 4 });
+  await startAndAddToolNotes(harness.observer, { count: 4 });
   await vi.advanceTimersByTimeAsync(24_000);
   expect(completeModel).toHaveBeenCalledTimes(39);
-  completeModel.mockResolvedValue(modelMessage({ headline: "Finished", health: "done" }));
-  emitEvent(harness, "lifecycle", { phase: "end", startedAt: 0, endedAt: Date.now() });
+  completeModel.mockResolvedValue(message("Finished", "done"));
+  await emitEvent(harness, "lifecycle", { phase: "end", startedAt: 0, endedAt: Date.now() });
   await flushObserver();
   expect(completeModel).toHaveBeenCalledTimes(40);
   expectBroadcast(harness, { health: "done" });
@@ -368,24 +493,24 @@ it("stops live model attempts at the budget when requests are superseded", async
 
 it("disables model work when digest persistence reports a missing entry", async () => {
   const persistDigest = vi.fn(async () => null);
-  const { ownedTimers, setTimeoutFn, clearTimeoutFn } = createObserverTimerTracker();
   const unrelated = vi.fn();
   const unrelatedTimer = setTimeout(unrelated, 60_000);
-  const harness = createHarness({ persistDigest, setTimeoutFn, clearTimeoutFn });
-  startAndAddToolNotes(harness.observer);
+  const { ownedTimers } = createObserverTimerTracker();
+  const harness = createHarness({ persistDigest });
+  await startAndAddToolNotes(harness.observer);
 
   await advance(12_000);
   expect(harness.completeModel).toHaveBeenCalledOnce();
   expect(persistDigest).toHaveBeenCalledOnce();
   expect(ownedTimers.size).toBe(0);
 
-  startAndAddToolNotes(harness.observer, { count: 4 });
+  await startAndAddToolNotes(harness.observer, { count: 4 });
   await vi.advanceTimersByTimeAsync(24_000);
   expect(harness.completeModel).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(24_000);
   expect(unrelated).toHaveBeenCalledOnce();
   expect(harness.completeModel).toHaveBeenCalledOnce();
   expect(ownedTimers.size).toBe(0);
-  harness.observer.dispose();
+  await harness.observer.disposeAsync();
   clearTimeout(unrelatedTimer);
 });

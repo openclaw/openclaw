@@ -8,12 +8,14 @@ import {
   withWorkspaceHashMemo,
   type WorkspaceHashMemo,
 } from "./workspace-hash-memo.js";
+import { prepareWorkspaceReconciliation } from "./workspace-manifest-comparison.js";
 import type { WorkerWorkspaceManifest } from "./workspace-manifest.js";
 import {
   type WorkerWorkspaceApplyResult,
   inspectAcceptedWorkerWorkspace,
   recoverWorkerWorkspaceReconciliation,
 } from "./workspace-reconcile.js";
+import type { WorkerWorkspaceGitHistory } from "./workspace-result-inventory.js";
 import { workerWorkspaceResultStaging } from "./workspace-result-staging.js";
 
 /** Accepts authenticated transport snapshots through one local journal and result owner. */
@@ -23,7 +25,7 @@ export async function prepareLocalWorkspaceReconciliation(params: {
 }) {
   const { request, hashMemo } = params;
   const pending = await request.journal.load();
-  if (pending) {
+  if (pending && !pending.appliedManifestRef) {
     await recoverWorkerWorkspaceReconciliation({
       root: request.localPath,
       journal: pending,
@@ -38,11 +40,12 @@ export async function prepareLocalWorkspaceReconciliation(params: {
 
   return async (snapshot: {
     stagingRoot: string;
-    base: WorkerWorkspaceManifest;
     current: WorkerWorkspaceManifest;
     baseRaw: string;
     currentRaw: string;
     currentManifestRef: string;
+    gitHistory?: WorkerWorkspaceGitHistory;
+    gitPackPath?: string;
     publishAcceptedManifest: (
       accepted: Omit<WorkerWorkspaceApplyResult, "verifyLocalStable">,
     ) => Promise<void>;
@@ -52,23 +55,37 @@ export async function prepareLocalWorkspaceReconciliation(params: {
     const additionalPaths = snapshot.current.baseCommit
       ? await selectLocalWorkspaceCanonicalPaths({
           root: request.localPath,
-          admittedPaths: "[]",
           assertCurrent: () => request.assertCurrent?.(),
         })
       : undefined;
+    // Both transports authenticate the documents before handing them to this owner.
     const inspected =
       snapshot.currentManifestRef === request.baseManifestRef
         ? await runLocal(() =>
             inspectAcceptedWorkerWorkspace({
               root: request.localPath,
               expectedManifestRef: request.baseManifestRef,
-              base: snapshot.base,
+              reconciliation: prepareWorkspaceReconciliation(snapshot.current, snapshot.current),
               current: snapshot.current,
               additionalPaths,
             }),
           )
         : undefined;
-    const unchanged = inspected?.conflictPaths.length === 0 ? inspected : undefined;
+    const needsHistorySettlement =
+      snapshot.gitHistory &&
+      (snapshot.gitHistory.unavailableReason ||
+        snapshot.gitHistory.headCommit !== snapshot.gitHistory.baseCommit);
+    const unchanged =
+      !needsHistorySettlement && inspected?.conflictPaths.length === 0 ? inspected : undefined;
+    // An applied journal must not be rolled back or applied again. Only the ordinary
+    // unchanged-result fence can finish it without a published result ref.
+    if (
+      pending?.appliedManifestRef &&
+      (pending.currentManifestRef !== pending.appliedManifestRef ||
+        unchanged?.manifestRef !== pending.appliedManifestRef)
+    ) {
+      throw new Error("Cloud workspace result is already applied and awaits fence acceptance");
+    }
     if (!unchanged) {
       await snapshot.verifyStable();
     }
@@ -79,6 +96,8 @@ export async function prepareLocalWorkspaceReconciliation(params: {
         currentManifestRef: snapshot.currentManifestRef,
         baseManifestRaw: snapshot.baseRaw,
         currentManifestRaw: snapshot.currentRaw,
+        gitHistory: snapshot.gitHistory,
+        gitPackPath: snapshot.gitPackPath,
         publishAcceptedManifest: snapshot.publishAcceptedManifest,
         unchanged,
         additionalPaths,

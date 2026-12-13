@@ -1,9 +1,11 @@
-import os from "node:os";
+// Shared auth suite helpers provide WebSocket clients, signed device payloads,
+// pairing utilities, and gateway harness setup for auth-mode tests.
 import path from "node:path";
 import { expect } from "vitest";
 import { WebSocket } from "ws";
-import { buildDeviceAuthPayload } from "../../packages/gateway-client/src/device-auth.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/index.js";
+import { acquireGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
+import type { GatewayAuthConfig, GatewayConfig } from "../config/types.gateway.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import type { GatewayTailscaleIngressEndpoint } from "./ingress-attribution.js";
 import {
@@ -17,10 +19,52 @@ import {
 
 let authIdentityPathSeq = 0;
 
+export const BROWSER_ORIGIN = "https://control.example.com";
+export const TRUSTED_BROWSER_HEADERS = {
+  origin: BROWSER_ORIGIN,
+  "x-forwarded-for": "203.0.113.50",
+  "x-forwarded-proto": "https",
+  "x-forwarded-user": "admin@example.com",
+};
+
+export function browserProxyAuth(overrides: Partial<GatewayAuthConfig> = {}): GatewayAuthConfig {
+  return {
+    mode: "trusted-proxy",
+    trustedProxy: {
+      userHeader: "x-forwarded-user",
+      requiredHeaders: ["x-forwarded-proto"],
+      allowLoopback: true,
+    },
+    ...overrides,
+  };
+}
+
+export async function configureBrowserAuth(
+  auth = browserProxyAuth(),
+  options: Pick<GatewayConfig, "roles" | "tailscale" | "sessionControl"> = {},
+) {
+  const { writeConfigFile } = await import("../config/config.js");
+  testState.gatewayAuth = auth;
+  testState.gatewayControlUi = { allowedOrigins: [BROWSER_ORIGIN] };
+  await writeConfigFile({
+    gateway: {
+      auth,
+      ...options,
+      trustedProxies: ["127.0.0.1"],
+      controlUi: testState.gatewayControlUi,
+    },
+  });
+}
+
 function nextAuthIdentityPath(prefix: string): string {
   const poolId = process.env.VITEST_POOL_ID ?? "0";
-  const fileName = `${prefix}-${process.pid}-${poolId}-${authIdentityPathSeq++}.sqlite`;
-  return path.join(os.tmpdir(), fileName);
+  const fileName =
+    prefix + "-" + String(process.pid) + "-" + poolId + "-" + String(authIdentityPathSeq++);
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  if (!stateDir) {
+    throw new Error("OPENCLAW_STATE_DIR must be set by the gateway test hooks");
+  }
+  return path.join(stateDir, "test-device-identities", fileName, "client", "credentials.sqlite");
 }
 
 export async function waitForWsClose(ws: WebSocket, timeoutMs: number): Promise<boolean> {
@@ -39,10 +83,7 @@ export async function waitForWsClose(ws: WebSocket, timeoutMs: number): Promise<
 async function openAuthWs(url: string, headers?: Record<string, string>) {
   const ws = new WebSocket(url, headers ? { headers } : undefined);
   trackConnectChallengeNonce(ws);
-  await new Promise<void>((resolve) => {
-    ws.once("open", resolve);
-  });
-  return ws;
+  return await acquireGatewayTestWebSocket(ws, 10_000);
 }
 
 export const openWs = (port: number, headers?: Record<string, string>) =>
@@ -124,41 +165,7 @@ export async function expectHelloOkServerVersion(port: number, expectedVersion: 
   }
 }
 
-export async function createSignedDevice(params: {
-  token?: string | null;
-  scopes: string[];
-  clientId: string;
-  clientMode: string;
-  role?: "operator" | "node";
-  identityPath?: string;
-  nonce: string;
-  signedAtMs?: number;
-}) {
-  const { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem, signDevicePayload } =
-    await import("../infra/device-identity.js");
-  const identity = params.identityPath
-    ? loadOrCreateDeviceIdentity({ path: params.identityPath })
-    : loadOrCreateDeviceIdentity();
-  const signedAtMs = params.signedAtMs ?? Date.now();
-  const payload = buildDeviceAuthPayload({
-    ...params,
-    deviceId: identity.deviceId,
-    role: params.role ?? "operator",
-    signedAtMs,
-    token: params.token ?? null,
-  });
-  return {
-    identity,
-    signedAtMs,
-    device: {
-      id: identity.deviceId,
-      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
-      signature: signDevicePayload(identity.privateKeyPem, payload),
-      signedAt: signedAtMs,
-      nonce: params.nonce,
-    },
-  };
-}
+export { createSignedDevice } from "./request-frame.test-support.js";
 
 export function resolveGatewayTokenOrEnv(): string {
   const configured = (testState.gatewayAuth as { token?: unknown } | undefined)?.token;
@@ -181,7 +188,9 @@ async function approvePendingPairingIfNeeded() {
   });
 }
 
-export async function configureTrustedProxyControlUiAuth() {
+export async function configureTrustedProxyControlUiAuth(
+  options: Pick<NonNullable<GatewayAuthConfig["trustedProxy"]>, "allowLoopback"> = {},
+) {
   const { replaceConfigFile } = await import("../config/config.js");
   testState.gatewayAuth = undefined;
   testState.gatewayControlUi = {
@@ -196,6 +205,7 @@ export async function configureTrustedProxyControlUiAuth() {
           trustedProxy: {
             userHeader: "x-forwarded-user",
             requiredHeaders: ["x-forwarded-proto"],
+            ...options,
           },
         },
         trustedProxies: ["127.0.0.1"],

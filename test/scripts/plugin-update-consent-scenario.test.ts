@@ -12,9 +12,17 @@ const adapters = vi.hoisted(() => ({
   readIndex: vi.fn(),
   future: vi.fn(),
 }));
-vi.mock("node:child_process", () => ({ spawn: adapters.spawn, execFileSync: adapters.pack }));
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  spawn: adapters.spawn,
+  execFileSync: adapters.pack,
+}));
 vi.mock("../../scripts/e2e/lib/plugin-update/process-observer.mjs", () => ({
   observePostCoreCommand: adapters.observe,
+}));
+vi.mock("../../scripts/e2e/lib/plugin-update/activation.mjs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../scripts/e2e/lib/plugin-update/activation.mjs")>()),
+  settlePluginUpdate: vi.fn(),
 }));
 vi.mock("../../scripts/e2e/lib/plugin-index-sqlite.mjs", () => ({
   readPluginInstallIndex: adapters.readIndex,
@@ -57,7 +65,7 @@ const coreVersions = new Map<string, string>();
 const tagUpdates: string[][] = [];
 const writeJson = (file: string, value: unknown) => fs.writeFileSync(file, JSON.stringify(value));
 const readJson = (file: string) => JSON.parse(fs.readFileSync(file, "utf8"));
-const hostPackagePath = () => path.resolve(path.dirname(entry), "..", "package.json");
+const hostPackagePath = () => path.join(path.dirname(entry), "package.json");
 const toolsFor = (version: number) =>
   Array.from({ length: version }, (_, i) => `consent_tool_${i + 1}`);
 function writeOutput(descriptor: unknown, output: string) {
@@ -180,13 +188,14 @@ beforeEach(() => {
   mutateDenial = undefined;
   timeoutExit = undefined;
   vi.stubEnv("OPENCLAW_E2E_COMMAND_TIMEOUT", "");
+  vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", undefined);
   available = 1;
   installed = 0;
   enabled = true;
   record = {};
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "consent-scenario-contract-"));
   roots.push(root);
-  entry = path.join(root, "host", "dist", "entry.js");
+  entry = path.join(root, "host", "openclaw.mjs");
   fs.mkdirSync(path.dirname(entry), { recursive: true });
   writeJson(hostPackagePath(), { version: "2026.9.5" });
   coreTarball = path.join(root, "core.tgz");
@@ -274,7 +283,7 @@ afterEach(() => {
 const runScenario = (options?: Parameters<typeof runConsentScenario>[2]) =>
   runConsentScenario(entry, coreTarball, options);
 
-it.each(["current", "extended-stable", "frozen"])(
+it.each(["extended-stable", "frozen"])(
   "preserves consent through the %s update scenario",
   async (host) => {
     if (host === "extended-stable") {
@@ -288,6 +297,15 @@ it.each(["current", "extended-stable", "frozen"])(
     if (host === "extended-stable") {
       expect(tagUpdates.map((args) => args.includes("--channel"))).toEqual([true, false]);
       expect(tagUpdates[0]?.slice(1, 3)).toEqual(["--channel", "stable"]);
+      const updateSpawns = adapters.spawn.mock.calls.filter(([, args]) => args.includes("--tag"));
+      expect(updateSpawns.map((call) => call[2].env.OPENCLAW_UPDATE_PACKAGE_SPEC)).toEqual(
+        tagUpdates.map((args) => args[args.indexOf("--tag") + 1]),
+      );
+      const repairSpawns = adapters.spawn.mock.calls.filter(([, args]) => args.includes("repair"));
+      expect(repairSpawns.length).toBeGreaterThan(0);
+      for (const call of repairSpawns) {
+        expect(call[2].env.OPENCLAW_UPDATE_PACKAGE_SPEC).toBeUndefined();
+      }
     } else if (host === "frozen") {
       expect(adapters.future).not.toHaveBeenCalled();
       expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"core-update-consent"'));

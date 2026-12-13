@@ -1,4 +1,3 @@
-// Approval kind is shared by exec and plugin approval routing surfaces.
 import type { ExecApprovalRequest, ExecApprovalResolved } from "./exec-approvals-core.js";
 import type { PluginApprovalRequest, PluginApprovalResolved } from "./plugin-approvals.js";
 import type {
@@ -47,6 +46,13 @@ export function resolveApprovalRequestKind(request: { request: object }): Channe
     throw new Error("approval request payload does not identify exactly one owner");
   }
   return isExec ? "exec" : "plugin";
+}
+
+export function isApprovalRequestKind(
+  request: Pick<ApprovalRequestInput, "id" | "request" | "createdAtMs" | "expiresAtMs">,
+  kind: ChannelApprovalKind,
+): request is ApprovalRequestInput {
+  return resolveApprovalRequestKind(request) === kind;
 }
 
 function isExecApprovalRequest(request: ApprovalRequestInput): request is ExecApprovalRequest {

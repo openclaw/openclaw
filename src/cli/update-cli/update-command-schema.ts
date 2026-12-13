@@ -2,17 +2,31 @@ import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
 import { resolveStateDir } from "../../config/paths.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
+import { NODE_SERVICE_KIND } from "../../daemon/constants.js";
+import { resolveNodeService } from "../../daemon/node-service.js";
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
+import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
+import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
-import { resolveUpdateStateContentVersion } from "../../infra/update-candidate-state.versions.js";
+import {
+  addAgentInventoryPaths,
+  listIncompleteUpdateMigrations,
+  resolveAgentDirOverrideDatabasePaths,
+  resolveUpdateStateContentVersion,
+  resolveUpdateStateTargetVersion,
+} from "../../infra/update-candidate-state.versions.js";
 import type { UpdateChannel } from "../../infra/update-channels.js";
+import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import type { DevUpdateTarget } from "../../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
+import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
@@ -22,7 +36,10 @@ import {
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
+import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import { printResult } from "./progress.js";
 import {
   assertReadableGitMetadata,
@@ -37,6 +54,7 @@ import {
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
+import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
@@ -63,12 +81,14 @@ export async function previewUpdateCommand(params: {
     | "requestedChannel"
     | "controlPlaneUpdateSentinelMeta"
     | "packageActivationNotes"
+    | "nodeSecurityWarning"
   >;
   opts: UpdateCommandOptions;
   runId: string;
   invocationCwd?: string;
   updateStepTimeoutMs: number;
   preflight?: NonNullable<Awaited<ReturnType<typeof preflightUpdateCommandSchemas>>>;
+  malformedConfig?: ConfigFileSnapshot;
 }): Promise<void> {
   const { target, prepared, opts } = params;
   const preflight =
@@ -80,16 +100,21 @@ export async function previewUpdateCommand(params: {
       invocationCwd: params.invocationCwd,
       packageTargetVersion: target.targetVersion ?? undefined,
       opts,
+      malformedConfig: params.malformedConfig,
       expectedForeground:
         prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" || undefined,
     }));
   if (preflight) {
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
+    if (prepared.nodeSecurityWarning) {
+      preflight.preflightNotes.push(`SECURITY WARNING: ${prepared.nodeSecurityWarning}`);
+    }
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);
     }
     if (
       target.packageInstallTarget &&
+      !target.previewFrontend &&
       !target.packageAlreadyCurrent &&
       preflight.preflightFailures.length === 0
     ) {
@@ -110,11 +135,9 @@ export async function previewUpdateCommand(params: {
         preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
     }
-    const mode =
-      target.updateInstallKind === "git"
-        ? "git"
-        : (target.packageInstallTarget?.manager ?? "unknown");
+    const mode = target.mode;
 
+    const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -122,9 +145,23 @@ export async function previewUpdateCommand(params: {
     if (target.switchToGit) {
       actions.push("Switch install mode from package to git checkout (dev channel)");
     } else if (target.switchToPackage) {
-      actions.push(`Switch install mode from git to package manager (${mode})`);
+      actions.push(
+        `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
+      );
     } else if (target.updateInstallKind === "git") {
-      actions.push(`Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`);
+      actions.push(
+        preflight.releaseTag
+          ? `Select Git release ${preflight.releaseTag}`
+          : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+      );
+    } else if (currentRelease) {
+      actions.push(
+        `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
+      );
+    } else if (target.previewFrontend) {
+      actions.push(
+        `Prepare package release ${target.packageInstallSpec ?? target.tag} beside the serving release`,
+      );
     } else if (target.packageAlreadyCurrent) {
       actions.push(
         `Refresh package install with spec ${target.packageInstallSpec ?? target.tag}; current version already matches ${target.targetVersion}`,
@@ -134,17 +171,22 @@ export async function previewUpdateCommand(params: {
         `Run global package manager update with spec ${target.packageInstallSpec ?? target.tag}`,
       );
     }
-    actions.push("Run plugin update sync after core update");
-    actions.push("Refresh shell completion cache (if needed)");
+    if (!currentRelease) {
+      actions.push(
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+      );
+    }
+    const restartAction = currentRelease
+      ? "Restart the running Gateway only if plugins change"
+      : "Restart gateway service and run doctor checks";
     actions.push(
-      prepared.shouldRestart
-        ? "Restart gateway service and run doctor checks"
-        : "Skip restart (because --no-restart is set)",
+      prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
-    if (opts.tag && target.updateInstallKind === "git") {
-      notes.push("--tag applies to npm installs only; git updates ignore it.");
+    if (opts.tag && target.updateInstallKind === "git" && !preflight.releaseTag) {
+      notes.push("Git updates use --tag only with an exact release version.");
     }
     if (target.fallbackToLatest) {
       notes.push("Beta channel resolves to latest for this run (fallback).");
@@ -155,9 +197,7 @@ export async function previewUpdateCommand(params: {
       );
     }
     if (target.managedServiceRootRedirect) {
-      notes.push(
-        `Package update targets managed service root ${target.managedServiceRootRedirect.root} instead of invoking root ${target.managedServiceRootRedirect.previousRoot}.`,
-      );
+      notes.push(formatGatewayServiceRootRedirect(target.managedServiceRootRedirect));
     }
     if (target.explicitTag && !canResolveRegistryVersionForPackageTarget(target.tag)) {
       notes.push("Non-registry package specs skip npm version lookup and downgrade previews.");
@@ -171,8 +211,18 @@ export async function previewUpdateCommand(params: {
       );
     }
 
-    const run = getUpdateRun(params.runId, { env: opts.run?.env });
-    const targetVersionReason = target.targetVersion
+    const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
+    const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
+    const serving = preflight.releaseTag
+      ? await readGitPinInstallation(target.root, opts.run?.env)
+      : null;
+    const currentVersion = preflight.releaseTag
+      ? serving
+        ? serving.version
+        : VERSION
+      : (run?.before?.version ?? target.currentVersion);
+    const targetVersion = preflight.releaseVersion ?? target.targetVersion;
+    const targetVersionReason = targetVersion
       ? undefined
       : target.updateInstallKind === "git"
         ? "Git dry-runs do not select a build-tested target version."
@@ -194,10 +244,12 @@ export async function previewUpdateCommand(params: {
       storedChannel: target.storedChannel,
       effectiveChannel: target.channel,
       tag: target.packageInstallSpec ?? target.tag,
-      currentVersion: run?.before?.version ?? target.currentVersion,
-      targetVersion: target.targetVersion,
+      currentVersion,
+      targetVersion,
       ...(targetVersionReason ? { targetVersionReason } : {}),
-      downgradeRisk: target.downgradeRisk,
+      downgradeRisk: preflight.releaseTag
+        ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
+        : target.downgradeRisk,
       actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
@@ -213,7 +265,9 @@ export async function previewUpdateCommand(params: {
       defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
       defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
       defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
-      if (preview.currentVersion) {
+      if (preflight.releaseTag && !preview.currentVersion) {
+        defaultRuntime.log("  Current version: unknown");
+      } else if (preview.currentVersion) {
         defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
       }
       if (preview.targetVersion) {
@@ -221,7 +275,13 @@ export async function previewUpdateCommand(params: {
       } else if (preview.targetVersionReason) {
         defaultRuntime.log(`  Target version: unresolved (${preview.targetVersionReason})`);
       }
-      if (preview.downgradeRisk) {
+      if (preview.downgradeRisk === null) {
+        defaultRuntime.log(
+          theme.warn(
+            "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
+          ),
+        );
+      } else if (preview.downgradeRisk) {
         defaultRuntime.log(theme.warn("  Downgrade confirmation would be required in a real run."));
       }
 
@@ -246,6 +306,10 @@ export async function previewUpdateCommand(params: {
           durationMs: 0,
         },
         opts,
+        {
+          record: run,
+          ...(!canReadHistory ? { readHistory: false } : {}),
+        },
       );
     }
   }
@@ -274,13 +338,19 @@ export async function preflightUpdateCommandSchemas(params: {
   managedServiceNodeRunner?: string;
   expectedForeground?: true;
   candidateAdmissionChecks?: readonly string[];
-  opts: Pick<UpdateCommandOptions, "dryRun" | "json" | "run">;
+  malformedConfig?: ConfigFileSnapshot;
+  opts: Pick<
+    UpdateCommandOptions,
+    "dryRun" | "json" | "run" | "runtimeRecoveryEnv" | "tag" | "sha"
+  >;
   refuseUpdate: RefuseUpdate;
 }): Promise<
   | {
       packageSchemaPreflight: OpenClawDatabaseSchemaPreflight;
       preflightNotes: string[];
       preflightFailures: UpdateDryRunFailure[];
+      releaseTag?: string;
+      releaseVersion?: string;
       service?: PreManagedServiceStop;
     }
   | undefined
@@ -299,13 +369,18 @@ export async function preflightUpdateCommandSchemas(params: {
     opts,
     refuseUpdate,
   } = params;
+  const releaseTag =
+    opts.dryRun && updateInstallKind === "git" && !switchToGit
+      ? (await import("../../update/target.js")).resolveGitReleaseTag(opts)
+      : undefined;
+  let releaseVersion: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
     updateInstallKind === "package" && !opts.dryRun
       ? (params.candidateAdmissionChecks ?? run?.candidateAdmissionChecks)
       : undefined;
   if (run) {
-    recordUpdateRunPhase(run.runId, "validating", undefined, { env: run.env });
+    recordUpdateRunPhase(run.runId, "validating", undefined, run);
   }
   let packageSchemaPreflight: OpenClawDatabaseSchemaPreflight = {
     incompatible: [],
@@ -316,12 +391,13 @@ export async function preflightUpdateCommandSchemas(params: {
   let service: PreManagedServiceStop | undefined;
   if ((opts.dryRun || updateInstallKind === "package") && updateInstallKind !== "unknown") {
     try {
-      const { inspectUpdateDatabaseContexts } =
+      const { inspectUpdateDatabaseContexts, inspectUpdateManagedServices } =
         await import("./update-command-database-context.js");
       const { inspectGitDryRunTargetSchemaVersions } = await import("./update-command-git.js");
-      const admission = await inspectUpdateDatabaseContexts({
+      const inspectionParams: Parameters<typeof inspectUpdateDatabaseContexts>[0] = {
         roots: switchToGit ? [root, resolveGitInstallDir()] : [root],
         updateInstallKind,
+        packageAlreadyCurrent: params.packageAlreadyCurrent,
         shouldRestart,
         jsonMode: Boolean(opts.json),
         timeoutMs: updateStepTimeoutMs,
@@ -333,7 +409,12 @@ export async function preflightUpdateCommandSchemas(params: {
         candidateAdmissionChecks,
         expectedForeground:
           params.expectedForeground || run?.completionOwner === "gateway-restart" || undefined,
-      });
+      };
+      if (params.malformedConfig) {
+        await inspectUpdateManagedServices(inspectionParams);
+        throw createUpdateConfigFailure(params.malformedConfig);
+      }
+      const admission = await inspectUpdateDatabaseContexts(inspectionParams);
       service = admission.foreground
         ? undefined
         : (admission.service ?? admission.services.get(root));
@@ -356,9 +437,21 @@ export async function preflightUpdateCommandSchemas(params: {
               timeoutMs: updateStepTimeoutMs,
               channel,
               devTarget,
+              releaseTag,
             })
-          : { schemaVersions: packageTargetSchemaVersions };
+          : {
+              // A no-op keeps the installed runtime, even if registry metadata describes an older build.
+              schemaVersions: params.packageAlreadyCurrent
+                ? undefined
+                : packageTargetSchemaVersions,
+            };
+      if (releaseTag && "version" in target) {
+        releaseVersion = target.version;
+      }
       if ("metadataUnreadable" in target && target.metadataUnreadable) {
+        preflightNotes.push(
+          "Node compatibility was not checked because the Git target metadata is unavailable.",
+        );
         assertReadableGitMetadata(
           target.metadataUnreadable,
           "failureCode" in target && target.failureCode ? target.failureCode : undefined,
@@ -371,20 +464,49 @@ export async function preflightUpdateCommandSchemas(params: {
         target.schemaVersions,
         installedContexts,
       );
+      if (opts.dryRun && updateInstallKind === "git") {
+        if ("nodeEngine" in target && target.nodeEngine) {
+          preflightNotes.push(`Selected Git target requires Node ${target.nodeEngine}.`);
+          const runtime = await prepareGitCandidateNodeRuntime(
+            root,
+            process.env,
+            "package-tooling",
+            target.nodeEngine,
+          );
+          if (runtime.step) {
+            const message = [runtime.step.stdoutTail, runtime.step.stderrTail]
+              .filter(Boolean)
+              .join("\n");
+            preflightFailures.push({ reason: "preflight-node-runtime-incompatible", message });
+            preflightNotes.push(`Would refuse update: ${message}`);
+          }
+        } else {
+          preflightNotes.push(
+            "Node compatibility was not checked because the Git target does not declare engines.node.",
+          );
+        }
+      }
       if (opts.dryRun && updateInstallKind === "package") {
+        const engineOnly =
+          !params.packageAlreadyCurrent &&
+          Boolean(params.packageRuntimeTarget?.nodeEngine) &&
+          canResolveRegistryVersionForPackageTarget(params.packageInstallSpec ?? "");
         const runtime = await resolvePackageRuntimePreflight({
           ...params,
+          engineOnly,
           target: params.packageRuntimeTarget,
           nodeRunner: params.managedServiceNodeRunner,
           timeoutMs: updateStepTimeoutMs,
           alreadyCurrent: params.packageAlreadyCurrent,
           service,
+          runtimeRecovery:
+            engineOnly && opts.runtimeRecoveryEnv ? { env: opts.runtimeRecoveryEnv } : undefined,
           installedRoot: params.packageAlreadyCurrent ? root : undefined,
         });
         if (!runtime.ok) {
           preflightNotes.push(`Would refuse update: ${runtime.error}`);
           preflightFailures.push({
-            reason: "node-runtime-preflight",
+            reason: engineOnly ? "preflight-node-runtime-incompatible" : "node-runtime-preflight",
             message: runtime.error,
             failureFacts: runtime.failureFacts,
             recoverySteps: runtime.recoverySteps,
@@ -393,6 +515,9 @@ export async function preflightUpdateCommandSchemas(params: {
           preflightNotes.push(
             `Would replace managed gateway service Node (${runtime.value.replacedNodeRunner}) with current Node (${runtime.value.nodeRunner}) for openclaw@${runtime.value.targetVersion}.`,
           );
+        }
+        if (runtime.ok && runtime.value.nodeSecurityWarning) {
+          preflightNotes.push(`SECURITY WARNING: ${runtime.value.nodeSecurityWarning}`);
         }
         if (
           params.packageInstallSpec &&
@@ -454,7 +579,14 @@ export async function preflightUpdateCommandSchemas(params: {
     );
     return undefined;
   }
-  return { packageSchemaPreflight, preflightNotes, preflightFailures, service };
+  return {
+    packageSchemaPreflight,
+    preflightNotes,
+    preflightFailures,
+    service,
+    releaseTag,
+    releaseVersion,
+  };
 }
 
 export async function captureUpdateActivationSchemas(params: {
@@ -469,15 +601,33 @@ export async function captureUpdateActivationSchemas(params: {
   const previousSchemaVersions = parsePackageOpenClawSchemaVersions(
     await tryReadJson<unknown>(path.join(params.root, "package.json")),
   );
-  const schemaVersions = params.candidateSchemaVersions
-    ? await readUpdateStateSchemaVersions({
-        stateDir: resolveStateDir(params.env),
-        config: params.config,
-        env: params.env,
-        timeoutMs: params.timeoutMs,
-      })
-    : undefined;
+  // Post-activation rollback compares against this baseline; without it every
+  // failure after activation is reported as unverified state and left installed.
+  // PostgreSQL state keeps its candidate-only read until a live-database
+  // baseline is proven before the owning Gateway stops.
+  const agentPaths = new Set(resolveAgentDirOverrideDatabasePaths(params.env));
+  const schemaVersions =
+    params.candidateSchemaVersions ||
+    !Object.values(resolveDatabaseFamilyEngines(params.config)).includes("postgres")
+      ? await readUpdateStateSchemaVersions({
+          stateDir: resolveStateDir(params.env),
+          config: params.config,
+          env: params.env,
+          timeoutMs: params.timeoutMs,
+          // Doctor leaves retained agent stores unmigrated; the final check excludes them too.
+          includeRetainedAgentPaths: true,
+          onInventory: (files) => addAgentInventoryPaths(agentPaths, files),
+        })
+      : undefined;
   const { run, candidateSchemaVersions, gatewayRestartCompletion } = params;
+  const pendingMigrations =
+    schemaVersions && candidateSchemaVersions
+      ? listIncompleteUpdateMigrations(schemaVersions, {
+          sharedPath: resolveOpenClawStateSqlitePath(params.env),
+          agentPaths,
+          candidateSchemaVersions,
+        }).filter(({ found }) => found !== null)
+      : [];
   if (
     run?.completionOwner === "gateway-restart" &&
     !gatewayRestartCompletion &&
@@ -489,7 +639,11 @@ export async function captureUpdateActivationSchemas(params: {
         const version = resolveUpdateStateContentVersion(entry);
         return (
           version !== null &&
-          version !== candidateSchemaVersions[entry.path === sharedPath ? "state" : "agent"]
+          version !==
+            resolveUpdateStateTargetVersion(entry.path, {
+              sharedPath,
+              candidateSchemaVersions,
+            })
         );
       })
     ) {
@@ -499,5 +653,62 @@ export async function captureUpdateActivationSchemas(params: {
       );
     }
   }
-  return { previousSchemaVersions, schemaVersions };
+  return { previousSchemaVersions, schemaVersions, pendingMigrations };
+}
+
+/** Doctor migrates under exclusive maintenance, which a Gateway this update did not stop keeps. */
+export async function assertPendingMigrationsAdmitted(params: {
+  pendingMigrations: ReadonlyArray<{ path: string; expected: number; found: number | null }>;
+  env: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}): Promise<void> {
+  // Unreadable ownership leaves the decision to Doctor's own admission.
+  const owner = params.pendingMigrations.length
+    ? await readActiveGatewayLockIdentity({ env: params.env, timeoutMs: params.timeoutMs }).catch(
+        () => undefined,
+      )
+    : undefined;
+  if (!owner) {
+    return;
+  }
+  const stores = params.pendingMigrations
+    .map(({ path: file, expected, found }) => `${file} (schema ${found} -> ${expected})`)
+    .join(", ");
+  throw new UpdatePreMutationError(
+    "database-migration-owner-live",
+    `A Gateway (PID ${owner.pid}) owns the state and this update does not stop it. Stop it via its service manager or Ctrl+C, then rerun ${formatCliCommand("openclaw update", params.env)}. Database: ${stores}`,
+  );
+}
+
+/**
+ * Update Doctor takes native exclusion of the shared state on every activation, and
+ * updates stop Gateways, not node services. A running node host keeps that state open.
+ */
+export async function assertNodeServiceReleasesUpdateState(params: {
+  env: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}): Promise<void> {
+  const service = resolveNodeService();
+  const options = { timeoutMs: params.timeoutMs };
+  // Unreadable service state leaves the decision to Doctor's own admission.
+  const [command, runtime] = await Promise.all([
+    service.readCommand(params.env, options).catch(() => null),
+    service.readRuntime(params.env, options).catch(() => undefined),
+  ]);
+  // The service resolves its state without this CLI's selectors; aliases name one directory.
+  const serviceEnv = mergeGatewayServiceEnv(params.env, command);
+  if (
+    !command ||
+    runtime?.status !== "running" ||
+    serviceEnv.OPENCLAW_SERVICE_KIND !== NODE_SERVICE_KIND ||
+    resolveUpdateSqlitePath(resolveStateDir(serviceEnv)) !==
+      resolveUpdateSqlitePath(resolveStateDir(params.env))
+  ) {
+    return;
+  }
+  const pid = runtime.pid ? ` (PID ${runtime.pid})` : "";
+  throw new UpdatePreMutationError(
+    "database-migration-owner-live",
+    `Node host${pid} keeps the state open and does not stop for updates. Run ${formatCliCommand("openclaw node stop", params.env)}, ${formatCliCommand("openclaw update", params.env)}, then ${formatCliCommand("openclaw node start", params.env)}. Database: ${resolveOpenClawStateSqlitePath(params.env)}`,
+  );
 }

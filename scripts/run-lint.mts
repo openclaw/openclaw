@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { main as runControllerGuard } from "./check-control-ui-controllers.mts";
+import { main as runSettingIdCheck } from "./check-control-ui-setting-ids.mts";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { resolveRepoToolBinPath } from "./lib/local-check-runtime.mts";
@@ -22,7 +23,6 @@ await runWithFailedTrailer("lint", async () => {
       },
     },
   );
-  const base = args.base || (!args.staged && process.env.CHECKOUT_BASE_SHA);
   let failure = 0;
   const collect = (status: number) => {
     // Timeouts and cancellation deliberately stop admitting new work.
@@ -31,17 +31,16 @@ await runWithFailedTrailer("lint", async () => {
     process.exitCode = failure;
     return stopped;
   };
-  if (
-    collect(
-      runControllerGuard(process.cwd(), [
-        ...(args.staged ? ["--staged"] : []),
-        ...(base ? ["--base", base] : []),
-        // The CI checkout owner supplies the actual tested tree's comparison
-        // commit. An explicit caller base still means a local branch fork.
-        ...(!args.base && !args.staged && base ? ["--no-merge-base"] : []),
-      ]),
-    )
-  ) {
+  const controllerArgs = args.staged ? ["--staged"] : [];
+  if (args.base) {
+    controllerArgs.push("--base", args.base);
+  } else if (!args.staged && process.env.CHECKOUT_BASE_SHA) {
+    controllerArgs.push("--base", process.env.CHECKOUT_BASE_SHA, "--no-merge-base");
+  }
+  if (collect(runControllerGuard(process.cwd(), controllerArgs))) {
+    return;
+  }
+  if (collect(runSettingIdCheck(process.cwd(), []))) {
     return;
   }
   const tsxPath = resolveRepoToolBinPath("tsx");

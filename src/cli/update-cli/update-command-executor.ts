@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveServiceManagerEnv } from "../../daemon/service-process-env.js";
+import { resolvePackageReleaseSlotForRootSync } from "../../infra/package-release-slot-path.js";
 import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
-import { captureManagedUpdateLeaseDatabaseIdentity } from "../../infra/update-managed-service-handoff-database.js";
+import {
+  captureManagedUpdateLeaseDatabaseIdentity,
+  prepareManagedHandoffLeaseDatabaseIdentity,
+} from "../../infra/update-managed-service-handoff-database.js";
 import {
   prepareManagedHandoffLeaseStore,
   resolveManagedUpdateLeaseDatabasePath,
@@ -11,9 +15,14 @@ import {
   type ManagedHandoffLease,
   type ManagedHandoffParent,
 } from "../../infra/update-managed-service-handoff-lease.js";
+import {
+  fenceLegacyGatewayCustody,
+  resolveLegacyGatewayManagedUpdateLeaseDatabasePath,
+} from "../../infra/update-managed-service-handoff-legacy-store.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { formatCliCommand } from "../command-format.js";
 import { UpdateActivationTimeoutError } from "./update-command-activation.js";
 import {
   requestUpdateCommandExecutorCancellation,
@@ -26,7 +35,10 @@ import {
   releaseLegacyPackageUpdateParent,
   type LegacyUpdateExecutorParent,
 } from "./update-command-executor-legacy.js";
-import { runUpdateCommandExecutorOperation } from "./update-command-executor-operation.js";
+import {
+  prepareUpdateCommandExecutorTerminal,
+  runUpdateCommandExecutorOperation,
+} from "./update-command-executor-operation.js";
 import {
   resolveUpdateCommandRetainedRoot,
   type UpdateCommandExecutor,
@@ -39,6 +51,7 @@ import {
   slotReservations,
   occupiedSlotKey,
   childOwners,
+  terminalPreparations,
 } from "./update-command-executor-state.js";
 import { createUpdateIdentityWarningReporter } from "./update-command-identity-warning.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
@@ -137,6 +150,7 @@ export async function withUpdateCommandExecutor<T>(
         childOwners.delete(fence);
         slotReservations.delete(fence);
         admittedAuthorities.delete(fence);
+        terminalPreparations.delete(fence);
       };
       const children = createChildOwner({
         runId,
@@ -196,7 +210,12 @@ export async function withUpdateCommandExecutor<T>(
           return;
         }
         const key = occupiedSlotKey(root);
-        if (key === installLease.key) {
+        // The release the installation's package link selects is that installation by its
+        // real path; any other spelling of it is an occupied slot and takes its own lease.
+        if (
+          key === installLease.key ||
+          resolvePackageReleaseSlotForRootSync(root) === installLease.key
+        ) {
           return;
         }
         if (slotLease) {
@@ -220,6 +239,7 @@ export async function withUpdateCommandExecutor<T>(
         assertCurrent();
       });
       const executor: UpdateCommandExecutor = {
+        exclude: (excluded) => activation.exclude(excluded),
         async enter(root, enterOptions) {
           // Executor closure owns its recovery error unless a deadline already failed.
           if (active || activation.failure) {
@@ -347,10 +367,51 @@ export async function withUpdateCommandExecutor<T>(
             borrowed = true;
             managedHandoff = true;
           } else {
-            const acquired = requireUpdateCommandAcquisition(
-              store.acquire(key, randomUUID(), { kind: "update" }),
-              "Another update executor owns this installation.",
+            // An earlier macOS Gateway's store still fences its unsettled custody.
+            const legacyDatabasePath = resolveLegacyGatewayManagedUpdateLeaseDatabasePath();
+            if (
+              legacyDatabasePath &&
+              fs.existsSync(legacyDatabasePath) &&
+              fs.existsSync(databasePath)
+            ) {
+              // Earn and retain the current store's pin before legacy discovery
+              // awaits, so deduplicating an alias cannot adopt a replaced database.
+              existingIdentity ??= await prepareManagedHandoffLeaseDatabaseIdentity(databasePath);
+              databasePath = existingIdentity.databasePath;
+              store = await openStore(existingIdentity, key);
+            }
+            const legacyFence = await fenceLegacyGatewayCustody(
+              key,
+              legacyDatabasePath,
+              existingIdentity,
             );
+            if ("refusal" in legacyFence) {
+              throw new UpdateCommandRecoveryPendingError(legacyFence.refusal);
+            }
+            const admissionStore = store;
+            let acquired: ReturnType<typeof requireUpdateCommandAcquisition>;
+            try {
+              activation.assertCurrent();
+              if (!active) {
+                throw new UpdateCommandRecoveryPendingError("Update executor admission is closed.");
+              }
+              const result = store.acquire(key, randomUUID(), { kind: "update" });
+              if (result.kind !== "acquired") {
+                const retained = admissionStore.read(key);
+                // Only explicit repair settles a cancelled original after its updater exits.
+                const message =
+                  retained.kind === "current" && retained.lease.version === 4
+                    ? `Another update executor owns this installation. It retains cancelled update custody (owner ${retained.lease.owner}, lease version 4, last activity ${new Date(retained.lease.updatedAt).toISOString()}). If that update has exited, run ${formatCliCommand("openclaw update repair")} to settle it.`
+                    : `Another update executor owns this installation. If no update is running, retry ${formatCliCommand("openclaw update repair")} in a moment; it settles once the interrupted update's processes are gone.`;
+                // The message names the lease owner; public reports use this code's fixed sentence.
+                throw Object.assign(new UpdateCommandRecoveryPendingError(message), {
+                  code: "update-executor-owned",
+                });
+              }
+              acquired = result;
+            } finally {
+              legacyFence.release();
+            }
             lease = acquired.lease;
             if (acquired.originalDatabaseIdentity) {
               existingIdentity = acquired.originalDatabaseIdentity;
@@ -451,11 +512,16 @@ export async function withUpdateCommandExecutor<T>(
           return finishAdmission();
         },
       };
-      const operationOutcome = await runUpdateCommandExecutorOperation({
-        operation: () => operation(executor),
-        children,
-      });
+      const operationOutcome = await prepareUpdateCommandExecutorTerminal(
+        fence,
+        await runUpdateCommandExecutorOperation({
+          operation: () => operation(executor),
+          children,
+        }),
+      );
       identityWarnings.flush();
+      // Preparation awaits notifications/report IO. Cancellation can arrive there,
+      // so sample it only after that scope has joined, before retiring authority.
       const outcome = cancellation.cause
         ? {
             error:

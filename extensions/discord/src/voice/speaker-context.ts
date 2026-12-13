@@ -1,8 +1,6 @@
-import type { Client } from "../internal/discord.js";
+import { DiscordError, RESTJSONErrorCodes, type Client } from "../internal/discord.js";
 import { resolveDiscordOwnerAccess } from "../monitor/allow-list.js";
 import { formatDiscordUserTag } from "../monitor/format.js";
-
-const SPEAKER_CONTEXT_CACHE_TTL_MS = 60_000;
 
 type VoiceSpeakerIdentity = {
   id: string;
@@ -12,19 +10,11 @@ type VoiceSpeakerIdentity = {
   memberRoleIds: string[];
 };
 
-type VoiceSpeakerContext = Omit<VoiceSpeakerIdentity, "memberRoleIds"> & {
+type VoiceSpeakerContext = VoiceSpeakerIdentity & {
   senderIsOwner: boolean;
 };
 
 export class DiscordVoiceSpeakerContextResolver {
-  private readonly cache = new Map<
-    string,
-    {
-      context: VoiceSpeakerContext;
-      expiresAt: number;
-    }
-  >();
-
   constructor(
     private readonly params: {
       client: Client;
@@ -33,31 +23,36 @@ export class DiscordVoiceSpeakerContextResolver {
   ) {}
 
   async resolveContext(guildId: string, userId: string): Promise<VoiceSpeakerContext> {
-    const key = `${guildId}:${userId}`;
-    const cached = this.cache.get(key);
-    if (cached) {
-      if (cached.expiresAt > Date.now()) {
-        return cached.context;
-      }
-      this.cache.delete(key);
-    }
     const identity = await this.resolveIdentity(guildId, userId);
-    const context = {
-      id: identity.id,
-      label: identity.label,
-      name: identity.name,
-      tag: identity.tag,
+    return {
+      ...identity,
       senderIsOwner: resolveDiscordOwnerAccess({
         allowFrom: this.params.ownerAllowFrom,
         sender: identity,
         allowNameMatching: false,
       }).ownerAllowed,
     };
-    this.cache.set(key, {
-      context,
-      expiresAt: Date.now() + SPEAKER_CONTEXT_CACHE_TTL_MS,
-    });
-    return context;
+  }
+
+  async resolvePolicyIdentity(guildId: string | undefined, userId: string) {
+    const member = guildId
+      ? await this.params.client.fetchMember(guildId, userId).catch((error: unknown) => {
+          // A routed speaker need not belong to the destination guild. Other lookup failures
+          // cannot establish which nickname-based tool policy applies.
+          if (
+            error instanceof DiscordError &&
+            error.discordCode === RESTJSONErrorCodes.UnknownMember
+          ) {
+            return undefined;
+          }
+          throw error;
+        })
+      : undefined;
+    const user = member?.user ?? (await this.params.client.fetchUser(userId));
+    return {
+      senderName: member?.nickname ?? user.globalName ?? user.username,
+      senderUsername: user.username,
+    };
   }
 
   async resolveIdentity(guildId: string, userId: string): Promise<VoiceSpeakerIdentity> {

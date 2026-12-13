@@ -20,6 +20,7 @@ export type CronRunReceipt = {
   startedAtMs: number;
   finishedAtMs: number | null;
   error?: string;
+  deliveryNotStarted?: true;
 };
 
 export type CronRunReceiptHandle = Pick<
@@ -33,6 +34,15 @@ export type CronRunReceiptHandle = Pick<
   | "startedAtMs"
   | "storeKey"
 >;
+export type CronRunDeliveryReceipt = Pick<
+  CronRunReceiptHandle,
+  "receiptId" | "storeKey" | "jobId" | "startedAtMs"
+> &
+  Partial<Pick<CronRunReceiptHandle, "configRevision">> & {
+    scheduleActivatedAtMs?: number | null;
+    directDelivery?: true;
+    resolvedTarget?: { requestedTo: string; canonicalTo: string };
+  };
 export type CronRunReceiptRecoveryCandidate = CronRunReceiptHandle;
 
 export type CronRunReceiptCurrentReadCommand = {

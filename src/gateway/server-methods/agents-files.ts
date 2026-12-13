@@ -5,7 +5,6 @@ import {
   type AgentsFilesGetParams,
   type AgentsFilesGetResult,
   ErrorCodes,
-  errorShape,
   validateAgentsFilesGetParams,
   validateAgentsFilesListParams,
   validateAgentsFilesSetParams,
@@ -16,7 +15,10 @@ import {
   loadAgentIdentityFromWorkspaceAsync,
 } from "../../agents/identity-file.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
-import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../../agents/workspace-bootstrap-read.js";
+import {
+  MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+  workspaceBootstrapFileMaxBytes,
+} from "../../agents/workspace-bootstrap-read.js";
 import {
   DEFAULT_BOOTSTRAP_FILENAME,
   DEFAULT_IDENTITY_FILENAME,
@@ -29,7 +31,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { root, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import { respondError } from "./response.js";
+import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 import { enqueueWorkspaceFileUpdate } from "./workspace-fs.js";
 
@@ -55,18 +58,19 @@ function resolveAgentWorkspaceFileOrRespondError(
   params: AgentsFilesGetParams,
   respond: RespondFn,
   cfg: OpenClawConfig,
+  client: GatewayClient | null,
 ): {
   agentId: string;
   workspaceDir: string;
   name: string;
 } | null {
-  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
   if (!agentId) {
     return null;
   }
   const name = params.name.trim();
   if (!ALLOWED_FILE_NAMES.has(name)) {
-    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, `unsupported file "${name}"`));
+    respondError(respond, ErrorCodes.INVALID_REQUEST, `unsupported file "${name}"`);
     return null;
   }
   return { agentId, workspaceDir: resolveAgentWorkspaceDir(cfg, agentId), name };
@@ -94,11 +98,7 @@ async function statWorkspaceFileSafely(
 }
 
 function respondWorkspaceFileUnsafe(respond: RespondFn, name: string): void {
-  respond(
-    false,
-    undefined,
-    errorShape(ErrorCodes.INVALID_REQUEST, `unsafe workspace file "${name}"`),
-  );
+  respondError(respond, ErrorCodes.INVALID_REQUEST, `unsafe workspace file "${name}"`);
 }
 
 export async function writeWorkspaceFileOrRespond(params: {
@@ -110,7 +110,7 @@ export async function writeWorkspaceFileOrRespond(params: {
 }): Promise<boolean> {
   const access = getAgentWorkspaceAccess(params.workspaceDir);
   if (access) {
-    if (Buffer.byteLength(params.content) > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+    if (Buffer.byteLength(params.content) > workspaceBootstrapFileMaxBytes(params.name)) {
       throw new Error("Workspace document exceeds its write bound");
     }
     params.assertCurrent?.();
@@ -145,14 +145,12 @@ async function readWorkspaceFileContent(
   try {
     const access = getAgentWorkspaceAccess(workspaceDir);
     if (access) {
-      const data = await access.bridge.readFile({
-        filePath: name,
-        maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
-      });
+      const maxBytes = workspaceBootstrapFileMaxBytes(name);
+      const data = await access.bridge.readFile({ filePath: name, maxBytes });
       if (getAgentWorkspaceAccess(workspaceDir) !== access) {
         throw new Error("Workspace access changed while reading Agent identity");
       }
-      if (data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+      if (data.length > maxBytes) {
         throw new Error("Workspace document exceeds its read bound");
       }
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
@@ -210,16 +208,17 @@ function respondWorkspaceFileConflict(
   name: string,
   currentHash: string | undefined,
 ) {
-  respond(
-    false,
-    undefined,
-    errorShape(ErrorCodes.INVALID_REQUEST, `agent file "${name}" changed since it was read`, {
+  respondError(
+    respond,
+    ErrorCodes.INVALID_REQUEST,
+    `agent file "${name}" changed since it was read`,
+    {
       details: {
         type: "agent_file_conflict",
         name,
         ...(currentHash ? { currentHash } : {}),
       },
-    }),
+    },
   );
 }
 
@@ -227,12 +226,12 @@ export const agentFileHandlers: Pick<
   GatewayRequestHandlers,
   "agents.files.list" | "agents.files.get" | "agents.files.set"
 > = {
-  "agents.files.list": async ({ params, respond, context }) => {
+  "agents.files.list": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesListParams, "agents.files.list", respond)) {
       return;
     }
     const cfg = context.getRuntimeConfig();
-    const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+    const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
     if (!agentId) {
       return;
     }
@@ -273,7 +272,7 @@ export const agentFileHandlers: Pick<
     );
     respond(true, { agentId, workspace: workspaceDir, files }, undefined);
   },
-  "agents.files.get": async ({ params, respond, context }) => {
+  "agents.files.get": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesGetParams, "agents.files.get", respond)) {
       return;
     }
@@ -281,6 +280,7 @@ export const agentFileHandlers: Pick<
       params,
       respond,
       context.getRuntimeConfig(),
+      client,
     );
     if (!resolved) {
       return;
@@ -357,7 +357,7 @@ export const agentFileHandlers: Pick<
     }
     respondFile(file);
   },
-  "agents.files.set": async ({ params, respond, context }) => {
+  "agents.files.set": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesSetParams, "agents.files.set", respond)) {
       return;
     }
@@ -365,11 +365,22 @@ export const agentFileHandlers: Pick<
       params,
       respond,
       context.getRuntimeConfig(),
+      client,
     );
     if (!resolved) {
       return;
     }
     const { agentId, workspaceDir, name } = resolved;
+    // Admit against the draft's target; the entire write below stays on this captured workspace.
+    if (params.expectedWorkspace !== undefined && params.expectedWorkspace !== workspaceDir) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        `Agent workspace changed since "${name}" was read. Your draft is preserved. Reload to use the current workspace file, or Overwrite to save this draft there.`,
+        { details: { type: "agent_file_conflict", name } },
+      );
+      return;
+    }
     const access = getAgentWorkspaceAccess(workspaceDir);
     const filePath = path.join(workspaceDir, name);
     const content = params.content;
@@ -386,13 +397,10 @@ export const agentFileHandlers: Pick<
       };
       const createFileExclusive = access.bridge.createFileExclusive;
       if (params.expectedMissing && !createFileExclusive) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            "This workspace host cannot safely create a missing Agent document. Update its workspace provider, or create the file on that host and reload it before saving.",
-          ),
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "This workspace host cannot safely create a missing Agent document. Update its workspace provider, or create the file on that host and reload it before saving.",
         );
         return;
       }

@@ -16,11 +16,12 @@ import { readJsonBodyOrError, sendJson, watchClientDisconnect } from "./http-com
 import {
   executeMcpAppOperation,
   type McpAppActiveView,
+  type McpAppPolicyContext,
   parseMcpAppOperation,
-  requireMcpAppInteraction,
+  supportsMcpAppInteraction,
   withMcpAppActiveView,
 } from "./mcp-app-operations.js";
-import { runStandaloneMcpAppHost } from "./mcp-app-standalone-host.js";
+import { MCP_APP_STANDALONE_HOST_SOURCE } from "./mcp-app-standalone-host.generated.js";
 
 const MCP_APP_STANDALONE_TICKET_SCOPE = "mcp-app-standalone-view";
 const MCP_APP_STANDALONE_INITIAL_LOAD_TIMEOUT_MS = 30_000;
@@ -198,15 +199,6 @@ function supportsStandaloneToolOperations(
   );
 }
 
-async function supportsStandaloneResourceOperations(view: McpAppViewLease): Promise<boolean> {
-  try {
-    await requireMcpAppInteraction(view);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function sendJsonRepresentation(
   req: IncomingMessage,
   res: ServerResponse,
@@ -226,7 +218,7 @@ function standaloneHostHtml(): { html: string; scriptHash: string } {
     viewPath: MCP_APP_STANDALONE_VIEW_PATH,
     initialLoadTimeoutMs: MCP_APP_STANDALONE_INITIAL_LOAD_TIMEOUT_MS,
   });
-  const clientSource = `;(() => { const __name = (target) => target; (${runStandaloneMcpAppHost.toString()})(${serializedConfig}); })();`;
+  const clientSource = `;(${MCP_APP_STANDALONE_HOST_SOURCE})(${serializedConfig});`;
   const escapedSource = clientSource.replaceAll("</script", "<\\/script");
   return {
     html: `<!doctype html>
@@ -262,6 +254,8 @@ export async function handleMcpAppStandaloneHttpRequest(
     gatewayPort?: number;
     sandboxPort?: number;
     sandboxOrigin?: string;
+    /** Current session and server policy for ticket-only tool calls; absent fails them closed. */
+    policyContext?: McpAppPolicyContext;
   } = {},
 ): Promise<boolean> {
   const url = URL.parse(req.url ?? "/", "http://localhost");
@@ -355,7 +349,10 @@ export async function handleMcpAppStandaloneHttpRequest(
           sendJson(res, 403, { ok: false, error: "MCP App tool bridge is unavailable" });
           return;
         }
-        const result = await executeMcpAppOperation(current, operation);
+        // A ticket bounds which view may call tools; current policy still decides each call.
+        const result = await executeMcpAppOperation(current, operation, {
+          context: options.policyContext,
+        });
         controller.signal.throwIfAborted();
         sendJson(res, 200, { ok: true, result });
       });
@@ -373,7 +370,7 @@ export async function handleMcpAppStandaloneHttpRequest(
     return await withMcpAppActiveView(active, "read", async () => {
       const { runtime, view } = active;
       const serverResources =
-        runtime.readResource !== undefined && (await supportsStandaloneResourceOperations(view));
+        runtime.readResource !== undefined && (await supportsMcpAppInteraction(view));
       sendJsonRepresentation(req, res, 200, {
         sandboxUrl: buildMcpAppSandboxPath(view.csp),
         sandboxPort,

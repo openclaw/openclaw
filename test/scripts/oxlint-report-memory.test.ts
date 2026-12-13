@@ -17,26 +17,31 @@ afterEach(() => vi.clearAllMocks());
 const { createTempDir } = createScriptTestHarness();
 const env = {
   ...process.env,
+  CI: "false",
   GITHUB_ACTIONS: "false",
+  OPENCLAW_LINT_TOOL: "oxlint",
   OPENCLAW_CI_STATIC_EVIDENCE: "0",
   OPENCLAW_OXLINT_SKIP_PREPARE: "1",
 };
 
-it.for([false, true].flatMap((evidence) => [0, 1].map((status) => ({ evidence, status }))))(
+it.for([
+  ...[false, true].flatMap((evidence) => [0, 1].map((status) => ({ evidence, status, ci: false }))),
+  { evidence: false, status: 0, ci: true },
+])(
   "bounds advisory capture, preserves warnings, and respects stdout backpressure: %j",
-  async ({ evidence, status }) => {
+  async ({ evidence, status, ci }) => {
     const root = createTempDir("oxlint-report-memory-");
     // Keep advisory-report locks local even under an ancestor checkout.
     fs.mkdirSync(path.join(root, ".git"));
     const config = path.join(root, "config.json");
-    fs.writeFileSync(config, JSON.stringify({ rules: { "max-lines": "error" } }));
+    fs.writeFileSync(config, JSON.stringify({ rules: { "max-statements": "error" } }));
     const summary = path.join(root, "summary.md");
     // Multibyte output crosses the byte budget below the old character limit.
     // A warning-only success must remain visible; malformed failures still stream.
     const chunks =
       status === 0
         ? [
-            '{"diagnostics":[{"filename":"sample.ts","severity":"warning","code":"eslint(max-lines)","message":"',
+            '{"diagnostics":[{"filename":"sample.ts","severity":"warning","code":"eslint(max-statements)","message":"',
             `${"é".repeat(600_000)}"}]}`,
           ]
         : ["report:", "é".repeat(600_000)];
@@ -51,7 +56,12 @@ it.for([false, true].flatMap((evidence) => [0, 1].map((status) => ({ evidence, s
       const stdout = new PassThrough();
       const stderr = new PassThrough();
       const finished = once(stdout, "end");
-      options.onReady?.(Object.assign(new ChildProcess(), { stdout, stderr }));
+      options.onReady?.(
+        Object.defineProperties(new ChildProcess(), {
+          stdout: { value: stdout },
+          stderr: { value: stderr },
+        }),
+      );
       for (const chunk of chunks) {
         stdout.write(chunk);
       }
@@ -67,17 +77,24 @@ it.for([false, true].flatMap((evidence) => [0, 1].map((status) => ({ evidence, s
       expect(
         await runOxlint(["--config", config, "scripts/run-oxlint.mts"], {
           ...env,
+          CI: ci ? "true" : "false",
+          ...(ci ? { OPENCLAW_BUN_PATH: process.execPath } : {}),
           GITHUB_ACTIONS: "true",
           GITHUB_STEP_SUMMARY: summary,
           OPENCLAW_CI_STATIC_EVIDENCE: evidence ? "1" : "0",
           OPENCLAW_CI_STATIC_EVIDENCE_ID: "bounded-report",
         }),
-      ).toEqual({ status });
+      ).toEqual({ status: ci ? 1 : status });
       expect(forwarded.join("")).toBe(chunks.join(""));
       expect(process.stdout.listenerCount("drain")).toBe(drains);
       expect(warnings).toHaveBeenCalledWith(
         expect.stringMatching(/::warning .*::The report exceeded 1 MiB/u),
       );
+      if (ci) {
+        expect(warnings).toHaveBeenCalledWith(
+          "[lint] parity failed: oxlint report exceeded capture limit.",
+        );
+      }
       expect(fs.readFileSync(summary, "utf8")).toContain(
         "Individual advisory annotations and static evidence were skipped",
       );

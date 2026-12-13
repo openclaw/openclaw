@@ -1,8 +1,9 @@
 import { Type, type Static } from "typebox";
+import { SessionRowSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
 
 export const SessionStatusToolSchema = Type.Object({
-  user: requesterProfileSchema(),
+  user: requesterProfileSchema({ defaultToTurnOwner: true }),
   sessionKey: Type.Optional(Type.String()),
   model: Type.Optional(Type.String()),
   changesSince: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -61,6 +62,11 @@ export const SessionStatusOutputSchema = Type.Object(
     changedModel: Type.Boolean(),
     stateVersion: Type.Integer(),
     statusText: Type.String(),
+    ...Type.Pick(SessionRowSchema, [
+      "backgroundProcessCount",
+      "waitingForBackgroundProcess",
+      "yieldWaitReasons",
+    ]).properties,
     capabilities: Type.Optional(
       Type.Object(
         {

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { Agent } from "../../packages/agent-core/src/agent.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createHookRunner } from "../plugins/hooks.js";
 import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "../plugins/hooks.test-fixtures.js";
+import { AuthProfileAuthorizationError } from "./auth-profiles/authorization-contract.js";
 import { handleAgentEnd, handleAgentStart } from "./embedded-agent-subscribe.handlers.lifecycle.js";
 import { createContext } from "./embedded-agent-subscribe.handlers.lifecycle.test-helpers.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
@@ -15,7 +17,8 @@ const BEFORE_AGENT_FINALIZE_EVENT = {
   stopHookActive: false,
 };
 
-vi.mock("../infra/agent-events.js", () => ({
+vi.mock(import("../infra/agent-events.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   emitAgentEvent: emitAgentEventMock,
   getAgentEventLifecycleGeneration: () => "test-generation",
   isAgentEventLifecycleGenerationCurrent: (generation: string) => generation === "test-generation",
@@ -71,6 +74,23 @@ describe("embedded lifecycle", () => {
     }
   });
 
+  it("suggests retrying when account authorization is temporarily unavailable", async () => {
+    const agent = new Agent({
+      streamFn: () => Promise.reject(new AuthProfileAuthorizationError("unavailable")),
+    });
+    await agent.prompt("Summarize the project notes.");
+    const onAgentEvent = vi.fn();
+    await handleAgentEnd(createContext(agent.state.messages.at(-1), { onAgentEvent }));
+    expectEvent(onAgentEvent, {
+      phase: "error",
+      error: "OpenClaw couldn't check your sign-in. Wait a moment, then try again.",
+      errorObservation: expect.objectContaining({
+        providerErrorCode: "MCP_AUTHORIZATION_UNAVAILABLE",
+        providerRuntimeFailureKind: "auth_unavailable",
+      }),
+    });
+  });
+
   it("omits raw HTML auth bodies from console diagnostics", async () => {
     const { ctx, onAgentEvent } = errorContext(
       "403 <!DOCTYPE html><html><body>Access denied</body></html>",
@@ -86,7 +106,7 @@ describe("embedded lifecycle", () => {
     expectEvent(onAgentEvent, {
       phase: "error",
       error:
-        "Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.",
+        "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
       errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "auth_html" }),
       livenessState: "blocked",
     });
@@ -255,26 +275,44 @@ describe("embedded lifecycle", () => {
     });
   });
 
-  it("delivers orphaned media before the terminal event and consumes it", async () => {
-    const onAgentEvent = vi.fn();
-    const ctx = createContext(undefined, { onAgentEvent });
-    Object.assign(ctx.state, {
-      pendingToolMediaUrls: ["/tmp/reply.opus"],
-      pendingToolAudioAsVoice: true,
-    });
-    vi.mocked(ctx.emitBlockReply).mockImplementation(
-      createReplyDelivery({ params: ctx.params, state: ctx.state, log: ctx.log }).emitBlockReply,
-    );
-    await handleAgentEnd(ctx);
-    expect(ctx.emitBlockReply).toHaveBeenCalledExactlyOnceWith({
-      mediaUrls: ["/tmp/reply.opus"],
-      audioAsVoice: true,
-    });
-    expect(ctx.state).toMatchObject({ pendingToolMediaUrls: [], pendingToolAudioAsVoice: false });
-    expect(onAgentEvent.mock.invocationCallOrder[0]).toBeGreaterThan(
-      vi.mocked(ctx.emitBlockReply).mock.invocationCallOrder[0] ?? Infinity,
-    );
-  });
+  it.each([
+    ["ordinary voice", false, "/tmp/reply.opus", true, true],
+    ["silent image", true, "/tmp/private.png", false, false],
+    ["silent voice", true, "/tmp/reply.opus", true, true],
+  ] as const)(
+    "settles orphaned %s before the terminal event",
+    async (_name, silentExpected, mediaUrl, audioAsVoice, delivered) => {
+      const onAgentEvent = vi.fn();
+      const onBlockReply = vi.fn();
+      const ctx = createContext(undefined, { onAgentEvent, onBlockReply });
+      ctx.params.silentExpected = silentExpected;
+      Object.assign(ctx.state, {
+        pendingToolMediaUrls: [mediaUrl],
+        pendingToolAudioAsVoice: audioAsVoice,
+        visibleBlockReplyCount: 0,
+        hasToolMediaBlockReply: false,
+      });
+      vi.mocked(ctx.emitBlockReply).mockImplementation(
+        createReplyDelivery({ params: ctx.params, state: ctx.state, log: ctx.log }).emitBlockReply,
+      );
+      await handleAgentEnd(ctx);
+      expect(onBlockReply).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      if (delivered) {
+        expect(onBlockReply).toHaveBeenCalledWith(
+          expect.objectContaining({ mediaUrls: [mediaUrl], audioAsVoice: true }),
+        );
+        expect(onAgentEvent.mock.invocationCallOrder[0]).toBeGreaterThan(
+          onBlockReply.mock.invocationCallOrder[0] ?? Infinity,
+        );
+      }
+      expect(ctx.state).toMatchObject({
+        pendingToolMediaUrls: [],
+        pendingToolAudioAsVoice: false,
+        visibleBlockReplyCount: delivered ? 1 : 0,
+        hasToolMediaBlockReply: delivered,
+      });
+    },
+  );
   it("preserves orphaned media without a delivery callback", async () => {
     const ctx = createContext(undefined, { onBlockReply: undefined });
     Object.assign(ctx.state, {
@@ -306,7 +344,7 @@ describe("embedded lifecycle", () => {
       expectEvent(onAgentEvent, {
         phase: "error",
         error:
-          "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+          "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
         errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "timeout" }),
         livenessState: "blocked",
       });

@@ -18,6 +18,11 @@ token. Keep that binding explicitly associated with the OpenClaw session, and
 keep mirroring user-visible assistant/tool output into the OpenClaw
 transcript.
 
+`resolveActiveEmbeddedRunSessionId(sessionKey, target?, { executionStartedOnly: true })`
+from `openclaw/plugin-sdk/agent-harness-runtime` excludes queued admission when
+checking for active execution. Execution remains started during later lane waits;
+omitting the option retains the default observation of all active ownership.
+
 The OpenClaw transcript remains the compatibility layer for:
 
 - channel-visible session history
@@ -52,7 +57,9 @@ Core logs reset-hook failures once per harness ID per process, including across
 plugin reloads. Later resets still invoke the hook so it can recover.
 
 ACPX automatically migrates sessions from its former `<workspace>/state` default
-to `<OPENCLAW_STATE_DIR>/acpx` when the new default is empty. Set
+to `<OPENCLAW_STATE_DIR>/acpx` when the new default is empty and the old
+directory contains only recognizable ACPX session records. Mixed directories
+stay in place so other workspace tools can still read their files. Set
 `plugins.entries.acpx.config.stateDir` only to keep a different location; explicit
 values are never relocated. Failed adoption warns and retains the old location
 for the process so an update does not silently hide existing sessions.
@@ -85,6 +92,23 @@ after the committed mutation settles. The optional `previousSessionId` is the
 recorded predecessor, allowing retirement of a binding not yet transferred after
 compaction without adopting it during preparation. Ordinary compaction does not
 invoke this hook and continues to preserve native thread continuity.
+
+### Native child observations
+
+Implement optional `readNativeSubagents(params)` to expose native children in the
+Control UI Subagents panel. An authorized `sessions.describe` read opts in with
+`includeNativeSubagents: true`. Core captures registered observers and rechecks
+the parent session, sharing access, and plugin lifetime before returning results.
+A parent's runtime selection does not discard children retained by an earlier runtime.
+
+Return `coverage: "live"`, at most 128 children (`id`, `label`, and observed
+`status`), and `truncated`. Revalidate `params.assertCurrent()` after awaited
+work. Bind observations to the exact physical parent and native connection;
+never discover, adopt, start, resume, or retain execution just for inspection.
+Return `undefined` when the observation owner is unavailable. Native IDs are
+opaque display identities, not session keys or cancellation handles. Completed
+observations may disappear when their native owner retires; this is not saved
+history or proof that a parent consumed the child's result.
 
 ### Fresh native thread seeds
 
@@ -273,7 +297,7 @@ successful tools and clears it only after the matching action succeeds.
 The callback remains optional for source compatibility with older experimental
 harnesses. Optional does not mean ignorable for a harness that executes tools:
 without terminal reports, OpenClaw cannot preserve mutating-tool failure truth
-across later tool calls, including quiet heartbeat completion.
+across later tool calls, including intentionally silent automation completion.
 
 ## Settled tool finalization
 
@@ -292,6 +316,14 @@ The callback is a separate capability, not another ordinary attempt. It must:
 - refuse to run if its selected transcript/isolation strategy cannot enforce
   those restrictions.
 
+The built-in runtime reopens the session for finalization within the same
+replay byte bound as ordinary attempts (eight bytes per context token), with
+`toolResultOverflow: "omit"`: when large tool results such as screenshots would
+push the turn's request out of that bound, their bodies are replaced with an
+omission notice before older messages are dropped. If the notices alone exceed
+the bound, older messages can still be dropped. The stored transcript is
+unchanged.
+
 OpenClaw invokes the callback once as a terminal sub-operation, outside the
 ordinary attempt and retry loop. A failure ends the run with the
 side-effect-aware incomplete-turn warning; it cannot enter ordinary
@@ -299,6 +331,19 @@ auth/profile rotation, model fallback, context recovery, compaction
 continuation, or hook-requested revision paths. Finalization also skips plugin
 prompt mutation, `before_agent_run`, LLM input/output, terminal revision, and
 `agent_end` hooks. Core diagnostics still record the operation and its failure.
+
+When the settled turn reports a `length` stop, the finalization prompt tells
+the model to say what it did not finish. The stop reason alone does not say
+whether the context window was full or the model hit its output limit.
+OpenClaw also warns the user that a tool-free summary cannot confirm that
+the interrupted work finished.
+
+An answered finalizer after a non-visible `length` stop preserves that original
+stop reason in terminal and completion metadata and records an `incomplete_turn`
+failure. The summary and notice remain deliverable, while CLI exits, HTTP/ACP
+results, channel reactions, session status, and scheduled tasks reflect the
+incomplete work. A tool-free answer provides a summary without proving task completion.
+Summary recovery after a normally completed turn remains successful.
 
 The callback returns `AgentHarnessSettledTurnFinalizationResult`, not an
 ordinary attempt result. Its public fields are limited to the completed
@@ -315,7 +360,10 @@ not a substitute for removing the native capability surface.
 
 A projection-backed harness must capture the active branch after the settled
 turn is mirrored and prove that the current prompt and every current tool
-call/result are present through that boundary. Put the frozen evidence on
+call/result are present through that boundary. A turn whose prompt was never
+persisted (an internal system turn with `suppressNextUserMessagePersistence`
+and no `userTurnTranscriptRecorder`) has no prompt row to prove; its evidence
+starts at the turn's first mirrored row. Put the frozen evidence on
 `settledAttempt.settledTurnFinalizationContext` as one of:
 
 - `source: "openclaw-transcript"` with `messages`: the complete application

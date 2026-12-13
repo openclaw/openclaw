@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { Client, SdkErrorCode } from "@modelcontextprotocol/client";
 import { describe, expect, it, vi } from "vitest";
+import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { disposeMcpClient, isMcpHttpSessionExpired } from "./mcp-client-lifecycle.js";
@@ -149,6 +150,20 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     expect(redacted).toContain("[redacted response body]");
   });
 
+  it("keeps the HTTP status but redacts the body of a failed MCP connection", async () => {
+    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
+      fetch: async () => new Response("upstream maintenance details", { status: 503 }),
+    });
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      expect(await client.connect(transport).catch(redactMcpDiagnosticError)).toBe(
+        "Error POSTing to endpoint (HTTP 503): [redacted response body]",
+      );
+    } finally {
+      await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+    }
+  });
+
   it("rejects an oversized JSON message before the SDK parses it", async () => {
     const fetchMock = initializedFetch({
       onGet: () => new Response(null, { status: 405 }),
@@ -228,7 +243,7 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       try {
         await client.connect(transport);
         const error = await client
-          .callTool({ name: "oversized", arguments: {} }, undefined, { timeout: 100 })
+          .callTool({ name: "oversized", arguments: {} }, { timeout: 100 })
           .then(
             () => undefined,
             (reason: unknown) => reason,
@@ -694,15 +709,10 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
           expect(response.status).toBe(200);
           await response.arrayBuffer();
           return new Response(
-            new ReadableStream({
-              start(controller) {
-                controller.enqueue(new TextEncoder().encode("bye"));
-              },
-              cancel() {
-                return cancellation === "rejecting"
-                  ? Promise.reject(new Error("synthetic cancellation rejection"))
-                  : new Promise(() => {});
-              },
+            makeStallingStream([new TextEncoder().encode("bye")], () => {
+              return cancellation === "rejecting"
+                ? Promise.reject(new Error("synthetic cancellation rejection"))
+                : new Promise(() => {});
             }),
             {
               status: response.status,
@@ -823,15 +833,21 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     );
     await expect(
       disposeMcpClient({ client, transport, transportType: "streamable-http" }),
-    ).resolves.toBe("uncertain");
+    ).resolves.toBe("closed");
     expect(onDelete).toHaveBeenCalledTimes(3);
   });
 
-  it("does not fetch another notification stream after close returns", async () => {
+  it("does not fetch another notification stream after close returns", async (ctx) => {
+    vi.useFakeTimers();
+    ctx.onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const notificationStarted = createDeferredCore();
     let getCount = 0;
     const fetchMock = initializedFetch({
       onGet: () => {
         getCount += 1;
+        notificationStarted.resolve();
         return new Response(new ReadableStream({ start: (controller) => controller.close() }), {
           headers: { "content-type": "text/event-stream" },
         });
@@ -847,13 +863,14 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       },
     });
     const client = new Client({ name: "test", version: "1" });
+    ctx.onTestFinished(() => client.close());
     await client.connect(transport);
-    await vi.waitFor(() => expect(getCount).toBe(1));
+    await notificationStarted.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCount).toBe(1);
 
     await client.close();
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 80);
-    });
+    await vi.advanceTimersByTimeAsync(80);
     expect(getCount).toBe(1);
   });
 
@@ -925,7 +942,10 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     });
     const client = new Client({ name: "test", version: "1" });
     await client.connect(transport);
-    await expect(client.ping()).rejects.toThrow(/Streamable HTTP error/);
+    await expect(client.ping()).rejects.toMatchObject({
+      code: SdkErrorCode.ClientHttpNotImplemented,
+      status: 500,
+    });
     await expect(settlesWithin(cancelPromise, 1_000)).resolves.toBe(true);
     await client.close();
   });

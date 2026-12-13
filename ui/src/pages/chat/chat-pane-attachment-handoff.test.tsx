@@ -6,10 +6,12 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createChatAttachmentHandoff } from "../../app/chat-attachment-handoff.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   getChatAttachmentDataUrl,
@@ -26,24 +28,25 @@ import {
   preparePaneStagedAttachments,
   restorePaneStagedAttachments,
 } from "./chat-pane-attachment-handoff.ts";
-import { createSessionCapabilityFixture, createTestChatPane } from "./chat-pane.test-support.ts";
+import { registerChatPane } from "./chat-pane-elements.ts";
+import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
   settleChatCommandComposer,
 } from "./chat-send-composer.ts";
+import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatAttachmentControlsProps } from "./components/chat-attachment-controls.types.ts";
+import { createChatAttachmentInputHandle } from "./components/chat-attachment-inputs.ts";
 import { ChatAttachmentInputs } from "./components/chat-attachment-inputs.tsx";
 import { AttachmentPreview } from "./components/chat-attachments.tsx";
 import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
-import {
-  ChatComposerPersistence,
-  CHAT_COMPOSER_DRAFT_STORAGE_ERROR,
-  loadChatComposerState,
-  storedChatOutboxScopeKey,
-} from "./composer-persistence.ts";
+import { loadChatComposerState } from "./composer-draft-storage.ts";
+import { chatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
+import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { chatDraftForPersistence, handleChatInputHistoryKey } from "./input-history.ts";
 import {
   activeQueuedMessageEdit,
   beginQueuedMessageEdit,
@@ -113,6 +116,7 @@ describe("cross-region Home composer ownership", () => {
     region: "page" | "dock",
     sessionKey = "global",
     agentId = "main",
+    sessionScope: "global" | "per-sender" = "per-sender",
   ) {
     if (!context.chatAttachmentHandoff) {
       const stagedHandoff = createChatAttachmentHandoff(createApplicationGateway().gateway);
@@ -121,6 +125,7 @@ describe("cross-region Home composer ownership", () => {
     }
     const current = state([], sessionKey);
     current.assistantAgentId = agentId;
+    current.agentsList!.scope = sessionScope;
     current.client = owner;
     current.connected = false;
     const persistence = new ChatComposerPersistence(() => current);
@@ -221,18 +226,48 @@ describe("cross-region Home composer ownership", () => {
     expect(other.notify).not.toHaveBeenCalled();
   }
 
+  it("keeps the unsent draft when the global Home dock and page use different keys", async () => {
+    const context = {} as ApplicationContext;
+    const owner = { recoveryScope: "profile-a" } as GatewayBrowserClient;
+    const page = presentation(context, owner, "page", "agent:work:main", "work", "global");
+    const dock = presentation(context, owner, "dock", "global", "work", "global");
+    page.view.presented = false;
+    dock.handoff.claim();
+    const draft = "Ask @Sam tomorrow";
+    const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+    dock.current.chatMentions = mentions;
+    dock.edit(draft);
+    dock.current.chatMessages = [{ role: "user", content: "Earlier prompt" }];
+    dock.current.chatLocalInputHistoryBySession = {};
+    const caret = {
+      selectionStart: 0,
+      selectionEnd: 0,
+    };
+    await handleChatInputHistoryKey(dock.current, { ...caret, key: "ArrowUp" });
+    dock.view.presented = false;
+    page.view.presented = true;
+    page.handoff.claim();
+    expect(page.current.chatMessage).toBe("Earlier prompt");
+    expect(chatDraftForPersistence(page.current).chatMessage).toBe(draft);
+    await handleChatInputHistoryKey(page.current, { ...caret, key: "ArrowDown" });
+    expect(page.current.chatMessage).toBe(draft);
+    expect(page.current.chatMentions).toEqual(mentions);
+    expect(dock.current.chatInputRecall).toBeUndefined();
+  });
+
   it.each(["complete", "remove"] as const)(
     "retains pending file custody through handoffs and source disposal (%s)",
-    (outcome) => {
+    async (outcome) => {
       const fixture = home();
       const { context, owner, page } = fixture;
       page.edit("Keep this draft and file");
       const container = document.createElement("div");
+      const inputHandle = createChatAttachmentInputHandle();
       const view = mountSolid(
         (props: { controls: ChatAttachmentControlsProps; showInputs: boolean }) => (
           <>
             <Show when={props.showInputs}>
-              <ChatAttachmentInputs {...props.controls} />
+              <ChatAttachmentInputs {...props.controls} inputHandle={inputHandle} />
             </Show>
             <AttachmentPreview {...props.controls} />
           </>
@@ -263,7 +298,10 @@ describe("cross-region Home composer ownership", () => {
         controls: dock.controller.attachmentInputProps(dock.current),
         showInputs: false,
       });
-      expect(container.querySelector('.chat-attachment-thumb[aria-busy="true"]')).not.toBeNull();
+      await vi.dynamicImportSettled();
+      await waitForSolid(() =>
+        expect(container.querySelector('.chat-attachment-thumb[aria-busy="true"]')).not.toBeNull(),
+      );
 
       dock.view.presented = false;
       page.view.presented = true;
@@ -284,7 +322,8 @@ describe("cross-region Home composer ownership", () => {
         showInputs: false,
       });
       expect(
-        container.querySelector<HTMLElement>(".chat-attachment-loading > span")?.style.transform,
+        container.querySelector<HTMLElement>(".chat-attachment-loading__line > span")?.style
+          .transform,
       ).toBe("scaleX(0.5)");
 
       if (outcome === "remove") {
@@ -575,9 +614,17 @@ describe("staged chat attachment pane handoff", () => {
     };
   }
 
-  function retainedSessions(context: ApplicationContext, ...panes: HTMLElement[]) {
+  function retainedSessions(
+    context: ApplicationContext,
+    pane: ReturnType<typeof createTestChatPane>["pane"],
+  ) {
     const host = document.createElement("div");
-    host.append(...panes);
+    const element = Object.assign(pane.element, {
+      paneId: pane.paneId,
+      discardStagedAttachments: pane.discardStagedAttachments,
+    });
+    host.append(element);
+    disposals.push(registerChatPane(element));
     return new ChatPageRetainedSessions(host, {
       context: () => context,
       presented: () => true,
@@ -687,7 +734,7 @@ describe("staged chat attachment pane handoff", () => {
     expectComposer(remount, source.chatMessage, [image]);
     expect(remount.chatMentions).toEqual(source.chatMentions);
     expect(remount.chatGoalDraftMode).toEqual(source.chatGoalDraftMode);
-    expect(remount.chatError).toBe(CHAT_COMPOSER_DRAFT_STORAGE_ERROR);
+    expect(remount.chatError).toBe(chatComposerDraftStorageError());
     expect(remount.chatComposerFallbackByScope).toEqual(source.chatComposerFallbackByScope);
     expect(getChatAttachmentDataUrl(image)).not.toBeNull();
     discardStateStagedAttachments(remount);

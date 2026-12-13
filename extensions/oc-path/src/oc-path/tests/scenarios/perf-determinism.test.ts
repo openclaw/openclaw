@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { parseMd } from "../../parse.js";
 import { resolveMdOcPath as resolveOcPath } from "../../resolve.js";
@@ -15,15 +16,15 @@ function expectWithinCpuBudget(run: () => void, localCpuBudgetMs: number) {
 
 describe("CPU budgets + determinism", () => {
   it("does not charge off-CPU waits to the synchronous work budget", () => {
-    const waitState = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     expectWithinCpuBudget(() => {
-      Atomics.wait(waitState, 0, 0, 250);
+      // A long Atomics.wait can run allocator cleanup on the measured thread.
+      execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 250)"], { stdio: "ignore" });
     }, 50);
   });
 
   it("resolves 100k OcPaths on parsed AST within a 500 ms CPU budget", () => {
     const raw = `## A\n- a1\n- a2\n## B\n- b1\n- b2\n## C\n- c1: cv\n`;
-    const { ast } = parseMd(raw);
+    const ast = parseMd(raw);
     const path = { file: "X.md", section: "b", item: "b1" };
     expectWithinCpuBudget(() => {
       for (let i = 0; i < 100_000; i++) {
@@ -34,7 +35,7 @@ describe("CPU budgets + determinism", () => {
 
   it("resolveOcPath is non-mutating", () => {
     const raw = `## A\n- a: x\n## B\n- b\n`;
-    const { ast } = parseMd(raw);
+    const ast = parseMd(raw);
     const before = JSON.stringify(ast);
     resolveOcPath(ast, { file: "X.md", section: "a", item: "a", field: "a" });
     resolveOcPath(ast, { file: "X.md", section: "b" });

@@ -5,8 +5,8 @@ import {
   isAcknowledgedAbandonedUpdateRun,
   type UpdateRunRecord,
 } from "../../../src/infra/update-run-record.js";
-import { isReportableUpdateRun } from "../../../src/shared/update-outcome.js";
-import { GatewayRequestError } from "../api/gateway.ts";
+import { isReportableUpdateRun } from "../../../src/shared/update-outcome-classification.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { UpdateHoldResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -73,9 +73,17 @@ export function createApplicationUpdateOverlays(
     updateFailureReportNotice: null,
     updateRun: null,
     updateRunAcknowledged: false,
+    updateRunRestartScheduled: false,
+    updateRunLive: false,
     controlUiRefreshRequired: false,
   };
   let disposed = false;
+  // The restarting phase begins while the old Gateway still serves. Only the connection that
+  // first saw the run before that phase can tell; any later connection, including one that
+  // republishes or refetches earlier progress, cannot. Every disconnect advances the serial,
+  // so a read records its run and connection.
+  let connectionSerial = 0;
+  let lastRead: { runId: string; connection: number; early: boolean } | null = null;
   let activeClient = gateway.snapshot.client;
   let activeHello = gateway.snapshot.hello;
   let connectedSource: NonNullable<typeof activeClient> | null = null;
@@ -87,6 +95,7 @@ export function createApplicationUpdateOverlays(
   const receipts = createUpdateRunReceipts();
   let updateRequestRunning = false;
   let updateRunGeneration = 0;
+  let statusProjectionGeneration = 0;
   let updateHoldInFlight = false;
   let runId: string | null = null;
   let updateHistory: UpdateHistory = { kind: "unknown" };
@@ -186,6 +195,16 @@ export function createApplicationUpdateOverlays(
       updateRunning: updateRequestRunning || snapshot.updateRun?.status === "running" || applying,
       updateReconciliationPending:
         runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running"),
+      updateRunLive:
+        lastRead?.runId === snapshot.updateRun?.runId && lastRead?.connection === connectionSerial,
+    };
+    snapshot = {
+      ...snapshot,
+      updateRunRestartScheduled:
+        snapshot.updateRunLive &&
+        lastRead?.early === true &&
+        snapshot.updateRun?.status === "running" &&
+        snapshot.updateRun.phase === "restarting",
     };
     if (applying) {
       setCurrentFailure(null);
@@ -233,7 +252,7 @@ export function createApplicationUpdateOverlays(
     publish();
   };
 
-  const applyRun = (run: UpdateRunRecord) => {
+  const applyRun = (run: UpdateRunRecord, failure: UpdateFailureTriage | null) => {
     const current = snapshot.updateRun;
     if (current?.runId === run.runId && current.updatedAtMs > run.updatedAtMs) {
       // A status read can still carry independently newer schedule fields.
@@ -246,8 +265,16 @@ export function createApplicationUpdateOverlays(
       invalidateFailureReport();
     }
     runId = run.runId;
+    // Early: the first read preceded the restart phase and every read since used this connection.
+    lastRead = {
+      runId: run.runId,
+      connection: connectionSerial,
+      early:
+        lastRead?.runId === run.runId
+          ? lastRead.early && lastRead.connection === connectionSerial
+          : run.phase !== "restarting",
+    };
     updateAttempt = null;
-    const failure = projectUpdateRunFailure(run);
     setCurrentFailure(failure);
     snapshot = {
       ...snapshot,
@@ -277,7 +304,11 @@ export function createApplicationUpdateOverlays(
         return;
       }
       if (response.run) {
-        applyRun(response.run);
+        const failure = await projectUpdateRunFailure(response.run);
+        if (!isCurrent()) {
+          return;
+        }
+        applyRun(response.run, failure);
         if (response.run.status !== "running") {
           // Refresh the install owner's availability after completion so closing
           // the report cannot re-offer the just-installed target.
@@ -301,10 +332,19 @@ export function createApplicationUpdateOverlays(
     }
   };
 
-  const applyUpdateStatusResponse = (response: UpdateRestartStatusResponse) => {
+  const applyUpdateStatusResponse = async (
+    response: UpdateRestartStatusResponse,
+    isCurrent: () => boolean,
+  ) => {
+    const generation = ++statusProjectionGeneration;
+    const run = response.activeRun ?? response.lastRun;
+    const runFailure = run ? await projectUpdateRunFailure(run) : null;
+    // Newer status or a changed connection/grant can win the cold formatter load.
+    if (generation !== statusProjectionGeneration || !isCurrent()) {
+      return;
+    }
     const { failure, updateStatusBanner, recordedUpdateAttempt, ...status } =
       projectUpdateStatusResponse(response, snapshot);
-    const run = response.activeRun ?? response.lastRun;
     const history = updateAttempt?.history;
     // A failed history read is not an empty baseline. Until a current identity
     // is observed, a status check cannot certify terminal history as this attempt.
@@ -328,7 +368,7 @@ export function createApplicationUpdateOverlays(
         run.runId === snapshot.updateRun.runId ||
         run.createdAtMs >= snapshot.updateRun.createdAtMs)
     ) {
-      applyRun(run);
+      applyRun(run, runFailure);
     } else {
       if (!snapshot.updateRun && !previousOutcome) {
         setCurrentFailure(failure);
@@ -430,8 +470,9 @@ export function createApplicationUpdateOverlays(
     activeHello = next.hello;
     connectedSource = nextConnectedSource;
     if (connectedSourceChanged) {
+      connectionSerial++;
       updateFailureReporter.invalidate();
-      snapshot = { ...snapshot, updateFailureReportBusy: false };
+      snapshot = { ...snapshot, updateFailureReportBusy: false, updateStatusRefreshing: false };
       if (
         updateAttempt?.requestSent &&
         !runId &&

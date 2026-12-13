@@ -1,4 +1,5 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-response.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
@@ -11,7 +12,9 @@ import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
   isSyntheticSourceReplyTurn,
+  resolveClaimedReplyExpectation,
   resolveReplyCompletion,
+  resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
 import {
@@ -26,20 +29,22 @@ import {
   createChildDiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { estimateAggregateUsageCost } from "../../utils/usage-format.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import {
   buildFallbackClearedNotice,
   buildFallbackNotice,
   buildProviderPolicyRetryNotice,
 } from "../fallback-state.js";
-import { stripHeartbeatToken } from "../heartbeat.js";
 import {
   getReplyPayloadMetadata,
   isReplyPayloadStatusNotice,
   isReplyPayloadTerminalContent,
   markReplyPayloadForSourceSuppressionDelivery,
-  retainSilentFinalPayloads,
+  selectAutomationReplyPayloads,
+  setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import {
@@ -59,13 +64,16 @@ import {
 import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { resolveResponseUsageLine } from "./agent-runner-usage-line.js";
+import {
+  resolveAutomationReplyState,
+  retainAutomationReasoningWithFinal,
+} from "./automation-reply-payloads.js";
 import { attachMcpAppChannelAction, attachMcpConnectChannelAction } from "./mcp-channel-actions.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import {
   recordReplyOperationAgentTurn,
   resolveReplyOperationRunState,
 } from "./reply-operation-run-state.js";
-import { getReplyOperationSessionReader } from "./reply-run-registry.state.js";
 import { createReplyToModeFilterForChannel } from "./reply-threading.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import { resolveSourceReplyExpectation } from "./source-reply-delivery-mode.js";
@@ -82,7 +90,6 @@ export async function prepareReplyAgentPayloads(state: {
     blockStreamingEnabled,
     cfg,
     followupRun,
-    isHeartbeat,
     opts,
     replyMediaContext,
     replyOperation,
@@ -121,42 +128,42 @@ export async function prepareReplyAgentPayloads(state: {
     usage,
   } = accounting;
   let { activeSessionEntry } = accounting;
-  const terminalReplyExpectation =
-    followupRun.run.terminalReplyExpectation ??
-    resolveSourceReplyExpectation({
-      ctx: {
-        ...sessionCtx,
-        InboundEventKind: followupRun.currentInboundEventKind,
-        InputProvenance: followupRun.run.inputProvenance,
-      },
-      cfg,
-      isHeartbeat,
-    });
-  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice({
+  const replyPolicy = {
     ...followupRun.run,
+    replyOperation,
+    scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
     config: cfg,
-    terminalReplyExpectation,
+    terminalReplyExpectation:
+      followupRun.run.terminalReplyExpectation ??
+      resolveSourceReplyExpectation({
+        ctx: {
+          ...sessionCtx,
+          InboundEventKind: followupRun.currentInboundEventKind,
+          InputProvenance: followupRun.run.inputProvenance,
+        },
+        cfg,
+        scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
+      }),
     trigger: resolveReplyRunTrigger(context),
-    isHeartbeat,
     currentInboundEventKind: followupRun.currentInboundEventKind,
-  });
+  } satisfies Parameters<typeof shouldDeliverMissingReplyNotice>[0];
+  // A person who steered into this automatic turn turns its optional policy into an owed answer.
+  const terminalReplyExpectation = resolveReplyExpectation(replyPolicy);
+  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice(replyPolicy);
   const backgroundMissingReply =
     !missingReplyNoticeAllowed &&
     (!runResult.meta?.error ||
       (runResult.meta.error.kind === "incomplete_turn" &&
         runResult.meta.error.message.startsWith(MISSING_REPLY_NOTICE_TEXT)));
-  const blocked =
-    runResult.meta?.error?.kind === "hook_block" ||
-    runResult.didSendDeterministicApprovalPrompt === true;
   const replyOperationRunState = resolveReplyOperationRunState(opts);
-  const successfulTerminal =
-    context.execution.status === "ok" &&
-    !blocked &&
-    !runResult.meta?.error &&
-    runResult.meta?.aborted !== true &&
-    !terminalFailurePayload;
-  const authoredSilence =
-    successfulTerminal && runResult.meta?.terminalReply?.disposition === "silent";
+  const {
+    blocked,
+    successfulTerminal,
+    authoredSilence,
+    pendingContinuation,
+    automationNoChange,
+    reasoningPayloadsEnabled,
+  } = resolveAutomationReplyState(context.execution, { opts });
   const strandedFinal =
     successfulTerminal &&
     runResult.meta?.terminalReply?.disposition === "empty" &&
@@ -172,29 +179,9 @@ export async function prepareReplyAgentPayloads(state: {
           operationSessionId: replyOperation.sessionId,
         }
       : undefined;
-  const pendingContinuation =
-    runResult.meta?.yielded === true ||
-    implicitContinuation ||
-    (runResult.meta?.pendingToolCalls?.length ?? 0) > 0;
   if (pendingContinuation && !implicitContinuation) {
     opts?.onPendingContinuation?.();
   }
-  const heartbeatText = isHeartbeat
-    ? (runResult.meta?.finalAssistantRawText ??
-      runResult.meta?.finalAssistantVisibleText ??
-      payloadArray
-        .filter(isReplyPayloadTerminalContent)
-        .map((payload) => payload.text ?? "")
-        .join("\n"))
-    : undefined;
-  // Heartbeat acknowledgments are a host-owned non-outcome, not missing answers.
-  // Require authored text: stripHeartbeatToken also skips genuinely empty input.
-  const heartbeatAcknowledgment =
-    successfulTerminal &&
-    !pendingContinuation &&
-    Boolean(heartbeatText?.trim()) &&
-    stripHeartbeatToken(heartbeatText, { mode: "heartbeat" }).shouldSkip;
-
   const successfulSourceReplyDelivery = hasSuccessfulSourceReplyDelivery({
     blockReplyPipeline,
     hasDirectlySentBlockReply,
@@ -205,9 +192,14 @@ export async function prepareReplyAgentPayloads(state: {
   const committedMessagingToolSourceReplyDelivery =
     hasCommittedSourceReplyDeliveryEvidence(runResult);
   const completedSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
-  const hasLegacyMessagingToolEvidence =
+  // A terminal payload can confirm an earlier progress send as its final answer.
+  // Explicit delivery custody and unfinished/failed turns remain authoritative.
+  const canCompleteFromMessagingToolDuplicate =
     runResult.sourceReplyDeliveryState === undefined &&
-    resolveExplicitFinalSourceReplyDeliveryEvidence(runResult) === undefined;
+    (resolveExplicitFinalSourceReplyDeliveryEvidence(runResult) === undefined ||
+      (successfulTerminal &&
+        !pendingContinuation &&
+        followupRun.run.sourceReplyDeliveryMode !== "message_tool_only"));
   const visibleOutboundDelivery = hasVisibleOutboundDeliveryEvidence(runResult);
   const successfulSideEffectDelivery =
     successfulSourceReplyDelivery ||
@@ -222,22 +214,24 @@ export async function prepareReplyAgentPayloads(state: {
   });
   const sourceReplyDelivery = resolveSourceReplyDelivery(runResult, terminalReplyDelivery);
   let completion = resolveReplyCompletion(
-    terminalReplyExpectation,
-    blocked || heartbeatAcknowledgment
+    resolveClaimedReplyExpectation(terminalReplyExpectation, runResult.meta),
+    blocked
       ? "blocked"
       : authoredSilence
         ? "silent"
         : sourceReplyDelivery !== "missing"
           ? sourceReplyDelivery
-          : pendingContinuation
-            ? "pending"
-            : "empty",
+          : automationNoChange
+            ? "silent"
+            : pendingContinuation
+              ? "pending"
+              : "empty",
   );
   const explicitSilence = completion.outcome === "silent";
   if (replyOperationRunState) {
     replyOperationRunState.replyCompletion = completion;
   }
-  const onDeliveredTerminalDuplicate = hasLegacyMessagingToolEvidence
+  const onDeliveredTerminalDuplicate = canCompleteFromMessagingToolDuplicate
     ? () => {
         if (completion.outcome !== "blocked") {
           completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
@@ -284,6 +278,7 @@ export async function prepareReplyAgentPayloads(state: {
     if (
       !missingReplyNoticeAllowed ||
       authoredSilence ||
+      automationNoChange ||
       !sessionKey ||
       !storePath ||
       followupRun.strandedReplyRetry !== true ||
@@ -304,13 +299,13 @@ export async function prepareReplyAgentPayloads(state: {
     // always gets a diagnostic, even when the retry produced no final text.
     const recovery = resolveStrandedReplyRecovery({
       base: followupRun,
+      replyOperation,
       payloads: [],
       finalText: "",
       terminalReply: runResult.meta?.terminalReply,
       sourceReplyDeliveryMode: sourceReplyPolicy.sourceReplyDeliveryMode,
       sendPolicyDenied: sourceReplyPolicy.sendPolicyDenied,
       successfulSourceReplyDelivery: completedSourceReplyDelivery,
-      isHeartbeat,
       isRoomEvent: false,
     });
     return recovery.kind === "diagnostic" ? recovery.payload : undefined;
@@ -318,7 +313,12 @@ export async function prepareReplyAgentPayloads(state: {
   if (sourceReplyDelivery === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
-  const currentMessageId = sessionCtx.MessageSidFull ?? sessionCtx.MessageSid;
+  // WebChat links resolve against saved transcript entries, not RPC run IDs.
+  const recorder = followupRun.userTurnTranscriptRecorder;
+  const currentMessageId =
+    isInternalMessageChannel(replyToChannel) && recorder
+      ? recorder.getAdmissionReceipt()?.entryId
+      : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
   // A terminal fallback is built separately after normal payload filtering.
   // Share this state across deliverable lanes so replyToMode=first still threads
   // at most one visible payload without hidden reasoning/commentary consuming it.
@@ -326,7 +326,7 @@ export async function prepareReplyAgentPayloads(state: {
   const isGeneratedToolWarning = (payload: ReplyPayload) =>
     getReplyPayloadMetadata(payload)?.toolErrorWarning !== undefined;
   const isPayloadLaneEnabled = (payload: ReplyPayload) =>
-    (payload.isReasoning !== true || opts?.reasoningPayloadsEnabled === true) &&
+    (payload.isReasoning !== true || reasoningPayloadsEnabled) &&
     (payload.isCommentary !== true || opts?.commentaryPayloadsEnabled === true);
   const applyFinalReplyToMode = (payload: ReplyPayload) => {
     const laneEnabled = isPayloadLaneEnabled(payload);
@@ -342,7 +342,6 @@ export async function prepareReplyAgentPayloads(state: {
       config: cfg,
       payloads,
       conversationContext: sessionCtx.agentText ?? sessionCtx.BodyForAgent,
-      isHeartbeat,
       silentExpected: followupRun.run.silentExpected,
       blockStreamingEnabled,
       blockReplyPipeline,
@@ -381,7 +380,6 @@ export async function prepareReplyAgentPayloads(state: {
       return undefined;
     }
     if (!replyOperation.result) {
-      replyOperation.retainFailureUntilComplete();
       replyOperation.fail(
         "run_failed",
         new Error(
@@ -398,9 +396,7 @@ export async function prepareReplyAgentPayloads(state: {
     return returnWithQueuedFollowupDrain(preparedPayload);
   };
   const recordMissingReply = () => {
-    const emptyHeartbeat = isHeartbeat && completion.outcome === "empty";
-    if ((completion.outcome === "missing" || emptyHeartbeat) && !replyOperation.result) {
-      replyOperation.retainFailureUntilComplete();
+    if (completion.outcome === "missing" && !replyOperation.result) {
       replyOperation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
       recordReplyOperationAgentTurn(followupRun.replyOperationRunStates, replyOperation, {
         kind: "settled",
@@ -431,7 +427,7 @@ export async function prepareReplyAgentPayloads(state: {
     followupRun.currentInboundEventKind !== "room_event" &&
     !isSyntheticSourceReplyTurn({
       inputProvenance: followupRun.run.inputProvenance,
-      isHeartbeat,
+      scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
     }) &&
     context.execution.status === "ok" &&
     runResult.meta?.aborted !== true &&
@@ -448,7 +444,9 @@ export async function prepareReplyAgentPayloads(state: {
       ? normalizeChatType(sessionCtx.ChatType)
       : undefined;
   const shouldDeliverFallbackNotice =
-    fallbackNoticeChatType !== "group" && fallbackNoticeChatType !== "channel";
+    fallbackNoticeChatType !== "group" &&
+    fallbackNoticeChatType !== "channel" &&
+    followupRun.providerFailureAudience !== "member";
   let fallbackNoticeText: string | null = successfulProviderPolicyRetry
     ? buildProviderPolicyRetryNotice({
         provider: successfulProviderPolicyRetry.provider,
@@ -461,6 +459,7 @@ export async function prepareReplyAgentPayloads(state: {
     selectedModel,
     activeProvider: sessionModel.provider,
     activeModel: sessionModel.model,
+    requestedFastMode: runResult.meta.agentMeta?.requestedFastMode,
   };
   if (fallbackNoticeChanged && fallbackTransition.fallbackTransitioned) {
     emitAgentEvent({
@@ -504,10 +503,16 @@ export async function prepareReplyAgentPayloads(state: {
   }
   const fallbackNoticePayloads: ReplyPayload[] = fallbackNoticeText
     ? [
-        markReplyPayloadForSourceSuppressionDelivery({
-          text: fallbackNoticeText,
-          isFallbackNotice: true,
-        }),
+        setReplyPayloadMetadata(
+          markReplyPayloadForSourceSuppressionDelivery({
+            text: fallbackNoticeText,
+            isFallbackNotice: true,
+          }),
+          !providerPolicyRetrySucceeded &&
+            runResult.meta.modelFallbackTranscriptToModel === fallbackTransition.activeModelRef
+            ? { modelFallbackNotice: true }
+            : {},
+        ),
       ]
     : [];
 
@@ -518,12 +523,9 @@ export async function prepareReplyAgentPayloads(state: {
       promptTokens,
       usage,
     });
-    const costUsd = estimateAggregateUsageCost({
+    const costUsd = await estimateAggregateUsageCostAsync({
       usage: diagnosticUsage,
-      provider: providerUsed,
-      model: modelUsed,
-      config: cfg,
-      agentDir: followupRun.run.agentDir,
+      prepareCost: async () => (await accounting.preparePricing()).resolve(providerUsed, modelUsed),
     });
     emitTrustedDiagnosticEvent({
       type: "model.usage",
@@ -559,10 +561,15 @@ export async function prepareReplyAgentPayloads(state: {
     }
   }
 
-  const quietFinal = authoredSilence || heartbeatAcknowledgment;
-  const sourcePayloads = quietFinal ? retainSilentFinalPayloads(payloadArray) : payloadArray;
+  // An authored NO_REPLY or no-change ending is no answer to a person who is owed one.
+  const quietFinal = (authoredSilence || automationNoChange) && completion.outcome !== "missing";
+  const sourcePayloads = selectAutomationReplyPayloads(
+    payloadArray,
+    automationNoChange,
+    quietFinal,
+  );
   if (
-    ((explicitSilence || heartbeatAcknowledgment) && sourcePayloads.length === 0) ||
+    (quietFinal && sourcePayloads.length === 0) ||
     (!strandedFinal &&
       completion.outcome !== "delivered" &&
       payloadArray.length === 0 &&
@@ -580,6 +587,9 @@ export async function prepareReplyAgentPayloads(state: {
       : sourcePayloads
   ).filter(isPayloadLaneEnabled);
   let replyPayloads = await buildFinalPayloads(payloadCandidates);
+  if (context.execution.automation) {
+    replyPayloads = retainAutomationReasoningWithFinal(replyPayloads);
+  }
   if (sourceReplyDelivery !== "delivered" && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
@@ -653,22 +663,33 @@ export async function prepareReplyAgentPayloads(state: {
   }
 
   const successfulCronAdds = runResult.successfulCronAdds ?? 0;
+  // The built-in harness omits its summary when no tools ran. Other harnesses may
+  // not report tool use. A winning fallback may omit earlier calendar or shell calls.
+  const checkCompletion =
+    fallbackAttempts.length === 0 &&
+    runResult.meta?.executionTrace?.fallbackUsed !== true &&
+    runResult.meta?.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
+    runResult.successfulCronAdds === 0 &&
+    (runResult.meta.toolSummary === undefined || runResult.meta.toolSummary.calls === 0);
   const hasReminderCommitment = replyPayloads.some(
     (payload) =>
       !payload.isError &&
       !isReplyPayloadStatusNotice(payload) &&
       typeof payload.text === "string" &&
-      hasUnbackedReminderCommitment(payload.text),
+      hasUnbackedReminderCommitment(payload.text, checkCompletion),
   );
   // Suppress the guard note when an existing cron job (created in a prior
-  // turn) already covers the commitment — avoids false positives (#32228).
+  // turn) already covers the commitment — avoids false positives.
   const coveredByExistingCron =
     hasReminderCommitment && successfulCronAdds === 0
       ? await hasSessionRelatedCronJobs(sessionKey)
       : false;
   const guardedReplyPayloads =
     hasReminderCommitment && successfulCronAdds === 0 && !coveredByExistingCron
-      ? appendUnscheduledReminderNote(replyPayloads)
+      ? appendUnscheduledReminderNote(
+          replyPayloads,
+          checkCompletion && coveredByExistingCron === false,
+        )
       : replyPayloads;
 
   const statusPayload = guardedReplyPayloads.find(
@@ -686,9 +707,9 @@ export async function prepareReplyAgentPayloads(state: {
   const responseUsageSessionRaw =
     activeSessionEntry?.responseUsage ??
     (sessionKey ? activeSessionStore?.[sessionKey]?.responseUsage : undefined);
-  const responseUsageLine = resolveResponseUsageLine({
+  const responseUsageLine = await resolveResponseUsageLine({
+    preparePricing: accounting.preparePricing,
     config: cfg,
-    agentDir: followupRun.run.agentDir,
     sessionRaw: responseUsageSessionRaw,
     channel: replyToChannel,
     usage,

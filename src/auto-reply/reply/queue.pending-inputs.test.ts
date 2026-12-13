@@ -12,30 +12,39 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import * as pendingInputs from "../../config/sessions/session-accessor.pending-inputs.js";
+import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   createUserTurnTranscriptRecorder,
-  type PersistedUserTurnMessage,
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
-import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesForTest,
+  closeOpenClawAgentDatabasesAsync,
+} from "../../state/openclaw-agent-db.js";
 import { executeAgentTurn } from "./agent-runner-execution.js";
+import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
 import {
   admitFollowupRunLifecycle,
   enqueueFollowupRun,
-  FollowupRunDeferredError,
   scheduleFollowupDrain,
   type FollowupRun,
 } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
-import { createReplyOperation } from "./reply-run-registry.js";
 import { createTypingController } from "./typing.js";
 
 vi.mock("./agent-runner-execution.js", () => ({ executeAgentTurn: vi.fn() }));
+// mock-isolation: Exercise real input custody with controlled maintenance failures, without loading provider compaction.
+vi.mock("./agent-runner-memory.js", () => ({
+  runMemoryFlushIfNeeded: vi.fn(),
+}));
 
 const fault = useSqliteWorkerFault([
   {
@@ -61,14 +70,16 @@ describe("followup queue durable input consumption", () => {
     setRuntimeConfigSnapshot(config);
     sessionKey = `agent:main:queue-pending-${++caseSequence}`;
     vi.mocked(executeAgentTurn).mockReset();
+    vi.mocked(runMemoryFlushIfNeeded).mockReset();
     await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1 });
   });
 
-  afterEach(() => {
-    clearFollowupQueue(sessionKey);
+  afterEach(async () => {
+    clearFollowupQueue(sessionKey, "reset");
     for (const recorder of recorders.splice(0)) {
-      recorder.finishPendingInput?.("interrupted");
+      recorder.finishPendingInput?.("interrupted", "failed");
     }
+    await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     clearRuntimeConfigSnapshot();
   });
@@ -119,9 +130,6 @@ describe("followup queue durable input consumption", () => {
       try {
         await consume(run, calls.length - 1);
       } catch (error) {
-        if (error instanceof FollowupRunDeferredError) {
-          throw error;
-        }
         failures.push(error);
       }
     });
@@ -143,6 +151,130 @@ describe("followup queue durable input consumption", () => {
     [await createStagedRun("first"), await createStagedRun("second")] as const;
   const collected = (...texts: string[]) =>
     `[Queued messages while agent was busy]\n\n${texts.map((text, i) => `---\nQueued #${i + 1}\n${text}`).join("\n\n")}`;
+
+  it("rejects a different run ID when reattaching a relinquished native queued input", async () => {
+    const message = {
+      role: "user",
+      content: "Retain the original accepted native run identity.",
+      idempotencyKey: "native-run-identity:user",
+      timestamp: 1,
+    } satisfies PersistedUserTurnMessage;
+    const receipts: pendingInputs.SessionPendingInputReceipt[] = [];
+    try {
+      const original = await pendingInputs.stageSessionPendingInput(scope(), {
+        runId: "native-original",
+        message,
+        assertCurrent() {},
+      });
+      assert(original, "Expected the original native receipt");
+      receipts.push(original);
+      original.relinquish();
+      await original.settled?.();
+      await expect(
+        pendingInputs
+          .stageSessionPendingInput(scope(), {
+            runId: "native-different",
+            message,
+            reattachInputId: original.inputId,
+            assertCurrent() {},
+          })
+          .then((receipt) => {
+            if (receipt) {
+              receipts.push(receipt);
+            }
+            return receipt;
+          }),
+      ).rejects.toThrow("Pending input idempotency key conflicts with the accepted input");
+      await expect(
+        pendingInputs.stageSessionPendingInput(scope(), {
+          runId: "native-original",
+          message,
+          reattachInputId: "another-queued-input",
+          assertCurrent() {},
+        }),
+      ).rejects.toThrow("Pending input ownership ended");
+      expect((await pending()).items).toMatchObject([
+        { runId: "native-original", state: "queued", message },
+      ]);
+      expect((await readSessionQueuedInputPage(scope())).rows).toMatchObject([
+        { run_id: "native-original", state: "queued" },
+      ]);
+      expect(await loadMessages()).toEqual([]);
+    } finally {
+      for (const receipt of receipts) {
+        if (receipt.state === "consumed") {
+          receipt.release();
+        } else {
+          receipt.relinquish();
+        }
+        await receipt.settled?.();
+      }
+    }
+  });
+
+  it("admits one native owner when authorized retries race to reattach a relinquished queued input", async () => {
+    const runId = "native-reattach-race";
+    const message = {
+      role: "user",
+      content: "Execute the accepted native input exactly once.",
+      idempotencyKey: `${runId}:user`,
+      timestamp: 1,
+    } satisfies PersistedUserTurnMessage;
+    const receipts: pendingInputs.SessionPendingInputReceipt[] = [];
+    try {
+      const original = await pendingInputs.stageSessionPendingInput(scope(), {
+        runId,
+        message,
+        assertCurrent() {},
+      });
+      assert(original, "Expected the original native receipt");
+      receipts.push(original);
+      original.relinquish();
+      await original.settled?.();
+      const attempts = await Promise.allSettled(
+        [scope(), scope()].map((target) =>
+          pendingInputs.stageSessionPendingInput(target, {
+            runId,
+            message,
+            reattachInputId: original.inputId,
+            assertCurrent() {},
+          }),
+        ),
+      );
+      const admitted = attempts.flatMap((result) =>
+        result.status === "fulfilled" && result.value ? [result.value] : [],
+      );
+      receipts.push(...admitted);
+      const refused = attempts.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      expect(admitted).toHaveLength(1);
+      expect(refused).toHaveLength(1);
+      expect(refused[0]).toMatchObject({
+        message: expect.stringMatching(/already admitted|already has a live owner/u),
+      });
+      const winner = admitted[0];
+      assert(winner, "Expected one native reattachment owner");
+      const execute = vi.fn(async () => appendTranscriptMessage(scope(), { message }));
+      await winner.run(execute);
+      expect(execute).toHaveBeenCalledOnce();
+      winner.release();
+      await winner.settled?.();
+      const messages = await loadMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages).toMatchObject([{ message }]);
+      expect((await pending()).items).toEqual([]);
+    } finally {
+      for (const receipt of receipts) {
+        if (receipt.state === "consumed") {
+          receipt.release();
+        } else {
+          receipt.relinquish();
+        }
+        await receipt.settled?.();
+      }
+    }
+  });
 
   it("preserves the committed prefix when a native batch falls back after a later source write fails", async () => {
     const [first, second] = await pair();
@@ -192,9 +324,7 @@ describe("followup queue durable input consumption", () => {
     };
     enqueue(staged.run, unstaged);
     const calls = await drain();
-    expect(calls.map((run) => run.prompt)).toEqual(
-      ["staged approved", "unstaged runtime body"].map((text) => collected(text)),
-    );
+    expect(calls.map((run) => run.prompt)).toEqual(["staged approved", "unstaged runtime body"]);
     expect(calls[1]?.transcriptPrompt).toContain("unstaged transcript body");
   });
 
@@ -223,7 +353,12 @@ describe("followup queue durable input consumption", () => {
         assert(observeRelease, "followup execution must own root admission");
         observeRelease(drainReleased.resolve);
         calls.push(run);
-        const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+        const operation = createReplyOperation({
+          sessionKey,
+          sessionId,
+          resetTriggered: false,
+          mailboxClaim: run.controllerClaim ?? run.controllerInput!.claim,
+        });
         const typing = createTypingController({});
         try {
           pendingTotals.push((await pending()).total);
@@ -247,7 +382,6 @@ describe("followup queue durable input consumption", () => {
                 kind: "detached",
                 current: () => undefined,
                 publish: () => {},
-                adopt: () => {},
               },
               sendPolicy: "allow",
               preflightCompactionApplied: false,
@@ -283,7 +417,7 @@ describe("followup queue durable input consumption", () => {
     },
   );
 
-  it("retains elided and retried overflow sources until their summary commits", async () => {
+  it("retains every overflow source until the combined turn commits", async () => {
     const sources = await Promise.all(["first", "second", "third"].map(createStagedRun));
     const settings = { mode: "followup", debounceMs: 0, cap: 1, dropPolicy: "summarize" } as const;
     for (const source of sources) {
@@ -291,21 +425,40 @@ describe("followup queue durable input consumption", () => {
       expect(enqueueFollowupRun(sessionKey, source.run, settings)).toBe(true);
     }
     const pendingRunIds: string[][] = [];
-    const calls = await drain(async (run, index) => {
-      if (index === 0) {
-        throw new FollowupRunDeferredError();
+    const calls: FollowupRun[] = [];
+    const failures: unknown[] = [];
+    scheduleFollowupDrain(sessionKey, async (run) => {
+      calls.push(run);
+      try {
+        await admitFollowupRunLifecycle(run);
+        await persistQueuedRun(run);
+        pendingRunIds.push((await pending()).items.map((input) => input.runId));
+      } catch (error) {
+        failures.push(error);
       }
-      await admitFollowupRunLifecycle(run);
-      await persistQueuedRun(run);
-      pendingRunIds.push((await pending()).items.map((input) => input.runId));
     });
-    expect(calls).toHaveLength(3);
-    expect(calls[1]?.prompt).toBe(
-      "[Queue overflow] Dropped 2 messages due to cap.\nSummary:\n- second approved",
+    // Durable append owns real worker I/O; a polling deadline is not its receipt.
+    await Promise.all(sources.map(({ run }) => run.controllerInput!.settlement.promise));
+    await Promise.all(
+      sources.flatMap(({ run }) => {
+        const claim = run.controllerInput!.claim;
+        return claim ? [claim.settlement.promise] : [];
+      }),
+    );
+    expect(getExistingFollowupQueue(sessionKey)).toBeUndefined();
+    expect(failures).toEqual([]);
+    expect(calls).toHaveLength(2);
+    // Each overflowed source reaches the model with its approved text, not a summary line.
+    expect(calls[0]?.prompt).toMatch(
+      /^\[Queued messages while agent was busy\]\n\n---\nQueued #1[^\n]*\nfirst approved\n\n---\nQueued #2[^\n]*\nsecond approved$/,
+    );
+    expect(calls[0]?.prompt).not.toContain("private summary");
+    expect(calls[0]?.currentInboundContext?.text).toMatch(
+      /first runtime context[\s\S]*second runtime context/,
     );
     expect(pendingRunIds).toEqual([["third"], []]);
     expect(await loadMessages()).toMatchObject([
-      { message: { content: calls[1]?.prompt } },
+      { message: { content: expect.stringMatching(/first approved[\s\S]*second approved/) } },
       { message: { content: "third approved" } },
     ]);
     expectWrites(...sources);

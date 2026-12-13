@@ -250,7 +250,7 @@ export function createInstalledPluginOwnershipResolver(
     pluginId: string,
   ): Result<
     | InstalledPluginLifecycleOwnership
-    | { kind: "discovered"; pluginIds: [string]; installOwner?: never },
+    | { kind: "discovered"; pluginIds: string[]; installOwner?: never },
     string
   > {
     const target = targets.get(pluginId);
@@ -258,14 +258,34 @@ export function createInstalledPluginOwnershipResolver(
     // Bundled selection can shadow an install record; path and owner claims stay strict.
     if (
       target &&
-      !isInstalledPluginIndexInstallOwnerAmbiguous(target) &&
       !resolveInstalledPluginIndexInstallOwner(target) &&
-      (target.origin === "bundled" || !Object.hasOwn(index.installRecords, pluginId)) &&
       !Object.values(index.installRecords).some((record) =>
         matchesPluginRoot(record, target.rootDir),
       )
     ) {
-      return { ok: true, value: { kind: "discovered", pluginIds: [pluginId] } };
+      const packageJson = target.packageJson;
+      const entries = packageJson
+        ? [...targets.values()].filter(
+            (entry) =>
+              entry.rootDir === target.rootDir && entry.packageJson?.path === packageJson.path,
+          )
+        : [target];
+      if (
+        entries.every(
+          (entry) =>
+            !isInstalledPluginIndexInstallOwnerAmbiguous(entry) &&
+            !resolveInstalledPluginIndexInstallOwner(entry) &&
+            (entry.origin === "bundled" || !Object.hasOwn(index.installRecords, entry.pluginId)),
+        )
+      ) {
+        return {
+          ok: true,
+          value: {
+            kind: "discovered",
+            pluginIds: entries.map((entry) => entry.pluginId).toSorted(),
+          },
+        };
+      }
     }
     return resolveLifecycle(pluginId);
   }

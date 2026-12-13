@@ -1,49 +1,48 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
-import * as gatewayRelayTransport from "./gateway-relay.ts";
-import * as googleLiveTransport from "./google-live.ts";
+import { GatewayRelayRealtimeTalkTransport } from "./gateway-relay.ts";
+import { GoogleLiveRealtimeTalkTransport } from "./google-live.ts";
 import { useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
-import { createRealtimeTalkEventEmitter } from "./shared.ts";
-import type { RealtimeTalkTransport, RealtimeTalkTransportContext } from "./shared.ts";
-import * as webRtcTransport from "./webrtc.ts";
+import { createGatewayRelaySession } from "./session.test-support.ts";
+import { RealtimeTalkSession, switchActiveRealtimeTalkCameras } from "./session.ts";
+import type { RealtimeTalkTransport } from "./shared.ts";
+import { WebRtcSdpRealtimeTalkTransport } from "./webrtc.ts";
 
-const googleStart = vi.fn(async () => "ready" as const);
 const googleStop = vi.fn();
 const relayStart = vi.fn(async () => "ready" as const);
-const relayStop = vi.fn();
 const webRtcStart = vi.fn(async () => "ready" as const);
-const webRtcStop = vi.fn();
-const googleSetVideoEnabled = vi.fn(async () => undefined);
 const webRtcSetVideoEnabled = vi.fn(async () => undefined);
-const googleSwitchCamera = vi.fn(async () => undefined);
 const webRtcSwitchCamera = vi.fn(async () => undefined);
 
-import { RealtimeTalkSession, switchActiveRealtimeTalkCameras } from "./session.ts";
+vi.mock("./google-live.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./google-live.ts")>()),
+  GoogleLiveRealtimeTalkTransport: vi.fn(function (): RealtimeTalkTransport {
+    return { start: async () => "ready", stop: googleStop };
+  }),
+}));
+vi.mock("./gateway-relay.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-relay.ts")>()),
+  GatewayRelayRealtimeTalkTransport: vi.fn(function (): RealtimeTalkTransport {
+    return { start: relayStart, stop: vi.fn() };
+  }),
+}));
+vi.mock("./webrtc.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./webrtc.ts")>()),
+  WebRtcSdpRealtimeTalkTransport: vi.fn(function (): RealtimeTalkTransport {
+    return {
+      start: webRtcStart,
+      stop: vi.fn(),
+      setVideoEnabled: webRtcSetVideoEnabled,
+      switchCamera: webRtcSwitchCamera,
+    };
+  }),
+}));
 
-type MockTransport = RealtimeTalkTransport & { ctx: RealtimeTalkTransportContext };
-
-const googleInstances: MockTransport[] = [];
-const relayInstances: MockTransport[] = [];
-const webRtcInstances: MockTransport[] = [];
 const requestTimeoutOptions = { timeoutMs: 30_000 };
 
 function createWebRtcSession(voiceSessionId = "voice-1") {
   return { provider: "openai", transport: "webrtc", voiceSessionId, clientSecret: "secret" };
-}
-
-function createRelaySession(provider = "example", relaySessionId = "relay-1") {
-  return {
-    provider,
-    transport: "gateway-relay",
-    relaySessionId,
-    audio: {
-      inputEncoding: "pcm16",
-      inputSampleRateHz: 24000,
-      outputEncoding: "pcm16",
-      outputSampleRateHz: 24000,
-    },
-  };
 }
 
 function videoCatalog(supportsVideoFrames = true) {
@@ -70,67 +69,11 @@ function called(request: { mock: { calls: [string, ...unknown[]][] } }, method: 
   return request.mock.calls.some(([name]) => name === method);
 }
 
-function transportContext(transport: object | undefined): RealtimeTalkTransportContext {
-  if (!transport) {
-    throw new Error("Expected realtime transport instance");
-  }
-  return (transport as { ctx: RealtimeTalkTransportContext }).ctx;
-}
-
 useRealtimeTalkMicrophoneFixture();
 
 describe("RealtimeTalkSession", () => {
   beforeEach(() => {
-    googleStart.mockClear();
-    googleStop.mockClear();
-    relayStart.mockClear();
-    relayStop.mockClear();
-    webRtcStart.mockClear();
-    webRtcStop.mockClear();
-    googleSetVideoEnabled.mockClear();
-    webRtcSetVideoEnabled.mockClear();
-    googleSwitchCamera.mockClear();
-    webRtcSwitchCamera.mockClear();
-    googleInstances.length = 0;
-    relayInstances.length = 0;
-    webRtcInstances.length = 0;
-    vi.spyOn(googleLiveTransport, "GoogleLiveRealtimeTalkTransport").mockImplementation(
-      function (_session, ctx) {
-        const transport: MockTransport = {
-          ctx,
-          start: googleStart,
-          stop: googleStop,
-          setVideoEnabled: googleSetVideoEnabled,
-          switchCamera: googleSwitchCamera,
-        };
-        googleInstances.push(transport);
-        return transport as unknown as googleLiveTransport.GoogleLiveRealtimeTalkTransport;
-      },
-    );
-    vi.spyOn(gatewayRelayTransport, "GatewayRelayRealtimeTalkTransport").mockImplementation(
-      function (_session, ctx) {
-        const transport: MockTransport = { ctx, start: relayStart, stop: relayStop };
-        relayInstances.push(transport);
-        return transport as unknown as gatewayRelayTransport.GatewayRelayRealtimeTalkTransport;
-      },
-    );
-    vi.spyOn(webRtcTransport, "WebRtcSdpRealtimeTalkTransport").mockImplementation(
-      function (_session, ctx) {
-        const transport: MockTransport = {
-          ctx,
-          start: webRtcStart,
-          stop: webRtcStop,
-          setVideoEnabled: webRtcSetVideoEnabled,
-          switchCamera: webRtcSwitchCamera,
-        };
-        webRtcInstances.push(transport);
-        return transport as unknown as webRtcTransport.WebRtcSdpRealtimeTalkTransport;
-      },
-    );
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
+    vi.clearAllMocks();
   });
 
   it.each(["webrtc", "gateway-relay"] as const)(
@@ -186,15 +129,10 @@ describe("RealtimeTalkSession", () => {
     const onStatus = vi.fn();
     const session = sessionFor(request, { onStatus });
     await session.start();
-    const ctx = transportContext(googleInstances[0]);
-    const emit = createRealtimeTalkEventEmitter(ctx, {
-      provider: "test",
-      transport: "webrtc",
-      clientSecret: "test-session",
-    });
+    const ctx = vi.mocked(GoogleLiveRealtimeTalkTransport).mock.calls[0]![1];
     ctx.callbacks.onTranscript?.({ role: "user", text: "Keep this utterance", final: true });
     ctx.callbacks.onStatus?.("error", "Microphone disconnected");
-    emit({ type: "session.closed", final: true });
+    ctx.callbacks.onTalkEvent?.({ type: "session.closed" });
     expect(googleStop).toHaveBeenCalledOnce();
     expect(onStatus).toHaveBeenLastCalledWith("error", "Microphone disconnected");
     expect(request.mock.calls.filter(([method]) => method === "talk.client.close")).toEqual([]);
@@ -207,14 +145,14 @@ describe("RealtimeTalkSession", () => {
       ),
     );
     await session.start();
-    emit({ type: "session.closed", final: true });
+    ctx.callbacks.onTalkEvent?.({ type: "session.closed" });
     expect(googleStop).toHaveBeenCalledOnce();
     expect(request.mock.calls.filter(([method]) => method === "talk.client.close")).toHaveLength(1);
     void session.stop();
   });
 
   it("closes a Gateway relay allocated after the session stops", async () => {
-    const create = createDeferred<ReturnType<typeof createRelaySession>>();
+    const create = createDeferred<ReturnType<typeof createGatewayRelaySession>>();
     const request = vi.fn((method: string) => {
       if (method === "talk.client.create") {
         return create.promise;
@@ -235,7 +173,7 @@ describe("RealtimeTalkSession", () => {
       ),
     );
     void session.stop();
-    create.resolve(createRelaySession("openai", "relay-stale"));
+    create.resolve(createGatewayRelaySession("openai", "relay-stale"));
     await starting;
 
     expect(request).toHaveBeenCalledWith(
@@ -243,7 +181,7 @@ describe("RealtimeTalkSession", () => {
       { sessionId: "relay-stale" },
       { timeoutMs: 30_000 },
     );
-    expect(relayInstances).toHaveLength(0);
+    expect(GatewayRelayRealtimeTalkTransport).not.toHaveBeenCalled();
   });
 
   it("closes a superseded client-owned allocation without replacing the active call", async () => {
@@ -290,7 +228,7 @@ describe("RealtimeTalkSession", () => {
         },
       ),
     );
-    expect(webRtcInstances).toHaveLength(1);
+    expect(WebRtcSdpRealtimeTalkTransport).toHaveBeenCalledOnce();
     expect(webRtcStart).toHaveBeenCalledTimes(1);
     void session.stop();
   });
@@ -303,18 +241,16 @@ describe("RealtimeTalkSession", () => {
       if (method === "talk.client.create") {
         throw new Error("browser session unavailable");
       }
+      if (method === "talk.config") {
+        return { config: { talk: { realtime: { transport: "gateway-relay" } } } };
+      }
       if (method === "talk.session.create") {
-        return createRelaySession("openai");
+        return createGatewayRelaySession("openai");
       }
       throw new Error(`Unexpected request: ${method}`);
     });
     const onVideoCapability = vi.fn();
-    const session = new RealtimeTalkSession(
-      { request } as never,
-      "main",
-      { onVideoCapability },
-      { provider: "openai", transport: "gateway-relay" },
-    );
+    const session = new RealtimeTalkSession({ request } as never, "main", { onVideoCapability });
 
     await session.start();
 
@@ -323,18 +259,15 @@ describe("RealtimeTalkSession", () => {
       "talk.client.create",
       {
         sessionKey: "main",
-        provider: "openai",
-        transport: "gateway-relay",
         capabilities: ["voice-transcript", "voice-selection", "camera-frame"],
       },
       requestTimeoutOptions,
     );
     expect(request).toHaveBeenNthCalledWith(
-      3,
+      4,
       "talk.session.create",
       {
         sessionKey: "main",
-        provider: "openai",
         transport: "gateway-relay",
         mode: "realtime",
         brain: "agent-consult",
@@ -344,24 +277,19 @@ describe("RealtimeTalkSession", () => {
     );
     expect(onVideoCapability).toHaveBeenCalledOnce();
     expect(onVideoCapability).toHaveBeenCalledWith(false);
-    expect(relayInstances).toHaveLength(1);
+    expect(GatewayRelayRealtimeTalkTransport).toHaveBeenCalledOnce();
   });
 
-  it("passes launch options to client-owned realtime session creation", async () => {
+  it("passes voice-change options and camera choice to client-owned realtime session creation", async () => {
     const request = vi.fn(async () => createWebRtcSession());
     const session = new RealtimeTalkSession(
       { request } as never,
       "main",
       {},
       {
-        provider: "openai",
-        model: "gpt-realtime-2",
         voice: "marin",
+        voiceChangeId: "voice-change-1",
         transport: "webrtc",
-        vadThreshold: 0.45,
-        silenceDurationMs: 650,
-        prefixPaddingMs: 250,
-        reasoningEffort: "low",
       },
       { inputDeviceId: "usb-mic", videoDeviceId: "desk-camera" },
     );
@@ -372,19 +300,14 @@ describe("RealtimeTalkSession", () => {
       "talk.client.create",
       {
         sessionKey: "main",
-        provider: "openai",
-        model: "gpt-realtime-2",
         voice: "marin",
+        voiceChangeId: "voice-change-1",
         transport: "webrtc",
-        vadThreshold: 0.45,
-        silenceDurationMs: 650,
-        prefixPaddingMs: 250,
-        reasoningEffort: "low",
         capabilities: ["voice-transcript", "voice-selection"],
       },
       requestTimeoutOptions,
     );
-    expect(transportContext(webRtcInstances[0])).toEqual(
+    expect(vi.mocked(WebRtcSdpRealtimeTalkTransport).mock.calls[0]![1]).toEqual(
       expect.objectContaining({ videoDeviceId: "desk-camera" }),
     );
   });
@@ -412,7 +335,7 @@ describe("RealtimeTalkSession", () => {
       requestTimeoutOptions,
     );
     expect(onVideoCapability).toHaveBeenCalledWith(true);
-    expect(transportContext(webRtcInstances[0])).toEqual(
+    expect(vi.mocked(WebRtcSdpRealtimeTalkTransport).mock.calls[0]![1]).toEqual(
       expect.not.objectContaining({ videoEnabled: expect.anything() }),
     );
 
@@ -517,7 +440,7 @@ describe("RealtimeTalkSession", () => {
       ],
       ["talk.config", {}, requestTimeoutOptions],
     ]);
-    expect(relayInstances).toHaveLength(0);
+    expect(GatewayRelayRealtimeTalkTransport).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -532,7 +455,7 @@ describe("RealtimeTalkSession", () => {
         return { config };
       }
       if (method === "talk.session.create") {
-        return createRelaySession();
+        return createGatewayRelaySession("example");
       }
       throw new Error(`Unexpected request: ${method}`);
     });
@@ -552,7 +475,7 @@ describe("RealtimeTalkSession", () => {
       },
       requestTimeoutOptions,
     );
-    expect(relayInstances).toHaveLength(1);
+    expect(GatewayRelayRealtimeTalkTransport).toHaveBeenCalledOnce();
     expect(relayStart).toHaveBeenCalledTimes(1);
   });
 
@@ -590,12 +513,7 @@ describe("RealtimeTalkSession", () => {
         }
         return { ok: true };
       });
-      const session = new RealtimeTalkSession(
-        { request } as never,
-        "main",
-        {},
-        pendingMethod === "talk.client.create" ? { transport: "gateway-relay" } : {},
-      );
+      const session = new RealtimeTalkSession({ request } as never, "main");
       const starting = session.start().then(
         () => undefined,
         (error: unknown) => error,

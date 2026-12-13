@@ -39,6 +39,7 @@ import type {
   CliBackendLiveSessionHandle,
 } from "../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import type { PluginHookBeforeAgentRunEvent } from "../plugins/hook-types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
@@ -48,11 +49,10 @@ import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import * as sleepModule from "../utils/sleep.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
-import { createTestAdmittedRunContext } from "./admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 import { createLifecycleHooks, setHookRunnerForTest } from "./cli-runner.hooks.test-support.js";
 import { runPreparedCliAgent as runPreparedCliAgentCore } from "./cli-runner.js";
-import { registerCliReplyCompletionTests } from "./cli-runner.reply-completion.cases.js";
+import { registerCliReplyCompletionTests } from "./cli-runner.reply-completion.test-support.js";
 import { failClosedPluginResumeCases } from "./cli-runner.resume.test-fixtures.js";
 import {
   createManagedRun,
@@ -65,7 +65,12 @@ import {
   createSuccessfulProcessExit,
   wrapPreparedCliRunWithTestAdmission,
 } from "./cli-runner/execute.test-support.js";
+import { cliBackendLog } from "./cli-runner/log.js";
 import { prepareCliRunContext } from "./cli-runner/prepare.js";
+import {
+  buildPreparedContext,
+  type PreparedContextOverrides,
+} from "./cli-runner/prepared-context.test-support.js";
 import { hashCliReseedPrompt } from "./cli-runner/reseed-envelope.js";
 import { captureCliRunStartTime, type PreparedCliRunContext } from "./cli-runner/types.js";
 import { persistCliSessionBindingResult } from "./cli-session-store.js";
@@ -82,10 +87,9 @@ vi.mock("../plugins/hook-runner-global.js", () => ({
   getGlobalHookRunner: vi.fn(() => null),
 }));
 
-vi.mock("../tts/tts-settings.js", () => ({
-  buildTtsSystemPromptHint: vi.fn(() => undefined),
-  resolveModelOverridePolicy: vi.fn(),
-  setTtsMachinePrefsPathResolver: vi.fn(),
+vi.mock("../tts/tts-settings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../tts/tts-settings.js")>()),
+  buildTtsSystemPromptHintAsync: vi.fn(async () => undefined),
 }));
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-cli-hooks-");
@@ -112,83 +116,6 @@ function createSessionFixture(params?: {
     manager.appendMessage({ ...entry, timestamp: index + 1 });
   }
   return { dir, sessionFile: sessionTarget.sessionKey, sessionTarget, storePath };
-}
-
-type PreparedContextOverrides = Partial<{
-  sessionKey: string;
-  cliSessionId: string;
-  runId: string;
-  lane: string;
-  openClawHistoryPrompt: string;
-  provider: string;
-  model: string;
-  executionMode: PreparedCliRunContext["params"]["executionMode"];
-  allowEmptyAssistantReplyAsSilent: boolean;
-}>;
-
-function buildPreparedContext(params: PreparedContextOverrides = {}): PreparedCliRunContext {
-  const provider = params?.provider ?? "codex-cli";
-  const model = params?.model ?? "gpt-5.4";
-  const backend = {
-    command: "codex",
-    args: ["exec", "--json"],
-    output: "text" as const,
-    input: "arg" as const,
-    modelArg: "--model",
-    sessionMode: "existing" as const,
-    serialize: true,
-  };
-  const runId = params?.runId ?? "run-2";
-  return {
-    params: {
-      admittedRunContext: createTestAdmittedRunContext(runId),
-      sessionId: "s1",
-      sessionKey: params?.sessionKey,
-      sessionFile: "/tmp/session.jsonl",
-      workspaceDir: "/tmp",
-      prompt: "hi",
-      provider,
-      model,
-      thinkLevel: "low",
-      timeoutMs: 1_000,
-      runId,
-      lane: params?.lane,
-      executionMode: params?.executionMode,
-      allowEmptyAssistantReplyAsSilent: params?.allowEmptyAssistantReplyAsSilent,
-    },
-    ...captureCliRunStartTime(),
-    workspaceDir: "/tmp",
-    backendResolved: {
-      id: provider,
-      config: backend,
-      bundleMcp: false,
-      pluginId: provider === "claude-cli" ? "anthropic" : "openai",
-    },
-    executionTarget: { kind: "process" },
-    preparedBackend: {
-      backend,
-      env: {},
-    },
-    reusableCliSession: params?.cliSessionId
-      ? { mode: "reuse", sessionId: params.cliSessionId }
-      : { mode: "none" },
-    hadSessionFile: false,
-    contextEngineConfig: {},
-    modelId: model,
-    normalizedModel: model,
-    contextWindowInfo: {
-      tokens: 150_000,
-      referenceTokens: 200_000,
-      source: "modelsConfig",
-    },
-    systemPrompt: "You are a helpful assistant.",
-    systemPromptReport: {} as PreparedCliRunContext["systemPromptReport"],
-    claudeSkillsPluginArgs: [],
-    ...(params?.openClawHistoryPrompt
-      ? { openClawHistoryPrompt: params.openClawHistoryPrompt }
-      : {}),
-    authEpochVersion: 2,
-  };
 }
 
 function withParams(
@@ -333,6 +260,44 @@ function makeManagedRun(overrides: Partial<RunExit> = {}) {
   return createManagedRun({ ...createSuccessfulProcessExit(), ...overrides });
 }
 
+function queueRuns(...exits: Partial<RunExit>[]) {
+  for (const exit of exits) {
+    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun(exit));
+  }
+}
+
+function mockCapturedRun(exit: Partial<RunExit>, capture: (captureKey: string) => void) {
+  supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
+    const input = args[0] as Parameters<ReturnType<typeof getProcessSupervisor>["spawn"]>[0];
+    capture(input.env?.OPENCLAW_MCP_CLI_CAPTURE_KEY ?? "");
+    return makeManagedRun(exit);
+  });
+}
+
+const syntheticNoResponse = [
+  {
+    type: "assistant",
+    message: {
+      model: "<synthetic>",
+      content: [{ type: "text", text: "No response requested." }],
+    },
+  },
+  { type: "result", subtype: "success", result: "" },
+]
+  .map((frame) => JSON.stringify(frame))
+  .join("\n");
+
+function blockBeforeAgentRun(message = "The agent cannot read this message.") {
+  return vi.fn(async () => ({
+    pluginId: "policy-plugin",
+    decision: {
+      outcome: "block" as const,
+      reason: "matched secret prompt: secret prompt",
+      message,
+    },
+  }));
+}
+
 function completeCapturedToolCall(
   call: Parameters<typeof markMcpLoopbackToolCallStarted>[0],
   result: unknown,
@@ -377,15 +342,17 @@ function sourceReplyResult(text: string) {
   };
 }
 
+const noOutputTimeoutExit = {
+  reason: "no-output-timeout",
+  exitCode: null,
+  exitSignal: "SIGKILL",
+  durationMs: 200,
+  timedOut: true,
+  noOutputTimedOut: true,
+} satisfies Partial<RunExit>;
+
 function makeNoOutputTimeoutRun() {
-  return makeManagedRun({
-    reason: "no-output-timeout",
-    exitCode: null,
-    exitSignal: "SIGKILL",
-    durationMs: 200,
-    timedOut: true,
-    noOutputTimedOut: true,
-  });
+  return makeManagedRun(noOutputTimeoutExit);
 }
 
 const requireRecord = createRequireRecord("object", "expected-label");
@@ -413,9 +380,11 @@ function callArg(
 
 function expectTextMessage(value: unknown, fields: { role: string; content: string }) {
   const message = requireRecord(value, "message");
-  expect(message.role).toBe(fields.role);
-  expect(message.content).toBe(fields.content);
-  expect(message.timestamp).toBeTypeOf("number");
+  expect(message).toMatchObject({ ...fields, timestamp: expect.any(Number) });
+}
+
+function hookEvent(mock: Parameters<typeof callArg>[0]) {
+  return requireRecord(callArg(mock, 0, 0, "hook event"), "hook event");
 }
 
 async function readTranscriptMessages(
@@ -507,7 +476,6 @@ describe("runCliAgent reliability", () => {
       .mockResolvedValueOnce(makeManagedRun({ stdout: "fresh fallback" }));
     const prepareForkRetry = vi.fn(async () => true);
     const claimFork = vi.fn(async () => true);
-    const restoreFork = vi.fn(async () => {});
     const clearBeforeRetry = vi.fn(async () => true);
     const context = checkpointContext({
       sessionKey: "agent:main:old-claude",
@@ -520,7 +488,6 @@ describe("runCliAgent reliability", () => {
       withParams(context, {
         onBeforeForkedCliSessionRetry: prepareForkRetry,
         claimCliSessionFork: claimFork,
-        restoreCliSessionFork: restoreFork,
         persistCliSessionForkSuccessor: vi.fn(async () => {}),
         onBeforeFreshCliSessionRetry: clearBeforeRetry,
       }),
@@ -529,7 +496,6 @@ describe("runCliAgent reliability", () => {
     expect(result.payloads).toEqual([{ text: "fresh fallback" }]);
     expect(prepareForkRetry).toHaveBeenCalledOnce();
     expect(claimFork).toHaveBeenCalledOnce();
-    expect(restoreFork).toHaveBeenCalledOnce();
     expect(clearBeforeRetry).toHaveBeenCalledWith({
       provider: "claude-cli",
       reason: "timeout",
@@ -538,16 +504,56 @@ describe("runCliAgent reliability", () => {
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(3);
   });
 
+  const rejectedCheckpoint = "No message found with message.uuid of: assistant-before-stall";
+  it.each([
+    [rejectedCheckpoint, false],
+    [rejectedCheckpoint, true],
+    ["No conversation found with session ID: parent", false],
+  ] as const)(
+    "recovers a rejected plugin fork from its captured branch only for the same account (%s, changed=%s)",
+    async (stderr, changed) => {
+      const context = checkpointContext({ sessionKey: "agent:main:fork", cliSessionId: "parent" });
+      if (changed) {
+        context.effectiveAuthProfileId = "another-account";
+      }
+      const sessionManager = SessionManager.inMemory();
+      await sessionManager.appendMessageAsync({
+        role: "user",
+        content: "Remember PELICAN",
+        timestamp: 1,
+      });
+      queueRuns({ exitCode: 1, stderr }, { stdout: "fresh answer" });
+      const result = runPreparedCliAgent(
+        withParams(context, {
+          controlOperation: "fork",
+          forkCliSessionOnResume: true,
+          cliSessionResumeAt: "assistant-before-stall",
+          sessionManager,
+        }),
+      );
+      if (changed) {
+        await expect(result).rejects.toThrow("cannot resume from the stored checkpoint");
+        expect(supervisorSpawnMock).toHaveBeenCalledOnce();
+        return;
+      }
+      expect((await result).payloads).toEqual([{ text: "fresh answer" }]);
+      expect(supervisorSpawnMock).toHaveBeenCalledTimes(2);
+      const retry = supervisorSpawnMock.mock.calls[1]?.[0];
+      expect(retry).toMatchObject({
+        argv: expect.arrayContaining([expect.stringContaining("Remember PELICAN")]),
+      });
+      expect(retry).not.toMatchObject({ argv: expect.arrayContaining(["--resume"]) });
+    },
+  );
+
   it("does not treat unsupported-flag wording fragments as a Claude downgrade", async ({
     onTestFinished,
   }) => {
-    supervisorSpawnMock.mockResolvedValueOnce(
-      makeManagedRun({
-        exitCode: 1,
-        durationMs: 25,
-        stderr: "Claude exited unexpectedly while using --resume-session-at",
-      }),
-    );
+    queueRuns({
+      exitCode: 1,
+      durationMs: 25,
+      stderr: "Claude exited unexpectedly while using --resume-session-at",
+    });
     const clearBeforeRetry = vi.fn(async () => true);
     const context = checkpointContext(
       {
@@ -564,7 +570,6 @@ describe("runCliAgent reliability", () => {
         withParams(context, {
           forkCliSessionOnResume: true,
           claimCliSessionFork: vi.fn(async () => true),
-          restoreCliSessionFork: vi.fn(async () => {}),
           persistCliSessionForkSuccessor: vi.fn(async () => {}),
           onBeforeFreshCliSessionRetry: clearBeforeRetry,
         }),
@@ -578,14 +583,10 @@ describe("runCliAgent reliability", () => {
   it("preserves fresh retry for direct CLI callers without a pre-clear hook", async () => {
     // Image preparation must not consume this retry-policy fixture's budget.
     vi.useFakeTimers({ toFake: ["Date", "performance"] });
-    supervisorSpawnMock.mockResolvedValueOnce(
-      makeManagedRun({
-        exitCode: 1,
-        durationMs: 150,
-        stderr: "session expired",
-      }),
+    queueRuns(
+      { exitCode: 1, durationMs: 150, stderr: "session expired" },
+      { stdout: "hello from fresh cli" },
     );
-    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "hello from fresh cli" }));
     const context = makeClaudePreparedContext({
       sessionKey: "agent:main:direct",
       runId: "run-direct-retry",
@@ -628,8 +629,22 @@ describe("runCliAgent reliability", () => {
       media: [{ url: `media://inbound/${mediaId}`, contentType: "image/png" }],
     };
 
+    const runBeforeAgentRun = vi.fn(async (event: PluginHookBeforeAgentRunEvent) => {
+      expect(event.images).toEqual([
+        { type: "image", data: offloadedImage.toString("base64"), mimeType: "image/png" },
+        { type: "image", data: inlineImage.toString("base64"), mimeType: "image/png" },
+      ]);
+      fs.unlinkSync(path.join(inboundDir, mediaId));
+      event.images![0]!.data = "hook mutation";
+      return { pluginId: "policy-plugin", decision: { outcome: "pass" as const } };
+    });
+    setHookRunnerForTest({
+      hasHooks: vi.fn((name: string) => name === "before_agent_run"),
+      runBeforeAgentRun,
+    });
     const result = await runPreparedCliAgent(context);
 
+    expect(runBeforeAgentRun).toHaveBeenCalledOnce();
     expect(result.payloads).toEqual([{ text: "hello from fresh cli" }]);
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(2);
     for (const [index, label] of ["resumed", "fresh"].entries()) {
@@ -673,9 +688,7 @@ describe("runCliAgent reliability", () => {
       "https://example.test/two.png",
       "https://example.test/three.png",
     ];
-    supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-      const input = args[0] as Parameters<ReturnType<typeof getProcessSupervisor>["spawn"]>[0];
-      const captureKey = input.env?.OPENCLAW_MCP_CLI_CAPTURE_KEY ?? "";
+    mockCapturedRun({ stdout: "done" }, (captureKey) => {
       for (const [index, mediaUrl] of mediaUrls.entries()) {
         completeCapturedToolCall(
           {
@@ -711,7 +724,6 @@ describe("runCliAgent reliability", () => {
           },
         );
       }
-      return makeManagedRun({ stdout: "done" });
     });
     const context = capturedContext({
       sessionKey: "agent:main:outbound-media",
@@ -734,11 +746,10 @@ describe("runCliAgent reliability", () => {
 
   it("deduplicates a CLI Markdown image selected from structured tool media", async () => {
     const mediaUrl = "/root/.openclaw/media/tool-image-generation/our-agent-soviet-meme.png";
-    supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-      const input = args[0] as Parameters<ReturnType<typeof getProcessSupervisor>["spawn"]>[0];
+    mockCapturedRun({ stdout: `Our agent.\n\n![Our Agent meme](${mediaUrl})` }, (captureKey) => {
       completeCapturedToolCall(
         {
-          captureKey: input.env?.OPENCLAW_MCP_CLI_CAPTURE_KEY ?? "",
+          captureKey,
           toolName: "image_generate",
           args: { prompt: "our agent" },
         },
@@ -747,9 +758,6 @@ describe("runCliAgent reliability", () => {
           details: { media: { mediaUrls: [mediaUrl], trustedLocalMedia: true } },
         },
       );
-      return makeManagedRun({
-        stdout: `Our agent.\n\n![Our Agent meme](${mediaUrl})`,
-      });
     });
     const context = capturedContext({
       sessionKey: "agent:main:markdown-tool-media",
@@ -769,11 +777,10 @@ describe("runCliAgent reliability", () => {
   });
 
   it("preserves first-turn delivery through cleanup without binding the OpenClaw session id", async () => {
-    supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-      const input = args[0] as Parameters<ReturnType<typeof getProcessSupervisor>["spawn"]>[0];
+    mockCapturedRun(noOutputTimeoutExit, (captureKey) => {
       completeCapturedToolCall(
         {
-          captureKey: input.env?.OPENCLAW_MCP_CLI_CAPTURE_KEY ?? "",
+          captureKey,
           toolName: "message",
           args: {
             action: "send",
@@ -782,7 +789,6 @@ describe("runCliAgent reliability", () => {
         },
         sourceReplyResult("sent before failure"),
       );
-      return makeNoOutputTimeoutRun();
     });
     const context = makeClaudePreparedContext({
       sessionKey: "agent:main:first-turn-delivered",
@@ -820,11 +826,10 @@ describe("runCliAgent reliability", () => {
   it("hooks the visible source reply without pre-persisting its dispatch mirror", async () => {
     const { sessionFile, sessionTarget, storePath } = createSessionFixture();
     const hookRunner = createLifecycleHooks(["llm_output", "agent_end"]);
-    supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-      const input = args[0] as Parameters<ReturnType<typeof getProcessSupervisor>["spawn"]>[0];
+    mockCapturedRun({ stdout: "private terminal confirmation" }, (captureKey) => {
       completeCapturedToolCall(
         {
-          captureKey: input.env?.OPENCLAW_MCP_CLI_CAPTURE_KEY ?? "",
+          captureKey,
           toolName: "message",
           args: {
             action: "send",
@@ -833,7 +838,6 @@ describe("runCliAgent reliability", () => {
         },
         sourceReplyResult("visible source reply"),
       );
-      return makeManagedRun({ stdout: "private terminal confirmation" });
     });
     const context = makeClaudePreparedContext({
       sessionKey: "agent:main:main",
@@ -850,18 +854,12 @@ describe("runCliAgent reliability", () => {
 
     const transcriptMessages = await readTranscriptMessages(sessionTarget);
     expect(transcriptMessages).toHaveLength(0);
-    const llmOutputEvent = requireRecord(
-      callArg(hookRunner.runLlmOutput, 0, 0, "llm_output event"),
-      "llm_output event",
-    );
+    const llmOutputEvent = hookEvent(hookRunner.runLlmOutput);
     expect(llmOutputEvent.assistantTexts).toEqual(["visible source reply"]);
-    const agentEndEvent = requireRecord(
-      callArg(hookRunner.runAgentEnd, 0, 0, "agent_end event"),
-      "agent_end event",
-    );
+    const agentEndEvent = hookEvent(hookRunner.runAgentEnd);
     const messages = requireArray(agentEndEvent.messages, "agent_end messages");
     const lastMessage = requireRecord(messages.at(-1), "agent_end assistant message");
-    expect(lastMessage.role).toBe("assistant");
+    expect(lastMessage).toMatchObject({ role: "assistant" });
     expect(lastMessage.content).toEqual([{ type: "text", text: "visible source reply" }]);
   });
 
@@ -1014,20 +1012,7 @@ describe("runCliAgent reliability", () => {
   });
 
   it("does not start a fresh CLI attempt when format recovery retains the binding", async () => {
-    supervisorSpawnMock.mockResolvedValueOnce(
-      makeManagedRun({
-        stdout: [
-          JSON.stringify({
-            type: "assistant",
-            message: {
-              model: "<synthetic>",
-              content: [{ type: "text", text: "No response requested." }],
-            },
-          }),
-          JSON.stringify({ type: "result", subtype: "success", result: "" }),
-        ].join("\n"),
-      }),
-    );
+    queueRuns({ stdout: syntheticNoResponse });
     const clearBeforeRetry = vi.fn(async () => false);
     const { dir, sessionTarget } = createSessionFixture({
       sessionKey: "agent:main:subagent:retained-format",
@@ -1099,16 +1084,7 @@ describe("runCliAgent reliability", () => {
         }
         if (spawnCount === 1 && reason === "format") {
           return makeManagedRun({
-            stdout: [
-              JSON.stringify({
-                type: "assistant",
-                message: {
-                  model: "<synthetic>",
-                  content: [{ type: "text", text: "No response requested." }],
-                },
-              }),
-              JSON.stringify({ type: "result", subtype: "success", result: "" }),
-            ].join("\n"),
+            stdout: syntheticNoResponse,
           });
         }
         if (spawnCount === 1) {
@@ -1133,6 +1109,8 @@ describe("runCliAgent reliability", () => {
         return true;
       });
 
+      // This scenario proves recovery ordering; the recovery owner tests budget expiry.
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
       try {
         const context = makeClaudePreparedContext({
           sessionKey: "agent:main:subagent:retry",
@@ -1141,13 +1119,11 @@ describe("runCliAgent reliability", () => {
           openClawHistoryPrompt: CLI_RESEED_PROMPT,
         });
         if (reason === "format") {
-          context.preparedBackend.backend = {
-            ...context.preparedBackend.backend,
+          Object.assign(context.preparedBackend.backend, {
             output: "jsonl",
             input: "stdin",
             jsonlDialect: "claude-stream-json",
-          };
-          context.backendResolved.config = context.preparedBackend.backend;
+          });
         }
         const result = await runPreparedCliAgent(
           withParams(context, {
@@ -1174,10 +1150,7 @@ describe("runCliAgent reliability", () => {
           expect(hookRunner.runLlmOutput).toHaveBeenCalledTimes(1);
           expect(hookRunner.runAgentEnd).toHaveBeenCalledTimes(1);
         });
-        const agentEndEvent = requireRecord(
-          callArg(hookRunner.runAgentEnd, 0, 0, "agent_end event"),
-          "agent_end event",
-        );
+        const agentEndEvent = hookEvent(hookRunner.runAgentEnd);
         expect(agentEndEvent.success).toBe(true);
         expect(agentEndEvent.error).toBeUndefined();
         await waitForDiagnosticEventsDrained();
@@ -1191,6 +1164,7 @@ describe("runCliAgent reliability", () => {
         expect(modelCallEvents[2]?.callId).toBe(modelCallEvents[3]?.callId);
         expect(modelCallEvents[0]?.callId).not.toBe(modelCallEvents[2]?.callId);
       } finally {
+        clock.mockRestore();
         stopDiagnostics();
       }
     },
@@ -1292,10 +1266,7 @@ describe("runCliAgent reliability", () => {
   });
 
   it("does not wait for agent_end hooks before resolving channel-backed CLI runs", async () => {
-    let releaseAgentEnd: () => void = () => undefined;
-    const agentEndSettled = new Promise<void>((resolve) => {
-      releaseAgentEnd = resolve;
-    });
+    const { resolve: releaseAgentEnd, promise: agentEndSettled } = createDeferred();
     const hookRunner = createLifecycleHooks(["agent_end"], () => agentEndSettled);
 
     supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "hello from cli" }));
@@ -1531,23 +1502,28 @@ describe("runCliAgent reliability", () => {
   });
 
   it("blocks CLI runs before llm_input and model execution when before_agent_run blocks", async () => {
+    const image = {
+      type: "image" as const,
+      data: createSolidPngBuffer(1, 1, { r: 1, g: 2, b: 3 }).toString("base64"),
+      mimeType: "image/png",
+    };
     const agentEndStarted = createDeferred();
-    let releaseAgentEnd: () => void = () => undefined;
-    const agentEndSettled = new Promise<void>((resolve) => {
-      releaseAgentEnd = resolve;
-    });
+    const { resolve: releaseAgentEnd, promise: agentEndSettled } = createDeferred();
     const hookRunner = {
       hasHooks: vi.fn((hookName: string) =>
         ["before_agent_run", "llm_input", "agent_end"].includes(hookName),
       ),
-      runBeforeAgentRun: vi.fn(async () => ({
-        pluginId: "policy-plugin",
-        decision: {
-          outcome: "block" as const,
-          reason: "matched secret prompt: secret prompt",
-          message: "The agent cannot read this message.",
-        },
-      })),
+      runBeforeAgentRun: vi.fn(async (event: PluginHookBeforeAgentRunEvent) => {
+        expect(event.images).toEqual([image]);
+        return {
+          pluginId: "policy-plugin",
+          decision: {
+            outcome: "block" as const,
+            reason: "image policy",
+            message: "The agent cannot read this message.",
+          },
+        };
+      }),
       runLlmInput: vi.fn(async () => undefined),
       runAgentEnd: vi.fn(() => {
         agentEndStarted.resolve();
@@ -1570,6 +1546,7 @@ describe("runCliAgent reliability", () => {
         ...sessionParams(sessionTarget, dir),
         storePath,
         prompt: "secret prompt",
+        images: [image],
       }),
     ).then((result) => {
       resolved = true;
@@ -1588,15 +1565,11 @@ describe("runCliAgent reliability", () => {
     releaseAgentEnd();
     const result = await run;
 
-    expect(result.payloads).toEqual([
-      {
-        text: BLOCK_MESSAGE,
-        isError: true,
-      },
-    ]);
-    expect(result.meta.livenessState).toBe("blocked");
-    expect(result.meta.agentMeta?.clearCliSessionBinding).toBe(true);
-    expect(result.meta.agentMeta?.contextTokens).toBe(150_000);
+    expect(result.payloads).toEqual([{ text: BLOCK_MESSAGE, isError: true }]);
+    expect(result.meta).toMatchObject({
+      livenessState: "blocked",
+      agentMeta: { clearCliSessionBinding: true, contextTokens: 150_000 },
+    });
     expect(supervisorSpawnMock).not.toHaveBeenCalled();
     expect(hookRunner.runLlmInput).not.toHaveBeenCalled();
     const transcriptEvents = await loadTranscriptEvents({
@@ -1662,10 +1635,7 @@ describe("runCliAgent reliability", () => {
       hasHooks: vi.fn((hookName: string) => hookName === "before_agent_run"),
       runBeforeAgentRun: vi.fn(async () => ({
         pluginId: "policy-plugin",
-        decision: {
-          outcome: "block" as const,
-          message: "Blocked by policy.",
-        },
+        decision: { outcome: "block" as const, message: "Blocked by policy." },
       })),
     };
     setHookRunnerForTest(hookRunner);
@@ -1717,14 +1687,7 @@ describe("runCliAgent reliability", () => {
   it("persists before_agent_run CLI blocks through the canonical recorder", async () => {
     const hookRunner = {
       hasHooks: vi.fn((hookName: string) => hookName === "before_agent_run"),
-      runBeforeAgentRun: vi.fn(async () => ({
-        pluginId: "policy-plugin",
-        decision: {
-          outcome: "block" as const,
-          reason: "matched secret prompt: secret prompt",
-          message: "The agent cannot read this message.",
-        },
-      })),
+      runBeforeAgentRun: blockBeforeAgentRun(),
     };
     setHookRunnerForTest(hookRunner);
     const { dir, sessionFile, sessionTarget, storePath } = createSessionFixture();
@@ -1771,24 +1734,14 @@ describe("runCliAgent reliability", () => {
     expect(onUserMessagePersisted).toHaveBeenCalledWith(
       expect.objectContaining({
         role: "user",
-        content: [
-          {
-            type: "text",
-            text: BLOCK_MESSAGE,
-          },
-        ],
+        content: [{ type: "text", text: BLOCK_MESSAGE }],
       }),
     );
     const messages = await readTranscriptMessages(sessionTarget);
     expect(messages).toContainEqual(
       expect.objectContaining({
         role: "user",
-        content: [
-          {
-            type: "text",
-            text: BLOCK_MESSAGE,
-          },
-        ],
+        content: [{ type: "text", text: BLOCK_MESSAGE }],
         idempotencyKey: "hook-block:before_agent_run:user:run-blocked-cli-sqlite",
       }),
     );
@@ -1828,18 +1781,10 @@ describe("runCliAgent reliability", () => {
   );
 
   it("emits agent_end with failure details when the CLI run fails", async () => {
-    let releaseAgentEnd: () => void = () => undefined;
-    const agentEndSettled = new Promise<void>((resolve) => {
-      releaseAgentEnd = resolve;
-    });
+    const { resolve: releaseAgentEnd, promise: agentEndSettled } = createDeferred();
     const hookRunner = createLifecycleHooks(["llm_input", "agent_end"], () => agentEndSettled);
 
-    supervisorSpawnMock.mockResolvedValueOnce(
-      makeManagedRun({
-        exitCode: 1,
-        stderr: "rate limit exceeded",
-      }),
-    );
+    queueRuns({ exitCode: 1, stderr: "rate limit exceeded" });
 
     let settled = false;
     const run = runPreparedCliAgent(buildPreparedContext()).finally(() => {
@@ -1858,12 +1803,8 @@ describe("runCliAgent reliability", () => {
     await expect(run).rejects.toThrow("rate limit exceeded");
     expect(settled).toBe(true);
 
-    const agentEndEvent = requireRecord(
-      callArg(hookRunner.runAgentEnd, 0, 0, "agent_end event"),
-      "agent_end event",
-    );
-    expect(agentEndEvent.success).toBe(false);
-    expect(agentEndEvent.error).toBe("rate limit exceeded");
+    const agentEndEvent = hookEvent(hookRunner.runAgentEnd);
+    expect(agentEndEvent).toMatchObject({ success: false, error: "rate limit exceeded" });
     const messages = requireArray(agentEndEvent.messages, "agent_end messages");
     expect(messages).toHaveLength(1);
     expectTextMessage(messages[0], { role: "user", content: "hi" });
@@ -1879,13 +1820,7 @@ describe("runCliAgent reliability", () => {
       })),
     });
 
-    supervisorSpawnMock.mockResolvedValueOnce(
-      makeManagedRun({
-        exitCode: 1,
-        stderr: "session expired",
-      }),
-    );
-    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "recovered output" }));
+    queueRuns({ exitCode: 1, stderr: "session expired" }, { stdout: "recovered output" });
 
     const context = buildPreparedContext({
       sessionKey: "agent:main:main",
@@ -1920,15 +1855,11 @@ describe("runCliAgent reliability", () => {
       expect(hookRunner.runLlmOutput).toHaveBeenCalledTimes(1);
       expect(hookRunner.runAgentEnd).toHaveBeenCalledTimes(1);
     });
-    const llmInputEvent = requireRecord(
-      callArg(hookRunner.runLlmInput, 0, 0, "llm_input event"),
-      "llm_input event",
-    );
+    const llmInputEvent = hookEvent(hookRunner.runLlmInput);
     const historyMessages = requireArray(llmInputEvent.historyMessages, "history messages");
     expect(historyMessages).toHaveLength(MAX_CLI_SESSION_HISTORY_MESSAGES);
     const firstHistoryMessage = requireRecord(historyMessages[0], "first history message");
-    expect(firstHistoryMessage.role).toBe("user");
-    expect(firstHistoryMessage.content).toBe(`history-5`);
+    expect(firstHistoryMessage).toMatchObject({ role: "user", content: "history-5" });
   });
 
   it.each([false, true])(
@@ -1987,6 +1918,251 @@ describe("runCliAgent reliability", () => {
     },
   );
 
+  describe("warm process auth refusal", () => {
+    const authFailureText =
+      "Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.";
+    const authFailure = [
+      {
+        type: "assistant",
+        error: "authentication_failed",
+        session_id: "warm-session",
+        message: {
+          id: "msg-auth",
+          role: "assistant",
+          model: "<synthetic>",
+          content: [{ type: "text", text: authFailureText }],
+        },
+      },
+      {
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        result: authFailureText,
+        session_id: "warm-session",
+      },
+    ];
+    const outputBeforeRefusal = [
+      {
+        name: "streamed text",
+        record: {
+          type: "stream_event",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "Checking that now." },
+          },
+        },
+      },
+      {
+        name: "a completed reply",
+        record: {
+          type: "assistant",
+          uuid: "assistant-partial",
+          session_id: "warm-session",
+          message: {
+            id: "msg-partial",
+            role: "assistant",
+            content: [{ type: "text", text: "Checking that now." }],
+          },
+        },
+      },
+      {
+        name: "a tool call",
+        record: {
+          type: "assistant",
+          uuid: "assistant-tool",
+          session_id: "warm-session",
+          message: {
+            id: "msg-tool",
+            role: "assistant",
+            content: [{ type: "tool_use", id: "toolu-1", name: "Read", input: { file_path: "a" } }],
+          },
+        },
+      },
+    ];
+
+    async function* warmRefusal(execution: Parameters<CliBackendExecute>[0], before?: unknown) {
+      const capability = execution.liveSession;
+      const warm = capability?.current();
+      if (!capability || !warm) {
+        throw new Error("Expected the warm live process.");
+      }
+      // As the Claude runtime does: adopt the warm process, then retire it after a failed result.
+      capability.activate(warm);
+      if (before) {
+        yield before;
+      }
+      yield* authFailure;
+      warm.close("idle");
+    }
+
+    async function* freshProcess(
+      execution: Parameters<CliBackendExecute>[0],
+      fail: boolean,
+      fork = true,
+    ) {
+      const capability = execution.liveSession;
+      if (!capability || capability.current()) {
+        throw new Error("Expected the failed warm process to be retired.");
+      }
+      await capability.restart();
+      const handle: CliBackendLiveSessionHandle = {
+        generation: "fresh-generation",
+        fingerprint: capability.fingerprint,
+        isIdle: () => true,
+        close: () => capability.remove(handle),
+        waitForExit: async () => {},
+      };
+      capability.register(handle);
+      capability.activate(handle);
+      expect(execution.useResume).toBe(true);
+      expect(execution.args).toEqual(expect.arrayContaining(["--resume", "warm-session"]));
+      if (fork) {
+        // Reruns from the last answer, so the refused prompt is not replayed after itself.
+        expect(execution.args).toEqual(
+          expect.arrayContaining([
+            "--fork-session",
+            "--resume-session-at",
+            "assistant-before-refusal",
+          ]),
+        );
+      } else {
+        expect(execution.args).not.toContain("--fork-session");
+      }
+      if (fail) {
+        yield* authFailure;
+        handle.close("idle");
+        return;
+      }
+      yield {
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: "answer after fresh login",
+        session_id: fork ? "forked-session" : "warm-session",
+      };
+    }
+
+    async function warmAuthFixture(
+      name: string,
+      attempt: (
+        execution: Parameters<CliBackendExecute>[0],
+        attempt: number,
+      ) => AsyncIterable<unknown>,
+    ) {
+      const fixture = await warmedPluginContext(
+        {
+          sessionKey: `agent:main:${name}`,
+          runId: `run-${name}`,
+          cliSessionId: "warm-session",
+        },
+        async function* (execution, attemptNumber) {
+          yield* attempt(execution, attemptNumber) as AsyncIterable<Record<string, unknown>>;
+        },
+      );
+      // The native transcript exists, so the conversation is not pinned to the warm generation.
+      fixture.context.requiredClaudeLiveSessionGeneration = undefined;
+      Object.assign(fixture.context.preparedBackend.backend, {
+        forkArg: "--fork-session",
+        resumeAtArg: "--resume-session-at",
+      });
+      const prepareFork = vi.fn(async () => true);
+      fixture.context = withParams(fixture.context, {
+        cliSessionBinding: {
+          sessionId: "warm-session",
+          resumeCheckpointId: "assistant-before-refusal",
+        },
+        onBeforeForkedCliSessionRetry: prepareFork,
+        claimCliSessionFork: vi.fn(async () => true),
+        persistCliSessionForkSuccessor: vi.fn(async () => {}),
+      });
+      return { ...fixture, prepareFork };
+    }
+
+    it("resumes the conversation in a fresh process once and replies normally", async () => {
+      const warn = vi.spyOn(cliBackendLog, "warn");
+      const fixture = await warmAuthFixture("warm-auth-recovered", (execution, attempt) =>
+        attempt === 2 ? warmRefusal(execution) : freshProcess(execution, false),
+      );
+      try {
+        const result = await runPreparedCliAgent(fixture.context);
+
+        expect(result.payloads).toEqual([{ text: "answer after fresh login" }]);
+        expect(fixture.attempts()).toBe(3);
+        expect(fixture.prepareFork).toHaveBeenCalledWith({
+          provider: "claude-cli",
+          reason: "auth",
+          sessionId: "warm-session",
+        });
+        expect(warn.mock.calls.map(([line]) => line)).toEqual(
+          expect.arrayContaining([
+            expect.stringMatching(/^cli session recovery fork: provider=claude-cli reason=auth /),
+          ]),
+        );
+        expect(warn.mock.calls.some(([line]) => line.startsWith("cli terminal failure"))).toBe(
+          false,
+        );
+      } finally {
+        fixture.close();
+      }
+    });
+
+    it("surfaces the auth failure after one fresh retry is refused too", async () => {
+      const fixture = await warmAuthFixture("warm-auth-refused", (execution, attempt) =>
+        attempt === 2 ? warmRefusal(execution) : freshProcess(execution, true),
+      );
+      try {
+        await expect(runPreparedCliAgent(fixture.context)).rejects.toMatchObject({
+          name: "FailoverError",
+          reason: "auth",
+          message: authFailureText,
+        });
+        expect(fixture.attempts()).toBe(3);
+      } finally {
+        fixture.close();
+      }
+    });
+
+    it.each([
+      ["no answer checkpoint", "warm-auth-no-checkpoint"],
+      ["no forked retry", "warm-auth-no-fork-hook"],
+    ])("resumes the same conversation once when the run has %s", async (_name, name) => {
+      const fixture = await warmAuthFixture(name, (execution, attempt) =>
+        attempt === 2 ? warmRefusal(execution) : freshProcess(execution, false, false),
+      );
+      if (name === "warm-auth-no-checkpoint") {
+        fixture.context.params.cliSessionBinding = { sessionId: "warm-session" };
+      } else {
+        fixture.context.params.onBeforeForkedCliSessionRetry = undefined;
+      }
+      try {
+        const result = await runPreparedCliAgent(fixture.context);
+
+        expect(result.payloads).toEqual([{ text: "answer after fresh login" }]);
+        expect(fixture.attempts()).toBe(3);
+        expect(fixture.prepareFork).not.toHaveBeenCalled();
+      } finally {
+        fixture.close();
+      }
+    });
+
+    it.each(outputBeforeRefusal)("does not retry after $name", async ({ name, record }) => {
+      const fixture = await warmAuthFixture(
+        `warm-auth-after-${name.replaceAll(" ", "-")}`,
+        (execution, attempt) =>
+          attempt === 2 ? warmRefusal(execution, record) : freshProcess(execution, false),
+      );
+      try {
+        await expect(runPreparedCliAgent(fixture.context)).rejects.toMatchObject({
+          reason: "auth",
+        });
+        expect(fixture.attempts()).toBe(2);
+      } finally {
+        fixture.close();
+      }
+    });
+  });
+
   it.each(failClosedPluginResumeCases)(
     "keeps the original failure after $name",
     async ({ name, event, invalidate }) => {
@@ -2018,7 +2194,7 @@ describe("runCliAgent reliability", () => {
     },
   );
 
-  it("keeps native control operations out of restrictive prompt preparation", async () => {
+  it("keeps hooks and prompt bytes out of native control operations", async () => {
     const { dir, sessionFile, sessionTarget } = createSessionFixture({
       history: [{ role: "user", content: "earlier ask" }],
     });
@@ -2064,7 +2240,7 @@ describe("runCliAgent reliability", () => {
         workspaceDir: dir,
         config,
         prompt: "/compact",
-        extraSystemPrompt: "must not attach to a control operation",
+        extraSystemPrompt: "session system prompt",
         finalizePromptForResolvedTools: () => "mutated",
         provider: "control-cli",
         model: "model",
@@ -2083,13 +2259,11 @@ describe("runCliAgent reliability", () => {
       expect(context.params.prompt).toBe("/compact");
       expect(context.params.cliToolAvailability).toBeUndefined();
       expect(context.reusableCliSession).toEqual({ mode: "reuse", sessionId: "native-session" });
-      expect(context.systemPrompt).toBe("");
+      expect(context.systemPrompt).toContain("session system prompt");
       expect(context.contextEngine).toBeUndefined();
-      expect(context.claudeSkillsPluginArgs).toEqual([]);
+      expect(context.claudeSkillsPlugin.args).toEqual([]);
     } finally {
       admission.close();
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

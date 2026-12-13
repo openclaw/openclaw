@@ -6,7 +6,10 @@ import { markAuthProfileSuccess } from "./auth-profiles/profiles.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { markAuthProfileFailure } from "./auth-profiles/usage.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+} from "./embedded-agent-helpers/assistant-message-failures.js";
 import { resolveAuthProfileFailureReason } from "./embedded-agent-runner/run/auth-profile-failure-policy.js";
 import type { PreparedSimpleCompletionModel } from "./simple-completion.types.js";
 
@@ -17,6 +20,23 @@ export type SimpleCompletionAuthProfiles = {
   profileIds: readonly string[];
   prepare(profileId: string, assertCurrent: () => void): Promise<PreparedSimpleCompletionModel>;
 };
+
+/**
+ * A connection that failed before any provider event says nothing about the
+ * credential, so its timeout stays out of shared profile health. A WebSocket
+ * failure that fell back to another transport describes only that first leg.
+ */
+function didProviderStart(result: AssistantMessage): boolean {
+  const transportFailure = result.diagnostics?.findLast(
+    (entry) => entry.type === "provider_transport_failure",
+  );
+  return !(
+    transportFailure?.details?.eventsEmitted === false &&
+    transportFailure.details.fallbackTransport === undefined &&
+    result.content.length === 0 &&
+    !result.responseId
+  );
+}
 
 /** Adapts one-shot completions to the shared auth planner, health store and candidate cursor. */
 export async function completeWithAuthProfileFailover(params: {
@@ -38,12 +58,15 @@ export async function completeWithAuthProfileFailover(params: {
     if (params.signal?.aborted) {
       return result;
     }
+    const failoverReason = classifyAssistantFailoverReason(result, {
+      provider: current.model.provider,
+      providerOwner: getModelProviderRuntimePluginHandle(current.model)?.plugin ?? null,
+    });
+    // Rotation keeps its existing trigger; only the shared health write is narrowed.
+    const rotateReason = resolveAuthProfileFailureReason({ failoverReason, providerStarted: true });
     const reason = resolveAuthProfileFailureReason({
-      failoverReason: classifyAssistantFailoverReason(result, {
-        provider: current.model.provider,
-        providerOwner: getModelProviderRuntimePluginHandle(current.model)?.plugin ?? null,
-      }),
-      providerStarted: true,
+      failoverReason,
+      providerStarted: didProviderStart(result),
     });
     const profileId = current.auth.profileId;
     if (!profiles || !profileId || state.profileIndex < 0) {
@@ -58,7 +81,12 @@ export async function completeWithAuthProfileFailover(params: {
     };
     try {
       if (reason) {
-        await markAuthProfileFailure({ ...health, reason, cfg: params.cfg });
+        await markAuthProfileFailure({
+          ...buildAssistantFailoverSignal(result),
+          ...health,
+          reason,
+          cfg: params.cfg,
+        });
       } else if (["stop", "length", "toolUse"].includes(result.stopReason)) {
         await markAuthProfileSuccess(health);
       }
@@ -66,7 +94,7 @@ export async function completeWithAuthProfileFailover(params: {
       params.warn("Simple completion auth profile bookkeeping failed.");
     }
     params.assertCurrent();
-    if (!reason || params.signal?.aborted) {
+    if (!rotateReason || params.signal?.aborted) {
       return result;
     }
     const advanced = await advanceAuthProfileCandidate({

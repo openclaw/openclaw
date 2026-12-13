@@ -14,17 +14,6 @@ import type { IMessageService, IMessageTarget } from "./targets.js";
 
 const MAX_REPLY_TO_ID_LENGTH = 256;
 
-type IMessageResourceAuthorizationParams = {
-  accountId: string;
-  chatContext: IMessageChatContext;
-  cliPath: string;
-  dbPath?: string;
-  remoteHost?: string;
-  hasExclusiveLocalDatabase: boolean;
-  messageId: string;
-  conversationReadOrigin?: string;
-};
-
 function sanitizeReplyToId(rawReplyToId?: string): string | undefined {
   const trimmed = rawReplyToId?.trim();
   if (!trimmed) {
@@ -50,6 +39,7 @@ export async function resolveAuthorizedIMessageReplyReference(params: {
   hasExclusiveLocalDatabase: boolean;
   service?: IMessageService;
   replyToId?: string;
+  replyToIdSource?: "explicit" | "implicit";
   conversationReadOrigin?: string;
 }): Promise<string | undefined> {
   if (!createActionGate(params.account.config.actions)("reply")) {
@@ -61,10 +51,10 @@ export async function resolveAuthorizedIMessageReplyReference(params: {
   }
   const chatContext = chatContextFromIMessageTarget(params.target, params.service);
   const messageId = await resolveIMessageMessageId(rawReplyToId, {
-    requireKnownShortId: true,
     chatContext,
   });
-  await authorizeIMessageResourceReference({
+  const authorized = await authorizeResourceReference({
+    allowMissingImplicitReply: params.replyToIdSource === "implicit",
     accountId: params.account.accountId,
     chatContext,
     cliPath: params.cliPath,
@@ -74,12 +64,27 @@ export async function resolveAuthorizedIMessageReplyReference(params: {
     messageId,
     conversationReadOrigin: params.conversationReadOrigin,
   });
-  return messageId;
+  return authorized ? messageId : undefined;
 }
 
-export async function authorizeIMessageResourceReference(
-  params: IMessageResourceAuthorizationParams,
-): Promise<void> {
+export async function authorizeIMessageResourceReference(params: {
+  accountId: string;
+  chatContext: IMessageChatContext;
+  cliPath: string;
+  dbPath?: string;
+  remoteHost?: string;
+  hasExclusiveLocalDatabase: boolean;
+  messageId: string;
+  conversationReadOrigin?: string;
+}): Promise<void> {
+  await authorizeResourceReference(params);
+}
+
+async function authorizeResourceReference(
+  params: Parameters<typeof authorizeIMessageResourceReference>[0] & {
+    allowMissingImplicitReply?: boolean;
+  },
+): Promise<boolean> {
   const cacheContext = {
     ...params.chatContext,
     accountId: params.accountId,
@@ -90,7 +95,7 @@ export async function authorizeIMessageResourceReference(
     cacheBinding = await resolveIMessageCachedResourceBinding(normalizedMessageId, cacheContext);
   }
   if (cacheBinding === "match") {
-    return;
+    return true;
   }
   if (cacheBinding === "mismatch") {
     throw new Error("iMessage message reference belongs to a different account or conversation.");
@@ -100,13 +105,18 @@ export async function authorizeIMessageResourceReference(
     ? await checkIMessageResourceBinding(params)
     : "unavailable";
   if (providerBinding === "match") {
-    return;
+    return true;
   }
-  if (providerBinding === "mismatch") {
+  if (providerBinding === "missing" && params.allowMissingImplicitReply) {
+    // Internal session events have IDs but no native message to reply to. Only a
+    // successful lookup proving absence may turn an inherited anchor into a root send.
+    return false;
+  }
+  if (providerBinding === "mismatch" || providerBinding === "missing") {
     throw new Error("iMessage message reference does not belong to the selected conversation.");
   }
   if (params.conversationReadOrigin === "direct-operator") {
-    return;
+    return true;
   }
   throw new Error(
     "Delegated iMessage message references require a current same-account conversation binding when the Messages database is unavailable.",

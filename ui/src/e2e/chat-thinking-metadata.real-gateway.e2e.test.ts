@@ -2,15 +2,18 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import {
-  createOpenClawTestInstance,
-  type OpenClawTestInstance,
-} from "../../../test/helpers/openclaw-test-instance.ts";
+import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import type { ModelCatalogResult, SessionsListResult } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import {
+  connectChatGateway,
+  createChatGatewayInstance,
+  gatewayChatUrl,
+} from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
+const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 const sessionKey = "agent:main:thinking-status";
 const harnessOnlyThinkingLevels = [{ id: "ultra", label: "ultra" }];
 const pageOptions = {
@@ -19,28 +22,9 @@ const pageOptions = {
   viewport: { width: 1280, height: 900 },
 };
 
-async function call(method: string, params: Record<string, unknown>) {
-  const result = await instance.cli([
-    "gateway",
-    "call",
-    method,
-    "--json",
-    "--params",
-    JSON.stringify(params),
-  ]);
-  expect(result.code, result.stderr).toBe(0);
-  return result.stdout;
-}
-
-async function chatUrl(slug: string) {
-  const handoff = await instance.cli(["dashboard", "--json"]);
-  expect(handoff.code, handoff.stderr).toBe(0);
-  const { browserUrl }: { browserUrl: string } = JSON.parse(handoff.stdout);
-  const url = new URL(browserUrl);
-  url.pathname = `/chat/main/${slug}`;
-  url.search = "";
-  return url;
-}
+let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const call = <T = Record<string, unknown>>(method: string, params: Record<string, unknown>) =>
+  client.request<T>(method, params);
 
 async function enterChat(page: Page, url: URL) {
   await page.goto(url.href);
@@ -85,50 +69,41 @@ let instance: OpenClawTestInstance;
 const suite = createControlUiE2eSuite({
   name: "Model picker public thinking metadata",
   startServerBeforeBrowser: true,
+  resources: {
+    async run(signal) {
+      client = await connectChatGateway(instance, signal);
+    },
+    async close() {
+      await client?.stopAndWait();
+    },
+  },
   async startServer() {
-    instance = await createOpenClawTestInstance({
+    instance = await createChatGatewayInstance({
       name: "thinking-metadata",
-      env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
-      config: {
-        gateway: { controlUi: { enabled: true } },
-        cron: { enabled: false },
-        agents: {
-          ownership: "explicit",
-          defaults: {
-            model: "thinking-fixture/no-effort",
-            modelPolicy: { allow: ["thinking-fixture/*"] },
-          },
-          entries: { main: { identity: { name: "Thinking controls" } } },
-        },
-        models: {
-          catalogRefresh: { enabled: false },
-          providers: {
-            "thinking-fixture": {
-              api: "openai-completions",
-              apiKey: "synthetic-unused-key",
-              baseUrl: "http://127.0.0.1:9/v1",
-              models: [
-                { id: "with-effort", name: "With effort", reasoning: true },
-                {
-                  id: "no-effort",
-                  name: "No effort",
-                  reasoning: true,
-                  thinkingLevelMap: {
-                    off: null,
-                    minimal: null,
-                    low: null,
-                    medium: null,
-                    high: null,
-                    xhigh: null,
-                    max: null,
-                  },
-                },
-              ],
-            },
+      provider: "thinking-fixture",
+      identity: "Thinking controls",
+      model: "no-effort",
+      agents: { ownership: "explicit" },
+      api: "openai-completions",
+      apiKey: "synthetic-unused-key",
+      baseUrl: "http://127.0.0.1:9/v1",
+      models: [
+        { id: "with-effort", name: "With effort", reasoning: true },
+        {
+          id: "no-effort",
+          name: "No effort",
+          reasoning: true,
+          thinkingLevelMap: {
+            off: null,
+            minimal: null,
+            low: null,
+            medium: null,
+            high: null,
+            xhigh: null,
+            max: null,
           },
         },
-        plugins: { allow: [] },
-      },
+      ],
     });
     try {
       await instance.startGateway();
@@ -151,9 +126,7 @@ suite.define(() => {
       model: "with-effort",
     });
     await call("sessions.patch", { key, thinkingLevel: "off" });
-    const before: SessionsListResult = JSON.parse(
-      await call("sessions.list", { agentId: "main", limit: 50 }),
-    );
+    const before = await call<SessionsListResult>("sessions.list", { agentId: "main", limit: 50 });
     const beforeRow = before.sessions.find((row) => row.key === key);
     expect(beforeRow).toMatchObject({
       sessionId: expect.any(String),
@@ -162,7 +135,7 @@ suite.define(() => {
       thinkingLevel: "off",
     });
     expect(beforeRow?.thinkingLevels?.some((level) => level.id === "high")).toBe(true);
-    const url = await chatUrl("thinking-saved-off");
+    const url = await gatewayChatUrl(instance, "thinking-saved-off");
     await suite.withPage(pageOptions, async ({ page }) => {
       page.on("websocket", (socket) => {
         const recordFrame = (direction: "sent" | "received", payload: string | Buffer) => {
@@ -185,9 +158,10 @@ suite.define(() => {
       await composer.press("Enter");
       await expect
         .poll(async () => {
-          const listed: SessionsListResult = JSON.parse(
-            await call("sessions.list", { agentId: "main", limit: 50 }),
-          );
+          const listed = await call<SessionsListResult>("sessions.list", {
+            agentId: "main",
+            limit: 50,
+          });
           return listed.sessions.find((row) => row.key === key);
         })
         .toMatchObject({
@@ -200,21 +174,21 @@ suite.define(() => {
       await composer.press("Enter");
       await expect
         .poll(() => page.getByRole("log").textContent())
-        .toContain("Current thinking level: off.");
+        .toContain("Current effort: off.");
       expect(await page.getByRole("log").textContent()).toContain("Options: default, ultra.");
       expect(await page.locator('[data-chat-thinking-slider="true"]').count()).toBe(0);
       await expectUnselectedUltraChoice(page, "off");
-      await page.screenshot({
-        path: path.join(suite.artifactDir, "saved-off-empty-profile.png"),
-      });
+      if (captureUiProof) {
+        await page.screenshot({
+          path: path.join(suite.artifactDir, "saved-off-empty-profile.png"),
+        });
+      }
       await composer.fill("/think high");
       await composer.press("Enter");
       await expect
         .poll(() => page.getByRole("log").textContent())
-        .toContain('Unsupported thinking level "high" for this model.');
-      const after: SessionsListResult = JSON.parse(
-        await call("sessions.list", { agentId: "main", limit: 50 }),
-      );
+        .toContain("Couldn’t use effort “high” with this model.");
+      const after = await call<SessionsListResult>("sessions.list", { agentId: "main", limit: 50 });
       expect(after.sessions.find((row) => row.key === key)).toMatchObject({
         modelProvider: "thinking-fixture",
         model: "no-effort",
@@ -262,23 +236,22 @@ suite.define(() => {
       label: "Thinking status",
       model: "thinking-fixture/no-effort",
     });
-    const catalog: ModelCatalogResult = JSON.parse(
-      await call("models.list", { agentId: "main", view: "configured" }),
-    );
+    const catalog = await call<ModelCatalogResult>("models.list", {
+      agentId: "main",
+      view: "configured",
+    });
     const model = catalog.models.find((entry) => entry.id === "no-effort");
     expect(model?.thinkingLevels).toEqual(harnessOnlyThinkingLevels);
     expect(model?.thinkingDefault).toBeUndefined();
 
-    const before: SessionsListResult = JSON.parse(
-      await call("sessions.list", { agentId: "main", limit: 50 }),
-    );
+    const before = await call<SessionsListResult>("sessions.list", { agentId: "main", limit: 50 });
     const row = before.sessions.find((entry) => entry.key === sessionKey);
     expect(row?.thinkingLevels).toEqual(harnessOnlyThinkingLevels);
     expect(row?.thinkingDefault).toBeUndefined();
     expect(before.defaults.thinkingLevels).toEqual(harnessOnlyThinkingLevels);
     expect(before.defaults.thinkingDefault).toBeUndefined();
 
-    const url = await chatUrl("thinking-status");
+    const url = await gatewayChatUrl(instance, "thinking-status");
     await suite.withPage(pageOptions, async ({ page }) => {
       try {
         page.on("websocket", (socket) => {
@@ -296,10 +269,12 @@ suite.define(() => {
         try {
           await expect
             .poll(() => page.getByRole("log").textContent(), { timeout: 30_000 })
-            .toContain("Current thinking level: Unknown.");
+            .toContain("Current effort: Unknown.");
           expect(await page.getByRole("log").textContent()).toContain("Options: default, ultra.");
         } finally {
-          await page.screenshot({ path: path.join(suite.artifactDir, "thinking-status.png") });
+          if (captureUiProof) {
+            await page.screenshot({ path: path.join(suite.artifactDir, "thinking-status.png") });
+          }
         }
         expect(await composer.inputValue()).toBe("");
         expect(await page.getByRole("slider").count()).toBe(0);
@@ -307,43 +282,82 @@ suite.define(() => {
 
         await page.goto(new URL("/sessions", url).href);
         await waitForControlUiGatewayReady(page);
-        const session = page.getByRole("row").filter({ hasText: "Thinking status" });
-        await session.waitFor({ state: "visible" });
-        await session.press("Enter");
-        const thinking = page.locator(".session-details-row select").first();
-        await thinking.waitFor({ state: "visible" });
-        const tableOptions = await thinking
-          .locator("option")
-          .evaluateAll((options) => options.map((option) => option.getAttribute("value")));
-        expect(tableOptions).toEqual(["", "ultra"]);
-        expect(await thinking.inputValue()).toBe("");
-        await thinking.locator("..").screenshot({
-          path: path.join(suite.artifactDir, "session-thinking.png"),
-        });
+        await page.locator(".session-row").filter({ hasText: "Thinking status" }).waitFor();
 
-        await page.getByRole("link", { name: "New conversation", exact: true }).first().click();
+        await page.getByRole("link", { name: "New session", exact: true }).first().click();
         await page.waitForURL((current) => current.pathname === "/new");
         await waitForControlUiGatewayReady(page);
         const modelControl = page.locator("[data-chat-model-select='true']");
         await expect.poll(() => modelControl.textContent()).toContain("No effort");
         expect(await page.locator("[data-chat-thinking-slider='true']").count()).toBe(0);
         await expectUnselectedUltraChoice(page, "");
-        await page.locator(".chat-controls__model-settings").screenshot({
-          path: path.join(suite.artifactDir, "draft-thinking.png"),
-        });
+        if (captureUiProof) {
+          await page.locator(".chat-controls__model-settings").screenshot({
+            path: path.join(suite.artifactDir, "draft-thinking.png"),
+          });
+        }
       } finally {
-        await page.screenshot({ path: path.join(suite.artifactDir, "last-page.png") });
+        if (captureUiProof) {
+          await page.screenshot({ path: path.join(suite.artifactDir, "last-page.png") });
+        }
       }
     });
-    const after: SessionsListResult = JSON.parse(
-      await call("sessions.list", { agentId: "main", limit: 50 }),
-    );
+    const after = await call<SessionsListResult>("sessions.list", { agentId: "main", limit: 50 });
     const afterRow = after.sessions.find((entry) => entry.key === sessionKey);
     expect(afterRow?.model).toBe(row?.model);
     expect(afterRow?.modelProvider).toBe(row?.modelProvider);
     expect(afterRow?.thinkingLevel).toBe(row?.thinkingLevel);
     expect(afterRow?.thinkingDefault).toBeUndefined();
     expect(browserMethods).not.toContain("chat.send");
+    expect(browserMethods).not.toContain("sessions.patch");
+  }, 120_000);
+
+  it("opens New session from the Sessions list with harness Ultra unselected and the session unchanged", async () => {
+    const key = "agent:main:thinking-list-entry";
+    const browserMethods: string[] = [];
+    await call("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Thinking list entry",
+      model: "thinking-fixture/no-effort",
+    });
+    const before = await call<SessionsListResult>("sessions.list", { agentId: "main", limit: 50 });
+    const row = before.sessions.find((entry) => entry.key === key);
+    expect(row?.thinkingLevels).toEqual(harnessOnlyThinkingLevels);
+
+    const url = await gatewayChatUrl(instance, "thinking-list-entry");
+    await suite.withPage(pageOptions, async ({ page }) => {
+      page.on("websocket", (socket) => {
+        socket.on("framesent", ({ payload }) => {
+          const frame: { type: string; method?: string } = JSON.parse(payload.toString());
+          if (frame.type === "req" && frame.method) {
+            browserMethods.push(frame.method);
+          }
+        });
+      });
+      await enterChat(page, url);
+      await page.goto(new URL("/sessions", url).href);
+      await waitForControlUiGatewayReady(page);
+      const listRow = page.locator(`.session-list .session-row[data-session-key="${key}"]`);
+      await listRow.waitFor({ state: "visible" });
+      expect(await listRow.textContent()).toContain("Thinking list entry");
+
+      await page
+        .locator(".sessions-controls")
+        .getByRole("link", { name: "New session", exact: true })
+        .click();
+      await page.waitForURL((current) => current.pathname === "/new");
+      await waitForControlUiGatewayReady(page);
+      const modelControl = page.locator("[data-chat-model-select='true']");
+      await expect.poll(() => modelControl.textContent()).toContain("No effort");
+      expect(await page.locator("[data-chat-thinking-slider='true']").count()).toBe(0);
+      await expectUnselectedUltraChoice(page, "");
+    });
+    const after = await call<SessionsListResult>("sessions.list", { agentId: "main", limit: 50 });
+    const afterRow = after.sessions.find((entry) => entry.key === key);
+    expect(afterRow?.model).toBe(row?.model);
+    expect(afterRow?.modelProvider).toBe(row?.modelProvider);
+    expect(afterRow?.thinkingLevel).toBe(row?.thinkingLevel);
     expect(browserMethods).not.toContain("sessions.patch");
   }, 120_000);
 });

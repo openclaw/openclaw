@@ -12,18 +12,17 @@ const EXEC_APPROVAL_OVERSIZED_MARKER =
 const EXEC_APPROVAL_WARNING_OVERSIZED_MARKER =
   "[exec approval warning exceeds display size limit; full text suppressed]";
 
-function formatCodePointEscape(char: string): string {
+function escapeApprovalCodePoint(char: string): string {
   return `\\u{${char.codePointAt(0)?.toString(16).toUpperCase() ?? "FFFD"}}`;
 }
 
-function normalizeDisplayLineBreaks(text: string): string {
-  return text.replace(/\r\n?/g, "\n").replace(/[\u2028\u2029]/g, "\n");
-}
-
-function escapeInvisibles(text: string, options?: { preserveLineBreaks?: boolean }): string {
-  return text.replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
-    options?.preserveLineBreaks && char === "\n" ? "\n" : formatCodePointEscape(char),
-  );
+/** Complete, already reviewer-safe evidence. Unlike previews, this never drops text. */
+export function escapeApprovalReviewText(text: string): string {
+  return text
+    .replace(/\\/g, "\\\\")
+    .replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
+      char === "\n" ? "\n" : escapeApprovalCodePoint(char),
+    );
 }
 
 /** Sanitized approval text plus size-cap status for callers that need UI affordances. */
@@ -36,17 +35,6 @@ export type SanitizedExecApprovalDisplayText = {
   oversized: boolean;
 };
 
-function truncateForDisplay(text: string): SanitizedExecApprovalDisplayText {
-  if (text.length <= EXEC_APPROVAL_MAX_OUTPUT) {
-    return { text, truncated: false, oversized: false };
-  }
-  return {
-    text: truncateUtf16Safe(text, EXEC_APPROVAL_MAX_OUTPUT) + EXEC_APPROVAL_TRUNCATION_MARKER,
-    truncated: true,
-    oversized: false,
-  };
-}
-
 function sanitizeExecApprovalDisplayTextInternal(
   commandText: string,
   options?: { preserveLineBreaks?: boolean; oversizedMarker?: string },
@@ -58,12 +46,27 @@ function sanitizeExecApprovalDisplayTextInternal(
       oversized: true,
     };
   }
-  return truncateForDisplay(escapeInvisibles(commandText, options));
+  const text = commandText.replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
+    options?.preserveLineBreaks && char === "\n" ? "\n" : escapeApprovalCodePoint(char),
+  );
+  if (text.length <= EXEC_APPROVAL_MAX_OUTPUT) {
+    return { text, truncated: false, oversized: false };
+  }
+  return {
+    text: truncateUtf16Safe(text, EXEC_APPROVAL_MAX_OUTPUT) + EXEC_APPROVAL_TRUNCATION_MARKER,
+    truncated: true,
+    oversized: false,
+  };
 }
 
 /** Sanitizes exec command text for approval UI without exposing status metadata. */
 export function sanitizeExecApprovalDisplayText(commandText: string): string {
   return sanitizeExecApprovalDisplayTextInternal(commandText).text;
+}
+
+/** Card and grant lists apply a shorter UTF-16-safe budget after sanitization. */
+export function boundExecApprovalVisibleText(text: string, maxChars: number): string {
+  return truncateUtf16Safe(sanitizeExecApprovalDisplayText(text), maxChars);
 }
 
 /**
@@ -86,7 +89,8 @@ export function sanitizeExecApprovalWarningText(warningText: string): string {
 export function sanitizeExecApprovalWarningTextWithStatus(
   warningText: string,
 ): SanitizedExecApprovalDisplayText {
-  return sanitizeExecApprovalDisplayTextInternal(normalizeDisplayLineBreaks(warningText), {
+  // JSON strings may contain Unicode separators. Keep them visible as escapes.
+  return sanitizeExecApprovalDisplayTextInternal(warningText.replace(/\r\n?/g, "\n"), {
     preserveLineBreaks: true,
     oversizedMarker: EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
   });

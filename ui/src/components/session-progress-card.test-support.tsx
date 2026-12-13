@@ -8,7 +8,6 @@ import {
   observeTranscriptOffset,
   TranscriptOffsetState,
 } from "../pages/chat/components/chat-transcript-offset-observer.ts";
-import { TranscriptPrependAnchor } from "../pages/chat/components/chat-transcript-prepend-anchor.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import {
   SessionProgressCard,
@@ -26,8 +25,11 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
   const owner = {
     state,
     getScrollElement: () => (thread.isConnected ? thread : null),
-    prependAnchor: new TranscriptPrependAnchor(),
-    endAnchor: new TranscriptEndAnchor(),
+    hasPrepend: () => false,
+    readerMoved() {},
+    releaseAnchor() {},
+    motionSettled() {},
+    endAnchor: new TranscriptEndAnchor(() => {}),
     canFollowEnd: () => true,
     isProgrammaticScroll: () => false,
     cancelScroll() {
@@ -82,14 +84,23 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
 type Input = SessionProgressCardProps & { transcript?: boolean; showTranscript?: boolean };
 type FixtureProps = { input: Input; presented: boolean };
 function Fixture(props: FixtureProps) {
+  let transcript: HTMLDivElement | undefined;
+  const getTranscriptElement = () => (transcript?.isConnected ? transcript : null);
   return (
     <ContentPresentation value={() => props.presented}>
       <Show when={props.input.transcript} fallback={<SessionProgressCard {...props.input} />}>
         <div class="chat-main">
           <Show when={props.input.showTranscript !== false}>
-            <div class="chat-thread" />
+            <div class="chat-thread" ref={(element) => (transcript = element)} />
           </Show>
-          <SessionProgressCard {...props.input} />
+          <SessionProgressCard
+            {...props.input}
+            composerDisclosureContext={{
+              ...props.input.composerDisclosureContext,
+              getTranscriptElement:
+                props.input.composerDisclosureContext?.getTranscriptElement ?? getTranscriptElement,
+            }}
+          />
         </div>
       </Show>
     </ContentPresentation>

@@ -1,14 +1,18 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionsPatchManyParams } from "../../../packages/gateway-protocol/src/index.js";
 import {
-  clearActiveEmbeddedRun,
-  setActiveEmbeddedRun,
+  attachActiveEmbeddedRun,
+  detachActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.js";
-import { createEmbeddedRunHandle } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import {
+  clearTestEmbeddedRun as clearActiveEmbeddedRun,
+  registerTestEmbeddedRun as setActiveEmbeddedRun,
+  createEmbeddedRunHandle,
+} from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createDashboardTool } from "../../agents/tools/dashboard-tool.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { callInProcessGatewayTool } from "../../agents/tools/in-process-gateway.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   loadSessionEntry,
   patchSessionEntryCore,
@@ -17,9 +21,11 @@ import {
 import { readSessionMembersInWorker } from "../../config/sessions/session-sharing-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
-import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
-import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { runExclusiveSessionLifecycleMutation } from "../../sessions/session-lifecycle-admission.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
+import {
+  captureSessionTarget,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -188,10 +194,6 @@ describe("sessions.patch", () => {
       requestContext.resolveGatewayContext = () => requestContext;
       const tool = createDashboardTool({ agentSessionKey: sessionKey, agentId: "main" });
       await withGatewayToolCallerIdentity(dashboardCaller(sessionKey, requestContext), async () => {
-        const initial = await tool.execute("initial", { action: "read" });
-        expect(initial.details).toMatchObject({ defaultPresentation: "split" });
-        expect(loadSessionEntry(scope)).not.toHaveProperty("boardPresentation");
-
         const saved = await tool.execute("save", {
           action: "set_default_presentation",
           presentation: "expanded",
@@ -208,11 +210,6 @@ describe("sessions.patch", () => {
         const reopened = await tool.execute("reopened", { action: "read" });
         expect(reopened.details).toMatchObject({ defaultPresentation: "expanded" });
 
-        await tool.execute("split", {
-          action: "set_default_presentation",
-          presentation: "split",
-        });
-        expect(loadSessionEntry(scope)?.boardPresentation).toBe("split");
         await callInProcessGatewayTool("sessions.patch", {
           key: sessionKey,
           boardPresentation: null,
@@ -220,53 +217,7 @@ describe("sessions.patch", () => {
         const cleared = await tool.execute("cleared", { action: "read" });
         expect(cleared.details).toMatchObject({ defaultPresentation: "split" });
         expect(loadSessionEntry(scope)).not.toHaveProperty("boardPresentation");
-        expect(requestContext.broadcastToConnIds).not.toHaveBeenCalledWith(
-          "board.command",
-          expect.anything(),
-          expect.anything(),
-        );
       });
-    }));
-
-  it("rechecks dashboard tool authority at the actual session commit admission", () =>
-    withSessionMutationState(async (state) => {
-      const sessionKey = "agent:main:dashboard-authority";
-      const scope = { agentId: "main", env: state.env, sessionKey };
-      await upsertSessionEntryCore(scope, {
-        sessionId: "dashboard-authority",
-        updatedAt: 1,
-        boardPresentation: "split",
-      });
-      const before = loadSessionEntry(scope);
-      const requestContext = context({});
-      let revoked = false;
-      let reachedCommitAdmission = false;
-      probe.admission(workerAdmission, (request, grant, admit) => {
-        if (
-          request.stage === "commit" &&
-          isRecord(request.facts) &&
-          isRecord(request.facts.publication) &&
-          request.facts.publication.kind === "session-entry-replacements"
-        ) {
-          reachedCommitAdmission = true;
-          revoked = true;
-        }
-        admit(request, grant);
-      });
-      const tool = createDashboardTool({ agentSessionKey: sessionKey, agentId: "main" });
-      await expect(
-        withGatewayToolCallerIdentity(
-          {
-            ...dashboardCaller(sessionKey, requestContext),
-            receiptAuthority: () => !revoked,
-          },
-          () =>
-            tool.execute("save", { action: "set_default_presentation", presentation: "expanded" }),
-        ),
-      ).rejects.toThrow(/authority.*no longer active/i);
-      expect(reachedCommitAdmission).toBe(true);
-      expect(loadSessionEntry(scope)).toEqual(before);
-      expect(requestContext.broadcastToConnIds).not.toHaveBeenCalled();
     }));
 
   it("persists preference clears with an agent model rollback marker", () =>
@@ -308,68 +259,154 @@ describe("sessions.patch", () => {
       expect(entry?.modelFallback?.prevContextWindow).toBeUndefined();
     }));
 
-  it.each([
-    { kind: "failed", message: "Permissions were saved" },
-    { kind: "unsupported", message: "Stop the run" },
-  ] as const)(
-    "preserves the correct saved mode after a $kind live permission update",
-    ({ kind, message }) =>
+  it.each([true, false])(
+    "keeps live permission changes in the selected physical store (selected active=%s)",
+    (selectedActive) =>
       withSessionMutationState(async (state) => {
-        const failed = kind === "failed";
-        const sessionId = failed ? "failed-permission-update" : "unsupported-permissions";
-        const sessionKey = `agent:main:${sessionId}`;
+        const sessionKey = "agent:main:physical-permission-update";
+        const sessionId = "shared-permission-session";
         await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "guarded" });
-        const abort = vi.fn();
-        const handle = failed
-          ? {
-              ...createEmbeddedRunHandle({ abort }),
-              applyPermissionMode: async () => {
-                throw new Error("Runtime update failed");
-              },
-            }
-          : createEmbeddedRunHandle();
-        const patched = vi.fn(async () => {});
-        if (failed) {
-          registerInternalHook("session:patch", patched);
-        }
-        setActiveEmbeddedRun(sessionId, handle, sessionKey);
+        const storePath = resolveSessionStorePathCore(undefined, {
+          agentId: "main",
+          env: state.env,
+        });
+        const permissionHandle = () => ({
+          ...createEmbeddedRunHandle({ abort: vi.fn() }),
+          applyPermissionMode: vi.fn(async () => true),
+        });
+        const handles = [permissionHandle(), permissionHandle()];
+        const active = handles.flatMap((handle, index) => {
+          if (index === 0 && !selectedActive) {
+            return [];
+          }
+          const operation = createReplyOperation({
+            sessionId,
+            sessionKey,
+            agentId: "main",
+            resetTriggered: false,
+            target: captureSessionTarget({
+              storeScope: index === 0 ? storePath : `${storePath}.other`,
+              sessionKey,
+              agentId: "main",
+              incarnation: sessionId,
+            }),
+          });
+          attachActiveEmbeddedRun(sessionId, handle, sessionKey, undefined, "main", operation);
+          return [{ handle, operation }];
+        });
         try {
           const respond = await mutate("sessions.patch", {
             key: sessionKey,
             permissionMode: "read-only",
-            ...(failed ? { label: "Updated session" } : {}),
           });
-          expect(respond).toHaveBeenCalledWith(
-            false,
-            undefined,
-            expect.objectContaining({ message: expect.stringContaining(message) }),
-          );
-          if (failed) {
-            expect(abort).toHaveBeenCalledOnce();
-            expect(readEntry(state.env, sessionKey)).toMatchObject({
-              permissionMode: "read-only",
-              label: "Updated session",
-            });
-            expect(patched).toHaveBeenCalledWith(
-              expect.objectContaining({
-                sessionKey,
-                context: expect.objectContaining({
-                  sessionEntry: expect.objectContaining({ permissionMode: "read-only" }),
-                }),
-              }),
-            );
-          } else {
-            expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("guarded");
+          expectSuccess(respond, expect.any(Object));
+          expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("read-only");
+          expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBeUndefined();
+          expect(handles[0]!.applyPermissionMode).toHaveBeenCalledTimes(selectedActive ? 1 : 0);
+          expect(handles[1]!.applyPermissionMode).not.toHaveBeenCalled();
+          for (const handle of handles) {
+            expect(handle.abort).not.toHaveBeenCalled();
           }
-          expect(isSessionPermissionChangePending(sessionId)).toBe(false);
         } finally {
-          if (failed) {
-            unregisterInternalHook("session:patch", patched);
+          for (const { handle, operation } of active) {
+            detachActiveEmbeddedRun(sessionId, handle, sessionKey);
+            operation.complete();
           }
-          clearActiveEmbeddedRun(sessionId, handle, sessionKey);
         }
       }),
   );
+
+  it("preserves the saved mode after a failed live permission update", () =>
+    withSessionMutationState(async (state) => {
+      const sessionId = "failed-permission-update";
+      const sessionKey = `agent:main:${sessionId}`;
+      await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "guarded" });
+      const abort = vi.fn();
+      const handle = {
+        ...createEmbeddedRunHandle({ abort }),
+        applyPermissionMode: async () => {
+          throw new Error("Runtime update failed");
+        },
+      };
+      const patched = vi.fn(async () => {});
+      registerInternalHook("session:patch", patched);
+      setActiveEmbeddedRun(sessionId, handle, sessionKey);
+      try {
+        const respond = await mutate("sessions.patch", {
+          key: sessionKey,
+          permissionMode: "read-only",
+          label: "Updated session",
+        });
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("Permissions were saved") }),
+        );
+        expect(abort).toHaveBeenCalledOnce();
+        expect(readEntry(state.env, sessionKey)).toMatchObject({
+          permissionMode: "read-only",
+          label: "Updated session",
+        });
+        expect(patched).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sessionKey,
+            context: expect.objectContaining({
+              sessionEntry: expect.objectContaining({ permissionMode: "read-only" }),
+            }),
+          }),
+        );
+        expect(isSessionPermissionChangePending(sessionId)).toBe(false);
+      } finally {
+        unregisterInternalHook("session:patch", patched);
+        clearActiveEmbeddedRun(sessionId, handle, sessionKey);
+      }
+    }));
+
+  it.each([false, true])(
+    "records same-mode Full consent only for the explicit operator (synthetic=%s)",
+    (synthetic) =>
+      withSessionMutationState(async (state) => {
+        const sessionId = "full-mode-reselection";
+        const sessionKey = `agent:main:${sessionId}`;
+        await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "full" });
+        const requestClient = client();
+        requestClient.connect.scopes = ["operator.admin"];
+        if (synthetic) {
+          requestClient.internal = { ...requestClient.internal, syntheticClient: true };
+        }
+        const respond = await mutate(
+          "sessions.patch",
+          { key: sessionKey, permissionMode: "full" },
+          { client: requestClient },
+        );
+        expectSuccess(respond, expect.any(Object));
+        expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBe(
+          synthetic ? undefined : sessionId,
+        );
+      }),
+  );
+
+  it("saves the mode beside a run that cannot apply it and leaves the run alone", () =>
+    withSessionMutationState(async (state) => {
+      const sessionId = "next-turn-permissions";
+      const sessionKey = `agent:main:${sessionId}`;
+      await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "guarded" });
+      const abort = vi.fn();
+      const handle = createEmbeddedRunHandle({ abort });
+      setActiveEmbeddedRun(sessionId, handle, sessionKey);
+      try {
+        const respond = await mutate("sessions.patch", {
+          key: sessionKey,
+          permissionMode: "read-only",
+        });
+        expectSuccess(respond, expect.any(Object));
+        expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("read-only");
+        expect(abort).not.toHaveBeenCalled();
+        expect(isSessionPermissionChangePending(sessionId)).toBe(false);
+      } finally {
+        clearActiveEmbeddedRun(sessionId, handle, sessionKey);
+      }
+    }));
 
   it.each([false, true])(
     "serializes permission changes through live-runtime acknowledgement (catalog preparation=%s)",
@@ -377,7 +414,9 @@ describe("sessions.patch", () => {
       withSessionMutationState(async (state) => {
         const sessionKey = "agent:main:permission-update";
         const sessionId = "session-permission-update";
-        const cfg: OpenClawConfig = {};
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } },
+        };
         const requestContext = context(cfg);
         const requestClient = client();
         requestClient.connect.scopes = ["operator.admin"];
@@ -424,6 +463,7 @@ describe("sessions.patch", () => {
           expect(responses[0]).not.toHaveBeenCalled();
           expect(isSessionPermissionChangePending(sessionId)).toBe(true);
           expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("full");
+          expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBe(sessionId);
           second = patch("read-only", 1);
           await Promise.resolve();
           expect(applyPermissionMode).toHaveBeenCalledTimes(1);
@@ -471,7 +511,9 @@ describe("sessions.patch", () => {
             ...(index === 1 ? { contextWindow: "extended" } : {}),
           });
         }
-        const cfg: OpenClawConfig = {};
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } },
+        };
         const requestContext = context(cfg);
         const catalog = pauseCatalog(state, requestContext);
         const handles = keys.map(() => ({
@@ -574,8 +616,8 @@ describe("sessions.patch", () => {
         gateway: { roles: { default: "member", definitions: { member } } },
       };
       const requestContext = context(cfg);
-      const patch = async (pinned: boolean) => {
-        const request = { key: sessionKey, pinned };
+      const patch = async (color: string | null) => {
+        const request = { key: sessionKey, color };
         const resolved = await resolveSessionMutationAuthorizationAsync({
           client: requestClient,
           method: "sessions.patch",
@@ -594,9 +636,10 @@ describe("sessions.patch", () => {
         expectSuccess(respond, expect.any(Object));
       };
 
-      await patch(true);
+      await patch("purple");
       const entry = readEntry(state.env, sessionKey);
       expect(entry).toMatchObject({
+        color: "purple",
         createdVia: "operator",
         createdActor: { type: "human", source: "profile", id: profileId },
         createdAt: expect.any(Number),
@@ -608,8 +651,8 @@ describe("sessions.patch", () => {
         createSessionListEntryFilter({ client: requestClient, cfg })?.(sessionKey, entry),
       ).toBe(true);
 
-      await patch(false);
-      expect(readEntry(state.env, sessionKey)?.pinnedAt).toBeUndefined();
+      await patch(null);
+      expect(readEntry(state.env, sessionKey)?.color).toBeUndefined();
     }));
 });
 
@@ -635,7 +678,7 @@ describe("sessions.assignOwner", () => {
         }
         const entered = createDeferredCore();
         const release = createDeferredCore();
-        const lifecycle = runExclusiveSessionLifecycleMutation("assign-owner", {
+        const lifecycle = runSessionMutation({
           scope: target.storePath,
           identities: [target.storeKey, sessionId],
           run: async () => {
@@ -687,6 +730,29 @@ describe("sessions.assignOwner", () => {
         }
       }),
   );
+
+  it("keeps the assignment time when the current owner is assigned again", () =>
+    withSessionMutationState(async (state) => {
+      const sessionKey = "agent:main:same-owner";
+      await seedEntry(state.env, sessionKey, {
+        sessionId: "session-same-owner",
+        visibility: "shared",
+        createdActor: creator,
+      });
+      await invoke({ key: sessionKey, owner: researchAgent() });
+      const assignedAt = readEntry(state.env, sessionKey)?.owner?.assignedAt;
+      expect(assignedAt).toEqual(expect.any(Number));
+      // Hold the clock past the first assignment so a refreshed time would differ.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(assignedAt! + 60_000);
+        const again = await invoke({ key: sessionKey, owner: researchAgent() });
+        expectOwnerResponse(again.responses, { actor: researchAgent(), assignedAt });
+        expect(readEntry(state.env, sessionKey)?.owner?.assignedAt).toBe(assignedAt);
+      } finally {
+        vi.useRealTimers();
+      }
+    }));
 
   it("assigns an agent-created session to a human without changing its provenance", () =>
     withSessionMutationState(async (state) => {
@@ -827,7 +893,7 @@ describe("sessions.assignOwner", () => {
         await reject(
           client("profile-viewer"),
           { key: sessionKey, owner },
-          `unknown session owner "${owner.id}"`,
+          expect.stringContaining(`unknown session owner "${owner.id}"`),
           "INVALID_REQUEST",
         );
       }

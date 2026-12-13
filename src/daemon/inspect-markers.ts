@@ -1,4 +1,5 @@
 /** Classify captured service commands without treating display names as execution evidence. */
+import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -7,12 +8,14 @@ import {
   getRootOptionAwareCommandPath,
 } from "../infra/cli-root-options.js";
 import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/command-carriers.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { parseCmdSetAssignment } from "./cmd-set.js";
 import {
@@ -28,11 +31,10 @@ export const EXTRA_MARKERS = ["openclaw", "clawdbot"] as const;
 
 export type Marker = (typeof EXTRA_MARKERS)[number];
 
-export function classifyGatewayCommand(
-  programArguments: string[],
-): "run" | "maintenance" | "unknown" {
-  let args =
-    resolveCarrierCommandArgv(programArguments, 0, { includeExec: true }) ?? programArguments;
+type SystemdExecution = { path: string; programArguments: readonly string[] };
+
+function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
+  let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
       allowCombinedC: true,
@@ -44,9 +46,9 @@ export function classifyGatewayCommand(
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
     }
-    args = resolveCarrierCommandArgv(inner, 0, { includeExec: true }) ?? inner;
+    args = resolveCarrierCommandArgv(inner) ?? inner;
   }
-  args = resolveCarrierCommandArgv(args, 0, { includeExec: true }) ?? args;
+  args = resolveCarrierCommandArgv(args) ?? args;
   const { position } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
     return "unknown";
@@ -113,6 +115,28 @@ export function hasGatewayServiceMarker(value: unknown): boolean {
   );
 }
 
+export function detectSystemdGatewayExecutionMarker(
+  commands: readonly SystemdExecution[],
+): Marker | null {
+  // Text is only a conservative discovery hint; exclusion uses typed commands.
+  const commandText = commands
+    .map((command) => `${command.path} ${command.programArguments.join(" ")}`)
+    .join(" ")
+    .toLowerCase();
+  return /(?:^|[\s;])gateway(?:[\s;]|$)/.test(commandText)
+    ? (EXTRA_MARKERS.find((value) => commandText.includes(value)) ?? null)
+    : null;
+}
+
+export function areSystemdCommandsMaintenance(commands: readonly SystemdExecution[]): boolean {
+  // ExecStart can override argv[0]; every actual executable must prove maintenance.
+  return commands.every(
+    (command) =>
+      classifyGatewayCommand([command.path, ...command.programArguments.slice(1)]) ===
+      "maintenance",
+  );
+}
+
 export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknown>): Marker | null {
   const args = plist.ProgramArguments;
   if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string")) {
@@ -139,6 +163,83 @@ export function isOpenClawGatewayTaskName(name: string): boolean {
   const stripped = normalizeLowercaseStringOrEmpty(name).replace(/^\\+/, "");
   const defaultName = normalizeLowercaseStringOrEmpty(resolveGatewayWindowsTaskName());
   return stripped === defaultName || /^openclaw gateway \(.+\)$/.test(stripped);
+}
+
+/**
+ * WindowsApps recovery launcher. It has no gateway argv, so command markers miss it.
+ * Packaging also renames the alias for a side-by-side patch:
+ * openclaw-gateway-recovery-<1-15 letters, digits, or hyphens>.exe.
+ */
+const WINDOWS_GATEWAY_RECOVERY_ALIAS =
+  /^openclaw-gateway-recovery(?:-[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?)?\.exe$/i;
+
+function isWindowsGatewayRecoveryExecutable(command: string): boolean {
+  const executable = command.trim().replace(/^"+|"+$/g, "");
+  return WINDOWS_GATEWAY_RECOVERY_ALIAS.test(path.win32.basename(executable));
+}
+
+export type WindowsRecoveryTaskInspection =
+  | { status: "missing"; path: string }
+  | { status: "present" }
+  | { status: "unreadable" }
+  | { status: "unresolved" }
+  | { status: "deadline" }
+  | { status: "none" };
+
+// Drive paths and root-relative paths only; UNC hosts and env/relative forms stay unresolved.
+function isLocalAbsolutePath(executable: string): boolean {
+  if (/[%\r\n"]/.test(executable) || executable.startsWith("\\\\") || executable.startsWith("//")) {
+    return false;
+  }
+  return /^[a-z]:[\\/]/i.test(executable) || path.posix.isAbsolute(executable);
+}
+
+/**
+ * A present recovery executable still belongs to the Windows package.
+ * Without the task account, environment variables cannot be resolved reliably.
+ */
+export async function classifyWindowsRecoveryTask(
+  actions: readonly { path: string }[] | undefined,
+  options: { deadline?: number } = {},
+): Promise<WindowsRecoveryTaskInspection> {
+  const recoveryPaths = (actions ?? [])
+    .map((action) => action.path.trim().replace(/^"+|"+$/g, ""))
+    .filter(isWindowsGatewayRecoveryExecutable);
+  if (recoveryPaths.length === 0) {
+    return { status: "none" };
+  }
+  let missingPath: string | undefined;
+  let unresolved = false;
+  for (const recoveryPath of recoveryPaths) {
+    if (!isLocalAbsolutePath(recoveryPath)) {
+      unresolved = true;
+      continue;
+    }
+    if (options.deadline !== undefined && performance.now() >= options.deadline) {
+      return { status: "deadline" };
+    }
+    try {
+      const accessed = await awaitWithinDeadline(
+        () => fs.access(recoveryPath),
+        options.deadline,
+        () => performance.now(),
+      );
+      if (accessed === ABSOLUTE_DEADLINE_EXPIRED) {
+        return { status: "deadline" };
+      }
+      return { status: "present" };
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+        missingPath ??= recoveryPath;
+        continue;
+      }
+      return { status: "unreadable" };
+    }
+  }
+  if (unresolved || !missingPath) {
+    return unresolved ? { status: "unresolved" } : { status: "present" };
+  }
+  return { status: "missing", path: missingPath };
 }
 
 export function detectWindowsServiceExecutionMarker(args: string[], cwd?: string): Marker | null {

@@ -23,10 +23,6 @@ export const workspaceConfig = {
   channels: { workspace: { botToken: "workspace-test", appToken: "workspace-app-test" } },
 } as OpenClawConfig;
 
-export const directChatConfig = {
-  channels: { directchat: { allowFrom: ["*"] } },
-} as OpenClawConfig;
-
 export const directOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
   sendText: async () => ({ channel: "test", messageId: "test" }),
@@ -38,31 +34,33 @@ function registerPlugins(...plugins: ChannelPlugin[]) {
   );
 }
 
+export function registerSlackTextPlugin(
+  accountIds: string[] = ["default"],
+  defaultAccountId?: string,
+  deliveryMode: "direct" | "gateway" = "direct",
+  messaging?: ChannelPlugin["messaging"],
+) {
+  const sendText = vi.fn().mockResolvedValue({ channel: "slack", messageId: "m1", chatId: "C123" });
+  registerPlugins({
+    ...createChannelTestPluginBase({
+      id: "slack",
+      config: {
+        listAccountIds: () => accountIds,
+        ...(defaultAccountId ? { defaultAccountId: () => defaultAccountId } : {}),
+        resolveAccount: () => ({ enabled: true }),
+        isConfigured: () => true,
+      },
+    }),
+    outbound: { deliveryMode, sendText },
+    threading: { threadAddressing: "message" },
+    ...(messaging ? { messaging } : {}),
+  });
+  return sendText;
+}
+
 export function createMessageActionContextFixture() {
   const handleWorkspaceAction = vi.fn(successfulAction);
   const handleForumAction = vi.fn(successfulAction);
-  const localChatBase = createChannelTestPluginBase({
-    id: "localchat",
-    label: "Local Chat",
-    capabilities: { chatTypes: ["direct", "group"], media: true },
-  });
-  const localChatTestPlugin: ChannelPlugin = {
-    ...localChatBase,
-    meta: {
-      ...localChatBase.meta,
-      selectionLabel: "Local Chat (local)",
-      blurb: "Local chat test stub.",
-      aliases: ["local"],
-    },
-    outbound: directOutbound,
-    messaging: {
-      normalizeTarget: (raw) => raw.trim() || undefined,
-      targetResolver: {
-        looksLikeId: (raw) => raw.trim().length > 0,
-        hint: "<handle|chat_id:ID>",
-      },
-    },
-  };
   const resolvedDmTestPlugin: ChannelPlugin = {
     ...createChannelTestPluginBase({
       id: "slackdm",
@@ -95,14 +93,16 @@ export function createMessageActionContextFixture() {
   };
   return {
     handleWorkspaceAction,
-    handleForumAction,
     setup(): void {
       registerPlugins(
         withActions(workspaceTestPlugin, ["read"], handleWorkspaceAction),
-        directChatTestPlugin,
         withActions(forumTestPlugin, ["topic-create", "topic-edit"], handleForumAction),
-        localChatTestPlugin,
         resolvedDmTestPlugin,
+        withActions(
+          threadChannelTestPlugin,
+          ["thread-reply", "thread-create", "edit"],
+          successfulAction,
+        ),
       );
       handleWorkspaceAction.mockClear();
       handleForumAction.mockClear();
@@ -213,7 +213,7 @@ export const workspaceTestPlugin = createConfiguredTestPlugin({
       : null,
 });
 
-export const forumTestPlugin = createConfiguredTestPlugin({
+const forumTestPlugin = createConfiguredTestPlugin({
   id: "forum",
   isConfigured: (cfg) => hasChannelBotToken(cfg.channels?.forum),
   resolveTarget: (normalized) => ({
@@ -222,14 +222,15 @@ export const forumTestPlugin = createConfiguredTestPlugin({
   }),
 });
 
-export const directChatTestPlugin = createConfiguredTestPlugin({
-  id: "directchat",
-  isConfigured: (cfg) => Boolean(cfg.channels?.directchat),
-  resolveTarget: (normalized) => ({
-    to: normalized,
-    kind: normalized.endsWith("@g.us") ? "group" : "user",
+const threadChannelTestPlugin: ChannelPlugin = {
+  ...createConfiguredTestPlugin({
+    id: "threadchat",
+    isConfigured: (cfg) => Boolean(cfg.channels?.threadchat),
+    resolveTarget: (to) => ({ to, kind: "group" }),
   }),
-});
+  outbound: { ...directOutbound, sendPoll: async () => ({ messageId: "poll-1" }) },
+  threading: { resolveCurrentChannelId: ({ to, threadId }) => String(threadId ?? to) },
+};
 
 type ChannelActionHandler = NonNullable<NonNullable<ChannelPlugin["actions"]>["handleAction"]>;
 

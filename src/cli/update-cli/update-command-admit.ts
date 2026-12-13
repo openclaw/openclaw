@@ -5,6 +5,8 @@ import {
   inspectLegacyOAuthSidecarsBeforeConfigRecovery,
   listReferencedLegacyOAuthSidecarPaths,
 } from "../../commands/doctor-auth-legacy-paths.js";
+import { projectLegacyConfigForUpdateAdmission } from "../../commands/doctor-automatic-heartbeat-repair.js";
+import { assertHeartbeatScratchMigrationUnambiguous } from "../../commands/doctor-heartbeat-scratch-preflight.js";
 import { planLegacyConfigForUpdateChannel } from "../../commands/doctor/legacy-config-repair.js";
 import { findRetiredConfigUpgradeRequirement } from "../../commands/doctor/shared/retired-config-formats.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/env-vars.js";
@@ -13,6 +15,9 @@ import { resolveStateDir } from "../../config/paths.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { compareOpenClawVersions, normalizeOpenClawVersionBase } from "../../config/version.js";
 import { resolveCronJobsStorePathFromConfig } from "../../cron/store/paths.js";
+import { resolveDatabaseEngineSelection } from "../../infra/database-engine/config.js";
+import { withDatabaseEngineSelection } from "../../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readDeferredPluginMigrationsAsync } from "../../infra/deferred-plugin-migrations.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { parseRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
@@ -52,6 +57,7 @@ import { resolveLegacyInstalledPluginIndexStorePath } from "../../plugins/instal
 import { defaultRuntime } from "../../runtime.js";
 import { parsePackageOpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { withArtifactPreservingStateReads } from "../../state/openclaw-state-db-readonly.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import {
   captureTargetDatabaseSchemaContext,
@@ -60,7 +66,8 @@ import {
   hasSchemaRefusal,
 } from "./schema-preflight.js";
 import { resolveUpdateRoot, UpdatePreMutationError } from "./shared.js";
-import { createUpdateConfigFailure } from "./update-command-config-failure.js";
+import { findMacAppStateReader } from "./update-command-admit-mac-worker.js";
+import { inspectSystemServiceAccountForAdmission } from "./update-command-admit-service-account.js";
 import { preflightConfiguredNpmPluginTargets } from "./update-command-plugin-preflight.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 
@@ -118,6 +125,28 @@ async function inspectUpdateAdmission(
       throw new Error("Candidate package schema declarations are unavailable.");
     }
     const installedVersion = await readPackageVersion(root, { maxBytes: 1024 * 1024 });
+    // Checks below would read this process's state, not the selected service's.
+    const serviceAccount = await inspectSystemServiceAccountForAdmission({
+      env: process.env,
+      root,
+      installation: context.installation,
+      target: context.target,
+    });
+    if (serviceAccount) {
+      return {
+        protocol: UPDATE_ADMISSION_PROTOCOL,
+        verdict: "refuse",
+        reasons: [{ code: "service-account-mismatch", ...serviceAccount }],
+        warnings: [],
+        facts: {
+          candidateVersion,
+          installedVersion,
+          checks: [
+            { name: "managed-service-account", status: "refuse", detail: serviceAccount.message },
+          ],
+        },
+      };
+    }
     const env = cloneEnvWithPlatformSemantics(process.env);
     env.OPENCLAW_VERSION = candidateVersion;
     env.OPENCLAW_DEV_SOURCE_ROOT = candidateRoot;
@@ -199,8 +228,12 @@ async function inspectUpdateAdmission(
           !snapshot.valid && snapshot.legacyIssues.length
             ? planLegacyConfigForUpdateChannel(snapshot, writeOptions)
             : undefined;
-        databaseContext = await captureTargetDatabaseSchemaContext(env, { legacyConfigPlan });
-        if (legacyConfigPlan) {
+        databaseContext = await captureTargetDatabaseSchemaContext(env, {
+          legacyConfigPlan,
+          validateConfigForAdmission: (current) =>
+            projectLegacyConfigForUpdateAdmission(current, env, false),
+        });
+        if (legacyConfigPlan || databaseContext.configProjectedForAdmission) {
           warnings.push(legacyConfigWarning);
         }
         checks.set("config", { status: warnings.length ? "warn" : "ok" });
@@ -310,6 +343,31 @@ async function inspectUpdateAdmission(
         }
       }
       if (databaseContext && schemasAccepted) {
+        const admittedContext = databaseContext;
+        try {
+          const snapshot = admittedContext.configSnapshot;
+          const selection = await resolveDatabaseEngineSelection(
+            admittedContext.config,
+            admittedContext.env,
+          );
+          await withDatabaseEngineSelection(selection, () =>
+            assertHeartbeatScratchMigrationUnambiguous(
+              snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig ?? snapshot.config,
+              admittedContext.env,
+            ),
+          );
+        } catch (error) {
+          // A valid refusal keeps shipped drivers from falling back to their older admission.
+          refuse(
+            "heartbeat-migration",
+            "heartbeat-migration",
+            String(error),
+            "Reconcile the reported heartbeat source and automation scratch, preserving both originals, then retry the update.",
+          );
+          schemasAccepted = false;
+        }
+      }
+      if (databaseContext && schemasAccepted) {
         try {
           const snapshot = databaseContext.configSnapshot;
           const retention = {
@@ -338,13 +396,16 @@ async function inspectUpdateAdmission(
             const legacyConfigPlan = !snapshot.readError
               ? planLegacyConfigForUpdateChannel(snapshot, writeOptions)
               : undefined;
-            if (!legacyConfigPlan) {
-              throw createUpdateConfigFailure(snapshot);
-            }
-            databaseContext = await captureTargetDatabaseSchemaContext(env, { legacyConfigPlan });
+            databaseContext = await captureTargetDatabaseSchemaContext(env, {
+              legacyConfigPlan,
+              validateConfigForAdmission: (current) =>
+                projectLegacyConfigForUpdateAdmission(current, env, true),
+            });
             // Plugin repairs can change configured stores; validate the source-bound projection too.
             schemasAccepted = await checkDatabaseSchemas(databaseContext);
-            warnings.push(legacyConfigWarning);
+            if (!warnings.includes(legacyConfigWarning)) {
+              warnings.push(legacyConfigWarning);
+            }
           }
           pluginInstallRecords = writeOptions.basePluginMetadataSnapshot?.index.installRecords;
           warnings.push(
@@ -353,7 +414,11 @@ async function inspectUpdateAdmission(
               message: `${warning.path}: ${warning.message}`,
             })),
           );
-          if (snapshot.warnings.length || databaseContext.legacyConfigPlan) {
+          if (
+            snapshot.warnings.length ||
+            databaseContext.legacyConfigPlan ||
+            databaseContext.configProjectedForAdmission
+          ) {
             checks.set("config", { status: "warn" });
           }
         } catch (error) {
@@ -362,6 +427,26 @@ async function inspectUpdateAdmission(
           }
           refuse("config", error.reason, error.message, error.nextAction);
           databaseContext = undefined;
+        }
+      }
+      // Shipped in-place updaters run candidate Doctor under native exclusion.
+      // Keep the previous Gateway serving if an already-running Mac app still holds its reader.
+      if (
+        databaseContext &&
+        schemasAccepted &&
+        resolveDatabaseFamilyEngines(databaseContext.config).state === "sqlite"
+      ) {
+        const pid = await findMacAppStateReader(
+          resolveOpenClawStateSqlitePath(databaseContext.env),
+        );
+        if (pid) {
+          refuse(
+            "database-schema",
+            "database-migration-owner-live",
+            `OpenClaw.app's node worker (PID ${pid}) still has the Gateway's state database open.`,
+            "Quit OpenClaw.app, retry the Gateway update, then reopen the app.",
+          );
+          schemasAccepted = false;
         }
       }
       const nodeEngines =

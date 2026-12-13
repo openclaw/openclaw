@@ -4,11 +4,7 @@
  * reconstruction.
  */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type {
-  CliBackendConfig,
-  CliBackendParseJsonlEvent,
-  CliBackendParseJsonlLifecycleEvent,
-} from "../plugins/cli-backend.types.js";
+import type { CliBackendConfig } from "../plugins/cli-backend.types.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import {
   collectExplicitCliErrorText,
@@ -17,10 +13,8 @@ import {
   supportsCliJsonlToolEvents,
   parseCliJson,
 } from "./cli-output-records.js";
-import {
-  CLI_STREAM_JSON_MISSING_RESULT_ERROR,
-  createCliJsonlStreamingParser,
-} from "./cli-output-stream.js";
+import { CLI_STREAM_JSON_MISSING_RESULT_ERROR } from "./cli-output-stream-output.js";
+import { createCliJsonlStreamingParser } from "./cli-output-stream.js";
 
 function normalizeCliContextValue(value: string | undefined): string | undefined {
   const normalized = value?.trim().replace(/\s+/g, " ");
@@ -73,8 +67,6 @@ export function parseCliOutput(params: {
   raw: string;
   backend: CliBackendConfig;
   providerId: string;
-  parseJsonlEvent?: CliBackendParseJsonlEvent;
-  parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
   outputMode?: "json" | "jsonl" | "text";
   fallbackSessionId?: string;
 }): CliOutput {
@@ -83,8 +75,6 @@ export function parseCliOutput(params: {
     const parser = createCliJsonlStreamingParser({
       backend: params.backend,
       providerId: params.providerId,
-      parseJsonlEvent: params.parseJsonlEvent,
-      parseJsonlLifecycleEvent: params.parseJsonlLifecycleEvent,
       onAssistantDelta: () => {},
     });
     parser.push(params.raw);

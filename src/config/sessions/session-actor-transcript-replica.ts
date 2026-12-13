@@ -7,9 +7,11 @@ import {
 import type { SessionActorHotState, SessionActorOutcome } from "./session-actor-contract.js";
 import type { PreparedSessionTranscriptHydration } from "./session-history-read.types.js";
 import type { SessionTranscriptAuthority } from "./session-transcript-authority.types.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import { transcriptEventContextEligibility } from "./session-transcript-projection-append.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { freezeTranscriptSnapshot } from "./transcript-snapshot.js";
 import { isCanonicalSessionTranscriptEntry } from "./transcript-tree.js";
 
 type Bounded = Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }>;
@@ -50,17 +52,6 @@ export type SessionActorTranscriptReplica = {
       }
   );
 };
-
-export function sameSessionActorTranscriptVersion(
-  left: SessionTranscriptContextVersion,
-  right: SessionTranscriptContextVersion,
-): boolean {
-  return (
-    left.generation === right.generation &&
-    left.rawSeq === right.rawSeq &&
-    left.updatedAt === right.updatedAt
-  );
-}
 
 function simplePath(rows: SessionActorTranscriptRow[], parent: string | null = null) {
   let activeLeafEntryId = parent;
@@ -218,7 +209,7 @@ function readContextWindow(
     snapshot.opaqueParents.set(snapshot.activeLeafEntryId, null);
   }
   delete snapshot.completeActivePath;
-  return result;
+  return Object.freeze({ ...result, snapshot: freezeTranscriptSnapshot(snapshot) });
 }
 
 function boundedTail(events: SessionActorTranscriptRow[], coveredAfterSeq: number) {
@@ -262,7 +253,7 @@ export function rewriteSessionActorTranscriptReplica(
   if (
     !previous ||
     previous.sessionId !== postimage.entry?.sessionId ||
-    !sameSessionActorTranscriptVersion(previous.version, rewrite.before)
+    !sameSessionTranscriptContextVersion(previous.version, rewrite.before)
   ) {
     return undefined;
   }
@@ -272,7 +263,10 @@ export function rewriteSessionActorTranscriptReplica(
   const next: SessionActorTranscriptReplica = {
     version: postimage.transcript.version,
     sessionId: previous.sessionId,
-    anchors: previous.anchors,
+    anchors: previous.anchors?.map((anchor) => ({
+      ...anchor,
+      generation: postimage.transcript.version.generation ?? anchor.generation,
+    })),
     tail: boundedTail(patch(previous.tail.events), previous.tail.coveredAfterSeq),
   };
   if (previous.context?.rows) {
@@ -325,11 +319,11 @@ export function seedSessionActorTranscriptContext(
   limits: Limits,
   admission?: UserTurnTranscriptAdmissionReceipt,
 ): SessionActorTranscriptReplica | undefined {
-  if (!sameSessionActorTranscriptVersion(hot.transcript.version, prepared.snapshot.version)) {
+  if (!sameSessionTranscriptContextVersion(hot.transcript.version, prepared.snapshot.version)) {
     return retained;
   }
   const current: SessionActorTranscriptReplica =
-    retained && sameSessionActorTranscriptVersion(retained.version, hot.transcript.version)
+    retained && sameSessionTranscriptContextVersion(retained.version, hot.transcript.version)
       ? retained
       : {
           version: hot.transcript.version,
@@ -343,8 +337,7 @@ export function seedSessionActorTranscriptContext(
   if (!prepared.residentRows && current.context) {
     return { ...current, anchors };
   }
-  // Own one detached window; row views share it, and worker/cohort facts stay with the read.
-  const snapshot = structuredClone(prepared.snapshot);
+  const snapshot = freezeTranscriptSnapshot(prepared.snapshot);
   const rows = prepared.residentRows?.map((row, index) => ({
     ...row,
     event: snapshot.events[index],
@@ -382,7 +375,7 @@ export function seedSessionActorTranscriptContext(
         ? { limits: { ...limits }, window }
         : {
             limits: { ...limits },
-            exact: { kind: "bounded", snapshot },
+            exact: Object.freeze({ kind: "bounded", snapshot }),
             admission: admission && { ...admission },
           },
   };
@@ -393,12 +386,24 @@ export function advanceSessionActorTranscriptReplica(
   outcome: Extract<SessionActorOutcome<unknown>, { kind: "committed" }>,
 ): SessionActorTranscriptReplica {
   const { transcript, postimage } = outcome.receipt;
-  const unchanged = sameSessionActorTranscriptVersion(transcript.before, transcript.after);
+  const rewrite = transcript.append?.modelPromptProjection;
+  const before = rewrite?.after ?? transcript.before;
+  const projected = rewrite
+    ? rewriteSessionActorTranscriptReplica(previous, {
+        before: rewrite.before,
+        postimage: {
+          ...postimage,
+          transcript: { ...postimage.transcript, version: rewrite.after },
+        },
+        rows: rewrite.rows,
+      })
+    : previous;
+  const unchanged = sameSessionTranscriptContextVersion(before, transcript.after);
   const retained =
-    previous &&
-    previous.sessionId === postimage.entry?.sessionId &&
-    sameSessionActorTranscriptVersion(previous.version, transcript.before)
-      ? previous
+    projected &&
+    projected.sessionId === postimage.entry?.sessionId &&
+    sameSessionTranscriptContextVersion(projected.version, before)
+      ? projected
       : undefined;
   const appendedAnchors = transcript.appendedMessages.flatMap((message) => message.anchor ?? []);
   if (unchanged && retained) {
@@ -411,7 +416,7 @@ export function advanceSessionActorTranscriptReplica(
     retained &&
     appended &&
     !transcript.projectionNeedsReconcile &&
-    transcript.before.generation === transcript.after.generation;
+    before.generation === transcript.after.generation;
   const events = [...(contiguous ? retained.tail.events : []), ...(appended ?? [])];
   const coveredAfterSeq = contiguous
     ? retained.tail.coveredAfterSeq
@@ -469,7 +474,7 @@ export function readSessionActorTranscriptContext(
     !retained ||
     !context ||
     retained.sessionId !== hot.entry?.sessionId ||
-    !sameSessionActorTranscriptVersion(retained.version, hot.transcript.version) ||
+    !sameSessionTranscriptContextVersion(retained.version, hot.transcript.version) ||
     context.limits.maxBytes !== limits.maxBytes ||
     context.limits.maxEvents !== limits.maxEvents
   ) {
@@ -482,7 +487,7 @@ export function readSessionActorTranscriptContext(
     if (JSON.stringify(context.admission) !== JSON.stringify(admission)) {
       return undefined;
     }
-    return structuredClone(context.exact);
+    return context.exact;
   }
   const events = admission
     ? context.rows.filter((row) => row.rawSeq < admission.rawSeq)
@@ -495,5 +500,5 @@ export function readSessionActorTranscriptContext(
     result.snapshot.activeLeafEntryId = admission.effectiveParentId;
     delete result.snapshot.completeActivePath;
   }
-  return result;
+  return Object.freeze({ ...result, snapshot: freezeTranscriptSnapshot(result.snapshot) });
 }

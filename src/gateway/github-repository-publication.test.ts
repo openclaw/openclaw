@@ -1,15 +1,25 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { preparePersonalGitHubSessionReceiptDeletion } from "../state/github-personal-publication-lifecycle.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { encodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../state/openclaw-state-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import {
   createPersonalPublicationFixture,
   personalPublicationAccount,
   expectPersonalPublicationReplay,
 } from "./github-personal-publication.test-support.js";
+import { GitHubPublicationRecoveryPendingError } from "./github-publication-failure.js";
 import { claimRepositoryGitHubPublicationAsync } from "./github-publication-store-async.js";
 import {
+  claimRepositoryGitHubPublicationFixture,
+  insertRepositoryGitHubPublicationFixture,
+} from "./github-publication-store.test-support.js";
+import {
+  NEW_HEAD,
   SESSION_ID,
   SESSION_KEY,
   createTestGitHubPublicationCoordinator,
@@ -17,16 +27,27 @@ import {
   installGitHubPublicationTestHarness,
 } from "./github-publication.test-support.js";
 import { listRepositoryGitHubPublicationsInDatabase } from "./github-repository-publication-read.worker.js";
-import { readRepositoryGitHubPublicationInDatabase } from "./github-repository-publication-store.worker.js";
+import {
+  readRepositoryGitHubPublicationInDatabase,
+  reopenRepositoryGitHubPublicationInDatabase,
+} from "./github-repository-publication-store.worker.js";
+import { captureCheckpoint } from "./github-repository-publication-workspace.js";
 import {
   createRepositoryPublicationFixture,
+  observeRepositoryCommands,
   repositoryPublicationTestUrl as url,
 } from "./github-repository-publication.test-support.js";
+import {
+  repositoryReceipt,
+  sharedRepositoryWorkspace,
+} from "./github-shared-publication.test-support.js";
 import {
   REQUEST,
   seedActivePlacement,
 } from "./worker-environments/placement-dispatch-test-fixtures.js";
 import { seedAttachedPlacementEnvironment } from "./worker-environments/placement-test-fixtures.js";
+import { bindRepositoryDiskForTest } from "./worker-environments/repository-disk-authority.test-support.js";
+import { createWorkerEnvironmentStore } from "./worker-environments/store.js";
 
 const readReceipt = (requestId: string) =>
   readRepositoryGitHubPublicationInDatabase(openOpenClawStateDatabase().db, requestId);
@@ -36,8 +57,9 @@ const listReceipts = (
 
 const mocks = githubPublicationTestMocks();
 const checkpoint = vi.hoisted(() => vi.fn());
+// mock-isolation: Synthetic checkpoints isolate publication from real repository and session state.
 vi.mock("./worker-environments/session-repository-checkpoints.js", () => ({
-  withSessionRepositoryCheckpoint: (...args: unknown[]) => checkpoint(...args),
+  withSessionRepositoryPublicationCheckpoint: (...args: unknown[]) => checkpoint(...args),
 }));
 const repositoryFixture = createRepositoryPublicationFixture.bind(undefined, checkpoint);
 
@@ -47,8 +69,8 @@ function assertPublicationAuthority(current: boolean) {
   }
 }
 
-async function sourceFixture(source: "shared" | "personal") {
-  const f = await repositoryFixture();
+async function sourceFixture(source: "shared" | "personal", initialCheckpoint = true) {
+  const f = await repositoryFixture(undefined, undefined, {}, initialCheckpoint);
   const person = source === "personal" ? await createPersonalPublicationFixture() : undefined;
   if (person) {
     f.runtime.accountId = personalPublicationAccount.accountId;
@@ -123,21 +145,45 @@ function claimReceipt(
 installGitHubPublicationTestHarness();
 afterEach(() => vi.unstubAllGlobals());
 
+it("preserves a pinned publication but refuses new publication from a disk repository mirror", async () => {
+  const f = await repositoryFixture();
+  const published = await f.publish("before-disk-binding");
+  const row = readReceipt(published.requestId)!;
+  expect(row.checkpoint_ref).toBe(f.first.ref);
+  await bindRepositoryDiskForTest(f.workspace, SESSION_ID);
+  const selected = await captureCheckpoint(
+    row,
+    () => {},
+    async (facts) => facts,
+    {
+      assertCustody() {},
+      assertAction() {},
+      prepareSource: async () => {
+        throw new Error("Unexpected source acquisition");
+      },
+    },
+  );
+  expect(selected).toMatchObject({
+    checkpoint_ref: f.first.ref,
+    workspace_tree: f.first.workspaceTree,
+  });
+  const effects = [...f.runtime.effects];
+  await expect(f.publish("after-disk-binding")).rejects.toThrow("requires a fresh snapshot");
+  expect(f.runtime.effects).toEqual(effects);
+});
+
 it.each(["shared", "personal"] as const)(
   "retains the accepted %s PR response after publication authority closes",
   async (source) => {
     const { f, person, coordinator, publish } = await sourceFixture(source);
     let current = true;
-    const transport = mocks.runCommand.getMockImplementation()!;
-    mocks.runCommand.mockImplementation(async (args: string[], options) => {
-      const result = await transport(args, options);
+    observeRepositoryCommands((args) => {
       if (args.includes("repos/owner/repository/pulls") && args.includes("POST")) {
         current = false;
         if (person) {
           person.runtime.live = false;
         }
       }
-      return result;
     });
     const request = () =>
       publish("accepted-before-close", {
@@ -148,9 +194,7 @@ it.each(["shared", "personal"] as const)(
     expect(readReceipt(published.requestId)).toMatchObject({
       status: "published",
       pull_request_url: url,
-      last_effect: "pull_request",
-      effect_state: "observed",
-      pushed_head_commit: f.runtime.head,
+      head_commit: f.runtime.head,
     });
     const commandCount = mocks.runCommand.mock.calls.length;
     await coordinator.resumeSessionRequests();
@@ -220,40 +264,49 @@ it("cannot record publication unavailability after its accepted checkpoint chang
 });
 
 it.each(["topic", "refs/tags/release", { kind: "commit" }] as const)(
-  "publishes unchanged pinned %j when its merge-base has a different tree",
+  "publishes unchanged pinned %s ahead of the base branch",
   async (ref) => {
-    const f = await repositoryFixture(ref);
+    const f = await repositoryFixture(
+      ref,
+      undefined,
+      { "base.txt": "base\n" },
+      true,
+      (base, tree, git) => {
+        git(["read-tree", tree]);
+        const blob = git(["hash-object", "-w", "--stdin"], "source change\n");
+        git(["update-index", "--add", "--cacheinfo", `100644,${blob},topic.txt`]);
+        return git(["commit-tree", git(["write-tree"]), "-p", base], "topic source\n");
+      },
+    );
     await f.capture(null, "unchanged-pinned-source");
-    f.runtime.baseHead = "d".repeat(40);
-    f.runtime.baseHeadTree = "c".repeat(40);
-    f.runtime.mergeBase = "e".repeat(40);
-    f.runtime.mergeBaseTree = "c".repeat(40);
+    // The base branch is behind the pinned source.
+    f.remoteGit(["update-ref", "refs/heads/main", `${f.baseCommit}^`]);
     const result = await f.publish("related-ref");
     expect(result.status).toBe("published");
-    expect(f.runtime.pr?.baseRef).toBe(ref === "topic" ? "topic" : "main");
-    expect(f.runtime.uploaded.size).toBe(0);
+    expect(f.runtime.pr?.baseRef).toBe("main");
     expect(readReceipt(result.requestId)?.workspace_tree).toBe(f.baseTree);
-    expect(f.casRequests[0]).toMatchObject({ beforeOid: "0".repeat(40), force: false });
+    expect(f.remoteGit(["rev-parse", `${f.runtime.head}^`])).toBe(f.baseCommit);
   },
 );
 
-it("rejects a missing common ancestor before uploading or changing references", async () => {
+it("rejects a missing common ancestor before changing references", async () => {
   const f = await repositoryFixture();
-  f.runtime.commonHistory = false;
-  expect((await f.publish("unrelated-ref")).status).toBe("failed");
-  expect(f.runtime.uploaded.size).toBe(0);
+  const unrelated = f.git(["commit-tree", f.git(["mktree"], "")], "unrelated\n");
+  f.git(["push", "-q", "-f", f.remote, `${unrelated}:refs/heads/main`]);
+  expect(await f.publish("unrelated-ref")).toMatchObject({
+    status: "failed",
+    code: "workspace_changed",
+  });
+  expect(f.runtime.head).toBeNull();
   expect(f.runtime.effects).toEqual([]);
 });
 
-it("distinguishes an unchanged published tree from a complete revert to the PR base", async () => {
+it("continues an unchanged published tree and publishes a complete revert to the PR base", async () => {
   const f = await repositoryFixture();
   expect((await f.publish("before-revert")).status).toBe("published");
   const previousHead = f.runtime.head;
-  expect(await f.publish("unchanged-prior-head")).toMatchObject({
-    status: "failed",
-    code: "no_changes",
-  });
-  expect(f.casRequests).toHaveLength(1);
+  // An unchanged repeat continues the open PR without pushing.
+  expect(await f.publish("unchanged-prior-head")).toMatchObject({ status: "published", url });
   expect(f.runtime.head).toBe(previousHead);
   expect(f.runtime.effects).toEqual(["push", "pull_request"]);
   await f.capture(null, "complete-revert");
@@ -264,36 +317,75 @@ it("distinguishes an unchanged published tree from a complete revert to the PR b
     previous_head_commit: previousHead,
     source_head_commit: f.baseCommit,
   });
-  expect(f.runtime.head).not.toBe(previousHead);
-  expect(f.casRequests[1]).toMatchObject({
-    beforeOid: previousHead,
-    afterOid: f.runtime.head,
-    force: false,
-  });
+  expect(f.remoteGit(["rev-parse", `${f.runtime.head}^`])).toBe(previousHead);
   expect(f.runtime.effects).toEqual(["push", "pull_request", "push"]);
-  f.runtime.head = "f".repeat(40);
+  // Someone else pushed to the session branch: the lease refuses, in one line.
+  const foreign = f.git(["commit-tree", f.baseTree, "-p", f.baseCommit], "foreign\n");
+  f.runtime.head = foreign;
+  await f.capture("after foreign push\n", "after-foreign");
   const commandsBefore = mocks.runCommand.mock.calls.length;
-  expect(await f.publish("foreign-head-after-revert")).toMatchObject({
-    status: "failed",
-    code: "push_rejected",
-    nextAction: expect.stringContaining("published head"),
-  });
-  expect(f.casRequests).toHaveLength(2);
+  const refused = await f.publish("foreign-head-after-revert");
+  expect(refused).toMatchObject({ status: "failed", code: "push_rejected" });
+  expect(refused.status === "failed" && refused.nextAction).not.toContain("\n");
+  expect(f.runtime.head).toBe(foreign);
   expect(
     mocks.runCommand.mock.calls.slice(commandsBefore).some(([args]) => args.includes("POST")),
   ).toBe(false);
 });
 
-it("does not recreate a deleted branch when a prior published head was recorded", async () => {
+it("keeps upstream content an earlier publisher merged into the session branch", async () => {
+  const f = await repositoryFixture();
+  const first = await f.publish("before-integration");
+  expect(first.status).toBe("published");
+  const accepted = f.runtime.head!;
+  // The previous publisher merged the moved base into the branch: merge(accepted, base).
+  f.git(["fetch", "-q", f.remote, accepted]);
+  const upstream = f.git(["hash-object", "-w", "--stdin"], "upstream change\n");
+  f.git(["read-tree", f.git(["rev-parse", `${accepted}^{tree}`])]);
+  f.git(["update-index", "--add", "--cacheinfo", `100644,${upstream},upstream.txt`]);
+  const integrated = f.git(
+    ["commit-tree", f.git(["write-tree"]), "-p", accepted, "-p", f.baseCommit],
+    "integrated\n",
+  );
+  f.runtime.head = integrated;
+  openOpenClawStateDatabase()
+    .db.prepare(
+      "UPDATE github_repository_publication_requests SET pushed_head_commit = ?, head_commit = ? WHERE request_id = ?",
+    )
+    .run(integrated, integrated, first.requestId);
+  await f.capture("after integration\n", "after-integration");
+  expect((await f.publish("after-integration")).status).toBe("published");
+  expect(f.remoteGit(["rev-parse", `${f.runtime.head}^`])).toBe(integrated);
+  expect(f.remoteGit(["show", `${f.runtime.head}:upstream.txt`])).toBe("upstream change");
+  expect(f.remoteGit(["show", `${f.runtime.head}:counter.txt`])).toBe("after integration");
+  // Later continuations have one parent; the merged upstream content must still survive.
+  await f.capture("second continuation\n", "second-continuation");
+  expect((await f.publish("second-continuation")).status).toBe("published");
+  expect(f.remoteGit(["show", `${f.runtime.head}:upstream.txt`])).toBe("upstream change");
+  expect(f.remoteGit(["show", `${f.runtime.head}:counter.txt`])).toBe("second continuation");
+});
+
+it("completes a publication whose push landed but lost its response", async () => {
+  const f = await repositoryFixture();
+  f.runtime.losePushResponse = true;
+  const result = await f.publish("lost-push-response");
+  expect(result).toMatchObject({ status: "published", url: f.runtime.pr?.url });
+  expect(f.runtime.effects).toEqual(["push", "pull_request"]);
+  expect(readReceipt(result.requestId)).toMatchObject({
+    head_commit: f.runtime.head,
+    pushed_head_commit: f.runtime.head,
+  });
+});
+
+it("starts a deleted session branch again from the base", async () => {
   const f = await repositoryFixture();
   await f.publish("before-delete");
   f.runtime.head = null;
+  f.runtime.pr!.state = "closed";
   await f.capture("next accepted change\n", "after-delete");
-  const result = await f.publish("after-delete");
-  expect(result).toMatchObject({ status: "failed", code: "push_rejected" });
-  expect(f.runtime.head).toBeNull();
-  expect(f.casRequests).toHaveLength(1);
-  expect(f.runtime.effects).toEqual(["push", "pull_request"]);
+  expect((await f.publish("after-delete")).status).toBe("published");
+  expect(f.remoteGit(["rev-parse", `${f.runtime.head}^`])).toBe(f.baseCommit);
+  expect(f.runtime.effects).toEqual(["push", "pull_request", "push", "pull_request"]);
 });
 
 it("extends its recorded pushed head after the earlier PR was closed before confirmation", async () => {
@@ -303,119 +395,130 @@ it("extends its recorded pushed head after the earlier PR was closed before conf
   expect(failed).toMatchObject({ status: "failed", code: "github_rejected" });
   const pushedHead = f.runtime.head;
   expect(pushedHead).not.toBeNull();
-  expect(readReceipt(failed.requestId)).toMatchObject({
-    pushed_head_commit: pushedHead,
-    last_effect: "pull_request",
-    effect_state: "observed",
-  });
+  expect(readReceipt(failed.requestId)?.pushed_head_commit).toBe(pushedHead);
   f.runtime.closePullRequest = false;
   await f.capture("accepted after closed PR\n", "after-closed-pr");
-  expect((await f.publish("fresh-after-closed-pr")).status).toBe("published");
-  expect(f.casRequests[1]).toMatchObject({ beforeOid: pushedHead, force: false });
+  const fresh = await f.publish("fresh-after-closed-pr");
+  expect(fresh.status).toBe("published");
+  expect(readReceipt(fresh.requestId)?.previous_head_commit).toBe(pushedHead);
+  expect(f.remoteGit(["rev-parse", `${f.runtime.head}^`])).toBe(pushedHead);
   expect(f.runtime.effects).toEqual(["push", "pull_request", "push", "pull_request"]);
 });
 
-it("records a recovered push response even when authority closes during its observation", async () => {
-  const f = await repositoryFixture();
-  f.runtime.interruptPush = true;
-  let current = true;
-  const request = {
-    agentId: "main",
-    sessionKey: SESSION_KEY,
-    idempotencyKey: "lost-push-response",
-    assertCurrent: () => assertPublicationAuthority(current),
-  };
-  const first = await f.coordinator.requestForSessionV2(request);
+it.each([
+  { failure: "unattached disk", old: false },
+  { failure: "capture tunnel", old: true },
+])("settles $failure recovery once for a receipt with old=$old", async ({ failure, old }) => {
+  const f = await repositoryFixture(undefined, undefined, {}, false);
+  const first = await f.publish("capture-failure");
   expect(first.status).toBe("requested");
-  expect(readReceipt(first.requestId)?.pushed_head_commit).toBeNull();
-  f.runtime.afterHeadObservation = () => {
-    current = false;
-  };
-  expect(await f.coordinator.requestForSessionV2(request)).toMatchObject({
-    requestId: first.requestId,
-    status: "failed",
-    code: "identity_changed",
+  const original = readReceipt(first.requestId)!;
+  await f.capture("initialized disk contents\n", "disk-base");
+  const workspace = (await getSessionRepositoryWorkspaceStore().get(f.workspace.workspaceId))!;
+  const repository = await bindRepositoryDiskForTest(workspace, SESSION_ID);
+  const placement = (await f.placements.getAsync(SESSION_ID))!;
+  if (failure === "unattached disk") {
+    const source = {
+      generation: placement.generation,
+      environmentId: placement.environmentId!,
+      ownerEpoch: placement.activeOwnerEpoch!,
+    };
+    const { placement: draining } = await f.placements.beginPlacementMove({
+      sessionId: SESSION_ID,
+      source,
+      target: { kind: "gateway" },
+    });
+    const reconciling = await f.placements.startReconcile({
+      sessionId: SESSION_ID,
+      ...source,
+      expectedGeneration: draining.generation,
+    });
+    await f.placements.transition({
+      sessionId: SESSION_ID,
+      from: "reconciling",
+      to: "reclaimed",
+      expectedGeneration: reconciling.generation,
+    });
+  } else {
+    seedAttachedPlacementEnvironment(openOpenClawStateDatabase(), {
+      sessionId: SESSION_ID,
+      environmentId: placement.environmentId!,
+      ownerEpoch: placement.activeOwnerEpoch!,
+      nodeDeviceId: "capture-node",
+    });
+  }
+  const environments = await createWorkerEnvironmentStore({
+    database: openOpenClawStateDatabase(),
   });
-  expect(readReceipt(first.requestId)?.pushed_head_commit).toBe(f.runtime.head);
-  expect(f.runtime.effects).toEqual(["push"]);
+  const startTunnel = vi.fn(async () => {
+    throw new Error("Synthetic capture tunnel failure");
+  });
+  const coordinator = createTestGitHubPublicationCoordinator({
+    placements: f.placements,
+    environments: {
+      get: (id) => {
+        const environment = environments.get(id);
+        return (
+          environment && {
+            ...environment,
+            desktopAvailable: false,
+            desktopApps: [],
+            tunnelStatus: "connected",
+          }
+        );
+      },
+      startTunnel,
+      ensureRetainedRunning: async () => {},
+    },
+  });
+  await expect(coordinator.resumeSessionRequests()).resolves.toBeUndefined();
+  expect(readReceipt(first.requestId)).toMatchObject({
+    request_id: original.request_id,
+    request_digest: original.request_digest,
+    requester_authority_json: original.requester_authority_json,
+    workspace_id: repository.workspaceId,
+    branch: original.branch,
+    repository: original.repository,
+    status: "failed",
+    error_code: "unavailable",
+    checkpoint_ref: null,
+    last_effect: null,
+  });
+  await expectUnreported(coordinator, first.requestId);
+  expect(await getSessionRepositoryWorkspaceStore().get(repository.workspaceId)).toEqual(
+    repository,
+  );
+  expect(startTunnel).toHaveBeenCalledTimes(old ? 1 : 0);
+  expect(checkpoint).not.toHaveBeenCalled();
+  expect(f.runtime.effects).toEqual([]);
+  // A failed recovery settles once; later sweeps do not retry it.
+  await coordinator.resumeSessionRequests();
+  expect(startTunnel).toHaveBeenCalledTimes(old ? 1 : 0);
 });
 
-it.each([
-  { source: "shared", boundary: "reset" },
-  { source: "personal", boundary: "reset" },
-  { source: "shared", boundary: "move" },
-  { source: "personal", boundary: "move" },
-] as const)(
-  "records an in-flight $source push after $boundary before retiring publication authority",
-  async ({ source, boundary }) => {
-    const { f, person, publish } = await sourceFixture(source);
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    const transport = mocks.runCommand.getMockImplementation()!;
-    mocks.runCommand.mockImplementation(async (args: string[], options) => {
-      const result = await transport(args, options);
-      if (args.includes("graphql")) {
-        entered.resolve();
-        await release.promise;
-      }
-      return result;
-    });
-    const pending = publish("reset-during-push");
-    try {
-      await entered.promise;
-      await expect(
-        f.placements.withWorkspaceExclusion(SESSION_ID, async () => {}),
-      ).rejects.toThrow();
-      await f.closeSession(boundary);
-      if (boundary === "move") {
-        expect(mocks.loadSession(SESSION_KEY).entry.repositoryWorkspaceId).toBeUndefined();
-      }
-      const recovering = createTestGitHubPublicationCoordinator({ placements: f.placements });
-      await recovering.resumeSessionRequests();
-      expect(listReceipts()[0]).toMatchObject({
-        status: "publishing",
-        last_effect: "push",
-        effect_state: "dispatched",
-      });
-    } finally {
-      release.resolve();
-    }
-    expect(await pending).toMatchObject({ status: "failed", code: "session_changed" });
-    expect(listReceipts()[0]).toMatchObject({
-      status: "failed",
-      error_code: "session_changed",
-      last_effect: "push",
-      effect_state: "observed",
-      pushed_head_commit: f.runtime.head,
-    });
-    expect(f.runtime.effects).toEqual(["push"]);
-    if (boundary === "move") {
-      if (person) {
-        const { coordinator, action } = person;
-        const requestId = listReceipts()[0]!.request_id;
-        const prepared = await coordinator.preparePersonalStatus(requestId);
-        using _ = { [Symbol.dispose]: () => prepared?.release() };
-        expect(
-          await coordinator.personalStatusAsync(action, action, requestId, prepared),
-        ).toMatchObject({
-          result: { status: "failed", code: "session_changed" },
-          confirmation: null,
-        });
-      }
-      return;
-    }
-    await f.capture("new session edit\n", "after-reset");
-    const next = await f.publish("new-after-reset");
-    expect(next.status).toBe("published");
-    expect(readReceipt(next.requestId)?.previous_head_commit).toBe(f.casRequests[0]!.afterOid);
-  },
-);
+it("keeps waiting for the first accepted checkpoint across recovery sweeps", async () => {
+  const f = await repositoryFixture(undefined, undefined, {}, false);
+  const first = await f.publish("waiting-for-checkpoint");
+  expect(first.status).toBe("requested");
+  const coordinator = createTestGitHubPublicationCoordinator({ placements: f.placements });
+  for (let sweep = 0; sweep < 3; sweep += 1) {
+    await coordinator.resumeSessionRequests();
+  }
+  expect(readReceipt(first.requestId)).toMatchObject({ status: "requested", checkpoint_ref: null });
+  expect(f.runtime.effects).toEqual([]);
+  await f.capture("first accepted checkpoint\n", "ready");
+  await coordinator.resumeSessionRequests();
+  expect(await coordinator.readAsync(first.requestId)).toMatchObject({
+    status: "published",
+    url,
+  });
+});
 
 it.each(["archive", "reset"] as const)(
   "retires a pending receipt after %s and continues a later session's publication",
   async (kind) => {
-    const stale = await repositoryFixture();
-    stale.runtime.interruptPush = true;
+    // No accepted checkpoint yet, so the request stays pending.
+    const stale = await repositoryFixture(undefined, undefined, {}, false);
     const first = await stale.publish("stale-before-recovery");
     expect(first.status).toBe("requested");
     const retained = await claimReceipt(readReceipt(first.requestId)!, "retained-execution");
@@ -431,30 +534,30 @@ it.each(["archive", "reset"] as const)(
       error_code: "session_changed",
       execution_id: null,
     });
-    await expect(
-      retained.recordEffect("push", { headCommit: stale.runtime.head! }),
-    ).rejects.toThrow();
-    expect(stale.runtime.effects).toEqual(["push"]);
-    const valid = await repositoryFixture(undefined, {
-      sessionId: "valid-later-session",
-      sessionKey: "agent:main:valid-later",
-    });
-    valid.runtime.interruptPush = true;
+    await expect(retained.recordPush(stale.baseCommit)).rejects.toThrow();
+    expect(stale.runtime.effects).toEqual([]);
+    const valid = await repositoryFixture(
+      undefined,
+      { sessionId: "valid-later-session", sessionKey: "agent:main:valid-later" },
+      {},
+      false,
+    );
     const second = await valid.publish("valid-after-stale");
     expect(second.status).toBe("requested");
+    await valid.capture("valid later change\n", "valid-later");
     await valid.coordinator.resumeSessionRequests();
     expect(readReceipt(second.requestId)?.status).toBe("published");
     expect(valid.runtime.effects).toEqual(["push", "pull_request"]);
   },
 );
 
-it.each(["pending result", "reservation", "identity mismatch"] as const)(
+it.each(["pending result", "reservation", "active claim", "identity mismatch"] as const)(
   "continues later publications when the first session has a %s and reports hard failures",
   async (blocker) => {
-    const blocked = await repositoryFixture(undefined, REQUEST);
-    blocked.runtime.interruptPush = true;
+    const blocked = await repositoryFixture(undefined, REQUEST, {}, false);
     const first = await blocked.publish("blocked-first");
     expect(first.status).toBe("requested");
+    await blocked.capture("blocked change\n", "blocked");
     const released = createDeferredCore();
     let held: Promise<void> | undefined;
     try {
@@ -468,6 +571,8 @@ it.each(["pending result", "reservation", "identity mismatch"] as const)(
         expect(await blocked.placements.clearLocalTurnClaimsAfterRestartAsync()).toBe(1);
         expect(blocked.placements.get(REQUEST.sessionId)?.turnClaim).toBeNull();
         expect(await blocked.placements.listPendingWorkspaceResultsAsync()).toHaveLength(1);
+      } else if (blocker === "active claim") {
+        await claimWorker(blocked, "active-publication-worker");
       } else if (blocker === "reservation") {
         const entered = createDeferredCore();
         held = blocked.placements.withWorkspaceExclusion(REQUEST.sessionId, async () => {
@@ -479,26 +584,30 @@ it.each(["pending result", "reservation", "identity mismatch"] as const)(
       } else {
         await blocked.placements.startDispatch({ ...REQUEST, agentId: "different-agent" });
       }
-      const valid = await repositoryFixture(undefined, {
-        sessionId: "valid-after-blocked",
-        sessionKey: "agent:main:valid-after-blocked",
-      });
-      valid.runtime.interruptPush = true;
+      const valid = await repositoryFixture(
+        undefined,
+        { sessionId: "valid-after-blocked", sessionKey: "agent:main:valid-after-blocked" },
+        {},
+        false,
+      );
       const second = await valid.publish("valid-after-blocked");
       expect(second.status).toBe("requested");
+      await valid.capture("valid change\n", "valid");
       expect(listReceipts({ pending: true }).map((row) => row.request_id)).toEqual([
         first.requestId,
         second.requestId,
       ]);
-      const recovery = valid.coordinator.resumeSessionRequests();
+      const coordinator = createTestGitHubPublicationCoordinator({ placements: valid.placements });
       if (blocker === "identity mismatch") {
-        await expect(recovery).rejects.toThrow("placement identity changed");
+        await expect(coordinator.resumeSessionRequests()).rejects.toThrow(
+          "placement identity changed",
+        );
       } else {
-        await recovery;
+        await coordinator.resumeSessionRequests();
       }
       expect(readReceipt(first.requestId)?.status).toBe("requested");
       expect(readReceipt(second.requestId)?.status).toBe("published");
-      expect(blocked.runtime.effects).toEqual(["push"]);
+      expect(blocked.runtime.effects).toEqual([]);
       expect(valid.runtime.effects).toEqual(["push", "pull_request"]);
     } finally {
       released.resolve();
@@ -535,8 +644,9 @@ it.each([
     await f.placements.markWorkspaceResultPending(claim);
     await f.coordinator.prepareClaimWorkspace(claim);
     await f.placements.acceptWorkspaceResult(claim);
+    await f.placements.completeWorkspaceResultAndReleaseTurn(claim);
     if (publication === "unavailable") {
-      expect(await f.coordinator.processClaim(claim)).toEqual([]);
+      await f.coordinator.resumeSessionRequests();
       expect(readReceipt(requested.requestId)).toMatchObject({
         status: "failed",
         error_code: "unavailable",
@@ -546,11 +656,10 @@ it.each([
       expect(f.runtime.effects).toEqual([]);
       return;
     }
-    expect(await f.coordinator.processClaim(claim)).toMatchObject([
-      { requestId: requested.requestId, status: "published" },
-    ]);
-    expect(f.runtime.uploaded.get(accepted.sha)).toEqual(Buffer.from("completed turn change\n"));
-    expect(f.runtime.uploaded.has(f.first.sha)).toBe(false);
+    await f.coordinator.resumeSessionRequests();
+    expect(readReceipt(requested.requestId)).toMatchObject({ status: "published" });
+    expect(accepted.sha).not.toBe(f.first.sha);
+    expect(f.remoteGit(["show", `${f.runtime.head}:counter.txt`])).toBe("completed turn change");
     expect(f.runtime.effects).toEqual(["push", "pull_request"]);
   },
 );
@@ -585,7 +694,7 @@ it("does not treat a pure Gateway-local claim as a repository worker owner", asy
     owner: { kind: "local" },
   });
   await expect(f.publish("gateway-local", { expectedRunId: claim.runId })).rejects.toThrow(
-    "session authority changed",
+    "session moved",
   );
   expect(mocks.prepareIdentity).not.toHaveBeenCalled();
   expect(listReceipts()).toEqual([]);
@@ -619,7 +728,7 @@ it.each(["mismatched environment", "replaced claim"] as const)(
         agentId: REQUEST.agentId,
         idempotencyKey: "closed-remote-owner",
       }),
-    ).rejects.toThrow("session authority changed");
+    ).rejects.toThrow("session moved");
     expect(listReceipts()).toEqual([]);
     expect(f.runtime.effects).toEqual([]);
   },
@@ -642,7 +751,7 @@ it.each(["placement_generation", "environment_id", "owner_epoch"] as const)(
     ).run(column === "environment_id" ? "different-worker" : 999, accepted.requestId);
     await f.coordinator.prepareClaimWorkspace(claim);
     expect(readReceipt(accepted.requestId)?.checkpoint_ref).toBeNull();
-    expect(await f.coordinator.processClaim(claim)).toEqual([]);
+    await f.coordinator.resumeSessionRequests();
     await f.coordinator.deferClaimPreparationAsync(claim);
     expect(readReceipt(accepted.requestId)?.claim_id).toBe(claim.claimId);
     await expect(f.coordinator.deferOrphanedRequestsAsync()).resolves.toBeUndefined();
@@ -651,26 +760,18 @@ it.each(["placement_generation", "environment_id", "owner_epoch"] as const)(
   },
 );
 
-it("does not overwrite a branch changed after observation", async () => {
-  const f = await repositoryFixture();
-  f.runtime.changeHeadDuringPush = true;
-  expect((await f.publish("ref-race")).status).toBe("requested");
-  expect(f.runtime.head).toBe("f".repeat(40));
-  expect(f.runtime.effects).toEqual([]);
-  expect(f.casRequests[0]).toMatchObject({ beforeOid: "0".repeat(40) });
-  expect(listReceipts()[0]).toMatchObject({
-    last_effect: "push",
-    effect_state: "dispatched",
-  });
-});
-
 it.each(["shared", "personal"] as const)(
   "fences a retained %s execution when its session receipts are deleted",
   async (source) => {
-    const { f, publish } = await sourceFixture(source);
-    f.runtime.interruptPush = true;
-    const { requestId } = await publish(`delete-${source}`);
-    const row = readReceipt(requestId)!;
+    const { publish } = await sourceFixture(source);
+    // The Gateway stops mid-publication, leaving the receipt pending.
+    observeRepositoryCommands((args) => {
+      if (args.includes("push")) {
+        throw new GitHubPublicationRecoveryPendingError("Gateway stopping");
+      }
+    });
+    await publish(`delete-${source}`).catch(() => undefined);
+    const row = listReceipts({ pending: true })[0]!;
     const execution = await claimReceipt(row, "current-instance");
     const deleteReceipts = await preparePersonalGitHubSessionReceiptDeletion({
       agentId: "main",
@@ -683,7 +784,55 @@ it.each(["shared", "personal"] as const)(
       ],
     });
     await deleteReceipts();
-    await expect(execution.recordEffect("push")).rejects.toThrow();
-    await expect(execution.recordEffect("push", { headCommit: "e".repeat(40) })).rejects.toThrow();
+    await expect(execution.recordPush("e".repeat(40))).rejects.toThrow();
   },
 );
+
+it("reopens a failed request after a later request published the same checkpoint", async () => {
+  const workspace = await sharedRepositoryWorkspace();
+  const requester_authority_json = encodeGitHubPublicationRequester({
+    version: 1,
+    actor: { kind: "system" },
+    scopes: ["operator.write"],
+    grant: null,
+  });
+  // Written before the upgrade: it still carries the retired index tree.
+  const failed = insertRepositoryGitHubPublicationFixture(
+    repositoryReceipt(workspace, {
+      requester_authority_json,
+      status: "failed",
+      error_code: "push_rejected",
+      next_action: "Retry the publication.",
+    }),
+    () => {},
+  );
+  const later = insertRepositoryGitHubPublicationFixture(
+    repositoryReceipt(workspace, {
+      request_id: "later-request",
+      idempotency_key: "later-key",
+      requester_authority_json,
+      source_index_tree: null,
+      created_at_ms: failed.created_at_ms + 1,
+      updated_at_ms: failed.created_at_ms + 1,
+    }),
+    () => {},
+  );
+  const execution = claimRepositoryGitHubPublicationFixture(later, "instance", {
+    assertCustody() {},
+    assertCurrent() {},
+  });
+  execution.recordPush(NEW_HEAD);
+  execution.complete({
+    requestId: later.request_id,
+    status: "published",
+    url: "https://github.com/owner/repository/pull/3",
+    repository: "owner/repository",
+    branch: later.branch,
+    headCommit: NEW_HEAD,
+  });
+
+  const reopened = runOpenClawStateWriteTransaction((database) =>
+    reopenRepositoryGitHubPublicationInDatabase(database, failed, () => {}),
+  );
+  expect(reopened).toMatchObject({ status: "requested", error_code: null, next_action: null });
+});

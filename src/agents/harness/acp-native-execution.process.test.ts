@@ -15,16 +15,13 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import {
-  buildExternalRunFailureReply,
-  buildKnownAgentRunFailureReplyPayload,
-} from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import { requireAcpRuntimeBackend } from "../../acp/runtime/registry.js";
+import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
-import { formatErrorMessage } from "../../infra/errors.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
@@ -39,11 +36,15 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import {
+  abortEmbeddedAgentRun,
+  isEmbeddedAgentRunHandleActive,
+} from "../embedded-agent-runner/runs.js";
+import {
   attemptFor,
   registerNative,
   useNativeProcessFixture,
 } from "./acp-native-process.test-support.js";
-import { getRegisteredAgentHarness } from "./registry.js";
+import { AgentHarnessPreflightError } from "./errors.js";
 import { runAgentHarnessAttempt } from "./selection.js";
 
 useNativeProcessFixture();
@@ -67,7 +68,8 @@ async function withNativeAttempt(
   peer: Parameters<typeof registerNative>[3] = {},
   agent = "opencode",
 ) {
-  await withOpenClawTestState({ label: "acp-native-execution" }, async (state) => {
+  const env = { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" };
+  await withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
     const config = {
       ...overrides,
       session: { store: path.join(state.sessionsDir(), "sessions.json") },
@@ -119,101 +121,173 @@ async function peerStates(directory: string): Promise<PeerState[]> {
 }
 
 it.each([
-  { agent: "opencode", profile: "messaging" as const, alsoAllow: undefined, denied: true },
-  { agent: "kilocode", profile: "coding" as const, alsoAllow: ["message"], denied: false },
-])(
-  "admits $agent profile=$profile alsoAllow=$alsoAllow before native effects",
-  async ({ agent, profile, alsoAllow, denied }) => {
-    await withNativeAttempt(
-      async ({ state, config, native, attempt }) => {
-        if (!denied) {
-          await appendSessionTranscriptMessageByIdentityStrict({
-            ...attempt.target,
-            message: { role: "user", content: "Earlier conversation", timestamp: Date.now() },
-          });
-          attempt.input.currentInboundContext = { text: "Channel context", promptJoiner: "\n" };
-        }
-        const outcome = await runAgentHarnessAttempt(attempt.input).then(
-          (value) => ({ value, error: undefined }),
-          (error: unknown) => ({ value: undefined, error }),
-        );
-        const records = await peerStates(native.peerDirectory);
-        const effects = await fs.readdir(path.join(native.peerDirectory, "effects"));
-        if (denied) {
-          expect.soft(outcome.error).toMatchObject({
-            message: expect.stringContaining("cannot enforce this conversation's tool policy"),
-          });
-          expect.soft(records).toEqual([]);
-          expect.soft(effects).toEqual([]);
-          const reply = buildExternalRunFailureReply({
-            message: formatErrorMessage(outcome.error),
-            error: outcome.error,
-          });
-          expect.soft(reply.text).toContain("cannot run with this chat's tool restrictions");
-          expect.soft(reply.text).toContain("Choose a different model provider");
-          expect.soft(reply.text).not.toMatch(/try again|\/new/);
-          expect.soft(reply.isGenericRunnerFailure).toBe(false);
-          expect
-            .soft(
-              buildKnownAgentRunFailureReplyPayload({
-                err: outcome.error,
-                sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "group" },
-                resolvedVerboseLevel: "off",
-              }),
-            )
-            .toMatchObject({ text: reply.text, isError: true });
-        } else {
-          expect.soft(outcome.error).toBeUndefined();
-          expect.soft(outcome.value?.terminal).toMatchObject({ kind: "ok" });
-          expect
-            .soft(records)
-            .toMatchObject([{ history: [expect.stringContaining("Earlier conversation")] }]);
-          expect(records[0]?.history[0]).toContain(
-            "Current turn:\nChannel context\nRecord the requested native effect.",
-          );
-          expect(outcome.value?.assistantTexts).toEqual([
-            expect.stringContaining("Record the requested native effect."),
-          ]);
-          const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
-          expect(transcript.map((row) => row.role)).toEqual(["user", "user", "assistant"]);
-          const assistant = transcript.find((row) => row.role === "assistant");
-          expect(assistant?.message).toEqual(outcome.value?.currentAttemptAssistant);
-          expect(assistant?.idempotencyKey).toBe(outcome.value?.assistantTranscriptIdempotencyKey);
-          expect.soft(effects).toHaveLength(1);
-          const harness = getRegisteredAgentHarness(`acp-${agent}`)?.harness;
-          assert(harness?.loadModelCatalog !== undefined, "Native catalog operation missing");
-          expect(
-            await harness.loadModelCatalog({
-              config,
-              agentId: "main",
-              agentDir: state.agentDir(),
-              workspaceDir: state.workspaceDir,
-            }),
-          ).toEqual({
-            entries: [
-              ["initial", "Initial"],
-              ["selected", "Selected"],
-            ].map(([id, name]) => ({
-              provider: `acp-${agent}`,
-              id,
-              name,
-              nativeRuntime: `acp-${agent}`,
-            })),
-            outcomes: [{ provider: `acp-${agent}`, status: "ready" }],
-          });
-          expect(await readVisibleSessionTranscriptMessageEntries(attempt.target)).toEqual(
-            transcript,
-          );
-          expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual(effects);
-        }
+  ["opencode", "OpenCode", "ls", { tools: { profile: "messaging" } }],
+  ["grok-build", "Grok Build", "pdf", { tools: { profile: "coding" } }],
+  [
+    "qoder",
+    "Qoder",
+    "automations",
+    {
+      tools: {
+        profile: "messaging",
+        alsoAllow: ["group:fs", "group:runtime", "group:web", "group:media"],
       },
-      { tools: { profile, alsoAllow } },
+    },
+  ],
+] satisfies Array<[string, string, string, OpenClawConfig]>)(
+  "rejects %s's restricted native capabilities before effects",
+  async (agent, label, tool, config) => {
+    await withNativeAttempt(
+      async ({ native, attempt }) => {
+        const run = runAgentHarnessAttempt(attempt.input);
+        const text = `${label} cannot block \`${tool}\`, which this chat's tool policy denies. Use the embedded runtime or allow \`${tool}\`.`;
+        await expect(run).rejects.toBeInstanceOf(AgentHarnessPreflightError);
+        await expect(run).rejects.toMatchObject({ message: text, userMessage: text });
+        expect(await peerStates(native.peerDirectory)).toEqual([]);
+        expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
+      },
+      config,
       {},
       agent,
     );
   },
   60000,
 );
+
+it.each([
+  ["a coding profile", { tools: { profile: "coding" } }],
+  ...[
+    "ls",
+    "read",
+    "write",
+    "edit",
+    "exec",
+    "process",
+    "browser",
+    "web_fetch",
+    "web_search",
+    "sessions_spawn",
+    "sessions_send",
+    "sessions_list",
+    "subagents",
+    "skills_read",
+    "view_image",
+    "ask_user",
+    "automations",
+    "image_generate",
+  ].map((tool): [string, OpenClawConfig] => [`a deny of ${tool}`, { tools: { deny: [tool] } }]),
+] satisfies Array<[string, OpenClawConfig]>)(
+  "admits Antigravity under %s only in a contained session",
+  async (_label, config) => {
+    await withNativeAttempt(
+      async ({ native, attempt }) => {
+        const outcome = await runAgentHarnessAttempt(attempt.input);
+        assert(outcome.terminal.kind === "failed");
+        expect(outcome.terminal.error).toMatchObject({
+          userMessage: expect.stringContaining(
+            "Google Antigravity could not start a contained session for this restricted turn",
+          ),
+        });
+        expect(await peerStates(native.peerDirectory)).toEqual([]);
+        expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
+      },
+      config,
+      {},
+      "antigravity",
+    );
+  },
+  60000,
+);
+
+it.each([
+  ["kilocode", { tools: { profile: "coding", alsoAllow: ["message"] } }],
+  ["grok-build", { tools: { profile: "coding", alsoAllow: ["pdf"] } }],
+  ["qoder", { tools: { profile: "full" } }],
+  ["antigravity", { tools: { profile: "full" } }],
+] satisfies Array<[string, OpenClawConfig]>)(
+  "admits %s's allowed native capabilities and commits its transcript",
+  async (agent, config) => {
+    await withNativeAttempt(
+      async ({ native, attempt }) => {
+        await appendSessionTranscriptMessageByIdentityStrict({
+          ...attempt.target,
+          message: { role: "user", content: "Earlier conversation", timestamp: Date.now() },
+        });
+        attempt.input.currentInboundContext = { text: "Channel context", promptJoiner: "\n" };
+        attempt.input.extraSystemPrompt = "Fixture developer overlay.";
+        const cwd = await fs.mkdtemp(path.join(attempt.input.workspaceDir, "task-"));
+        attempt.input.cwd = cwd;
+        const outcome = await runAgentHarnessAttempt(attempt.input);
+        expect(outcome.terminal).toMatchObject({ kind: "ok" });
+        const records = await peerStates(native.peerDirectory);
+        expect(records).toMatchObject([
+          { cwd, currentModelId: "selected", history: [expect.any(String)] },
+        ]);
+        const prompt = records[0]?.history[0];
+        assert(prompt);
+        expect(
+          prompt.split(/\n\n(?=Conversation context before this turn:\n|Current turn:\n)/u),
+        ).toEqual([
+          expect.stringMatching(/^Conversation instructions:\n.*Fixture developer overlay\.$/su),
+          expect.stringMatching(
+            /^Conversation context before this turn:\n.*Earlier conversation.*$/u,
+          ),
+          "Current turn:\nChannel context\nRecord the requested native effect.",
+        ]);
+        expect(outcome.assistantTexts).toEqual([
+          expect.stringContaining("Record the requested native effect."),
+        ]);
+        const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
+        expect(transcript.map((row) => row.role)).toEqual(["user", "user", "assistant"]);
+        const assistant = transcript.find((row) => row.role === "assistant");
+        expect(assistant?.message).toEqual(outcome.currentAttemptAssistant);
+        expect(assistant?.idempotencyKey).toBe(outcome.assistantTranscriptIdempotencyKey);
+        expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toHaveLength(1);
+      },
+      config,
+      {},
+      agent,
+    );
+  },
+  60000,
+);
+
+it("restores Antigravity's catalog effort after clearing an explicit level", async () => {
+  await withNativeAttempt(
+    async ({ state, config, attempt }) => {
+      const compat: ModelCompatConfig = {
+        thinkingLevels: ["low", "high"],
+        defaultThinkingLevel: "high",
+      };
+      const model = { ...attempt.input.model, reasoning: true, compat };
+      const first = await runAgentHarnessAttempt({
+        ...attempt.input,
+        model,
+        thinkLevel: "low",
+        requestedThinkLevel: "low",
+      });
+      expect(first.terminal.kind).toBe("ok");
+      const firstReply: { sessionId: string } = JSON.parse(first.assistantTexts.join(""));
+      expect(firstReply).toMatchObject({ sessionId: expect.any(String), effort: "low" });
+
+      // /think default removes requestedThinkLevel; it does not start a new native session.
+      const next = await attemptFor(state, config, "antigravity", "full");
+      try {
+        const second = await runAgentHarnessAttempt({ ...next.input, model });
+        expect(second.terminal.kind).toBe("ok");
+        expect(JSON.parse(second.assistantTexts.join(""))).toMatchObject({
+          sessionId: firstReply.sessionId,
+          effort: "high",
+        });
+      } finally {
+        next.close();
+      }
+    },
+    { tools: { profile: "full" } },
+    {},
+    "antigravity",
+  );
+}, 60000);
 
 it.for(["complete", "revoke"] as const)(
   "publishes native assistant progress before final response and fences late output: %s",
@@ -294,6 +368,70 @@ it.for(["complete", "revoke"] as const)(
   },
 );
 
+it.for(["stop", "timeout"] as const)(
+  "releases a stopped native prompt that never answers after streaming: %s",
+  { timeout: 60000 },
+  async (cause, { signal }) => {
+    await withNativeAttempt(
+      async ({ state, config, native, attempt }) => {
+        const release = path.join(native.peerDirectory, "prompt-reply-release");
+        const output = createDeferred();
+        attempt.input.onPartialReply = async ({ text }) => {
+          if (text === "First chunk") {
+            output.resolve();
+          }
+        };
+        attempt.input.timeoutMs = 123_456;
+        const timers = vi.spyOn(globalThis, "setTimeout");
+        const run = runAgentHarnessAttempt(attempt.input);
+        try {
+          await withinTest(
+            awaitGateBeforeSettlement(output.promise, run, "missing child output"),
+            signal,
+          );
+          expect(isEmbeddedAgentRunHandleActive(attempt.input.sessionId)).toBe(true);
+          const cancelReceipt = path.join(native.peerDirectory, "cancelled");
+          const beforeAbort = timers.mock.calls.length;
+          if (cause === "stop") {
+            expect(abortEmbeddedAgentRun(attempt.input.sessionId)).toBe(true);
+          } else {
+            const expire = timers.mock.calls.find(([, ms]) => ms === attempt.input.timeoutMs)?.[0];
+            assert(typeof expire === "function", "Attempt deadline was not armed");
+            expire();
+          }
+          await withinTest(receipts.waitFor(cancelReceipt, "received"), signal);
+          const deadline = timers.mock.calls
+            .slice(beforeAbort)
+            .find(([, ms]) => ms === 10_000)?.[0];
+          assert(typeof deadline === "function", "Native cancellation deadline was not armed");
+          deadline();
+          const result = await withinTest(run, signal);
+          expect(result.terminal.kind).toBe(cause === "stop" ? "aborted" : "timeout");
+          expect(isEmbeddedAgentRunHandleActive(attempt.input.sessionId)).toBe(false);
+          await withinTest(receipts.waitForExit(cancelReceipt), signal);
+        } finally {
+          timers.mockRestore();
+          await fs.writeFile(release, "release");
+          await Promise.allSettled([run]);
+        }
+        const next = await attemptFor(state, config, "opencode", "full");
+        try {
+          const result = await runAgentHarnessAttempt(next.input);
+          expect(result.terminal.kind).toBe("ok");
+          expect(result.assistantTexts).toEqual(["First chunk second chunk"]);
+          expect(await peerStates(native.peerDirectory)).toMatchObject([
+            { history: [expect.any(String), expect.any(String)] },
+          ]);
+        } finally {
+          next.close();
+        }
+      },
+      {},
+      { holdPromptReply: true, receiptEndpoint: receipts.endpoint },
+    );
+  },
+);
+
 it.for([
   { operation: "model", kind: "revoke" },
   { operation: "model", kind: "active" },
@@ -307,7 +445,10 @@ it.for([
         let holdingControl: Promise<void> | undefined;
         let run: ReturnType<typeof runAgentHarnessAttempt> | undefined;
         try {
-          const runtime = await native.service.getRuntime(native.context);
+          await native.service.start(native.context);
+          const runtime = requireAcpRuntimeBackend("acpx").runtime;
+          assert(typeof runtime.getStatus === "function", "ACPX status control missing");
+          assert(typeof runtime.setMode === "function", "ACPX mode control missing");
           const nativeTarget = {
             agentId: "main",
             sessionKey: `agent:main:harness:acp-opencode:${attempt.input.sessionId}`,
@@ -324,7 +465,9 @@ it.for([
           };
           const handle = await runtime.ensureSession(nativeTarget);
           const getStatus = runtime.getStatus.bind(runtime);
-          expect((await getStatus({ handle })).models?.currentModelId).toBe(nativeTarget.model);
+          expect(await getStatus({ handle })).toMatchObject({
+            models: { currentModelId: nativeTarget.model },
+          });
           const before = await peerStates(native.peerDirectory);
           holdingControl = runtime.setMode({ handle, mode: "review" });
           void holdingControl.catch(() => {});
@@ -378,7 +521,7 @@ it.for([
           const active = kind === "active";
           const model = active ? "selected" : nativeTarget.model;
           expect.soft(outcome?.terminal.kind).toBe(active ? "ok" : "failed");
-          expect.soft(persisted.models?.currentModelId).toBe(model);
+          expect.soft(persisted).toMatchObject({ models: { currentModelId: model } });
           expect.soft(records[0]).toMatchObject({
             currentModelId: model,
             modelChanges: active ? ["selected"] : before[0]?.modelChanges,
@@ -513,9 +656,7 @@ it.each([
           expect(config.tools?.deny).toEqual(["browser"]);
         } else {
           await expect(runAgentHarnessAttempt(attempt.input)).rejects.toThrow(
-            mandatorySandbox
-              ? "requires a sandbox"
-              : "cannot enforce this conversation's tool policy",
+            mandatorySandbox ? "requires a sandbox" : "OpenCode cannot block `browser`",
           );
           expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
         }

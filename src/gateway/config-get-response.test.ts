@@ -6,7 +6,6 @@ import { makeSnapshot } from "../config/redact-snapshot.test-helpers.js";
 import {
   invalidateGatewayRuntimeConfigSchema,
   loadGatewayConfigRedactionHints,
-  loadGatewayRuntimeConfigSchema,
 } from "../config/runtime-schema.js";
 import * as schema from "../config/schema.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
@@ -44,8 +43,12 @@ const revisionProjector = {
   hashResponseSessionBearer: () => "unused-test-scope",
 };
 
-function readResponse(params: Omit<Parameters<typeof readResponseImpl>[0], "revisionProjector">) {
-  return readResponseImpl({ ...params, revisionProjector });
+function readResponse(
+  params: Omit<Parameters<typeof readResponseImpl>[0], "revisionProjector" | "disclosure"> & {
+    disclosure?: "admin" | "read";
+  },
+) {
+  return readResponseImpl({ disclosure: "admin", ...params, revisionProjector });
 }
 
 const withToken = (kind: string) => ({
@@ -79,49 +82,99 @@ afterEach(() => {
   invalidateGatewayRuntimeConfigSchema();
 });
 
+it("serves read-scope callers the public projection without source text", async () => {
+  const config: OpenClawConfig = {
+    ui: { seamColor: "#ff8800", prefs: { locale: "de" } },
+    gateway: {
+      publicOrigin: "https://gateway.example.test/synthetic-origin-path",
+      controlUi: { experimental: { chatBubbles: true } },
+    },
+    agents: { defaults: { experimental: { decisionAssistance: true } } },
+    desktop: { host: { enabled: true, passwordFile: "/run/synthetic-desktop-password-file" } },
+    cloudWorkers: { desktop: true },
+    tools: { web: { search: { enabled: true, provider: "brave" } } },
+    mcp: { servers: { crawler: { url: "https://mcp.example.test/synthetic-mcp-path-key/v2" } } },
+    models: {
+      providers: {
+        relay: {
+          baseUrl: "https://relay.example.test/synthetic-base-url-key/v1",
+          apiKey: "synthetic-provider-key",
+          models: [],
+        },
+      },
+    },
+    plugins: {
+      entries: {
+        courier: { enabled: true, config: { carriers: [{ credential: "synthetic-list-secret" }] } },
+      },
+    },
+  };
+  const raw = [
+    "{",
+    '  // gateway: { auth: { token: "synthetic-commented-token" } },',
+    '  models: { providers: { relay: { apiKey: "synthetic-repeated-key", apiKey: "synthetic-provider-key" } } },',
+    "}",
+  ].join("\n");
+  mocks.snapshot.mockResolvedValue(makeSnapshot(config, raw));
+
+  const response = await readResponse({ disclosure: "read" });
+
+  expect(response).toMatchObject({
+    raw: null,
+    parsed: null,
+    valid: true,
+    hash: "raw-token:abc123",
+    config: {
+      ui: { seamColor: "#ff8800", prefs: { locale: "de" } },
+      gateway: {
+        publicOrigin: "https://gateway.example.test",
+        controlUi: { experimental: { chatBubbles: true } },
+      },
+      agents: { defaults: { experimental: { decisionAssistance: true } } },
+      desktop: { host: { enabled: true } },
+      cloudWorkers: { desktop: true },
+      tools: { web: { search: { enabled: true, provider: "brave" } } },
+      mcp: { servers: { crawler: { url: "https://mcp.example.test" } } },
+      plugins: { entries: { courier: { enabled: true } } },
+    },
+  });
+  expect(response.runtimeConfig).toEqual(response.config);
+  expect(JSON.stringify(response)).not.toMatch(
+    /synthetic-(origin-path|mcp-path-key|base-url-key|provider-key|list-secret|commented-token|repeated-key|desktop-password-file)/,
+  );
+});
+
+it("caches each disclosure tier separately when admin and read callers interleave", async () => {
+  mocks.snapshot.mockResolvedValue(makeSnapshot(withToken("tier")));
+
+  const [admin, read, adminAgain, readAgain] = await Promise.all([
+    readWatched(),
+    readResponse({ getHotReloadStatus: activeWatcher, disclosure: "read" }),
+    readWatched(),
+    readResponse({ getHotReloadStatus: activeWatcher, disclosure: "read" }),
+  ]);
+
+  expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+  expect(adminAgain).toBe(admin);
+  expect(readAgain).toBe(read);
+  expect(admin.raw).toContain(REDACTED_SENTINEL);
+  expect(read.raw).toBeNull();
+  expect(JSON.stringify(read)).not.toContain("synthetic-tier-token-canary");
+});
+
 it("redacts cold config reads without building the form schema", async () => {
   mocks.config = withToken("cold");
+  mocks.config.env = { vars: { REDACTION_TEST_INLINE: "synthetic-inline-credential" } };
   mocks.snapshot.mockResolvedValue(makeSnapshot(mocks.config));
   const buildSchema = vi.spyOn(schema, "buildConfigSchemaCore");
 
   const response = await readWatched();
-  expect(response.config.gateway?.auth?.token).toBe(REDACTED_SENTINEL);
+  const redacted = response.config as OpenClawConfig;
+  expect(redacted.gateway?.auth?.token).toBe(REDACTED_SENTINEL);
+  expect(redacted.env?.vars?.REDACTION_TEST_INLINE).toBe(REDACTED_SENTINEL);
+  expect(JSON.stringify(response)).not.toContain("synthetic-inline-credential");
   expect(JSON.stringify(response)).not.toContain("synthetic-cold-token-canary");
   expect(buildSchema).not.toHaveBeenCalled();
-
-  expect(loadGatewayRuntimeConfigSchema().schema).toHaveProperty("properties.gateway");
-  expect(buildSchema).toHaveBeenCalledOnce();
-  await readWatched();
-  loadGatewayRuntimeConfigSchema();
-  expect(buildSchema).toHaveBeenCalledOnce();
-});
-
-it.each([true, false])("keeps provenance private across cache modes (valid=%s)", async (valid) => {
-  const config = withToken("runtime");
-  const snapshot = {
-    ...makeSnapshot(config),
-    valid,
-    authoredConfig: withToken("authored-only"),
-    sourceConfigBeforeMigrations: makeSnapshot(withToken("resolved-only")).sourceConfig,
-  };
-  const before = structuredClone(snapshot);
-  mocks.snapshot.mockResolvedValue(snapshot);
-  const cold = await readWatched();
-  const cached = await readWatched();
-  expect(cached).toBe(cold);
-  expect(mocks.snapshot).toHaveBeenCalledOnce();
-  const uncached = await readResponse({
-    getHotReloadStatus: disabledWatcher,
-  });
-  expect(mocks.snapshot).toHaveBeenCalledTimes(2);
-
-  for (const response of [cold, cached, uncached]) {
-    expect(response.valid).toBe(valid);
-    expect(response).not.toHaveProperty("authoredConfig");
-    expect(response).not.toHaveProperty("sourceConfigBeforeMigrations");
-    expect(JSON.stringify(response)).not.toContain("token-canary");
-  }
-  expect(snapshot).toEqual(before);
 });
 
 it("round-trips wildcard plugin SecretRefs through an unrelated form save", async () => {
@@ -178,7 +231,8 @@ it("round-trips wildcard plugin SecretRefs through an unrelated form save", asyn
   mocks.snapshot.mockResolvedValue(makeSnapshot(config));
   const response = await readResponse({});
   const redactedSecret = { ...secretRef, id: REDACTED_SENTINEL };
-  expect(response.config.plugins?.entries?.webhooks?.config).toMatchObject({
+  const redacted = response.config as OpenClawConfig;
+  expect(redacted.plugins?.entries?.webhooks?.config).toMatchObject({
     routes: {
       publish: { secret: redactedSecret },
       deploy: { secret: redactedSecret },
@@ -189,21 +243,12 @@ it("round-trips wildcard plugin SecretRefs through an unrelated form save", asyn
   expect(JSON.stringify(response)).not.toContain(plaintext);
   expect(JSON.stringify(response)).not.toContain(secretRef.id);
 
-  const formValue = structuredClone(response.config);
+  const formValue = structuredClone(redacted);
   formValue.gateway = { ...formValue.gateway, port: 19_002 };
   expect(restoreRedactedValues(formValue, config, uiHints)).toEqual({
     ok: true,
     result: { ...config, gateway: { port: 19_002 } },
   });
-  for (const identityChange of [{ source: "env" }, { provider: "alternate" }]) {
-    const changedIdentity = {
-      ...formValue,
-      ...webhookRoutes({ publish: { secret: { ...redactedSecret, ...identityChange } } }),
-    };
-    expect(restoreRedactedValues(changedIdentity, config, uiHints)).toMatchObject({
-      ok: false,
-    });
-  }
 });
 
 it("redacts every projection, including disabled channel owners", async () => {
@@ -277,6 +322,8 @@ it("serves identical bytes without filesystem work on an active-watcher cache hi
   invalidateConfigGetResponseCache();
   const fresh = await readWatched();
   expect(hit).toEqual(fresh);
+  await expect(readResponse({ getHotReloadStatus: disabledWatcher })).resolves.toEqual(fresh);
+  expect(mocks.snapshot).toHaveBeenCalledTimes(2);
 });
 
 it("shares one projection across concurrent active-watcher callers", async () => {

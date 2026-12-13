@@ -1,4 +1,4 @@
-import { fstatSync, readdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import fs, { readdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode } from "./errno.js";
@@ -21,6 +21,10 @@ export function readDatabaseIdentityBirthtime(file: Pick<BigIntStats, "birthtime
   // Node does not expose STATX_BTIME availability on Linux or Android (Termux) and can
   // substitute ctime. Keep the unknown creation-time value stable across ordinary database writes.
   return useDatabaseBirthtime ? file.birthtimeNs.toString() : "0";
+}
+
+export function readSqliteDatabaseAdmissionIdentity(file: BigIntStats): string {
+  return `${databaseFileIdentityKey(file)}:${readDatabaseIdentityBirthtime(file)}`;
 }
 
 /** Native SQLite namespaces are filesystem locators, not distinct database owners. */
@@ -161,6 +165,17 @@ export function findChangedDatabasePaths(
 export async function readDatabasePathIdentity(
   databasePath: string,
 ): Promise<DatabasePathIdentity> {
+  const identity = await inspectDatabasePathIdentity(databasePath);
+  if (!identity) {
+    throw new Error("SQLite worker database path must identify a regular file");
+  }
+  return identity;
+}
+
+/** Async counterpart of native-owner inspection; the eventual opener owns non-file diagnostics. */
+export async function inspectDatabasePathIdentity(
+  databasePath: string,
+): Promise<DatabasePathIdentity | undefined> {
   const file = await stat(databasePath, { bigint: true }).catch((error: unknown) => {
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
@@ -168,6 +183,9 @@ export async function readDatabasePathIdentity(
     throw error;
   });
   if (file) {
+    if (!file.isFile()) {
+      return undefined;
+    }
     try {
       const canonicalPath = await realpath(databasePath);
       const canonicalFile = await stat(canonicalPath, { bigint: true });
@@ -180,12 +198,16 @@ export async function readDatabasePathIdentity(
     }
   }
   // Resolve the existing ancestor before a first open so directory aliases share admission.
+  const canonicalPath = await resolveDatabasePathKeyAsync(databasePath);
+  return { key: `path:${canonicalPath}`, canonicalPath };
+}
+
+export async function resolveDatabasePathKeyAsync(databasePath: string): Promise<string> {
   const missing: string[] = [];
-  let ancestor = databasePath;
+  let ancestor = path.resolve(databasePath);
   while (true) {
     try {
-      const canonicalPath = normalizeDatabasePath(path.join(await realpath(ancestor), ...missing));
-      return { key: `path:${canonicalPath}`, canonicalPath };
+      return normalizeDatabasePath(path.join(await realpath(ancestor), ...missing));
     } catch (error) {
       ancestor = missingAncestorParent(ancestor, missing, error);
     }
@@ -204,6 +226,18 @@ export function assertDatabasePathIdentity(
   }
 }
 
+/** Async admission preserves the same existing-file and observed-absence checks. */
+export async function assertDatabasePathIdentityAsync(
+  databasePath: string,
+  expected: DatabasePathIdentity,
+): Promise<void> {
+  if (expected.key.startsWith("file:")) {
+    assertDatabaseFileIdentity(await stat(databasePath, { bigint: true }), expected);
+  } else if ((await readDatabasePathIdentity(databasePath)).key !== expected.key) {
+    throw new Error(`SQLite database path identity changed: ${databasePath}`);
+  }
+}
+
 export function assertExistingDatabaseIdentity(
   databasePath: string,
   expected: string,
@@ -215,17 +249,83 @@ export function assertExistingDatabaseIdentity(
   });
 }
 
-export function isSoleDatabaseFileDescriptor(descriptor: number, file: BigIntStats): boolean {
+export const EMPTY_DESCRIPTOR = -1;
+const CLOSING_DESCRIPTOR = -2;
+export const CLOSED_DESCRIPTOR = -3;
+
+export type SqliteAdmissionDescriptors = {
+  descriptor: number;
+  /** Shared across generations, including snapshots sent before a second fd was adopted. */
+  racingDescriptor: Int32Array<SharedArrayBuffer>;
+};
+
+export function createSqliteAdmissionDescriptors(descriptor: number): SqliteAdmissionDescriptors {
+  const racingDescriptor = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  racingDescriptor[0] = EMPTY_DESCRIPTOR;
+  return { descriptor, racingDescriptor };
+}
+
+export function readRacingDescriptor(owner: SqliteAdmissionDescriptors): number {
+  const fd = Atomics.load(owner.racingDescriptor, 0);
+  if (fd === CLOSING_DESCRIPTOR) {
+    throw new Error("SQLite descriptor retirement is pending or uncertain");
+  }
+  return fd;
+}
+
+/** The lifecycle owner calls this after joining native users and submitted opens. */
+export function closeSqliteAdmissionDescriptors(
+  owner: SqliteAdmissionDescriptors,
+  identity: string,
+  options: { requireSoleDescriptor?: boolean },
+): boolean {
+  const { descriptor, racingDescriptor } = owner;
+  let racing: number;
+  do {
+    racing = readRacingDescriptor(owner);
+    if (racing === CLOSED_DESCRIPTOR) {
+      return true;
+    }
+  } while (Atomics.compareExchange(racingDescriptor, 0, racing, CLOSING_DESCRIPTOR) !== racing);
+
+  const descriptors = racing === EMPTY_DESCRIPTOR ? [descriptor] : [descriptor, racing];
+  const file = fs.fstatSync(descriptor, { bigint: true });
+  for (const fd of descriptors) {
+    const opened = fd === descriptor ? file : fs.fstatSync(fd, { bigint: true });
+    const observed = readSqliteDatabaseAdmissionIdentity(opened);
+    if (observed !== identity) {
+      throw new Error(`SQLite descriptor ${fd} belongs to file ${observed}, expected ${identity}`);
+    }
+  }
+  if (
+    file.nlink > 1n ||
+    (options.requireSoleDescriptor && !ownsAllDatabaseFileDescriptors(descriptors, file))
+  ) {
+    Atomics.store(racingDescriptor, 0, racing);
+    return false;
+  }
+  // A failed close may already have freed the fd. Leave the pair claimed on uncertainty.
+  for (const fd of descriptors) {
+    fs.closeSync(fd);
+  }
+  Atomics.store(racingDescriptor, 0, CLOSED_DESCRIPTOR);
+  return true;
+}
+
+function ownsAllDatabaseFileDescriptors(
+  ownedDescriptors: readonly number[],
+  file: BigIntStats,
+): boolean {
   if (process.platform !== "linux") {
     return false;
   }
   try {
     for (const name of readdirSync("/proc/self/fd")) {
-      if (!/^\d+$/u.test(name) || Number(name) === descriptor) {
+      if (!/^\d+$/u.test(name) || ownedDescriptors.includes(Number(name))) {
         continue;
       }
       try {
-        const other = fstatSync(Number(name), { bigint: true });
+        const other = fs.fstatSync(Number(name), { bigint: true });
         if (other.dev === file.dev && other.ino === file.ino) {
           return false;
         }

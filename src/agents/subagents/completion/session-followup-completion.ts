@@ -6,9 +6,11 @@ import {
   registerAgentEventLifecycleRotationHandler,
 } from "../../../infra/agent-events.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
+import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
+import { isSubagentCompletionCancelled } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { getFollowupCohortOwner, bindFollowupCohortOwner } from "./session-followup-cohort.js";
@@ -18,6 +20,7 @@ import type {
   FollowupCompletionOwner,
   FollowupReply,
   FollowupRequest,
+  FollowupCompletionRequest,
   FollowupSuccessor,
 } from "./session-followup-completion.types.js";
 
@@ -25,7 +28,7 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sessions.followupCompl
   requests: new AsyncLocalStorage<FollowupRequest>(),
   successors: new AsyncLocalStorage<FollowupSuccessor>(),
   // Logical obligations are indexed by their current physical execution only.
-  executions: new Map<string, SessionFollowupCompletion>(),
+  executions: new Map<string, SessionFollowupCompletion<FollowupCompletionRequest>>(),
 }));
 export function withFollowupRequest<T>(request: FollowupRequest, run: () => T): T {
   return state.requests.run(request, run);
@@ -64,10 +67,14 @@ export function promoteFollowupYield(params: {
 }
 export function withFollowupSuccessor<T>(successor: FollowupSuccessor, run: () => T): T {
   successor.assertCurrent();
-  return successor.owner.request.custody.run(() => state.successors.run(successor, run));
+  const invoke = () => state.successors.run(successor, run);
+  const custody = successor.owner.request.custody;
+  return custody.run ? custody.run(invoke) : invoke();
 }
 
-export class SessionFollowupCompletion implements FollowupCompletionOwner {
+export class SessionFollowupCompletion<
+  Request extends FollowupCompletionRequest = FollowupRequest,
+> implements FollowupCompletionOwner<Request> {
   private readonly lifetime = new AbortController();
   readonly signal = this.lifetime.signal;
   private readonly lifecycleGeneration = getAgentRunLifecycleGeneration();
@@ -76,6 +83,7 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
     settled: Deferred;
     yielded: boolean;
     admittedCohort?: Cohort;
+    preparedReply?: FollowupReply["preparedReply"];
   };
   private cohort?: Cohort;
   private readonly result = createDeferredCore<FollowupReply>();
@@ -85,13 +93,16 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
   private consumed = false;
   private readonly revoked: () => void;
 
-  private constructor(readonly request: FollowupRequest) {
+  private constructor(readonly request: Request) {
     this.execution = { runId: request.runId, settled: createDeferredCore(), yielded: false };
     this.revoked = () => this.close(new Error("Followup completion authority was revoked."));
     void this.result.promise.catch(() => {});
   }
 
-  static bind(request: FollowupRequest, assertAdmissionCurrent?: () => void) {
+  static bind<Source extends FollowupRequest | FollowupCompletionRequest>(
+    request: Source,
+    assertAdmissionCurrent?: () => void,
+  ) {
     request.custody.assertCurrent();
     assertAdmissionCurrent?.();
     const owner = new SessionFollowupCompletion(request);
@@ -110,6 +121,20 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
     }
   }
 
+  static recordPreparedReply(
+    runId: string,
+    sessionKey: string | undefined,
+    prepare: () => NonNullable<FollowupReply["preparedReply"]>,
+  ) {
+    const owner = state.executions.get(runId);
+    if (
+      owner?.request.getSourceReplyDeliveryMode &&
+      owner.request.targetSessionKey === sessionKey
+    ) {
+      owner.execution.preparedReply = prepare();
+    }
+  }
+
   assertCurrent() {
     this.signal.throwIfAborted();
     assertAgentRunLifecycleGenerationCurrent(this.lifecycleGeneration);
@@ -120,6 +145,9 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
   }
   get accepted() {
     return this.acceptedExecution;
+  }
+  get runId() {
+    return this.execution.runId;
   }
   markAccepted(runId: string) {
     this.assertCurrent();
@@ -168,9 +196,10 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
   ): FollowupSuccessor {
     const cohort =
       this.cohort ?? (this.execution.runId === runId ? this.execution.admittedCohort : undefined);
+    // The settle wake offers the cohort's last partition; earlier partitions already settled.
     if (
       !cohort ||
-      cohort.entries.length !== entries.length ||
+      entries.length === 0 ||
       !entries.every((entry) =>
         cohort.entries.some((current) => isSameSubagentRunOwner(current, entry)),
       )
@@ -189,9 +218,7 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
             !entry ||
             getFollowupCohortOwner(entry) !== this ||
             entry.requesterSettleWake?.rearmGeneration !== cohort.generation ||
-            entry.killIntent ||
-            entry.killReconciliation ||
-            entry.suppressCompletionDelivery
+            isSubagentCompletionCancelled(entry)
           );
         })
       ) {
@@ -249,7 +276,9 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
     if (!buildAgentRunTerminalOutcomeFromWaitResult(result)) {
       throw new Error("Followup execution has no terminal outcome.");
     }
-    this.terminal ??= result;
+    this.terminal ??= this.request.getSourceReplyDeliveryMode
+      ? { ...result, preparedReply: this.execution.preparedReply }
+      : result;
     return { kind: "terminal", reply: this.terminal };
   }
   /** A timeout transfers observation, not result consumption. No second observer is launched. */
@@ -298,12 +327,16 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
     if (this.signal.aborted) {
       return;
     }
-    this.lifetime.abort(error ?? new Error("Followup completion custody ended."));
+    const reason = error ?? new Error("Followup completion custody ended.");
+    materializeErrorStack(reason);
+    this.lifetime.abort(reason);
     if (state.executions.get(this.execution.runId) === this) {
       state.executions.delete(this.execution.runId);
     }
     this.execution.settled.resolve();
-    this.result.reject(error ?? new Error("Followup completion custody ended."));
+    const rejection = error ?? new Error("Followup completion custody ended.");
+    materializeErrorStack(rejection);
+    this.result.reject(rejection);
     this.request.custody.signal.removeEventListener("abort", this.revoked);
     this.request.custody.release();
   }

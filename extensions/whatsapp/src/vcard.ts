@@ -1,15 +1,19 @@
-type ParsedVcard = {
-  name?: string;
-  phones: string[];
-};
-
 const ALLOWED_VCARD_KEYS = new Set(["FN", "N", "TEL"]);
 
-export function parseVcard(vcard?: string): ParsedVcard {
+export type WhatsAppStructuredContactContext = {
+  kind: "contact" | "contacts";
+  total: number;
+  contacts: Array<{
+    name?: string;
+    phones?: string[];
+  }>;
+};
+
+export function parseVcard(vcard?: string) {
   if (!vcard) {
     return { phones: [] };
   }
-  const lines = vcard.split(/\r?\n/);
+  const lines = vcard.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
   let nameFromN: string | undefined;
   let nameFromFn: string | undefined;
   const phones: string[] = [];
@@ -18,7 +22,7 @@ export function parseVcard(vcard?: string): ParsedVcard {
     if (!line) {
       continue;
     }
-    const colonIndex = line.indexOf(":");
+    const colonIndex = findVcardValueSeparator(line);
     if (colonIndex === -1) {
       continue;
     }
@@ -31,7 +35,15 @@ export function parseVcard(vcard?: string): ParsedVcard {
     if (!baseKey || !ALLOWED_VCARD_KEYS.has(baseKey)) {
       continue;
     }
-    const value = cleanVcardValue(rawValue);
+    // Consume escape pairs before interpreting bare semicolons as N component separators.
+    const value = rawValue
+      .replace(/\\[\\,;nN]|;/g, (token) => {
+        if (token === ";") {
+          return baseKey === "N" ? " " : token;
+        }
+        return token === "\\n" || token === "\\N" ? " " : token.slice(1);
+      })
+      .trim();
     if (!value) {
       continue;
     }
@@ -44,13 +56,26 @@ export function parseVcard(vcard?: string): ParsedVcard {
       continue;
     }
     if (baseKey === "TEL") {
-      const phone = normalizeVcardPhone(value);
+      const phone = value.toLowerCase().startsWith("tel:") ? value.slice(4).trim() : value;
       if (phone) {
         phones.push(phone);
       }
     }
   }
   return { name: nameFromFn ?? nameFromN, phones };
+}
+
+function findVcardValueSeparator(line: string): number {
+  let inQuotes = false;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index];
+    if (char === '"') {
+      inQuotes = !inQuotes;
+    } else if (char === ":" && !inQuotes) {
+      return index;
+    }
+  }
+  return -1;
 }
 
 function normalizeVcardKey(key: string): string | undefined {
@@ -62,14 +87,6 @@ function normalizeVcardKey(key: string): string | undefined {
   return segments[segments.length - 1] || undefined;
 }
 
-function cleanVcardValue(value: string): string {
-  return value.replace(/\\n/gi, " ").replace(/\\,/g, ",").replace(/\\;/g, ";").trim();
-}
-
 function normalizeVcardName(value: string): string {
-  return value.replace(/;/g, " ").replace(/\s+/g, " ").trim();
-}
-
-function normalizeVcardPhone(value: string): string {
-  return value.toLowerCase().startsWith("tel:") ? value.slice(4).trim() : value;
+  return value.replace(/\s+/g, " ").trim();
 }

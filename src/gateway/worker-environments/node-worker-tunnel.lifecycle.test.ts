@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import path from "node:path";
+import { setImmediate as nextImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
@@ -8,6 +9,7 @@ import {
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
+  NODE_MCP_TOOLS_CALL_COMMAND,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND as STOP_ENVIRONMENT,
   NODE_WORKER_SUPERVISOR_CANCEL_COMMAND as CANCEL_LAUNCH,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND as LAUNCH,
@@ -40,9 +42,10 @@ import {
   transport,
   withWorkspaceDrain,
   workspaceTransfer,
-  workspaceCommandPayload,
+  workspaceReply,
   tunnelLaunchPlan as plan,
 } from "./node-worker-tunnel.test-support.js";
+import { drainNodeWorkerWorkspace } from "./node-worker-workspace-drain.js";
 import { sameWorkerSessionTurnClaim } from "./placement-record.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 
@@ -71,10 +74,6 @@ async function currentNodeHost() {
   nodeTransport.listCurrentNodes = async () => nodes;
   return nodes[0]!.workerHost;
 }
-const nextImmediate = () =>
-  new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
 async function expectPending(promise: Promise<unknown>) {
   const settled = vi.fn();
   void promise.then(settled, settled);
@@ -82,10 +81,7 @@ async function expectPending(promise: Promise<unknown>) {
   expect(settled).not.toHaveBeenCalled();
 }
 const nullReply = { ok: true, payloadJSON: "null" };
-const drainReply = () => ({
-  ok: true,
-  payloadJSON: workspaceCommandPayload("/node/workspace", { stdout: "drained\n" }),
-});
+const drainReply = () => workspaceReply("/node/workspace", { stdout: "drained\n" });
 
 function receiptIdentity(input: NodeWorkerLaunchInput, planHash = "b".repeat(64)) {
   return {
@@ -118,7 +114,8 @@ function launchTurn(
   handle: Awaited<ReturnType<ReturnType<typeof createTunnelManager>["start"]>>,
   overrides: Partial<Parameters<typeof handle.launchTurn>[0]> = {},
 ) {
-  return handle.launchTurn({ plan: plan(), turnClaim: turnClaim(), ...overrides });
+  const launchPlan = overrides.plan ?? plan();
+  return handle.launchTurn({ plan: launchPlan, turnClaim: turnClaim(launchPlan), ...overrides });
 }
 
 function workspaceTransport(
@@ -141,17 +138,56 @@ function workspaceTransport(
   } satisfies NodeWorkerSupervisorTransport;
 }
 
-function turnClaim() {
+function turnClaim(launchPlan = plan()) {
   return {
-    sessionId: "session-1",
+    sessionId: launchPlan.admission.sessionId,
     claimId: "claim-1",
-    runId: "run-1",
+    runId: launchPlan.assignment.runId,
     placementGeneration: 4,
-    owner: { kind: "worker" as const, environmentId: "environment-1", ownerEpoch: 2 },
+    owner: {
+      kind: "worker" as const,
+      environmentId: launchPlan.admission.environmentId,
+      ownerEpoch: launchPlan.admission.ownerEpoch,
+    },
   };
 }
 
 describe("node worker tunnel lifetime", () => {
+  it.each([
+    {
+      code: "INVALID_REQUEST",
+      disconnected: false,
+      message: /^Node workspace drain failed \(INVALID_REQUEST\)$/,
+    },
+    {
+      code: "TIMEOUT",
+      disconnected: true,
+      message: /\(TIMEOUT\); reconnect the session runner/,
+    },
+    {
+      code: undefined,
+      disconnected: true,
+      message: /\(UNAVAILABLE\); reconnect the session runner/,
+    },
+  ])("classifies a failed workspace drain for $code", async ({ code, disconnected, message }) => {
+    nodeTransport.invoke = async () => (code ? { ok: false, error: { code } } : { ok: false });
+    const failure = await drainNodeWorkerWorkspace({
+      gatewayNamespace: "gateway",
+      environmentId: record.environmentId,
+      ownerEpoch: record.ownerEpoch,
+      sessionId: "session-1",
+      timeoutMs: 1_000,
+      isAuthorized: () => true,
+      findNode: async () => ({
+        transport: nodeTransport,
+        node: (await nodeTransport.listCurrentNodes())[0]!,
+      }),
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure instanceof WorkerTunnelOwnerDisconnectedError).toBe(disconnected);
+    expect(failure).toMatchObject({ message: expect.stringMatching(message) });
+  });
+
   it("joins supported workspace drain when the node cannot stop its environment", async ({
     signal,
   }) => {
@@ -185,7 +221,7 @@ describe("node worker tunnel lifetime", () => {
     }
   });
 
-  it.each([8_000, 30_000])(
+  it.each([3_000, 30_000])(
     "shares the %i ms shutdown budget across remote stop and drain without renewing it",
     async (budgetMs) => {
       const closeAll = vi.fn(async () => {});
@@ -200,7 +236,7 @@ describe("node worker tunnel lifetime", () => {
         if (request.command === STOP_ENVIRONMENT) {
           stopEntered.resolve();
           await new Promise<void>((resolve) => {
-            setTimeout(resolve, 6_000);
+            setTimeout(resolve, 1_000);
           });
           return nullReply;
         }
@@ -212,28 +248,31 @@ describe("node worker tunnel lifetime", () => {
       nodeTransport.invoke = invoke;
       const manager = createManager();
       const stopWithin = (ms: number) =>
-        runWithProcessCleanupBudget({ deadline: performance.now() + ms, warn: vi.fn() }, () =>
-          manager.stopAll(),
-        );
-      const stopping = stopWithin(budgetMs).catch((error: unknown) => error);
+        runWithProcessCleanupBudget({ deadline: performance.now() + ms, warn: vi.fn() }, () => {
+          manager.beginClose();
+          return manager.stopAll();
+        });
+      let stopped = false;
+      const stopping = stopWithin(budgetMs).catch((error: unknown) => {
+        stopped = true;
+        return error;
+      });
       try {
         await stopEntered.promise;
-        await vi.advanceTimersByTimeAsync(6_000);
-        const boundedMs = Math.min(10_000, budgetMs);
-        expect(invoke.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
-          boundedMs,
-          boundedMs - 6_000,
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(invoke.mock.calls.map(([request]) => request.command)).toEqual([
+          STOP_ENVIRONMENT,
+          "worker.workspace.exec.v1",
         ]);
-        await vi.advanceTimersByTimeAsync(boundedMs - 6_000);
+        const boundedMs = Math.min(5_000, budgetMs);
+        await vi.advanceTimersByTimeAsync(boundedMs - 1_001);
+        expect(stopped).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(stopped).toBe(true);
         expect(await stopping).toBeInstanceOf(WorkerTunnelOwnerDisconnectedError);
         expect(closeAll).toHaveBeenCalledOnce();
         await expect(stopWithin(30_000)).rejects.toBeInstanceOf(WorkerTunnelOwnerDisconnectedError);
         expect(invoke).toHaveBeenCalledTimes(2);
-        invoke.mockImplementation(withWorkspaceDrain(async () => nullReply));
-        await expect(manager.stopAll()).resolves.toBeUndefined();
-        expect(invoke.mock.calls.slice(2).map(([request]) => request.timeoutMs)).toEqual([
-          60_000, 60_000,
-        ]);
       } finally {
         await vi.advanceTimersByTimeAsync(60_000);
         await stopping;
@@ -242,23 +281,200 @@ describe("node worker tunnel lifetime", () => {
     },
   );
 
+  it("keeps the original shutdown deadline after a failed cleanup attempt", async () => {
+    enableTransferCleanup();
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const manager = createManager();
+    const failure = new Error("Node cleanup failed before acknowledging stop");
+    nodeTransport.invoke = withWorkspaceDrain(async () => {
+      throw failure;
+    });
+    const entered = createDeferred();
+    const release = createDeferred();
+    let retry: Promise<unknown> | undefined;
+    try {
+      manager.beginClose();
+      await expect(manager.stopAll()).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(2_000);
+      nodeTransport.invoke = withWorkspaceDrain(async () => {
+        entered.resolve();
+        await release.promise;
+        return nullReply;
+      });
+      let stopped = false;
+      retry = manager.stopAll().catch((error: unknown) => {
+        stopped = true;
+        return error;
+      });
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(stopped).toBe(true);
+      expect(await retry).toBeInstanceOf(WorkerTunnelOwnerDisconnectedError);
+    } finally {
+      release.resolve();
+      await retry;
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds already-cancelling active turns at shutdown while retaining transfer settlement", async () => {
+    const records = [
+      record,
+      { ...record, environmentId: "environment-2", attachedSessionIds: ["session-2"] },
+    ];
+    const statusesEntered = createDeferred();
+    const cancellationsEntered = createDeferred();
+    const remoteRelease = createDeferred();
+    const transferRelease = createDeferred();
+    const host = await currentNodeHost();
+    host.capturedExecPolicy = true;
+    host.promptContext = 1;
+    let statusCount = 0;
+    let cancellationCount = 0;
+    nodeTransport.invoke = withWorkspaceDrain(async (request) => {
+      if (request.command === LAUNCH) {
+        const input = request.params as NodeWorkerLaunchInput;
+        request.onDispatchReady?.("launch-invoke");
+        return supervisorReply({
+          ...receiptIdentity(input, nodeWorkerPlanHash(input)),
+          state: "running",
+        });
+      }
+      if (request.command === READ_STATUS && ++statusCount === records.length) {
+        statusesEntered.resolve();
+      }
+      if (request.command === CANCEL_LAUNCH && ++cancellationCount === records.length) {
+        cancellationsEntered.resolve();
+      }
+      // The remote owner never acknowledges cancellation or environment stop.
+      await remoteRelease.promise;
+      return nullReply;
+    });
+    transfer.close = vi.fn(async () => await transferRelease.promise);
+    const closeAll = vi.fn(async () => {});
+    transfer.closeAll = closeAll;
+    const adapter = createNodeWorkerLaunchAdapter({
+      getTransport: () => nodeTransport,
+      sleep: async () => {},
+    });
+    const manager = createManager({
+      getEnvironment: (id) => records.find((entry) => entry.environmentId === id),
+      listEnvironments: () => records,
+      launchNodeWorker: adapter.launch,
+    });
+    const controllers = records.map(() => new AbortController());
+    const launchSettled = vi.fn();
+    const launches: Promise<unknown>[] = [];
+    let stopping: Promise<unknown> | undefined;
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      for (const [index, currentEnvironment] of records.entries()) {
+        const sessionId = currentEnvironment.attachedSessionIds[0]!;
+        const handle = await manager.start({
+          ...startRequest(),
+          environmentId: currentEnvironment.environmentId,
+          sessionId,
+        });
+        const launchPlan = plan();
+        launchPlan.admission.environmentId = currentEnvironment.environmentId;
+        launchPlan.admission.sessionId = sessionId;
+        launchPlan.admission.ownerEpoch = currentEnvironment.ownerEpoch;
+        launchPlan.assignment.turnId = `turn-${index + 1}`;
+        launchPlan.assignment.runId = `run-${index + 1}`;
+        launches.push(
+          launchTurn(handle, { plan: launchPlan, signal: controllers[index]!.signal }).then(
+            launchSettled,
+            (error: unknown) => {
+              launchSettled();
+              return error;
+            },
+          ),
+        );
+      }
+      await statusesEntered.promise;
+      for (const controller of controllers) {
+        controller.abort(new Error("active turn cancelled before restart"));
+      }
+      await cancellationsEntered.promise;
+      manager.beginClose();
+      const stopSettled = vi.fn();
+      stopping = manager.stopAll().then(stopSettled, (error: unknown) => {
+        stopSettled();
+        return error;
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(launchSettled).toHaveBeenCalledTimes(2);
+      expect(transfer.close).toHaveBeenCalledTimes(2);
+      expect(stopSettled).not.toHaveBeenCalled();
+      expect(closeAll).not.toHaveBeenCalled();
+      transferRelease.resolve();
+      expect(await stopping).toBeInstanceOf(WorkerTunnelOwnerDisconnectedError);
+      expect(closeAll).toHaveBeenCalledOnce();
+    } finally {
+      transferRelease.resolve();
+      await vi.advanceTimersByTimeAsync(30_000);
+      remoteRelease.resolve();
+      await Promise.allSettled([...launches, ...(stopping ? [stopping] : [])]);
+      vi.useRealTimers();
+    }
+  });
+
+  it("negotiates local MCP only for a paired host approved to invoke MCP", async () => {
+    const node = (await nodeTransport.listCurrentNodes())[0]!;
+    const manager = createManager();
+    const handle = await manager.start(startRequest());
+    nodeTransport.listCurrentNodes = async () => [
+      { ...node, commands: [NODE_MCP_TOOLS_CALL_COMMAND] },
+    ];
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ localMcp: false });
+    node.workerHost.localMcp = true;
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ localMcp: true });
+    nodeTransport.listCurrentNodes = async () => [{ ...node, commands: [] }];
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ localMcp: false });
+  });
+
   it("reads the current destination's launch vocabulary with a legacy fallback while offline", async () => {
     const host = await currentNodeHost();
     let currentTransport: NodeWorkerSupervisorTransport | undefined = nodeTransport;
     const manager = createManager({ getTransport: () => currentTransport });
     const handle = await manager.start(startRequest());
     const legacy = resolveNodeWorkerLaunchToolNames(host);
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ toolNames: legacy });
 
     for (const names of [[], ["read", "presence"]]) {
       host.launchToolNames = names;
-      await expect(handle.readLaunchToolNames()).resolves.toEqual(names);
+      await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ toolNames: names });
     }
 
     nodeTransport.listCurrentNodes = async () => [];
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
+    await expect(handle.readLaunchCapabilities()).resolves.toEqual({
+      toolNames: legacy,
+      localMcp: false,
+      requesterProcessStop: false,
+    });
     currentTransport = undefined;
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
+    await expect(handle.readLaunchCapabilities()).resolves.toEqual({
+      toolNames: legacy,
+      localMcp: false,
+      requesterProcessStop: false,
+    });
+  });
+
+  it("reads every launch capability from one current paired-node proof", async () => {
+    const node = (await nodeTransport.listCurrentNodes())[0]!;
+    node.commands = [NODE_MCP_TOOLS_CALL_COMMAND];
+    node.workerHost.localMcp = true;
+    node.workerHost.requesterProcessStop = 1;
+    node.workerHost.launchToolNames = ["read", "presence"];
+    nodeTransport.listCurrentNodes = async () => [node];
+    const handle = await createManager().start(startRequest());
+    const reads = vi.spyOn(nodeTransport, "getCurrentNode");
+    await expect(handle.readLaunchCapabilities()).resolves.toEqual({
+      toolNames: ["read", "presence"],
+      localMcp: true,
+      requesterProcessStop: true,
+    });
+    expect(reads).toHaveBeenCalledOnce();
   });
 
   it("revalidates the exact claim when a same-run replacement launches", async () => {
@@ -379,16 +595,6 @@ describe("node worker tunnel lifetime", () => {
     await manager.stop(record.environmentId, 3, "provider-destroyed");
   });
 
-  it("reuses only the exact same epoch binding", async () => {
-    const manager = createManager();
-
-    const first = await manager.start(startRequest());
-    await expect(manager.start(startRequest())).resolves.toBe(first);
-    await expect(manager.start({ ...startRequest(), sessionId: "session-other" })).rejects.toThrow(
-      "binding changed",
-    );
-  });
-
   it("closes remote-exec workspaces without requiring an embedded worker lifetime command", async () => {
     record.profileSnapshot = { ...record.profileSnapshot, executionMode: "remote-exec" };
     delete (await currentNodeHost()).environmentSession;
@@ -404,7 +610,7 @@ describe("node worker tunnel lifetime", () => {
     expect(transfer.close).toHaveBeenCalledExactlyOnceWith(record.environmentId);
   });
 
-  it("stops a completed turn's environment before exposing its replacement", async () => {
+  it("reuses only an exact binding and stops a completed owner before exposing its replacement", async () => {
     const stopped = createDeferred();
     const invoke = vi.fn<NodeWorkerSupervisorTransport["invoke"]>(async (request) => {
       expect(request.isDispatchAuthorized()).toBe(true);
@@ -416,6 +622,10 @@ describe("node worker tunnel lifetime", () => {
       launchNodeWorker: async (request) => completedReceipt(request.input),
     });
     const first = await manager.start(startRequest());
+    await expect(manager.start(startRequest())).resolves.toBe(first);
+    await expect(manager.start({ ...startRequest(), sessionId: "session-other" })).rejects.toThrow(
+      "binding changed",
+    );
     await expect(launchTurn(first)).resolves.toMatchObject({ code: 0 });
     record.ownerEpoch = 3;
     const replacing = manager.start({ ...startRequest(), ownerEpoch: 3 });
@@ -503,7 +713,7 @@ describe("node worker tunnel lifetime", () => {
       const first = await manager.start(request);
       await expect(
         first.runWorkspaceCommand({ argv: ["write-command"], transportRetry: "never" }),
-      ).rejects.toThrow("not connected");
+      ).rejects.toThrow("The device supervisor is unavailable");
       expect(manager.status(record.environmentId)).toBe("stopped");
       await expect(
         first.runWorkspaceCommand({ argv: ["write-command"], transportRetry: "never" }),

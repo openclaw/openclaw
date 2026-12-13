@@ -9,6 +9,7 @@ import {
   isSilentAssistantTranscriptMessage,
 } from "../shared/chat-message-content.js";
 import {
+  isHiddenChatMessage,
   stripAssistantMediaDirectivesForDisplay,
   takeAssistantManagedMediaUrlsForDisplay,
 } from "./chat-display-projection.helpers.js";
@@ -16,11 +17,6 @@ import { prepareAssistantHistoryMessage } from "./chat-display-projection.saniti
 
 const SESSION_LAST_MESSAGE_PREVIEW_DEFAULT_CHARS = 240;
 const SESSION_DISPLAY_PROJECTION_MAX_CHARS = 800;
-
-type SessionDisplayProjection = {
-  role: "user" | "assistant";
-  text: string;
-};
 
 type SessionDisplayProjectionOptions = {
   flattenMarkdown?: boolean;
@@ -54,23 +50,27 @@ function extractUserText(message: Record<string, unknown>): string | undefined {
 export function projectSessionDisplayMessage(
   message: unknown,
   options: SessionDisplayProjectionOptions = {},
-): SessionDisplayProjection | null {
+): {
+  role: "user" | "assistant";
+  text: string;
+} | null {
   const entry = readRecord(prepareAssistantHistoryMessage(message));
-  if (!entry || (options.view !== "model-context" && entry.display === false)) {
+  const role = typeof entry?.role === "string" ? entry.role.toLowerCase() : "";
+  if (!entry || (role !== "user" && role !== "assistant")) {
     return null;
   }
-  const role = typeof entry.role === "string" ? entry.role.toLowerCase() : "";
-  if ((role !== "user" && role !== "assistant") || isSilentAssistantTranscriptMessage(entry)) {
-    return null;
-  }
+  const display = options.view !== "model-context";
   const projectedEntry =
-    role === "assistant" && options.view !== "model-context"
-      ? projectAssistantDisplayContent({ ...entry, role })
-      : entry;
-  const extracted =
+    role === "assistant" && display ? projectAssistantDisplayContent({ ...entry, role }) : entry;
+  if (
+    isSilentAssistantTranscriptMessage(entry) ||
+    (display && isHiddenChatMessage({ ...projectedEntry, role }))
+  ) {
+    return null;
+  }
+  let text =
     role === "assistant" ? extractAssistantPhaseText(projectedEntry) : extractUserText(entry);
-  let text = extracted;
-  if (text && role === "assistant" && options.view !== "model-context") {
+  if (text && role === "assistant" && display) {
     text = stripAssistantMediaDirectivesForDisplay(
       text,
       takeAssistantManagedMediaUrlsForDisplay(projectedEntry, role).urls,

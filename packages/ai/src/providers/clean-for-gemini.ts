@@ -1,12 +1,7 @@
 import { parseLocalSchemaRefPointer } from "@openclaw/normalization-core/json-schema";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { TSchema } from "typebox";
-import {
-  evaluateSchemaWalk,
-  walkSchemaArray,
-  walkSchemaValue,
-  type SchemaWalk,
-} from "./schema-walk.js";
+import { walkSchemaValue } from "./schema-walk.js";
 import {
   MAX_TOOL_SCHEMA_DEPTH,
   inheritToolSchemaTruncation,
@@ -50,6 +45,54 @@ export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "not",
 ]);
 
+const GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS = new Set(
+  [...GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS].filter((keyword) => keyword !== "additionalProperties"),
+);
+
+export type GeminiToolSchemaPolicy = "native" | "strict";
+
+export function resolveGeminiUnsupportedSchemaKeywords(
+  policy?: GeminiToolSchemaPolicy,
+): ReadonlySet<string> {
+  return policy === "native"
+    ? GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS
+    : GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS;
+}
+
+const JSON_VALUE_TYPES = ["array", "boolean", "null", "number", "object", "string"];
+
+function projectGeminiRecord(
+  obj: Record<string, unknown>,
+  visit: (value: unknown) => unknown,
+): unknown {
+  let rule = Object.hasOwn(obj, "additionalProperties") ? obj.additionalProperties : undefined;
+  const patterns = obj.patternProperties;
+  if (
+    obj.type === "object" &&
+    isRecord(patterns) &&
+    (obj.properties === undefined ||
+      (isRecord(obj.properties) && Object.keys(obj.properties).length === 0))
+  ) {
+    const keys = Object.keys(patterns);
+    if (keys.length === 1 && (keys[0] === "^.*$" || keys[0] === ".*")) {
+      const value = patterns[keys[0]];
+      if (isRecord(value) || typeof value === "boolean") {
+        rule = value;
+      }
+    }
+  }
+  if (!isRecord(rule)) {
+    return typeof rule === "boolean" ? rule : undefined;
+  }
+  let valueSchema = rule;
+  const types = rule.type;
+  if (isStringArray(types) && JSON_VALUE_TYPES.every((type) => types.includes(type))) {
+    valueSchema = { ...rule };
+    delete valueSchema.type;
+  }
+  return Object.keys(valueSchema).length === 0 ? true : visit(valueSchema);
+}
+
 const SCHEMA_META_KEYS = ["description", "title", "default"] as const;
 
 function copySchemaMeta(
@@ -62,24 +105,6 @@ function copySchemaMeta(
     }
   }
   return to;
-}
-
-// Google requires enum entries as strings even when the declared schema type is numeric or
-// boolean. Keep the type intact so tool argument generation and runtime validation still agree.
-function cleanGeminiEnumValues(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const values = value
-    .filter(
-      (entry) =>
-        typeof entry === "string" ||
-        typeof entry === "boolean" ||
-        (typeof entry === "number" && Number.isFinite(entry)),
-    )
-    .map(String);
-  const unique = [...new Set(values)];
-  return unique.length > 0 ? unique : undefined;
 }
 
 function tryFlattenLiteralAnyOf(variants: unknown[]): { type: string; enum: unknown[] } | null {
@@ -148,36 +173,6 @@ function tryResolveLocalRef(ref: string, defs: SchemaDefs | undefined): unknown 
   return defs[table].get(name);
 }
 
-function simplifyUnionVariants(params: { obj: Record<string, unknown>; variants: unknown[] }):
-  | {
-      kind: "simplified";
-      value: unknown;
-    }
-  | {
-      kind: "variants";
-      value: unknown[];
-    } {
-  const { obj, variants } = params;
-
-  const nonNullVariants = variants.filter((variant) => !isNullSchema(variant));
-  const stripped = nonNullVariants.length !== variants.length;
-
-  const flattened = tryFlattenLiteralAnyOf(nonNullVariants);
-  if (flattened) {
-    return { kind: "simplified", value: copySchemaMeta(obj, flattened) };
-  }
-
-  if (stripped && nonNullVariants.length === 1) {
-    const lone = nonNullVariants[0];
-    return {
-      kind: "simplified",
-      value: isRecord(lone) ? copySchemaMeta(obj, { ...lone }) : lone,
-    };
-  }
-
-  return { kind: "variants", value: stripped ? nonNullVariants : variants };
-}
-
 // Gemini rejects object schemas whose `required` entries do not exist in `properties`.
 function sanitizeRequiredFields(schema: Record<string, unknown>): Record<string, unknown> {
   if (!Array.isArray(schema.required)) {
@@ -205,22 +200,22 @@ function sanitizeRequiredFields(schema: Record<string, unknown>): Record<string,
   return schema;
 }
 
-function* cleanSchemaForGeminiWithDefs(
+function cleanSchemaForGeminiWithDefs(
   schema: unknown,
   defs: SchemaDefs | undefined,
   refStack: Set<string> | undefined,
-  ancestors: Set<object>,
   budget: { truncated: boolean },
+  policy: GeminiToolSchemaPolicy | undefined,
   depth = 0,
-): SchemaWalk {
+): unknown {
   if (depth > MAX_TOOL_SCHEMA_DEPTH) {
     budget.truncated = true;
     return {};
   }
-  return yield walkSchemaValue(schema, ancestors, function* (obj) {
+  return walkSchemaValue(schema, (obj) => {
     const nextDefs = extendSchemaDefs(defs, obj);
     const visit = (value: unknown) =>
-      cleanSchemaForGeminiWithDefs(value, nextDefs, refStack, ancestors, budget, depth + 1);
+      cleanSchemaForGeminiWithDefs(value, nextDefs, refStack, budget, policy, depth + 1);
 
     const refValue = typeof obj.$ref === "string" ? obj.$ref : undefined;
     if (refValue) {
@@ -233,13 +228,12 @@ function* cleanSchemaForGeminiWithDefs(
         const nextRefStack = new Set(refStack);
         nextRefStack.add(refValue);
 
-        // Reference strings own expansion cycles; raw descent starts a new segment.
-        const cleaned = yield cleanSchemaForGeminiWithDefs(
+        const cleaned = cleanSchemaForGeminiWithDefs(
           resolved,
           nextDefs,
           nextRefStack,
-          new Set<object>(),
           budget,
+          policy,
           depth + 1,
         );
         if (!cleaned || typeof cleaned !== "object" || Array.isArray(cleaned)) {
@@ -256,23 +250,33 @@ function* cleanSchemaForGeminiWithDefs(
     for (const key of ["anyOf", "oneOf"] as const) {
       const variants = obj[key];
       if (Array.isArray(variants)) {
-        const cleaned: unknown[] = [];
-        yield walkSchemaArray(variants, visit, cleaned);
-        unions[key] = cleaned;
+        unions[key] = variants.map(visit);
       }
     }
     for (const key of ["anyOf", "oneOf"] as const) {
       const variants = unions[key];
       if (variants) {
-        const simplified = simplifyUnionVariants({ obj, variants });
-        if (simplified.kind === "simplified") {
-          return simplified.value;
+        const nonNullVariants = variants.filter((variant) => !isNullSchema(variant));
+        const stripped = nonNullVariants.length !== variants.length;
+        const flattened = tryFlattenLiteralAnyOf(nonNullVariants);
+        if (flattened) {
+          return copySchemaMeta(obj, flattened);
         }
-        unions[key] = simplified.value;
+        if (stripped && nonNullVariants.length === 1) {
+          const lone = nonNullVariants[0];
+          return isRecord(lone) ? copySchemaMeta(obj, { ...lone }) : lone;
+        }
+        unions[key] = stripped ? nonNullVariants : variants;
       }
     }
 
     const cleaned: Record<string, unknown> = {};
+    if (policy === "native" && ("additionalProperties" in obj || "patternProperties" in obj)) {
+      const rule = projectGeminiRecord(obj, visit);
+      if (rule !== undefined) {
+        cleaned.additionalProperties = rule;
+      }
+    }
 
     for (const [key, value] of Object.entries(obj)) {
       if (GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS.has(key)) {
@@ -280,9 +284,25 @@ function* cleanSchemaForGeminiWithDefs(
       }
 
       if (key === "const" || key === "enum") {
-        const enumValues = cleanGeminiEnumValues(key === "const" ? [value] : value);
-        if (enumValues) {
-          cleaned.enum = enumValues;
+        // Google accepts string enum entries only on string schemas. Keep other declared types
+        // and drop their enum so tool argument generation and runtime validation still agree.
+        const type = isStringArray(obj.type)
+          ? obj.type.find((entry) => entry !== "null")
+          : obj.type;
+        const enumInput = key === "const" ? [value] : value;
+        if (Array.isArray(enumInput) && (type === undefined || type === "string")) {
+          const values = enumInput
+            .filter(
+              (entry) =>
+                typeof entry === "string" ||
+                typeof entry === "boolean" ||
+                (typeof entry === "number" && Number.isFinite(entry)),
+            )
+            .map(String);
+          const unique = [...new Set(values)];
+          if (unique.length > 0) {
+            cleaned.enum = unique;
+          }
         }
         continue;
       }
@@ -296,8 +316,11 @@ function* cleanSchemaForGeminiWithDefs(
         continue;
       }
       if (key === "type" && isStringArray(value)) {
-        const types = value.filter((entry) => entry !== "null");
-        cleaned.type = types.length === 1 ? types[0] : types;
+        // Gemini needs one type; use the same representative choice as union flattening.
+        const type = value.find((entry) => entry !== "null");
+        if (type) {
+          cleaned.type = type;
+        }
         continue;
       }
 
@@ -305,7 +328,7 @@ function* cleanSchemaForGeminiWithDefs(
         if (value && typeof value === "object" && !Array.isArray(value)) {
           const entries = Object.entries(value as Record<string, unknown>);
           for (const entry of entries) {
-            entry[1] = yield visit(entry[1]);
+            entry[1] = visit(entry[1]);
           }
           cleaned[key] = Object.fromEntries(entries);
         } else {
@@ -313,9 +336,9 @@ function* cleanSchemaForGeminiWithDefs(
           cleaned[key] = {};
         }
       } else if ((key === "items" || key === "allOf") && Array.isArray(value)) {
-        cleaned[key] = yield walkSchemaArray(value, visit);
+        cleaned[key] = value.map(visit);
       } else if (key === "items" && value && typeof value === "object") {
-        cleaned[key] = yield visit(value);
+        cleaned[key] = visit(value);
       } else if ((key === "anyOf" || key === "oneOf") && Array.isArray(value)) {
         cleaned[key] = unions[key];
       } else {
@@ -338,7 +361,7 @@ function* cleanSchemaForGeminiWithDefs(
 
 /**
  * Last-resort flattening for anyOf/oneOf arrays that could not be simplified
- * by `simplifyUnionVariants`. Picks a representative type so the schema is
+ * by the initial union pass. Picks a representative type so the schema is
  * accepted by Google's restricted JSON Schema validation.
  */
 function flattenUnionFallback(
@@ -359,11 +382,19 @@ function flattenUnionFallback(
   return copySchemaMeta(obj, merged);
 }
 
-export function cleanSchemaForGemini(schema: unknown, toolName?: string): TSchema {
+export function cleanSchemaForGemini(
+  schema: unknown,
+  toolName?: string,
+  policy?: GeminiToolSchemaPolicy,
+): TSchema {
   const budget = { truncated: false };
   const boundedSchema = truncateToolSchemaDepth(schema, toolName);
-  const normalized = evaluateSchemaWalk(
-    cleanSchemaForGeminiWithDefs(boundedSchema, undefined, undefined, new Set<object>(), budget),
+  const normalized = cleanSchemaForGeminiWithDefs(
+    boundedSchema,
+    undefined,
+    undefined,
+    budget,
+    policy,
   ) as TSchema;
   if (budget.truncated) {
     reportToolSchemaTruncation(schema, toolName);

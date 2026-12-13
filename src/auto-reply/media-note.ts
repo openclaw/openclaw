@@ -1,4 +1,3 @@
-/** Builds compact prompt notes for inbound media attachments. */
 import path from "node:path";
 import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
 import { isAudioFileName } from "@openclaw/media-core/mime";
@@ -50,7 +49,7 @@ function formatMediaAttachedLine(fact: MediaFact, index: number, total: number):
   const urlRaw = sanitizeInlineMediaNoteValue(fact.url);
   // When the channel mirrors the local path into the fact URL (Telegram album
   // media is the canonical case), rendering ` | ${url}` adds no information
-  // and clutters the prompt with `path | path` duplication (issue #47587).
+  // and clutters the prompt with `path | path` duplication.
   const urlPart = urlRaw && urlRaw !== pathValue ? ` | ${urlRaw}` : "";
   const fileName = truncateUtf16Safe(
     sanitizeInlineMediaNoteValue(basenameFromAnyPath(fact.fileName ?? "")),
@@ -117,10 +116,18 @@ type InboundMediaNoteProjection = {
   mediaIndexes: number[];
 };
 
-/** Formats prompt-visible attachment text and retains facts that still need native hydration. */
-export function buildInboundMediaNoteProjection(ctx: MsgContext): InboundMediaNoteProjection {
+/**
+ * Formats prompt-visible attachment text and retains facts that still need native hydration.
+ * `omitIndexes` are inputs this turn could not copy into its workspace; their note is elsewhere.
+ */
+export function buildInboundMediaNoteProjection(
+  ctx: MsgContext,
+  omitIndexes?: ReadonlySet<number>,
+): InboundMediaNoteProjection {
   const facts = normalizeMediaFacts(ctx.media);
-  const entries = facts.flatMap((fact, index) => (fact.path || fact.url ? [{ fact, index }] : []));
+  const entries = facts.flatMap((fact, index) =>
+    (fact.path || fact.url) && !omitIndexes?.has(index) ? [{ fact, index }] : [],
+  );
   if (entries.length === 0) {
     return { media: [], mediaIndexes: [] };
   }
@@ -133,7 +140,7 @@ export function buildInboundMediaNoteProjection(ctx: MsgContext): InboundMediaNo
 
   const visibleEntries = entries.filter((entry) => {
     // Strip audio attachments when transcription succeeded - the transcript is already
-    // available in the context, raw audio binary would only waste tokens (issue #4197)
+    // available in the context, so raw audio would only waste tokens.
     const normalizedType = normalizeLowercaseStringOrEmpty(
       entry.fact.contentType ?? entry.fact.kind,
     );

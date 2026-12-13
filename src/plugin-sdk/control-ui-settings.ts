@@ -10,6 +10,8 @@ export type ControlUiSettingsSnapshot = {
   readonly engine: {
     readonly kind: "default" | "off" | "pinned";
     readonly id: string | null;
+    /** Installed engine's display label, disambiguated when names match. Not an action target. */
+    readonly label?: string;
     readonly availability: "enabled" | "disabled" | "missing" | "loading" | "unknown";
   };
   readonly connected: boolean;
@@ -22,10 +24,18 @@ export type ControlUiSettingsSnapshot = {
 
 type Content = string | HTMLElement;
 type SectionProps = { title: string; content: HTMLElement };
-type RowProps = { title: string; description?: Content; control?: Content };
+/**
+ * What a row is. `setting` names the setting the row draws, so a link to
+ * `/settings/<page>#<setting>` opens the page and marks the row. It must be an ID the
+ * manifest declares for this view in `controlUi.settingsViews[].settings`; a declared
+ * `<prefix>.*` key covers each item, such as `plugin.example.feed.news`. The host throws for
+ * any other ID. `info` marks a row that shows a fact, a status or an action instead.
+ */
+type RowIdentity = { setting?: string; info?: true };
+type RowProps = RowIdentity & { title: string; description?: Content; control?: Content };
 type StatusProps = { kind: "ok" | "warn" | "danger" | "accent" | "muted"; label: string };
 type ValueProps = { value: string | number; mono?: boolean };
-type NavProps = { title: string; onClick: () => void };
+type NavProps = RowIdentity & { title: string; onClick: () => void };
 type PetProps = {
   seed: string;
   sleeping?: boolean;
@@ -75,7 +85,16 @@ export type ControlUiSettingsView = {
 
 export type ControlUiChannelSettingsSnapshot = {
   readonly channelId: string;
+  /** The row named by a link to this channel detail, if any. */
+  readonly linkedSettingId?: string;
   readonly status: unknown;
+  readonly defaultAccountId?: string;
+  readonly login?: {
+    readonly message: string | null;
+    readonly qrDataUrl: string | null;
+    readonly connected: boolean | null;
+    readonly busy: boolean;
+  };
   readonly accounts: readonly ChannelsStatusResult["channelAccounts"][string][number][];
   readonly connected: boolean;
   readonly canAdmin: boolean;
@@ -102,6 +121,21 @@ export type ControlUiChannelSettingsContext = {
     data: Record<string, unknown> | null;
     errorMessage: string;
   }>;
+  /** Shared login owner, available only for the declaring channel's existing login flow. */
+  login?: {
+    start: (force: boolean) => Promise<void>;
+    wait: () => Promise<void>;
+    /** Capture the current account before an awaited operator decision. */
+    captureLogout: () => { readonly accountId: string; logout: () => Promise<void> } | null;
+  };
+  confirm?: (options: {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+  }) => Promise<boolean>;
+  formatPhoneNumber?: (value: string) => string;
+  formatDuration?: (milliseconds: number) => string;
   mountConfig: (container: HTMLElement) => () => void;
   refresh: (probe: boolean) => Promise<void>;
   formatRelativeTimestamp: (timestamp: number | null | undefined) => string;

@@ -29,7 +29,7 @@ const ANTHROPIC_MODEL: Model<"anthropic-messages"> = {
   contextWindow: 200_000,
   maxTokens: 512,
 };
-const CARRIER = "Synthetic transient runtime context: keep following the visible user's request.";
+const CARRIER = "Synthetic runtime context: keep following the visible user's request.";
 const TOOL: Tool = {
   name: "cache_probe",
   description: "Read the next synthetic record. Call once per response, twice in total.",
@@ -66,19 +66,24 @@ const OPENROUTER_MODEL: Model<"openai-completions"> = {
   baseUrl: "https://openrouter.ai/api/v1",
 };
 
-function snapshot(model: Model<CacheRequestApi>, payload: unknown): ProviderPrefixSnapshot {
+function snapshot(
+  model: Model<CacheRequestApi>,
+  payload: unknown,
+  runtimeContextCount: number,
+): ProviderPrefixSnapshot {
   const captured = snapshotProviderPrefix(model.api, payload);
   if (model.api === "anthropic-messages") {
     const lastMarker = captured.breakpoints.at(-1)?.index;
     assert(lastMarker !== undefined, "missing conversation cache breakpoint");
     assert.equal(
       captured.history.filter((block) => block.includes(CARRIER)).length,
-      1,
-      "each Anthropic request must contain exactly one transient carrier",
+      runtimeContextCount,
+      "each Anthropic request must retain every runtime-context snapshot",
     );
-    assert(
-      !captured.history.slice(0, lastMarker + 1).some((block) => block.includes(CARRIER)),
-      "a cache prefix contains moving runtime context",
+    assert.equal(
+      lastMarker,
+      captured.history.length - 1,
+      "the conversation cache breakpoint must cover the latest runtime context",
     );
   } else if (model.api === "openai-responses") {
     assert(
@@ -132,11 +137,14 @@ async function runLane(
   const sessionId = `cache-probe-${randomUUID()}`;
 
   for (const [index, stage] of STAGES.entries()) {
-    context.messages =
-      model.api === "anthropic-messages" ? [...history, user(CARRIER, true)] : [...history];
+    if (model.api === "anthropic-messages") {
+      history.push(user(`${CARRIER} Snapshot: ${stage}.`, true));
+    }
+    context.messages = [...history];
     let captured: ProviderPrefixSnapshot | undefined;
     let requestGapMs: number | undefined;
     let prefixError: Error | undefined;
+    let httpStatus: number | undefined;
     let requestCount = 0;
     const responseStream = await stream(model, context, {
       apiKey,
@@ -148,6 +156,9 @@ async function runLane(
       maxRetries: 0,
       timeoutMs: 90_000,
       signal: AbortSignal.timeout(90_000),
+      onResponse({ status }) {
+        httpStatus = status;
+      },
       onPayload(payload) {
         try {
           requestCount += 1;
@@ -155,15 +166,10 @@ async function runLane(
           const now = Date.now();
           requestGapMs = previousRequestAt === undefined ? undefined : now - previousRequestAt;
           previousRequestAt = now;
-          captured = snapshot(model, payload);
+          captured = snapshot(model, payload, index + 1);
           if (previousSnapshot) {
             assertStableProviderPrefix(previousSnapshot, captured, {
               label: `${name}/${stage}`,
-              // Anthropic intentionally moves the single uncacheable runtime carrier.
-              historyLength:
-                model.api === "anthropic-messages"
-                  ? previousSnapshot.history.length - 1
-                  : undefined,
             });
             if (model.api === "anthropic-messages") {
               assert(
@@ -184,7 +190,7 @@ async function runLane(
     }
     assert(
       response.stopReason !== "error" && response.stopReason !== "aborted",
-      `${name}/${stage}: provider request failed (${response.stopReason})${mockMode ? `: ${response.errorMessage}` : ""}`,
+      `${name}/${stage}: provider request failed (${response.stopReason}, HTTP ${httpStatus ?? "unobserved"})${mockMode ? `: ${response.errorMessage}` : ""}`,
     );
     assert(captured, `${name}/${stage}: no production request was captured`);
     const { cacheRead, cacheWrite, input, output } = response.usage;
@@ -280,14 +286,10 @@ try {
   for (const provider of providers) {
     const keyName = `${provider.toUpperCase()}_API_KEY`;
     const apiKey = mockMode ? "synthetic-cache-probe-key" : process.env[keyName];
-    assert(apiKey?.trim(), `${keyName} is required; selected cache lanes cannot skip`);
+    assert(apiKey && apiKey.trim(), `${keyName} is required; selected cache lanes cannot skip`);
     if (provider === "anthropic") {
       const model = { ...ANTHROPIC_MODEL, ...(mock ? { baseUrl: mock.baseUrl } : {}) };
-      const { bindsClaudeThinkingPrefix, streamAnthropic } = await loadAnthropicProviderInternals();
-      assert(
-        !bindsClaudeThinkingPrefix(model),
-        "the live model must exercise transient runtime context",
-      );
+      const { streamAnthropic } = await loadAnthropicProviderInternals();
       await runLane(
         "anthropic/provider",
         model,

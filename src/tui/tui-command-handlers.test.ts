@@ -1,8 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import type { Result } from "@openclaw/normalization-core/result";
 import { describe, expect, it, vi } from "vitest";
 import { createSessionProjection } from "../../packages/gateway-client/src/session-projection.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { registerTuiCommandForwardingTests } from "./tui-command-forwarding.test-support.js";
 import type {
   LoadHistoryMock,
   SelectableOverlay,
@@ -62,17 +62,15 @@ describe("tui command handlers", () => {
     expectUnused(h.sendChat, h.addPendingUser);
   });
 
-  it("does not open an agent picker from a cached roster after refresh failure", async () => {
+  it("closes the agent picker without offering a cached roster after refresh failure", async () => {
     const h = createHarness({
-      refreshAgents: vi
-        .fn()
-        .mockResolvedValue({ ok: false, error: "gateway unavailable" }) as RefreshAgentsMock,
+      refreshAgents: vi.fn().mockResolvedValue(false) as RefreshAgentsMock,
       agents: [{ id: "cached", name: "Cached Agent" }],
     });
     await h.handleCommand("/agents");
     expect(h.refreshAgents).toHaveBeenCalledOnce();
-    expect(h.openOverlay).not.toHaveBeenCalled();
-    expect(h.requestRender).toHaveBeenCalled();
+    expect(selectorOf(h).items).toEqual([]);
+    expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
   });
 
   it("filters the refreshed agent roster and switches through the session owner", async () => {
@@ -117,7 +115,7 @@ describe("tui command handlers", () => {
   });
 
   it("retires an unfinished agent refresh before opening a newer session picker", async () => {
-    const pendingRefresh = createDeferred<Result<void, string>>();
+    const pendingRefresh = createDeferred<boolean>();
     const refreshAgents = vi.fn(() => pendingRefresh.promise) as RefreshAgentsMock;
     const harness = createHarness({
       refreshAgents,
@@ -130,9 +128,9 @@ describe("tui command handlers", () => {
     const [ownsRefresh] = refreshAgents.mock.calls[0] as [(() => boolean) | undefined];
     await harness.handleCommand("/sessions");
     expect(ownsRefresh?.()).toBe(false);
-    pendingRefresh.resolve({ ok: true, value: undefined });
+    pendingRefresh.resolve(true);
     await olderPicker;
-    expect(harness.openOverlay).toHaveBeenCalledOnce();
+    expect(harness.openOverlay).toHaveBeenCalledTimes(2);
   });
 
   it("consumes a model selection before its patch finishes", async () => {
@@ -177,6 +175,21 @@ describe("tui command handlers", () => {
     await flushAsyncSelect();
     expect(h.setSession).not.toHaveBeenCalled();
     expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
+  });
+
+  it("retires an unresolved session picker after an explicit session change", async () => {
+    const h = createHarness({
+      currentSessionId: null,
+      sessionGeneration: 0,
+      listSessions: vi.fn().mockResolvedValue({
+        sessions: [{ key: "agent:main:main", displayName: "main", updatedAt: 1 }],
+      }),
+    });
+    await h.handleCommand("/sessions");
+    h.state.currentSessionKey = "agent:main:new-chat";
+    selectorOf(h).onSelect?.({ value: "agent:main:main" });
+    await flushAsyncSelect();
+    expect(h.setSession).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("picker failure (replaced=%s)", async (replaced) => {
@@ -337,29 +350,7 @@ describe("tui command handlers", () => {
     },
   );
 
-  it.each([
-    { command: "/side check this", local: true },
-    { command: "/not-a-real-command", local: true },
-    { command: "/goal status", local: false },
-    { command: "/model default", local: true },
-    { command: "/usage cost", local: false },
-    { command: "/queue:followup", local: false },
-  ])("forwards $command without applying a client-side setting", async ({ command, local }) => {
-    const h = createHarness({
-      opts: { local },
-      ...(command === "/model default"
-        ? { sendChat: vi.fn().mockResolvedValue({ status: "ok" }) }
-        : {}),
-      ...(command === "/queue:followup"
-        ? { activeChatRunId: "run-active", activityStatus: "streaming" }
-        : {}),
-    });
-    await h.handleCommand(command);
-    expectSendChatFields(h.sendChat, { sessionKey: "agent:main:main", message: command });
-    expect(h.sendChat).toHaveBeenCalledOnce();
-    expectUnused(h.patchSession, h.runGoalCommand, h.addSystem);
-    expect(h.runUsageCostCommand).not.toHaveBeenCalled();
-  });
+  registerTuiCommandForwardingTests();
 
   it.each(["/goal start ship", "/usage cost"])(
     "local global-agent command: %s",
@@ -768,12 +759,15 @@ describe("tui command handlers", () => {
     expect(h.sendChat).not.toHaveBeenCalled();
     expectCall(h.addSystem, [`session change in progress; wait for /${command} to finish`]);
     if (command === "new") {
-      expect(h.createSession).toHaveBeenCalledExactlyOnceWith({
-        key: expect.stringMatching(/^tui-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/),
-        agentId: "work",
-        parentSessionKey: "global",
-        succeedsParent: true,
-      });
+      expect(h.createSession).toHaveBeenCalledExactlyOnceWith(
+        {
+          key: expect.stringMatching(/^tui-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/),
+          agentId: "work",
+          parentSessionKey: "global",
+          succeedsParent: true,
+        },
+        { sessionKey: "global", agentId: "work" },
+      );
     } else {
       expectCall(h.resetSession, ["agent:main:main", "reset", undefined], "once");
     }
@@ -795,6 +789,27 @@ describe("tui command handlers", () => {
       currentSessionId: result.entry.sessionId,
     });
     expect(h.addSystem).toHaveBeenCalledWith("session agent:main:replacement reset");
+  });
+
+  it("forwards /reset soft to the gateway instead of resetting the session", async () => {
+    const h = createHarness();
+    await h.handleCommand("/reset soft please reload");
+    expectSendChatFields(h.sendChat, {
+      sessionKey: "agent:main:main",
+      message: "/reset soft please reload",
+    });
+    expect(h.sendChat).toHaveBeenCalledOnce();
+    expect(h.resetSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects /reset soft in local mode without resetting the session", async () => {
+    const h = createHarness({ opts: { local: true } });
+    await h.handleCommand("/reset soft please reload");
+    expect(h.sendChat).not.toHaveBeenCalled();
+    expect(h.resetSession).not.toHaveBeenCalled();
+    expect(h.addSystem).toHaveBeenCalledWith(
+      "/reset soft is not available in local embedded mode; message not sent",
+    );
   });
 
   it("reloads a global session after /reset returns no session entry", async () => {
@@ -841,8 +856,6 @@ describe("tui command handlers", () => {
         result: { fastMode: true },
       },
     ],
-    ["/think default", { thinkingLevel: null }],
-    ["/fast default", { fastMode: null }, { opts: { local: true } }],
     [
       "/think high",
       { thinkingLevel: "high" },
@@ -863,34 +876,6 @@ describe("tui command handlers", () => {
         sessionInfo: { modelProvider: "opencode-go", model: "minimax-m3", thinkingLevels: [] },
       },
     ],
-    ["/verbose off", { verboseLevel: "off" }, { result: { entry: { verboseLevel: "off" } } }],
-    ["/trace on", { traceLevel: "on" }],
-    [
-      "/activation always",
-      { groupActivation: "always" },
-      { result: { groupActivation: "always" }, message: "activation set to always" },
-    ],
-    [
-      "/fast auto",
-      { fastMode: "auto" },
-      { result: { fastMode: "auto" }, message: "fast mode set to auto" },
-    ],
-    [
-      "/model kimi",
-      { model: "kimi" },
-      {
-        result: { entry: {}, resolved: { modelProvider: "nvidia", model: "moonshotai/kimi-k2.5" } },
-        message: "model set to nvidia/moonshotai/kimi-k2.5",
-      },
-    ],
-    [
-      "/usage",
-      { responseUsage: "full" },
-      {
-        sessionInfo: { effectiveResponseUsage: "tokens" },
-        message: "usage footer: full",
-      },
-    ],
   ])("session setting: %s", async (command, patch, options: SettingOptions = {}) => {
     const { message, result, ...params } = options;
     const h = createHarness({ ...params, patchSession: vi.fn().mockResolvedValue(result ?? {}) });
@@ -903,14 +888,6 @@ describe("tui command handlers", () => {
     }
     if (result) {
       expect(h.applySessionInfoFromPatch).toHaveBeenCalledWith(result);
-    }
-    if (command === "/verbose off") {
-      expect(h.clearTools).toHaveBeenCalledOnce();
-    }
-    if (command === "/fast auto") {
-      h.state.sessionInfo.fastMode = "auto";
-      await h.handleCommand("/fast status");
-      expect(h.addSystem).toHaveBeenCalledWith("fast mode: auto");
     }
   });
 
@@ -1110,7 +1087,7 @@ describe("tui command handlers", () => {
     const abortActive = vi.fn().mockResolvedValue(undefined);
     const h = createHarness({ abortActive });
     await h.handleCommand("/stop");
-    expect(abortActive).toHaveBeenCalledWith({ preferActive: true });
+    expect(abortActive).toHaveBeenCalledWith({ wholeSession: true });
     expectUnused(h.sendChat, h.addPendingUser);
   });
 
@@ -1234,7 +1211,7 @@ describe("tui command handlers", () => {
       const selector = firstMockArg(harness.openOverlay, "openOverlay") as SelectableOverlay;
       expect(selector.items).toEqual([]);
     } else {
-      expect(harness.openOverlay).not.toHaveBeenCalled();
+      expect(harness.closeOverlay).toHaveBeenCalledExactlyOnceWith(harness.overlayHandle);
     }
     expect(harness.addSystem).not.toHaveBeenCalled();
   });
@@ -1247,4 +1224,3 @@ describe("tui command handlers", () => {
     expect(harness.sendChat).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/client";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
@@ -50,6 +50,7 @@ export type McpAppFormOrigin = {
   sessionKey: string;
   requesterId?: string;
   assertCurrent: () => void;
+  appToolPolicyNames?: ReadonlyMap<string, string>;
   prepareToolCall?: McpAppPrepareToolCall;
 };
 export type McpAppHostFile = {
@@ -77,6 +78,7 @@ export type McpAppViewLease = {
   allowedAppToolNames?: ReadonlySet<string>;
   /** Requester-scoped, exact server/tool approvals live only as long as this view. */
   toolApprovalGrants?: Map<string | undefined, Set<string>>;
+  appToolPolicyNames?: ReadonlyMap<string, string>;
   prepareToolCall?: McpAppPrepareToolCall;
   uploadResources?: McpFormResourceUpload;
   authorizeAppInteraction?: () => boolean | Promise<boolean>;
@@ -279,6 +281,7 @@ export async function fetchMcpAppView(params: {
   toolInput: unknown;
   toolResult: CallToolResult;
   allowedAppToolNames?: ReadonlySet<string>;
+  appToolPolicyNames?: ReadonlyMap<string, string>;
   prepareToolCall?: McpAppPrepareToolCall;
   uploadResources?: McpFormResourceUpload;
   authorizeAppInteraction?: () => boolean | Promise<boolean>;
@@ -374,6 +377,7 @@ export async function fetchMcpAppView(params: {
       ...(params.allowedAppToolNames
         ? { allowedAppToolNames: new Set(params.allowedAppToolNames) }
         : {}),
+      ...(params.appToolPolicyNames ? { appToolPolicyNames: params.appToolPolicyNames } : {}),
       ...(params.prepareToolCall ? { prepareToolCall: params.prepareToolCall } : {}),
       ...(params.uploadResources ? { uploadResources: params.uploadResources } : {}),
       ...(params.authorizeAppInteraction
@@ -405,7 +409,7 @@ export async function fetchMcpAppView(params: {
     view.expiryTimer = setTimeout(() => {
       deleteView(view.viewId, view);
     }, MCP_APP_VIEW_TTL_MS);
-    view.expiryTimer.unref?.();
+    view.expiryTimer.unref();
     getViewStore().set(viewId, view);
     return {
       viewId,
@@ -537,7 +541,7 @@ export function acquireMcpAppViewRequest(
   return () => {
     if (!released) {
       released = true;
-      view.activeRequests = Math.max(0, view.activeRequests - 1);
+      view.activeRequests -= 1;
     }
   };
 }

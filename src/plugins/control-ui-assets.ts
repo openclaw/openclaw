@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { PluginUiCapability } from "../../packages/gateway-protocol/src/plugin-ui-capabilities.js";
+import {
+  normalizeSessionIconValue,
+  SESSION_ICON_SVG_MAX_BYTES,
+} from "../../packages/gateway-protocol/src/session-agent-status.js";
 import { root } from "../infra/fs-safe.js";
 import { walkRootDirectory } from "../infra/root-walk.js";
 import type { PluginManifestControlUi } from "./manifest-types.js";
@@ -27,8 +31,13 @@ export function pluginControlUiRevision(
   declaration: PluginManifestControlUi,
   uiCapabilities: readonly PluginUiCapability[] | undefined,
   assets: ReadonlyMap<string, PluginControlUiAsset>,
+  panelIcon?: string,
+  navigationIcon?: string,
 ): string {
-  const digest = createHash("sha256").update(JSON.stringify({ declaration, uiCapabilities }));
+  // An absent navigation icon serializes exactly as before, keeping existing revisions stable.
+  const digest = createHash("sha256").update(
+    JSON.stringify({ declaration, uiCapabilities, panelIcon, navigationIcon }),
+  );
   for (const [name, asset] of [...assets].toSorted(([left], [right]) =>
     left.localeCompare(right),
   )) {
@@ -85,5 +94,25 @@ export async function readPluginControlUiAssets(
   if (![entryName, ...styles].every((name) => assets.has(name))) {
     throw new Error("declared browser assets are missing");
   }
-  return { directory, entryName, styles, assets, bytes };
+  const readIcon = async (iconPath: string | undefined) => {
+    if (!iconPath) {
+      return undefined;
+    }
+    try {
+      const body = await pluginRoot.readBytes(iconPath, { maxBytes: SESSION_ICON_SVG_MAX_BYTES });
+      const source = body.toString("utf8").trim();
+      const dataUrl = source.startsWith("<") ? normalizeSessionIconValue(source) : null;
+      if (dataUrl) {
+        bytes += body.length;
+        return { path: iconPath, body, dataUrl };
+      }
+    } catch {
+      // Optional artwork never disables a healthy browser module. The root owner
+      // rejects symlinks, escaping paths, disallowed hardlinks, and oversized files.
+    }
+    return undefined;
+  };
+  const panelIcon = await readIcon(declaration.panelIcon);
+  const navigationIcon = await readIcon(declaration.navigationIcon);
+  return { directory, entryName, styles, assets, bytes, panelIcon, navigationIcon };
 }

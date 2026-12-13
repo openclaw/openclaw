@@ -14,6 +14,9 @@ import {
   validateSystemAgentSetupVerifyParams,
   type SystemAgentChatQuestion,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
+import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -28,28 +31,28 @@ import {
   loadSystemAgentGreetingFacts,
   resolveSystemAgentGreeting,
 } from "../../system-agent/greeting.js";
-import { isSystemAgentInferenceUnavailableError } from "../../system-agent/inference-error.js";
+import {
+  isSystemAgentInferenceUnavailableError,
+  SystemAgentInferenceUnavailableError,
+} from "../../system-agent/inference-error.js";
 import { buildNewAgentWelcome } from "../../system-agent/new-agent-welcome.js";
 import { buildOnboardingWelcome } from "../../system-agent/onboarding-welcome.js";
+import { parseSystemAgentConfigCommand } from "../../system-agent/operations-parse.js";
 import {
   createSystemAgentTranscriptStore,
   readTranscriptTailAsync,
 } from "../../system-agent/transcript-store.js";
-import { resolveUserPath } from "../../utils.js";
 import { WizardSession } from "../../wizard/session.js";
 import {
   authenticatedProfileUnavailableError,
   isGatewayClientProfilePending,
 } from "./gateway-client-identity.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import {
-  readGatewayRequestMutationAuthority,
-  retainGatewayRequestMutationAuthority,
-} from "./session-mutation-guards.js";
-import {
-  createAdmittedWizardSession,
   runExclusiveSystemAgentSetupActivation,
   respondSetupAdmissionBusy,
   SetupAdmissionBusyError,
+  startGatewayWizard,
 } from "./setup-admission.js";
 import type { GatewaySystemAgentSession as SystemAgentChatSession } from "./shared-types.js";
 import { prepareDelegatedSystemAgentApproval } from "./system-agent-approval.js";
@@ -68,21 +71,18 @@ import {
   verifyGatewaySetupInference,
 } from "./system-agent-execution.js";
 import { resolveSystemAgentSessionOwnerKey } from "./system-agent-session-owner.js";
-import {
-  rejectExistingSetupWizardSession,
-  startSetupActivationWizard,
-} from "./system-agent-setup-wizard.js";
+import { runSetupActivation, startSetupActivationWizard } from "./system-agent-setup-wizard.js";
+import { withSystemAgentTemplateRequests } from "./system-agent-templates.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
-import { startWizardLogin } from "./wizard-login.js";
 
 export type { SystemAgentChatSession };
 
 /**
  * `openclaw.chat` lets clients (macOS app onboarding, future UIs) run the
  * same conversational setup as `openclaw setup`. Structured setup owns
- * the pre-inference phase; a new chat session starts only after a live model
- * turn succeeds.
+ * the pre-inference phase. Exact config commands use the existing executor and
+ * approval owner without inference; conversational work still needs a live model.
  *
  * The bounded session map owns only in-flight wizard and approval state. The
  * sanitized conversation is a durable machine-wide logbook; `reset: true`
@@ -158,22 +158,29 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       respond(true, await detectSetupInference(params.agentId), undefined);
     },
   ),
+  // Known choices from config and manifests answer before local discovery, so
+  // clients can offer sign-in and API keys while openclaw.setup.detect still probes.
+  "openclaw.setup.options": defineValidatedGatewayHandler(
+    "openclaw.setup.options",
+    validateSystemAgentSetupDetectParams,
+    async ({ params, respond }) => {
+      const { listManualSetupInferenceDetection } =
+        await import("../../system-agent/setup-inference.js");
+      respond(true, await listManualSetupInferenceDetection(params.agentId), undefined);
+    },
+  ),
   "openclaw.setup.auto": defineValidatedGatewayHandler(
     "openclaw.setup.auto",
     validateSystemAgentSetupAutoParams,
-    async (options) => {
-      const { context, respond } = options;
-      const authority = retainGatewayRequestMutationAuthority(options);
+    async ({ context, respond }) => {
       try {
         const { runGatewayAutomaticSetup } = await import("./system-agent-setup-auto.js");
-        respond(true, await runGatewayAutomaticSetup(context, authority.assertCurrent), undefined);
+        respond(true, await runGatewayAutomaticSetup(context), undefined);
       } catch (error) {
         if (!(error instanceof SetupAdmissionBusyError)) {
           throw error;
         }
         respondSetupAdmissionBusy(respond);
-      } finally {
-        authority.release();
       }
     },
   ),
@@ -194,171 +201,93 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
   "openclaw.setup.runtime.start": defineValidatedGatewayHandler(
     "openclaw.setup.runtime.start",
     validateSystemAgentSetupRuntimeStartParams,
-    async (options) => {
-      const { params, context, respond, client } = options;
-      if (rejectExistingSetupWizardSession({ sessionId: params.sessionId, context, respond })) {
-        return;
-      }
-      if (!client) {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "Client required"));
-        return;
-      }
-      const authority = retainGatewayRequestMutationAuthority(options);
-      let created = false;
-      try {
-        await startWizardLogin({
-          client,
-          context,
-          sessionId: params.sessionId,
-          respond,
-          assertCurrent: authority.assertCurrent,
-          createSession: () => {
-            created = true;
-            return new WizardSession(
-              async (prompter, signal, runnerSession) => {
-                try {
-                  // Keep installed plugin runtime loading off Gateway startup.
-                  const { setupNativeRuntime } =
-                    await import("../../system-agent/setup-native-runtime.js");
-                  await setupNativeRuntime({
-                    ...params,
-                    prompter,
-                    signal,
-                    assertCurrent: authority.assertCurrent,
-                    onCommitStarted: () => runnerSession.lockCancellation(),
-                  });
-                } finally {
-                  authority.release();
-                }
-              },
-              { timeoutMs: PROVIDER_AUTH_SESSION_TIMEOUT_MS },
-            );
-          },
-        });
-      } catch (error) {
-        authority.release();
-        throw error;
-      } finally {
-        if (!created) {
-          authority.release();
-        }
-      }
+    async (request) => {
+      const { params } = request;
+      await startGatewayWizard({
+        request,
+        sessionId: params.sessionId,
+        connectionBound: true,
+        createSession: (assertCurrent) =>
+          new WizardSession(
+            async (prompter, signal, runnerSession) => {
+              // Keep installed plugin runtime loading off Gateway startup.
+              const { setupNativeRuntime } =
+                await import("../../system-agent/setup-native-runtime.js");
+              await setupNativeRuntime({
+                ...params,
+                prompter,
+                signal,
+                assertCurrent,
+                onCommitStarted: () => runnerSession.lockCancellation(),
+              });
+            },
+            { timeoutMs: PROVIDER_AUTH_SESSION_TIMEOUT_MS },
+          ),
+      });
     },
   ),
   "openclaw.setup.auth.start": defineValidatedGatewayHandler(
     "openclaw.setup.auth.start",
     validateSystemAgentSetupAuthStartParams,
-    async (options) => {
-      const { params, respond, context, client } = options;
-      const { sessionId, ...activation } = params;
+    async (request) => {
+      const { sessionId, ...activation } = request.params;
       await startSetupActivationWizard({
+        request,
         sessionId,
-        ownerKey: resolveSystemAgentSessionOwnerKey({ client }),
-        assertCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
+        ownerKey: resolveSystemAgentSessionOwnerKey({ client: request.client }),
+        isLocalClient: request.client?.internal?.isLocalClient === true,
         activation: { ...activation, kind: "provider-auth" },
         timeoutMs: PROVIDER_AUTH_SESSION_TIMEOUT_MS,
-        context,
-        respond,
-        isLocalClient: client?.internal?.isLocalClient === true,
       });
     },
   ),
   "openclaw.setup.activate.start": defineValidatedGatewayHandler(
     "openclaw.setup.activate.start",
     validateSystemAgentSetupActivateStartParams,
-    async ({ params, respond, context }) => {
-      const { sessionId, ...activation } = params;
+    async (request) => {
+      const { sessionId, ...activation } = request.params;
       await startSetupActivationWizard({
+        request,
         sessionId,
         activation,
         timeoutMs: PROVIDER_AUTH_SESSION_TIMEOUT_MS,
-        context,
-        respond,
       });
     },
   ),
   "openclaw.setup.prepare.start": defineValidatedGatewayHandler(
     "openclaw.setup.prepare.start",
     validateSystemAgentSetupAuthStartParams,
-    async ({ params, respond, context }) => {
-      const sessionId = params.sessionId;
-      if (rejectExistingSetupWizardSession({ sessionId, context, respond })) {
-        return;
-      }
-      const session = await createAdmittedWizardSession(
-        () =>
+    async (request) => {
+      const { sessionId, ...activation } = request.params;
+      await startGatewayWizard({
+        request,
+        sessionId,
+        createSession: (assertCurrent) =>
           new WizardSession(
             async (prompter, signal, runnerSession) => {
-              await runSystemAgentGatewayTask(async () => {
-                const [{ prepareAuthChoiceLoadedPluginProvider }, setupShared, authConfig] =
-                  await Promise.all([
-                    import("../../plugins/provider-auth-choice.js"),
-                    import("../../wizard/setup.shared.js"),
-                    import("../../plugins/provider-auth-config.js"),
-                  ]);
-                const snapshot = await setupShared.readSetupConfigFileSnapshot();
-                if (!snapshot.valid) {
-                  throw new Error(
-                    "Config is invalid. Run `openclaw doctor` before preparing a model.",
-                  );
-                }
-                // Match the classic wizard: mutate the authored shape, not runtimeConfig,
-                // so setup never writes resolved runtime defaults into openclaw.json.
-                const baseConfig = snapshot.exists ? snapshot.sourceConfig : {};
-                const workspaceDir = params.workspace?.trim()
-                  ? resolveUserPath(params.workspace.trim())
-                  : undefined;
-                const prepared = await prepareAuthChoiceLoadedPluginProvider(
-                  {
-                    authChoice: params.authChoice,
-                    ...(params.agentId ? { agentId: params.agentId } : {}),
-                    config: baseConfig,
-                    prompter,
-                    runtime: createSystemAgentGatewayRuntime(),
-                    setDefaultModel: false,
-                    preserveExistingDefaultModel: true,
-                    ...(workspaceDir ? { workspaceDir } : {}),
-                    signal,
-                    isRemote: true,
-                    beforePersistentEffect: () => {
-                      signal.throwIfAborted();
-                      runnerSession.lockCancellationForPreparation();
-                    },
-                  },
-                  (result) => result,
-                );
-                if (!prepared || prepared.retrySelection) {
-                  throw new Error(
-                    `Provider setup resolution failed for "${params.authChoice}". Run \`openclaw doctor --fix\`, restart the Gateway, and try again.`,
-                  );
-                }
-                signal.throwIfAborted();
-                runnerSession.lockCancellation();
-                await prepared.persistAuthProfiles();
-                await authConfig.writeProviderAuthConfig({
-                  config: baseConfig,
-                  configSnapshot: snapshot,
-                  configPatch: authConfig.createProviderAuthConfigPatch(
-                    baseConfig,
-                    prepared.config,
-                  ),
-                  credentialsSaved: prepared.authProfiles.length > 0,
-                  writeOptions: { allowConfigSizeDrop: false },
-                });
-                if (prepared.agentModelOverride) {
-                  runnerSession.setPreparedModelRef(prepared.agentModelOverride);
-                }
+              const { readSetupConfigFileSnapshot } = await import("../../wizard/setup.shared.js");
+              const snapshot = await readSetupConfigFileSnapshot();
+              const before = snapshot.exists ? snapshot.sourceConfig : {};
+              const modelRef = await runSetupActivation({
+                activation: { ...activation, kind: "provider-auth", selectModel: false },
+                prompter,
+                signal,
+                runnerSession,
+                assertCurrent,
               });
+              if (
+                !before.models?.providers?.[modelRef.split("/", 1)[0]!] ||
+                !resolveNativeModelPrimary(
+                  before,
+                  activation.agentId ?? resolveDefaultAgentId(before),
+                )
+              ) {
+                runnerSession.setPreparedModelRef(modelRef);
+              }
             },
             { timeoutMs: PROVIDER_PREPARE_SESSION_TIMEOUT_MS },
           ),
-      );
-      if (!session) {
-        respondSetupAdmissionBusy(respond);
-        return;
-      }
-      context.wizardSessions.set(sessionId, session);
-      respond(true, { sessionId, done: false, status: "running" }, undefined);
+      });
     },
   ),
   /**
@@ -389,10 +318,11 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       }
     },
   ),
-  "openclaw.chat": async (options) => {
+  "openclaw.chat": withSystemAgentTemplateRequests(async (options) => {
     const { params: rawParams, respond, client, context } = options;
     const reject = (error: ReturnType<typeof errorShape>) => respond(false, undefined, error);
     const authority = readGatewayRequestMutationAuthority(options);
+    const approvalSignals = getGatewayToolCallerIdentity()?.approvalSignals;
     const params = sanitizeSystemAgentChatParams(rawParams);
     if (!assertValidParams(params, validateSystemAgentChatParams, "openclaw.chat", respond)) {
       return;
@@ -408,7 +338,9 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     // Accepted logbook work belongs to the serialized task, not socket cancellation.
     const assertSessionCurrent = () => {
       if (context.systemAgentSessions.get(params.sessionId) !== ownedSession) {
-        throw new Error("OpenClaw session changed during audit persistence");
+        throw new Error(
+          "This OpenClaw chat changed while the change was being saved. Check the current settings before making a new request.",
+        );
       }
     };
     const transcript = createSystemAgentTranscriptStore({
@@ -419,14 +351,23 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       env,
       assertCurrent: assertSessionCurrent,
     });
-    const assertCurrent = () => {
-      authority.assertCurrent();
+    const assertSessionStoresCurrent = () => {
       transcript.assertCurrent();
       greetingCache.assertCurrent();
     };
+    const assertInitializationCurrent = () => {
+      options.signal?.throwIfAborted();
+      if (approvalSignals) {
+        for (const signal of approvalSignals) {
+          signal.throwIfAborted();
+        }
+      }
+      assertSessionStoresCurrent();
+    };
     const pending = await runSystemAgentGatewayTask(async () => {
       ownedSession = context.systemAgentSessions.get(params.sessionId);
-      assertCurrent();
+      authority.assertCurrent();
+      assertSessionStoresCurrent();
       const sessions = context.systemAgentSessions;
       const sessionId = params.sessionId;
       // Initialization, resets, turns, and approval application share this task owner.
@@ -488,11 +429,15 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       if (!session) {
         const { verifySystemAgentInferenceWithFallback } =
           await import("../../system-agent/inference-fallback.js");
-        const inference = await verifySystemAgentInferenceWithFallback({
-          ...(params.delegation ? { requestingAgentId: params.delegation.agentId } : {}),
-          runtime: defaultRuntime,
-        });
-        if (!inference.ok) {
+        const verifyInference = () =>
+          verifySystemAgentInferenceWithFallback({
+            ...(params.delegation ? { requestingAgentId: params.delegation.agentId } : {}),
+            runtime: defaultRuntime,
+          });
+        const exactConfig =
+          params.message !== undefined && parseSystemAgentConfigCommand(params.message) !== null;
+        const inference = exactConfig ? undefined : await verifyInference();
+        if (inference && !inference.ok) {
           reject(
             errorShape(
               ErrorCodes.UNAVAILABLE,
@@ -510,11 +455,23 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
             gatewayHostLifecycle: context.hostLifecycle,
             applyPluginRuntime: context.applyPluginLifecycleChange,
           },
-          verifiedInference: inference.binding,
+          ...(inference?.ok
+            ? { verifiedInference: inference.binding }
+            : {
+                prepareInference: async () => {
+                  const prepared = await verifyInference();
+                  if (!prepared.ok) {
+                    throw new SystemAgentInferenceUnavailableError("conversation", [
+                      prepared.error,
+                    ]);
+                  }
+                  return prepared.binding;
+                },
+              }),
           operatorApprovalOnly: params.delegation !== undefined,
           ...(params.delegation?.agentId ? { requesterAgentId: params.delegation.agentId } : {}),
         });
-        let persistWelcome = !welcomeOnly;
+        let persistWelcome = !exactConfig && !welcomeOnly;
         let welcome: string;
         let welcomeQuestion: SystemAgentChatQuestion | undefined;
         try {
@@ -522,11 +479,14 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           // model context clean; only ordinary fresh sessions receive its tail.
           if (!params.reset) {
             const turns = await transcript.readTail(SYSTEM_AGENT_SEED_HISTORY_LIMIT, true);
-            assertCurrent();
+            assertInitializationCurrent();
             engine.seedHistory(turns.map(({ role, text }) => ({ role, text })));
           }
           const welcomeHistoryStart = engine.historyLength();
-          if (params.welcomeVariant === "onboarding") {
+          if (exactConfig) {
+            welcome =
+              "Ready for exact config commands. Natural-language setup requires working inference.";
+          } else if (params.welcomeVariant === "onboarding") {
             const onboardingWelcome = await buildOnboardingWelcome({
               engine,
               locale: client?.connect.locale,
@@ -538,20 +498,18 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           } else {
             const overview = await engine.loadOverview();
             const facts = await loadSystemAgentGreetingFacts({ env, cacheStore: greetingCache });
-            assertCurrent();
+            assertInitializationCurrent();
             greetingAuditSequence = facts.auditSequence;
             persistWelcome ||= facts.recentExternalEdit;
-            welcome = (
-              await resolveSystemAgentGreeting({
-                overview,
-                facts,
-                planner: (plannerParams) => engine.planGreeting(plannerParams),
-                allowInference: welcomeOnly,
-                cacheStore: greetingCache,
-                cacheOwner: sessions,
-              })
-            ).text;
-            assertCurrent();
+            welcome = await resolveSystemAgentGreeting({
+              overview,
+              facts,
+              planner: (plannerParams) => engine.planGreeting(plannerParams),
+              allowInference: welcomeOnly,
+              cacheStore: greetingCache,
+              cacheOwner: sessions,
+            });
+            assertInitializationCurrent();
             welcomeQuestion = buildSystemAgentGreetingQuestion(overview, facts);
             engine.noteAssistantMessage(welcome);
           }
@@ -561,7 +519,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
             await persistSystemAgentEngineHistory(engine, welcomeHistoryStart, transcript);
           }
           await evictOldestSession(sessions, context);
-          assertCurrent();
+          assertInitializationCurrent();
         } catch (error) {
           await engine.dispose().catch(() => undefined);
           if (!isSystemAgentInferenceUnavailableError(error)) {
@@ -574,7 +532,9 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           engine,
           welcome,
           optionalWelcome: params.welcomeVariant === undefined && !persistWelcome,
-          ...(params.welcomeVariant === "new-agent" ? { newAgentWelcome: welcome } : {}),
+          ...(!exactConfig && params.welcomeVariant === "new-agent"
+            ? { newAgentWelcome: welcome }
+            : {}),
           ...(welcomeQuestion ? { welcomeQuestion } : {}),
           ...(greetingAuditSequence !== undefined
             ? { welcomeAuditSequence: greetingAuditSequence }
@@ -704,7 +664,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       if (pendingApproval) {
         return pendingApproval;
       }
-      assertCurrent();
+      assertSessionStoresCurrent();
       respond(true, buildSystemAgentChatResult({ sessionId, reply }), undefined);
       return undefined;
     });
@@ -713,8 +673,8 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     // retires this observation without changing the pending decision or its handoff.
     if (pending) {
       const reply = await racePromiseWithAbortSignal(pending.completion, getAsyncWorkSignal());
-      assertCurrent();
+      assertSessionStoresCurrent();
       respond(true, buildSystemAgentChatResult({ sessionId: params.sessionId, reply }), undefined);
     }
-  },
+  }),
 };

@@ -162,6 +162,7 @@ it.each(["asynchronous assistant output", "tool events buffered during turn star
         started.resolve();
       }
     });
+    // Codex owns liveness for this quiet wait only through core's tool-authority boundary.
     const { run, settled } = startAttempt(
       makeTestParams({
         timeoutMs: buffered ? 60 * 60_000 : MAX_TIMER_TIMEOUT_MS,
@@ -390,9 +391,8 @@ it("lets queued terminal projection finish within its settlement window", async 
   const params = makeTestParams({ timeoutMs: 60_000, onReasoningStream });
   const { run, settled } = startAttempt(params);
   try {
-    await vi.waitFor(() => {
-      expect(resolveActiveEmbeddedRunSessionId(params.sessionKey!)).toBe(params.sessionId);
-    }, fastWait);
+    // The controller reports the session active from admission; native events need the turn.
+    await run.waitForTurnAccepted();
     const blockedProjection = harness.notify(reasoningDelta());
     await vi.waitFor(() => expect(onReasoningStream).toHaveBeenCalledOnce(), fastWait);
     const queuedTerminal = harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
@@ -534,7 +534,6 @@ it("settles a client-close route after the host trajectory capability closes (fi
   const operatorSource = {
     profileId: "staff-fixture",
     scopes: ["operator.write"],
-    assertCurrent: () => {},
   };
 
   const harness = createStartedThreadHarness();
@@ -620,7 +619,7 @@ it("does not treat a user prompt containing the interrupted marker as terminal",
 });
 
 it("releases completion when a projector callback throws during turn/completed", async () => {
-  // Regression for openclaw/openclaw#67996: a throw inside the projector's
+  // A throw inside the projector's
   // turn/completed handler must not strand resolveCompletion, otherwise the
   // gateway session lane stays locked and every follow-up message queues
   // behind a run that will never resolve.

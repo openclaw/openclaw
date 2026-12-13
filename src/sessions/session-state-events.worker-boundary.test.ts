@@ -56,6 +56,7 @@ import {
   registerSessionStateWatch,
   sweepSessionStateWatchNotices,
 } from "./session-state-events.js";
+import { pruneSessionStateEvents } from "./session-state-events.prune.js";
 import {
   child,
   cleanupSessionStateTestState,
@@ -215,8 +216,10 @@ it("revokes ambient reads through signal cleanup and overlapping pruning", async
         : undefined;
     const during: ReturnType<typeof prepareAmbientGroupWatchTargetsRead>[] = [];
     const stages: string[] = [];
+    using writer = probe.writerLock(openOpenClawStateDatabase(database).path);
     const admission = probe.admission(workerAdmission, (request, grant, admit) => {
       stages.push(request.stage);
+      writer.observe(request.stage);
       expect(before.isCurrent()).toBe(false);
       const read = prepareAmbientGroupWatchTargetsRead(watcher, database);
       during.push(read);
@@ -230,6 +233,7 @@ it("revokes ambient reads through signal cleanup and overlapping pruning", async
         await handleSessionStateSessionDeleted(group, "main", database);
       }
       expect(stages).toEqual(["transaction", "commit"]);
+      expect(writer.observed).toEqual(["transaction:free", "commit:held"]);
       expect(before.isCurrent()).toBe(false);
       for (const read of during) {
         expect(read.isCurrent()).toBe(false);
@@ -257,6 +261,62 @@ it("revokes ambient reads through signal cleanup and overlapping pruning", async
       before.release();
       during.forEach((read) => read.release());
     }
+  }
+});
+
+it("keeps the writer free during session signal admission and commits current cursor state", async () => {
+  await seedWatcher();
+  const storePath = watcherStore();
+  publishSystemEventStoreResolver(() => storePath);
+  using writer = probe.writerLock(openOpenClawStateDatabase(database).path);
+  let acceptingAcknowledgment = false;
+  const admission = probe.admission(workerAdmission, (request, grant, admit) => {
+    writer.observe(request.stage);
+    if (acceptingAcknowledgment && writer.observed.at(-1) === "transaction:free") {
+      // Another writer can advance the notice while admission waits. Acknowledgment
+      // must consume that committed cursor after acquiring its own transaction.
+      query("UPDATE session_watch_cursors SET notified_sequence = material_sequence").run();
+    }
+    admit(request, grant);
+  });
+  const expectAdmission = () => {
+    expect.soft(writer.observed).toEqual(["transaction:free", "commit:held"]);
+    writer.observed.length = 0;
+  };
+  try {
+    expect(await watch()).toBe(true);
+    expectAdmission();
+    const first = expectDefined(
+      await recordSessionStateEventAsync(eventInput({ watcherSessionKeys: [] }), {
+        ...database,
+        now: 0,
+      }),
+      "first signal",
+    );
+    expectAdmission();
+    const second = expectDefined(
+      await recordSessionStateEventAsync(eventInput({ watcherSessionKeys: [] }), {
+        ...database,
+        now: 0,
+      }),
+      "second signal",
+    );
+    expectAdmission();
+    expectCursor([0, first.sequence, second.sequence]);
+    acceptingAcknowledgment = true;
+    await acknowledge(child, storePath);
+    acceptingAcknowledgment = false;
+    expectAdmission();
+    expectCursor([second.sequence, second.sequence, second.sequence]);
+    await pruneSessionStateEvents({ ...database, force: true, now: 31 * 24 * 60 * 60_000 });
+    expectAdmission();
+    expect(await listSessionStateEventsSince(child, "main", 0, 200, database)).toMatchObject({
+      events: [],
+      historyGap: true,
+    });
+    expect(await getSessionStateVersion(child, "main", database)).toBe(second.sequence);
+  } finally {
+    admission.mockRestore();
   }
 });
 
@@ -690,4 +750,62 @@ it("refuses a replaced owner before invoking its cold store discovery at commit"
   } finally {
     admission.mockRestore();
   }
+});
+
+it("refills overflowed watch notices across promotion, cursor deletion, and store boundaries", async () => {
+  await seedWatcher(watcher);
+  const storePath = resolvePhysicalSessionStorePath({ sessionKey: watcher, env: database.env });
+  publishSystemEventStoreResolver(() => storePath);
+  enqueueSystemEvent("Earlier ordinary notice", { sessionKey: watcher });
+  const groups = Array.from(
+    { length: 23 },
+    (_, index) => `agent:main:slack:group:overflow-${index}`,
+  );
+  for (const sessionKey of groups) {
+    expect(await groupWatch(sessionKey)).toBe(true);
+    await record({ sessionKey, watcherSessionKeys: [] });
+  }
+  const firstGroup = expectDefined(groups[0], "first group");
+  const lastGroup = expectDefined(groups.at(-1), "last group");
+  for (const targetSessionKey of [firstGroup, lastGroup]) {
+    expect(
+      await registerSessionStateWatch({ watcherSessionKey: watcher, targetSessionKey }, database),
+    ).toBe(true);
+  }
+  for (const sessionKey of groups.slice(0, 20)) {
+    await record({ sessionKey, watcherSessionKeys: [] });
+  }
+  const foreignTarget = "agent:main:slack:group:foreign-store";
+  insertCursor(watcher, foreignTarget, `${storePath}.replaced`);
+  const first = expectDefined(await drain(watcher), "first turn notices");
+  expect(readCursor(database, watcher, lastGroup)?.last_seen_sequence).toBe(0);
+  const delivered = `${first}\n${await drain(watcher)}`;
+  expect(first).toContain("Earlier ordinary notice");
+  expect(first.indexOf("Earlier ordinary notice")).toBeLessThan(first.indexOf(firstGroup));
+  for (const sessionKey of groups) {
+    expect(delivered).toContain(`Session "${sessionKey}" changed`);
+  }
+  await drain(watcher);
+  for (const sessionKey of groups) {
+    const cursor = expectDefined(readCursor(database, watcher, sessionKey), "group cursor");
+    expect(cursor.last_seen_sequence).toBe(cursor.material_sequence);
+  }
+  expect(delivered).not.toContain(foreignTarget);
+  expectCursor([1, 3, 3], watcher, foreignTarget);
+  expect(peekSystemEventEntries(watcher)).toEqual([]);
+  await record({ sessionKey: firstGroup, watcherSessionKeys: [] });
+  expect(await drain(watcher)).toContain(`Session "${firstGroup}" changed`);
+  expect(peekSystemEventEntries(watcher)).toEqual([]);
+  const deletedGroup = expectDefined(groups[1], "deleted group");
+  const retryGroup = expectDefined(groups[2], "retry group");
+  await record({ sessionKey: deletedGroup, watcherSessionKeys: [] });
+  await handleSessionStateSessionDeleted(deletedGroup, "main", database);
+  for (let index = 0; index < 19; index++) {
+    enqueueSystemEvent(`Other ordinary notice ${index}`, { sessionKey: watcher });
+  }
+  await record({ sessionKey: retryGroup, watcherSessionKeys: [] });
+  expect(`${await drain(watcher)}\n${await drain(watcher)}`).toContain(
+    `Session "${retryGroup}" changed`,
+  );
+  expect(peekSystemEventEntries(watcher)).toEqual([]);
 });

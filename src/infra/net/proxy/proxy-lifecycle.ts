@@ -9,6 +9,7 @@ import type {
 } from "@openclaw/proxyline";
 import type { ProxyConfig } from "../../../config/zod-schema.proxy.js";
 import { logInfo, logWarn } from "../../../logger.js";
+import { applyProcessEnvKeys } from "../../process-env.js";
 import { loadProxyline } from "../proxyline-runtime.js";
 import { forceResetGlobalDispatcher } from "../undici-global-dispatcher.js";
 import {
@@ -37,7 +38,9 @@ export type ProxyHandle = {
 
 const PROXY_ENV_KEYS = ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] as const;
 const NO_PROXY_ENV_KEYS = ["no_proxy", "NO_PROXY"] as const;
-const LOOPBACK_NO_PROXY = "127.0.0.1,localhost,localhost.,::1,[::1],127.0.0.0/8";
+// Children read this list with their own HTTP clients. IPv6 loopback stays bare: Python
+// httpx rejects a bracketed `[::1]` entry when it builds any client, even for external hosts.
+const LOOPBACK_NO_PROXY = "127.0.0.1,localhost,localhost.,::1,127.0.0.0/8";
 const managedLoopbackBypassPolicy: ProxylineBypassPolicy = ({ url }) =>
   getActiveManagedProxyLoopbackMode() === "gateway-only" && isLoopbackProxyUrl(url);
 const PROXY_ACTIVE_KEYS = [
@@ -88,17 +91,6 @@ function applyProxyEnv(
   }
 }
 
-function restoreProxyEnv(snapshot: ProxyEnvSnapshot): void {
-  for (const key of ALL_PROXY_ENV_KEYS) {
-    const value = snapshot[key];
-    if (value === undefined) {
-      delete process.env[key];
-    } else {
-      process.env[key] = value;
-    }
-  }
-}
-
 function restoreInactiveProxyRuntime(snapshot: ProxyEnvSnapshot): void {
   try {
     proxylineHandle?.stop();
@@ -106,7 +98,7 @@ function restoreInactiveProxyRuntime(snapshot: ProxyEnvSnapshot): void {
     logWarn(`proxy: failed to stop Proxyline: ${String(err)}`);
   }
   proxylineHandle = null;
-  restoreProxyEnv(snapshot);
+  applyProcessEnvKeys(ALL_PROXY_ENV_KEYS, snapshot);
   forceResetGlobalDispatcher();
   // If this process itself is a child of an active managed proxy, restoring the
   // local lifecycle should keep inherited proxy routing active.

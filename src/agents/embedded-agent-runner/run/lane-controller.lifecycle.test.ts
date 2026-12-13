@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
@@ -10,10 +11,12 @@ import {
 } from "../../../infra/agent-events.js";
 import { claimAgentRunContext, getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import type { CommandQueueEnqueueOptions } from "../../../process/command-queue.types.js";
+import { expectCollected } from "../../../test-utils/retention.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 import { createLaneControllerFixture } from "./lane-controller.test-support.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import * as sessionBootstrap from "./session-bootstrap.js";
 
 type LaneParams = RunEmbeddedAgentParams & { sessionFile: string };
 
@@ -43,7 +46,6 @@ function createController(
     lifecycleGeneration,
     globalLane: "global-lane",
     initialQueuedLifecycleGeneration: initialQueuedLifecycleGeneration ?? lifecycleGeneration,
-    sessionLane: "session:agent:main:session-1",
   });
 }
 
@@ -72,17 +74,67 @@ describe("createEmbeddedRunLaneController lifecycle admission", () => {
   beforeEach(() => resetAgentEventsForTest());
   afterEach(() => clearRuntimeConfigSnapshot());
 
-  it("marks user session work as foreground", async () => {
+  it("releases closed attempt predicates without retaining abort callbacks or lane inputs", async () => {
+    function closeAttempt() {
+      const stores = { active: true };
+      const parent = new AbortController();
+      const reason = new Error("synthetic cancellation");
+      const admittedRunContext = createTestAdmittedRunContext("retention");
+      const { controller } = createLaneControllerFixture(
+        {
+          runId: "retention",
+          sessionId: "retention",
+          sessionKey: "agent:main:retention",
+          sessionFile: "retention.jsonl",
+          workspaceDir: ".",
+          prompt: "synthetic",
+          timeoutMs: 1_000,
+          admittedRunContext,
+        },
+        {
+          globalLane: "retention",
+          configureRuntime: false,
+          onSessionWriterClaimed: () => assert.ok(stores.active),
+        },
+      );
+      const controls = controller.createAttemptControls({
+        admittedRunContext,
+        abortSignal: parent.signal,
+        onAbort: () => assert.ok(stores.active),
+      });
+      assert.ok(controls.isAttemptCurrent());
+      parent.abort(reason);
+      assert.equal(controls.abortSignal.reason, reason);
+      assert.equal(controls.isAttemptCurrent(), false);
+      controls.close();
+      return {
+        check: controls.isAttemptCurrent,
+        stores: new WeakRef(stores),
+        reason: new WeakRef(reason),
+      };
+    }
+
+    const retained = closeAttempt();
+    await expectCollected(retained.stores, retained.reason);
+    expect(retained.check()).toBe(false);
+  });
+
+  it.each([
+    { trigger: "user" as const, expected: "foreground" },
+    { trigger: "cron" as const, expected: "background" },
+  ])("marks $trigger session work as $expected", async ({ trigger, expected }) => {
+    using writer = vi.spyOn(sessionBootstrap, "claimAgentSessionWriter");
+    writer.mockResolvedValue(undefined);
     const priorities: Array<CommandQueueEnqueueOptions["priority"]> = [];
     const { controller } = createController({
-      trigger: "user",
+      trigger,
       enqueue: async (task, options) => {
         priorities.push(options?.priority);
         return await task();
       },
     });
-    await controller.enqueueSession(async () => undefined);
-    expect(priorities).toEqual(["foreground"]);
+    await controller.enqueueSession(() => controller.enqueueGlobal(async () => completedResult));
+    expect(priorities).toEqual([expected]);
   });
 
   it("applies the current swarm capacity only to global execution admission", async () => {
@@ -102,7 +154,7 @@ describe("createEmbeddedRunLaneController lifecycle admission", () => {
     });
     maxConcurrent = 8;
     await controller.enqueueSession(() => controller.enqueueGlobal(async () => completedResult));
-    expect(capacities).toEqual([undefined, 8]);
+    expect(capacities).toEqual([8]);
   });
 
   it("preserves the selected agent for sessionless admitted runtime events", async () => {

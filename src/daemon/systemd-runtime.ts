@@ -3,7 +3,6 @@ import {
   parseStrictNonNegativeInteger,
   parseStrictPositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
-/** systemd service enabled-state and runtime inspection. */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { parseKeyValueOutput } from "./runtime-parse.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
@@ -184,8 +183,10 @@ export async function readSystemdServiceRuntime(
     state: entries.activestate || undefined,
     subState: entries.substate || undefined,
     pid: parseStrictPositiveInteger(entries.mainpid),
-    lastExitStatus: parseStrictInteger(entries.execmainstatus),
-    lastExitReason: entries.execmaincode || undefined,
+    // ExecMainCode stays 0 until the current main process exits; 0/0 is not an exit.
+    lastExitStatus:
+      entries.execmaincode === "0" ? undefined : parseStrictInteger(entries.execmainstatus),
+    lastExitReason: entries.execmaincode === "0" ? undefined : entries.execmaincode || undefined,
     systemd: {
       scope: installed?.scope ?? "user",
       transport: installed?.scope === "system" ? undefined : await readSystemdUserTransport(env),

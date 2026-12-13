@@ -1,4 +1,8 @@
-import { resolveThinkingDefaultWithRuntimeCatalogCore } from "../agents/model-thinking-default.js";
+import { DEFAULT_PROVIDER as CORE_DEFAULT_PROVIDER } from "../agents/defaults.js";
+import {
+  resolveThinkingDefault as resolveThinkingDefaultCore,
+  resolveThinkingDefaultWithRuntimeCatalogCore,
+} from "../agents/model-thinking-default.js";
 import {
   readPreparedModelCatalog,
   refreshExpiredPreparedModelCatalog,
@@ -9,17 +13,22 @@ import {
  * and avoid adding new imports here.
  */
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import type { PluginRuntimeCore } from "../plugins/runtime/types-core.js";
 
 export {
-  listAgentIds,
   resolveAgentEffectiveModelPrimary,
   resolveAgentWorkspaceDir,
   resolveDefaultAgentDir,
   setAgentEffectiveModelPrimary,
 } from "../agents/agent-scope.js";
-export { resolveSessionAgentIds } from "./agent-scope-runtime.js";
+export { listAgentIds, resolveSessionAgentIds } from "./agent-scope-runtime.js";
 
-export { DEFAULT_PROVIDER } from "../agents/defaults.js";
+/**
+ * @deprecated No model is configured by default anymore. Read the agent's model with
+ * `resolveDefaultModelForAgent`, which returns undefined when none is configured. This
+ * export remains only the provider assumed for a bare model id during the SDK deprecation window.
+ */
+export const DEFAULT_PROVIDER = CORE_DEFAULT_PROVIDER;
 // Consumed by the codex plugin's app-server usage surface.
 export { CODEX_APP_SERVER_AUTH_MARKER } from "../agents/model-auth-markers.js";
 export { resolveAgentAvatar } from "../agents/identity-avatar.js";
@@ -32,8 +41,8 @@ export {
 } from "../agents/identity.js";
 
 export { resolveApiKeyForProviderCore as resolveApiKeyForProvider } from "../agents/model-auth.js";
-export { findModelInCatalog, modelSupportsVision } from "../agents/model-catalog.js";
-export type { ModelCatalogEntry } from "../agents/model-catalog.js";
+export { findModelInCatalog, modelSupportsVision } from "../agents/model-catalog-lookup.js";
+export type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 /** Preserve the shipped SDK getter's background renewal; internal observations stay passive. */
 export { refreshExpiredPreparedModelCatalog as getPreparedModelCatalogSnapshot };
 
@@ -181,4 +190,19 @@ export {
   resolveDefaultAgentId,
 } from "../agents/agent-scope-config.js";
 export { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
-export { resolveThinkingDefault } from "../agents/model-thinking-default.js";
+type SdkThinkingDefaultParams = Parameters<
+  PluginRuntimeCore["agent"]["resolveThinkingDefault"]
+>[0] &
+  Pick<
+    Parameters<typeof resolveThinkingDefaultCore>[0],
+    | "agentId"
+    | "agentRuntime"
+    | "withoutAgentThinkingDefault"
+    | "providerPolicySource"
+    | "catalogResolver"
+  >;
+
+// Keep the shipped catalog rows and resolver options on the public SDK.
+export const resolveThinkingDefault: (
+  params: SdkThinkingDefaultParams,
+) => ReturnType<typeof resolveThinkingDefaultCore> = resolveThinkingDefaultCore;

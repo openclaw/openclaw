@@ -51,6 +51,8 @@ export type WorkerConnectionOptions = {
   heartbeatParams?: () => Pick<WorkerHeartbeatParams, "githubGeneration">;
   onHeartbeat?: (result: WorkerHeartbeatResult, assertCurrent: () => void) => Promise<void>;
   onConnectionFailure?: (error: Error | undefined) => void;
+  /** The compressed hello has flushed; local preparation can no longer delay its send. */
+  onHelloSent?: () => void;
 };
 
 export class WorkerConnectionInterruptedError extends Error {
@@ -61,8 +63,8 @@ export class WorkerConnectionInterruptedError extends Error {
 }
 
 export class WorkerConnectionStoppedError extends Error {
-  constructor(message = "worker connection stopped") {
-    super(message);
+  constructor() {
+    super("worker connection stopped");
     this.name = "WorkerConnectionStoppedError";
   }
 }

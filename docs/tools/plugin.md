@@ -198,8 +198,11 @@ Key policy rules:
   work. Stale plugin references stay inert while this is active; re-enable
   plugins before running doctor cleanup if you want stale ids removed.
 - `plugins.deny` wins over allow and per-plugin enablement.
-- `plugins.allow` is an exclusive allowlist. Plugin-owned tools outside the
-  allowlist stay unavailable even when `tools.allow` includes `"*"`.
+- A non-empty `plugins.allow` restricts which plugins can load, with activation
+  exceptions for the selected memory plugin, context-engine plugins whose id
+  matches the selected engine id, and explicitly enabled bundled chat channels. Plugin-owned tools outside the allowlist stay unavailable even
+  when `tools.allow` includes `"*"`; plugin activation and tool availability
+  are separate policy decisions.
 - `plugins.entries.<id>.enabled: false` disables one plugin while keeping its
   config.
 - `plugins.load.paths` adds explicit local plugin files or directories.
@@ -210,10 +213,17 @@ Key policy rules:
 - Bundled plugins follow their built-in default-on/default-off metadata
   unless config explicitly overrides it.
 - `plugins.slots.<slot>` (`memory` or `contextEngine`) picks one plugin for an
-  exclusive category. Slot selection counts as explicit activation and
-  force-enables the selected plugin for that slot, even if it would otherwise
-  be opt-in. `plugins.deny` and `plugins.entries.<id>.enabled: false` still
-  block it.
+  exclusive category. Selecting a memory plugin counts as explicit activation
+  and enables it even when `plugins.allow` omits it or it would otherwise be
+  opt-in. Context-engine selection has the same allowlist exception only when
+  the plugin id matches the selected engine id; a differently named owner must
+  be independently enabled or allowlisted and included in any non-empty
+  `plugins.allow` list. The memory exception includes the implicit `memory-core`
+  selection when `plugins.slots.memory` is unset. To turn off
+  memory plugins, set `plugins.slots.memory: "none"`; to block `memory-core`
+  specifically, use `plugins.deny: ["memory-core"]` or
+  `plugins.entries.memory-core.enabled: false`. Global disable, deny, explicit
+  per-plugin disable, and workspace-origin trust checks still apply.
 - Bundled opt-in plugins can auto-activate when config names one of their
   owned surfaces, such as a provider/model ref, channel config, CLI backend,
   or agent harness runtime.
@@ -226,14 +236,18 @@ Key policy rules:
 When `plugins.allow` is unset and non-bundled plugins are auto-discovered from
 the workspace or global plugin roots, startup logs
 `plugins.allow is empty; discovered non-bundled plugins may auto-load: ...`
-with the discovered plugin ids and, for short lists, a minimal `plugins.allow`
-snippet. Run [`openclaw plugins list --enabled --verbose`](/cli/plugins#list)
+with the discovered plugin ids. For short lists, it includes an example setting
+`plugins.entries.<id>.enabled` to `true` without restricting bundled plugins.
+Truncated lists omit the example. The warning also explains that a non-empty
+`plugins.allow` restricts bundled plugins, so include the bundled ids you want to
+keep enabled when using an allowlist.
+
+Run [`openclaw plugins list --enabled --verbose`](/cli/plugins#list)
 or [`openclaw plugins inspect <id>`](/cli/plugins#inspect) on the listed
-plugin id before copying trusted plugins into `openclaw.json`. The same
-trust-pinning applies when diagnostics say a plugin loaded
-`without install/load-path provenance`: inspect that plugin id, then pin it in
-`plugins.allow` or reinstall from a trusted source so OpenClaw records install
-provenance.
+plugin id before explicitly enabling trusted plugins in `openclaw.json`.
+When diagnostics say a plugin loaded `without install/load-path provenance`,
+inspect that plugin id, then pin it in `plugins.allow` or reinstall from a trusted
+source so OpenClaw records install provenance.
 
 Run `openclaw doctor` or `openclaw doctor --fix` when config validation
 reports stale plugin ids, allowlist/tool mismatches, or legacy bundled plugin
@@ -386,6 +400,7 @@ If the plugin needs a trust-gated capability, use the applicable remedy below.
 | `install-path-mismatch` | Reinstall the intended package and remove load paths that select another copy.                                                                                                                                       |
 | `owner-ambiguous`       | Refresh the registry and resolve conflicting package ownership before reinstalling.                                                                                                                                  |
 | `provenance-invalid`    | Reinstall from the official source; conflicting or partial provenance is not automatically trusted.                                                                                                                  |
+| `third-party-npm`       | The npm install record is consistent, but the plugin is not official. Reinstalling the same package cannot grant trust-gated capabilities; use an official package if you need them.                                 |
 
 `bundled` and `trusted-official` identify accepted sources. Legacy npm records
 with a consistent official package spec remain valid without extra resolution

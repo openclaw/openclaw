@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { expect, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import {
@@ -11,12 +9,12 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import type { PreparedAgentRunAdmission } from "../admitted-run-context.js";
+import { serializeAgentEventCallback } from "../embedded-agent-subscribe.callback.js";
 import type { EmbeddedRunCompactionRecoveryInput } from "./run/compaction-runtime.js";
 import type { PreparedEmbeddedRunInput } from "./run/execution-context.js";
 import { clearEmbeddedSessionPromptStates } from "./session-prompt-state.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
-type RecoveryKind = "overflow" | "timeout";
 type AuthorityLoss = "closed" | "replaced" | "writer-replaced";
 type FixtureOptions = {
   oversized?: boolean;
@@ -52,7 +50,6 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
     await import("../admitted-run-context.js");
   const { getAgentRunLifecycleGeneration } = await import("../../infra/agent-run-registry.js");
   const { recoverEmbeddedRunOverflow } = await import("./run/overflow-context-recovery.js");
-  const { recoverEmbeddedRunTimeout } = await import("./run/timeout-context-recovery.js");
   const { onInternalSessionTranscriptUpdate } = await import("../../sessions/transcript-events.js");
   const { forgetActiveSessionForShutdown } =
     await import("../../gateway/active-sessions-shutdown-tracker.js");
@@ -64,7 +61,7 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
 
   const { admitReplyTurn } = await import("../../auto-reply/reply/reply-turn-admission.js");
   const { waitForReplyRunSuccessorAdmission } =
-    await import("../../auto-reply/reply/reply-run-registry.js");
+    await import("../../sessions/session-controller.wait.js");
   let replyOperation: PreparedEmbeddedRunInput["runParams"]["replyOperation"];
 
   const memoryManager = options.inMemory ? SessionManager.inMemory(workspaceDir) : undefined;
@@ -199,7 +196,11 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
       expect(writerFence).toBeUndefined();
     } else {
       expect(writerFence?.expectedWriterRunId).toBe(runId);
-      runParams.sessionTarget = { ...target, ...writerFence };
+      runParams.sessionTarget = {
+        ...target,
+        expectedLifecycleRevision: writerFence?.expectedLifecycleRevision,
+        expectedWriterRunId: writerFence?.expectedWriterRunId,
+      };
     }
     if (options.replyAdmission) {
       const reply = await admitReplyTurn({
@@ -228,9 +229,14 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
         forgetActiveSessionForShutdown(accepted.sessionId);
       }
     };
+    // The worker accepts only the exact fence fields carried by an admitted run target.
+    const fencedTarget = {
+      ...target,
+      expectedLifecycleRevision: writerFence?.expectedLifecycleRevision,
+      expectedWriterRunId: writerFence?.expectedWriterRunId,
+    };
     const openWriter = async () =>
-      memoryManager ??
-      (await SessionManager.openAsync({ ...target, ...writerFence }, workspaceDir));
+      memoryManager ?? (await SessionManager.openAsync(fencedTarget, workspaceDir));
     const compact = vi.fn<ContextEngine["compact"]>(async () => {
       const writer = await openWriter();
       await writer.appendCompactionAsync("Summary of earlier topic", firstKeptEntryId, 4_097);
@@ -260,8 +266,9 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
       { hookName: "before_compaction", handler: beforeHook },
       { hookName: "after_compaction", handler: afterHook },
     ]);
-    const onAgentEvent = vi.fn();
-    runParams.onAgentEvent = onAgentEvent;
+    const onAgentEvent =
+      vi.fn<NonNullable<PreparedEmbeddedRunInput["runParams"]["onAgentEvent"]>>();
+    runParams.onAgentEvent = serializeAgentEventCallback(onAgentEvent);
     const runtime = createEmbeddedRunCompactionRuntime({
       runParams,
       contextEngine,
@@ -276,14 +283,13 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
       vi.spyOn(sessionPromptState, "continueFromCurrentTranscript"),
       vi.spyOn(sessionPromptState, "markOwnedTranscriptRetry"),
     ];
-    const armPostCompactionGuard = vi.fn();
     const updates = vi.fn();
     unsubscribe = onInternalSessionTranscriptUpdate((event) => {
       if (event.sessionKey === target.sessionKey) {
         updates(event);
       }
     });
-    const recover = (kind: RecoveryKind, mixedPreflight = false) => {
+    const recover = () => {
       const promptError = makeOverflowError();
       const input: EmbeddedRunCompactionRecoveryInput = {
         runParams,
@@ -293,12 +299,9 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
         contextTokenBudget: options.contextTokenBudget ?? 4_096,
         genericCompactionRecoveryAllowed: true,
         attempt: makeAttemptResult({
-          ...(kind === "timeout" ? { timedOut: true } : { promptError }),
+          promptError,
           sessionIdUsed: sessionId,
           messagesSnapshot: messages,
-          ...(mixedPreflight
-            ? { preflightRecovery: { route: "compact_then_truncate", source: "mid-turn" } }
-            : {}),
         }),
         runtimeAuthPlan: undefined,
         resolvedSessionKey: target.sessionKey,
@@ -326,19 +329,7 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
           target: sessionPromptState.sessionTarget,
         }),
         prepareCompactedTranscriptRetry: sessionPromptState.prepareCompactedTranscriptRetry,
-        armPostCompactionGuard,
       };
-      if (kind === "timeout") {
-        return recoverEmbeddedRunTimeout({
-          ...input,
-          timedOut: true,
-          signalOwnedInterruption: false,
-          timedOutDuringCompaction: false,
-          timedOutDuringToolExecution: false,
-          timedOutByRunBudget: false,
-          lastRunPromptUsage: { input: 3_100, total: 3_100 },
-        });
-      }
       return recoverEmbeddedRunOverflow({
         ...input,
         aborted: false,
@@ -408,17 +399,26 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
       }
     };
     const expectNoContinuation = () => {
-      for (const retry of [...retries, armPostCompactionGuard, onAgentEvent]) {
+      for (const retry of retries) {
         expect(retry).not.toHaveBeenCalled();
       }
+      expect(
+        onAgentEvent.mock.calls.filter(
+          ([event]) =>
+            event.stream !== "compaction" ||
+            (event.data.phase !== "start" && event.data.phase !== "end"),
+        ),
+      ).toEqual([]);
     };
     return {
+      runParams,
       compact,
       maintain,
       target,
       replyOperation,
       beforeHook,
       afterHook,
+      onAgentEvent,
       updates,
       controller,
       callerError,
@@ -478,25 +478,4 @@ export async function withRecoveryFixture(
       }
     },
   );
-}
-
-export async function waitForCompactionAbort(
-  signal: AbortSignal | undefined,
-  onStarted?: () => void,
-): Promise<never> {
-  if (!signal) {
-    throw new Error("Compaction must receive the real safety-wrapper signal");
-  }
-  if (signal.aborted) {
-    throw toErrorObject(signal.reason, "Compaction aborted");
-  }
-  const pending = createDeferred<never>();
-  const onAbort = () => pending.reject(toErrorObject(signal.reason, "Compaction aborted"));
-  signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    onStarted?.();
-    return await pending.promise;
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
 }

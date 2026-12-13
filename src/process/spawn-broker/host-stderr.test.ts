@@ -1,29 +1,38 @@
-import { chmod, writeFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
+import { tracingChannel } from "node:diagnostics_channel";
+import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createSqliteReadOnlyWorkerSession } from "../../infra/sqlite-readonly-worker-session.js";
+import { isPidAlive } from "../../shared/pid-alive.js";
 import { createSpawnBrokerHost } from "./host.js";
 import { SpawnBrokerError } from "./protocol.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const executable = process.execPath;
+async function brokenRuntime(diagnostic: string, mode = 0o700, exit = 134) {
+  const runtime = path.join(tempDirs.make("openclaw-broker-runtime-"), "node");
+  await writeFile(runtime, `#!/bin/sh\necho "${diagnostic}" >&2\nexit ${exit}\n`, { mode });
+  return runtime;
+}
 
 it.skipIf(process.platform === "win32")(
   "classifies loader stderr transferred after a read-only session is constructed",
   async () => {
-    const executable = process.execPath;
     const host = createSpawnBrokerHost();
     let session: ReturnType<typeof createSqliteReadOnlyWorkerSession> | undefined;
     try {
       await host.ready();
-      const brokenRuntime = path.join(tempDirs.make("openclaw-broker-reader-runtime-"), "node");
-      await writeFile(
-        brokenRuntime,
-        '#!/bin/sh\necho "node: error while loading shared libraries: libfixture.so: cannot open shared object file" >&2\nexit 127\n',
-        { mode: 0o700 },
+      process.execPath = await brokenRuntime(
+        "node: error while loading shared libraries: libfixture.so: cannot open shared object file",
+        0o700,
+        127,
       );
-      process.execPath = brokenRuntime;
       session = createSqliteReadOnlyWorkerSession({
         env: {},
         cwd: process.cwd(),
@@ -31,7 +40,7 @@ it.skipIf(process.platform === "win32")(
         argv: [],
         retainLifetime: false,
         requestArgs: () => [],
-        readBudget: () => ({ timeoutMs: 5_000, size: "fixture" }),
+        readBudget: async () => ({ timeoutMs: 5_000, size: "fixture" }),
         deadlineOwnedByCaller: () => true,
         timeoutError: () => new Error("unexpected timeout"),
         closeTimeoutMs: 5_000,
@@ -51,13 +60,36 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.each([undefined, true] as const)(
+it.for([undefined, true] as const)(
   "retains bounded, redacted UTF-8 stderr on shutdown (native resources: %s)",
-  async (nativeResources) => {
-    const worker = path.join(tempDirs.make("openclaw-broker-stderr-"), "worker.mjs");
+  async (nativeResources, { task, onTestFinished }) => {
+    const dir = tempDirs.make("openclaw-broker-stderr-");
+    const worker = path.join(dir, "worker.mjs");
+    const pending: { phase: string; pid?: number } = { phase: "write fixture" };
+    const parentEvents: string[] = [];
+    if (task.timeout > 0 && Number.isFinite(task.timeout)) {
+      const timer = setTimeout(() => {
+        const { phase, pid } = pending;
+        console.error("[broker-stderr pending]", {
+          phase,
+          nativeResources: nativeResources === true,
+          pid: pid ?? null,
+          alive: pid === undefined ? null : !parentEvents.includes("exit") && isPidAlive(pid),
+          bulkWriteObserved: existsSync(path.join(dir, "bulk-written")),
+          tailWriteObserved: existsSync(path.join(dir, "tail-written")),
+          parentEvents,
+        });
+      }, task.timeout * 0.9).unref();
+      onTestFinished(() => clearTimeout(timer));
+    }
     await writeFile(
       worker,
       `
+        import { writeFileSync } from 'node:fs';
+        // IPC may already be disconnected; keep receipts out of the stderr under test.
+        function mark(name) {
+          try { writeFileSync(new URL(name, import.meta.url), ''); } catch { /* diagnostics only */ }
+        }
         let stopping = false;
         function shutdown() {
           if (stopping) return;
@@ -65,9 +97,11 @@ it.each([undefined, true] as const)(
           process.exitCode = 1;
           // More than a pipe buffer: shutdown cannot finish unless the host drains it.
           process.stderr.write('discarded-prefix\\n' + '🦞'.repeat(256 * 1024), () => {
+            mark('bulk-written');
             const tail = Buffer.from('🦞 Spawn broker cleanup failed: synthetic cleanup failure password=synthetic-password-value\\n');
             process.stderr.write(tail.subarray(0, 1), () => {
               setImmediate(() => process.stderr.end(tail.subarray(1), () => {
+                mark('tail-written');
                 if (process.connected) process.disconnect();
               }));
             });
@@ -80,33 +114,50 @@ it.each([undefined, true] as const)(
         process.once('disconnect', shutdown);
       `,
     );
+    const channel = tracingChannel("child_process.spawn").start;
+    const observe = (event: unknown) => {
+      if (
+        isRecord(event) &&
+        event.process instanceof ChildProcess &&
+        event.process.spawnargs.includes(worker)
+      ) {
+        const child = event.process;
+        child.once("spawn", () => {
+          parentEvents.push("spawn");
+          child.stderr?.once("close", () => parentEvents.push("stderr-close"));
+        });
+        child.once("disconnect", () => parentEvents.push("disconnect"));
+        child.once("exit", () => parentEvents.push("exit"));
+      }
+    };
+    channel.subscribe(observe);
+    onTestFinished(() => {
+      channel.unsubscribe(observe);
+    });
+    pending.phase = "ready";
     const host = createSpawnBrokerHost({ workerUrl: pathToFileURL(worker), nativeResources });
+    pending.pid = host.pid;
     try {
       await host.ready();
+      pending.phase = "close";
       const error: unknown = await host.close().catch((failure: unknown) => failure);
-      expect(error).toBeInstanceOf(AggregateError);
-      if (!(error instanceof AggregateError)) {
-        throw new Error("Expected recorded broker shutdown failure");
-      }
+      assert(error instanceof AggregateError, "Expected recorded broker shutdown failure");
       const failure = error.errors.find(
         (entry: unknown): entry is SpawnBrokerError => entry instanceof SpawnBrokerError,
       );
       expect(failure?.message).toBe("Spawn broker shutdown failed");
       const cause = failure?.cause;
-      if (!(cause instanceof Error)) {
-        throw new Error("Expected broker exit error as shutdown cause");
-      }
+      assert(cause instanceof Error, "Expected broker exit error as shutdown cause");
       const message = cause.message;
       expect(message).toContain("exited with code=1 signal=none");
       expect(message).toContain("🦞 Spawn broker cleanup failed: synthetic cleanup failure");
       expect(message).toContain("password=");
-      expect(message).not.toContain("synthetic-password-value");
-      expect(message).not.toContain("discarded-prefix");
-      expect(message).not.toContain("\uFFFD");
+      expect(message).not.toMatch(/synthetic-password-value|discarded-prefix|\uFFFD/u);
       const tail = message.split("\nstderr:\n")[1];
       expect(tail).toBeDefined();
       expect(Buffer.byteLength(tail ?? "")).toBeLessThanOrEqual(2048);
     } finally {
+      pending.phase = "final close";
       await host.close().catch(() => {});
     }
   },
@@ -115,24 +166,17 @@ it.each([undefined, true] as const)(
 it.skipIf(process.platform === "win32").each(["loader", "permission"])(
   "reports runtime %s failure before broker readiness and does not restart it",
   async (kind) => {
-    const executable = process.execPath;
-    const brokenRuntime = path.join(tempDirs.make("openclaw-broker-runtime-"), "node");
-    await writeFile(
-      brokenRuntime,
-      '#!/bin/sh\necho "dyld[123]: Library not loaded: /fixture/libsimdutf.dylib" >&2\nexit 134\n',
-      { mode: 0o700 },
+    const runtime = await brokenRuntime(
+      "dyld[123]: Library not loaded: /fixture/libsimdutf.dylib",
+      kind === "permission" ? 0o600 : 0o700,
     );
-    if (kind === "permission") {
-      await chmod(brokenRuntime, 0o600);
-    }
+    const message = `The Node.js runtime this Gateway started with (${runtime}) can no longer start worker processes, likely because it was upgraded or removed. Restart the Gateway.`;
     let host: ReturnType<typeof createSpawnBrokerHost> | undefined;
     try {
-      process.execPath = brokenRuntime;
+      process.execPath = runtime;
       host = createSpawnBrokerHost();
-      await expect(host.ready()).rejects.toThrow(
-        `The Node.js runtime this Gateway started with (${brokenRuntime}) can no longer start worker processes`,
-      );
-      await expect(host.ready()).rejects.toThrow("Restart the Gateway.");
+      await expect(host.ready()).rejects.toThrow(message);
+      await expect(host.ready()).rejects.toThrow(message);
     } finally {
       process.execPath = executable;
       await host?.close().catch((error: unknown) => {
@@ -147,7 +191,7 @@ it.skipIf(process.platform === "win32").each(["loader", "permission"])(
               message: "Spawn broker shutdown failed",
               cause: {
                 code: "NODE_RUNTIME_UNAVAILABLE",
-                message: `The Node.js runtime this Gateway started with (${brokenRuntime}) can no longer start worker processes, likely because it was upgraded or removed. Restart the Gateway.`,
+                message,
               },
             },
           ],

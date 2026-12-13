@@ -48,11 +48,30 @@ export function createSettingsComponents(components: ControlUiSettingsComponents
       </>
     );
   }
-  function SettingsRow(props: { title: string; description?: JSX.Element; control?: JSX.Element }) {
+  /** Rows joining a group the plugin draws itself; they sit in a portal as a section's do. */
+  function SettingsRows(props: { children?: JSX.Element }) {
+    const content = contentNode();
+    return (
+      <>
+        <Portal mount={content}>{props.children}</Portal>
+        {content}
+      </>
+    );
+  }
+  /** `setting` must be declared for this view in openclaw.plugin.json; the host refuses others. */
+  function SettingsRow(props: {
+    setting?: string;
+    info?: true;
+    title: string;
+    description?: JSX.Element;
+    control?: JSX.Element;
+  }) {
     const description = contentNode();
     const control = contentNode();
     const mount = bridge<Row>(
       () => ({
+        setting: props.setting,
+        info: props.info,
         title: props.title,
         description: props.description == null ? undefined : description,
         control,
@@ -99,5 +118,13 @@ export function createSettingsComponents(components: ControlUiSettingsComponents
       />
     );
   }
-  return { SettingsSection, SettingsRow, SettingsStatus, SettingsValue, SettingsNavRow, Lobster };
+  return {
+    SettingsSection,
+    SettingsRows,
+    SettingsRow,
+    SettingsStatus,
+    SettingsValue,
+    SettingsNavRow,
+    Lobster,
+  };
 }

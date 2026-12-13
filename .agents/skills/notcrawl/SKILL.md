@@ -40,4 +40,4 @@ notcrawl export-md  # only when Markdown files need refreshing
 notcrawl sql "select count(*) from pages;"
 ```
 
-Report workspace/teamspace, page/database titles, absolute date spans, counts, and known gaps. Use read-only SQL only; never mutate the archive. API mode requires `NOTION_TOKEN`; do not assume token availability.
+Report workspace/teamspace, page/database titles, absolute date spans, counts, and known gaps. Use SQL for read-only queries; use the sync command above to refresh archive data. API mode requires `NOTION_TOKEN`; do not assume token availability.

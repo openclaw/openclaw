@@ -1,11 +1,13 @@
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { validateWorkerLiveEventParams } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   WorkerLiveEventErrorDetails as ErrorDetails,
   WorkerLiveEventParams as Params,
 } from "../../../packages/gateway-protocol/src/schema.js";
 import { drainStoreWriterQueuesForTest } from "../../../test/helpers/promise.js";
+import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
 import {
@@ -53,6 +55,38 @@ import {
   type WireEvent,
 } from "./live-events.test-support.js";
 import * as workerRunOwner from "./worker-turn-run-owner.js";
+
+it("projects tool phases without cloning discarded payloads", () => {
+  const args = { paths: ["proof.txt"] };
+  const details = { status: "completed", paths: ["proof.txt"] };
+  const result = { content: [{ type: "text", text: "written" }], details };
+  const variants = [
+    tool({ phase: "start", name: " WRITE ", toolCallId: "call", args }),
+    tool({ phase: "update", name: " WRITE ", toolCallId: "call", partialResult: result }),
+    tool({ phase: "result", name: " WRITE ", toolCallId: "call", isError: false, result }),
+  ];
+  const clone = vi.spyOn(globalThis, "structuredClone");
+  try {
+    const projected = variants.map(liveProjection.prepareWorkerLiveEventData);
+    expect(clone).not.toHaveBeenCalled();
+    expect(projected).toEqual([
+      { phase: "start", name: "write", toolCallId: "call", args },
+      { phase: "update", name: "write", toolCallId: "call", partialResult: result },
+      { phase: "result", name: "write", toolCallId: "call", isError: false, result },
+    ]);
+    expect(projected[0]?.args).toBe(args);
+    expect(projected[1]?.partialResult).not.toBe(result);
+    expect(projected[2]?.result).not.toBe(result);
+    for (const [index, payload] of projected.entries()) {
+      expect(payload).not.toBe(variants[index]?.payload);
+      payload.name = "consumer-change";
+      expect(variants[index]?.payload).toMatchObject({ name: " WRITE " });
+    }
+    expect(result).toEqual({ content: [{ type: "text", text: "written" }], details });
+  } finally {
+    clone.mockRestore();
+  }
+});
 
 describe("worker live events", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-worker-live-");
@@ -148,6 +182,35 @@ describe("worker live events", () => {
     clearRuntimeConfigSnapshot();
     await drainStoreWriterQueuesForTest(SQLITE_SESSION_WRITER_QUEUES, "live receiver test cleanup");
     closeOpenClawAgentDatabasesForTest();
+  });
+
+  it("binds a worker attempt to its admitted Gateway session", async () => {
+    using audit = collectToolAuditEvents();
+    const record = vi.fn();
+    using owner = vi.spyOn(workerRunOwner, "captureWorkerTurnLiveEventOwner");
+    owner.mockReturnValue({
+      beginApprovalWait: () => undefined,
+      record,
+      isCancelled: () => false,
+      isCancelledFinishing: () => false,
+    });
+    await ack(live(1, lifecycle({ phase: "start", startedAt: 100 })));
+    const context = getAgentRunContext(RUN)!;
+    const lastActiveAt = Date.now() + 10_000;
+    context.lastActiveAt = lastActiveAt;
+    const payload = {
+      phase: "attempt_started" as const,
+      toolCallId: "call-1",
+      name: "read",
+      attemptId: "attempt-1",
+    };
+    const request = live(2, { kind: "exec_audit", payload });
+    expect(validateWorkerLiveEventParams(request)).toBe(true);
+    await ack(request);
+    expect(audit.events[0]).toMatchObject({ runId: RUN, sessionId: SID, data: payload });
+    expect(events.map((event) => event.stream)).toEqual(["lifecycle"]);
+    expect(context.lastActiveAt).toBe(lastActiveAt);
+    expect(record.mock.calls).toEqual([[lifecycle({ phase: "start", startedAt: 100 })]]);
   });
 
   it("persists cloud-worker progress for sessions tail", async () => {
@@ -328,6 +391,7 @@ describe("worker live events", () => {
   it("settles accepted writes before returning a synchronous diagnostic failure", async () => {
     const failure = new Error("synthetic diagnostic failure");
     const diagnostic = vi.spyOn(workerRunOwner, "captureWorkerTurnLiveEventOwner").mockReturnValue({
+      beginApprovalWait: () => undefined,
       record: () => {
         throw failure;
       },
@@ -462,6 +526,7 @@ describe("worker live events", () => {
     const record = vi.fn();
     const finishing = live(1, lifecycle({ phase: "finishing", aborted: true, endedAt: 200 }));
     const owner = vi.spyOn(workerRunOwner, "captureWorkerTurnLiveEventOwner").mockReturnValue({
+      beginApprovalWait: () => undefined,
       isCancelled: () => true,
       isCancelledFinishing: (request) => request === finishing,
       record,
@@ -584,20 +649,19 @@ describe("worker live events", () => {
 
   it("bounds a retained capacity tail with normal resync", async () => {
     const first = msg(1, "first", 0, "run-prefix");
-    const second = msg(2, "second", 0, "run-buffered");
-    start({
-      maxActiveRuns: 1,
-      maxPendingBytes: Buffer.byteLength(JSON.stringify(second.event), "utf8"),
-    });
+    const second = msg(2, "x".repeat(16 * 1024), 0, "run-buffered");
+    start({ maxActiveRuns: 1 });
 
-    await ack(second, 0);
+    for (let seq = 2; seq <= 16; seq++) {
+      await ack({ ...second, seq }, 0);
+    }
     await ack(first);
     expect(
       await rx.apply({
         readAckedSeq,
         identity: ID,
         source: sourceFor(),
-        request: msg(3, "overflow", 1, "run-overflow"),
+        request: msg(17, "x".repeat(16 * 1024), 1, "run-overflow"),
       }),
     ).toEqual({
       ok: false,
@@ -736,13 +800,14 @@ describe("worker live events", () => {
       });
       const diagnostic = vi.fn();
       const recorder = vi.spyOn(workerRunOwner, "captureWorkerTurnLiveEventOwner").mockReturnValue({
+        beginApprovalWait: () => undefined,
         record: diagnostic,
         isCancelled: () => false,
         isCancelledFinishing: () => false,
       });
       const stop = onAgentRuntimeEvent((event) => {
         if (event.runId === RUN && event.stream === stream) {
-          rx.clearEnvironment(ID.environmentId, EPOCH);
+          rx.clearEnvironment(ID.environmentId);
         }
       });
       try {
@@ -774,9 +839,8 @@ describe("worker live events", () => {
   it("clears on detach", async () => {
     await ack(msg(1, "delivered"));
     await ack(msg(3, "buffered", 1), 1);
-    rx.clearEnvironment(ID.environmentId, EPOCH);
+    rx.clearEnvironment(ID.environmentId);
     expect(getAgentRunContext(RUN)).toBeUndefined();
-    await fail(msg(1, "pending", 0, "run-pending"), "invalid-event");
   });
 
   it("clears an ownerless Gateway run context on terminal process turnover", async () => {

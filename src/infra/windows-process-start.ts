@@ -5,7 +5,7 @@ import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { resolveDiagnosticProcessEnv, resolveEnvironmentValue } from "./process-env.ts";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
-const DEFAULT_PROCESS_START_TIMEOUT_MS = 10_000;
+export const WINDOWS_PROCESS_START_TIMEOUT_MS = 10_000;
 const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
 declare const SEALED_RUNTIME_BUILD: boolean;
 function readNativeProcessStartTime(pid: number): number | null | undefined {
@@ -22,6 +22,10 @@ function readNativeProcessStartTime(pid: number): number | null | undefined {
   } catch {
     return undefined;
   }
+}
+
+export function isWindowsProcessDefinitelyExited(pid: number): boolean {
+  return readNativeProcessStartTime(pid) === null;
 }
 
 function windowsSystemRoot(env: NodeJS.ProcessEnv): string {
@@ -97,7 +101,7 @@ function parseWindowsProcessStartTime(raw: Buffer | string): number | null {
 /** Read a stable Windows process creation time for lock-owner identity checks. */
 export function readWindowsProcessStartTimeSync(
   pid: number,
-  timeoutMs = DEFAULT_PROCESS_START_TIMEOUT_MS,
+  timeoutMs = WINDOWS_PROCESS_START_TIMEOUT_MS,
   env: NodeJS.ProcessEnv = process.env,
 ): number | null {
   if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffff_ffff) {
@@ -105,12 +109,12 @@ export function readWindowsProcessStartTimeSync(
   }
   // Preserve both former 5s attempts inside one deadline. Explicit callers
   // still keep their smaller end-to-end budget.
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   const nativeStartTime = readNativeProcessStartTime(pid);
   if (nativeStartTime !== undefined) {
     return nativeStartTime;
   }
-  const powershellBudgetMs = deadline - Date.now();
+  const powershellBudgetMs = Math.ceil(deadline - performance.now());
   if (powershellBudgetMs <= 0) {
     return null;
   }
@@ -137,7 +141,7 @@ export function readWindowsProcessStartTimeSync(
       return startTime;
     }
   }
-  const remainingMs = deadline - Date.now();
+  const remainingMs = Math.ceil(deadline - performance.now());
   if (remainingMs <= 0) {
     return null;
   }

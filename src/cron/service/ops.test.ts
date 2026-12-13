@@ -14,7 +14,7 @@ import { setupCronServiceSuite, writeCronStoreSnapshot } from "../service.test-h
 import { loadCronJobsStoreWithConfigJobs, loadCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
-import type { CronJob } from "../types.js";
+import type { CronEvent, CronJob } from "../types.js";
 import { start, stop } from "./ops-lifecycle.js";
 import { add, remove, removeStaleJobFamily, update } from "./ops-mutations.js";
 import { list } from "./ops-read.js";
@@ -22,7 +22,8 @@ import { run } from "./ops-run.js";
 import { createOkIsolatedCronStateFactory } from "./ops.test-support.js";
 import * as taskRuns from "./run-history.js";
 import { claimCronRecoveryReceipt } from "./run-recovery.test-support.js";
-import type { CronEvent } from "./state.js";
+import { DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS } from "./timer-constants.js";
+import { onTimer } from "./timer.test-support.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({
   prefix: "cron-service-ops-seam",
@@ -374,8 +375,12 @@ describe("cron service operations", () => {
       original.updatedAtMs = startedAt;
       original.state.nextRunAtMs = startedAt;
 
-      const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
-      const state = createCronServiceState(now, { runIsolatedAgentJob });
+      let currentTime = now;
+      const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, delivered: true }));
+      const state = createCronServiceState(now, {
+        nowMs: () => currentTime,
+        runIsolatedAgentJob,
+      });
       const { runId: taskRunId } = taskRuns.createCronRunHandle({
         state,
         job: original,
@@ -407,11 +412,21 @@ describe("cron service operations", () => {
           enabled: true,
           state: { lastRunAtMs: startedAt, lastRunStatus: "error" },
         });
-        expect(restored?.state.nextRunAtMs).toBeGreaterThan(now);
-        expect(restored?.state.startupCatchupAtMs).toBe(restored?.state.nextRunAtMs);
+        expect(restored?.state.nextRunAtMs).toBe(replacementAt);
+        expect(restored?.state.admissionDeferred?.retryAtMs).toBe(
+          now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
+        );
         expect(restored?.state.runningAtMs).toBeUndefined();
         expect(runIsolatedAgentJob).not.toHaveBeenCalled();
         expect(findCronRunForTests(taskRunId)?.status).toBe("failed");
+
+        currentTime = now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS - 1;
+        await onTimer(state);
+        expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+        currentTime += 1;
+        await onTimer(state);
+        expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
+        expect((await loadCronStore(storePath)).jobs).toEqual([]);
       } finally {
         stop(state);
       }

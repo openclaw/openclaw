@@ -1,0 +1,55 @@
+import type { TranslationMap } from "../lib/types.ts";
+import { en } from "./en.ts";
+
+const enBoard = {
+  board: {
+    widget: {
+      needsApproval: "Needs approval",
+      needsApprovalDetail: "This widget requested additional access.",
+      networkAccess: "Network origins",
+      hostTools: "Host tools and data",
+      activeCapabilities: "Active widget capabilities",
+      networkCapability: "Network: {capability}",
+      toolCapability: "Tool: {capability}",
+      dataQueries: "GitHub Actions queries",
+      queryCapability:
+        "GitHub Actions query {name}: {selectors}; fields={fields} (uses the agent's credentials; shares selected private and future results with session readers)",
+      granted: "Granted",
+      allow: "Allow",
+      allowFailed: "OpenClaw couldn’t confirm this widget approval.",
+      reject: "Reject",
+      rejectFailed: "OpenClaw couldn’t confirm this widget rejection.",
+      rejected: "Access rejected",
+      rejectedDetail: "This widget stays inactive until it is removed or replaced.",
+      appLoading: "Loading app…",
+      appStaleTitle: "Couldn’t load this pinned app",
+      appStaleDetail: "Select Retry to check if the app is available.",
+      retry: "Retry",
+      frameResolverMissing: "Widget content is unavailable.",
+      sandboxUnavailable: "Couldn’t open the sandbox to display this content.",
+      accessDenied: "You don’t have access to this widget in this session.",
+      waitingForResult: "Waiting for the widget result…",
+      runtimeError: "Widget script error: {message}",
+      waitingForConnection: "Disconnected. This view reconnects automatically.",
+      linkFailed: "Couldn’t open this link. Try clicking it again.",
+      resourceUnavailable: "Couldn’t load this widget.",
+      frameAuthorizationFailed:
+        "The widget still couldn’t load after OpenClaw tried to renew access.",
+      sandboxOriginRequired:
+        "The widget still couldn’t load after OpenClaw tried to renew access. If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can route a separate public address to the sandbox port and set mcp.apps.sandboxOrigin to that address.",
+      moreInfo: "More info",
+      sandboxUnreachableHint:
+        "The widget sandbox didn’t respond. If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can route a separate public address to the sandbox port and set mcp.apps.sandboxOrigin to that address.",
+      errorTitle: "Couldn’t load this widget.",
+      errorDetail: "The problem is contained to this card.",
+      actionErrorTitle: "Couldn’t save the widget change. Try again.",
+      actionErrorDetail: "The dashboard kept the previous widget state.",
+      errorShow: "Show details",
+    },
+  },
+} satisfies TranslationMap;
+
+export const registerBoardEnglish = Object.assign(
+  () => Object.assign(en.board.widget, enBoard.board.widget),
+  { catalog: enBoard },
+);

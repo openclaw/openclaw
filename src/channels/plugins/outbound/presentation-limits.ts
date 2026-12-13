@@ -3,9 +3,7 @@ import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion"
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
-  renderMessagePresentationChartFallbackText,
   renderMessagePresentationControlFallbackLabel,
-  renderMessagePresentationTableFallbackText,
   resolveMessagePresentationActionValue,
   resolveMessagePresentationButtonAction,
   resolveMessagePresentationOptionAction,
@@ -16,6 +14,10 @@ import type {
   MessagePresentationButton,
   MessagePresentationOption,
 } from "../../../interactive/payload.js";
+import {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+} from "../../../interactive/presentation-data-fallback.js";
 import { chunkItems } from "../../../utils/chunk-items.js";
 import type { ChannelPresentationCapabilities } from "../outbound.types.js";
 
@@ -265,53 +267,6 @@ function adaptOption(
   return adaptControl(option, resolveMessagePresentationOptionAction(option), limits);
 }
 
-function adaptSelectBlock(
-  block: Extract<MessagePresentationBlock, { type: "select" }>,
-  limits: SelectLimits | undefined,
-  budget: ActionBudget,
-  fallbackBlockType: "context" | "text",
-  textLimits?: TextLimits,
-): MessagePresentationBlock[] {
-  const candidates: SelectCandidate[] = block.options.map((option) => ({
-    original: option,
-    adapted: adaptOption(option, limits),
-  }));
-  const renderableCandidates = candidates.filter(
-    (candidate): candidate is SelectCandidate & { adapted: MessagePresentationOption } =>
-      Boolean(candidate.adapted),
-  );
-  const maxOptions = asPositiveInteger(limits?.maxOptions);
-  const selectedCandidates = maxOptions
-    ? renderableCandidates.slice(0, maxOptions)
-    : renderableCandidates;
-  const selected = new Set<SelectCandidate>(selectedCandidates);
-  const options = selectedCandidates.map((candidate) => candidate.adapted);
-  const canRenderSelect = options.length > 0 && hasActionSlotBudget(budget);
-  const fallback = fallbackListBlocks({
-    blockType: fallbackBlockType,
-    heading: block.placeholder ?? "Options",
-    labels: (canRenderSelect
-      ? candidates.filter((candidate) => !candidate.adapted || !selected.has(candidate))
-      : candidates
-    ).map((candidate) => renderMessagePresentationControlFallbackLabel(candidate.original)),
-    limits: textLimits,
-  });
-  if (!canRenderSelect) {
-    return fallback;
-  }
-  consumeActionBudget(budget);
-  return [
-    {
-      type: "select",
-      ...(block.placeholder
-        ? { placeholder: truncateText(block.placeholder, limits?.maxLabelLength) }
-        : {}),
-      options,
-    },
-    ...fallback,
-  ];
-}
-
 function countRenderableSelectBlocks(
   blocks: readonly MessagePresentationBlock[],
   capabilities: ChannelPresentationCapabilities | undefined,
@@ -468,20 +423,60 @@ export function adaptMessagePresentationForChannel(params: {
       );
     }
     if (block.type === "select") {
-      return adaptSelectBlock(
-        block,
-        limits?.selects,
-        actionBudget,
-        fallbackBlockType,
-        limits?.text,
+      const selectLimits = limits?.selects;
+      const textLimits = limits?.text;
+      const candidates: SelectCandidate[] = block.options.map((option) => ({
+        original: option,
+        adapted: adaptOption(option, selectLimits),
+      }));
+      const renderableCandidates = candidates.filter(
+        (candidate): candidate is SelectCandidate & { adapted: MessagePresentationOption } =>
+          Boolean(candidate.adapted),
       );
+      const maxOptions = asPositiveInteger(selectLimits?.maxOptions);
+      const selectedCandidates = maxOptions
+        ? renderableCandidates.slice(0, maxOptions)
+        : renderableCandidates;
+      const selected = new Set<SelectCandidate>(selectedCandidates);
+      const options = selectedCandidates.map((candidate) => candidate.adapted);
+      const canRenderSelect = options.length > 0 && hasActionSlotBudget(actionBudget);
+      const fallback = fallbackListBlocks({
+        blockType: fallbackBlockType,
+        heading: block.placeholder ?? "Options",
+        labels: (canRenderSelect
+          ? candidates.filter((candidate) => !candidate.adapted || !selected.has(candidate))
+          : candidates
+        ).map((candidate) => renderMessagePresentationControlFallbackLabel(candidate.original)),
+        limits: textLimits,
+      });
+      if (!canRenderSelect) {
+        return fallback;
+      }
+      consumeActionBudget(actionBudget);
+      return [
+        {
+          type: "select",
+          ...(block.placeholder
+            ? { placeholder: truncateText(block.placeholder, selectLimits?.maxLabelLength) }
+            : {}),
+          options,
+        },
+        ...fallback,
+      ];
     }
     return block.type === "divider" && capabilities?.divider === false ? [] : [block];
   });
+  const { titleUrl, ...presentation } = params.presentation;
+  // A channel that cannot link its title still shows the link, after the blocks.
+  const linkFallback =
+    titleUrl && capabilities?.titleLinks !== true
+      ? [{ type: "text" as const, text: titleUrl }]
+      : [];
   return {
-    ...params.presentation,
-    ...(params.presentation.title ? { title: titleBlocks[0]?.text } : {}),
-    blocks: [...titleBlocks.slice(1), ...blocks],
+    ...presentation,
+    ...(presentation.title ? { title: titleBlocks[0]?.text } : {}),
+    ...(titleUrl && linkFallback.length === 0 ? { titleUrl } : {}),
+    blocks: [...titleBlocks.slice(1), ...blocks, ...linkFallback],
   };
 }
 

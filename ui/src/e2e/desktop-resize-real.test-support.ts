@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import net, { type Socket } from "node:net";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { createServer, type ViteDevServer } from "vite";
 import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { desktopProofTestReport } from "../../../scripts/lib/desktop-resize-proof.mts";
 import { hashWorkerCredential } from "../../../src/gateway/worker-environments/credential.js";
@@ -15,110 +16,61 @@ import {
 import { createWorkerEnvironmentStore } from "../../../src/gateway/worker-environments/store.js";
 import type { WorkerDesktopEndpoint, WorkerSshEndpoint } from "../../../src/plugins/types.js";
 import { runCommandWithTimeout } from "../../../src/process/exec.js";
-import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
+import {
+  acquireTestPortBlock,
+  reserveTestPortListener,
+} from "../../../src/test-utils/port-claims.js";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
-import type { DesktopClient } from "../components/desktop/desktop-client.ts";
+
+export async function createDesktopResizeProxy() {
+  // Keep the Gateway, its lazy sandbox (+1), and proxy distinct through startup.
+  const claim = await acquireTestPortBlock({ offsets: [0, 1, 2] });
+  const gatewayPort = claim.port;
+  const proxyPort = gatewayPort + 2;
+  let proxy: ViteDevServer | undefined;
+  const close = () =>
+    runQaGatewayFixture(
+      async () => proxy?.close(),
+      () => claim.release(),
+    );
+  try {
+    proxy = await createServer({
+      configFile: false,
+      envFile: false,
+      appType: "custom",
+      logLevel: "error",
+      // All requests go to the built Gateway; this proxy has no local dependency graph.
+      optimizeDeps: { noDiscovery: true },
+      server: {
+        host: "127.0.0.1",
+        port: proxyPort,
+        strictPort: true,
+        watch: null,
+        proxy: {
+          "/": {
+            target: `http://127.0.0.1:${gatewayPort}`,
+            ws: true,
+            headers: {
+              "x-forwarded-for": "192.0.2.10",
+              "x-forwarded-proto": "http",
+              "x-forwarded-user": "resize-operator@example.test",
+            },
+          },
+        },
+      },
+    });
+    await proxy.listen();
+    return { gatewayPort, baseUrl: `http://127.0.0.1:${proxyPort}/`, close };
+  } catch (error) {
+    return await runQaGatewayFixture(async (): Promise<never> => {
+      throw error;
+    }, close);
+  }
+}
 
 type ViewerResizeFailure = NonNullable<
   ReturnType<typeof desktopProofTestReport>["files"][number]["assertions"][number]["viewerResize"]
 >;
-
-/** Serialized into the fixture page; observe the real client without replacing its transport. */
-export function observeDesktopProofRfbLifecycle(element: Element) {
-  const panel = element as Element & { desktopClientFactory: () => Pick<DesktopClient, "connect"> };
-  type Options = Parameters<DesktopClient["connect"]>[0];
-  type Event = NonNullable<ViewerResizeFailure["rfbLifecycle"]>["events"][number];
-  const originalFactory = panel.desktopClientFactory;
-  const events: Array<{ path: string | null; event: Event }> = [];
-  let ordinal = 0;
-  let omitted = 0;
-  const socketIndex = (key: string | null) => {
-    const sockets: unknown = Reflect.get(window, "desktopProofSockets");
-    if (key === null || !Array.isArray(sockets)) {
-      return null;
-    }
-    const matches: number[] = [];
-    sockets.forEach((socket: WebSocket, index) => {
-      const url = new URL(socket.url);
-      if (`${url.pathname}${url.search}` === key) {
-        matches.push(index);
-      }
-    });
-    return matches.length === 1 ? matches[0]! : null;
-  };
-  Object.assign(window, {
-    desktopProofRfbLifecycle: () => ({
-      events: events.map(({ path: key, event }) => ({ ...event, socketIndex: socketIndex(key) })),
-      omitted,
-    }),
-  });
-  panel.desktopClientFactory = function () {
-    const client = originalFactory.call(panel);
-    const connect = client.connect;
-    client.connect = function (options: Options) {
-      let key: string | null = null;
-      try {
-        const url = new URL(options.wsUrl, options.gatewayUrl || window.location.href);
-        key = `${url.pathname}${url.search}`;
-      } catch {
-        // No URL inference: an unbound connection remains explicitly unknown.
-      }
-      let connectedObserved = false;
-      const record = (
-        phase: Event["phase"],
-        clean: boolean | null = null,
-        securityStatus: number | null = null,
-      ) => {
-        try {
-          events.push({
-            path: key,
-            event: {
-              ordinal: ordinal++,
-              socketIndex: null,
-              phase,
-              connectedObserved,
-              clean,
-              securityStatus,
-            },
-          });
-          if (events.length > 8) {
-            events.shift();
-            omitted += 1;
-          }
-        } catch {
-          // Observation cannot suppress or replace a production callback.
-        }
-      };
-      record("connecting");
-      if (options.viewOnly) {
-        // Restore future factory calls; this real recovery client's callbacks stay observed.
-        panel.desktopClientFactory = originalFactory;
-      }
-      return connect.call(client, {
-        ...options,
-        onConnect(...args) {
-          connectedObserved = true;
-          record("connected");
-          return options.onConnect?.(...args);
-        },
-        onDisconnect(...args) {
-          record("disconnected", args[0].clean);
-          return options.onDisconnect?.(...args);
-        },
-        onSecurityFailure(...args) {
-          const status = args[0].status;
-          record(
-            "security-failure",
-            null,
-            Number.isSafeInteger(status) && status! >= 0 && status! <= 0xffff_ffff ? status! : null,
-          );
-          return options.onSecurityFailure?.(...args);
-        },
-      });
-    };
-    return client;
-  };
-}
 
 export type DesktopResizeFixture = {
   carrier: "ssh" | "node";

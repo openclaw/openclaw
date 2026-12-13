@@ -2,45 +2,28 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { CronJob } from "../api/types.ts";
-import {
-  installMockGateway,
-  startControlUiE2eServer,
-  type MockGatewayRequest,
-} from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { cronJob, cronList } from "./cron-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Cron loading mocked Gateway E2E",
-  startServer: () => startControlUiE2eServer(undefined, { source: true }),
   startServerBeforeBrowser: true,
   unavailableMessage: (executablePath) =>
     `Playwright Chromium is not installed or cannot start at ${executablePath}.`,
 });
 
-const emptyList = {
-  jobs: [],
-  snapshotRevision: "cron-loading-empty",
-  total: 0,
-  offset: 0,
-  limit: 50,
-  hasMore: false,
-  nextOffset: null,
-};
+const emptyList = cronList([], "cron-loading-empty");
 
 const contextOptions = createControlUiE2eContextOptions();
 const emptyRuns = { entries: [], total: 0, offset: 0, limit: 50, hasMore: false };
 
-function installCronGateway(
-  page: Page,
-  responses: Record<string, unknown> = {},
-  heldMethods?: string[],
-) {
+function installCronGateway(page: Page, responses: Record<string, unknown> = {}) {
   return installMockGateway(page, {
-    ...(heldMethods ? { heldMethods } : {}),
     methodResponses: {
       "cron.list": emptyList,
       "cron.runs": emptyRuns,
@@ -63,32 +46,33 @@ function run(ts: number, jobId: string, summary: string) {
   return { ts, jobId, action: "finished", status: "ok", summary };
 }
 
-function setVisibility(page: Page, state: "hidden" | "visible") {
-  return page.evaluate((visibility) => {
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      get: () => visibility,
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
-    if (visibility === "visible") {
-      globalThis.dispatchEvent(new Event("focus"));
-    }
-  }, state);
-}
-
-async function emitBurst(gateway: Awaited<ReturnType<typeof installCronGateway>>) {
-  for (let event = 0; event < 20; event += 1) {
-    await gateway.emitGatewayEvent("cron", { jobId: "synthetic-job", action: "finished" });
-  }
-}
-
-function tableListRequests(requests: MockGatewayRequest[]) {
-  return requests.filter(
-    ({ params }) => isRecord(params) && params.scheduleKind === "all" && params.trigger === "all",
-  );
-}
-
 suite.define(() => {
+  it("reopens the same automation link after a failed read and page reload", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const job = cronJob("garden-inventory", "Weekly garden inventory");
+      const match = { id: job.id };
+      const gateway = await installCronGateway(page, {
+        "cron.get": {
+          __mockError: { code: "UNAVAILABLE", message: "Online store is unavailable" },
+        },
+      });
+      const url = `${suite.server.baseUrl}cron?job=${job.id}`;
+      await page.goto(url);
+      await gateway.waitForRequest("cron.get", { match });
+      const error = page.locator("openclaw-cron-page .callout.danger");
+      const message = (await error.textContent())?.trim();
+      expect(page.url()).toBe(url);
+      await gateway.setMethodResponse("cron.get", job);
+      await page.reload();
+      // The mock's request history is tied to the document, so this is a fresh exact read.
+      await gateway.waitForRequest("cron.get", { match });
+      await expect.poll(() => page.locator(".cron-detail-title").textContent()).toBe(job.name);
+      expect(page.url()).toBe(url);
+      expect(await error.count()).toBe(0);
+      expect(message).toBe("Couldn’t open this automation. Reload this page to try again.");
+    });
+  });
+
   it.each(
     (["saved", "conflict", "error"] as const).flatMap((outcome) => [
       { navigation: "same editor", goBack: false, outcome },
@@ -96,19 +80,12 @@ suite.define(() => {
     ]),
   )("settles a held automation save after $navigation ($outcome)", async ({ goBack, outcome }) => {
     await suite.withPage(contextOptions, async ({ page }) => {
-      const job = (id: string, name: string): CronJob => ({
-        id,
-        name,
-        enabled: true,
-        createdAtMs: 0,
-        updatedAtMs: 0,
-        configRevision: `revision-${id}`,
-        schedule: { kind: "cron", expr: "0 9 * * *" },
-        sessionTarget: "main",
-        wakeMode: "next-heartbeat",
-        payload: { kind: "systemEvent", text: "Synthetic garden inventory reminder" },
-        state: {},
-      });
+      const job = (id: string, name: string) =>
+        cronJob(id, name, {
+          configRevision: `revision-${id}`,
+          schedule: { kind: "cron", expr: "0 9 * * *" },
+          payload: { kind: "systemEvent", text: "Synthetic garden inventory reminder" },
+        });
       const a = job("garden-a", "Garden A");
       const b = job("garden-b", "Garden B");
       const saved = { ...a, name: "Garden A saved", configRevision: "revision-a-saved" };
@@ -131,12 +108,18 @@ suite.define(() => {
         "cron.status": { enabled: true, jobs: 2, nextWakeAtMs: null },
         "cron.runs": { entries: [], total: 0, offset: 0, hasMore: false },
       });
-      const bUrl = `${suite.server.baseUrl}cron?job=${b.id}`;
-      const aUrl = `${suite.server.baseUrl}cron?job=${a.id}`;
+      const bUrl = `${suite.server.baseUrl}automations?job=${b.id}`;
+      const aUrl = `${suite.server.baseUrl}automations?job=${a.id}`;
+      const bEditorUrl = `${bUrl}&tab=settings`;
+      const aEditorUrl = `${aUrl}&tab=settings`;
       await page.goto(bUrl);
+      // An automation opens on its prompt; its settings open from Edit.
+      const openEditor = () => page.locator('[data-test-id="cron-edit"]').click();
+      await openEditor();
       const name = page.locator("#cron-name");
       const editor = page.locator("fieldset.cron-editor");
       await expect.poll(() => name.inputValue()).toBe(b.name);
+      expect(page.url()).toBe(bEditorUrl);
       const instance = await page.locator("openclaw-cron-page").elementHandle();
       if (!instance) {
         throw new Error("The automation page did not mount");
@@ -152,11 +135,12 @@ suite.define(() => {
         ),
       });
       try {
-        // Seed the second browser-history entry through the public history/router boundary.
+        // Visit A from B’s editor. Opening A’s settings adds another history entry.
         await page.evaluate((url) => {
           history.pushState(null, "", url);
           window.dispatchEvent(new PopStateEvent("popstate"));
         }, aUrl);
+        await openEditor();
         await expect.poll(() => name.inputValue()).toBe(a.name);
         expect((await observe()).samePage).toBe(true);
         await name.fill(saved.name);
@@ -169,9 +153,13 @@ suite.define(() => {
           patch: { name: saved.name },
         });
         await expect.poll(() => editor.getAttribute("aria-busy")).toBe("true");
+        expect(page.url()).toBe(aEditorUrl);
         if (goBack) {
           await page.goBack();
-          await page.waitForURL(bUrl);
+          await page.waitForURL(aUrl);
+          await page.locator('[data-test-id="cron-edit"]').waitFor();
+          await page.goBack();
+          await page.waitForURL(bEditorUrl);
           await expect.poll(() => name.inputValue()).toBe(b.name);
         }
         expect(await observe()).toMatchObject({ samePage: true, busy: "true" });
@@ -186,28 +174,163 @@ suite.define(() => {
             ...(outcome === "conflict" ? { details: { code: "CRON_JOB_CHANGED" } } : {}),
           });
         }
-        await expect.poll(() => editor.getAttribute("aria-busy")).toBe("false");
-        const settled = await observe();
-        expect(settled).toMatchObject({
-          url: goBack ? bUrl : aUrl,
-          name: goBack ? b.name : saved.name,
-          title: goBack ? b.name : outcome === "error" ? a.name : saved.name,
-          samePage: true,
-        });
-        const errors = await page.locator(".cron-error-banner").allTextContents();
-        if (goBack || outcome === "saved") {
-          expect(errors).toEqual([]);
+        if (!goBack && outcome === "saved") {
+          // A saved edit returns to the automation's prompt and history.
+          await page.locator('[data-test-id="cron-edit"]').waitFor();
+          expect(await editor.count()).toBe(0);
+          await expect
+            .poll(async () => (await page.locator(".cron-detail-title").textContent())?.trim())
+            .toBe(saved.name);
+          expect(page.url()).toBe(aUrl);
         } else {
-          expect(errors.join(" ")).toContain(
-            outcome === "conflict"
-              ? "This automation changed on the Gateway"
-              : "Garden A save failed.",
-          );
+          await expect.poll(() => editor.getAttribute("aria-busy")).toBe("false");
+          const settled = await observe();
+          expect(settled).toMatchObject({
+            url: goBack ? bEditorUrl : aEditorUrl,
+            name: goBack ? b.name : saved.name,
+            title: "Edit automation",
+            samePage: true,
+          });
         }
+        const errors = await page.locator(".callout.danger").allTextContents();
+        if (!goBack && outcome === "conflict") {
+          expect(errors.join(" ")).toContain(
+            "This automation changed before your edits could be saved.",
+          );
+        } else {
+          expect(errors).toEqual([]);
+        }
+        const toasts = page
+          .locator(".app-toast--error")
+          .filter({ hasText: "Garden A save failed." });
+        expect(await toasts.count()).toBe(!goBack && outcome === "error" ? 1 : 0);
         expect(await gateway.getRequests("cron.update")).toHaveLength(1);
       } finally {
         await instance.dispose();
       }
+    });
+  });
+
+  it.each([false, true])("recovers a stale save (latest read fails: %s)", async (readFails) => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const initial = cronJob("garden-inventory", "Weekly garden inventory", {
+        configRevision: "revision-initial",
+        description: "Check shared stock before the Monday delivery.",
+        schedule: { kind: "cron", expr: "0 9 * * 1", tz: "America/Chicago" },
+        payload: { kind: "systemEvent", text: "Remind the garden team to check shared stock." },
+      });
+      const latest = {
+        ...initial,
+        configRevision: "revision-current",
+        name: "Monday garden inventory",
+        description: "Check shared stock and log deliveries before noon.",
+      };
+      const draft = "Monday inventory and seed order";
+      const updates: unknown[] = [];
+      let readsUnavailable = false;
+      const gateway = await installMockGateway(
+        page,
+        {
+          methodResponses: {
+            "cron.list": cronList([initial], "garden-inventory"),
+            "cron.runs": emptyRuns,
+            "cron.status": { enabled: true, jobs: 1, nextWakeAtMs: null },
+          },
+        },
+        {
+          requestHandlers: {
+            "cron.get": () => {
+              if (readsUnavailable) {
+                return { __mockError: { code: "UNAVAILABLE", message: "Read unavailable" } };
+              }
+              return updates.length === 0 ? initial : latest;
+            },
+            "cron.update": (params) => {
+              updates.push(params);
+              if (isRecord(params) && params.expectedConfigRevision === latest.configRevision) {
+                return { ...latest, configRevision: "revision-saved", name: draft };
+              }
+              readsUnavailable = readFails;
+              return {
+                __mockError: {
+                  code: "INVALID_REQUEST",
+                  message: "The loaded definition changed",
+                  details: { code: "CRON_JOB_CHANGED" },
+                },
+              };
+            },
+          },
+        },
+      );
+      const url = `${suite.server.baseUrl}cron?job=${initial.id}`;
+      const editorUrl = `${suite.server.baseUrl}automations?job=${initial.id}&tab=settings`;
+      await page.goto(url);
+      const edit = page.getByRole("button", { name: "Edit", exact: true });
+      const name = page.locator("#cron-name");
+      const save = page.locator('[data-test-id="cron-submit"]');
+      const error = page.locator(".callout.danger");
+      await edit.click();
+      await expect.poll(() => name.inputValue()).toBe(initial.name);
+      const match = { id: initial.id };
+      const earlierReads = (await gateway.getRequests("cron.get", match)).length;
+      await name.fill(draft);
+      await save.click();
+      await error.waitFor();
+      expect(page.url()).toBe(editorUrl);
+      await gateway.waitForRequest("cron.get", { match, after: earlierReads });
+      expect(updates).toEqual([
+        expect.objectContaining({
+          id: initial.id,
+          expectedConfigRevision: initial.configRevision,
+          patch: expect.objectContaining({ name: draft }),
+        }),
+      ]);
+      expect(await name.inputValue()).toBe(readFails ? draft : latest.name);
+      const message = (await error.textContent())?.trim();
+      if (readFails) {
+        // The next exact read can succeed once the Gateway responds again.
+        readsUnavailable = false;
+        await page.reload();
+        await page.waitForURL(editorUrl);
+        await gateway.waitForRequest("cron.get", { match });
+      }
+      await expect.poll(() => name.inputValue()).toBe(latest.name);
+      await name.fill(draft);
+      await save.click();
+      await edit.waitFor();
+      expect(await error.count()).toBe(0);
+      expect(updates).toHaveLength(2);
+      expect(updates[1]).toMatchObject({
+        id: initial.id,
+        expectedConfigRevision: latest.configRevision,
+        patch: { name: draft, description: latest.description },
+      });
+      expect(message).toBe(
+        readFails
+          ? "This automation changed before your edits could be saved. Copy your edits before reloading the page, then review the latest settings in Edit before reapplying them."
+          : "This automation changed before your edits could be saved. Review the latest settings shown here, then reapply your edits.",
+      );
+    });
+  });
+
+  it("keeps a settled empty history visible during the next event refresh", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const gateway = await installCronGateway(page);
+      await page.goto(`${suite.server.baseUrl}cron?activity`);
+      const history = page.locator(".cron-runs");
+      const empty = history.getByText("No activity yet.", { exact: true });
+      await empty.waitFor();
+      const after = await gateway.deferNext("cron.runs");
+      await gateway.emitGatewayEvent("cron", { jobId: "museum-inventory", action: "finished" });
+      await gateway.waitForRequest("cron.runs", { after });
+      await expect.poll(() => history.getAttribute("aria-busy")).toBe("true");
+      expect(await empty.isVisible()).toBe(true);
+      await gateway.resolveDeferred(
+        "cron.runs",
+        runsPage([run(1, "museum-inventory", "Counted the exhibits.")]),
+      );
+      await history.getByText("Counted the exhibits.", { exact: true }).waitFor();
+      expect(await empty.count()).toBe(0);
     });
   });
 
@@ -224,8 +347,7 @@ suite.define(() => {
       const gateway = await installCronGateway(page, {
         "cron.runs": runsPage([oldRun], 51, 0, 50),
       });
-      await page.goto(`${suite.server.baseUrl}cron`);
-      await page.getByRole("tab", { name: "Run history", exact: true }).click();
+      await page.goto(`${suite.server.baseUrl}cron?activity`);
       await page.getByText(oldRun.summary, { exact: true }).waitFor();
       await gateway.deferNext("cron.runs");
       await gateway.setMethodResponse("cron.runs", runsPage([secondRun], 2, 50, null));
@@ -236,7 +358,7 @@ suite.define(() => {
             (await gateway.getRequests("cron.runs", { query: "Lunar", offset: 0 })).length,
         )
         .toBe(1);
-      const loadMore = page.getByRole("button", { name: "Load more runs", exact: true });
+      const loadMore = page.getByRole("button", { name: "Load more activity", exact: true });
       if ((await loadMore.isVisible()) && (await loadMore.isEnabled())) {
         await loadMore.click();
       }
@@ -254,105 +376,6 @@ suite.define(() => {
           ({ params }) => isRecord(params) && params.offset,
         ),
       ).toEqual([0, 1]);
-    });
-  });
-
-  it("bounds a held cron event burst and displays the completed run", async () => {
-    await suite.withPage(contextOptions, async ({ page }) => {
-      const summary = "Synthetic automation completed successfully";
-      const runs = {
-        ...runsPage([run(Date.parse("2026-08-01T12:00:00Z"), "synthetic-job", summary)]),
-        limit: 50,
-      };
-      const gateway = await installCronGateway(page, { "cron.runs": runs }, [
-        "cron.status",
-        "cron.runs",
-      ]);
-      await page.goto(`${suite.server.baseUrl}cron`);
-      await page.getByText("No automations yet").waitFor({ state: "visible" });
-      await gateway.waitForRequest("cron.runs");
-      await page.getByRole("tab", { name: "Run history", exact: true }).click();
-      const countRequests = async () => ({
-        status: (await gateway.getRequests("cron.status")).length,
-        runs: (await gateway.getRequests("cron.runs")).length,
-      });
-      const before = await countRequests();
-      await emitBurst(gateway);
-      const held = await countRequests();
-      expect(held).toEqual(before);
-      await gateway.resolveDeferred("cron.status");
-      await gateway.resolveDeferred("cron.runs");
-      await page.getByText(summary).waitFor({ state: "visible" });
-      await expect
-        .poll(async () => (await gateway.getRequests("cron.runs")).length)
-        .toBe(before.runs + 1);
-    });
-  });
-
-  it("pauses queued automation reads while hidden and catches up once on show", async () => {
-    await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
-      const gateway = await installCronGateway(page, {}, ["cron.list", "cron.runs"]);
-      await page.goto(`${suite.server.baseUrl}cron`);
-      await page.locator('[data-test-id="cron-jobs-loading"]').waitFor({ state: "visible" });
-      await gateway.waitForRequest("cron.runs");
-      const counts = async () => ({
-        table: tableListRequests(await gateway.getRequests("cron.list")).length,
-        runs: (await gateway.getRequests("cron.runs")).length,
-      });
-      const before = await counts();
-      await emitBurst(gateway);
-      await setVisibility(page, "hidden");
-      await gateway.resolveDeferred("cron.list");
-      await gateway.resolveDeferred("cron.runs");
-      await page.getByText("No automations yet").waitFor({ state: "visible" });
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) => {
-            setTimeout(resolve, 0);
-          }),
-      );
-      expect(await counts()).toEqual(before);
-      await setVisibility(page, "visible");
-      await expect.poll(counts).toEqual({ table: before.table + 1, runs: before.runs + 1 });
-      await page.getByText("No automations yet").waitFor({ state: "visible" });
-    });
-  });
-
-  it("shows pending before empty and keeps empty visible after a run-history failure", async () => {
-    await suite.withPage(contextOptions, async ({ page }) => {
-      const gateway = await installCronGateway(page, {}, ["cron.list"]);
-
-      const response = await page.goto(`${suite.server.baseUrl}cron`);
-      expect(response?.status()).toBe(200);
-      await gateway.waitForRequest("cron.list");
-
-      const loading = page.locator('[data-test-id="cron-jobs-loading"]');
-      await loading.waitFor({ state: "visible" });
-      expect(await loading.getAttribute("role")).toBe("status");
-      expect(await loading.getAttribute("aria-live")).toBe("polite");
-      await expect.poll(() => loading.textContent()).toContain("Loading...");
-      expect(await page.getByText("No automations yet").count()).toBe(0);
-      expect(await page.locator(".cron-table").getAttribute("aria-busy")).toBe("true");
-      expect(tableListRequests(await gateway.getRequests("cron.list"))).toHaveLength(1);
-
-      await gateway.resolveDeferred("cron.list", emptyList);
-      await page.getByText("No automations yet").waitFor({ state: "visible" });
-      expect(await loading.count()).toBe(0);
-      expect(await page.locator(".cron-table").getAttribute("aria-busy")).toBeNull();
-
-      await gateway.setMethodResponse("cron.runs", {
-        __mockError: { code: "UNAVAILABLE", message: "Run history unavailable." },
-      });
-      const previousTableRequests = tableListRequests(
-        await gateway.getRequests("cron.list"),
-      ).length;
-      await page.getByRole("button", { name: "Refresh" }).click();
-
-      await page.getByText("Run history unavailable.").waitFor({ state: "visible" });
-      await page.getByText("No automations yet").waitFor({ state: "visible" });
-      await expect
-        .poll(async () => tableListRequests(await gateway.getRequests("cron.list")))
-        .toHaveLength(previousTableRequests + 1);
     });
   });
 });

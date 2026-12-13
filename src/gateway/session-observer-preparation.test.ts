@@ -19,8 +19,12 @@ const runtimeMocks = vi.hoisted(() => ({
   completeIsolated: vi.fn(),
 }));
 
+// mock-isolation: Control direct-completion failures without loading real transports or auth state.
 vi.mock("../agents/simple-completion-runtime.js", () => ({
   completeWithPreparedSimpleCompletionModel: runtimeMocks.completeDirect,
+}));
+// mock-isolation: Keep observer selection independent of real provider and catalog state.
+vi.mock("../agents/simple-completion-selection.js", () => ({
   resolveSimpleCompletionSelectionForAgent: runtimeMocks.selectModel,
 }));
 vi.mock("../agents/isolated-completion.js", () => ({
@@ -73,12 +77,12 @@ it.each(["claude-cli", "anthropic"])(
       .mockResolvedValueOnce(completion);
     const harness = createHarness({
       config,
-      utilityModelRef: config.agents.defaults.utilityModel,
       prepareModel: vi.fn(defaultPrepareModel),
       completeModel: vi.fn(defaultCompleteModel),
     });
-    startAndAddToolNotes(harness.observer);
+    await startAndAddToolNotes(harness.observer);
     await vi.advanceTimersByTimeAsync(12_000);
+    await flushObserver();
     await vi.dynamicImportSettled();
     await flushObserver();
 
@@ -109,7 +113,7 @@ it.for(["observation ends", "preparation times out"] as const)(
     const prepareModel = vi.fn(() => preparation.promise);
     const harness = createHarness({ prepareModel });
     try {
-      startAndAddToolNotes(harness.observer);
+      await startAndAddToolNotes(harness.observer);
       await advance(outcome === "observation ends" ? 12_000 : 42_000);
       expect(prepareModel).toHaveBeenCalledOnce();
       if (outcome === "observation ends") {
@@ -132,7 +136,7 @@ it("retries after a rejected preparation", async () => {
     .mockRejectedValueOnce(new Error("temporary preparation failure"))
     .mockResolvedValue(preparedModel());
   const harness = createHarness({ prepareModel });
-  startAndAddToolNotes(harness.observer);
+  await startAndAddToolNotes(harness.observer);
 
   await advance(24_000);
 
@@ -154,9 +158,10 @@ it.each([
       ...(override ? { agentHarnessRuntimeOverride: override } : {}),
     }));
     const harness = createHarness({ prepareModel });
-    startAndAddToolNotes(harness.observer);
+    await startAndAddToolNotes(harness.observer);
 
     await vi.advanceTimersByTimeAsync(12_000);
+    await flushObserver();
     expect(prepareModel).toHaveBeenCalledOnce();
     expect(harness.completeModel).toHaveBeenCalledOnce();
     if (initial) {
@@ -165,7 +170,7 @@ it.each([
       });
     }
     override = next;
-    harness.observer.handleEvent(
+    await harness.observer.handleEventAsync(
       event({ stream: "lifecycle", data: { phase: "end", startedAt: 0, endedAt: 40_000 } }),
     );
     await flushObserver();

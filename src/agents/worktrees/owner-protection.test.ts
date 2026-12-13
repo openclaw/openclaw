@@ -9,8 +9,10 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessionReads from "../../config/sessions/session-accessor.entry-read-runtime.js";
+import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { ResolvedSessionEntryStoreTarget } from "../../config/sessions/session-accessor.types.js";
+import { createUserPendingInput } from "../../config/sessions/session-pending-input.test-support.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -21,14 +23,19 @@ import {
 import { withEnvAsync } from "../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { createManagedWorktreeOwnerPolicy } from "./owner-protection.js";
-import { IDLE_GC_MS } from "./service.js";
+import { IDLE_GC_MS } from "./retention.js";
+import { ManagedWorktreeService } from "./service.js";
+import {
+  materializeManagedWorktreeFixture,
+  useManagedWorktreeTestRepository,
+} from "./service.test-support.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const mocks = vi.hoisted(() => ({
   placementService: vi.fn(),
-  isSessionWorkAdmissionActive: vi.fn(),
-  isSessionLifecycleMutationActive: vi.fn(),
-  runExclusiveSessionLifecycleMutation: vi.fn(),
+  isSessionControllerWorkActive: vi.fn(),
+  isSessionMutationActive: vi.fn(),
+  runSessionMutation: vi.fn(),
 }));
 
 const readOwnersInWorker = sessionReads.readResolvedSessionStoreTargetsInWorker;
@@ -72,12 +79,22 @@ vi.mock("../../gateway/session-worker-placement-context.js", () => ({
     workerSessionPlacementService: mocks.placementService(),
   }),
 }));
-vi.mock("../../sessions/session-lifecycle-admission.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../sessions/session-lifecycle-admission.js")>()),
-  isSessionWorkAdmissionActive: mocks.isSessionWorkAdmissionActive,
-  isSessionLifecycleMutationActive: mocks.isSessionLifecycleMutationActive,
-  runExclusiveSessionLifecycleMutation: mocks.runExclusiveSessionLifecycleMutation,
-}));
+// mock-isolation: Select GC activity and mutation facts; retain real maintenance protection.
+vi.mock("../../sessions/session-controller.lifecycle.js", async () => {
+  const {
+    collectSessionControllerTargets,
+    collectSessionMutationIdentities,
+    observeSessionControllerProtectionReleases,
+  } = await import("../../sessions/session-controller.lifecycle-projections.js");
+  return {
+    collectSessionControllerTargets,
+    collectSessionMutationIdentities,
+    observeSessionControllerProtectionReleases,
+    isSessionControllerWorkActive: mocks.isSessionControllerWorkActive,
+    isSessionMutationActive: mocks.isSessionMutationActive,
+    runSessionMutation: mocks.runSessionMutation,
+  };
+});
 
 function target(
   sessionKey = cleanupRecord.ownerId,
@@ -97,11 +114,9 @@ beforeEach(() => {
   vi.resetAllMocks();
   setRuntimeConfigSnapshot({});
   mocks.placementService.mockReturnValue(emptyPlacementService);
-  mocks.isSessionWorkAdmissionActive.mockReturnValue(false);
-  mocks.isSessionLifecycleMutationActive.mockReturnValue(false);
-  mocks.runExclusiveSessionLifecycleMutation.mockImplementation(
-    (_operation, { run }: { run: () => Promise<unknown> }) => run(),
-  );
+  mocks.isSessionControllerWorkActive.mockReturnValue(false);
+  mocks.isSessionMutationActive.mockReturnValue(false);
+  mocks.runSessionMutation.mockImplementation(({ run }: { run: () => Promise<unknown> }) => run());
   readOwners.mockImplementation(({ sessionKeys }: { sessionKeys: readonly string[] }) =>
     Promise.resolve(new Map(sessionKeys.map((sessionKey) => [sessionKey, target(sessionKey)]))),
   );
@@ -149,6 +164,31 @@ const expectCleanupState = (state: ReturnType<typeof policy.readOwnerState>) =>
   policy.withOwnerCleanup(cleanupRecord, async () => expectState(state));
 const emitRemoval = (sessionKey: string) =>
   sessionChanges.emit({ sessionKey, scope: "session-entry", facts: { kind: "removed" } });
+
+it("skips owner reads when the census has no live session owners", async () => {
+  const listPlacements = vi.fn(emptyPlacementService.listAsync);
+  mocks.placementService.mockReturnValue({ ...emptyPlacementService, listAsync: listPlacements });
+  for (const records of [
+    [],
+    [
+      { ...cleanupRecord, removedAt: 2 },
+      { ...cleanupRecord, ownerKind: "manual" as const },
+    ],
+  ]) {
+    const census = await policy.prepareOwners(records);
+    expect(census.readOwnerState?.("session", key)).toBe("active");
+    expect(census.readOwnerState?.("manual", key)).toBe("other");
+  }
+  expect(readOwners).not.toHaveBeenCalled();
+  expect(listPlacements).not.toHaveBeenCalled();
+
+  const populated = await policy.prepareOwners([cleanupRecord]);
+  expect(populated.readOwnerState?.("session", key)).toBe("retired");
+  expect(listPlacements).toHaveBeenCalledOnce();
+  ownerEntry();
+  const absent = await policy.prepareOwners([cleanupRecord]);
+  expect(absent.readOwnerState?.("session", key)).toBe("retired");
+});
 
 it("uses the worker for cleanup facts and invalidates them after an in-process write", async () => {
   const stateDir = tempDirs.make("worktree-owner-worker-");
@@ -203,6 +243,59 @@ it("classifies a large census off thread and allows archived cleanup until a pla
   }
 });
 
+const initializeRepository = useManagedWorktreeTestRepository();
+it.each([
+  ["recent interaction", 2 * 3_600_000, false, false, false],
+  ["expired interaction", IDLE_GC_MS + 3_600_001, false, false, true],
+  ["recent registry", IDLE_GC_MS + 3_600_001, false, false, false],
+  ["archived", 2 * 3_600_000, true, false, true],
+  ["live or queued", IDLE_GC_MS + 3_600_001, false, true, false],
+] as const)(
+  "retains resumable finished owners through the idle window (%s)",
+  async (_case, age, archived, active, removed) => {
+    const stateDir = tempDirs.make("worktree-owner-terminal-history-");
+    readOwners.mockImplementation(readOwnersInWorker);
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      const repoRoot = await initializeRepository(stateDir);
+      const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+      const now = Date.now();
+      const record = await materializeManagedWorktreeFixture({
+        env,
+        stateDir,
+        repoRoot,
+        name: "dashboard",
+        ownerKind: "session",
+        ownerId: key,
+        now: archived || _case === "recent registry" ? now : now - IDLE_GC_MS - 3_600_001,
+      });
+      const service = new ManagedWorktreeService({ env, getConfig: () => ({}) });
+      const scope = { agentId: "main", sessionKey: key, sessionId: "finished-owner" };
+      await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+      for (let index = 0; index < 7; index++) {
+        const receipt = await stageSessionPendingInput(
+          scope,
+          createUserPendingInput(`input-${index}`, "synthetic input", `user-${index}`),
+        );
+        receipt!.finish(index === 6 ? "cancelled" : "interrupted", "failed");
+        await receipt!.settled?.();
+      }
+      try {
+        await replaceSessionEntry(scope, {
+          sessionId: scope.sessionId,
+          updatedAt: Date.now() - IDLE_GC_MS - 3_600_001,
+          lastInteractionAt: Date.now() - age,
+          status: "done",
+          ...(archived ? { archivedAt: Date.now() } : {}),
+        });
+        mocks.isSessionControllerWorkActive.mockReturnValue(active);
+        expect((await service.gc(policy)).removed).toEqual(removed ? [record.id] : []);
+      } finally {
+        await cleanupSessionStateForTest({ stateDir });
+      }
+    });
+  },
+);
+
 it("protects an archived owner when an in-process local turn starts after cleanup preparation", async () => {
   const store = placementStore("worktree-owner-local-");
   await mutateOwner(async () => {
@@ -239,17 +332,16 @@ it.each(["canonical-key", "shared-key", "session-id"])(
 
 it("cancels queued cleanup before the preceding session mutation finishes", async ({ signal }) => {
   const lifecycle = await vi.importActual<
-    typeof import("../../sessions/session-lifecycle-admission.js")
-  >("../../sessions/session-lifecycle-admission.js");
-  mocks.runExclusiveSessionLifecycleMutation.mockImplementation(
-    lifecycle.runExclusiveSessionLifecycleMutation,
-  );
+    typeof import("../../sessions/session-controller.lifecycle.js")
+  >("../../sessions/session-controller.lifecycle.js");
+  mocks.runSessionMutation.mockImplementation(lifecycle.runSessionMutation);
   const sessionId = "queued-cleanup-session";
   ownerEntry({ sessionId, updatedAt: 1, archivedAt: 1 });
   const cfg = { session: { store: "/worktree-cleanup-policy/sessions.json" } };
   const entered = createDeferred();
   const release = createDeferred();
-  const blocker = lifecycle.runExclusiveSessionLifecycleMutation("archive", {
+  const blocker = lifecycle.runSessionMutation({
+    policy: "wait",
     scope: resolveSessionStorePathCore(cfg.session.store, { agentId: "main" }),
     identities: [key, sessionId],
     run: async () => {
@@ -291,13 +383,13 @@ it("uses one worker owner read through cleanup and refuses committed changes bef
 });
 
 it("exempts its own cleanup fence while preserving new work admission", async () => {
-  mocks.isSessionLifecycleMutationActive.mockReturnValue(true);
+  mocks.isSessionMutationActive.mockReturnValue(true);
   await policy.withOwnerCleanup(cleanupRecord, async (withOwnerMutation) => {
     expectState("active");
     await withOwnerMutation(async () => {
       expectState("retired");
       expectState("active", `${key}:other`);
-      mocks.isSessionWorkAdmissionActive.mockReturnValue(true);
+      mocks.isSessionControllerWorkActive.mockReturnValue(true);
       expectState("active");
     });
   });
@@ -308,24 +400,6 @@ it("defers an owner that became active after the census", async () => {
   expect(census.readOwnerState?.("session", key)).toBe("retired");
   ownerEntry({ sessionId: key, updatedAt: Date.now() });
   await expectCleanupState("active");
-});
-
-it("classifies recent, idle, archived and missing owners through the async census", async () => {
-  const now = Date.now();
-  const entries = new Map<string, ResolvedSessionEntryStoreTarget>([
-    ["live", target("live", { sessionId: "live", updatedAt: now - 1_000 })],
-    ["idle", target("idle", { sessionId: "idle", updatedAt: now - IDLE_GC_MS - 1 })],
-    ["archived", target("archived", { sessionId: "archived", updatedAt: now, archivedAt: now })],
-    ["missing", { ...target("missing"), entry: undefined }],
-  ]);
-  readOwners.mockResolvedValue(entries);
-  const census = await policy.prepareOwners(
-    Array.from(entries.keys(), (ownerId) => ({ ...cleanupRecord, ownerId })),
-  );
-  expect(
-    ["live", "idle", "archived", "missing"].map((id) => census.readOwnerState?.("session", id)),
-  ).toEqual(["active", "idle", "retired", "retired"]);
-  expect(census.readOwnerState?.("manual", "missing")).toBe("other");
 });
 
 it.each([

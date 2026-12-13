@@ -1,5 +1,9 @@
-import { createHash } from "node:crypto";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  messageTaintsTurn,
+  withAssistantTurnTaint,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readCodexAsyncQuestions } from "./async-questions.js";
 import type { AttemptSettlementWarning } from "./attempt-terminal.js";
@@ -24,7 +28,7 @@ export function buildCodexMirrorDedupeIdentity(message: MirroredAgentMessage): s
   // Untagged callers dedupe role/content within their idempotency scope.
   // Volatile metadata must not change that identity on a reordered retry.
   const payload = JSON.stringify({ role: message.role, content: message.content });
-  return `${message.role}:${createHash("sha256").update(payload).digest("hex").slice(0, 16)}`;
+  return `${message.role}:${sha256Hex(payload).slice(0, 16)}`;
 }
 
 export function buildCodexMirrorIdempotencyKey(scope: string, identity: string): string {
@@ -44,12 +48,8 @@ export function applyCodexTranscriptTaint(
     state.tainted = false;
     return message;
   }
-  const existing = CODEX_META_KEY in message ? message[CODEX_META_KEY] : undefined;
-  const metadata = asOptionalRecord(existing);
-  state.tainted ||= metadata?.turnTainted === true || metadata?.resultContentSource === "network";
-  return message.role === "assistant" && state.tainted
-    ? ({ ...message, __openclaw: { ...metadata, turnTainted: true } } as AgentMessage) // SAFETY: Only provider metadata changes.
-    : message;
+  state.tainted ||= messageTaintsTurn(message);
+  return message.role === "assistant" ? withAssistantTurnTaint(message, state.tainted) : message;
 }
 
 export function attachCodexMirrorAttestation(
@@ -89,11 +89,6 @@ export function attachCodexMirrorRunId<T extends AgentMessage>(
   } as T; // SAFETY: AgentMessage variants permit provider metadata at runtime; preserve T.
 }
 
-export function hasCodexMirrorOrigin(message: AgentMessage): boolean {
-  const meta = CODEX_META_KEY in message ? message[CODEX_META_KEY] : undefined;
-  return asOptionalRecord(meta)?.[MIRROR_ORIGIN_META_KEY] === CODEX_APP_SERVER_MIRROR_ORIGIN;
-}
-
 export function readCodexMirrorSourceFingerprint(message: AgentMessage): string | undefined {
   const meta = CODEX_META_KEY in message ? message[CODEX_META_KEY] : undefined;
   const value = asOptionalRecord(meta)?.[MIRROR_SOURCE_FINGERPRINT_META_KEY];
@@ -121,8 +116,5 @@ export function serializeCodexMirrorSourceEvidence(message: AgentMessage): strin
 }
 
 export function fingerprintCodexMirrorSourceMessage(message: MirroredAgentMessage): string {
-  return createHash("sha256")
-    .update(serializeCodexMirrorSourceEvidence(message))
-    .digest("hex")
-    .slice(0, 32);
+  return sha256Hex(serializeCodexMirrorSourceEvidence(message)).slice(0, 32);
 }

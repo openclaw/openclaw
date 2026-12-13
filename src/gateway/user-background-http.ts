@@ -31,7 +31,10 @@ export async function handleUserBackgroundHttpRequest(
       return true;
     }
     res.setHeader("Access-Control-Allow-Methods", "GET, HEAD");
-    res.setHeader("Access-Control-Allow-Headers", "Authorization");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Authorization, X-OpenClaw-Gateway-Authorization",
+    );
     res.setHeader("Access-Control-Max-Age", "600");
     res.writeHead(204);
     res.end();
@@ -56,22 +59,18 @@ export async function handleUserBackgroundHttpRequest(
   setControlUiImageCorsHeaders(req, res, options.getRuntimeConfig?.() ?? getRuntimeConfig());
   const profileId = auth.authenticatedUserProfile?.profileId;
   if (!profileId || !parsed.assetId) {
-    auth.assertCurrent();
     sendJson(res, 404, { error: { type: "not_found" } });
     return true;
   }
   for (;;) {
     const prepared = await getUserBackgroundImage(profileId, parsed.assetId, {
-      assertCurrent: auth.assertCurrent,
       includeBytes: req.method !== "HEAD",
     });
-    await auth.revalidate();
-    // Credential verification may yield while the image is replaced or removed.
+    // The image may be replaced or removed while the read yields.
     if (!prepared.isCurrent()) {
       continue;
     }
     setControlUiImageCorsHeaders(req, res, options.getRuntimeConfig?.() ?? getRuntimeConfig());
-    auth.assertCurrent();
     const image = prepared.image;
     if (prepared.byteLength === undefined) {
       sendJson(res, 404, { error: { type: "not_found" } });

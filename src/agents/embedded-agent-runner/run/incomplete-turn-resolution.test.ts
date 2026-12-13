@@ -10,7 +10,64 @@ import {
 } from "./incomplete-turn-resolution.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
+function payloadText(attempt: EmbeddedRunAttemptResult, payloadCount = 0) {
+  return resolveIncompleteTurnPayloadText({
+    payloadCount,
+    aborted: false,
+    externalAbort: false,
+    timedOut: false,
+    attempt,
+  });
+}
+
+function refusalAttempt(provider: string, replaySafe: boolean) {
+  const assistant = buildEmbeddedRunnerAssistant({
+    provider,
+    stopReason: "error",
+    diagnostics: [
+      { type: "provider_refusal", timestamp: 0, details: { provider, category: "cyber" } },
+    ],
+  });
+  return makeEmbeddedRunnerAttempt({
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    replayMetadata: { hadPotentialSideEffects: !replaySafe, replaySafe },
+  });
+}
+
 describe("incomplete-turn terminal metadata", () => {
+  it.each(["length", "visible", "tool"] as const)(
+    "does not replace the existing %s outcome with a hidden-reasoning notice",
+    (kind) => {
+      const assistant = buildEmbeddedRunnerAssistant({
+        stopReason: kind === "length" ? "length" : "stop",
+        content:
+          kind === "visible"
+            ? [{ type: "text", text: "Hi." }]
+            : kind === "tool"
+              ? [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }]
+              : [],
+        diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+      });
+      const text = payloadText(
+        makeEmbeddedRunnerAttempt({
+          currentAttemptAssistant: assistant,
+          lastAssistant: assistant,
+        }),
+        kind === "visible" ? 1 : 0,
+      );
+      if (kind === "length") {
+        expect(text).toBe(
+          "⚠️ The model reached its output token limit before generating an answer. Please try again.",
+        );
+      } else if (kind === "visible") {
+        expect(text).toBeNull();
+      } else {
+        expect(text ?? "").not.toContain("returned only reasoning");
+      }
+    },
+  );
+
   it("accepts a completed speech-only answer with provider reasoning", () => {
     const assistant = buildEmbeddedRunnerAssistant({
       content: [
@@ -25,72 +82,65 @@ describe("incomplete-turn terminal metadata", () => {
       currentAttemptCompletedAssistant: assistant,
     });
 
-    expect(
-      resolveIncompleteTurnPayloadText({
-        payloadCount: 1,
-        aborted: false,
-        externalAbort: false,
-        timedOut: false,
-        attempt,
-      }),
-    ).toBeNull();
+    expect(payloadText(attempt, 1)).toBeNull();
   });
 
-  it("keeps the side-effect warning when the terminal error is a provider refusal", () => {
+  it("keeps the tool-effects warning with reasoning-disabled configuration advice", () => {
     const assistant = buildEmbeddedRunnerAssistant({
-      provider: "anthropic",
+      provider: "local",
+      model: "proof-model",
       stopReason: "error",
-      diagnostics: [
-        {
-          type: "provider_refusal",
-          timestamp: 0,
-          details: { provider: "anthropic", category: "cyber" },
-        },
-      ],
+      errorCode: "reasoning_disabled",
+      content: [],
+      diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
     });
     const attempt = makeEmbeddedRunnerAttempt({
-      lastAssistant: assistant,
       currentAttemptAssistant: assistant,
+      lastAssistant: assistant,
+      toolMetas: [{ toolName: "write" }],
       replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
     });
 
-    expect(
-      resolveIncompleteTurnPayloadText({
-        payloadCount: 0,
-        aborted: false,
-        externalAbort: false,
-        timedOut: false,
-        attempt,
-      }),
-    ).toBe(
-      "No answer was returned. Ask again if you still need one. Note: some tool actions may have already been executed — please verify before retrying.",
+    expect(payloadText(attempt)).toBe(
+      "local/proof-model returned only reasoning while configured reasoning: false. " +
+        "Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model. " +
+        "Note: some tool actions may have already been executed — please verify before retrying.",
     );
   });
 
-  it("keeps an explicitly replay-safe structured provider refusal replayable", () => {
+  it("keeps the side-effect warning when the terminal error is a provider refusal", () => {
+    const attempt = refusalAttempt("anthropic", false);
+
+    expect(payloadText(attempt)).toBe(
+      "The provider refused this request (category: cyber). Revise the request and try again. Note: some tool actions may have already been executed — please verify before retrying.",
+    );
+  });
+
+  it("explains a code-only Responses policy stop after tools have run", () => {
     const assistant = buildEmbeddedRunnerAssistant({
       provider: "openai",
+      api: "openai-responses",
       stopReason: "error",
-      diagnostics: [
-        {
-          type: "provider_refusal",
-          timestamp: 0,
-          details: { provider: "openai", category: "cyber" },
-        },
-      ],
+      errorCode: "cyber_policy",
+      errorType: "invalid_request",
+      errorMessage: "Synthetic private provider diagnostic.",
     });
     const attempt = makeEmbeddedRunnerAttempt({
-      lastAssistant: assistant,
       currentAttemptAssistant: assistant,
-      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+      lastAssistant: assistant,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
     });
-    const incompleteTurnText = resolveIncompleteTurnPayloadText({
-      payloadCount: 0,
-      aborted: false,
-      externalAbort: false,
-      timedOut: false,
-      attempt,
-    });
+    const notice = payloadText(attempt);
+
+    expect(notice).toBe(
+      "The provider stopped this reply under its cybersecurity policy. Check any tool results first.",
+    );
+    expect(resolveReplayInvalidFlag({ attempt, incompleteTurnText: notice })).toBe(true);
+  });
+
+  it("keeps an explicitly replay-safe structured provider refusal replayable", () => {
+    const attempt = refusalAttempt("openai", true);
+    const incompleteTurnText = payloadText(attempt);
 
     expect(incompleteTurnText).toContain("provider refused this request");
     expect(resolveReplayInvalidFlag({ attempt, incompleteTurnText })).toBe(false);
@@ -106,15 +156,7 @@ describe("incomplete-turn terminal metadata", () => {
       currentAttemptCompletedAssistant: assistant,
     });
 
-    expect(
-      resolveIncompleteTurnPayloadText({
-        payloadCount: 1,
-        aborted: false,
-        externalAbort: false,
-        timedOut: false,
-        attempt,
-      }),
-    ).toBe(
+    expect(payloadText(attempt, 1)).toBe(
       "No answer was returned. Ask again if you still need one. Note: some tool actions may have already been executed — please verify before retrying.",
     );
   });
@@ -130,15 +172,7 @@ describe("incomplete-turn terminal metadata", () => {
         } as unknown as EmbeddedRunAttemptResult["messagesSnapshot"][number],
       ],
     });
-    expect(
-      resolveIncompleteTurnPayloadText({
-        payloadCount: 0,
-        aborted: false,
-        externalAbort: false,
-        timedOut: false,
-        attempt,
-      }),
-    ).not.toBeNull();
+    expect(payloadText(attempt)).not.toBeNull();
   });
 
   it("marks compaction-timeout retries as paused and replay-invalid", () => {
@@ -159,67 +193,51 @@ describe("incomplete-turn terminal metadata", () => {
 });
 
 describe("tool-authored source replies", () => {
-  // A `canDeliverSourceReply` tool wrote the final answer; the host delivers it, so a
-  // tool-use stop with no post-tool assistant text is not an incomplete turn.
-  it("does not let an earlier authored reply complete an unfinished later input", () => {
-    const assistant = buildEmbeddedRunnerAssistant({
-      stopReason: "toolUse",
-      content: [{ type: "toolCall", id: "later-call", name: "read", arguments: {} }],
-    });
-    const result = resolveIncompleteTurnPayloadText({
-      payloadCount: 1,
-      aborted: false,
-      externalAbort: false,
-      timedOut: false,
-      attempt: makeEmbeddedRunnerAttempt({
-        lastAssistant: assistant,
-        sourceReplyDeliveryState: "missing",
-        messagingToolSourceReplyPayloads: [
+  it.each([
+    [
+      "earlier-call",
+      "later-call",
+      "read",
+      "Earlier answer.",
+      undefined,
+      "No answer was returned. Ask again if you still need one.",
+    ],
+    [
+      "tool_1",
+      "tool_1",
+      "order_status",
+      "Pedido SO1 creado.",
+      [{ toolName: "order_status", meta: "orderId=SO1" }],
+      null,
+    ],
+  ] as const)(
+    "only completes the owning tool-use turn (%s / %s)",
+    (replyId, callId, name, text, toolMetas, expected) => {
+      const assistant = buildEmbeddedRunnerAssistant({
+        stopReason: "toolUse",
+        content: [
           {
-            text: "Earlier answer.",
-            sourceReplyFinal: true,
-            toolAuthored: true,
-            toolAuthoredForToolCallId: "earlier-call",
+            type: "toolCall",
+            id: callId,
+            name,
+            arguments: name === "order_status" ? { orderId: "SO1" } : {},
           },
         ],
-      }),
-    });
-    expect(result).toBe("No answer was returned. Ask again if you still need one.");
-  });
-
-  it("treats a final tool-authored source reply as a complete tool-use turn", () => {
-    expect(
-      resolveIncompleteTurnPayloadText({
-        payloadCount: 1,
-        aborted: false,
-        externalAbort: false,
-        timedOut: false,
-        attempt: makeEmbeddedRunnerAttempt({
-          assistantTexts: [],
-          toolMetas: [{ toolName: "order_status", meta: "orderId=SO1" }],
-          // A live run starts with no source reply delivered yet.
-          sourceReplyDeliveryState: "missing",
-          messagingToolSourceReplyPayloads: [
-            {
-              text: "Pedido SO1 creado.",
-              sourceReplyFinal: true,
-              toolAuthored: true,
-              toolAuthoredForToolCallId: "tool_1",
-            },
-          ],
-          lastAssistant: buildEmbeddedRunnerAssistant({
-            stopReason: "toolUse",
-            content: [
-              {
-                type: "toolCall",
-                id: "tool_1",
-                name: "order_status",
-                arguments: { orderId: "SO1" },
-              },
-            ],
-          }),
-        }),
-      }),
-    ).toBeNull();
-  });
+      });
+      const attempt = makeEmbeddedRunnerAttempt({
+        lastAssistant: assistant,
+        sourceReplyDeliveryState: "missing",
+        ...(toolMetas ? { assistantTexts: [], toolMetas: [...toolMetas] } : {}),
+        messagingToolSourceReplyPayloads: [
+          {
+            text,
+            sourceReplyFinal: true,
+            toolAuthored: true,
+            toolAuthoredForToolCallId: replyId,
+          },
+        ],
+      });
+      expect(payloadText(attempt, 1)).toBe(expected);
+    },
+  );
 });

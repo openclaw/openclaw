@@ -28,25 +28,6 @@ export type ProviderModelPickerEntry = {
   hint?: string;
 };
 
-type ProviderWizardProvidersResolver = (params: {
-  config?: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
-  providerRefs?: readonly string[];
-}) => ProviderPlugin[];
-
-let providerWizardProvidersResolverForTest: ProviderWizardProvidersResolver | undefined;
-
-export function setProviderWizardProvidersResolverForTest(
-  resolver: ProviderWizardProvidersResolver | undefined,
-): () => void {
-  const previous = providerWizardProvidersResolverForTest;
-  providerWizardProvidersResolverForTest = resolver;
-  return () => {
-    providerWizardProvidersResolverForTest = previous;
-  };
-}
-
 function resolveMethodById(
   provider: ProviderPlugin,
   methodId?: string,
@@ -66,9 +47,6 @@ function resolveProviderWizardProviders(params: {
   env?: NodeJS.ProcessEnv;
   providerRefs?: readonly string[];
 }): ProviderPlugin[] {
-  if (providerWizardProvidersResolverForTest) {
-    return providerWizardProvidersResolverForTest(params);
-  }
   return resolvePluginProvidersCore({
     config: params.config,
     workspaceDir: params.workspaceDir,
@@ -229,6 +207,7 @@ export function resolveProviderPluginChoiceCore(params: {
 
 export async function runProviderModelSelectedHookCore(params: {
   config: OpenClawConfig;
+  configBeforeSetup?: OpenClawConfig;
   model: string;
   prompter: WizardPrompter;
   agentDir?: string;
@@ -276,6 +255,11 @@ export async function runProviderModelSelectedHookCore(params: {
 
   await provider.onModelSelected({
     config: params.config,
+    ...(params.configBeforeSetup && {
+      modelIdsBeforeSetup: Object.entries(params.configBeforeSetup.models?.providers ?? {})
+        .filter(([id]) => normalizeProviderId(id) === selectedProviderId)
+        .flatMap(([, previous]) => previous.models?.map((row) => row.id) ?? []),
+    }),
     model: params.model,
     prompter: params.prompter,
     agentDir: params.agentDir,

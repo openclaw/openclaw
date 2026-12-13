@@ -9,10 +9,12 @@ import {
 } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
-import { subscribeBrowserHttpFailures } from "../../app/browser-http.ts";
+import { bindBrowserHttpFailures } from "../../app/browser-http.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import type * as SettingsDistributionModule from "../../plugins/control-ui-settings-distribution.ts";
+import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
@@ -20,6 +22,15 @@ import {
   createChannelSettingsPresentation,
 } from "./channel-settings-presentation.tsx";
 import { createChannelsViewProps } from "./view.test-support.ts";
+
+vi.mock("../../plugins/control-ui-settings-distribution.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof SettingsDistributionModule>()),
+  controlUiSettingsDistributions: [
+    {
+      settingsViews: [{ section: "channels", panel: "detail", channelId: "profile-fixture" }],
+    },
+  ],
+}));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -76,24 +87,21 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
       clients.push(client);
       return client;
     };
-    const snapshot: ApplicationGatewaySnapshot = {
+    const snapshot: ApplicationGatewaySnapshot = createApplicationGatewaySnapshot({
       client: createClient(),
       phase: "connected",
-      offlineStable: false,
-      canvasPluginSurfaceUrl: null,
       hello: {
         type: "hello-ok",
         protocol: 3,
         auth: { role: "operator", scopes, deviceToken: "fixture-device-token" },
       },
-      assistantAgentId: null,
       sessionKey: "main",
-      lastError: null,
-      lastErrorCode: null,
-    };
+    });
     const listeners = new Set<(next: ApplicationGatewaySnapshot) => void>();
     const retained = createDeferred<ControlUiChannelSettingsContext>();
+    const channels = {};
     const application = {
+      router: { getState: () => ({ location: new URL(origin) }) },
       gateway: {
         snapshot,
         connection: { token: "fixture-saved-token", password: "" },
@@ -102,7 +110,7 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
           return () => listeners.delete(listener);
         },
       },
-      channels: {},
+      acquireChannels: () => channels,
       runtimeConfig: {},
       plugins: {
         async loadSettingsView(_placement: unknown, mountSignal: AbortSignal) {
@@ -174,26 +182,23 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
 }
 
 it.for([200, 401])(
-  "sends admitted HTTP requests with credential fallback after %s",
+  "sends an admitted HTTP write once when the response is %s",
   async (status, { signal }) => {
     const f = await transportFixture(["operator.admin"], status, signal);
     try {
       await expect(f.request()).resolves.toMatchObject({
-        ok: true,
-        status: 200,
+        ok: status === 200,
+        status,
         data: { marker: "server-response" },
       });
-      expect(f.arrivals).toEqual(
-        (status === 401
-          ? ["fixture-device-token", "fixture-saved-token"]
-          : ["fixture-device-token"]
-        ).map((token) => ({
+      expect(f.arrivals).toEqual([
+        {
           method: "PUT",
           path: "/api/channels/profile-fixture/main%2Faccount/profile",
-          authorization: `Bearer ${token}`,
+          authorization: "Bearer fixture-device-token",
           body: JSON.stringify({ name: "Example" }),
-        })),
-      );
+        },
+      ]);
       expect(f.errors).toEqual([]);
     } finally {
       await f.close();
@@ -250,7 +255,7 @@ it.for(["admin", "client", "presentation"] as const)(
   "rejects credential retry and retained HTTP dispatch after %s retirement",
   async (cause, { signal }) => {
     const f = await transportFixture(["operator.admin"], 401, signal);
-    const stop = subscribeBrowserHttpFailures(() => f.retire(cause));
+    const stop = bindBrowserHttpFailures(() => f.retire(cause));
     try {
       await expect(f.request()).rejects.toThrow();
       await expect(f.request()).rejects.toThrow();

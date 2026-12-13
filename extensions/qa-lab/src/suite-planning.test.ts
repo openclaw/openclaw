@@ -1,5 +1,4 @@
-import { lstat, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
-import os from "node:os";
+import { lstat, mkdir, symlink } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readQaScenarioById } from "./scenario-catalog.js";
@@ -7,10 +6,7 @@ import { requireFlowScenario } from "./scenario-catalog.test-utils.js";
 import {
   applyQaSuiteGatewayConfigPatches,
   collectQaSuiteGatewayConfigPatches,
-  collectQaSuiteGatewayRuntimeOptions,
-  collectQaSuitePluginIds,
   collectQaSuiteTransportPolicy,
-  normalizeQaSuiteScenarioChannel,
   resolveQaSuiteScenarioChannel,
   resolveQaSuiteScenarioChannels,
   resolveQaSuiteOutputDir,
@@ -19,16 +15,10 @@ import {
   shouldUseIsolatedQaSuiteScenarioWorkers,
 } from "./suite-planning.js";
 import { makeQaSuiteTestScenario as makeScenario } from "./suite-test-helpers.js";
+import { createTempDirHarness } from "./temp-dir.test-helper.js";
 
-const roots: string[] = [];
-async function makeRoot(prefix: string) {
-  const root = await mkdtemp(path.join(os.tmpdir(), prefix));
-  roots.push(root);
-  return root;
-}
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
+const { makeTempDir: makeRoot, cleanup } = createTempDirHarness();
+afterEach(cleanup);
 
 type Scenario = ReturnType<typeof makeScenario>;
 const channelParams = (scenarios: Scenario[], explicitChannel?: string) => ({
@@ -48,11 +38,6 @@ const selectMock = (scenarios: Scenario[], scenarioIds: string[]) =>
   selectQaFlowSuiteScenarios({ ...mockLane, scenarios, scenarioIds });
 
 describe("qa suite planning helpers", () => {
-  it("normalizes blank scenario channels as unpinned", () => {
-    const scenarios = ["   ", " Matrix "].map((channel) => makeScenario("channel", { channel }));
-    expect(scenarios.map(normalizeQaSuiteScenarioChannel)).toEqual([undefined, "matrix"]);
-  });
-
   it("keeps programmatic suite output dirs within the repo root", async () => {
     const repoRoot = await makeRoot("qa-suite-existing-root-");
     const outputDir = path.join(repoRoot, ".artifacts", "qa-e2e", "custom");
@@ -146,30 +131,15 @@ describe("qa suite planning helpers", () => {
   });
 
   it("isolates and collects scenario-declared transport policy", () => {
-    const scenario = makeScenario("sender-policy", {
-      transportPolicy: {
-        directMessageOnly: true,
-        requireGroupMention: true,
-        senderAllowlist: ["driver"],
-      },
-    });
+    const transportPolicy = {
+      directMessageOnly: true as const,
+      requireGroupMention: true as const,
+      senderAllowlist: ["driver"],
+    };
+    const scenario = makeScenario("sender-policy", { transportPolicy });
 
     expect(scenarioRequiresIsolatedQaSuiteWorker(scenario)).toBe(true);
-    expect(collectQaSuiteTransportPolicy([scenario])).toEqual({
-      directMessageOnly: true,
-      requireGroupMention: true,
-      senderAllowlist: ["driver"],
-    });
-  });
-
-  it("collects unique scenario-declared bundled plugins in encounter order", () => {
-    const scenarios = [
-      makeScenario("generic", { plugins: ["active-memory", "memory-wiki"] }),
-      makeScenario("other", { plugins: ["memory-wiki", "openai"] }),
-      makeScenario("plain"),
-    ];
-
-    expect(collectQaSuitePluginIds(scenarios)).toEqual(["active-memory", "memory-wiki", "openai"]);
+    expect(collectQaSuiteTransportPolicy([scenario])).toEqual(transportPolicy);
   });
 
   it("ignores prototype-mutating keys in scenario startup config patches", () => {
@@ -204,23 +174,6 @@ describe("qa suite planning helpers", () => {
     expect(
       applyPatches([readQaScenarioById("whatsapp-access-control-dm-open")], {}, "whatsapp-alt"),
     ).toEqual({ channels: { whatsapp: { accounts } } });
-  });
-
-  it("collects gateway runtime options across selected scenarios", () => {
-    const scenarios = [
-      makeScenario("plain"),
-      ...[
-        { forwardHostHome: true },
-        { preserveDebugArtifacts: true },
-        { allowUnhealthyStartup: true },
-      ].map((gatewayRuntime, index) => makeScenario(String(index), { gatewayRuntime })),
-    ];
-
-    expect(collectQaSuiteGatewayRuntimeOptions(scenarios)).toEqual({
-      allowUnhealthyStartup: true,
-      forwardHostHome: true,
-      preserveDebugArtifacts: true,
-    });
   });
 
   it.each([

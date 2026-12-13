@@ -13,6 +13,7 @@ import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { renderComposerFixture } from "./chat-composer.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -25,18 +26,18 @@ import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import {
   consumePaneSessionHandoff,
-  focusChatComposerFromPrintableKeydown,
+  focusChatComposerFromKeydown,
   preparePaneSessionHandoff,
 } from "./chat-pane-shared.ts";
 import {
-  createGatewayBrowserClientFixture,
-  createSessionCapabilityFixture,
   createTestChatPane,
   createPaneTestHost,
   connectPaneTestView,
   type TestChatPane,
 } from "./chat-pane.test-support.ts";
+import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
 import {
@@ -92,80 +93,76 @@ describe("chat pane retained presentation lifecycle", () => {
     },
   );
 
-  it("hands native drafts and typing to the focused region without changing the work session", async () => {
+  it("shows model fallback only in full chat, not in the Home dock", async () => {
+    const key = "agent:main:main";
+    const fixture = createMountedPanes([{ key, agentId: "main", kind: "direct", updatedAt: 1 }]);
+    const page = fixture.mount(key);
+    const dock = fixture.mount(key);
+    dock.inputRegion = "dock";
+    await Promise.all([page.updateComplete, dock.updateComplete]);
+    for (const pane of [page, dock]) {
+      pane.state.fallbackStatus = {
+        selected: "example/primary",
+        active: "example/backup",
+        attempts: [],
+        occurredAt: Date.now(),
+      };
+    }
+    await Promise.all([page.updateComplete, dock.updateComplete]);
+    expect(page.element.querySelector(".compaction-indicator--fallback")).not.toBeNull();
+    expect(dock.element.querySelector(".agent-chat__composer-shell")).not.toBeNull();
+    expect(dock.element.querySelector(".compaction-indicator--fallback")).toBeNull();
+  });
+
+  it("hands native drafts and typing to the focused region without changing the work session", async ({
+    onTestFinished,
+  }) => {
     vi.stubGlobal("localStorage", createStorageMock());
-    const client = { request: vi.fn(async () => ({})) } as unknown as GatewayBrowserClient;
-    const page = createTestChatPane({
-      client,
-      sessions: createSessionCapabilityFixture(),
-    });
-    const dock = createTestChatPane({
-      client,
-      sessions: createSessionCapabilityFixture(),
-    });
+    const work = "agent:work:task";
+    const home = "agent:main:main";
+    patchSettings({ sessionKey: work, lastActiveSessionKey: work });
+    const { context, mount } = createMountedPanes([
+      { key: work, agentId: "work", kind: "direct", updatedAt: 1 },
+      { key: home, agentId: "main", kind: "direct", updatedAt: 1 },
+    ]);
     const listeners = new Set<(draft: string) => void>();
-    page.pane.context.nativeChatDrafts.subscribe = (listener) => {
+    context.nativeChatDrafts.subscribe = (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     };
-    dock.pane.context = page.pane.context;
-    const panes = [page, dock].map(({ pane, state }, index) => {
-      const mounted = pane as TestChatPane & {
-        inputRegion: "page" | "dock";
-      };
-      mounted.inputRegion = index === 0 ? "page" : "dock";
-      mounted.sessionKey = index === 0 ? "agent:work:task" : "agent:main:main";
-      state.sessionKey = mounted.sessionKey;
-      state.settings = {
-        sessionKey: "agent:work:task",
-        lastActiveSessionKey: "agent:work:task",
-      } as ChatPageHost["settings"];
-      state.handleChatDraftChange = vi.fn();
-      state.loadAssistantIdentity = vi.fn(async () => undefined);
-      mounted.render = () => ({
-        layout: null,
-        capabilityDialogs: undefined,
-        providerReviewSource: undefined,
-      });
-      mounted.active = true;
-      const composer = document.createElement("div");
-      composer.className = "agent-chat__composer-combobox";
-      const textarea = composer.appendChild(document.createElement("textarea"));
-      mounted.append(composer);
-      const focus = vi.spyOn(textarea, "focus");
-      connectPaneTestView(mounted);
-      return { mounted, focus, state };
-    });
-    try {
-      await Promise.all(panes.map(({ mounted }) => mounted.updateComplete));
-      const owner = chatInputOwnerForContext(page.pane.context);
-      for (const region of ["dock", "page"] as const) {
-        owner.claim(region);
-        expect(listeners.size).toBe(1);
-        for (const listener of listeners) {
-          listener(region);
-        }
-        const key = new KeyboardEvent("keydown", { key: "x", cancelable: true });
-        for (const { mounted } of panes) {
-          mounted.handleDocumentKeydown(key);
-        }
-      }
-      expect(page.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("page", []);
-      expect(dock.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("dock", []);
-      for (const { focus } of panes) {
-        expect(focus).toHaveBeenCalledOnce();
-      }
-      expect(page.pane.context.gateway.setSessionKey).not.toHaveBeenCalled();
-      expect(page.pane.context.agentSelection.state.selectedId).toBe("main");
-    } finally {
-      for (const { mounted } of panes) {
-        mounted.active = false;
-        Object.defineProperty(mounted, "isConnected", { configurable: true, value: false });
-        mounted.disconnectedCallback();
-      }
-      vi.unstubAllGlobals();
+    const page = mount(work, "work");
+    const dock = mount(home);
+    dock.inputRegion = "dock";
+    page.active = true;
+    dock.active = true;
+    await Promise.all([page.updateComplete, dock.updateComplete]);
+    const panes = [page, dock];
+    onTestFinished(() => {
       vi.restoreAllMocks();
+    });
+    const focuses = panes.map((pane) => {
+      vi.spyOn(pane.state, "handleChatDraftChange");
+      return vi.spyOn(getChatComposerState(pane.presentationId).composerTextarea!, "focus");
+    });
+    const owner = chatInputOwnerForContext(context);
+    for (const region of ["dock", "page"] as const) {
+      owner.claim(region);
+      expect(listeners.size).toBe(1);
+      for (const listener of listeners) {
+        listener(region);
+      }
+      const key = new KeyboardEvent("keydown", { key: "x", cancelable: true });
+      for (const pane of panes) {
+        pane.handleDocumentKeydown(key);
+      }
     }
+    expect(page.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("page", []);
+    expect(dock.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("dock", []);
+    for (const focus of focuses) {
+      expect(focus).toHaveBeenCalledOnce();
+    }
+    expect(context.gateway.setSessionKey).not.toHaveBeenCalled();
+    expect(context.agentSelection.state.selectedId).toBe("main");
   });
 
   it("restores draft attachments and memory fallbacks after LRU eviction", () => {
@@ -319,6 +316,9 @@ describe("chat pane retained presentation lifecycle", () => {
         pane.presented = false;
         pane.presented = true;
       }
+      // Committed hide releases the old presentation reader. The adopted send
+      // joins its successor, so wait for that admission rather than the retired load.
+      const resumed = getChatHistoryLoadState(state);
       if (outcome === "history failure") {
         history.reject(new Error("Catalog transcript unavailable"));
       } else {
@@ -334,6 +334,9 @@ describe("chat pane retained presentation lifecycle", () => {
         });
       }
       await loaded;
+      if (resumed.phase === "in-flight") {
+        await resumed.promise;
+      }
       await Promise.resolve();
 
       if (outcome === "ready") {
@@ -359,7 +362,9 @@ describe("chat pane retained presentation lifecycle", () => {
           });
         }
       }
-      expect(request.mock.calls.filter(([method]) => method === "chat.startup")).toHaveLength(1);
+      expect(request.mock.calls.filter(([method]) => method === "chat.startup")).toHaveLength(
+        outcome === "hide and return" ? 3 : 2,
+      );
     },
   );
 
@@ -406,7 +411,7 @@ describe("chat pane retained presentation lifecycle", () => {
     const focus = vi.spyOn(textarea, "focus");
     const target = activePane.appendChild(document.createElement("main"));
     target.addEventListener("keydown", (event) =>
-      focusChatComposerFromPrintableKeydown(activePane, event),
+      focusChatComposerFromKeydown(activePane, event, textarea),
     );
     const retainedPane = app.appendChild(document.createElement("div"));
     retainedPane.setAttribute("inert", "");
@@ -452,6 +457,10 @@ describe("chat pane retained presentation lifecycle", () => {
       try {
         await pane.updateComplete;
         await vi.dynamicImportSettled();
+        for (let frame = 0; frame < 2; frame += 1) {
+          vi.advanceTimersToNextFrame();
+          flush();
+        }
         const state = pane.state;
         const stop = vi.fn();
         const release = vi.fn();
@@ -536,11 +545,13 @@ describe("chat pane retained presentation lifecycle", () => {
       pane.chatState.attach(state);
       pane.active = true;
 
-      openSessionWorkspaceFile(state, { path: "README.md" });
-      expect(getFile).toHaveBeenCalledExactlyOnceWith(state.sessionKey, "README.md", {
-        agentId: "main",
-      });
+      const opening = openSessionWorkspaceFile(state, { path: "README.md" });
       expect(isSidebarSlotVisible(state.sidebarLayout, "workspace")).toBe(true);
+      await vi.waitFor(() =>
+        expect(getFile).toHaveBeenCalledExactlyOnceWith(state.sessionKey, "README.md", {
+          agentId: "main",
+        }),
+      );
 
       if (retirement === "hidden") {
         pane.presented = false;
@@ -562,13 +573,41 @@ describe("chat pane retained presentation lifecycle", () => {
           content: "This retired preview must not return.",
         },
       });
-      await file.promise;
+      await opening;
 
       expect(state.sidebarContent).toBeNull();
       expect(state.sessionWorkspaceState?.previews).toEqual([]);
       expect(state.sessionWorkspaceState?.activePreviewId).toBeNull();
     },
   );
+
+  it("cancels an unadmitted new session when navigation hides its pane", async () => {
+    const issued = createDeferred<AbortSignal>();
+    const create = vi.fn((_params: unknown, options?: { signal?: AbortSignal }) => {
+      const signal = options?.signal;
+      if (!signal) {
+        throw new Error("creation needs its pane cancellation signal");
+      }
+      issued.resolve(signal);
+      return new Promise<null>((resolve) => {
+        signal.addEventListener("abort", () => resolve(null), { once: true });
+      });
+    });
+    const { pane, state } = createTestChatPane({
+      client: {} as GatewayBrowserClient,
+      sessions: createSessionCapabilityFixture({ create }),
+    });
+    advertiseSessionCreate(pane);
+    const navigate = vi.fn();
+    pane.onPaneSessionChange = navigate;
+    const creation = pane.createSession();
+    const signal = await issued.promise;
+    pane.presented = false;
+    expect(signal.aborted).toBe(true);
+    await expect(creation).resolves.toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(state.chatError).toBeNull();
+  });
 
   it.each([false, true])(
     "stages a created-session draft only when its pane accepts navigation (%s)",

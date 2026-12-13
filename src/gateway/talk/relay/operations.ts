@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { formatErrorMessage as formatError } from "../../../infra/errors.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
+import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import {
-  controlRealtimeVoiceAgentRun,
+  controlTalkAgentRun,
   type RealtimeVoiceAgentControlResult,
 } from "../../../talk/agent-run-control.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
@@ -14,6 +16,7 @@ import type {
 } from "../../../talk/provider-types.js";
 import { resolveRealtimeVoiceBargeIn } from "../../../talk/realtime-session-policy.js";
 import { abortChatRunById } from "../../chat-abort.js";
+import { createTalkRunCancel } from "../realtime-run-control.js";
 import { decodeTalkRelayAudioBase64 } from "../relay-audio-base64.js";
 import {
   closeTalkRelaySessionsForConnection,
@@ -23,7 +26,6 @@ import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "../session-registry.js";
 import {
   cancelTalkVoiceSessionChange,
-  isTalkVoiceSessionReplacing,
   registerTalkVoiceSession,
   unregisterTalkVoiceSession,
 } from "../voice-selection.js";
@@ -66,7 +68,7 @@ export function adoptTalkRealtimeRelaySession(
     "voiceSessionId" | "connId" | "sessionTarget"
   >,
 ): void {
-  session.cleanupTimer.unref?.();
+  session.cleanupTimer.unref();
   relaySessions.set(session.id, session);
   registerTalkConnectionCleanup(session.connId, "realtime-relay", () =>
     closeTalkRealtimeRelaySessionsForConnection(session.connId),
@@ -84,13 +86,13 @@ export function adoptTalkRealtimeRelaySession(
   }
 }
 
-/** Ensure a gateway-relay call has its durable record before transcript-free RPCs. */
+/** Prepare the relay-owned voice record for a client consult without a transcript. */
 export async function ensureTalkRealtimeRelayVoiceSession(params: {
   relaySessionId: string;
   connId: string;
   sessionKey: string;
 }): Promise<void> {
-  const session = getRelaySession(params.relaySessionId, params.connId);
+  const session = getAgentRelaySession(params.relaySessionId, params.connId);
   if (session.sessionTarget.sessionKey !== params.sessionKey.trim()) {
     throw new Error("Realtime relay session belongs to another agent session");
   }
@@ -117,6 +119,7 @@ export function closeRelaySession(
   };
   session.closing = closing;
   const close = async (admissionFailure?: { error: unknown }) => {
+    let preparation: Promise<unknown> | undefined;
     try {
       if (admissionFailure) {
         throw admissionFailure.error;
@@ -124,28 +127,22 @@ export function closeRelaySession(
       const source = captureRelayVoiceSessionSource(session);
       if (session.voiceSessionCreated) {
         source.assertCurrent();
+      } else {
+        preparation = source.prepare();
       }
     } catch (error) {
-      closing.reason = "error";
-      closing.runTranscript = () => false;
-      session.voiceTranscriptQueue.seal();
-      const accepted = (session.voiceSessionClose ??= session.voiceTranscriptQueue.flush());
-      try {
-        await finishRelaySessionClose(session, "error", closing, () => accepted, options);
-      } catch (cleanupError) {
-        throw new AggregateError([error, cleanupError], "Realtime relay close failed", {
-          cause: cleanupError,
-        });
-      }
-      throw error;
+      return rejectRelaySessionClose(session, closing, error, (closeVoice) =>
+        finishRelaySessionClose(session, "error", closing, closeVoice, options),
+      );
     }
     closing.runTranscript = AsyncLocalStorage.bind((run: () => boolean) => run());
-    await finishRelaySessionClose(
+    return finishRelaySessionClose(
       session,
       reason,
       closing,
       (disposition) => closeRelayVoiceSession(session, disposition),
       options,
+      preparation,
     );
   };
   void withClientVoiceSessionSettlement(
@@ -162,18 +159,35 @@ export function closeRelaySession(
   return completion.promise;
 }
 
+async function rejectRelaySessionClose(
+  session: RelaySession,
+  closing: NonNullable<RelaySession["closing"]>,
+  error: unknown,
+  finish: (closeVoice: () => Promise<void>) => Promise<void>,
+): Promise<never> {
+  closing.reason = "error";
+  closing.runTranscript = () => false;
+  session.voiceTranscriptQueue.seal();
+  const accepted = (session.voiceSessionClose ??= session.voiceTranscriptQueue.flush());
+  try {
+    await finish(() => accepted);
+  } catch (cleanupError) {
+    throw new AggregateError([error, cleanupError], "Realtime relay close failed", {
+      cause: cleanupError,
+    });
+  }
+  throw error;
+}
+
 function finishRelaySessionClose(
   session: RelaySession,
   reason: "completed" | "error",
   closing: NonNullable<RelaySession["closing"]>,
   closeVoice: (disposition: "abort" | "detach") => Promise<void>,
   options?: RealtimeVoiceCloseOptions & { eventReason?: "output-cancelled" },
+  preparation?: Promise<unknown>,
 ): Promise<void> {
-  const disposition =
-    options?.disposition ??
-    (isTalkVoiceSessionReplacing(session.id, session.connId, session.sessionTarget.agentId)
-      ? "detach"
-      : "abort");
+  const disposition = options?.disposition ?? "detach";
   unregisterTalkVoiceSession(session.id, session.connId, session.sessionTarget.agentId);
   session.transcriptReadiness.close();
   session.harness.close();
@@ -186,8 +200,8 @@ function finishRelaySessionClose(
     session,
     disposition === "detach" ? undefined : reason === "error" ? "relay-error" : "relay-closed",
   );
-  const finish = () => {
-    const voiceClose = closeVoice(disposition).finally(() => session.runAuthority?.release());
+  const finish = (close = closeVoice) => {
+    const voiceClose = close(disposition).finally(() => session.runAuthority?.release());
     void voiceClose.then(
       () => drainingRelaySessions.delete(session),
       () => drainingRelaySessions.delete(session),
@@ -195,9 +209,22 @@ function finishRelaySessionClose(
     broadcastRelaySessionClosed(session, closing.reason, options?.eventReason);
     return voiceClose;
   };
+  const settle = () =>
+    preparation
+      ? preparation.then(
+          () => finish(),
+          (error: unknown) => rejectRelaySessionClose(session, closing, error, finish),
+        )
+      : finish();
   const failClose = async (error: unknown): Promise<never> => {
     closing.reason = "error";
-    await finish();
+    try {
+      await settle();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Realtime relay close failed", {
+        cause: cleanupError,
+      });
+    }
     throw error;
   };
   let providerClose: void | Promise<void>;
@@ -206,7 +233,7 @@ function finishRelaySessionClose(
   } catch (error) {
     return failClose(error);
   }
-  return providerClose ? providerClose.then(finish, failClose) : finish();
+  return providerClose ? providerClose.then(settle, failClose) : settle();
 }
 
 function closeTalkRealtimeRelaySessionsForConnection(connId: string): Promise<void> {
@@ -230,6 +257,14 @@ function getRelaySession(relaySessionId: string, connId: string): RelaySession {
     closeSession: (session) => void closeRelaySession(session, "completed"),
     unknownSessionMessage: "Unknown realtime relay session",
   });
+}
+
+function getAgentRelaySession(relaySessionId: string, connId: string): RelaySession {
+  const session = getRelaySession(relaySessionId, connId);
+  if (session.harness.talk.context.brain === "none") {
+    throw new Error("This operation requires an agent-backed Talk session");
+  }
+  return session;
 }
 
 export function sendTalkRealtimeRelayAudio(params: {
@@ -277,7 +312,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
   result: unknown;
   options?: RealtimeVoiceToolResultOptions;
 }): void | Promise<void> {
-  const session = getRelaySession(params.relaySessionId, params.connId);
+  const session = getAgentRelaySession(params.relaySessionId, params.connId);
   if (session.toolCalls.isAgentCompleted(params.callId)) {
     return;
   }
@@ -400,7 +435,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
   return trackToolResultCompletion(session.pendingWorkingToolResults, params.callId, completion);
 }
 
-export const registerTalkRealtimeRelayAgentRun = createRelayAgentRunRegistration(getRelaySession);
+export const registerTalkRealtimeRelayAgentRun =
+  createRelayAgentRunRegistration(getAgentRelaySession);
 
 /** Retires one provider-owned tool call and aborts its exact relay consult, if started. */
 export function cancelTalkRealtimeRelayProviderToolCall(
@@ -442,12 +478,23 @@ export function cancelTalkRealtimeRelayProviderToolCall(
   }
 
   const registration = session.activeAgentToolCalls.get(relayCallId);
-  if (registration?.isCurrent()) {
-    const { run } = registration;
+  const source =
+    registration?.isCurrent() &&
+    getRpcSourceForGateway(
+      registration.run.runId,
+      session.context.resolveGatewayContext,
+      captureSessionTarget({
+        storeScope: session.sessionTarget.storePath,
+        sessionKey: session.sessionTarget.canonicalKey,
+        agentId: session.sessionTarget.agentId,
+      }),
+    );
+  if (registration && source) {
     abortChatRunById(session.context, {
-      runId: run.runId,
-      sessionKey: run.sessionKey,
+      runId: registration.run.runId,
+      expectedEntry: source,
       stopReason: "realtime provider cancelled tool call",
+      diagnosticReason: "talk",
     });
   }
   clearRelayAgentToolCall(session, relayCallId);
@@ -468,7 +515,7 @@ export async function steerTalkRealtimeRelayAgentRun(params: {
   relaySessionId: string;
   connId: string;
   sessionKey?: string;
-  authority?: import("../client-gateway-control.js").TalkAgentConsultAuthority;
+  authority?: import("../client-tool-authority.js").TalkAgentConsultAuthority;
   text: string;
   mode?: string;
   assertCurrent?: () => void;
@@ -480,7 +527,7 @@ export async function steerTalkRealtimeRelayAgentRun(params: {
 export function prepareTalkRealtimeRelayAgentControl(
   params: Parameters<typeof steerTalkRealtimeRelayAgentRun>[0],
 ): () => Promise<RealtimeVoiceAgentControlResult> {
-  const session = getRelaySession(params.relaySessionId, params.connId);
+  const session = getAgentRelaySession(params.relaySessionId, params.connId);
   const { sessionKey, canonicalKey } = session.sessionTarget;
   const requestedSessionKey = params.sessionKey?.trim();
   if (requestedSessionKey && requestedSessionKey !== sessionKey) {
@@ -493,7 +540,6 @@ export function prepareTalkRealtimeRelayAgentControl(
     }
   };
   const runTarget = resolveOwnedActiveTalkRunTarget({
-    context: session.context,
     clientConnId: session.connId,
     sessionTarget: session.sessionTarget,
     scope: { kind: "voice-session", voiceSessionId: session.id },
@@ -501,10 +547,10 @@ export function prepareTalkRealtimeRelayAgentControl(
   });
   return async () => {
     assertCurrent();
-    const result = await controlRealtimeVoiceAgentRun({
+    const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
       runTarget,
-      getToolAuthorityOverlay: () => {
+      getToolAuthorityOverlayAsync: () => {
         if (!session.getToolAuthorityOverlay) {
           throw new Error("Relay steering caller authority is unavailable");
         }
@@ -513,6 +559,17 @@ export function prepareTalkRealtimeRelayAgentControl(
       text: params.text,
       mode: params.mode,
       recentEvents: session.harness.talk.recentEvents,
+      cancelRun: createTalkRunCancel({
+        context: session.context,
+        sessionTarget: session.sessionTarget,
+        connId: session.connId,
+        assertCurrent: () => {
+          params.assertCurrent?.();
+          if (relaySessions.get(session.id) !== session) {
+            throw new Error("Realtime relay session closed while cancelling the agent run");
+          }
+        },
+      }),
     });
     if (relaySessions.get(session.id) !== session) {
       throw new Error("Realtime relay session closed while steering the agent run");
@@ -653,6 +710,6 @@ export function stopTalkRealtimeRelaySession(params: {
   disposition?: RealtimeVoiceCloseOptions["disposition"];
 }): void | Promise<void> {
   return closeRelaySession(getRelaySession(params.relaySessionId, params.connId), "completed", {
-    disposition: params.disposition ?? "abort",
+    disposition: params.disposition ?? "detach",
   });
 }

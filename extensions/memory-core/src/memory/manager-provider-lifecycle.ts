@@ -1,11 +1,15 @@
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   formatErrorMessage,
   readErrorName,
   toErrorObject,
 } from "openclaw/plugin-sdk/error-runtime";
 import { listRegisteredMemoryEmbeddingProviderAdapters } from "openclaw/plugin-sdk/memory-core-host-embedding-registry";
-import type { MemoryEmbeddingProviderAdapter } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import type {
+  MemoryEmbeddingProvider,
+  MemoryEmbeddingProviderAdapter,
+} from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
   createSubsystemLogger,
   resolveUserPath,
@@ -19,13 +23,15 @@ import type {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import { resolveEmbeddingProviderAdapterTransport, type EmbeddingProvider } from "./embeddings.js";
+import { resolveEmbeddingProviderAdapterTransport } from "./embeddings.js";
 import { MemoryManagerReloadError } from "./lifecycle.js";
 import { runMemoryIndexState } from "./manager-cpu-worker-runtime.js";
-import { MemoryManagerEmbeddingOps } from "./manager-embedding-ops.js";
 import {
-  resolveFallbackCurrentProviderId,
-  resolveMemoryFallbackProviderRequest,
+  MemoryEmbeddingRefusalOps,
+  type MemoryEmbeddingBootstrapDebug,
+  type MemoryEmbeddingProviderRequirement,
+} from "./manager-embedding-refusal-ops.js";
+import {
   resolveMemoryPrimaryProviderRequest,
   resolveMemoryProviderLifecycle,
 } from "./manager-provider-state.js";
@@ -34,6 +40,7 @@ import type {
   MemoryIndexManagerPurpose,
 } from "./manager-registry.js";
 import {
+  matchesPublishedSettings,
   resolveMemoryIndexProviderIdentities,
   type MemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
@@ -41,15 +48,6 @@ import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 
 const EMBEDDING_PROBE_CACHE_TTL_MS = 30_000;
 const log = createSubsystemLogger("memory");
-
-export type MemoryEmbeddingProviderRequirement = {
-  mode: "fts-only" | "optional" | "required";
-  provider: string;
-  configuredProvider?: string;
-};
-export type MemoryEmbeddingBootstrapDebug = NonNullable<
-  MemorySearchRuntimeDebug["embeddingBootstrap"]
->;
 
 export function resolveEffectiveMemorySearchSettings(
   settings: ResolvedMemorySearchConfig,
@@ -78,14 +76,18 @@ export function resolveMemoryEmbeddingProviderRequirement(params: {
   const configuredProvider = (
     agentEntry?.memory?.search?.provider ?? params.cfg.memory?.search?.provider
   )?.trim();
-  if (params.settings.provider === "none" || configuredProvider === "none") {
+  if (params.settings.provider === "none" || configuredProvider?.toLowerCase() === "none") {
     return { mode: "fts-only", provider: params.settings.provider };
   }
   const adapterTransport = resolveEmbeddingProviderAdapterTransport(
     params.settings.provider,
     params.cfg,
   );
-  if (!configuredProvider || configuredProvider === "auto" || adapterTransport === "local") {
+  if (
+    !configuredProvider ||
+    configuredProvider.toLowerCase() === "auto" ||
+    adapterTransport === "local"
+  ) {
     return { mode: "optional", provider: params.settings.provider };
   }
   return {
@@ -95,26 +97,36 @@ export function resolveMemoryEmbeddingProviderRequirement(params: {
   };
 }
 
-export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps {
+export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps {
   protected abstract getEmbeddingProbeOwners(): readonly MemoryEmbeddingProviderAdapter[];
   protected abstract readonly embeddingProbeCache: Map<string, MemoryEmbeddingProbeCacheEntry>;
   protected abstract readonly cacheKey: string;
   protected abstract readonly purpose: MemoryIndexManagerPurpose;
-  protected abstract readonly providerRequirement: MemoryEmbeddingProviderRequirement;
   protected providerInitPromise: Promise<void> | null = null;
   protected embeddingBootstrapFailure?: MemoryEmbeddingBootstrapDebug;
   protected providerRetirementPromise: Promise<void> = Promise.resolve();
-  protected providersPendingRetirement = new Set<EmbeddingProvider>();
-  protected activeBackgroundSearchSyncs = new Set<Promise<void>>();
+  protected providersPendingRetirement = new Set<MemoryEmbeddingProvider>();
   protected indexIdentityDirty = false;
   private primaryRecoveryPromise: Promise<void> | null = null;
   private primaryRecoveryRetryAt = 0;
   protected abstract indexIdentityState: MemoryIndexIdentityState;
   protected abstract syncAdmitted(
     params?: MemorySyncParams,
-    options?: { allowEmbeddingBootstrapFallback?: boolean; queuedSessionOwner?: boolean },
+    options?: {
+      allowEmbeddingBootstrapFallback?: boolean;
+      queuedSessionOwner?: boolean;
+      background?: boolean;
+    },
   ): Promise<void>;
-  protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
+
+  protected async syncBackground(params: MemorySyncParams): Promise<void> {
+    if (this.closing || this.closed) {
+      return;
+    }
+    return await this.withManagerOperation(() =>
+      this.syncAdmitted(params, { background: true, queuedSessionOwner: true }),
+    );
+  }
 
   protected markEmbeddingBootstrapFailure(
     err: unknown,
@@ -246,28 +258,34 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
 
   protected async adoptPublishedFallbackProviderIfMatched(
     indexState?: MemoryRetrievalIndexState,
+    releaseReadGeneration?: () => Promise<void>,
   ): Promise<boolean> {
     if (this.fallbackFrom || !this.provider) {
       return false;
     }
-    const currentProviderId = resolveFallbackCurrentProviderId({
-      provider: this.provider,
-      lifecycle: this.providerLifecycle,
-    });
-    const fallbackRequest = resolveMemoryFallbackProviderRequest({
-      cfg: this.cfg,
-      settings: this.settings,
-      currentProviderId,
-    });
-    const meta = indexState ? indexState.meta : this.readMeta();
-    if (
-      !fallbackRequest ||
-      !meta ||
-      meta.provider !== fallbackRequest.provider ||
-      meta.model !== fallbackRequest.model
-    ) {
+    const { fallbackRequest } = this.resolveConfiguredFallbackProvider();
+    const meta = indexState ? indexState.meta : this.database.facts.meta;
+    if (!fallbackRequest || !meta) {
       return false;
     }
+    // The request model is the adapter default; its configured index model can differ.
+    const identity = this.resolveConfiguredIndexIdentity(fallbackRequest);
+    if (!identity || identity.provider.id !== meta.provider) {
+      return false;
+    }
+    const matches = identity.cacheKeyData
+      ? resolveMemoryIndexProviderIdentities({
+          ...identity,
+          documentPrefix: this.settings.inputFormat?.document,
+        }).some(
+          ({ model, providerKey }) =>
+            model === meta.model && matchesPublishedSettings(providerKey, meta.providerKey),
+        )
+      : identity.provider.model === meta.model;
+    if (!matches) {
+      return false;
+    }
+    await releaseReadGeneration?.();
     const activated = await this.activateFallbackProvider(
       "published memory index uses the configured fallback provider",
     );
@@ -317,16 +335,16 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
       !meta ||
       this.closed ||
       this.syncProviderGeneration ||
-      Date.now() < this.primaryRecoveryRetryAt ||
+      performance.now() < this.primaryRecoveryRetryAt ||
       this.refreshIndexIdentityDirty({ providerKeyKnown: true, indexState }).status === "valid"
     ) {
       return;
     }
     // A fallback-owned index stays on that provider. Recovery only restores a
     // primary that can read the published index, never implicitly reindexes it.
-    this.primaryRecoveryRetryAt = Date.now() + EMBEDDING_PROBE_CACHE_TTL_MS;
+    this.primaryRecoveryRetryAt = performance.now() + EMBEDDING_PROBE_CACHE_TTL_MS;
     const recovery = (async () => {
-      let candidate: EmbeddingProvider | null = null;
+      let candidate: MemoryEmbeddingProvider | null = null;
       try {
         const result = await this.createConfiguredEmbeddingProvider({
           ...resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
@@ -339,6 +357,7 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
             provider: candidate,
             cacheKeyData: result.runtime?.cacheKeyData,
             aliases: result.runtime?.indexIdentityAliases,
+            documentPrefix: this.settings.inputFormat?.document,
           }).some(
             (identity) =>
               identity.provider === meta.provider &&
@@ -382,13 +401,16 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
     }
   }
 
-  protected async ensureProviderInitialized(): Promise<void> {
+  protected async ensureProviderInitialized(options?: {
+    /** An explicit probe re-checks an endpoint that refused embeddings earlier. */
+    recheckRefusal?: boolean;
+  }): Promise<void> {
     if (this.providerInitialized) {
       const bootstrapRetryDue =
         this.embeddingBootstrapFailure !== undefined &&
         !this.provider &&
         this.getCachedEmbeddingAvailability() === null;
-      if (!bootstrapRetryDue) {
+      if (!bootstrapRetryDue && !this.provider?.weightsChanged?.aborted) {
         await this.fallbackProviderInitPromise?.catch(() => undefined);
         return;
       }
@@ -409,7 +431,10 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
         if (this.closed) {
           return;
         }
-        const providerResult = await this.createConfiguredEmbeddingProvider();
+        const providerResult = await this.createConfiguredEmbeddingProvider(
+          undefined,
+          this.refusalCheckedProviderFactory(options?.recheckRefusal),
+        );
         this.applyProviderResult(providerResult);
       })();
     }
@@ -435,8 +460,9 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
     this.providerLifecycle = { mode: "pending", requestedProvider: this.settings.provider };
   }
 
-  protected markLocalEmbeddingProviderDegraded(err: unknown): void {
+  protected markEmbeddingProviderFailure(err: unknown): void {
     if (this.provider?.id !== "local") {
+      this.markImplicitEmbeddingEndpointFailure(err);
       return;
     }
     const message = formatErrorMessage(err);
@@ -452,7 +478,7 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
     this.providerKey = this.computeProviderKey();
     this.batch = this.resolveBatchConfig();
     this.vector.semanticAvailable = false;
-    log.warn("memory embeddings: local provider degraded after transport failure", {
+    log.warn("memory embeddings: local provider degraded after an embedding failure", {
       error: message,
     });
   }
@@ -466,7 +492,7 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
     return this.retireProvider(provider);
   }
 
-  private retireProvider(provider: EmbeddingProvider | null): Promise<void> {
+  protected retireProvider(provider: MemoryEmbeddingProvider | null): Promise<void> {
     if (provider) {
       this.providersPendingRetirement.add(provider);
     }
@@ -595,7 +621,7 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
   }
 
   protected refreshKeywordFallbackIndexIdentity(indexState?: MemoryRetrievalIndexState) {
-    const meta = indexState ? indexState.meta : this.readMeta();
+    const meta = indexState ? indexState.meta : this.database.facts.meta;
     const state = this.resolveCurrentIndexIdentityState({
       meta,
       provider: meta && meta.provider !== "none" ? { id: meta.provider, model: meta.model } : null,
@@ -625,7 +651,7 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
     this.indexIdentityDirty =
       state.status === "mismatched" ||
       (state.status === "missing" &&
-        (this.sources.has("memory") || (indexState?.hasIndexedChunks ?? this.hasIndexedChunks())));
+        (this.sources.has("memory") || this.database.facts.hasIndexedChunks));
     return state;
   }
 
@@ -635,11 +661,9 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
         this.managerIdleWaiters.add(resolve);
       });
     }
-    // CLI request teardown must not wait after a published search result is ready;
-    // its detached task owns a separate maintenance manager. Persistent managers
-    // still drain maintenance before closing shared resources.
-    while (this.purpose !== "cli" && this.activeBackgroundSearchSyncs.size > 0) {
-      await Promise.all(Array.from(this.activeBackgroundSearchSyncs));
+    // Source cleanup outlives retrieval but must finish before its connection closes.
+    while (this.activeBackgroundCleanup.size > 0) {
+      await Promise.all(Array.from(this.activeBackgroundCleanup));
     }
   }
 
@@ -649,15 +673,16 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
         this.vector.semanticAvailable = false;
         return false;
       }
-      await this.ensureProviderInitialized();
+      await this.ensureProviderInitializedOrRefused();
       // FTS-only mode: vector search not available
       if (!this.provider) {
         this.vector.semanticAvailable = false;
         return false;
       }
-      const ready = await this.probeVectorStoreAvailabilityAdmitted();
-      this.vector.semanticAvailable = ready;
-      return ready;
+      const storeReady = await this.probeVectorStoreAvailabilityAdmitted();
+      this.vector.semanticAvailable =
+        storeReady && this.getCachedEmbeddingAvailability()?.ok !== false;
+      return this.vector.semanticAvailable;
     });
   }
 
@@ -674,12 +699,12 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
   }
 
   protected cacheProbeResult(result: MemoryEmbeddingProbeResult): MemoryEmbeddingProbeResult {
-    const checkedAtMs = Date.now();
+    // Expiry uses elapsed time; reported timestamps stay wall-clock epochs.
     this.embeddingProbeCache.set(this.cacheKey, {
       result,
       adapters: this.getEmbeddingProbeOwners(),
-      checkedAtMs,
-      expireAtMs: checkedAtMs + EMBEDDING_PROBE_CACHE_TTL_MS,
+      checkedAtMs: Date.now(),
+      expireAtMs: performance.now() + EMBEDDING_PROBE_CACHE_TTL_MS,
     });
     return result;
   }
@@ -689,7 +714,7 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
     if (!cached) {
       return null;
     }
-    const nowMs = Date.now();
+    const nowMs = performance.now();
     if (nowMs >= cached.expireAtMs) {
       this.embeddingProbeCache.delete(this.cacheKey);
       return null;
@@ -699,17 +724,18 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
       checked: true,
       cached: true,
       checkedAtMs: cached.checkedAtMs,
-      cacheExpiresAtMs: cached.expireAtMs,
+      cacheExpiresAtMs: cached.checkedAtMs + EMBEDDING_PROBE_CACHE_TTL_MS,
     };
   }
 
   async probeEmbeddingAvailability(): Promise<MemoryEmbeddingProbeResult> {
     return await this.withManagerOperation(async () => {
       const cached = this.getCachedEmbeddingAvailability();
-      if (cached) {
-        return cached;
+      const recordedRefusal = cached ? undefined : this.readOnlyRecordedRefusal();
+      if (cached || recordedRefusal) {
+        return cached ?? this.cacheProbeResult({ ok: false, error: recordedRefusal });
       }
-      await this.ensureProviderInitialized();
+      await this.ensureProviderInitialized({ recheckRefusal: true });
       // Diagnostics must describe the provider search actually uses. A published index that
       // belongs to the configured fallback is adopted on the search path, so adopt it here
       // too instead of probing a provider this workspace's index cannot be read with.
@@ -722,10 +748,14 @@ export abstract class MemoryProviderLifecycle extends MemoryManagerEmbeddingOps 
             this.providerUnavailableReason ?? "No embedding provider available (FTS-only mode)",
         });
       }
+      const signal = getAsyncWorkSignal();
       try {
-        await this.probeEmbeddingProvider(this.provider, this.providerRuntime);
+        await this.probeEmbeddingProvider(this.provider, this.providerRuntime, signal);
+        await this.forgetEmbeddingRefusal();
         return this.cacheProbeResult({ ok: true });
       } catch (err) {
+        // Ctrl+C stops the check; it must not be remembered as a provider failure.
+        signal?.throwIfAborted();
         const message = formatErrorMessage(err);
         return this.cacheProbeResult({ ok: false, error: message });
       }
