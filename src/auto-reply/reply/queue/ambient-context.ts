@@ -82,7 +82,10 @@ export function capturePendingGroupHistory(run: InternalFollowupRun): void {
   }
   void history
     .capture({
-      entries: [...history.carried, ...history.own],
+      entries: [...history.carried, ...history.own].map(({ line, senderIds }) => ({
+        line,
+        senderIds,
+      })),
       ...(history.truncated || history.ownTruncated ? { truncated: true } : {}),
     })
     .catch((error: unknown) => {
