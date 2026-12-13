@@ -104,6 +104,42 @@ function mergeAssistantDisplayContent(
   return content;
 }
 
+/** Split authored text, keeping file links whose prepared group is only an unsupported-format refusal. */
+export function splitAssistantMediaText(
+  text: string,
+  mediaFor: (source: string) => readonly AssistantDisplayContentBlock[] | undefined,
+) {
+  const isUnsupportedFile = (source: string) => {
+    const group = mediaFor(source);
+    return (
+      group !== undefined &&
+      group.length > 0 &&
+      group.every(
+        (media) =>
+          media.type === "attachment_error" &&
+          transcriptEventRecord(media.attachment)?.code === "unsupported-format",
+      )
+    );
+  };
+  const kept: string[] = [];
+  const parsed = splitMediaFromOutput(text);
+  if (
+    !parsed.segments?.some((segment) => segment.type === "media" && isUnsupportedFile(segment.url))
+  ) {
+    return { parsed, segments: parsed.segments, kept };
+  }
+  const { segments } = splitMediaFromOutput(text, {
+    keepFileLink: (destination) => {
+      const keep = isUnsupportedFile(destination);
+      if (keep) {
+        kept.push(destination);
+      }
+      return keep;
+    },
+  });
+  return { parsed, segments, kept };
+}
+
 export function buildAssistantDisplayRewrite(params: {
   message: Record<string, unknown>;
   displayContent: AssistantDisplayContentBlock[];
@@ -200,34 +236,11 @@ export function buildAssistantDisplayRewrite(params: {
     }
     if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
       const mediaBySource = params.mediaBySource;
-      const isUnsupportedFile = (source: string) => {
-        const group = mediaBySource.get(normalizeMediaReferenceForComparison(source));
-        return (
-          group !== undefined &&
-          group.length > 0 &&
-          group.every(
-            (media) =>
-              media.type === "attachment_error" &&
-              transcriptEventRecord(media.attachment)?.code === "unsupported-format",
-          )
-        );
-      };
-      const keptLinks = new Set<string>();
-      const parsed = splitMediaFromOutput(block.text);
-      const segments =
-        (parsed.segments?.some(
-          (segment) => segment.type === "media" && isUnsupportedFile(segment.url),
-        )
-          ? splitMediaFromOutput(block.text, {
-              keepFileLink: (destination) => {
-                const keep = isUnsupportedFile(destination);
-                if (keep) {
-                  keptLinks.add(normalizeMediaReferenceForComparison(destination));
-                }
-                return keep;
-              },
-            }).segments
-          : parsed.segments) ?? [];
+      const split = splitAssistantMediaText(block.text, (source) =>
+        mediaBySource.get(normalizeMediaReferenceForComparison(source)),
+      );
+      const parsed = split.parsed;
+      const segments = split.segments ?? [];
       const visibleText = sanitizeAssistantDisplayText(parsed.text);
       const hasManagedSlot = (parsed.segments ?? []).some(
         (segment) =>
@@ -263,8 +276,10 @@ export function buildAssistantDisplayRewrite(params: {
             }
           }
         }
-        for (const source of keptLinks) {
-          for (const sourceBlock of mediaBySource.get(source) ?? []) {
+        for (const source of split.kept) {
+          for (const sourceBlock of mediaBySource.get(
+            normalizeMediaReferenceForComparison(source),
+          ) ?? []) {
             const media = preparedBlocks.get(sourceBlock);
             if (media) {
               consumedDisplay.add(media);
