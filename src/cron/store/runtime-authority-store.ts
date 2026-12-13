@@ -1,4 +1,3 @@
-/** Downgrade-stable persistence for runtime-private cron authority. */
 import { createHash } from "node:crypto";
 import { safeParseJson } from "@openclaw/normalization-core";
 import type { Selectable } from "kysely";
@@ -47,7 +46,6 @@ function normalizedToolsAllowProvenance(
     : null;
 }
 
-/** Binds authority to only the canonical inputs that can change its authorization meaning. */
 export function cronRuntimeAuthorityInputFingerprint(job: CronStoredJob): string {
   const scheduledToolPolicy = normalizeCronScheduledToolPolicy(job.scheduledToolPolicy) ?? null;
   const canonical = {
@@ -100,7 +98,6 @@ export function applyCronRuntimeAuthorityRow(
   return "ok";
 }
 
-/** Applies stored authority only when its authorization inputs still match exactly. */
 export function loadCronRuntimeAuthorities(params: {
   db: EngineConnection;
   storeKey: string;
@@ -145,7 +142,6 @@ export function writeRecoveryRow(db: EngineConnection, storeKey: string, jobId: 
   );
 }
 
-/** Revalidates downgrade-detected drift before retiring stale authority durably. */
 export function repairCronRuntimeAuthorityRows(params: {
   db: EngineConnection;
   storeKey: string;

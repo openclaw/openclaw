@@ -1,5 +1,3 @@
-// Part of the widget trial-run guest program (see widget-check-shim.ts): DOM nodes, the
-// document, HTML parsing and CSS selectors. Evaluated inside the same function scope.
 export const TELEGRAM_WIDGET_CHECK_SHIM_DOM = String.raw`// ---------- nodes ----------
 var VOID = new Set("area base br col embed hr img input link meta source track wbr".split(" "));
 var RAW = new Set(["script", "style", "textarea", "title"]);

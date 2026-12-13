@@ -8,7 +8,6 @@ type DoctorMaintenance = NonNullable<
   Awaited<ReturnType<typeof import("./doctor-maintenance.js").beginDoctorMaintenance>>
 >;
 
-/** Step the Doctor's retry timer and wait for its real lock or database inspection to finish. */
 export function mockDoctorMaintenancePollClock(startMs = 0) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
   let elapsedMs = startMs;
@@ -52,7 +51,6 @@ export function createDoctorMaintenanceFixture(overrides: Partial<DoctorMaintena
   } satisfies DoctorMaintenance;
 }
 
-/** Synthetic services keep native lifecycle locks in their owned fixture root. */
 export function useDoctorMaintenanceRuntimeDirectory(createDirectory: () => string) {
   aroundEach((runTest) => {
     const directory = createDirectory();
@@ -101,7 +99,6 @@ export function stoppedSystemdBinding(onPassiveRead: () => void): SystemdService
         }
       } else if (args[0] === "get-property") {
         const assertRead = inspection?.assertReadCurrent ?? inspection?.assertCurrent;
-        // The native peer checks custody around each individual property read.
         return args.slice(4).map((name) => {
           assertRead?.();
           onPassiveRead();

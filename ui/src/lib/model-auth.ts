@@ -10,21 +10,14 @@ import { hasOperatorReadAccess } from "../app/operator-access.ts";
 import { authReads, type ModelAuthRequest } from "./model-auth-request-state.ts";
 import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
 
-/** The auth owner supplies a reason for unusable grants, not for routine access expiry. */
-export function isAccessTokenExpiry(profile: ModelAuthStatusProfile): boolean {
+export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean {
   return (
     profile.type === "oauth" &&
-    (profile.status === "expiring" || profile.status === "expired") &&
-    profile.reasonCode === undefined
+    profile.reasonCode === "expired" &&
+    (profile.refreshExpiresAt === undefined || profile.refreshExpiresAt > Date.now())
   );
 }
 
-/** For OAuth, the auth owner reports `expired` only while a refresh claim may still settle. */
-export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean {
-  return profile.type === "oauth" && profile.reasonCode === "expired";
-}
-
-/** Routine renewal is quiet only when no actionable missing credential also needs attention. */
 export function hasRoutineOAuthExpiry(
   status: "expired" | "expiring",
   profiles: readonly ModelAuthStatusProfile[],
@@ -35,19 +28,17 @@ export function hasRoutineOAuthExpiry(
     !profiles.some(
       (profile) => profile.status === "missing" && profile.reasonCode !== "setup_inactive",
     ) &&
-    expiring.every((profile) => isAccessTokenExpiry(profile) || isOAuthRefreshPending(profile))
+    expiring.every(isOAuthRefreshPending)
   );
 }
 
 const EMPTY_AUTH_STATUS: ModelAuthStatusResult = { ts: 0, providers: [] };
 const authRefreshDeadlines = new WeakMap<ModelAuthStatusResult, number | undefined>();
-/** Map credential-runtime aliases onto the provider card/attention identity. */
 export function canonicalModelAuthProviderId(provider: string): string {
   const normalized = normalizeProviderId(provider);
   return resolveUsageProviderId(normalized) ?? normalized;
 }
 
-/** API-key-only providers have no scheduled expiry for the dashboard to monitor. */
 export function isMonitoredAuthProvider(p: ModelAuthStatusProvider): boolean {
   return (
     p.status === "missing" ||
@@ -55,7 +46,6 @@ export function isMonitoredAuthProvider(p: ModelAuthStatusProvider): boolean {
   );
 }
 
-/** Only the measured account may consume account-specific quota facts. */
 export function providerUsageForAccount(
   provider: Pick<ModelAuthStatusProvider, "usage">,
   authProfileId: string | undefined,
@@ -68,7 +58,6 @@ export function providerUsageForAccount(
 
 const AUTH_STATUS_PRIORITY = ["expired", "missing", "expiring", "ok", "static"] as const;
 
-/** Collapse auth aliases before display; Gateway rows retain their auth facts. */
 export function listEffectiveModelAuthProviders(
   providers: readonly ModelAuthStatusProvider[],
   providerKey: (provider: string) => string = canonicalModelAuthProviderId,
@@ -86,16 +75,12 @@ export function listEffectiveModelAuthProviders(
         ? candidate
         : worst,
     );
-    // An API key configured on any alias is a fact of the merged provider, not of
-    // the worst-status record alone; dropping it would fake a sign-in gap.
     const apiKey = group.find((provider) => provider.apiKey)?.apiKey;
     const merged = Object.assign({}, selected, {
       provider: id,
       profiles: group.flatMap((provider) => provider.profiles),
       ...(apiKey ? { apiKey } : {}),
     });
-    // Usage aliases cannot move a native runtime's billing facts onto an API
-    // provider. Runtime-specific consumers preserve the runtime key instead.
     if (selected.provider !== id) {
       delete merged.nativeAuth;
     }
@@ -125,12 +110,9 @@ export async function loadModelAuthStatus(
     const result = signal
       ? await client.request<ModelAuthStatusResult>("models.authStatus", params, { signal })
       : await client.request<ModelAuthStatusResult>("models.authStatus", params);
-    // RPC result types do not validate payloads; keep malformed auth data out of the cache.
     const snapshot = result ?? EMPTY_AUTH_STATUS;
     if (Array.isArray(snapshot.providers)) {
       let next: number | undefined;
-      // Probe the Gateway's warning windows conservatively: OAuth refresh ownership is private.
-      // These are at most three freshness reads per expiry, never local health classifications.
       for (const provider of snapshot.providers) {
         for (const credential of [provider, ...provider.profiles]) {
           if (!credential.expiry) {
@@ -138,7 +120,6 @@ export async function loadModelAuthStatus(
           }
           for (const margin of [24 * 60 * 60_000, 5 * 60_000, 0]) {
             const at = credential.expiry.at - margin;
-            // Map the Gateway clock onto this request's local start, preserving time in transport.
             if (at > snapshot.ts) {
               const localAt = requestedAt + (at - snapshot.ts);
               if (next === undefined || localAt < next) {
@@ -158,7 +139,6 @@ export async function loadModelAuthStatus(
     authReads.set(client, state);
   }
   if (opts.refresh) {
-    // Explicit auth refresh can change every agent's shared credentials.
     state.entries.clear();
     state.refreshes += 1;
     try {
@@ -170,10 +150,7 @@ export async function loadModelAuthStatus(
   if (state.refreshes > 0) {
     return await request(opts.signal);
   }
-  // Connection-owned reads survive presenter unmounts, but usage must not live until token expiry.
   const requests = state.entries;
-  // Ordinary reads must not wait behind a provider fetch. Share each read mode
-  // independently; both consume the Gateway-owned usage freshness deadline.
   const key = JSON.stringify([opts.agentId, Boolean(opts.refreshUsage)]);
   let pending = requests.get(key);
   if (pending?.refreshAt !== undefined && pending.refreshAt <= Date.now()) {
@@ -185,7 +162,6 @@ export async function loadModelAuthStatus(
     const shared: ModelAuthRequest = { promise: request(), subscribers: new Set<object>() };
     requests.set(key, shared);
     const finish = () => {
-      // A retired read can settle after its replacement; only remove this flight.
       if (requests.get(key) === shared) {
         requests.delete(key);
       }

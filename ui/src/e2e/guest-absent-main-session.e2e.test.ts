@@ -6,7 +6,6 @@ import { requireRecord } from "./session-management.test-support.ts";
 
 const suite = createNewSessionPageE2eSuite();
 const mainKey = "agent:main:main";
-// A successful read without a sessionId proves the conversation has no row yet.
 const absentHistory = { sessionKey: mainKey, messages: [] };
 
 suite.define(() => {

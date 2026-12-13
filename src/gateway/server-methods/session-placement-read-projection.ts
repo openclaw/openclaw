@@ -29,7 +29,6 @@ import type { WorkerEnvironmentServiceContract } from "../worker-environments/se
 import { canRedispatchFailedWorkerPlacement } from "../worker-environments/session-placement-lifecycle.js";
 import type { GatewayContextResolver } from "./types.js";
 
-/** Acquire row facts once; selected rows refresh placement facts after owner publications. */
 export function readSessionRowFacts(params: {
   cfg: OpenClawConfig;
   target: Pick<GatewayStoredSessionTarget, "agentId" | "storeTarget"> & { key: string };
@@ -62,7 +61,6 @@ export function readSessionRowFacts(params: {
   const matchesRuntimeOwnership = (next: typeof preparedRuntimeOwnership) =>
     isDeepStrictEqual(preparedRuntimeOwnership, next);
   const context = sourceContext ?? {};
-  // Source cleanup can outlive execution. The receipt names its exact RPC run; no liveness scan.
   const pendingFailure = (runId = entry.lastRunId) => {
     if (!runId || !hasRpcSource(runId)) {
       return undefined;

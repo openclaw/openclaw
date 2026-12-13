@@ -94,7 +94,6 @@ vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
 
 vi.mock("./bash-tools.exec-host-shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bash-tools.exec-host-shared.js")>()),
-  // Initial host evaluation is outside the moved SQL boundary; final policy validation stays real.
   resolveExecHostApprovalContext: () => ({
     approvals: { allowlist: [], file: { version: 1, agents: {} } },
     hostSecurity: "allowlist",
@@ -523,7 +522,6 @@ it.each([
         intervention === "policy deny" ? { security: "deny" } : { ask: "always" },
       );
     } else if (intervention === "fallback") {
-      // A proven no-initiation retry revalidates without another consume.
       result.releaseSpawn?.("retry");
       await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
     }
@@ -550,7 +548,6 @@ it.each([
       expect(launch).toHaveBeenCalledOnce();
     }
     if (intervention === "revoke") {
-      // Revocation after committed consumption does not fence a checked native launch.
       expect(order).toEqual(["revoked", "launch"]);
     }
     expect(await readGrantUseCounts()).toEqual([1]);
@@ -576,7 +573,6 @@ it("denies native execution when a committed grant expires before its consume re
         ...prepared,
         async consume(...input: Parameters<typeof prepared.consume>) {
           const result = await prepared.consume(...input);
-          // Delay only the real owner's reply, after its committed use and publication.
           consumed.resolve();
           await releaseReply.promise;
           return result;
@@ -644,7 +640,6 @@ it("reports expiry on first consume without counting a use or allowing launch", 
 
   const store = await import("../gateway/operator-approval-store.js");
   const consume = store.consumeCronStandingGrant;
-  // Set the real store's clock for this consume only; the host clock is still before expiry.
   const firstConsume = vi
     .spyOn(store, "consumeCronStandingGrant")
     .mockImplementationOnce((context, input, assertCurrent) =>
@@ -677,7 +672,6 @@ it("reports expiry when the grant owner receives a committed use at its expiry t
     .mockImplementation((admission, observer) =>
       observe(admission, (receipt) => {
         observer(receipt);
-        // The store committed while valid; let the owner receive its real reply at expiry.
         clock.mockReturnValue(expiresAtMs);
       }),
     );

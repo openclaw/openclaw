@@ -28,7 +28,6 @@ export type RealtimeTalkTranscript = {
   role: "user" | "assistant";
   text: string;
   final: boolean;
-  /** Literal fragments append; complete snapshots replace without inferred turn boundaries. */
   textMode?: "verbatim" | "snapshot";
   itemId?: string;
   transcriptId?: string;
@@ -52,7 +51,6 @@ export type RealtimeTalkWorkContext = {
 export type RealtimeTalkCallbacks = {
   captureWorkContext?: () => RealtimeTalkWorkContext | undefined;
   onStatus?: (status: RealtimeTalkStatus, detail?: string) => void;
-  /** The Gateway accepted a consult run; the chat owns it from here, even after the call ends. */
   onConsultRun?: (run: { runId: string; sessionKey: string }) => void;
   onInputNotice?: (detail: string) => void;
   onVideoCapability?: (capable: boolean) => void;
@@ -167,7 +165,6 @@ function getTerminalAgentWaitError(result: AgentWaitResult | undefined): Error |
     : undefined;
 }
 
-// Settlement releases this wait's Gateway subscription, abort listener, and timers together.
 export function waitForChatResult(params: {
   client: GatewayBrowserClient;
   runId: string;
@@ -315,9 +312,7 @@ export async function steerRealtimeTalkActiveConsult(params: {
         params.speakControlResult(buildRealtimeVoiceAgentControlSpeechMessage(message));
       }
     }
-  } catch {
-    // Steering failure must not reject the transport's fire-and-forget callback.
-  }
+  } catch {}
 }
 
 export async function submitRealtimeTalkAgentControl(params: {
@@ -348,7 +343,6 @@ export async function submitRealtimeTalkAgentControl(params: {
   await params.submit(params.callId, result);
 }
 
-// Owns the consult's abort listener until its acknowledged run and result settle.
 export async function submitRealtimeTalkConsult(params: {
   ctx: RealtimeTalkTransportContext;
   args: unknown;
@@ -358,7 +352,6 @@ export async function submitRealtimeTalkConsult(params: {
   submitAbortResult?: boolean;
   workContext?: RealtimeTalkWorkContext;
   signal?: AbortSignal;
-  /** Stops waiting for the answer on transport teardown without aborting the agent run. */
   detachSignal?: AbortSignal;
 }): Promise<void> {
   const { ctx, callId, submit } = params;
@@ -383,7 +376,6 @@ export async function submitRealtimeTalkConsult(params: {
   };
   const abortRun = () => {
     aborted = true;
-    // Relay lifetimes belong to the Gateway; aborting this browser wait must not cancel them.
     if (run && !params.relaySessionId) {
       void ctx.client
         .request("chat.abort", {
@@ -413,8 +405,6 @@ export async function submitRealtimeTalkConsult(params: {
     if (params.detachSignal?.aborted) {
       return;
     }
-    // Cancellation must not hide the acknowledgement that owns the Gateway run.
-    // Explicit cancellation aborts the started consult; transport detach lets it finish.
     const workContext = params.workContext?.take();
     contextTaken = Boolean(params.workContext);
     run = await ctx.client.request<TalkClientToolCallResult>("talk.client.toolCall", {
@@ -426,7 +416,6 @@ export async function submitRealtimeTalkConsult(params: {
       ...(params.relaySessionId ? { relaySessionId: params.relaySessionId } : {}),
       ...(workContext ? { workContext } : {}),
     });
-    // Report the run before any abort or detach check: the chat must be able to Stop it.
     ctx.callbacks.onConsultRun?.({ runId: run.runId, sessionKey: ctx.sessionKey });
     if (params.signal?.aborted) {
       abortRun();

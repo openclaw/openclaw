@@ -1,20 +1,17 @@
-// Gateway Protocol tests cover channels.schema behavior.
 import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import {
   ChannelsStatusResultSchema,
-  WebLoginWaitParamsSchema,
   TalkClientToolCallParamsSchema,
+  TalkDictationRecoveryResultSchema,
+  WebLoginWaitParamsSchema,
 } from "./schema/channels.js";
-
-/**
- * Channel schema regressions for browser login and status diagnostics.
- * These payloads are consumed by dashboard/operator UI, so QR payload bounds
- * and event-loop diagnostic shape are part of the public gateway contract.
- */
+import {
+  validateTalkDictationRecoveryParams,
+  validateTalkSessionCreateParams,
+} from "./validator-registry.js";
 
 describe("WebLoginWaitParamsSchema", () => {
-  /** Compiled validator reused across QR bounds cases. */
   const validate = Compile(WebLoginWaitParamsSchema);
 
   it("bounds caller-provided QR data URLs", () => {
@@ -55,7 +52,6 @@ it("keeps channel sampling intervals integral while accepting fractional metrics
   }
 });
 
-// The native compiled predicate is exercised by the Gateway consult integration test.
 it("accepts bounded Talk work context without requiring it from existing clients", () => {
   const validate = Compile(TalkClientToolCallParamsSchema);
   const request = { sessionKey: "main", callId: "call", name: "openclaw_agent_consult" };
@@ -73,4 +69,32 @@ it("accepts bounded Talk work context without requiring it from existing clients
   ]) {
     expect(validate.Check({ ...request, workContext })).toBe(false);
   }
+});
+
+it("validates dictation recovery opt-in and exact lookup", () => {
+  const sessionKey = "agent:main:dictation";
+  expect(
+    validateTalkSessionCreateParams({ mode: "transcription", sessionKey, recoverDraft: true }),
+  ).toBe(true);
+  expect(
+    validateTalkSessionCreateParams({ mode: "transcription", sessionKey, recoverDraft: false }),
+  ).toBe(false);
+  const lookup = { sessionKey, recordingId: "recording-1" };
+  expect(validateTalkDictationRecoveryParams(lookup)).toBe(true);
+  for (const invalid of [
+    { sessionKey },
+    { ...lookup, recordingId: "" },
+    { ...lookup, recordingId: " " },
+    { ...lookup, recordingId: "x".repeat(129) },
+    { ...lookup, acknowledge: [lookup.recordingId] },
+    { ...lookup, recoveryScope: "foreign-owner" },
+  ]) {
+    expect(validateTalkDictationRecoveryParams(invalid)).toBe(false);
+  }
+  const recovery = Compile(TalkDictationRecoveryResultSchema);
+  expect(recovery.Check({ status: "pending" })).toBe(true);
+  expect(recovery.Check({ status: "ready", text: "final" })).toBe(true);
+  expect(recovery.Check({ status: "unavailable" })).toBe(true);
+  expect(recovery.Check({ status: "pending", text: "partial" })).toBe(false);
+  expect(recovery.Check({ status: "ready" })).toBe(false);
 });

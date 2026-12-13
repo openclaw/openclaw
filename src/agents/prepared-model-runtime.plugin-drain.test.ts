@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { expect, it } from "vitest";
@@ -164,7 +163,6 @@ it.each(["call", "consumer"] as const)(
     const acquireAfterStart = async () => {
       await start.promise;
       const pending = acquire(input, { abortSignal: abort.signal });
-      // An immediate refusal must win; entering the reload wait produces this abort instead.
       abort.abort(new Error("Model acquisition waited on its own reload"));
       await using lease = await pending;
       return lease.snapshot;

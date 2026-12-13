@@ -1,5 +1,4 @@
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
-/** Runtime ACP manager dependencies and stale-binding cleanup used by reply dispatch. */
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -11,7 +10,6 @@ export { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-
 
 const ACP_STALE_BINDING_UNBIND_REASON = "acp-session-init-failed";
 
-/** Prepare transcript evidence before offering synchronous reply completion ownership. */
 export async function prepareAcpDispatchStart(params: {
   scope: Omit<SessionTranscriptRuntimeTarget, "sessionId">;
   sessionId?: string;
@@ -38,7 +36,6 @@ export async function prepareAcpDispatchStart(params: {
       options: { completionSource: "reply-dispatch", getResult: params.getResult },
       transcriptStart,
     });
-    // Only a synchronous acknowledgement transfers completion from lifecycle events.
     return owner === "reply-dispatch" ? owner : undefined;
   };
 }

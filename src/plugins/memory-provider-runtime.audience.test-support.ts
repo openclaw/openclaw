@@ -23,7 +23,6 @@ export type ChildLineage = {
   storePath: string;
 };
 
-/** Commit real lineage and mint its audience from the admitted child row. */
 export async function withChildAudience(
   rootSenderIsOwner: boolean,
   run: (lineage: ChildLineage) => Promise<void>,
@@ -70,7 +69,6 @@ export const childMemoryContext = (audience: MemoryAudience): MemoryCallerContex
   assertCurrent() {},
 });
 
-/** Register a selected native provider; preserve the host-supplied open context. */
 export async function withNativeMemoryProvider<T>(
   open: (context: MemoryCallerContext) => MemoryProviderHandle,
   action: () => Promise<T>,

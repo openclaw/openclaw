@@ -1,19 +1,3 @@
-/**
- * Warm history-image sanitation: real owner, synthetic PNGs, no Gateway or provider.
- * Run from the checkout: node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/prompt-image-sanitation-measure.ts cpu [owner-path]
- * Repeat with allocation for a separate 4 KiB allocation sampling pass (including
- * collected objects). Optional owner-path is a pristine baseline module beside
- * tool-images.ts so its relative imports resolve against the same dependencies.
- * Compare five alternating base/candidate runs per mode. Each run prepares twelve
- * distinct 96x96 PNGs, warms 50 turns, then sanitizes 2,000 turns. Canonical and
- * whitespace-bearing history are separate cases. Output bytes are checked before
- * timing. Accept reduced CPU/allocation with identical outputs and changed-input
- * regression proof; report host load and absolute GC deltas, not tiny percentages.
- * Add --responses after owner-path to include Responses request construction and
- * sanitation over 48 user messages and twelve retained images. Compare wireSha256
- * between revisions; this exercises source identity across the sanitation boundary.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

@@ -1,10 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 
-// Five existing SQLite busy waits plus capped backoff allow about 37s for a competing writer.
 const WORKER_STARTUP_RECOVERY_ATTEMPTS = 5;
 
-/** Retry settled database recovery operations, never filesystem reconciliation or all sidecars. */
 export async function retryGatewayWorkerStartupRecovery<T>(params: {
   operation: string;
   run: () => Promise<T>;

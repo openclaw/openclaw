@@ -98,8 +98,6 @@ function matchingCatalog(): SessionsCatalogListResult {
   return page;
 }
 
-// Roster mode renders the owner filter from the roster's own list. Let that first
-// load settle so the Filter & sort owner picker is not replaced while in use.
 async function useSidebarMode(
   sidebar: Roster["sidebar"],
   context: Roster["context"],
@@ -322,7 +320,7 @@ describe("sidebar session feedback", () => {
     harness.list.mockImplementation(async () => await pending.promise);
     expect(button().disabled).toBe(false);
     button().click();
-    button().click(); // The owner is already pending before the renderer applies disabled.
+    button().click();
     await settleLitElement(sidebar);
     expect(button().disabled).toBe(true);
     expect(button().getAttribute("aria-busy")).toBe("true");
@@ -333,7 +331,7 @@ describe("sidebar session feedback", () => {
     expect(button().textContent).toContain("Loading");
     pending.reject(new Error("Fixture page failed"));
     await vi.waitFor(() => expect(button().disabled).toBe(false));
-    expect(button().textContent).toContain("Show more");
+    expect(button().textContent).toContain("Load more sessions");
     expect(button().getAttribute("aria-busy")).toBe("false");
     expect(sidebar.textContent).toContain("Fixture page failed");
     pending = createDeferred<typeof first>();
@@ -364,13 +362,10 @@ describe("sidebar session feedback", () => {
       harness.sessions,
     );
     await selectFilter(sidebar, "status:all");
-    // Flat view may auto-load the visible page before the click; either path
-    // must wait on this pending page.
     const pending = createDeferred<typeof harness.sessions.state.result>();
     harness.list.mockImplementation(async () => (await pending.promise)!);
     setSessionsGrouping(sidebar.sessionOrganizer, "none");
     await settleLitElement(sidebar);
-    // Reveal the held flat page before activating its remote continuation.
     const reveal = await localPageButton(sidebar);
     reveal.click();
     await settleLitElement(sidebar);

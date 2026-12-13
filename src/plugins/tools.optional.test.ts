@@ -1,4 +1,3 @@
-// Verifies optional plugin tool registration and absence handling.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getEventListeners } from "node:events";
 import path from "node:path";
@@ -54,9 +53,6 @@ const activeRegistryMocks = vi.hoisted(() => ({
   getLoadedRegistry: vi.fn(),
 }));
 
-// Only the load entry points are intercepted. The registry-resolution bindings
-// stay wired to their real owners so a consumer that crosses them observes
-// production behavior instead of a double that no production path reaches.
 vi.mock("./loader.js", async () => {
   const [activeRuntimeRegistry, loaderCache] = await Promise.all([
     import("./active-runtime-registry.js"),
@@ -75,9 +71,6 @@ vi.mock("./loader.js", async () => {
   };
 });
 
-// Tool resolution reads the active registry through this module, so
-// this is the seam that decides reuse-vs-rebuild. It delegates to the real
-// implementation; tests drive it by installing an active registry.
 vi.mock("./active-runtime-registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./active-runtime-registry.js")>();
   activeRegistryMocks.actualGetLoadedRegistry = actual.getLoadedRuntimePluginRegistry;
@@ -1043,9 +1036,6 @@ describe("resolvePluginTools optional tools", () => {
       }),
     });
 
-    // No ensureStandalonePluginToolRegistryLoaded pre-call and no pinned channel registry —
-    // resolvePluginTools must trigger standalone load itself when the registry is cold.
-    // Without a standalone load, path-based plugin tools disappear.
     const tools = resolvePluginTools(
       createResolveToolsParams({
         context,
@@ -1988,12 +1978,6 @@ describe("resolvePluginTools optional tools", () => {
   );
 
   it("blocks a host-restricted tool returned by a non-bundled factory in delegated runs", () => {
-    // A non-bundled Feishu registration produces feishu_doc (names), but its
-    // factory returns feishu_chat — a host-restricted conversation-read tool
-    // declared in the manifest contract. The pre-factory gate allows the
-    // registration through (names has no feishu_chat), but the post-factory
-    // check must block the returned feishu_chat in delegated runs so the
-    // restriction cannot be bypassed by factory output.
     const context = createConfiguredFeishuToolContext("delegated");
     const factory = vi.fn(() => [makeTool("feishu_doc"), makeTool("feishu_chat")]);
     setRegistry(

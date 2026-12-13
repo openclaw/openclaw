@@ -138,7 +138,6 @@ describe("settings save indicator", () => {
     }
     button(label)?.click();
     await waitForSolid(() => expect(next[handler]).toHaveBeenCalledOnce());
-    // Reload after a conflict drops the unsaved edit, so it asks like Discard does.
     expect(showConfirmDialog).toHaveBeenCalledTimes(status === "conflict" ? 1 : 0);
     expect(next.onRetry).not.toHaveBeenCalled();
   });
@@ -168,7 +167,9 @@ describe("settings save indicator", () => {
       expect(onRetry).toHaveBeenCalledOnce();
       await waitForSolid(() => expect(part("title")?.textContent).toBe("Saving…"));
       expect(part("reason")?.textContent).toBe(lastError);
-      expect(button("Retry")?.disabled).toBe(true);
+      expect(button("Retry")?.getAttribute("aria-disabled")).toBe("true");
+      expect(button("Retry")?.tabIndex).toBe(-1);
+      button("Retry")!.click();
       expect(button("Discard changes")?.disabled).toBe(status === "deferred" ? undefined : true);
       expect(indicator.querySelector("[aria-busy]")?.getAttribute("aria-busy")).toBe("true");
       expect(onRetry).toHaveBeenCalledOnce();
@@ -203,7 +204,7 @@ describe("settings save indicator", () => {
       presentationRetired: () => lifetime.promise,
     });
     button("Retry")!.click();
-    await waitForSolid(() => expect(button("Retry")?.disabled).toBe(true));
+    await waitForSolid(() => expect(button("Retry")?.getAttribute("aria-disabled")).toBe("true"));
     lifetime.resolve();
     await update({ status: "paused" });
     await waitForSolid(() => expect(button("Save")?.disabled).toBe(false));

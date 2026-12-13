@@ -103,8 +103,6 @@ export function realtimeTalkTranscriptItem(
     }
     case "conversation.item.done":
     case "response.output_item.done":
-      // Interrupted responses may finish an empty assistant item without text.
-      // User item completion does not complete its asynchronous ASR.
       return event.item?.id && event.item.type === "message" && event.item.role === "assistant"
         ? { type: "settled", itemId: event.item.id }
         : undefined;
@@ -174,10 +172,7 @@ function resolveRealtimeTalkOfferUrl(offerUrl: string | undefined, gatewayUrl: s
   const target = offerUrl ?? OPENAI_REALTIME_CALLS_URL;
   try {
     return new URL(target).toString();
-  } catch {
-    // Relative broker routes belong to the connected Gateway, which may not
-    // share the Control UI document origin.
-  }
+  } catch {}
   const gateway = new URL(gatewayUrl, window.location.href);
   if (gateway.protocol === "ws:") {
     gateway.protocol = "http:";
@@ -250,8 +245,6 @@ export class RealtimeTalkWebRtcOfferExchange {
       throw error;
     } finally {
       globalThis.clearTimeout(request.timeout);
-      // A stopped transport may already have started a replacement request.
-      // Never let the old request's finally block detach the new lifecycle owner.
       if (this.pendingRequest === request) {
         this.pendingRequest = null;
       }

@@ -1,4 +1,3 @@
-// Exercises slower TUI PTY paths against real local and Gateway backends.
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -74,8 +73,6 @@ type GatewayScenario = MockModelBehavior & {
 };
 
 const SHARED_GATEWAY_AGENT_ID = "tui-pty-gateway";
-// These cases spawn openclaw.mjs outside the source TUI runner. CI opts in only
-// after the exact head has a complete build, so source-mode PTY smoke must skip them.
 const itWithBuiltCli = process.env.OPENCLAW_TUI_PTY_USE_BUILT_CLI === "1" ? it : it.skip;
 
 function gatewayScenario(id: string): GatewayScenario;
@@ -225,14 +222,11 @@ async function startRoutedMockModelServer(
       firstResponseGates.get(modelId)?.resolve();
     },
     stop: async () => {
-      // Never leave a held request owning the shared server during failure cleanup.
       for (const gate of firstResponseGates.values()) {
         gate.resolve();
       }
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
-        // Aborted local runs can leave a provider keep-alive open. Force-close
-        // test-owned connections so cleanup does not wait for idle expiry.
         server.closeAllConnections();
       });
     },
@@ -723,8 +717,6 @@ async function waitForHistoryMessages(
   }
   throw new Error(`history ${key} did not reach the expected authoritative state`);
 }
-// Gateway cases share one real server and PTY but keep isolated models and sessions.
-// Per-case abort cleanup and serial order prevent active-run or queue state leaks.
 describe("TUI PTY real backends", () => {
   for (const alias of ["chat", "terminal"] as const) {
     it(
@@ -856,7 +848,6 @@ describe("TUI PTY real backends", () => {
       const selectedSession = { agentId, sessionKey, storePath: databasePath };
       await fixture.run.waitForOutput("local ready", LOCAL_STARTUP_TIMEOUT_MS);
       withEnv(fixture.env, () => {
-        // An empty existing row still makes the direct Session reader wait.
         expect(loadSessionEntry(selectedSession)).toBeUndefined();
       });
       expect(
@@ -980,7 +971,6 @@ describe("TUI PTY real backends", () => {
         const descendantCommandOffset = fixture.run.visibleOutput().length;
         await fixture.run.write(`!node ${JSON.stringify(rootPath)}\r`);
         await waitForOutputAfter(fixture.run, "[local] exit 0", descendantCommandOffset);
-        // The fixture writes its descendant PID synchronously before the completed command exits.
         descendantPid = Number.parseInt(await readFile(pidPath, "utf8"), 10);
         expect(Number.isSafeInteger(descendantPid) && descendantPid > 0).toBe(true);
         expect(isProcessAlive(descendantPid)).toBe(true);
@@ -1050,8 +1040,6 @@ describe("TUI PTY real backends", () => {
           "[local] error: service child cleanup identity lost: control pipe pending line exceeded cap",
           LOCAL_EXIT_TIMEOUT_MS,
         );
-        // The TUI owns these processes and reports the pipe failure before reclamation settles.
-        // No descendant handles cross the PTY boundary; only the test signal bounds observation.
         await withinTest(
           (async () => {
             while (trackedPids.some(isProcessAlive)) {
@@ -1113,7 +1101,6 @@ describe("TUI PTY real backends", () => {
       if (process.platform === "win32") {
         await fixture.run.write("/exit\r", { delay: false });
       } else {
-        // Windows SIGTERM terminates immediately instead of running the TUI shutdown handlers.
         const shutdownOffset = fixture.run.visibleOutput().length;
         await fixture.run.write(`/auth ${providerId}\r`, { delay: false });
         await waitForOutputAfter(fixture.run, prompt, shutdownOffset);
@@ -1138,8 +1125,6 @@ describe("TUI PTY real backends", () => {
     },
   );
 
-  // Register every Gateway case inside the nested suite so targeted runs retain
-  // the fixture's separate startup timeout.
   const gatewayTestRegistrations: Array<() => void> = [];
   function registerGatewayTest(name: string, run: TestFunction, timeoutMs: number) {
     gatewayTestRegistrations.push(() => {
@@ -1311,7 +1296,6 @@ describe("TUI PTY real backends", () => {
       const followupOffset = fixture.run.visibleOutput().length;
       await fixture.run.write("queued followup turn\r");
       await waitForOutputAfter(fixture.run, "queued followup turn", followupOffset);
-      // Keep the provider held while the echoed input crosses TUI submission.
       await sleep(SUBMISSION_SETTLE_MS);
       fixture.mockModel.releaseFirstResponse();
       await waitForModelRequests(fixture, 2);

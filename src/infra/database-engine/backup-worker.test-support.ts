@@ -7,8 +7,6 @@ const backup = vi.hoisted(
   } => ({}),
 );
 
-// Exercise the real backup wrappers and handler on owned fixtures. Native
-// process custody and snapshot isolation have their own integration suites.
 vi.mock("../worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../worker-task-server.js")>()),
   serveWorkerTasks: (handle: NonNullable<typeof backup.handle>) => {
@@ -35,7 +33,6 @@ vi.mock("../worker-task-pool.js", async (importOriginal) => {
     ...actual,
     WorkerTaskPool: new Proxy(actual.WorkerTaskPool, {
       construct(Target, args: ConstructorParameters<typeof actual.WorkerTaskPool>) {
-        // Retain real PG discovery without loading source TypeScript inside the test deadline.
         if (/\/update-candidate-state\.postgres\.worker\.[jt]s$/.test(args[0].workerUrl.pathname)) {
           return new Target({
             ...args[0],

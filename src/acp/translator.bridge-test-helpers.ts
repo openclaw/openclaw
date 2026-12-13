@@ -1,4 +1,3 @@
-/** Shared ACP translator bridge request/event fixtures and assertions. */
 import type {
   LoadSessionRequest,
   NewSessionRequest,

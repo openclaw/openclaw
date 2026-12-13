@@ -259,8 +259,8 @@ exit "$FAKE_CURL_EXIT"
       nonroot
         ? `set -euo pipefail\nINSTALL_URL="https://installer.example.test/install.sh"\n${extractBetween(
             NONROOT_RUNNER_PATH,
-            'echo "==> Run installer (non-root user)"',
-            "\n\n# Ensure PATH",
+            'installer="$(mktemp)"',
+            "\nexport PATH=",
           )}`
         : `set -u\n${extractBetween(
             INSTALL_E2E_RUNNER_PATH,

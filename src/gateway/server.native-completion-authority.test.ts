@@ -182,7 +182,6 @@ async function createCompletion(context: GatewayRequestContext) {
     context.sharedGatewaySessionGenerationState = previousCredentialOwner;
     throw error;
   } finally {
-    // End the original request; only retained completion custody owns the handoff.
     source.release();
     root.release();
   }
@@ -318,7 +317,6 @@ describe("native completion final-effect authority", () => {
         vi.spyOn(pendingInputs, "stageSessionPendingInput").mockImplementationOnce(
           async (...args) => {
             entered.resolve();
-            // Hold before acquiring the writer so a requester replacement can commit.
             await resume.promise;
             return await stage(...args);
           },
@@ -326,7 +324,6 @@ describe("native completion final-effect authority", () => {
       }
       agentCommandMock.mockImplementation(async (input) => {
         if (change === "operator-revoked") {
-          // Pending-input staging precedes operator admission; hold the started command.
           entered.resolve();
           await resume.promise;
         }
@@ -338,7 +335,6 @@ describe("native completion final-effect authority", () => {
         await completion.changeOwner(change);
         release();
         const result = await delivery;
-        // The RPC responds before its request owner releases the unaccepted reservation.
         await settleRequests();
         if (change === "operator-revoked") {
           expect(result.delivered).toBe(true);
@@ -381,7 +377,6 @@ describe("native completion final-effect authority", () => {
       const beforeCompact = async () => {
         compacting.resolve();
         await resumeCompaction.promise;
-        // Keep automatic compaction pending while completion authority changes.
         return { cancel: true };
       };
       const { session } = await createTestSession({
@@ -396,7 +391,6 @@ describe("native completion final-effect authority", () => {
           createAssistantResultStream(createAssistant(testModel, "Child received")),
         )
         .mockImplementationOnce(() => {
-          // Request-boundary compaction runs inside the active prompt, before this request answers.
           const stream = createAssistantMessageEventStream();
           void session[agentSessionRunWarmCompaction](undefined, { timeoutMs: 60_000 }).then(() => {
             stream.push({
@@ -478,7 +472,6 @@ describe("native completion final-effect authority", () => {
               expect((await delivery).delivered).toBe(false);
               await Promise.allSettled([steering]);
               resumeCompaction.resolve();
-              // The replaced requester fences the in-flight turn's remaining writes too.
               await expect(prompt).rejects.toMatchObject({ cause: { code: "session-rebound" } });
               expect(inject).not.toHaveBeenCalled();
               expect(session.getSteeringMessages()).toEqual([]);

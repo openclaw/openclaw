@@ -113,6 +113,8 @@ describe("sessions view", () => {
       getButton("#sessions-filter-popover button.danger"),
       "delete archived",
     );
+    await vi.waitFor(() => expect(initial.onShowMore).toHaveBeenCalledWith(true));
+    initial.onShowMore.mockClear();
     renderView(result, { statusFilter: "archived", ...current });
     expect(getButton(".sessions-load-more button")).toBe(loadMore);
     loadMore.click();
@@ -187,6 +189,7 @@ describe("sessions view", () => {
         label: "Family",
         kind: "group",
         channel: "whatsapp",
+        participants: [{ identity: { type: "profile", id: "profile-ada" } }],
         unread: true,
         updatedAt: now - 1,
       }),
@@ -197,6 +200,12 @@ describe("sessions view", () => {
         updatedAt: now - 3,
       }),
       createRow("agent:main:idle", { label: "Idle", updatedAt: now - 2 * 60 * 60_000 }),
+      createRow("agent:main:waiting", {
+        label: "Waiting run",
+        status: "queued",
+        hasActiveRun: true,
+        updatedAt: now - 4,
+      }),
     ]);
     const row = (title: string) =>
       expectDefined(
@@ -218,6 +227,45 @@ describe("sessions view", () => {
     );
     expect(text(".session-row__time", row("Idle"))).toBe("2h");
     expect(queryAll(".session-row__state > *", row("Idle"))).toHaveLength(1);
+    expect(query(".session-row__spinner", row("Waiting run"))?.getAttribute("aria-label")).toBe(
+      "Running",
+    );
+    expect(row("Waiting run").textContent).not.toContain("Queued");
+  });
+
+  it("shows unread activity only for the viewer's own or participating sessions", async () => {
+    const profile = (id: string) => ({ type: "profile" as const, id });
+    const actor = (id: string) => ({ type: "human" as const, id, identity: profile(id) });
+    const row = (key: string, facts: Partial<SessionRow>) =>
+      createRow(key, { unread: true, updatedAt: Date.now() - 3_600_000, ...facts });
+    const result = buildMultiResult([
+      row("created", { createdActor: actor("ada"), owner: { actor: actor("sam") } }),
+      row("assigned", { owner: { actor: actor("ada") } }),
+      row("joined", {
+        participants: [{ identity: profile("sam") }],
+        expandedParticipants: [{ identity: profile("sam") }, { identity: profile("ada") }],
+      }),
+      row("unrelated", {
+        createdActor: actor("sam"),
+        participants: [{ identity: { type: "agent", id: "ada" } }],
+      }),
+      row("read", { createdActor: actor("ada"), unread: false }),
+    ]);
+    for (const [viewerProfileId, unreadKeys] of [
+      ["ada", ["created", "assigned", "joined"]],
+      ["sam", ["created", "joined", "unrelated"]],
+      [null, []],
+    ] as const) {
+      await renderSettled(result, { viewerProfileId });
+      const rows = [...queryAll<HTMLElement>(".session-row")];
+      expect(rows).toHaveLength(5);
+      for (const element of rows) {
+        const personalUnread = unreadKeys.some((key) => key === element.dataset.sessionKey);
+        expect(element.classList.contains("session-row--unread")).toBe(personalUnread);
+        expect(query('[aria-label="Unread"]', element) !== null).toBe(personalUnread);
+        expect(text(".session-row__time", element)).toBe(personalUnread ? undefined : "1h");
+      }
+    }
   });
 
   it("leads with the identified person, otherwise the agent", async () => {

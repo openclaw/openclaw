@@ -56,7 +56,6 @@ afterEach(async () => {
   resetPluginLoaderTestStateForTest();
 });
 
-/** A Gateway-mode lender plus the options a prepared, non-activating load uses to borrow from it. */
 function setupLender(freshBody?: string) {
   useNoBundledPlugins();
   const lender = writeProbePlugin(lenderId);

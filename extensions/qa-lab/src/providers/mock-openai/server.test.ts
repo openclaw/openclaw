@@ -90,18 +90,7 @@ const reasoningRetry =
   "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.";
 const compactionWriteResult = {
   status: "completed",
-  value: {
-    changed: true,
-    created: true,
-    patch: [
-      "--- compaction-retry-summary.txt",
-      "+++ compaction-retry-summary.txt",
-      "@@ -0,0 +1,1 @@",
-      "+Replay safety: unsafe after write.",
-      "",
-    ].join("\n"),
-    firstChangedLine: 1,
-  },
+  value: { changed: true, created: true },
   replaySafe: false,
 } as const;
 const compactionPrompt =
@@ -112,7 +101,6 @@ const emptySummaryMarker = "QA-COMPACTION-EMPTY-RECOVERED-SUMMARY";
 const reasoningSummaryMarker = "QA-COMPACTION-REASONING-RECOVERED-SUMMARY";
 const checkpointHeadings = CHECKPOINT_SECTIONS.map((section) => `## ${section}`);
 
-/** A checkpoint request: the conversation, then the instruction as the last user item. */
 function checkpointInput(conversation: string) {
   return [
     { role: "user", content: conversation },
@@ -244,7 +232,6 @@ function makeWhatsAppStructuredInput(
       }),
       "```",
     ].join("\n");
-    // Captured from the inbound context -> session projection -> Responses conversion.
     input.push(
       makeUserInput(
         [
@@ -700,7 +687,7 @@ describe("qa mock openai server", () => {
       userInputs(
         {
           role: "system",
-          content: [textBlock("Nothing to say: entire reply exactly NO_REPLY")],
+          content: [textBlock("With nothing to say, reply with exactly NO_REPLY")],
         },
         "QA routing marker: tool search qa check target=ask_user. Ask structured questions, then summarize their actual answers.",
         toolResult(
@@ -1201,42 +1188,27 @@ describe("qa mock openai server", () => {
     expect(unrelated).not.toContain("QA-COMPACTION-DURABLE-MARKER");
   });
 
-  it("rejects Anthropic Code Mode compaction retry result with content added under another target", async () => {
-    const result = {
-      ...compactionWriteResult,
-      value: {
-        ...compactionWriteResult.value,
-        patch: [
-          "--- compaction-retry-summary.txt",
-          "+++ compaction-retry-summary.txt",
-          "@@ -0,0 +1 @@",
-          "+Unrelated content.",
-          "--- other.txt",
-          "+++ other.txt",
-          "@@ -0,0 +1 @@",
-          "+Replay safety: unsafe after write.",
-        ].join("\n"),
-      },
-    };
-
+  it("finishes the compaction scenario only for the canonical write target", async () => {
     const server = await startMockServer();
-    const callId = "toolu_compaction_retry_invalid";
-    const body = requireRecord(
-      await anthropicJson(server, {
-        messages: [
-          makeAnthropicUserText(
-            "Compaction retry mutating tool check: read COMPACTION_RETRY_CONTEXT.md, then create compaction-retry-summary.txt and keep replay safety explicit.",
-          ),
-          anthropicCall("exec", {}, callId),
-          anthropicResult(callId, JSON.stringify(result)),
-        ],
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const replyFor = (call: Record<string, unknown>) =>
+      openAiReply(
+        server,
+        userInputs(
+          compactionPrompt,
+          call,
+          toolResult(callIdOf(call, "write"), JSON.stringify(compactionWriteResult)),
+        ),
+      );
+    expect(await replyFor(write)).toBe("Protocol note: replay unsafe after write.");
+    const otherTarget = {
+      ...write,
+      arguments: JSON.stringify({
+        path: "other.txt",
+        content: "Replay safety: unsafe after write.\n",
       }),
-      "Anthropic compaction retry response",
-    );
-    expect(requireArray(body.content, "Anthropic response content")).not.toContainEqual({
-      type: "text",
-      text: "Protocol note: replay unsafe after write.",
-    });
+    };
+    expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
   it("finishes the compaction write across a continuation and releases it for the next task", async () => {
@@ -1351,8 +1323,6 @@ describe("qa mock openai server", () => {
     "handles captured current completion v4 for %s",
     async (terminalCase) => {
       const server = await startMockServer();
-      // Preserve the captured first-completion order: old spawn/receipt/ack,
-      // current plain handoff, then a separately projected runtime event.
       const event = [
         "[Internal task completion event]",
         "source: subagent",
@@ -2686,7 +2656,7 @@ describe("qa mock openai server", () => {
           ...input,
           ...outputItems(response),
           makeUserInput(
-            `${settledContinuation} If a tool failed, say so; never claim completion or success.`,
+            `${settledContinuation} Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.`,
           ),
         ],
         [],

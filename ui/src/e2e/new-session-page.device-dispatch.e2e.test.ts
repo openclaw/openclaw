@@ -470,7 +470,6 @@ suite.define(() => {
     async ({ preference, attribute, value, target }) => {
       await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
         if (preference.kind === "cloud") {
-          // Recovery hydration must neither restart the catalog nor fall back to Local.
           await page.addInitScript(deferRecoveryScopeHydration);
         }
 
@@ -531,7 +530,7 @@ suite.define(() => {
       ...rememberedTarget("device", "paired-runner"),
       status: "unavailable",
       availableSlots: 1,
-      reason: /Device unavailable/,
+      reason: /This device isn’t connected./,
     },
     {
       name: "automatic device without worker capacity",

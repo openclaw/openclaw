@@ -45,7 +45,6 @@ it.each(["available", "missing", "throwing"] as const)(
       expect(f.reserves()).toMatchObject([{ preparation: { expiresAtMs: 1_000 + 10 * dayMs } }]);
     }
     f.nowMs += 2 * dayMs;
-    // Policy recovery permits metadata cleanup only after the original deadline.
     expect(await prune()).toBe(1);
     expect(f.store.get(source.environmentId)).toBeUndefined();
   },

@@ -286,7 +286,7 @@ export async function createWorkerSessionToolTestFixture(
         agentId: source.agentId,
         sessionKey: source.sessionKey,
         sessionTarget,
-        promptCacheContext: { boundaryCount: 0 },
+        promptCacheContext: {},
         assertSourceCurrent,
         runtimeInstanceId: source.environmentId,
         placements,
@@ -325,7 +325,6 @@ export async function createWorkerSessionToolTestFixture(
     protocolFeatures: ["worker-gateway-tools-v1"],
     credentialExpiresAtMs: Date.now() + 60_000,
   });
-  // Reset implementations and queued once overrides, not just call histories.
   for (const value of Object.values(mocks)) {
     if (typeof value === "function") {
       value.mockReset();

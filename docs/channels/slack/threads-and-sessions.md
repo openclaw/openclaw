@@ -16,6 +16,7 @@ How Slack conversations map to OpenClaw sessions, and where replies land.
 - Slack route bindings accept raw peer IDs plus Slack target forms such as `channel:C12345678`, `user:U12345678`, and `<@U12345678>`.
 - With default `session.dmScope=main`, ordinary Slack DMs collapse to the agent main session. Agent View roots and existing Assistant View threads remain isolated as `:thread:<threadTs>` sessions; see [Agent View DMs](/channels/slack/threads-and-sessions#agent-view-dms).
 - Channel sessions: `agent:<agentId>:slack:channel:<channelId>`.
+- Ordinary DM replies still load their Slack thread even when the shared DM session already exists. When core reuses that session, unchanged requests with a completed answer in its bounded transcript are omitted from the extra context; unseen or edited replies remain eligible. Reset turns retain the full selected Slack window. An already-answered window does not pull an older root back into context.
 - Ordinary top-level channel messages stay on the per-channel session, even when `replyToMode` is non-`off`.
 - Slack channel, MPIM, Agent View, and Assistant View thread replies use the parent Slack `thread_ts` for session suffixes (`:thread:<threadTs>`). Ordinary DM reply threads remain a UI affordance on the base DM session.
 - In a channel or group DM, a reply under the original request stays with the running task, even with `replyToMode: "off"`. Channel replies still follow the configured mention policy. After the task finishes, new replies use the normal thread session.

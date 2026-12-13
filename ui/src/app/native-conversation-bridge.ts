@@ -1,15 +1,3 @@
-/**
- * Canonical native conversation contract, mirrored by the macOS host.
- * Document-start globals: __OPENCLAW_NATIVE_EMBED__.surface = "conversation"
- * and __OPENCLAW_NATIVE_CONVERSATION__ = {contract:1}.
- * WebKit openclawConversation.postMessage receives the flat messages below and
- * replies with {ok:true} or {ok:false,error}. ready is always the first message.
- * The host probes __OPENCLAW_NATIVE_CONVERSATION_DOCUMENT__ before adopting ready
- * and retires that binding on every committed navigation or process termination.
- * Commands arrive as openclaw:native-conversation-command CustomEvent.detail.
- * Every requestId receives one command-result; document mismatches fail closed.
- * Chat owns the page, panes, and composer; this bridge consumes their registered handles.
- */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { z } from "zod";
@@ -200,8 +188,6 @@ export function createNativeConversationBridge(
     deadline?: number,
     canSend = current,
   ): Promise<Delivery> => {
-    // Readiness adoption and state publication finish before later messages reach
-    // the host. Expired deliveries release the queue without retrying the message.
     const previous = outgoing;
     outgoing = bounded(
       async (active) => {
@@ -228,8 +214,6 @@ export function createNativeConversationBridge(
             : "offline";
     const snapshot = { ...conversation, connection };
     const serialized = JSON.stringify(snapshot);
-    // A fresh command can confirm a failed delivery; passive refresh stays
-    // change-only so a lost acknowledgement never creates a retry loop.
     if (serialized !== lastState || (active && stateDeliveryFailed)) {
       lastState = serialized;
       stateDeliveryFailed = false;
@@ -251,8 +235,6 @@ export function createNativeConversationBridge(
     if (!current() || !features.includes("session-facts-v1")) {
       return;
     }
-    // These are the sidebar's stored facts, not the selected pane's input. An
-    // unresolved global owner must never be assigned to the currently selected agent.
     const parsed = sessionFactsPayload.safeParse(sessions?.filter((row) => row.agentId));
     const message: NativeConversationMessage = {
       ...binding,
@@ -310,8 +292,6 @@ export function createNativeConversationBridge(
         run: { active: paneActive || (row ? context.sessions.isRunVisuallyActive(row) : false) },
       };
     }
-    // Keep the last settled owner through pending loaders so web navigation
-    // still reports its transition when the next conversation becomes ready.
     if (!navigating && conversation) {
       const next = conversation.context;
       if (
@@ -406,13 +386,9 @@ export function createNativeConversationBridge(
             )
           );
         };
-        // A fulfilled router promise can mean cancellation, a missing session,
-        // or superseding navigation. Only the settled target can acknowledge success.
         if (!targetSelected()) {
           return "navigate-rejected";
         }
-        // The host requested this settled route. Preserve later web selections
-        // independently, including while its state acknowledgement is pending.
         reportedRoute = conversation?.context;
         const published = await publishState(deadline, active);
         if (!active() || published === "timeout") {
@@ -476,7 +452,7 @@ export function createNativeConversationBridge(
     const detail: unknown = event instanceof CustomEvent ? event.detail : null;
     const identity = commandIdentity.safeParse(detail);
     if (!identity.success) {
-      return; // A result requires the originating document and request binding.
+      return;
     }
     const { documentId, requestId } = identity.data;
     const key = JSON.stringify([documentId, requestId]);
@@ -486,8 +462,6 @@ export function createNativeConversationBridge(
     requests.add(key);
     const deadline = performance.now() + RESPONSE_TIMEOUT_MS;
     const previous = commands;
-    // The receipt deadline includes queueing; expired continuations cannot publish
-    // state or take ownership from the next command after a late loader resolves.
     commands = bounded<string | undefined>(
       async (active, signal) => {
         await previous;
@@ -506,14 +480,11 @@ export function createNativeConversationBridge(
       if (!current()) {
         return;
       }
-      // Success already awaits accepted state. Failure must reach the host even
-      // when an earlier host acknowledgement is stuck; ready was invoked first.
       void bounded(
         () =>
           postToHost({
             ...binding,
             type: "command-result",
-            // A stale rejection must never collide with a current document's request.
             documentId,
             requestId,
             ok: error === undefined,
@@ -556,7 +527,6 @@ export function createNativeConversationBridge(
     surface: "conversation",
     capabilities: ["navigate", "presentation", "focus-composer", ...features],
   });
-  // Publish accepted native-host state from owner receipts, independently of Solid commits.
   stops.push(
     listen(document, CHAT_RUN_ACTIVITY_CHANGED_EVENT, refreshConversation),
     listen(document, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, refreshConversation),

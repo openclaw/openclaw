@@ -159,7 +159,6 @@ export async function agentsSetIdentityCommand(opts: {
   const committed = await replaceConfigFile({
     ...writeSnapshot,
     sourceConfig: nextConfig,
-    // Replacing an avatar can intentionally shrink the configuration.
     writeOptions: { ...writeSnapshot.writeOptions, allowConfigSizeDrop: true },
   });
 

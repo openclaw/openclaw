@@ -20,8 +20,6 @@ export const handleNameCommand: CommandHandler = defineAuthorizedTextCommand(
 
     const title = normalizeOptionalString(rawTitle);
 
-    // No argument: surface the current name plus a deterministic suggestion
-    // derived locally (no LLM, no mutation). Apply it with `/name <title>`.
     if (!title) {
       const entry =
         (await readSessionEntryReadOnlyInWorker({
@@ -44,15 +42,10 @@ export const handleNameCommand: CommandHandler = defineAuthorizedTextCommand(
 
     const storePath = params.storePath;
     const sessionKey = normalizeStoreSessionKey(params.sessionKey);
-    // Reuse the canonical label validation (`parseSessionLabel`) and the same
-    // cross-store uniqueness rule enforced by the web/admin `sessions.patch`
-    // path so chat naming behaves identically to the session manager.
     const result = await applySessionPatchProjection<{ ok: false; error: string }>({
       storePath,
       resolveTarget: () => ({ primaryKey: sessionKey, candidateKeys: [sessionKey] }),
       project: ({ existingEntry, isLabelInUse }) => {
-        // Native slash may invoke `/name` before the fast path persists the entry.
-        // Seed a copy under the canonical key without mutating params on failed writes.
         const entry =
           existingEntry ?? (params.sessionEntry ? { ...params.sessionEntry } : undefined);
         if (!entry) {

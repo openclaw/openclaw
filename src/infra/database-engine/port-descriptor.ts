@@ -23,7 +23,6 @@ export { DatabasePortDataError };
 export type DatabasePortProvider = {
   id: string;
   minimumPostgresVersion: number;
-  /** Resolve the selected installation before loading its public port artifact. */
   requiresPluginOwner?: true;
   resolveRoots(context: {
     config: OpenClawConfig;
@@ -32,7 +31,6 @@ export type DatabasePortProvider = {
     plugins: Pick<ReturnType<typeof resolvePluginMetadataSnapshot>, "plugins">;
   }): readonly string[] | Promise<readonly string[]>;
   matchesSqlite(tables: ReadonlySet<string>): boolean;
-  /** Includes the expected catalog from the same generated source as the bundled DDL. */
   loadDescriptor(
     owner?: Pick<PluginManifestRecord, "id" | "rootDir" | "source" | "origin">,
     version?: number,
@@ -89,7 +87,6 @@ function selectFragments(descriptor: PortDescriptor, tables: ReadonlySet<string>
   };
 }
 
-/** Resolve optional schema exactly once against the source's admitted catalog. */
 export async function admitDatabasePortDescriptor(
   source: Endpoint,
   descriptor: PortDescriptor,
@@ -123,7 +120,6 @@ export async function admitDatabasePortDescriptor(
   }
   return admitted;
 }
-/** Only existing tables can need their feature-owned nullable columns completed. */
 export function pendingSqliteColumns(
   db: DatabaseSync,
   definitions: readonly { tableName: string; columnName: string }[],
@@ -138,7 +134,6 @@ export function pendingSqliteColumns(
   return pending;
 }
 
-/** Validate the canonical SQLite surface before scanning or owner migration. */
 export function inspectSqlitePortSchema(
   db: DatabaseSync,
   baseDescriptor: PortDescriptor,

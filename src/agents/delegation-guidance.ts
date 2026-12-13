@@ -68,7 +68,6 @@ export function buildSubagentPromptGuidance(params: {
     sessionsCreateToolName: availableTools.has("sessions_create")
       ? params.resolveToolName("sessions_create")
       : undefined,
-    // suggest_task is run-granted: the granting turn lists it, so the cached prompt omits it.
   });
   const sessionsSpawnHint = hasSessionsSpawn
     ? "Execute work directly by default; delegate bounded independent work via `sessions_spawn`. Keep dependent steps with one owner."
@@ -81,7 +80,6 @@ export function buildDelegationGuidanceSection(params: {
   isMinimal: boolean;
   hiddenDelegationTool: string;
   hasVisibleSessionSpawn: boolean;
-  /** Worker-placed `sessions_spawn` has no hidden children: every child is visible, and its brief is `task`. */
   workerPlacement?: boolean;
   hasSessionsYield: boolean;
   inTurnCollectionGuidance?: string;
@@ -118,7 +116,7 @@ export function buildDelegationGuidanceSection(params: {
     ...sessionRouting,
     "## Delegation",
     "Stay responsive: incoming messages wait on your current turn.",
-    "- Answer directly: chat, known answers, quick lookups.",
+    "- Answer chat, known answers, and quick lookups directly.",
     hiddenDelegationTool
       ? `- Parallel or long-running work (long builds/test runs, waits, broad research): delegate via ${hiddenDelegationTool}; brief each child with objective, output, write scope, verification.`
       : "",
@@ -140,11 +138,12 @@ export function buildDelegationGuidanceSection(params: {
     params.inTurnCollectionGuidance
       ? `- ${params.inTurnCollectionGuidance}`
       : params.hasSessionsYield
-        ? "- Need announced results before reply: `sessions_yield`; never busy-poll. Collectors require explicit result collection instead."
+        ? "- When you need announced results before replying, call `sessions_yield`; never busy-poll. Collectors require explicit result collection instead."
         : "- Announced completion is push-based; collectors require explicit result collection. Never busy-poll.",
-    "- Child output is a report to synthesize.",
-    "- Coordinate work between children in the parent.",
-    params.hasSubagentsList ? "- `subagents(action=list)` only for requested status/debug." : "",
+    "- Children report to you: synthesize their output and coordinate between them yourself.",
+    params.hasSubagentsList
+      ? "- Use `subagents(action=list)` only when asked for status or when debugging."
+      : "",
     "",
   ].filter(Boolean);
 }
