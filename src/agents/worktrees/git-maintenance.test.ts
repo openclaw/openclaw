@@ -207,6 +207,10 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   const isolated = await initRepo(path.join(isolatedRoot, `workspace-${"a".repeat(32)}`));
   const isolatedSibling = await initRepo(path.join(isolatedRoot, "project"));
   const protectedSkill = await initRepo(path.join(writableRoot, "skills", "tool"));
+  const hidden = await initRepo(path.join(writableRoot, "data", "app"));
+  const referenceRoot = tempDirs.make("worktree-sandbox-reference-");
+  const droppedBindRoot = tempDirs.make("worktree-sandbox-dropped-bind-");
+  const droppedBind = await initRepo(droppedBindRoot);
   const remoteRoot = tempDirs.make("worktree-sandbox-ssh-");
   const remote = await initRepo(remoteRoot);
   const config = {
@@ -214,7 +218,16 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
       entries: {
         main: {
           workspace: writableRoot,
-          sandbox: { mode: "all" as const, workspaceAccess: "rw" as const },
+          sandbox: {
+            mode: "all" as const,
+            workspaceAccess: "rw" as const,
+            docker: {
+              binds: [
+                `${referenceRoot}:/workspace/data:ro`,
+                `${droppedBindRoot}:/workspace/skills:rw`,
+              ],
+            },
+          },
         },
         reader: {
           workspace: readOnlyRoot,
@@ -264,6 +277,8 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
     isolated,
     isolatedSibling,
     protectedSkill,
+    hidden,
+    droppedBind,
   };
   for (const [name, repo] of Object.entries(repos)) {
     await insertRegistryWorktree(env, makeWorktreeRecord(repo, name));
@@ -306,6 +321,8 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(await packs(isolated)).toBe(before.isolated);
   expect(await packs(isolatedSibling)).toBeLessThan(before.isolatedSibling);
   expect(await packs(protectedSkill)).toBeLessThan(before.protectedSkill);
+  expect(await packs(hidden)).toBeLessThan(before.hidden);
+  expect(await packs(droppedBind)).toBeLessThan(before.droppedBind);
 
   const requested = new WorktreeGcProgress();
   await createWorktreeGitMaintenance(env, () => config)({ progress: requested });

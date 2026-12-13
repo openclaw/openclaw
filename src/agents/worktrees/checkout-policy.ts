@@ -10,35 +10,36 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-type SandboxHostMount = { hostPath: string; containerPath: string; readOnly: boolean };
+type SandboxHostMount = { hostRoot: string; containerRoot: string; writable: boolean };
+type SandboxHostLayout = { mounts: SandboxHostMount[]; containerOnlyMounts: string[] };
 
 async function physicalPath(target: string): Promise<string> {
   const resolved = path.resolve(target);
   return await fs.realpath(resolved).catch(() => resolved);
 }
 
-function isContainerPathInside(parent: string, child: string): boolean {
-  const relative = path.posix.relative(parent, child);
-  return relative === "" || (!relative.startsWith("..") && !path.posix.isAbsolute(relative));
-}
-
-async function sandboxHostMounts(
+async function sandboxHostLayouts(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   targets: readonly string[],
-): Promise<SandboxHostMount[][]> {
+): Promise<{
+  layouts: SandboxHostLayout[];
+  visibleMount: (layout: SandboxHostLayout, containerPath: string) => SandboxHostMount | null;
+}> {
   const [
     { listAgentIds, resolveAgentWorkspaceDir },
     { isLocalSandboxWorkspaceBackend, resolveSandboxConfigForAgent },
+    { resolveSandboxFsMount },
     { isSandboxRuntimeWorkspaceSlug },
-    { resolveSandboxBindMounts, resolveWorkspaceMounts },
+    { resolveSandboxMountSelection, resolveSandboxTmpfsMounts },
   ] = await Promise.all([
     import("../agent-scope-config.js"),
     import("../sandbox/config.js"),
+    import("../sandbox/fs-paths.js"),
     import("../sandbox/shared.js"),
     import("../sandbox/workspace-mounts.js"),
   ]);
-  const agents: SandboxHostMount[][] = [];
+  const layouts: SandboxHostLayout[] = [];
   for (const agentId of listAgentIds(cfg)) {
     const sandbox = resolveSandboxConfigForAgent(cfg, agentId);
     if (sandbox.mode === "off" || !isLocalSandboxWorkspaceBackend(sandbox.backend)) {
@@ -48,7 +49,7 @@ async function sandboxHostMounts(
     const workspaceDirs = new Set<string>();
     if (sandbox.workspaceAccess === "rw") {
       workspaceDirs.add(agentWorkspaceDir);
-    } else if (sandbox.workspaceAccess === "none") {
+    } else {
       const workspaceRoot = await physicalPath(resolveUserPath(sandbox.workspaceRoot, env));
       if (sandbox.scope === "shared") {
         workspaceDirs.add(workspaceRoot);
@@ -61,43 +62,55 @@ async function sandboxHostMounts(
         }
       }
     }
-    const mounts = [
-      ...[...workspaceDirs].flatMap((workspaceDir) =>
-        resolveWorkspaceMounts({
-          workspaceDir,
-          agentWorkspaceDir,
-          workdir: sandbox.docker.workdir,
-          workspaceAccess: sandbox.workspaceAccess,
-        }),
-      ),
-      ...resolveSandboxBindMounts(sandbox.docker.binds),
-    ];
-    agents.push(
-      await Promise.all(
-        mounts.map(async (mount) => ({
-          hostPath: await physicalPath(resolveUserPath(mount.hostPath, env)),
-          containerPath: mount.containerPath,
-          readOnly: mount.readOnly,
-        })),
-      ),
+    const containerOnlyMounts = resolveSandboxTmpfsMounts(sandbox.docker.tmpfs).map(
+      (mount) => mount.containerPath,
     );
+    const selections = workspaceDirs.size
+      ? [...workspaceDirs].map(
+          (workspaceDir) =>
+            resolveSandboxMountSelection({
+              workspaceDir,
+              agentWorkspaceDir,
+              workdir: sandbox.docker.workdir,
+              workspaceAccess: sandbox.workspaceAccess,
+              binds: sandbox.docker.binds,
+            }).mounts,
+        )
+      : [
+          resolveSandboxMountSelection({
+            workspaceDir: agentWorkspaceDir,
+            agentWorkspaceDir,
+            workdir: sandbox.docker.workdir,
+            workspaceAccess: sandbox.workspaceAccess,
+            binds: sandbox.docker.binds,
+            readOnlyWorkspaceSkillMounts: [],
+          }).mounts.filter((mount) => mount.source === "bind"),
+        ];
+    for (const selected of selections) {
+      layouts.push({
+        containerOnlyMounts,
+        mounts: await Promise.all(
+          selected.map(async (mount) => ({
+            hostRoot: await physicalPath(resolveUserPath(mount.hostPath, env)),
+            containerRoot: mount.containerPath,
+            writable: !mount.readOnly,
+          })),
+        ),
+      });
+    }
   }
-  return agents;
+  return {
+    layouts,
+    visibleMount: (layout, containerPath) =>
+      resolveSandboxFsMount(layout.mounts, containerPath, layout.containerOnlyMounts, {
+        containerOnlyAsUnmapped: true,
+      }),
+  };
 }
 
-function isWritableThrough(mounts: readonly SandboxHostMount[], target: string): boolean {
-  return mounts.some(
-    (mount) =>
-      !mount.readOnly &&
-      isPathInside(mount.hostPath, target) &&
-      !mounts.some(
-        (nested) =>
-          nested.readOnly &&
-          nested.containerPath !== mount.containerPath &&
-          isContainerPathInside(mount.containerPath, nested.containerPath) &&
-          isPathInside(nested.hostPath, target),
-      ),
-  );
+function projectedContainerPath(mount: SandboxHostMount, target: string): string {
+  const relative = path.relative(mount.hostRoot, target).split(path.sep).join(path.posix.sep);
+  return path.posix.join(mount.containerRoot, relative);
 }
 
 export async function isSandboxWritableWorktreeSource(
@@ -107,11 +120,16 @@ export async function isSandboxWritableWorktreeSource(
 ): Promise<boolean> {
   const repoRoot = await physicalPath(source.repoRoot);
   const gitDir = await physicalPath(source.commonDir ?? path.join(source.repoRoot, ".git"));
-  return (await sandboxHostMounts(cfg, env, [repoRoot, gitDir])).some(
-    (mounts) =>
-      isWritableThrough(mounts, repoRoot) ||
-      isWritableThrough(mounts, gitDir) ||
-      mounts.some((mount) => !mount.readOnly && isPathInside(gitDir, mount.hostPath)),
+  const { layouts, visibleMount } = await sandboxHostLayouts(cfg, env, [repoRoot, gitDir]);
+  const writableAt = (layout: SandboxHostLayout, mount: SandboxHostMount, target: string) =>
+    mount.writable && visibleMount(layout, projectedContainerPath(mount, target)) === mount;
+  return layouts.some((layout) =>
+    layout.mounts.some(
+      (mount) =>
+        (isPathInside(mount.hostRoot, repoRoot) && writableAt(layout, mount, repoRoot)) ||
+        (isPathInside(mount.hostRoot, gitDir) && writableAt(layout, mount, gitDir)) ||
+        (isPathInside(gitDir, mount.hostRoot) && writableAt(layout, mount, mount.hostRoot)),
+    ),
   );
 }
 
