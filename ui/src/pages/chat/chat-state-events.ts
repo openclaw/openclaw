@@ -35,6 +35,7 @@ import {
   reduceChatSessionProjection,
   retireChatSubmissionDisplay,
 } from "./history-merge.ts";
+import { restoreChatInputRecallDraft } from "./input-history.ts";
 import {
   reconcileChatRunFromCurrentSessionRow,
   reconcileChatRunFromSessionRow,
@@ -246,7 +247,13 @@ function handleSessionsChangedEvent(
   const changesBranchTopology =
     matchesChat && typeof source?.reason === "string" && BRANCH_TOPOLOGY_REASONS.has(source.reason);
   if (resetsSelectedSession || changesBranchTopology) {
-    state.resetChatInputHistoryNavigation?.();
+    // A same-session version switch abandons recall; the unsent draft it covered
+    // must return to the composer instead of being persisted as the old prompt.
+    if (changesBranchTopology && !resetsSelectedSession && source?.reason === "branch-switch") {
+      restoreChatInputRecallDraft(state);
+    } else {
+      state.resetChatInputHistoryNavigation?.();
+    }
     retirePendingChatLiveEvents(state);
     retirePullRequestRefreshes(state);
   }

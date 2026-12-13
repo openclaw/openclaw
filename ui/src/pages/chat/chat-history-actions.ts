@@ -27,6 +27,7 @@ import {
 import { chatAttachmentDraftSignature } from "./composer-draft.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
+import { restoreChatInputRecallDraft } from "./input-history.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { clearChatMessagesFromCache } from "./session-message-cache.ts";
 import type { SessionSnapshotInvalidationReason } from "./session-snapshot-invalidation-events.ts";
@@ -244,6 +245,10 @@ export async function switchChatHistoryBranch(
   }
   const { sessionKey, agentParams, viewMatches, viewIsCurrent } = captureChatHistoryView(state);
   try {
+    // A version switch abandons prompt recall; the unsent draft it covered must
+    // return to the composer instead of being replaced by the recalled prompt.
+    // Restore before the RPC so a branch-switch event cannot drop it first.
+    restoreChatInputRecallDraft(state);
     await state.sessions.switchBranch(sessionKey, leafEntryId, agentParams);
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
     if (!viewMatches()) {

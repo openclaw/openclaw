@@ -757,6 +757,46 @@ describe("canonical session message recovery", () => {
     }
   });
 
+  it("restores the covered draft when a branch-switch event ends prompt recall", () => {
+    const { state } = createSessionEventState();
+    state.chatMessage = "/queue steer";
+    state.chatInputRecall = {
+      sessionKey: state.sessionKey,
+      sessionId: "selected-session",
+      items: ["/queue steer"],
+      index: 0,
+      draft: { chatMessage: "Reserve a table for six on Friday." },
+    };
+    emitGatewayEvent(state, "sessions.changed", {
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      reason: "branch-switch",
+    });
+    expect(state.chatMessage).toBe("Reserve a table for six on Friday.");
+    expect(state.chatInputRecall).toBeUndefined();
+  });
+
+  it("drops prompt recall on a same-session reset instead of restoring it", () => {
+    const resetChatInputHistoryNavigation = vi.fn();
+    const { state } = createSessionEventState({ resetChatInputHistoryNavigation });
+    state.chatMessage = "/queue steer";
+    state.chatInputRecall = {
+      sessionKey: state.sessionKey,
+      sessionId: "selected-session",
+      items: ["/queue steer"],
+      index: 0,
+      draft: { chatMessage: "Reserve a table for six on Friday." },
+    };
+    emitGatewayEvent(state, "sessions.changed", {
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      reason: "reset",
+    });
+    expect(resetChatInputHistoryNavigation).toHaveBeenCalledOnce();
+    // A reset discards the transcript and its recall, so the draft must not come back.
+    expect(state.chatMessage).toBe("/queue steer");
+  });
+
   it("keeps the routed row when a hidden pane observes its archive first", async () => {
     const archivedKey = "agent:main:dashboard:archived";
     const client = createTestGatewayClient(async () =>

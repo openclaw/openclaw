@@ -21,7 +21,7 @@ import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
-import { handleChatDraftChange } from "./input-history.ts";
+import { handleChatDraftChange, chatDraftForPersistence } from "./input-history.ts";
 import {
   dismissChatRunError,
   reconcileChatRunFromSessionRow,
@@ -325,6 +325,24 @@ it("rejects in-flight history after switching branches on the same session", asy
   pending.resolve({ messages: [old] });
   await loading;
   expect(state.chatMessages).toEqual([next]);
+});
+
+it("returns the unsent draft when a version switch interrupts prompt recall", async () => {
+  const next = message("assistant", "selected branch");
+  const state = withSessions({ messages: [next] }, { switchBranch: vi.fn().mockResolvedValue({}) });
+  state.chatMessages = [message("user", "/queue steer")];
+  state.chatMessage = "/queue steer";
+  state.chatInputRecall = {
+    sessionKey: state.sessionKey,
+    items: ["/queue steer"],
+    index: 0,
+    draft: { chatMessage: "Reserve a table for six on Friday." },
+  };
+  await expect(switchChatHistoryBranch(state, "selected-leaf")).resolves.toBe(true);
+  expect(state.chatMessage).toBe("Reserve a table for six on Friday.");
+  expect(state.chatInputRecall).toBeUndefined();
+  // The reload restores whatever this draft writer saw, not the recalled prompt.
+  expect(chatDraftForPersistence(state).chatMessage).toBe("Reserve a table for six on Friday.");
 });
 
 it("reconciles a committed branch switch after a same-client reconnect", async () => {

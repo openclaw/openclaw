@@ -73,6 +73,20 @@ export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
   state.chatInputRecall = undefined;
 }
 
+/** Restores the unsent draft a recall round covered, then ends that round. */
+export function restoreChatInputRecallDraft(
+  state: ChatDraftWithRecall & { composerDraftChanged?: () => void },
+): void {
+  const recall = activeChatInputRecall(state);
+  if (!recall) {
+    return;
+  }
+  state.chatMessage = recall.draft.chatMessage;
+  state.chatMentions = recall.draft.chatMentions;
+  state.chatInputRecall = undefined;
+  state.composerDraftChanged?.();
+}
+
 export function handleChatDraftChange(
   state: ChatInputHistoryState,
   next: string,
