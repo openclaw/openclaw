@@ -757,6 +757,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     #if os(iOS)
     var installerAutomationReceipt: ChatAutomationReceipt?
     var createdAutomations: [OpenClawCreatedAutomation]?
+    var presentationMCPConnectActions: [ChatMCPConnectAction] = []
     private var decodedNestedToolActivity = false
     #endif
 
