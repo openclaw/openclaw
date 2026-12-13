@@ -301,9 +301,15 @@ export function createPromotionSourceReader(
       sources.set(sourcePath, source);
       return source;
     },
-    async isQuarantined(relativePath: string) {
+    async isQuarantined(relativePath: string, sourcePath?: string) {
       records ??= readDailyFileProvenance(workspaceDir);
-      return (await records).get(relativePath)?.originClass === "untrusted";
+      const byPath = await records;
+      const blocked = (name: string) =>
+        byPath.get(name.replaceAll("\\", "/"))?.originClass === "untrusted";
+      return (
+        blocked(relativePath) ||
+        (sourcePath !== undefined && blocked(path.relative(workspaceDir, sourcePath)))
+      );
     },
     clear() {
       sources.clear();
@@ -349,10 +355,7 @@ export async function rehydratePromotionCandidate(
       if (!file) {
         continue;
       }
-      if (
-        file.sourceRelativePath !== candidate.path &&
-        (await sourceReader.isQuarantined(file.sourceRelativePath))
-      ) {
+      if (await sourceReader.isQuarantined(file.sourceRelativePath, sourcePath)) {
         return "quarantined";
       }
       source = await file.read();

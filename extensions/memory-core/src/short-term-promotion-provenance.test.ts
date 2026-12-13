@@ -106,16 +106,20 @@ it.each<[target: string, via: string]>([
   ).resolves.toMatchObject({ originClass: "untrusted" });
 });
 
-it.each(process.platform === "win32" ? [false] : [false, true])(
-  "does not promote a quarantined legacy fallback (symlink: %s)",
-  async (symlink) => {
-    const workspaceDir = await createWorkspace(`legacy-${symlink}`);
+it.each(process.platform === "win32" ? ["regular"] : ["regular", "target", "alias"])(
+  "does not promote a quarantined legacy fallback (%s)",
+  async (kind) => {
+    const workspaceDir = await createWorkspace(`legacy-${kind}`);
     const alias = path.basename(dailyPath);
-    const taintedPath = symlink ? "memory/2026-04-02.md" : dailyPath;
+    const target = "memory/2026-04-02.md";
+    const taintedPath = kind === "target" ? target : dailyPath;
     await fs.mkdir(path.join(workspaceDir, alias));
     await writeFromTaintedTurn(workspaceDir, taintedPath, `${snippet}\n`);
-    if (symlink) {
-      await fs.symlink(path.basename(taintedPath), path.join(workspaceDir, dailyPath));
+    if (kind === "alias") {
+      await fs.rename(path.join(workspaceDir, dailyPath), path.join(workspaceDir, target));
+    }
+    if (kind !== "regular") {
+      await fs.symlink(path.basename(target), path.join(workspaceDir, dailyPath));
     }
     const applied = await promoteDailySnippet(workspaceDir, alias);
     expect(applied.applied).toBe(0);

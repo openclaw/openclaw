@@ -160,9 +160,8 @@ function withDailyFileQuarantine(
     string,
     { fileHash: string; originClass: "agent" | "untrusted"; observedAt: number }
   >,
-  sourcePath = candidate.path,
 ): PromotionCandidate {
-  const record = provenanceByPath.get(sourcePath.replaceAll("\\", "/"));
+  const record = provenanceByPath.get(candidate.path.replaceAll("\\", "/"));
   if (record?.originClass !== "untrusted") {
     return candidate;
   }
@@ -318,9 +317,7 @@ export async function applyShortTermPromotions(
       reject(candidate.key, "source rehydration", "source rehydration failed");
     } else if (
       rehydrated === "quarantined" ||
-      isPromotionOriginBlocked(
-        withDailyFileQuarantine(candidate, dailyProvenanceByPath, rehydrated.sourceRelativePath),
-      )
+      (await sourceReader.isQuarantined(rehydrated.sourceRelativePath, rehydrated.sourcePath))
     ) {
       reject(candidate.key, "origin", "origin filter (untrusted)");
     } else if (

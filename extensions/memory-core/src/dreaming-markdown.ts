@@ -1,5 +1,9 @@
 import path from "node:path";
-import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  extractErrorCode,
+  formatErrorMessage,
+  toErrorObject,
+} from "openclaw/plugin-sdk/error-runtime";
 import {
   formatMemoryDreamingDay,
   type MemoryDreamingPhaseName,
@@ -163,7 +167,7 @@ async function writeDreamingReport(
   }
 
   if (params.phase === "deep" && inlineError) {
-    throw inlineError;
+    throw toErrorObject(inlineError, "Could not update the dream diary");
   }
   await appendMemoryHostEvent(params.workspaceDir, {
     type: "memory.dream.completed",
