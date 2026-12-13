@@ -113,15 +113,16 @@ export function createStructuredOutputTool(params: {
           // Preserve valid string results; decode only a rejected nested JSON string.
           if (!validation.ok && typeof input.value === "string") {
             try {
+              const decodedValue = parseJsonPreservingUnsafeIntegers(input.value);
               const decoded = validateJsonSchemaValue({
                 ...input,
-                value: parseJsonPreservingUnsafeIntegers(input.value),
+                value: decodedValue,
               });
               const rawErrors = validation.errors;
               if (decoded.ok) {
                 validation = decoded;
-              } else {
-                const additionalErrors = decoded.errors.filter(
+              } else if (typeof decodedValue !== "string") {
+                const additionalError = decoded.errors.find(
                   (error) =>
                     isActionableDecodedError(error) &&
                     !rawErrors.some(
@@ -129,15 +130,15 @@ export function createStructuredOutputTool(params: {
                         rawError.path === error.path && rawError.message === error.message,
                     ),
                 );
-                if (additionalErrors.length > 0) {
+                if (additionalError) {
                   const retainedRawErrors = rawErrors.filter(
                     (error) => !ROOT_TYPE_ERROR_MESSAGES.has(error.message),
                   );
-                  // Keep raw constraints and union aggregates; replace only the less useful
-                  // primitive-type errors with decoded field/constraint diagnostics.
+                  // Keep raw constraints and union aggregates; append at most one decoded
+                  // diagnostic so the three-error limit cannot hide a genuine overlap.
                   validation = {
                     ...validation,
-                    errors: [...additionalErrors, ...retainedRawErrors],
+                    errors: [additionalError, ...retainedRawErrors],
                   };
                 }
               }
