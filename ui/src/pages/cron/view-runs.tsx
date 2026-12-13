@@ -662,16 +662,22 @@ function Run(props: {
       ? (formatDurationCompact(props.entry.durationMs) ??
         formatDurationHuman(props.entry.durationMs, t("common.na")))
       : null;
-  const summaryText = () => formatUiExternalText(summary());
   const rawError = () => formatUiExternalText(props.entry.error);
   const error = () => {
     const text = rawError();
-    return text && text === summaryText() ? "" : text;
+    const rawSummary = summary();
+    if (!text || !rawSummary || formatUiExternalText(rawSummary) !== text) {
+      return text;
+    }
+    return expanded() ||
+      (flattenMarkdownToPlainText(rawSummary) !== "" && !/(?:```|~~~)/.test(rawSummary))
+      ? ""
+      : text;
   };
   // Older history copied the run error into the delivery error; show each error once.
   const deliveryError = () => {
     const text = formatUiExternalText(props.entry.deliveryError);
-    return text && (text === rawError() || text === summaryText()) ? "" : text;
+    return text && text === rawError() ? "" : text;
   };
   const suppressionReason = () => formatUiExternalText(props.entry.deliverySuppressionReason);
   const facts = createMemo(() =>
