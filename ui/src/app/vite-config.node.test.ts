@@ -393,6 +393,9 @@ it("omits sidecars below 128 KiB for deferred scripts but keeps startup compress
     "gz",
   ]);
   await expectEncodings("sw.js", smallStartup, ["br", "gz"]);
+  const belowPluginCutoff = smallStartup.slice(1);
+  await expectEncodings("sw.js", belowPluginCutoff, ["br", "gz"]);
+  await expectEncodings("assets/plugins/example.js", belowPluginCutoff);
   await expectEncodings("assets/locale-namespace-es-configView-AbCd1234.js", small);
   const boundary = "é".repeat(64 * 1024);
   const variants = await expectEncodings(file, boundary, ["br", "gz"]);
