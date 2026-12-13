@@ -12,7 +12,7 @@ function finalOutput(payloads: ReplyPayload[], text = "Final report") {
     payloads,
     finalAssistantVisibleText: text,
     preferFinalAssistantVisibleText: true,
-    ttsEnabled: true,
+    ttsDirectiveMode: "tagged" as const,
   };
 }
 
@@ -220,7 +220,7 @@ it.each([true, false])("omits speech when disabled (separate reply: %s)", (separ
   const final = { text: "Done." };
   const replies = separate ? [{ text: speech }, final] : [{ text: `${speech}\n\n${final.text}` }];
   expectOutcome(
-    { ...finalOutput(replies, final.text), ttsEnabled: false },
+    { ...finalOutput(replies, final.text), ttsDirectiveMode: "off" },
     { summary: final.text },
     [final],
   );
@@ -231,7 +231,7 @@ it("keeps media without exposing disabled speech from the same reply", () => {
   const final = { text: "Done." };
   const report = { text: `[[tts:text]]Private.[[/tts:text]]\n${image}` };
   expectOutcome(
-    { ...finalOutput([report, final], final.text), ttsEnabled: false },
+    { ...finalOutput([report, final], final.text), ttsDirectiveMode: "off" },
     { summary: final.text },
     [{ text: image }, final],
   );
@@ -246,7 +246,7 @@ it.each([true, false])(
       {
         ...finalOutput([{ text: "Reading back." }, report], final.text),
         extractMarkdownImages,
-        ttsEnabled: false,
+        ttsDirectiveMode: "off",
       },
       { summary: final.text },
       [extractMarkdownImages ? report : final],
@@ -264,7 +264,7 @@ it("keeps authored speech but omits the recovered exec warning on a default rout
     {
       payloads: [{ text: "Reading back." }, report, warning],
       finalAssistantVisibleText: "Done.",
-      ttsEnabled: true,
+      ttsDirectiveMode: "tagged",
     },
     {
       summary: "Done.",

@@ -310,6 +310,28 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
       });
     });
 
+    it("omits speech-only replies when inbound TTS has no audio to answer", async () => {
+      const destination = { channel: "topicchat", to: "room" };
+      mockAnnounce(destination);
+      h.resolveDeliveryTargetMock.mockResolvedValue(resolvedTarget(destination));
+      const { resolveCronPayloadOutcome } =
+        await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
+      h.resolveCronPayloadOutcomeMock.mockImplementationOnce(resolveCronPayloadOutcome);
+      const final = { text: "Done." };
+      h.runEmbeddedAgentMock.mockResolvedValue({
+        payloads: [{ text: "[[tts:Three orders are due today.]]" }, final],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "visible" },
+          finalAssistantVisibleText: final.text,
+        },
+      });
+      const params = makeParams(makeJob(announce));
+      params.cfg.tts = { auto: "inbound" };
+      await runCronIsolatedAgentTurn(params);
+      dispatch({ deliveryPayloads: [final], summary: final.text });
+    });
+
     it("skips cron delivery when output is heartbeat-only", async () => {
       mockAnnounce();
       h.resolveCronPayloadOutcomeMock.mockReturnValue(

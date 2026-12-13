@@ -194,6 +194,20 @@ describe("TTS real synthesis owner to public output entries", () => {
     },
   );
 
+  it.each([false, true])("cleans directives in inbound mode (audio: %s)", async (inboundAudio) => {
+    installFixture(fileDelivery);
+    const reply = await maybeApplyTtsToPayload({
+      payload: { text: `[[tts:${SPOKEN}]]` },
+      cfg,
+      channel: CHANNEL,
+      kind: "final",
+      ttsAuto: "inbound",
+      inboundAudio,
+    });
+    expect(reply.text).toBe(SPOKEN);
+    expect(requests).toHaveLength(inboundAudio ? 1 : 0);
+  });
+
   it("preserves a separate explicit automatic-payload voice request", async () => {
     // The audio-file row above is the negative control for this explicit request.
     installFixture(fileDelivery);

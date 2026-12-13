@@ -15,7 +15,9 @@ import {
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import type { TtsAutoMode } from "../../config/types.tts.js";
 import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
+import { allowsAutomaticTts } from "../../tts/tts-auto-mode.js";
 import { truncateUtf16Safe } from "../../utils.js";
 
 type DeliveryPayload = Pick<
@@ -113,7 +115,7 @@ function payloadHasStructuredDeliveryContent(payload: DeliveryPayload | null | u
 }
 
 type CronDirectivePolicy = {
-  ttsEnabled?: boolean;
+  ttsDirectiveMode?: TtsAutoMode;
   extractMarkdownImages?: boolean;
 };
 
@@ -122,6 +124,7 @@ function selectFinalDeliveryPayloads(
   finalPayload: { text: string },
   policy: CronDirectivePolicy,
 ): DeliveryPayload[] {
+  const mode = policy.ttsDirectiveMode ?? "off";
   const selected: DeliveryPayload[] = [];
   for (const [index, payload] of payloads.entries()) {
     const { text } = payload;
@@ -140,11 +143,11 @@ function selectFinalDeliveryPayloads(
     if (
       media.mediaUrls?.length ||
       media.mediaFailures?.length ||
-      (policy.ttsEnabled && speech.facts)
+      (speech.facts && allowsAutomaticTts(mode, { hasDirective: true }))
     ) {
       // Disabled TTS passes payloads through verbatim, including any hidden speech beside media.
       selected.push(
-        !policy.ttsEnabled && speech.facts
+        mode === "off" && speech.facts
           ? copyReplyPayloadMetadata(payload, {
               ...payload,
               text: (speech.cleanedText + (includesFinal ? finalPayload.text : "")).trim(),

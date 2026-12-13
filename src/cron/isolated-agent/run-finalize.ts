@@ -19,7 +19,7 @@ import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delive
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
+import { resolveTtsDirectiveAutoMode } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { hasPendingAutomationContinuation } from "../automation-result.js";
 import {
@@ -243,18 +243,19 @@ export async function finalizeCronRun(params: {
     ...(await resolveCronChannelOutputPolicy(prepared.resolvedDelivery.channel, {
       deliveryRequested: prepared.deliveryRequested,
     })),
-    ttsEnabled:
+    ttsDirectiveMode:
       replyDisposition === "visible" &&
       prepared.resolvedDelivery.ok &&
-      payloads.some((payload) => payload.text?.includes("[[")) &&
-      (await shouldCleanTtsDirectiveText({
-        cfg: prepared.cfgWithAgentDefaults,
-        preparedTtsPreferences: await prepareTtsPreferences(),
-        ttsAuto: prepared.cronSession.sessionEntry.ttsAuto,
-        agentId: prepared.agentId,
-        channelId: prepared.resolvedDelivery.channel,
-        accountId: prepared.resolvedDelivery.accountId,
-      })),
+      payloads.some((payload) => payload.text?.includes("[["))
+        ? await resolveTtsDirectiveAutoMode({
+            cfg: prepared.cfgWithAgentDefaults,
+            preparedTtsPreferences: await prepareTtsPreferences(),
+            ttsAuto: prepared.cronSession.sessionEntry.ttsAuto,
+            agentId: prepared.agentId,
+            channelId: prepared.resolvedDelivery.channel,
+            accountId: prepared.resolvedDelivery.accountId,
+          })
+        : "off",
   });
   if (finalRunResult.meta?.aborted === true && !cronPayloadOutcome.hasFatalErrorPayload) {
     const metaErrorMessage = normalizeOptionalString(finalRunResult.meta.error?.message);
