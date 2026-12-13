@@ -47,7 +47,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 `,
     );
     const children = async (): Promise<Array<{ server: string; pids: number[] }>> => {
-      // Do not count the shared host/broker as a server-owned process.
       const hosts = new Set([process.pid, getSpawnBroker()?.pid]);
       return (await fs.readFile(pidPath, "utf8"))
         .split("\n")
@@ -108,14 +107,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             expectedServers,
           );
           if (!denied) {
-            // Retained catalogs let preparation finish before background connection startup.
             for (const server of expectedServers) {
               expect(await runtime!.callTool(server, "read_note", {})).toMatchObject({
                 content: [{ type: "text", text: "session tool is still connected" }],
               });
             }
             const started = (await children()).slice(before);
-            // A cold catalog is listed by short-lived processes; each call keeps one per server.
             const liveServers = () =>
               started
                 .filter((child) => child.server !== "excluded" && child.pids.every(isPidAlive))
@@ -134,8 +131,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
           });
           expect((await children()).flatMap((child) => child.pids).filter(isPidAlive)).toEqual([]);
         }
-        // One short-lived listing per server for the cold catalog, then one process per
-        // called server in each of the three sessions; warm sessions start no listing.
         expect((await children()).filter((child) => child.server !== "excluded")).toHaveLength(8);
       } finally {
         for (const sessionId of sessions) {
