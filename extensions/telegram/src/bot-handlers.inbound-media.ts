@@ -412,7 +412,7 @@ export function createTelegramInboundMedia({
         try {
           media = await resolveMedia({
             ctx,
-            maxBytes: mediaRuntime.limit.maxBytes,
+            maxBytes: mediaRuntime.resolveLimit().maxBytes,
             ...mediaRuntime,
           });
         } catch (error) {

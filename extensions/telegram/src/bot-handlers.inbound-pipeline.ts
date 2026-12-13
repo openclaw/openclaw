@@ -295,7 +295,7 @@ export function createTelegramInboundPipeline({
       ): Promise<TelegramInboundMediaHydration> => {
         let media: Awaited<ReturnType<typeof resolveMedia>> = null;
         let unavailable: TelegramMediaRef["unavailable"];
-        const mediaLimit = mediaRuntime.limit;
+        const mediaLimit = mediaRuntime.resolveLimit();
         try {
           media = await resolveMedia({
             ctx: syntheticContext,
@@ -345,7 +345,7 @@ export function createTelegramInboundPipeline({
               await sendMediaWarning(
                 mediaInput,
                 botApiRefusal
-                  ? `⚠️ ${botApiRefusal.message}. Send a smaller file or share it another way.`
+                  ? `⚠️ ${botApiRefusal.message}${mediaLimit.maxBytes < botApiRefusal.limitMb * 1024 * 1024 ? `; the current limit is ${limit}` : ""}. Send a smaller file or share it another way.`
                   : `⚠️ File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`,
               );
             }

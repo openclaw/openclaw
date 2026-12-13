@@ -156,9 +156,7 @@ export function createTelegramMessagePipeline({
     ].filter((signal): signal is AbortSignal => signal !== undefined);
     return {
       ...mediaRuntimeOptions,
-      get limit() {
-        return resolveInboundMediaLimit();
-      },
+      resolveLimit: resolveInboundMediaLimit,
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
       budget: createMediaBatchBudget(),
     };
@@ -426,10 +424,11 @@ export function createTelegramMessagePipeline({
         let mediaRef: TelegramMediaRef | undefined;
         try {
           mediaRuntime.abortSignal?.throwIfAborted();
+          const { maxBytes } = mediaRuntime.resolveLimit();
           const retainedMedia = resolveRetainedTelegramMedia({
             media: node?.resolvedMedia,
             sourceMessage,
-            maxBytes: mediaRuntime.limit.maxBytes,
+            maxBytes,
             ttlHours: cfg.attachments?.ttlHours,
           });
           if (retainedMedia) {
@@ -441,7 +440,7 @@ export function createTelegramMessagePipeline({
               me: replyCtx.me,
               getFile: async (signal) => await bot.api.getFile(replyFileId, signal),
             },
-            maxBytes: mediaRuntime.limit.maxBytes,
+            maxBytes,
             ...mediaRuntime,
           });
           if (!media) {

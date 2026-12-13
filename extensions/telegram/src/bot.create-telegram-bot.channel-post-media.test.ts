@@ -326,7 +326,11 @@ describe("createTelegramBot channel_post media", () => {
         );
         // Over the cloud limit, raising the setting cannot help; under it, it can.
         for (const [offset, sizeMb, expected] of [
-          [4, 30, "⚠️ Telegram Bot API cannot download files larger than 20 MB."],
+          [
+            4,
+            30,
+            "⚠️ Telegram Bot API cannot download files larger than 20 MB; the current limit is 10MB.",
+          ],
           [5, 15, "operator can raise channels.telegram.mediaMaxMb"],
         ] as const) {
           const sized = createTelegramPrivateMediaContext({
@@ -377,7 +381,7 @@ describe("createTelegramBot channel_post media", () => {
             }),
       );
       const warning = botApiCap
-        ? "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way."
+        ? `⚠️ Telegram Bot API cannot download files larger than 20 MB${reportedLimit === "20MB" ? "" : `; the current limit is ${reportedLimit}`}. Send a smaller file or share it another way.`
         : reportedLimit
           ? expect.stringContaining(
               limit === undefined
