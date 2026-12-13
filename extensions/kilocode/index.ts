@@ -1,3 +1,5 @@
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { buildOauthProviderAuthResult } from "openclaw/plugin-sdk/provider-auth";
 import { readConfiguredProviderCatalogEntries } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { resolveProviderRequestHeaders } from "openclaw/plugin-sdk/provider-http";
@@ -13,11 +15,19 @@ import {
   asOptionalRecord,
   normalizeOptionalLowercaseString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  KILOCODE_OAUTH_CLIENT_ID,
+  KILOCODE_OAUTH_DEVICE_URL,
+  KILOCODE_OAUTH_ISSUER,
+  KILOCODE_OAUTH_SCOPE,
+  KILOCODE_OAUTH_TOKEN_URL,
+} from "./oauth-registration.js";
 import { applyKilocodeConfig, KILOCODE_DEFAULT_MODEL_REF } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildKilocodeProvider, buildKilocodeProviderWithDiscovery } from "./provider-catalog.js";
 
 const PROVIDER_ID = "kilocode";
+const loadOAuth = createLazyRuntimeModule(() => import("./oauth.js"));
 
 function normalizeKilocodeStopAfterCaller(
   value: unknown,
@@ -41,6 +51,93 @@ export default defineSingleProviderPluginEntry({
     manifestAuth: {
       defaultModel: KILOCODE_DEFAULT_MODEL_REF,
       applyConfig: applyKilocodeConfig,
+    },
+    extraAuth: [
+      {
+        id: "oauth",
+        label: "Sign in to Kilo Gateway",
+        hint: "One-time code in your browser",
+        kind: "oauth",
+        wizard: {
+          choiceId: "kilocode-oauth",
+          choiceLabel: "Sign in to Kilo Gateway",
+          choiceHint: "One-time code in your browser",
+          groupId: "kilocode",
+          groupLabel: "Kilo Gateway",
+          groupHint: "Sign in or use an API key",
+        },
+        accountManagementUrl: "https://uts.kiloapps.io/signin/apps",
+        matchesPersonalAccount: (credential, existing) =>
+          credential.type === "oauth" &&
+          existing.type === "oauth" &&
+          credential.provider === PROVIDER_ID &&
+          existing.provider === PROVIDER_ID &&
+          credential.clientId === KILOCODE_OAUTH_CLIENT_ID &&
+          existing.clientId === KILOCODE_OAUTH_CLIENT_ID &&
+          credential.issuer === KILOCODE_OAUTH_ISSUER &&
+          existing.issuer === KILOCODE_OAUTH_ISSUER &&
+          credential.accountId !== undefined &&
+          credential.accountId === existing.accountId,
+        run: async (ctx) => {
+          const login = await (await loadOAuth()).loginKilocodeOAuth(ctx);
+          ctx.assertCurrent?.();
+          const notes = [
+            "Kilo Gateway OAuth tokens refresh automatically. When the Kilo provider is loaded in the Gateway, Gateway Disconnect revokes the grant at Kilo; otherwise local sign-out removes the profile and consent can be withdrawn at https://uts.kiloapps.io/signin/apps.",
+          ];
+          const configPatch = ctx.credentialOnly ? undefined : applyKilocodeConfig(ctx.config);
+          if (configPatch) {
+            const existingProvider = ctx.config.models?.providers?.kilocode;
+            const patchedProvider = configPatch.models?.providers?.kilocode;
+            if (existingProvider && patchedProvider) {
+              if (existingProvider.baseUrl) {
+                patchedProvider.baseUrl = existingProvider.baseUrl;
+              }
+              if (existingProvider.api) {
+                patchedProvider.api = existingProvider.api;
+              }
+            }
+          }
+          const credentialExtra = {
+            clientId: KILOCODE_OAUTH_CLIENT_ID,
+            issuer: KILOCODE_OAUTH_ISSUER,
+            tokenEndpoint: KILOCODE_OAUTH_TOKEN_URL,
+            deviceAuthorizationEndpoint: KILOCODE_OAUTH_DEVICE_URL,
+            authorizationScope: KILOCODE_OAUTH_SCOPE,
+            grantedScope: login.grantedScope,
+            ...(login.accountId ? { accountId: login.accountId } : {}),
+            ...(login.refreshExpiresAt !== undefined
+              ? { refreshExpiresAt: login.refreshExpiresAt }
+              : {}),
+          };
+          const result = buildOauthProviderAuthResult({
+            providerId: PROVIDER_ID,
+            defaultModel: KILOCODE_DEFAULT_MODEL_REF,
+            access: login.access,
+            refresh: login.refresh,
+            expires: login.expires,
+            profileName: login.profileName,
+            ...(login.email ? { email: login.email } : {}),
+            ...(login.displayName ? { displayName: login.displayName } : {}),
+            credentialExtra,
+            ...(configPatch ? { configPatch } : {}),
+            notes,
+          });
+          if (ctx.credentialOnly) {
+            return { profiles: result.profiles, notes: result.notes };
+          }
+          return result;
+        },
+        revoke: async (ctx) => (await loadOAuth()).revokeKilocodeOAuth(ctx),
+        disconnectLabel: "Disconnect Kilo Gateway sign-in",
+      },
+    ],
+    refreshOAuth: async (credential) =>
+      (await loadOAuth()).refreshKilocodeOAuthCredential(credential),
+    prepareRuntimeAuthV2: async (ctx) => {
+      if (ctx.authMode !== "oauth") {
+        return undefined;
+      }
+      return (await loadOAuth()).prepareKilocodeRuntimeAuth(ctx);
     },
     catalog: {
       discoveryMode: "strict",

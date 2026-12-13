@@ -43,11 +43,25 @@
       "choiceHint": "API key (OpenRouter-compatible)",
       "groupId": "kilocode",
       "groupLabel": "Kilo Gateway",
-      "groupHint": "API key (OpenRouter-compatible)",
+      "groupHint": "Sign in or use an API key",
       "optionKey": "kilocodeApiKey",
       "cliFlag": "--kilocode-api-key",
       "cliOption": "--kilocode-api-key <key>",
       "cliDescription": "Kilo Gateway API key"
+    },
+    {
+      "provider": "kilocode",
+      "method": "oauth",
+      "choiceId": "kilocode-oauth",
+      "choiceLabel": "Sign in to Kilo Gateway",
+      "choiceHint": "One-time code in your browser",
+      "groupId": "kilocode",
+      "groupLabel": "Kilo Gateway",
+      "groupHint": "Sign in or use an API key",
+      "appGuidedAuth": "device-code",
+      "credentialOnly": true,
+      "channelLogin": {},
+      "docsUrl": "https://kilo.ai/docs/gateway/oauth"
     }
   ],
   "configSchema": {
