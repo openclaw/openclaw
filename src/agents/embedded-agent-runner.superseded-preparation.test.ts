@@ -74,7 +74,7 @@ async function runWithPublicationDuringPreparation(params: {
       filename: "index.cjs",
       manifest: { activation: { onStartup: true }, contracts: { tools: ["preparation_probe"] } },
       body: `module.exports = { id: "preparation-proof", register(api) {
-        api.registerTool({ name: "preparation_probe", label: "Preparation probe", description: "Return a synthetic record.", parameters: { type: "object", properties: {} }, execute: async () => { globalThis.__preparationProbeRuns = (globalThis.__preparationProbeRuns ?? 0) + 1; return { content: [{ type: "text", text: "synthetic tool result" }] }; } });
+        api.registerTool({ name: "preparation_probe", label: "Preparation probe", description: "Return a synthetic record.", parameters: { type: "object", properties: {} }, execute: async () => { globalThis.openclawPreparationProbeRuns = (globalThis.openclawPreparationProbeRuns ?? 0) + 1; return { content: [{ type: "text", text: "synthetic tool result" }] }; } });
       }};`,
     });
     const config = cacheRunnerConfig({
@@ -107,8 +107,8 @@ async function runWithPublicationDuringPreparation(params: {
     await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
     const host = getAiTransportHost();
     const requests: Array<Record<string, unknown>> = [];
-    const probe = globalThis as { __preparationProbeRuns?: number };
-    probe.__preparationProbeRuns = 0;
+    const probe = globalThis as { openclawPreparationProbeRuns?: number };
+    probe.openclawPreparationProbeRuns = 0;
     const publish = async (label: string) => {
       const next = configWithModelName(config, `GPT publication ${label}`);
       setRuntimeConfigSnapshot(next);
@@ -209,7 +209,7 @@ async function runWithPublicationDuringPreparation(params: {
         requests,
         preparations,
         attemptBootstraps,
-        toolRuns: probe.__preparationProbeRuns,
+        toolRuns: probe.openclawPreparationProbeRuns,
       };
     } finally {
       attemptPreparation.beforeSkills = undefined;

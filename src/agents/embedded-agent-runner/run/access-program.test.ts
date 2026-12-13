@@ -559,9 +559,12 @@ it("reports a publication during dispatch account discovery as superseded before
         {
           agentHarness: { id: "openclaw" },
           lastProfileId: profileId,
-          activePreparedAuthPlan: attempt.runtimePlan!.auth as unknown as Parameters<
-            typeof readDispatchAccessPrograms
-          >[1]["activePreparedAuthPlan"],
+          activePreparedAuthPlan: {
+            providerForAuth: "openai",
+            authProfileProviderForAuth: "openai",
+            modelRoute: attempt.runtimePlan!.auth.modelRoute,
+            selectedAuthMode: "oauth",
+          },
         },
         "daybreak_blue",
       ),
