@@ -15,6 +15,8 @@ import {
 } from "../plugins/loader.test-fixtures.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
+import type { AuthProfileStore } from "./auth-profiles/types.js";
 import * as modelResolution from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model.js";
@@ -29,6 +31,75 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
+
+it.each(["none", "same", "other", "unloaded"] as const)(
+  "plans named-account health (%s user pin)",
+  (pin) => {
+    const fixture = createFallbackRateLimitFixture(`https://named-account-${pin}.invalid/v1`);
+    const config = structuredClone(fixture.config);
+    delete config.models!.providers!["synthetic-first"]!.apiKey;
+    config.auth = { order: { "synthetic-first": ["synthetic-first:default"] } };
+    config.agents!.defaults!.model = {
+      primary: "synthetic-first/primary",
+      fallbacks: ["synthetic-first/primary@synthetic-first:backup", "synthetic-second/backup"],
+    };
+    const authStore: AuthProfileStore = {
+      version: 1,
+      profiles: {
+        "synthetic-first:default": createApiKeyCredential("synthetic-first", "limited-key"),
+        "synthetic-first:backup": createApiKeyCredential("synthetic-first", "backup-key"),
+        "synthetic-second:user": createApiKeyCredential("synthetic-second", "other-key"),
+      },
+    };
+    if (pin === "unloaded") {
+      delete authStore.profiles["synthetic-first:backup"];
+    }
+    withPluginRuntimeRegistryScope(fixture.generation.pluginRegistry!, () =>
+      withPluginMetadataSnapshotScope(
+        fixture.metadata,
+        () => {
+          const model = resolveFallbackRateLimitModel({
+            provider: "synthetic-first",
+            modelId: "primary",
+            cfg: config,
+          })!;
+          createProviderRateLimitRequest(model, { apiKey: "limited-key" }).observe?.(
+            buildEmbeddedRunnerAssistant({
+              stopReason: "error",
+              errorMessage: "429 Too Many Requests; Retry-After: 120 seconds",
+            }),
+          );
+          const chain = resolveModelCandidateChain({
+            cfg: config,
+            provider: "synthetic-first",
+            model: "primary",
+            manifestPlugins: fixture.metadata,
+          });
+          const result = prepareModelFallbackRateLimit(chain, {
+            cfg: config,
+            authStore,
+            userLockedAuthProfileId:
+              pin === "same"
+                ? "synthetic-first:default"
+                : pin === "other"
+                  ? "synthetic-second:user"
+                  : undefined,
+          });
+          expect(result.candidates[0]).toMatchObject(
+            pin === "same"
+              ? { provider: "synthetic-second", model: "backup" }
+              : {
+                  provider: "synthetic-first",
+                  model: "primary",
+                  configuredFallbackProfileId: "synthetic-first:backup",
+                },
+          );
+        },
+        { config, trustConfigIdentity: true },
+      ),
+    );
+  },
+);
 
 it("reads prepared fallback routes without plugin work and keeps reload generations isolated", async () => {
   const first = createFallbackRateLimitFixture();

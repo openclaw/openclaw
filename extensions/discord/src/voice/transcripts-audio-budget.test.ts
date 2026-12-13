@@ -38,7 +38,6 @@ defineDiscordVoiceTests((harness) => {
       expect(started).toMatchObject({ ok: true });
 
       const receiving = f.begin("guest-a");
-      // The receive subscription must exist before Discord delivers the triggering packet.
       const stream = f.streams.get("guest-a");
       expect(stream).toBeDefined();
       stream!.end(Buffer.alloc(96_000, 1));

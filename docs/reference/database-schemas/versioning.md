@@ -59,10 +59,24 @@ Schema changes are additive by default. The `schema-reader-floor` CI check
 - A change to either agent reader-floor constant, in either direction.
 - A new compatibility allowance for an existing table, column, or index.
 - An edit to a guarded classifier, publisher, or check file, except verified ordinary comments in the agent schema helper.
+- A fresh PostgreSQL agent floor (`agentEngineSchema.minReader`) other than the policy's.
+- Agent PostgreSQL step SQL that writes `openclaw_schema_meta` (where the PostgreSQL floor lives),
+  or a released step whose SQL changes.
+- A `getOpenClawAgentMigrationSchema` result that changes for a released version, or a current
+  version that differs from `openclaw-agent-schema.sql`.
+- An agent port descriptor that does not publish floors through `readAgentPortMinReader` and
+  `writeAgentSqliteMinReader` (`src/infra/database-engine/agent-port-floor.ts`).
+
+An additive agent bump edits only content-checked files: the SQL, the version constant, a step
+in `src/state/openclaw-agent-postgres-migrations.ts`, a SQLite step in
+`src/state/openclaw-agent-db-session-migrations.ts`, a new branch in
+`src/state/openclaw-agent-schema-history.ts` and the port descriptor's version pin. It passes
+when those checks and the simulation pass.
 
 The check also opens temporary SQLite stores through head's real agent admission path.
 It covers fresh stores, the base version with and without a recorded floor, schema 42,
-schema 43 with floor 43, and head's predecessor with its own version as the floor.
+schema 43 with floor 43, and head's predecessor with its own version as the floor. Released
+versions are seeded from the base migration-schema history.
 Each result must match the base constants' floor policy and pass the base classifier
 at its published floor. This catches floor changes that an adjacent-catalog comparison misses.
 The simulation uses no network or PostgreSQL server and reports its runtime.
@@ -824,16 +838,13 @@ readers ignore it safely.
 
 Installing OpenClaw manually through npm bypasses the updater guard. Database open checks still refuse an incompatible build.
 
-Structured [Goal controls](/tools/goal#gateway-requests-and-retries) use a lazy
-per-agent `session_goal_operations` table without changing the schema version.
-Goal start/resume commits the Goal transition, input turn, run lifecycle, and
-operation receipt in one transaction. Management operations commit the Goal
-transition and receipt together. Older readers ignore the added table.
-Receipts survive Goal clear and session reset/deletion until their 24-hour
-validity expires; later Goal writes prune expired rows. They retain the
-original result and a keyed request fingerprint, not a second raw request.
+The per-agent `session_goal_operations` table stays in the agent schema for
+compatibility, but OpenClaw no longer creates or writes it. Structured
+[Goal controls](/tools/goal#gateway-requests-and-retries) are compare-and-set
+writes on the session row. Older releases create the table lazily when they
+need it, and older readers ignore it.
 There is no backfill or configuration switch. Downgrading preserves the table
-but disables the new structured controls; upgrading can read retained receipts.
+but disables the new structured controls.
 
 The mutable JSON predicate projections require
 [agent schema 26](/reference/database-schemas/agent-schema-history#json-predicate-columns).

@@ -42,6 +42,10 @@ import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import { removeFailedWorktree, withWorktreeSources } from "./service-preparation.js";
 import {
+  recoverSessionWorktreeRecord,
+  type SessionWorktreeRecoveryTarget,
+} from "./session-recovery.js";
+import {
   exactStateRetirementSchema,
   type ExactStateRetirement,
 } from "./snapshot-exact-state-contract.js";
@@ -65,10 +69,12 @@ function requireManagedWorktreeRestoreRecord(
   return record;
 }
 
-type RestoreInput = {
+export type WorktreeRestoreRequest = {
   id: string;
   recoverExactState?: ExactStateRetirement;
-} & WorktreeAllocationGuard;
+  sessionRecovery?: SessionWorktreeRecoveryTarget;
+};
+type RestoreInput = WorktreeRestoreRequest & WorktreeAllocationGuard;
 type RestoreDependencies = {
   env: NodeJS.ProcessEnv;
   getConfig?: () => OpenClawConfig;
@@ -83,19 +89,30 @@ type RestoreContext = Omit<RestoreDependencies, "admitCapacity"> & {
   pendingId?: string;
 };
 
-/** Restore retains its canonical source and borrowed Git objects through native settlement. */
 export async function restoreManagedWorktreeSnapshot(
   input: RestoreInput,
   dependencies: RestoreDependencies,
 ): Promise<ManagedWorktreeRecord> {
   const { env } = dependencies;
   const registryContext = captureWorktreeRunEndContext(env);
-  const accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner");
-  // Queued removal can rebind the record before checkout custody admits us.
-  let preparedRecord = requireManagedWorktreeRestoreRecord(
-    input.id,
-    await readRegistryWorktree(registryContext, input.id),
-  );
+  let accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner");
+  let existingRecord = await readRegistryWorktree(registryContext, input.id);
+  if (
+    !existingRecord &&
+    input.sessionRecovery?.binding.id === input.id &&
+    !input.recoverExactState
+  ) {
+    input.commitGuard();
+    existingRecord = await recoverSessionWorktreeRecord(
+      input.sessionRecovery,
+      env,
+      input,
+      true,
+      dependencies.getConfig?.().worktreeRoot,
+    );
+    accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner", existingRecord);
+  }
+  let preparedRecord = requireManagedWorktreeRestoreRecord(input.id, existingRecord);
   let assertRecordCurrent = accept(preparedRecord);
   input.commitGuard();
   if (
@@ -103,7 +120,6 @@ export async function restoreManagedWorktreeSnapshot(
     !input.recoverExactState &&
     !preparedRecord.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-")
   ) {
-    // A queued restore consumes its predecessor's checkout under the mutation lease.
     if (await worktreePathExists(preparedRecord.path)) {
       return preparedRecord;
     }
@@ -164,7 +180,6 @@ export async function restoreManagedWorktreeSnapshot(
       requireSpace: (target, sourceRepository, bytes) =>
         requireAllocationSpace(input, env, target, sourceRepository, bytes),
     };
-    // An unfinished retirement still has a live row: retain its removal claim during recovery.
     const record = preparedRecord;
     input.commitGuard();
     assertRecordCurrent();
@@ -222,7 +237,6 @@ export async function restoreManagedWorktreeSnapshot(
   });
 }
 
-/** Capture and restoration share the same versioned snapshot and native retention owner. */
 async function restoreSnapshot(
   input: RestoreInput,
   context: RestoreContext,
@@ -288,8 +302,6 @@ async function restoreSnapshot(
     }
     await requireExactWorktreeRepository(live, live.path, options);
     await clearCompletedExactRestoreReceipt(live, options);
-    // Exact restore publishes this live row only after all recovery cleanup.
-    // A lost acknowledgement after receipt deletion is therefore a completed retry.
     params.commitGuard?.();
     return live;
   }
@@ -297,8 +309,6 @@ async function restoreSnapshot(
     const expected = exactStateRetirementSchema.parse(params.recoverExactState);
     assertExactStateOwner({ ...record, removedAt: undefined }, expected);
     if (record.removedAt === undefined) {
-      // A matching original incarnation may already be back after an interrupted
-      // recovery. The native restore owner below validates identity and registration.
       const pending = await runGit(
         record.repoRoot,
         ["rev-parse", "--verify", "--quiet", `refs/openclaw/removals/${record.id}^{commit}`],
@@ -345,8 +355,6 @@ async function restoreSnapshot(
       params.commitGuard?.();
       assertSnapshotCurrent();
       assertExactStateOwner(record, expected);
-      // This is only a local restore plan. A failed recovery must not start an
-      // expiration deadline or finalize an unfinished registry lifecycle.
       record = { ...record, removedAt: Date.now() };
     }
   }
@@ -354,8 +362,6 @@ async function restoreSnapshot(
     throw new Error(`worktree ${params.id} is not restorable`);
   }
   const admitCapacity = async (requiredPaths: readonly string[]) => {
-    // Incomplete retirement recovery can still own a live row already counted
-    // by admission. Only removed records need another fleet slot.
     await context.admitCapacity(requiredPaths, capacityAdmitted);
     params.commitGuard?.();
     capacityAdmitted = true;
@@ -388,7 +394,6 @@ async function restoreSnapshot(
     signal: params.signal,
     rollbackGuard: params.rollbackGuard,
   };
-  // Missing snapshots explicitly restore a fresh checkout; invalid saved snapshots never fall back.
   const branchRef = `refs/heads/${record.branch}`;
   const retainedBranch =
     !record.snapshotRef &&
@@ -532,7 +537,6 @@ async function restoreSnapshot(
     if (shallow.code !== 0 || shallow.stdout.trim() !== "true") {
       throw error;
     }
-    // Origin cannot deepen a local-only snapshot that a later fetch made shallow.
     throw new Error(
       `Cannot restore snapshot ${snapshot} in ${record.repoRoot}: shallow clone boundary; run \`git fetch --unshallow\` in ${record.repoRoot}. If the snapshot remains shallow, recover its parent from the original repository before retrying.`,
       { cause: error },
@@ -552,8 +556,6 @@ async function restoreSnapshot(
     !missingRegistration.lockedReason &&
     missingRegistration.branch === `refs/heads/${record.branch}`
   ) {
-    // Manual directory deletion leaves Git's registration behind. Remove only this missing
-    // checkout, without force, so Git still refuses locks or newly reappeared user files.
     await requireGit(record.repoRoot, ["worktree", "remove", "--", record.path], gitOptions);
     registrations = registrations.filter((entry) => entry !== missingRegistration);
   }
@@ -619,9 +621,6 @@ async function restoreSnapshot(
   }
   let restoredProvisionedPaths: string[];
   try {
-    // Reuse the original source template. Git replaces only snapshot differences,
-    // then resets the index so saved additions are untracked and edits unstaged.
-    // The synthetic snapshot never becomes the branch's HEAD or a cached template.
     const materializationBytes = added.templateCloned ? changedBytes : targetBytes;
     const checkoutOptions = {
       ...gitOptions,

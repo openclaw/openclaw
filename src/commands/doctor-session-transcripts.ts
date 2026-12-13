@@ -77,7 +77,6 @@ function parseTranscriptEntries(raw: string): TranscriptEntry[] {
   return entries;
 }
 
-/** Classifies one legacy transcript without changing its contents. */
 async function inspectSessionTranscriptFile(
   filePath: string,
 ): Promise<SessionTranscriptHealthIssue> {
@@ -104,9 +103,7 @@ async function inspectSessionTranscriptFile(
       ? hasBrokenPromptRewriteBranch(entries, activePath.entries)
       : false;
     result.broken = brokenBranch || result.legacyOpenAICodexEntries > 0;
-  } catch {
-    // Unreadable or unclassifiable transcripts do not establish a health issue.
-  }
+  } catch {}
   return result;
 }
 
@@ -177,7 +174,6 @@ export function sessionTranscriptIssueToRepairEffect(
   };
 }
 
-/** Reports or repairs session state through the canonical SQLite migration owner. */
 export async function noteSessionTranscriptHealth(options?: {
   cfg?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -194,8 +190,6 @@ export async function noteSessionTranscriptHealth(options?: {
     env: options?.env ?? process.env,
     shouldRepair: options?.shouldRepair === true,
   };
-  // Public doctor owns the operator-facing SQLite import; the targeted
-  // --session-sqlite subcommand remains the diagnostic/proof surface.
   const { hasRetainedDoctorSessionSources, runDoctorSessionSqlite } =
     await import("./doctor-session-sqlite.js");
   let postSessionPluginReceipt: LegacyStateMigrationStepReceipt | undefined;
@@ -249,14 +243,11 @@ export async function noteSessionTranscriptHealth(options?: {
       integrityCheck: params.integrityCheck,
     };
     const canonicalKeyReport = await repairCanonicalSessionKeys(repairParams);
-    // Preview reuses its read-only inventory; import and key repair can create stores.
     const rowRepairParams = {
       ...repairParams,
       targets: previewTargets ?? listExistingAgentDatabaseTargets(repairParams.cfg, params.env),
     };
-    // Canonical-key ties compare complete entry JSON, so select their winner before stripping it.
     const resolvedSkillsReport = await repairCanonicalSessionResolvedSkills(rowRepairParams);
-    // Import may create the first durable SQLite row for a colliding legacy key.
     const reservedKeyReport = await repairReservedIncognitoSessionKeys(rowRepairParams);
     const deliveryReport = await repairCanonicalSessionDeliveryStates(rowRepairParams);
     await repairLegacySessionExecPolicy(rowRepairParams);
@@ -273,7 +264,6 @@ export async function noteSessionTranscriptHealth(options?: {
     });
     const worktreeWorkspaceReport = await repairLegacySessionWorktreeWorkspaces({
       ...rowRepairParams,
-      // Workspace metadata participates in an unfinished legacy-main source claim.
       apply:
         params.shouldRepair && (!legacyMainSessionResult.armed || legacyMainSessionResult.complete),
     });
@@ -314,7 +304,6 @@ export async function noteSessionTranscriptHealth(options?: {
         config: params.cfg ?? {},
         env: params.env,
         maintenanceAuthority,
-        // The hook also tells the writer that completion certification has a consumer.
         ...(maintenanceAuthority && hasRetainedDoctorSessionSources(report)
           ? {
               beforeCompletion: async (
@@ -369,7 +358,7 @@ export async function noteSessionTranscriptHealth(options?: {
     if (!(error instanceof DoctorSqliteMaintenanceLockUnavailableError)) {
       recordPostSessionRefusal({
         code: "blocked-by-session-repair-failure",
-        message: `Post-session plugin repair was blocked because prerequisite session repair failed: ${String(error)}`,
+        message: formatErrorMessage(error),
       });
       throw error;
     }
@@ -390,6 +379,58 @@ export async function noteSessionTranscriptHealth(options?: {
       "Session SQLite",
     );
     return postSessionPluginReceipt;
+  }
+  const orphanStores = result.report.targets.filter((target) => target.sqliteEntries > 0);
+  if (orphanStores.length > 0) {
+    const { reconcileSubagentArchivePage } =
+      await import("../config/sessions/session-subagent-archive.js");
+    let unresolved = 0;
+    let incomplete = 0;
+    const failureExamples: string[] = [];
+    const examples: string[] = [];
+    for (const { agentId, sqlitePath } of orphanStores) {
+      let afterSessionKey: string | undefined;
+      try {
+        do {
+          const page = await reconcileSubagentArchivePage({
+            cfg: params.cfg ?? {},
+            store: { agentId, storePath: sqlitePath },
+            env: params.env,
+            afterSessionKey,
+            reportOnly: true,
+          });
+          afterSessionKey = page.nextSessionKey;
+          unresolved += page.unresolved;
+          examples.push(...page.samples.slice(0, 5 - examples.length));
+        } while (afterSessionKey !== undefined);
+      } catch (error) {
+        incomplete += 1;
+        if (failureExamples.length < 5) {
+          failureExamples.push(`- ${agentId}: ${formatErrorMessage(error)}`);
+        }
+      }
+    }
+    if (unresolved > 0 || incomplete > 0) {
+      const warnings = [
+        ...(unresolved > 0
+          ? [
+              "Found " +
+                unresolved +
+                " active subagent session(s) without a stored parent. Doctor did not change them.",
+              ...examples.map((key) => "- " + key),
+            ]
+          : []),
+        ...(incomplete > 0
+          ? [
+              `Could not complete the subagent parent check for ${incomplete} store(s). Doctor did not change unchecked sessions.`,
+              ...failureExamples,
+              `Check that the affected session stores are accessible, then rerun "${formatCliCommand("openclaw doctor", params.env)}". If the check still fails, include the error above when reporting it.`,
+            ]
+          : []),
+      ];
+      params.onWarnings?.(warnings);
+      note(warnings.join("\n"), "Subagent sessions");
+    }
   }
   const {
     report,

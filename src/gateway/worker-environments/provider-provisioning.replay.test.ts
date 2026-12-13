@@ -121,7 +121,6 @@ describe("worker environment service provision replay", () => {
     await support.reopenWorkerEnvironmentStore();
 
     const restarted = support.createService(provider());
-    // A new caller must not replay an indeterminate allocation after losing authority.
     await expect(
       restarted.createWithRequest({
         profileId: "development",
@@ -172,7 +171,10 @@ describe("worker environment service provision replay", () => {
         new Error(cleanupDetail),
       );
     });
-    const destroy = vi.fn(async () => {});
+    const destroyEntered = createDeferredCore();
+    const destroy = vi.fn(async () => {
+      destroyEntered.resolve();
+    });
     const provider = support.createProvider({ provision, destroy });
     const workerService = support.createService(provider);
 
@@ -210,12 +212,8 @@ describe("worker environment service provision replay", () => {
     await support.reopenWorkerEnvironmentStore();
     const restarted = support.createService(provider);
     restarted.start();
-    await support.waitForFast(() =>
-      expect(support.testState.store.get(pending.environmentId)).toMatchObject({
-        state: "failed",
-        leaseId: null,
-      }),
-    );
+    await destroyEntered.promise;
+    await restarted.reconcileOnce();
 
     expect(provision).toHaveBeenCalledTimes(1);
     expect(destroy).toHaveBeenCalledTimes(1);

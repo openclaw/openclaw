@@ -4,8 +4,7 @@ cd "$(dirname "$0")/.."
 # Match the shared native package's deployment floors. Xcode/targets must already exist.
 export MACOSX_DEPLOYMENT_TARGET=15.0
 export IPHONEOS_DEPLOYMENT_TARGET=18.0
-# OPENCLAW_IROH_APPLE_PLATFORMS=macos builds only the macOS slices. iOS is blocked upstream
-# today: netdev 0.46 (via iroh's netwatch) uses libc::in6_ifreq, which libc defines only for macOS.
+# OPENCLAW_IROH_APPLE_PLATFORMS=macos builds only the macOS slices.
 platforms="${OPENCLAW_IROH_APPLE_PLATFORMS:-all}"
 case "$platforms" in
   all) targets=(aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios) ;;

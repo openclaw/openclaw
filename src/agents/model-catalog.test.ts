@@ -143,7 +143,6 @@ const customRoute = {
 beforeEach(() => {
   mocks.augmentModelCatalogWithProviderPlugins.mockReset();
   mocks.augmentModelCatalogWithProviderPlugins.mockResolvedValue([]);
-  // Live rows are cached by provider, endpoint and credential; cases must not share a listing.
   clearLiveCatalogCacheForTests();
 });
 
@@ -211,7 +210,6 @@ it("keeps an unlikely-chat bare row out of the default view but runs a typed ref
     }),
     modelCatalog: snapshot,
   };
-  // The pre-run chat check passes; this fixture's empty registry has no transport for the row.
   const resolution = await resolveModelAsync(
     "synthetic",
     "voice-tts-2",
@@ -389,7 +387,6 @@ const discoveredRow = (id: string) => ({
 
 it("publishes the family a discovered row or its manifest declares, and none otherwise", async () => {
   const registry = ModelRegistry.inMemory(AuthStorage.inMemory());
-  // A routing provider's discovery names each row's family from its own service metadata.
   registry.registerProvider("router", {
     api: "openai-responses",
     baseUrl: "https://router.example/v1",
@@ -965,7 +962,6 @@ describe("catalog declaration planning", () => {
     }
 
     const expired = observe(hostedPublication());
-    // Keep the config and metadata live without replacing the expired cache entry.
     await collectForRetentionCheck("expired manifest declaration rows");
     expect(expired.source.deref()).toBeUndefined();
     expect([Boolean(expired.rows.deref()), Boolean(expired.row.deref())]).toEqual([false, false]);

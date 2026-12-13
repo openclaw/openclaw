@@ -93,7 +93,7 @@ The provider inventory reports the local fallback winner separately from global 
 
 ## OpenAI transcription alongside ChatGPT/Codex OAuth
 
-OpenAI audio uses the standard `/v1/audio/transcriptions` endpoint with the
+OpenAI transcription models use the standard `/v1/audio/transcriptions` endpoint with the
 selected API-key or ChatGPT/Codex OAuth profile. An OAuth login can transcribe
 when the account permits it; access, quota, and billing remain account-specific.
 The default model is `gpt-transcribe`; configured models, prompts, and language
@@ -102,6 +102,19 @@ Custom endpoints and request overrides require an API-key profile.
 OpenClaw explicitly requests JSON for `gpt-transcribe`, including namespaced
 model IDs such as `openai/openai/gpt-transcribe`, so proxies such as LiteLLM
 do not default to the unsupported `verbose_json` format.
+
+To ask GPT-6.3 Astra for a transcript, explicitly choose `openai/gpt-6.3-astra`
+with an OpenAI Platform API key, for example:
+
+```bash
+openclaw infer audio transcribe --file ./memo.ogg --model openai/gpt-6.3-astra
+```
+
+OpenClaw sends the recording inline to `/v1/responses` with `store: false`.
+Use WAV, MP3, M4A, OGG, or audio WebM clips of at most 20 minutes. The encoded
+data URL must fit in 50 MiB, and your configured audio limits still apply.
+This uses model inference, not file transcription. Choosing Astra as the chat
+model alone does not change transcription or forward voice notes to chat.
 
 Automatic selection can try another provider or local backend when the OpenAI
 plugin rejects authentication or configuration before uploading audio. The
@@ -285,7 +298,7 @@ provider-wide rather than scoped to the audio model entry.
 - Mistral setup details: [Mistral](/providers/mistral).
 - SenseAudio picks up `SENSEAUDIO_API_KEY` when `provider: "senseaudio"` is used. Setup details: [SenseAudio](/providers/senseaudio).
 - Audio providers can use defaults under `tools.media.audio` or override `baseUrl`, `headers`, `providerOptions`, and limits on their `tools.media.models[]` entry.
-- Leave `tools.media.audio.language` unset for language autodetection. Provider transcription requests omit the implicit “Transcribe the audio.” prompt, including when English is selected; explicit custom prompts and language hints are preserved. Use transcription prompts for context or spelling in the audio's language, not instructions to the downstream agent.
+- Leave `tools.media.audio.language` unset for language autodetection. Auto-detected whisper.cpp transcribes as English unless a language is set; set `language: "auto"` to have it detect the spoken language (English-only `*.en` models stay English). Deepgram batch models default to English; set `providerOptions.deepgram.detect_language: true` to autodetect. Provider transcription requests omit the implicit “Transcribe the audio.” prompt, including when English is selected; explicit custom prompts and language hints are preserved. Use transcription prompts for context or spelling in the audio's language, not instructions to the downstream agent.
 - The built-in audio size cap is 20MB. An entry-level `maxBytes` override can change it; oversize audio is skipped for that model and the next entry is tried.
 - Audio files below 1024 bytes are skipped before provider/CLI transcription.
 - Default `maxChars` for audio is **unset** (full transcript). Set `tools.media.audio.maxChars` or per-entry `maxChars` to trim output.

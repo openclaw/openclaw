@@ -1,9 +1,4 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-/**
- * Deprecated GPT-5 prompt overlay helpers.
- * Kept for OpenAI/Codex provider-owned compatibility while prompt behavior
- * moves toward provider plugin ownership.
- */
 import type { AgentProfileV2PromptSource } from "agentprofiles";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
@@ -18,8 +13,6 @@ const OPENAI_FAMILY_GPT5_PROMPT_OVERLAY_PROVIDERS = new Set([
   "azure-openai-responses",
 ]);
 
-// The generated built-in profile is validated by its generator. Keep the shipped SDK
-// constants as views of that one source without loading the profile resolver at import time.
 function readBuiltinPromptText(source: AgentProfileV2PromptSource | null | undefined): string {
   if (!source || typeof source.text !== "string") {
     throw new Error("The built-in GPT-5 profile requires inline prompt text.");

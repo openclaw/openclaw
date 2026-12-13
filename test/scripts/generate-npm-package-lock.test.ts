@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 // Npm Package Lock Generator tests cover transient npm package-lock behavior.
 import path from "node:path";
-import { create as createTar } from "tar/raw";
+import { createSync as createTar } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyPackageExtensionPeerMetadata,
@@ -744,6 +744,8 @@ console.log(JSON.stringify({ first, firstReads, nextReads: reads - firstReads, e
       ),
     ),
     { name: "ip-address", version: "10.7.2", required: "10.7.4", npmVersion: "12.2.1" },
+    // npm ships its own tar, so the workspace tar override cannot apply to the bundled copy.
+    { name: "tar", version: "7.5.22", required: "8.0.5", npmVersion: "12.2.1" },
   ])(
     "limits the npm@$npmVersion bundled exception for $name to its approved occurrence",
     ({ name, version, required, npmVersion }) => {
@@ -812,7 +814,7 @@ console.log(JSON.stringify({ first, firstReads, nextReads: reads - firstReads, e
         version: "9.9.2",
       });
       const archive = path.join(root, "npm.tgz");
-      createTar({ cwd: root, file: archive, sync: true, gzip: true }, ["package"]);
+      createTar({ cwd: root, file: archive, gzip: true }, ["package"]);
       const bytes = readFileSync(archive);
       const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
       const lockfile = {
@@ -1389,7 +1391,7 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     writeJson(path.join(root, "package/package.json"), manifest);
     writeFileSync(path.join(root, "package/index.js"), "module.exports = 42;\n");
     const archive = path.join(root, "codec.tgz");
-    createTar({ cwd: root, file: archive, sync: true, gzip: true }, ["package"]);
+    createTar({ cwd: root, file: archive, gzip: true }, ["package"]);
     const bytes = readFileSync(archive);
     const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
     const shasum = createHash("sha1").update(bytes).digest("hex");

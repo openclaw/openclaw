@@ -21,7 +21,6 @@ export function workerTaskUnavailableError<Input, Output>(
   task = slot.task,
 ): Error {
   const stage = slot.ready === false ? "startup" : task?.exchange ? "exchange" : "running";
-  // Reuse owned estimates/progress without sizing or retaining input.
   const detail = task?.diagnosticLabel
     ? ` [task=${task.diagnosticLabel} admittedInputBytes=${task.inputBytes} exchanges=${task.exchangeSequence} stage=${stage}]`
     : "";

@@ -1,15 +1,3 @@
-/**
- * Compare background-output queue preparation across two source revisions:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/process-change-queue-measure.ts \
- *   --base-owner /absolute/path/to/base/bash-process-registry.ts
- * --candidate-owner can select a separately prepared candidate module.
- * Add --allocations for a separate collected-object allocation pass. Do not use
- * allocation-pass CPU timings. Five counterbalanced samples, 21 running scopes,
- * 200,000 interleaved output chunks per arm; output retention is bounded at 2 KiB.
- * Acceptance: less allocation/CPU with identical coalesced notifications, output,
- * and terminal observations (covered by the registry regression and Gateway run).
- * This measures the real append owner, not WebSocket fanout or whole-Gateway load.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

@@ -9,6 +9,7 @@ prepare_diagnostics_capture() {
       "$ARTIFACT_DIR"/{update,recovery-update}.json.{serving-before,trial,trial.after,status,settled,probe,probe.err} \
       "$ARTIFACT_DIR"/pending-activation{.json,-launcher.log} \
       "$ARTIFACT_DIR"/update-noop.{json,err} \
+      "$ARTIFACT_DIR"/doctor-lint.{json,err} \
       "$ARTIFACT_DIR/candidate-cohort.json" \
       "$ARTIFACT_DIR"/deferred-schema-private.json{,.after} \
       "$ARTIFACT_DIR"/deferred-schema-doctor-private.{json,err} "$ARTIFACT_DIR/deferred-schema-doctor.json" \

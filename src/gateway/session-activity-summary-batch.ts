@@ -8,7 +8,6 @@ type Batch = NonNullable<SessionActivitySummaryBatchResult>;
 
 export const ACTIVITY_SUMMARY_MAX_BYTES = 128 * 1024;
 
-/** The worker and complete actor replica apply the same incremental summary policy. */
 export function selectActivitySummaryBatch(params: {
   previous: SessionActivitySummaryBatchInput["previous"];
   snapshot: Batch["snapshot"];
@@ -41,7 +40,6 @@ export function selectActivitySummaryBatch(params: {
     batchSize = Math.max(1, Math.floor(batchSize / 2));
     page = params.readPage(covered, batchSize);
   }
-  // Shrinking leaves only individually oversized omissions; recheck legacy flags by role.
   return {
     previous,
     snapshot,

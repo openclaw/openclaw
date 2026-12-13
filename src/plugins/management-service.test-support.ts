@@ -60,6 +60,7 @@ export function managementMetadata(params: {
     byPluginId: new Map([[id, manifest]]),
     plugins: [manifest],
     diagnostics: [],
+    manifestRegistry: { plugins: [manifest], diagnostics: [] },
     normalizePluginId: (pluginId: string) => pluginId,
   };
 }

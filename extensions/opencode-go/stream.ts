@@ -60,8 +60,6 @@ export function createOpencodeGoWireWrapper(
   const sourceApi = ctx.sourceApi;
   return (model, context, options) => {
     const api = sourceApi ?? model.api;
-    // OpenAI transports already consume the central policy; Anthropic does not.
-    // Keep this narrow so each request resolves attribution exactly once.
     if (model.provider !== "opencode-go" || api !== "anthropic-messages") {
       return deepSeek(model, context, options);
     }
@@ -87,8 +85,6 @@ export function createOpencodeGoWrapper(
   if (!wrapped) {
     return undefined;
   }
-  // The transport owns first-SSE timing; the runner owns creation/idle abort and
-  // cron failover. Do not hide its native stream/activity signal behind another pump.
   return (model, context, options) => {
     const runtimeModel: ProviderRuntimeModel = model;
     const requestOptions =

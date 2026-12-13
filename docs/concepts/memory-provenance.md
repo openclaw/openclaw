@@ -284,15 +284,16 @@ of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | Sender                                                         | From the start of a non-owner turn. In groups, OpenClaw checks who started the turn.                               |
 | `web_search`, `web_fetch`, `browser`, or `decision_evaluate`   | After a tool result, even in an owner turn.                                                                        |
-| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After any tool result, including one from a local server.                                                          |
+| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After a tool result, except from a local stdio tool that declares `openWorldHint: false`.                          |
 | Tool Search                                                    | After a call to a network-marked tool, or when `tool_search` or `tool_describe` returns an external catalog entry. |
 | [Code Mode](/tools/code-mode)                                  | After OpenClaw receives a cell result marked as network-sourced.                                                   |
 | [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                            |
 
-A Code Mode cell marks its result when it reads an external tool description
-or returns an external tool handle. Reading an MCP declaration with `API.read`
-or listing one with `API.list` also marks the result. An unused search handle
-adds no marker.
+Tool Search and Code Mode can discover a local stdio tool that declares
+`openWorldHint: false` without marking the turn. A lookup that also returns
+an external entry or shared server instructions still marks the result. In
+Code Mode this applies when a cell reads or returns metadata, or reads or
+lists a declaration covering those sources. An unused search handle adds no marker.
 
 Network-marked execution errors count too. OpenClaw's own preflight refusals
 and the caller's cancellation reason add no marker. A local file read adds none

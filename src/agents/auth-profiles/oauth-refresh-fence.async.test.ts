@@ -237,7 +237,6 @@ describe("refresh observers", () => {
     async (kind, wallStep) => {
       const fakeNow = performance.now.bind(performance);
       if (wallStep === null) {
-        // Advance the high-resolution clock between deadline creation and timer arming.
         vi.spyOn(performance, "now")
           .mockImplementationOnce(() => fakeNow() + 0.25)
           .mockImplementation(() => fakeNow() + 0.75);
@@ -251,7 +250,6 @@ describe("refresh observers", () => {
         }
         if (wallStep === null) {
           const now = fakeNow();
-          // Fail a zero-delay polling regression instead of spinning forever.
           if (lastReadAt === now) {
             throw new Error("polling did not advance the clock");
           }

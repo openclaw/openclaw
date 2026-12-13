@@ -6,9 +6,21 @@ import {
   applyConfigDefaults,
   deprecatedProfileIds,
   normalizeConfig,
+  isResponseModelEquivalent,
   resolveThinkingProfile,
   resolveProactiveCadenceMs,
 } from "./provider-policy-api.js";
+
+it("recognizes a dated release of the requested model, not a different model", () => {
+  const check = (responseModelId: string) =>
+    isResponseModelEquivalent({
+      provider: "anthropic",
+      requestedModelId: "claude-haiku-4-5",
+      responseModelId,
+    });
+  expect(check("claude-haiku-4-5-20251001")).toBe(true);
+  expect(check("claude-sonnet-4-5-20250929")).toBe(false);
+});
 
 function createModel(id: string, name: string): ModelDefinitionConfig {
   return {

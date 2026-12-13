@@ -23,7 +23,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL worker environment companion 
     using refusal = sqliteWorkerOwnerProbe.admission(
       operationAdmission,
       (request, grant, admitRequest) => {
-        // Cold opening has its own admission; the inventory commit carries an array of facts.
         if (request.stage === "commit" && Array.isArray(request.facts)) {
           refusedCommit = true;
           throw new Error("companion schema commit refused");

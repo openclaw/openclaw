@@ -116,7 +116,6 @@ vi.mock("../../agents/prepared-model-catalog.js", () => ({
   ]),
 }));
 
-// Keep the fixture caller visible when a nested database admission fails.
 const previousStackTraceLimit = Error.stackTraceLimit;
 Error.stackTraceLimit = 64;
 afterAll(() => {
@@ -150,9 +149,6 @@ describe("resolveReplySessionPreprocessingState", () => {
     });
   }
 
-  // A "missing session id" case is unrepresentable post-flip: sessions rows
-  // are NOT NULL on session_id and upsert repairs id-less patches at write
-  // time, so the store can never hand preprocessing such an entry.
   it.each([
     ["missing row", undefined],
     [
@@ -479,6 +475,34 @@ describe("initSessionState guarded initialization", () => {
   });
 });
 
+describe("initSessionState runtime policy key", () => {
+  it.each([
+    {
+      name: "a channel DM in the shared main session",
+      ctx: { OriginatingChannel: "whatsapp", ChatType: "direct", SenderId: "+15550002" },
+      expected: "agent:main:whatsapp:default:direct:+15550002",
+    },
+    {
+      name: "a local main-session turn",
+      ctx: { Provider: "webchat", ChatType: "direct", SenderId: "operator" },
+      expected: "agent:main:main",
+    },
+  ] as const)("fixes the policy key once for $name", async ({ ctx, expected }) => {
+    const root = await makeCaseDir("openclaw-runtime-policy-key-");
+    const cfg = {
+      agents: { defaults: { sandbox: { mode: "non-main" } } },
+      session: { store: path.join(root, "sessions.json") },
+    } as OpenClawConfig;
+    const result = await initSessionState({
+      ctx: { Body: "hello", SessionKey: "agent:main:main", ...ctx },
+      cfg,
+    });
+
+    expect(result.sessionKey).toBe("agent:main:main");
+    expect(result.runtimePolicySessionKey).toBe(expected);
+  });
+});
+
 describe("initSessionState thread forking", () => {
   it("forks a new SQLite session from the parent session with native consent preseeded", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -636,7 +660,6 @@ describe("initSessionState thread forking", () => {
     const storePath = path.join(root, "sessions.json");
     const parentSessionKey = "agent:main:slack:channel:c1";
     const threadSessionKey = "agent:main:slack:channel:c1:thread:456";
-    // Set totalTokens well above PARENT_FORK_MAX_TOKENS (100_000)
     await writeSessionStoreFast(storePath, {
       [parentSessionKey]: {
         sessionId: parentSessionId,
@@ -664,12 +687,9 @@ describe("initSessionState thread forking", () => {
       cfg,
     });
 
-    // Should be marked as forked (to prevent re-attempts) but NOT actually forked from parent
     expect(result.sessionEntry.forkedFromParent).toBe(true);
     expect(result.sessionEntry.forkSource).toBeUndefined();
-    // Session ID should NOT match the parent — it should be a fresh UUID
     expect(result.sessionEntry.sessionId).not.toBe(parentSessionId);
-    // Session file should NOT be the parent's file (it was not forked)
     expect(result.sessionEntry.sessionFile).not.toBe(parentSessionFile);
     expect(result.sessionEntry.totalTokens).toBe(0);
     expect(result.sessionEntry.totalTokensFresh).toBe(true);
@@ -854,20 +874,14 @@ describe("initSessionState RawBody", () => {
   ])(
     "preserves $selection policy and workspace across daily rollover (#90119, #159452)",
     async ({ entry, expected }) => {
-      // Regression: a user-set /model override persisted on a session that then
-      // goes stale at the daily reset boundary must survive the implicit
-      // rollover. Previously the carryover was gated on resetTriggered, so the
-      // next non-/new turn dropped the override and reverted to the default
-      // model despite the "Model set to ... for this session" ack.
       const root = await makeCaseDir("openclaw-daily-rollover-model-");
       const storePath = path.join(root, "sessions.json");
       const sessionKey = "agent:main:discord:channel:daily-rollover";
       const existingSessionId = "session-before-daily-reset";
-      // Stale under the configured daily reset (atHour 4): started ~48h ago so
-      // sessionStartedAt < today's reset boundary.
       const staleStartedAt = Date.now() - 48 * 60 * 60 * 1000;
 
       const preserved = {
+        previousSessionId: "earlier-transcript",
         thinkingLevel: "medium",
         verboseLevel: "on",
         traceLevel: "high",
@@ -881,12 +895,6 @@ describe("initSessionState RawBody", () => {
         displayName: "Dashboard Chat",
         topicName: "Invoices",
         deviceFolder: { deviceId: "rollover-device", path: "/existing/project" },
-        pendingDeliveryNotice: {
-          createdAt: staleStartedAt,
-          context: { channel: "telegram", to: "chat-1", accountId: "default" },
-          intentId: "intent-rollover",
-          state: "owed",
-        },
       } as const;
       await writeSessionStoreFast(storePath, {
         [sessionKey]: {
@@ -907,7 +915,6 @@ describe("initSessionState RawBody", () => {
 
       const result = await initSessionState({
         ctx: {
-          // Ordinary message — NOT a reset trigger.
           RawBody: "hello again",
           ChatType: "channel",
           SessionKey: sessionKey,
@@ -915,11 +922,9 @@ describe("initSessionState RawBody", () => {
         cfg,
       });
 
-      // The session rolled over implicitly (stale), not via /new.
       expect(result.isNewSession).toBe(true);
       expect(result.resetTriggered).toBe(false);
       expect(result.sessionId).toBe(existingSessionId);
-      // The user override must survive.
       expectEntryFields(result.sessionEntry, expected);
       expect(result.sessionEntry.repositoryWorkspaceId).toBe("repo-workspace-159452");
 
@@ -1019,13 +1024,6 @@ describe("initSessionState RawBody", () => {
   );
 
   it("preserves the session-owned worktree binding across an implicit daily stale rollover (#159452)", async () => {
-    // Regression: a worker-placed session's worktree reference was dropped at
-    // the implicit daily/idle rollover boundary even though the underlying
-    // worktree stays live, so the next worker dispatch failed with "dispatch
-    // requires a session-owned workspace". A session entry cannot carry both
-    // `worktree` and `repositoryWorkspaceId` (worker placement rejects that
-    // combination before dispatch), so this case covers the worktree binding
-    // and proves the placement boundary resolves after rollover.
     const storePath = await makeStorePath("openclaw-daily-rollover-worktree-");
     const sessionKey = "agent:main:dashboard:worktree-rollover";
     const staleStartedAt = Date.now() - 48 * 60 * 60 * 1000;
@@ -1061,9 +1059,6 @@ describe("initSessionState RawBody", () => {
     const store = readSessionStoreFast(storePath) as Record<string, { worktree?: unknown }>;
     expect(store[sessionKey]?.worktree).toEqual(worktree);
 
-    // Boundary proof: worker placement, which failed with "dispatch requires
-    // a session-owned workspace" before the fix, now resolves the rolled-over
-    // entry against its live worktree.
     setRuntimeConfigSnapshot(cfg, cfg);
     onTestFinished(clearRuntimeConfigSnapshot);
     using placement = await resolveWorkerPlacementSessionTarget({
@@ -1376,7 +1371,6 @@ describe("initSessionState RawBody", () => {
     expect(result.sessionKey).toBe(sourceSessionKey);
     expect(result.sessionId).toBe(sourceSessionId);
     if ("reset" in scenario) {
-      // The bound ACP handler owns reset; preprocessing must not rotate its transport session.
       expect(result.resetTriggered).toBe(false);
       expect(result.isNewSession).toBe(false);
     }
@@ -2508,10 +2502,6 @@ describe("drainFormattedSystemEvents", () => {
 
   it("leaves tagged cron events queued during heartbeat runs instead of re-rendering them (#44922)", async () => {
     try {
-      // A `sessionTarget: "main"` cron systemEvent is enqueued tagged `cron:<jobId>`
-      // and is surfaced by the heartbeat's dedicated reminder prompt. The generic
-      // render must not also emit it as a raw `System:` line during that heartbeat
-      // run, or the model sees the same text twice.
       enqueueSystemEvent("Reminder: rotate API keys", {
         sessionKey: "agent:main:main",
         contextKey: "cron:rotate-keys",
@@ -2532,7 +2522,6 @@ describe("drainFormattedSystemEvents", () => {
 
       expect(result).toContain("Model switched.");
       expect(result).not.toContain("rotate API keys");
-      // The cron event stays queued so the heartbeat path remains its single owner.
       expect(peekSystemEvents("agent:main:main")).toEqual(["Reminder: rotate API keys"]);
     } finally {
       resetSystemEventsForTest();

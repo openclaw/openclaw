@@ -2,7 +2,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-// E2E tests for run-reply-agent execution and generated session artifacts.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,6 +36,10 @@ import {
   type ReplyOperation,
   getSessionControllerOperation,
 } from "../../sessions/session-controller.js";
+import {
+  claimSessionControllerInput,
+  releaseSessionControllerClaim,
+} from "../../sessions/session-controller.mailbox.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { clearReplyRunForResetBySessionId } from "../../sessions/session-controller.stop-runtime.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
@@ -64,7 +67,9 @@ import {
   type FollowupRun,
   type QueueSettings,
 } from "./queue.js";
+import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
+import { enqueueFollowupRun as enqueueQueuedFollowupRun } from "./queue/enqueue.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import {
@@ -290,7 +295,6 @@ vi.mock("./queue.js", async (importOriginal) => ({
 }));
 
 beforeAll(async () => {
-  // Avoid attributing the initial agent-runner import cost to the first test case.
   modelFallbackModule = await import("../../agents/model-fallback-runner.js");
   ({ onAgentEvent } = await import("../../infra/agent-events.js"));
   await getRunReplyAgent();
@@ -391,7 +395,6 @@ function createMinimalRun(params?: {
       skillsSnapshot: {},
       provider: "anthropic",
       model: "claude",
-      // Mocked reply routes already have prepared input facts; discovery has its own vision tests.
       thinkingCatalog: [
         { provider: "anthropic", id: "claude", input: ["text"] },
         { provider: "anthropic", id: "claude-opus-4-7", input: ["text"] },
@@ -413,7 +416,6 @@ function createMinimalRun(params?: {
       blockReplyBreak: "message_end",
       skipProviderRuntimeHints: process.env.OPENCLAW_TEST_FAST === "1",
       ...params?.runOverrides,
-      // Mailbox admission and persistence must select the same physical store.
       config: params?.storePath
         ? { ...config, session: { ...config.session, store: params.storePath } }
         : config,
@@ -677,7 +679,6 @@ describe("runReplyAgent active steering", () => {
         return result;
       });
     const firstAdmission = firstController.admitUserTurn(recorder);
-    // A retired admission may reject; its successor must keep the same source either way.
     let firstAdmissionReturned = false;
     const firstSettled = firstAdmission
       .then(
@@ -692,8 +693,6 @@ describe("runReplyAgent active steering", () => {
       await withinTest(committed.promise, signal);
       expect(recorder.getPersistedMessage?.()?.idempotencyKey).toBe("source-first");
       clearReplyRunForResetBySessionId("session");
-      // The write has committed; only this fixture's response wrapper remains held.
-      // Its manually created operation has no execution callback to release its owner.
       await withinTest(firstController.release(), signal);
       first.complete();
       const replacementEntry = makeSessionEntry({ sessionId: "replacement-session" });
@@ -832,6 +831,147 @@ describe("runReplyAgent active steering", () => {
       runId: undefined,
       activeRunId: undefined,
     });
+  });
+
+  async function startPlanFollowupTurn() {
+    const plan = createQueueTestRun(
+      { prompt: "Check the plan", messageId: "plan-nudge", planFollowup: { sessionId: "session" } },
+      { agentId: "main", sessionId: "session", sessionKey: "main" },
+    );
+    expect(enqueueQueuedFollowupRun("main", plan, createQueueSettings({ mode: "steer" }))).toBe(
+      true,
+    );
+    const claim = await claimSessionControllerInput(plan);
+    const planTurn = createReplyOperation({
+      sessionKey: "main",
+      sessionId: "session",
+      turnKind: "queued_followup",
+      resetTriggered: false,
+      upstreamAbortSignal: claim.abortController.signal,
+      mailboxClaim: claim,
+    });
+    return {
+      planTurn,
+      start: async (requesterPrincipalKey: string | undefined) => {
+        await planTurn.bindToolAuthoritySnapshotAsync({
+          requesterPrincipalKey,
+          fingerprint: () => "plan-followup-authority",
+          project: () => "plan-followup-authority",
+        });
+        planTurn.setPhase("running");
+      },
+      async [Symbol.asyncDispose]() {
+        planTurn.complete();
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+      },
+    };
+  }
+
+  it("lets human input supersede a running plan follow-up it cannot steer", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    const { followupRun, run } = createMinimalRun({
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(state.backendQueueMessageMock).not.toHaveBeenCalled();
+    expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+    expect(plan.planTurn.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
+    expect(state.activeBackendCancelMock).toHaveBeenCalledWith("superseded");
+    expect(warning).toHaveBeenCalledWith("steering rejected; applying follow-up policy", {
+      reason: "tool_authority_mismatch",
+      superseded: "plan-followup",
+      disposition: "followup-policy",
+      channel: "whatsapp",
+      sessionKey: plan.planTurn.key,
+      runId: undefined,
+      activeRunId: "plan-run",
+    });
+  });
+
+  it("lets a Gateway-rejected steer supersede a running plan follow-up", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    vi.mocked(enqueueFollowupRun).mockReturnValueOnce(true);
+    const { followupRun, run } = createMinimalRun({
+      opts: {
+        messageInjectionDisposition: "rejected",
+        messageInjectionRejection: { status: "rejected", reason: "tool_authority_mismatch" },
+      },
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(plan.planTurn.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
+    expect(warning).toHaveBeenCalledWith(
+      "steering rejected; applying follow-up policy",
+      expect.objectContaining({
+        reason: "tool_authority_mismatch",
+        superseded: "plan-followup",
+        disposition: "followup-queued",
+      }),
+    );
+  });
+
+  it("keeps another requester's running plan follow-up", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    const { run } = createMinimalRun({
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start("another-requester");
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+    expect(plan.planTurn.result).toBeNull();
+    expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledWith(
+      "steering rejected; applying follow-up policy",
+      expect.not.objectContaining({ superseded: expect.anything() }),
+    );
+  });
+
+  it("keeps a running plan follow-up that already absorbed steered input", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    const { followupRun, run } = createMinimalRun({
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+    plan.planTurn.markSteeredInputAccepted({ inboundAudio: false });
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+    expect(plan.planTurn.result).toBeNull();
+    expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledWith(
+      "steering rejected; applying follow-up policy",
+      expect.not.objectContaining({ superseded: expect.anything() }),
+    );
   });
 
   it("keeps the continuing Telegram task's typing alive after an accepted steer", async () => {
@@ -1117,9 +1257,6 @@ describe("runReplyAgent active steering", () => {
   });
 
   it("steers against the session's registered run owner, not a source-keyed reservation", async () => {
-    // A native command continuation whose target-slot adoption was skipped
-    // still carries its slash-source reservation; steering must
-    // target the operation that owns this session's run slot.
     state.backendQueueMessageMock.mockReturnValueOnce(true);
     const targetOwner = createReplyOperation({
       sessionKey: "main",
@@ -1293,7 +1430,6 @@ describe("runReplyAgent active steering", () => {
     const activeAbortByUser = vi.spyOn(active, "abortByUser");
     state.backendQueueMessageMock.mockImplementationOnce(() => {
       active.complete();
-      // The native injection still owns its source even after the active turn returns.
       expect(() =>
         createReplyOperation({
           sessionKey: "main",
@@ -1755,7 +1891,7 @@ describe("runReplyAgent admission and cleanup", () => {
   );
 });
 
-registerReplyCompactionCases({ createMinimalRun, makeSessionFixture, tempDirs, state });
+registerReplyCompactionCases({ createMinimalRun, tempDirs, state });
 
 describe("runReplyAgent pending final delivery capture", () => {
   it("delivers an authenticated channel reply through the explicitly selected agent", async () => {
@@ -1992,8 +2128,6 @@ describe("runReplyAgent pending final delivery capture", () => {
         if (!operation) {
           throw new Error("expected admitted reply operation");
         }
-        // Match the dispatcher's initiating context so the injected deletion reaches
-        // final-delivery persistence instead of the competing-work guard.
         await runWithReplyOperationLifecycleAdmission(operation, () =>
           applySessionEntryLifecycleMutation({
             removals: [{ sessionKey }],
@@ -2013,7 +2147,6 @@ describe("runReplyAgent pending final delivery capture", () => {
       sessionStore,
       sessionKey,
       storePath,
-      // Explicitly disabled verbosity lets this case reach final-intent persistence.
       runOverrides: { verboseLevelOverride: "off" },
     });
 
@@ -2083,6 +2216,35 @@ describe("runReplyAgent pending final delivery capture", () => {
     });
   });
 
+  it("targets the saved WebChat question when a plugin replies to the current message", async () => {
+    const session = await makeSessionFixture();
+    state.beforeAgentReplyHasHooksMock.mockImplementation(
+      (hookName) => hookName === "before_agent_reply",
+    );
+    state.beforeAgentReplyRunMock.mockResolvedValue({
+      handled: true,
+      reply: { text: "hook reply", replyToCurrent: true },
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(runHookBackedEmbeddedAgent);
+    const { run, followupRun } = createRecordedSessionRun("hook request", {
+      ...session,
+      sourceTurnId: "gateway-run-id",
+      sessionCtx: {
+        Provider: "webchat",
+        OriginatingChannel: "webchat",
+        MessageSid: "gateway-run-id",
+      },
+      runOverrides: { messageProvider: "webchat" },
+    });
+
+    const reply = await run();
+    const source = expectDefined(
+      followupRun.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+      "saved WebChat question",
+    );
+    expect(reply).toMatchObject({ text: "hook reply", replyToId: source.entryId });
+  });
+
   it("settles an omitted hook reply silently", async () => {
     state.beforeAgentReplyHasHooksMock.mockImplementation(
       (hookName) => hookName === "before_agent_reply",
@@ -2138,8 +2300,6 @@ describe("runReplyAgent pending final delivery capture", () => {
     } finally {
       off();
     }
-    // The Gateway lifecycle observer owns durable status; this runner fixture
-    // proves the terminal facts it receives, without a delivery-driven writer.
     expect(terminalEvents).toEqual([
       expect.objectContaining({ phase: "end", providerStarted: false, executionSettled: true }),
     ]);
@@ -3483,14 +3643,16 @@ describe("runReplyAgent typing", () => {
   });
 
   it.each([
-    ["direct chats", "direct", "whatsapp", true, "on"],
-    ["direct chats with verbosity off", "direct", "whatsapp", true, "off"],
-    ["internal clients", "direct", "webchat", true, "on"],
-    ["group chats", "group", "whatsapp", false, "on"],
-    ["channels", "channel", "whatsapp", false, "on"],
+    ["direct chats", "direct", "whatsapp", true, "on", undefined],
+    ["direct chats with verbosity off", "direct", "whatsapp", true, "off", undefined],
+    ["the owner's direct chat", "direct", "whatsapp", true, "on", "owner"],
+    ["a non-owner's direct chat", "direct", "whatsapp", false, "on", "member"],
+    ["internal clients", "direct", "webchat", true, "on", undefined],
+    ["group chats", "group", "whatsapp", false, "on", undefined],
+    ["channels", "channel", "whatsapp", false, "on", undefined],
   ] as const)(
     "controls fallback notices for %s without changing state or lifecycle",
-    async (_label, chatType, messageProvider, noticeVisible, verbose) => {
+    async (_label, chatType, messageProvider, noticeVisible, verbose, audience) => {
       const { sessionStore, storePath } = await makeSessionFixture();
       let callCount = 0;
 
@@ -3522,8 +3684,8 @@ describe("runReplyAgent typing", () => {
         });
       try {
         let turnIndex = 0;
-        const run = () =>
-          createMinimalRun({
+        const run = () => {
+          const minimal = createMinimalRun({
             resolvedVerboseLevel: verbose,
             sessionEntry: sessionStore.main,
             sessionStore,
@@ -3536,7 +3698,10 @@ describe("runReplyAgent typing", () => {
               MessageSid: `fallback-${++turnIndex}`,
             },
             runOverrides: { messageProvider },
-          }).run();
+          });
+          minimal.followupRun.providerFailureAudience = audience;
+          return minimal.run();
+        };
         const phases: string[] = [];
         const off = onAgentEvent((evt) => {
           const phase = typeof evt.data?.phase === "string" ? evt.data.phase : null;

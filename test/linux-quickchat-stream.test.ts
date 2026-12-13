@@ -141,6 +141,7 @@ function createQuickChatHarness(
     deferRegistration?: boolean;
     deferReady?: boolean;
     silentRunId?: string;
+    savedReply?: { runId: string; messages: Record<string, unknown>[] };
   } = {},
 ): Record<string, any> {
   const browserBindingsEnd = quickchatSource.indexOf("elements.input.addEventListener");
@@ -223,6 +224,12 @@ function createQuickChatHarness(
             return new Promise((resolve, reject) => {
               sends.push({ resolve, reject });
             });
+          }
+          if (method === "quickchat_recover_reply") {
+            const saved = options.savedReply;
+            return saved && saved.runId === args?.runId
+              ? Promise.resolve(saved.messages)
+              : Promise.reject(new Error("No matching completed reply"));
           }
           if (method === "quickchat_refresh_widget_surface") {
             widgetSurfaceRefreshCount += 1;
@@ -345,7 +352,7 @@ this.harness = {
   advanceTime(ms) { return advanceTime(ms); },
   emitGatewayState(payload) { setGatewayState({gatewayGeneration: 1, ...payload}); },
   accent() { return document.documentElement.style.getPropertyValue("--accent"); },
-  setMessage(value) { elements.input.value = value; updateSendButton(); },
+  setMessage(value) { elements.input.value = value; elements.input.dispatchEvent({type: "input"}); updateSendButton(); },
   pendingCount() { return pendingChatEvents.length; },
   activeRunId() { return activeReply?.runId ?? null; },
   replyText() { return elements.replyText.textContent; },
@@ -644,6 +651,28 @@ test("widget URLs stay inside the capability-scoped Canvas host", () => {
   }
 });
 
+test("a reconnect cannot confirm a new recipient for a draft", async () => {
+  const harness = createQuickChatHarness({ initialize: true });
+  await harness.initialized();
+  harness.setGatewayUp();
+  await harness.drain();
+  harness.setMessage("For Work");
+  harness.emitGatewayState({ state: "down" });
+  harness.setDefaultAgent("writer", "Writer");
+  harness.setGatewayUp();
+  await harness.drain();
+  const first = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[0].args.displayedAgentId, undefined);
+  harness.rejectSend("Check the recipient and send again.");
+  await first;
+  await harness.drain();
+  expectState(harness, { draft: "For Work", composerAgentName: "Writer" });
+  const confirmed = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[1].args.displayedAgentId, "writer");
+  harness.resolveSend({ ...chatTarget("confirmed"), agentId: "writer" });
+  await confirmed;
+});
+
 test("a confirmed silent retry finishes the reply and unlocks the next draft", async () => {
   const harness = readyHarness("Finish silently");
   const retry = harness.send(false);
@@ -652,6 +681,23 @@ test("a confirmed silent retry finishes the reply and unlocks the next draft", a
   await retry;
   await harness.advanceTime(450);
   expectState(harness, { draft: "", replyText: "Working.", thinking: false });
+  harness.setMessage("Next draft");
+  expectState(harness, { sendDisabled: false });
+});
+
+test("a stopped replay clears the draft and unlocks the composer without another event", async () => {
+  const harness = readyHarness("Stopped draft");
+  const retry = harness.send(false);
+  harness.resolveSend({
+    ...chatTarget("stopped-run"),
+    status: "timeout",
+    recoveredMessages: [
+      { role: "assistant", content: [], openclawAbort: { aborted: true, runId: "stopped-run" } },
+    ],
+  });
+  await retry;
+  await harness.advanceTime(450);
+  expectState(harness, { draft: "", replyState: "Stopped", replyError: "", thinking: false });
   harness.setMessage("Next draft");
   expectState(harness, { sendDisabled: false });
 });
@@ -806,6 +852,37 @@ test("a matching error after reconnect replaces the connection warning", async (
   });
 });
 
+test.each([false, true])(
+  "a saved failure recovers with saved partial output: %s",
+  async (savedPartial) => {
+    const failure = {
+      role: "custom",
+      customType: "run-failed-before-reply",
+      content: "The request failed.",
+      openclawRunError: { runId: "reply", summary: "The request failed." },
+    };
+    const messages = savedPartial
+      ? [{ role: "assistant", content: "Saved partial" }, failure]
+      : [failure];
+    const harness = readyHarness("First question", { savedReply: { runId: "reply", messages } });
+    await acknowledge(harness, "reply");
+    harness.event("reply", "delta", { message: { content: "Partial" } });
+    harness.emitGatewayState({ state: "down" });
+    await harness.advanceTime(450);
+    harness.setMessage("Next question");
+    harness.setGatewayUp();
+    await harness.drain();
+    expectState(harness, {
+      replyState: "Error",
+      replyError: "The request failed.",
+      replyText: savedPartial ? "Saved partial" : "Partial",
+      draft: "Next question",
+      sendDisabled: false,
+    });
+    expect(harness.sendCount()).toBe(1);
+  },
+);
+
 test.each(["before", "after"])(
   "a silent final received %s Gateway readiness clears the warning and keeps the draft",
   async (timing) => {
@@ -835,6 +912,34 @@ test.each(["before", "after"])(
   },
 );
 
+test("a reconnected reply resumes from a complete snapshot and keeps its draft", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "reply");
+  harness.event("reply", "delta", { message: { content: "First" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("Next question");
+  harness.event("reply", "delta", { message: { content: "First, missed, resumed" } });
+  expectState(harness, {
+    replyText: "First, missed, resumed",
+    replyState: "",
+    replyError: "",
+    draft: "Next question",
+    readOnly: false,
+    sendDisabled: true,
+  });
+  harness.event("reply", "delta", { deltaText: ", continuing" });
+  expect(harness.replyText()).toBe("First, missed, resumed, continuing");
+  harness.event("reply", "final", { message: { content: "Complete reply" } });
+  expectState(harness, {
+    replyText: "Complete reply",
+    draft: "Next question",
+    sendDisabled: false,
+  });
+  expect(harness.sendCount()).toBe(1);
+});
+
 test("a reconnected reply accepts only its own complete final, once", async () => {
   const harness = readyHarness("answer");
   await acknowledge(harness, "reply");
@@ -844,7 +949,7 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   await harness.advanceTime(450);
   harness.setMessage("Follow-up");
   const snapshot = { message: { role: "assistant", content: "Complete reply" } };
-  harness.event("reply", "delta", snapshot);
+  harness.event("reply", "delta", { deltaText: " suffix" });
   harness.event("other", "final", snapshot);
   harness.event("reply", "final", { ...snapshot, sessionKey: "elsewhere" });
   harness.event("reply", "final", { ...snapshot, agentId: "another" });
@@ -863,6 +968,44 @@ test("a reconnected reply accepts only its own complete final, once", async () =
     draft: "Follow-up",
   });
 });
+
+test.each(["missed final", "early final", "silent receipt", "saved stop"])(
+  "saved replies survive a gap: %s",
+  async (scenario) => {
+    const stopped = scenario === "saved stop";
+    const text = scenario === "silent receipt" ? null : "The answer";
+    const snapshot = { role: "assistant", content: text };
+    const messages = stopped
+      ? [
+          { role: "assistant", content: "The", openclawStreamFallback: { source: "segment" } },
+          { ...snapshot, openclawAbort: { aborted: true, runId: "reply" } },
+        ]
+      : text === null
+        ? []
+        : [snapshot];
+    const harness = readyHarness("First question", {
+      savedReply: { runId: "reply", messages },
+    });
+    await acknowledge(harness, "reply");
+    harness.event("reply", "delta", { message: { content: "The" } });
+    harness.emitGatewayState({ state: "down" });
+    await harness.advanceTime(450);
+    harness.setMessage("Next question");
+    if (scenario === "early final") {
+      harness.event("reply", "final");
+    }
+    harness.setGatewayUp();
+    await harness.drain();
+    expectState(harness, {
+      replyText: stopped ? "The answer\n\n(stopped)" : (text ?? "The"),
+      replyState: stopped ? "Stopped" : "",
+      replyError: "",
+      draft: "Next question",
+      sendDisabled: false,
+    });
+    expect(harness.sendCount()).toBe(1);
+  },
+);
 
 for (const outcome of ["rejected", "accepted"] as const) {
   test(`a reconnected reply finishes during a follow-up send (${outcome})`, async () => {

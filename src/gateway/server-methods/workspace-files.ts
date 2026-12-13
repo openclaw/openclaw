@@ -44,8 +44,6 @@ export type LoadedSessionFiles = SessionFileReadBoundary & {
 const MAX_BROWSER_ENTRIES = 250;
 const MAX_SEARCH_ENTRIES = 500;
 const MAX_SEARCH_VISITED_ENTRIES = 5_000;
-// Matches file-type's documented default buffer sample while keeping metadata
-// classification independent from the 256 KiB inline-content cap.
 const MIME_SNIFF_PREFIX_BYTES = 4_100;
 const DETECTED_TEXT_MIME_TYPES = new Set([
   "application/rtf",
@@ -146,8 +144,6 @@ export async function populateSessionFilePreview(
     entry.contentEncoding = "utf8";
     entry.previewKind = "text";
     entry.content = text;
-    // The hash doubles as the sessions.files.set CAS token. Binary files
-    // never receive one, so replacement characters cannot be saved back.
     entry.hash = sha256Hex(buffer);
     return;
   }
@@ -163,7 +159,6 @@ async function toSessionFileEntry(
   fileRoot: string | undefined,
   opts: {
     includeContent?: boolean;
-    /** Without content, still open the file so the reader's admission rules decide "missing". */
     admitRead?: boolean;
     workspaceRoot?: WorkspaceRoot;
     readRoot?: string;
@@ -190,7 +185,6 @@ async function toSessionFileEntry(
   const browserPath = target.path;
   const readRoot = target.outside ? target.root : (opts.workspaceRoot ?? target.root);
   const stat = await statWorkspacePath(readRoot, browserPath, opts.assertCurrent);
-  // Confirmed directories belong to the browser, not file-only activity.
   if (stat?.isDirectory && !opts.includeContent) {
     return undefined;
   }
@@ -262,18 +256,12 @@ function resolveSessionFileCandidates(params: {
   });
 }
 
-/**
- * Runs Files searches over one ordered workspace walk. Each search stops, incomplete, where it
- * would alone: before its next entry once it holds MAX_SEARCH_ENTRIES matches or the walk has
- * visited MAX_SEARCH_VISITED_ENTRIES. Results keep the order of `searches`.
- */
 export async function searchWorkspaceEntries(
   readRoot: string | WorkspaceRoot,
   searches: readonly string[],
   relevance?: ReadonlyMap<string, SessionFileRelevance>,
   assertCurrent?: () => void,
 ) {
-  // Normalize comparison text only; on-disk filenames stay original.
   const results = searches.map((search) => ({
     query: foldSearchCase(search).normalize("NFC"),
     // SAFETY: each search starts with an empty list populated only with browser entries.
@@ -281,30 +269,13 @@ export async function searchWorkspaceEntries(
     truncated: false,
     open: true,
   }));
-  // Each search gets its own visited-entry budget. A single shared counter let
-  // one query's subtree starve every other query: the walk stopped, the later
-  // queries were reported as truncated, and the Control UI refused the single
-  // exact match it had found.
-  //
-  // The walk is breadth-first for the same reason. Depth-first recursion
-  // finished one deep subtree before the next sibling was even listed, so a
-  // root-level file that sorted after that subtree was never visited at all.
-  //
-  // The counter is per SEARCH, not per folded query. Keying it by the folded
-  // query let two different searches that fold to the same text share one
-  // counter, and because the increment happens once per search, that shared
-  // counter was charged twice per visited entry. The effective budget for
-  // such a pair was then half of MAX_SEARCH_VISITED_ENTRIES - smaller than
-  // the budget a single search gets on main - so the pair was reported
-  // incomplete earlier than a lone search would be.
-  const visitedPerSearch = new Map<number, number>();
+  let visited = 0;
   const shouldStop = () => {
     let open = false;
-    for (const [index, result] of results.entries()) {
+    for (const result of results) {
       if (
         result.open &&
-        (result.entries.length >= MAX_SEARCH_ENTRIES ||
-          (visitedPerSearch.get(index) ?? 0) >= MAX_SEARCH_VISITED_ENTRIES)
+        (result.entries.length >= MAX_SEARCH_ENTRIES || visited >= MAX_SEARCH_VISITED_ENTRIES)
       ) {
         result.open = false;
         result.truncated = true;
@@ -328,16 +299,11 @@ export async function searchWorkspaceEntries(
       if (shouldStop()) {
         break;
       }
+      visited += 1;
       const browserPath = dir ? `${dir}/${dirent.name}` : dirent.name;
       const folded = foldSearchCase(browserPath).normalize("NFC");
-      for (const [index, result] of results.entries()) {
-        if (!result.open) {
-          continue;
-        }
-        // Every open search counts this entry once against its own budget. A
-        // search that is already closed keeps its own count.
-        visitedPerSearch.set(index, (visitedPerSearch.get(index) ?? 0) + 1);
-        if (folded.includes(result.query)) {
+      for (const result of results) {
+        if (result.open && folded.includes(result.query)) {
           const entry = toWorkspaceBrowserEntry(browserPath, dirent, relevance);
           if (entry) {
             result.entries.push(entry);
@@ -346,9 +312,6 @@ export async function searchWorkspaceEntries(
       }
       if (dirent.isDirectory) {
         if (SEARCH_INCOMPLETE_DIRS.has(dirent.name)) {
-          // The public result only has a boolean completeness signal. A skipped
-          // directory can contain another filename match, so searches that saw
-          // one must not be presented as workspace-wide unique.
           for (const result of results) {
             result.truncated ||= result.open;
           }
@@ -422,7 +385,6 @@ export async function listSessionWorkspaceFiles(
     if (!resolved) {
       return undefined;
     }
-    // Local roots are admitted directories; listing rechecks their identity.
     if (
       (browserPath || !workspaceRoot || "access" in workspaceRoot) &&
       !(await statWorkspacePath(readRoot, browserPath, assertCurrent))?.isDirectory
@@ -480,7 +442,6 @@ export async function getSessionWorkspaceFile(
     if (!params.root) {
       return {};
     }
-    // Any in-root file is previewable; fs-safe enforces containment and read bounds.
     const candidates = resolveSessionFileCandidates({
       root: params.root,
       fileRoot: params.fileRoot,
@@ -531,7 +492,6 @@ export async function setSessionWorkspaceFile(params: {
   expectedHash: string;
   assertCurrent?: () => void;
 }) {
-  // Reject content the preview cannot round-trip, before encoding oversized input.
   if (params.content.includes("\0")) {
     return { status: "unsafe" as const };
   }

@@ -6,6 +6,7 @@ import {
   readStringArrayParam,
   readStringParam,
 } from "openclaw/plugin-sdk/channel-actions";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isDiscordThreadChannelType } from "../channel-type.js";
@@ -24,8 +25,6 @@ import { readDiscordAutoArchiveDurationParam } from "./runtime.shared.js";
 
 function resolveActionReplyReference(ctx: DiscordMessagingActionContext, replyToId?: string) {
   const reply = ctx.options?.reply;
-  // Host-resolved facts own physical-send scope. Raw-only plugin callers keep
-  // their longstanding reusable reply semantics when no host fact exists.
   return reply
     ? resolveDiscordReplyReference({
         replyToId: reply.replyToId,
@@ -226,7 +225,20 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         return jsonResult({
           ok: true,
           thread,
-          ...(initialMessageDelivery ? { threadSnapshot: "creation", initialMessageDelivery } : {}),
+          ...(initialMessageDelivery
+            ? {
+                threadSnapshot: "creation",
+                initialMessageDelivery,
+                messageId: initialMessageDelivery.deliveredMessageIds[0],
+                receipt: createMessageReceiptFromOutboundResults({
+                  results: initialMessageDelivery.deliveredMessageIds.map((initialMessageId) => ({
+                    messageId: initialMessageId,
+                    channelId: thread.id,
+                  })),
+                  threadId: thread.id,
+                }),
+              }
+            : {}),
         });
       } catch (error) {
         if (error instanceof DiscordThreadInitialMessageError) {
@@ -273,8 +285,6 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         query,
         ctx.withOpts(),
       );
-      // Discord's active-thread endpoint is guild-wide even when the caller
-      // supplies a parent channel. Never return sibling threads or members.
       const threads =
         channelId && includeArchived !== true
           ? await ctx.filterActiveThreadList({ guildId, channelId, value: response })

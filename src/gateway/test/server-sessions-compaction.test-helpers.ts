@@ -32,7 +32,6 @@ export function holdCompaction(result: HeldCompactionResult = createCompactionRe
   return {
     release: () => terminal.resolve(result),
     waitForEntry: async (compactResult: Promise<unknown>) => {
-      // Admission can outlast waitFor's default; only backend entry makes the held result ready.
       await awaitGateBeforeSettlement(
         entered.promise,
         compactResult,

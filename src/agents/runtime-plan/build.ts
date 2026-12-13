@@ -14,6 +14,8 @@ import {
   resolveProviderTextTransforms,
   transformProviderSystemPrompt,
 } from "../../plugins/provider-runtime.js";
+import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
+import { recordAccessProgramFallback } from "../access-program-fallback.js";
 import { resolvePreparedExtraParams } from "../embedded-agent-runner/extra-params.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
 import {
@@ -122,15 +124,12 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
     ? { metadataSnapshot: toolPlanningMetadataSnapshot }
     : undefined;
   const providerRuntimeHandleForPlugins = resolvePreparedProviderRuntimeHandle(params);
-  // The profile and its lowering policy share one captured owner; absent policy is final too.
   const profilePolicy = params.preparedModelProfile
     ? params.preparedModelProfile.policy
     : resolveProviderModelProfilePolicy({
         provider: params.provider,
         runtimeHandle: providerRuntimeHandleForPlugins,
       });
-  // Native startup may defer its prompt profile; the original selected transport
-  // still needs its own defaults before native prompt selection can change owners.
   const transportProfile =
     params.preparedModelProfile?.modelProfile ??
     params.modelProfile ??
@@ -198,7 +197,6 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       runtimeHandle: providerRuntimeHandleForPlugins,
       modelApi: overrides?.modelApi ?? modelApi,
       model: asProviderRuntimeModel(overrides?.model) ?? model,
-      directApiKey: overrides?.directApiKey,
     });
   const resolveTransportExtraParams = (
     overrides: Parameters<AgentRuntimePlan["transport"]["resolveExtraParams"]>[0] = {},
@@ -223,6 +221,19 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
         : undefined,
     });
     if (Object.hasOwn(extraParams, "accessPrograms")) {
+      const selected = asOptionalRecord(extraParams.accessPrograms)?.cyber;
+      if (selected === "standard" || selected === "daybreak_blue" || selected === "daybreak_red") {
+        const cyber = resolveCompatibleCyberAccessProgram(
+          params.cyberAccessPrograms,
+          selected,
+          params.permittedCyberAccessPrograms,
+        );
+        if (cyber !== undefined && cyber !== selected) {
+          const prepared = { ...extraParams, accessPrograms: { cyber } };
+          recordAccessProgramFallback(prepared, selected, cyber);
+          return prepared;
+        }
+      }
       return extraParams;
     }
     const cyber = resolveModelCyberAccessProgramDefault({
@@ -233,6 +244,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       runtimeId: params.harnessRuntime ?? params.harnessId ?? "openclaw",
       route: auth.modelRoute,
       advertised: params.cyberAccessPrograms,
+      permitted: params.permittedCyberAccessPrograms,
     });
     return cyber === undefined ? extraParams : { ...extraParams, accessPrograms: { cyber } };
   };
@@ -295,7 +307,6 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       },
     },
     transcript: {
-      // Default getters memoize; override resolvers intentionally remain fresh.
       get policy() {
         return (memoizedTranscriptPolicy ??= resolveTranscriptRuntimePolicy());
       },

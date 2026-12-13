@@ -25,7 +25,6 @@ export class SubagentRunIndex extends Map<string, SubagentRunRecord[]> {
     if (bucket?.length === 1 && bucket[0] === previous) {
       bucket[0] = entry;
     } else if (bucket) {
-      // Replacement moves to the end, preserving the collector's last-published lookup.
       const position = previous ? bucket.indexOf(previous) : -1;
       if (position >= 0) {
         bucket.splice(position, 1);

@@ -37,14 +37,12 @@ export function resolveThinkingProfileForSession(
       reasoning?: boolean;
     })
   | undefined {
-  // A partial session identity cannot borrow its missing half from defaults.
   const target = session?.model || session?.modelProvider ? session : defaults;
   const provider = target?.modelProvider ?? null;
   const model = target?.model ?? null;
   const runtime = session?.agentRuntime?.id?.trim();
   const entry = catalog.find((candidate) => {
     const entryRuntime = candidate.agentRuntime?.id?.trim();
-    // Agent-scoped catalogs must not supply another runtime's session thinking profile.
     return (
       candidate.provider === provider &&
       candidate.id === model &&
@@ -262,7 +260,7 @@ const THINKING_LEVEL_LABELS = new Map([
   ["medium", "Medium"],
   ["high", "High"],
   ["xhigh", "Extra high"],
-  ["max", "Maximum"],
+  ["max", "Max"],
   ["ultra", "Ultra"],
 ]);
 

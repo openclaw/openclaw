@@ -32,7 +32,7 @@ vi.mock("../plugins/web-search-providers.runtime.js", () => ({
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const unconfigured = "Web search is supported but not configured.";
+const unconfigured = "`web_search` is unavailable until web search is configured";
 async function expectSearch(
   expected: boolean,
   fact: boolean | undefined,
@@ -169,6 +169,13 @@ it.each([
     });
   },
 );
+
+it("constructs tools when excluded search providers cannot initialize", async () => {
+  resolveProviders.mockImplementation(() => {
+    throw new Error("Search provider failed to initialize");
+  });
+  await expectSearch(false, undefined, { config: { tools: { allow: ["automations"] } } });
+});
 
 it.each([true, false])(
   "uses the prepared auth owner (available=%s) without standalone admission",

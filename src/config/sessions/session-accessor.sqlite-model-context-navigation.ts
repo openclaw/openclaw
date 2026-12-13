@@ -29,7 +29,54 @@ import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 
-/** Borrow the active-path owner before projecting payloads in a compacted model window. */
+function readCompactedModelContextPageSequences(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  prefixLength: number,
+  indexedSeq: number,
+  window: readonly { event_seq: number }[],
+): number[] {
+  const db = getActiveTranscriptKysely(database);
+  const events = db
+    .selectFrom("session_transcript_active_events")
+    .where("session_id", "=", sessionId);
+  const maxPages = Math.floor(indexedSeq / MODEL_CONTEXT_PAGE_SIZE) + 1;
+  if (prefixLength <= maxPages) {
+    const prefixPages = events
+      .select((eb) => eb.fn.min<number>("event_seq").as("seq"))
+      .where("active_position", "<", prefixLength)
+      .groupBy((eb) => eb("event_seq", "/", sql.lit(MODEL_CONTEXT_PAGE_SIZE)));
+    return [
+      ...Array.from(iterateSqliteQuerySync(database.db, prefixPages), (row) => row.seq),
+      ...window.map((row) => row.event_seq),
+    ];
+  }
+
+  const first = events.select((eb) => eb.fn.min<number | null>("event_seq").as("seq"));
+  const pages = db
+    .withRecursive("occupied_pages", (query) =>
+      first.unionAll(
+        query
+          .selectFrom("occupied_pages")
+          .where("seq", "is not", null)
+          .select((eb) =>
+            first
+              .where(
+                "event_seq",
+                ">",
+                /* kysely-allow-raw: set the low bits of a sequence to the end of its power-of-two page. */
+                sql<number>`(${eb.ref("occupied_pages.seq")} | ${sql.lit(MODEL_CONTEXT_PAGE_SIZE - 1)})`,
+              )
+              .as("seq"),
+          ),
+      ),
+    )
+    .selectFrom("occupied_pages")
+    .where("seq", "is not", null)
+    .select((eb) => eb.ref("seq").$notNull().as("seq"));
+  return Array.from(iterateSqliteQuerySync(database.db, pages), (row) => row.seq);
+}
+
 export function readCompactedModelContextNavigation(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
@@ -41,12 +88,10 @@ export function readCompactedModelContextNavigation(
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      // Opaque imported ancestry needs the full tree's retained-anchor normalization.
       if (projection.hasUnindexedPrefix) {
         return undefined;
       }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context");
-      // Resets use paired retention; absent boundaries still need exact prefix byte costs.
       if (boundary?.event_type !== "compaction") {
         return undefined;
       }
@@ -66,7 +111,6 @@ export function readCompactedModelContextNavigation(
                 .where("identity.session_id", "=", sessionId)
                 .where("identity.event_id", "=", keepId),
             )?.active_position;
-      // Unknown/off-branch keep markers retain the canonical reader's behavior.
       if (start === undefined || start > boundary.active_position) {
         return undefined;
       }
@@ -95,9 +139,6 @@ export function readCompactedModelContextNavigation(
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
         "facts.dependency_navigation_json",
       );
-      // The discarded prefix reaches the window only through unplaced background results,
-      // placements of those results, and the latest thinking level. Select just those rows,
-      // plus any row whose dependency facts cannot be certified.
       const prefix = iterateSqliteQuerySync(
         database.db,
         activeRows
@@ -112,7 +153,6 @@ export function readCompactedModelContextNavigation(
             eb.or([
               eb("identity.event_type", "is", null),
               eb("identity.event_type", "in", ["thinking_level_change", "reset", "branch_summary"]),
-              // Context-eligible messages never carry dependency navigation.
               eb.and([
                 eb("facts.seq", "is", null),
                 eb.or([
@@ -143,7 +183,6 @@ export function readCompactedModelContextNavigation(
             ]),
           ),
       );
-      // Mirror canonical pending-result retention over the discarded prefix.
       const pending = new Map<string, (typeof window)[number]>();
       let thinking: (typeof window)[number] | undefined;
       for (const row of prefix) {
@@ -158,7 +197,6 @@ export function readCompactedModelContextNavigation(
           thinking = row;
           continue;
         }
-        // Missing identities or dependency facts cannot certify what the prefix omits.
         if (row.dependency_navigation_json === null) {
           return undefined;
         }
@@ -172,7 +210,6 @@ export function readCompactedModelContextNavigation(
         try {
           placement = readBackgroundResultPlacement(entry);
         } catch {
-          // The canonical reader owns invalid-placement errors.
           return undefined;
         }
         for (const id of placement?.resultEntryIds ?? []) {
@@ -207,7 +244,6 @@ export function readCompactedModelContextNavigation(
             !isTranscriptArtifactProvider(entry.message.provider))
         );
       });
-      // Without a model state in the window, inference may still depend on an old assistant.
       if (!hasModel) {
         return undefined;
       }
@@ -215,7 +251,6 @@ export function readCompactedModelContextNavigation(
       const entries: ContextEntry[] = [];
       for (const identity of [...carried, ...window]) {
         const entry = rows.get(identity.event_seq)?.entry;
-        // Native duplicate-member semantics must agree with the recorded identity.
         if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
           return undefined;
         }
@@ -225,37 +260,26 @@ export function readCompactedModelContextNavigation(
         } catch {
           return undefined;
         }
-        // A window placement naming an already placed prefix result needs the full path.
         if (placement?.resultEntryIds.some((id) => !ids.has(id))) {
           return undefined;
         }
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
       }
-      // Page receipts must cover the certified prefix; one row per occupied page keeps sparse
-      // imported sequences from enumerating empty pages.
-      const prefixPages = iterateSqliteQuerySync(
-        database.db,
-        db
-          .selectFrom("session_transcript_active_events as active")
-          .select((eb) => eb.fn.min("active.event_seq").as("seq"))
-          .where("active.session_id", "=", sessionId)
-          .where("active.active_position", "<", start)
-          .groupBy((eb) => eb("active.event_seq", "/", sql.lit(MODEL_CONTEXT_PAGE_SIZE))),
-      );
       return {
         rows,
         entries,
-        observedSeqs: [
-          ...Array.from(prefixPages, (page) => page.seq),
-          ...window.map((row) => row.event_seq),
-        ],
+        observedSeqs: readCompactedModelContextPageSequences(
+          database,
+          sessionId,
+          start,
+          projection.state.indexedSeq,
+          window,
+        ),
       };
     });
-    // Stale projections keep the original read path; readers never reconcile the writer.
     return result.kind === "value" ? result.value : undefined;
   } catch (error) {
-    // Cold storage retains the original reader's payload and error contract.
     if (error instanceof SessionTranscriptColdError) {
       return undefined;
     }

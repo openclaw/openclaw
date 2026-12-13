@@ -2,7 +2,6 @@ import type { RmOptions } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-/** Remove an already-released fixture, preserving evidence of a late writer. */
 export async function removeSessionFixtureDirectory(
   dir: string,
   options?: Pick<RmOptions, "maxRetries" | "retryDelay">,
@@ -12,7 +11,6 @@ export async function removeSessionFixtureDirectory(
   } catch (cause) {
     let remaining: string;
     try {
-      // Recursive readdir can follow directory symlinks, so own the descent.
       const entries: string[] = [];
       const directories = [dir];
       for (const directory of directories) {

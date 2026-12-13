@@ -8,7 +8,6 @@ import {
 
 const pendingAttempts = new KeyedAsyncQueue();
 
-/** Shared queue scope for auth attempts that evaluate shared and device credentials together. */
 const AUTH_CREDENTIAL_FALLBACK_SERIALIZATION_SCOPE = "credential-fallback";
 
 export async function withSerializedRateLimitAttempt<T>(params: {
@@ -24,7 +23,6 @@ export async function withSerializedRateLimitAttempt<T>(params: {
   );
 }
 
-/** Serialize terminal credential fallbacks unless this limiter exempts the identity. */
 export async function withSerializedCredentialFallbackAttempt<T>(params: {
   limiter: AuthRateLimiter;
   ip: string | undefined;

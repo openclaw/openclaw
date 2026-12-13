@@ -85,7 +85,14 @@ afterEach(() => {
 it("serves read-scope callers the public projection without source text", async () => {
   const config: OpenClawConfig = {
     ui: { seamColor: "#ff8800", prefs: { locale: "de" } },
-    gateway: { publicOrigin: "https://gateway.example.test/synthetic-origin-path" },
+    gateway: {
+      publicOrigin: "https://gateway.example.test/synthetic-origin-path",
+      controlUi: { experimental: { chatBubbles: true } },
+    },
+    agents: { defaults: { experimental: { decisionAssistance: true } } },
+    desktop: { host: { enabled: true, passwordFile: "/run/synthetic-desktop-password-file" } },
+    cloudWorkers: { desktop: true },
+    tools: { web: { search: { enabled: true, provider: "brave" } } },
     mcp: { servers: { crawler: { url: "https://mcp.example.test/synthetic-mcp-path-key/v2" } } },
     models: {
       providers: {
@@ -119,14 +126,21 @@ it("serves read-scope callers the public projection without source text", async 
     hash: "raw-token:abc123",
     config: {
       ui: { seamColor: "#ff8800", prefs: { locale: "de" } },
-      gateway: { publicOrigin: "https://gateway.example.test" },
+      gateway: {
+        publicOrigin: "https://gateway.example.test",
+        controlUi: { experimental: { chatBubbles: true } },
+      },
+      agents: { defaults: { experimental: { decisionAssistance: true } } },
+      desktop: { host: { enabled: true } },
+      cloudWorkers: { desktop: true },
+      tools: { web: { search: { enabled: true, provider: "brave" } } },
       mcp: { servers: { crawler: { url: "https://mcp.example.test" } } },
       plugins: { entries: { courier: { enabled: true } } },
     },
   });
   expect(response.runtimeConfig).toEqual(response.config);
   expect(JSON.stringify(response)).not.toMatch(
-    /synthetic-(origin-path|mcp-path-key|base-url-key|provider-key|list-secret|commented-token|repeated-key)/,
+    /synthetic-(origin-path|mcp-path-key|base-url-key|provider-key|list-secret|commented-token|repeated-key|desktop-password-file)/,
   );
 });
 

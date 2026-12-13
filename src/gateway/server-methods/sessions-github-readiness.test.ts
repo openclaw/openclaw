@@ -131,8 +131,6 @@ function seed(worktree: Awaited<ReturnType<typeof bind>>, key = sessionKey) {
     }),
   );
 }
-// Readiness reads through the live owner: stored bytes stay unchanged and no private
-// whole-database copy is staged. SQLite's own -wal/-shm on open are not custody changes.
 async function databaseArtifacts(
   paths = [resolveOpenClawStateSqlitePath(), resolveOpenClawAgentSqlitePath({ agentId: "main" })],
 ) {
@@ -254,7 +252,6 @@ it("reads current pending rows without a second request or settlement", async ()
       receipt: { requestId: row.request_id, status: "requested" },
     });
     expect(first.remedies).toContainEqual({ kind: "observe_request", requestId: row.request_id });
-    // Reobserving after a lost reply is the same read, not a new publication.
     expect((await observe(f, { requestId: row.request_id })).request).toEqual(first.request);
     expect(await databaseArtifacts()).toEqual(before);
     runOpenClawStateWriteTransaction(({ db }) =>
@@ -339,11 +336,9 @@ it("observes repository-only shared receipts while personal receipts remain priv
       expect(await observe(f)).toMatchObject({
         custody: { kind: "qualified", source: "repository" },
         target: { kind: "supported", basis: "repository-url" },
-        request: {
-          kind: "observed",
-          receipt: { requestId, effect: { kind: "push", status: "dispatched" } },
-        },
+        request: { kind: "observed", receipt: { requestId, status: "requested" } },
       });
+      expect((await observe(f)).request).not.toHaveProperty("receipt.effect");
       expect((await observe(f, { requestId })).remedies).toContainEqual({
         kind: "observe_request",
         requestId,
@@ -419,8 +414,6 @@ it.each([
           assertCurrent: () => grant.signal.throwIfAborted(),
         },
       };
-      // Start cold so the held read reacquires the agent source. The live profile
-      // catalog keeps its existing shared-store admission for method-policy checks.
       await closeOpenClawAgentDatabasesAsync();
       const original = resolveOpenClawAgentSqlitePath({ agentId: "main" });
       const replacement = original + ".replacement";
@@ -679,25 +672,19 @@ it.each([
             { identityId: f.client.authenticatedUserProfile!.profileId, addedBy: creator!.id },
           );
         }
-        // A registered control proves the configured source reaches the real read surface.
         expect(await observe(f)).toMatchObject(unbound);
         await closeOpenClawAgentDatabasesAsync();
-        // Cold database custody is not a whole-Gateway shutdown. Exact close drains
-        // shared handles/snapshots while preserving the already-booted reader pool.
         if (!roleReader) {
           await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath());
           expect(isOpenClawStateDatabaseOpen(resolveOpenClawStateSqlitePath())).toBe(false);
         }
         unregisterOpenClawAgentDatabase({ agentId: "main", path: databasePath });
         await closeOpenClawAgentDatabasesAsync();
-        // Agent close releases database handles but may retain qualified idle Workers.
-        // Rotate the read lanes too: instrumentation must precede their next real imports.
         for (const lane of [historyLane, sessionStoreLane]) {
           await rotateDatabaseWorkers(lane);
           expect(lane.native).toBe(false);
           expect(lane.pending).toBe(0);
         }
-        // The role-based profile catalog stays live; its shared-memory lock bytes are not a cold source.
         const sourcePaths = roleReader
           ? [databasePath]
           : [
@@ -739,8 +726,6 @@ it.each([
               setEnvironmentData(key, previous);
             }
           });
-        // Path qualification stays in discovery workers. Live reads still take the
-        // per-read admission identity check every Gateway session read performs.
         const hostQualification = [
           vi.spyOn(targetInventory, "prepareSessionStoreTargetInventory"),
           vi.spyOn(targetInventory, "captureSessionStoreReadCandidates"),
@@ -758,7 +743,6 @@ it.each([
           if (roleReader) {
             const member = f.client.authenticatedUserProfile!.profileId;
             const scope = { agentId: "main", sessionKey, storePath };
-            // Prepare the existing writer after cold/warm measurements; preserve membership.
             expect(
               (await addSessionMember(scope, { identityId: member, addedBy: creator!.id }))
                 .inserted,
@@ -825,7 +809,6 @@ it.each([
           expect(nativeReadCounts[0], "real worker SQLite opens must be observed").toBeGreaterThan(
             0,
           );
-          // A private image of a live multi-GB agent database stalls the whole Gateway.
           expect(
             nativeReadCounts[1],
             "readiness must read the source through its owner, not a private image",

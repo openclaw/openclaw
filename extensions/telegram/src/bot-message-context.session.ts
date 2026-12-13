@@ -1,5 +1,6 @@
 import { isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
 import {
+  projectChannelCommandText,
   type BuildChannelInboundEventContextAsyncParams,
   type BuiltChannelInboundEventContext,
   formatMediaPlaceholderText,
@@ -57,12 +58,6 @@ type TelegramInboundContextPayload = BuiltChannelInboundEventContext & {
   ReplyToQuoteSourceText?: string;
   ReplyToQuoteSourceEntities?: TelegramReplyTarget["quoteSourceEntities"];
 };
-
-export async function loadTelegramMessageContextSessionRuntime(
-  runtime: TelegramMessageContextSessionRuntime | undefined,
-): Promise<TelegramMessageContextSessionRuntime> {
-  return runtime ?? import("./bot-message-context.session.runtime.js");
-}
 
 function replyTargetToChainEntry(
   replyTarget: TelegramReplyTarget,
@@ -161,6 +156,7 @@ export async function buildTelegramInboundContextPayload(
     allMedia,
     replyMedia,
     replyChain,
+    resolveBufferedReplyMedia,
     promptContext,
     isGroup,
     isForum,
@@ -193,6 +189,7 @@ export async function buildTelegramInboundContextPayload(
     groupThread,
     commandSource,
     nativeCommandBody,
+    executableSource,
     stickerCacheHit,
     audioTranscribedMediaIndex,
     commandAuthorized,
@@ -230,9 +227,6 @@ export async function buildTelegramInboundContextPayload(
     origin && shouldIncludeGroupSupplementalContext("forwarded", origin.fromId)
       ? origin
       : undefined;
-  // Single owner for reply-target visibility so every buffered message in a
-  // synthetic batch is gated identically to the lone-message case. Without one
-  // owner, only the synthetic (first) message's reply/quote survives the merge.
   const resolveVisibleReplyTarget = (
     target: TelegramReplyTarget | null,
   ): TelegramReplyTarget | null => {
@@ -255,18 +249,17 @@ export async function buildTelegramInboundContextPayload(
   const rawReplyChain: TelegramReplyChainEntry[] = [];
   const appendReplyChainEntry = (entry: TelegramReplyChainEntry | undefined) => {
     if (!entry || rawReplyChain.length >= TELEGRAM_REPLY_CHAIN_MAX_DEPTH) {
-      return;
+      return undefined;
     }
     if (entry.messageId !== undefined) {
       if (seenReplyMessageIds.has(entry.messageId)) {
-        return;
+        return undefined;
       }
       seenReplyMessageIds.add(entry.messageId);
     }
     rawReplyChain.push(entry);
+    return entry;
   };
-  // The synthetic message already owns the first entry's cached ancestry.
-  // Recover only its erased tail; newest direct targets outrank older ancestry.
   for (
     let index = bufferedMessages.length - 1;
     index >= 1 && rawReplyChain.length < TELEGRAM_REPLY_CHAIN_MAX_DEPTH;
@@ -277,7 +270,11 @@ export async function buildTelegramInboundContextPayload(
       continue;
     }
     const visible = resolveVisibleReplyTarget(describeReplyTarget(bufferedMessage));
-    appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    const entry = appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    if (entry && visible && resolveBufferedReplyMedia) {
+      const media = await resolveBufferedReplyMedia(bufferedMessage);
+      Object.assign(entry, replyTargetToChainEntry(visible, media));
+    }
   }
   for (const entry of inheritedReplyChain) {
     if (rawReplyChain.length >= TELEGRAM_REPLY_CHAIN_MAX_DEPTH) {
@@ -287,13 +284,13 @@ export async function buildTelegramInboundContextPayload(
   }
   const visibleReplyChain = rawReplyChain.flatMap((entry) => {
     const selectedReplyEntry =
-      entry.messageId === visibleReplyTargetEntry?.messageId ? visibleReplyTargetEntry : undefined;
+      entry.messageId !== undefined && entry.messageId === visibleReplyTargetEntry?.messageId
+        ? visibleReplyTargetEntry
+        : undefined;
     const visibleEntry = {
       ...entry,
       ...selectedReplyEntry,
-      // The saved file owns classification, including images sent as Telegram documents.
       ...(entry.mediaPath ? { mediaKind: entry.mediaKind, mediaType: entry.mediaType } : {}),
-      // Preserve authenticated identity while Telegram's selected quote body wins.
       sender: entry.sender,
       senderId: entry.senderId,
       senderUsername: entry.senderUsername,
@@ -343,8 +340,6 @@ export async function buildTelegramInboundContextPayload(
         forwardedFrom: visibleForwardOrigin?.from,
         forwardedDate: visibleForwardOrigin?.date ? visibleForwardOrigin.date * 1000 : undefined,
       });
-  // Record terminal download outcomes after body assembly, including buffered forwards.
-  // Missing paths alone also describe intentionally unsupported media; raw commands stay untouched.
   const unavailableMedia = allMedia.flatMap((media) =>
     media.unavailable ? [media.unavailable] : [],
   );
@@ -371,7 +366,7 @@ export async function buildTelegramInboundContextPayload(
   const conversationLabel = isGroup
     ? buildGroupLabel(msg, chatId, resolvedThreadId)
     : buildSenderLabel(msg, senderId || chatId);
-  const sessionRuntime = await loadTelegramMessageContextSessionRuntime(sessionRuntimeOverride);
+  const sessionRuntime = sessionRuntimeOverride;
   const storePath = sessionRuntime.resolveStorePath(cfg.session?.store, {
     agentId: route.agentId,
   });
@@ -396,15 +391,8 @@ export async function buildTelegramInboundContextPayload(
         key: ambientTranscriptWatermarkKey,
       })
     : undefined;
-  // An existing session already replays its own user and assistant turns, so a
-  // window rebuilt from that transcript keeps only delivery mirrors replay omits.
-  // Fresh sessions and explicit replies keep the full transcript window.
   const replaysPersistedSessionTurns =
     previousTimestamp !== undefined && visibleReplyChain.length === 0 && !visibleReplyTarget;
-  // Plain DMs and DM threads with a session of their own also drop Telegram's native
-  // window: it holds only the same private turns. A DM thread whose session is bound or
-  // shared keeps it to tell its messages apart, and group windows carry room messages
-  // that never became turns, so they stay.
   const shouldSuppressPersistedDmChatWindowContext =
     !isGroup && (dmThreadId == null || dmThreadHasOwnSession) && replaysPersistedSessionTurns;
   const sessionTranscriptDeliveryOnly =
@@ -426,12 +414,15 @@ export async function buildTelegramInboundContextPayload(
     previousTimestamp,
     envelope: envelopeOptions,
   });
-  const commandBody = normalizeCommandBody(nativeCommandBody ?? rawBody, {
-    botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
-    // Preserve multiline text-directive arguments for the core boundary;
-    // native strictness is re-derived core-side from the same text.
-    preserveArguments: true,
-  });
+  const commandBody = normalizeCommandBody(
+    commandSource === "native"
+      ? (nativeCommandBody ?? rawBody)
+      : projectChannelCommandText(executableSource),
+    {
+      botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
+      preserveArguments: true,
+    },
+  );
 
   const conversationKind = isGroup ? "group" : "direct";
   const visiblePromptContext = isGroup
@@ -464,11 +455,18 @@ export async function buildTelegramInboundContextPayload(
           ...resolveReplyChainMediaType(entry),
         }
       : undefined;
+  const seenReplyMediaPaths = new Set<string>();
   const replyMediaFacts =
     visibleReplyChain.length > 0
       ? visibleReplyChain.flatMap((entry) => {
           const media = toReplyChainMediaFact(entry);
-          return media ? [media] : [];
+          if (!media || (media.path && seenReplyMediaPaths.has(media.path))) {
+            return [];
+          }
+          if (media.path) {
+            seenReplyMediaPaths.add(media.path);
+          }
+          return [media];
         })
       : visibleReplyTarget
         ? replyMedia.length > 0
@@ -563,6 +561,15 @@ export async function buildTelegramInboundContextPayload(
       commandBody,
       inboundHistory,
       sourceModality: msg.voice ? "voice" : undefined,
+    },
+    channelContext: {
+      chat: {
+        commandSource: executableSource,
+        commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
+          botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
+          preserveArguments: true,
+        }),
+      },
     },
     sessionTranscript: {
       chatWindow: true,
@@ -692,8 +699,6 @@ export async function buildTelegramInboundContextPayload(
       ? {
           sessionKey: updateLastRouteSessionKey,
           channel: "telegram" as const,
-          // Persist the same canonical target used by the live context. General topic
-          // stays chat-scoped while threadId keeps its conversation distinct.
           to: telegramTo,
           accountId: route.accountId,
           threadId: updateLastRouteThreadId,
