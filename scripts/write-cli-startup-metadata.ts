@@ -27,8 +27,6 @@ const ROOT_HELP_RENDER_TIMEOUT_MS = 120_000;
 const COMMAND_HELP_RENDER_TIMEOUT_MS = 120_000;
 const COMMAND_HELP_RENDER_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const COMMAND_HELP_RENDER_KILL_GRACE_MS = 5_000;
-// Cold CLI boots compete for the same module graph, so CPU count is not a safe
-// proxy for module-loading throughput on a disk-contended host.
 const COMMAND_HELP_RENDER_CONCURRENCY = 2;
 const CORE_CHANNEL_ORDER = [
   "telegram",
@@ -134,7 +132,6 @@ class CliStartupMetadataRenderSupervisor {
   }
 
   async run<T>(render: (context: RenderTaskContext) => Awaitable<T>): Promise<T> {
-    // Register every sibling before a synchronous renderer can abort the shared group.
     await Promise.resolve();
     if (this.signal.aborted) {
       throw this.signal.reason ?? new Error("CLI startup metadata render aborted");
@@ -312,9 +309,7 @@ function readBundledChannelCatalog(
         order: typeof orderRaw === "number" ? orderRaw : 999,
         label: typeof labelRaw === "string" ? labelRaw : id.trim(),
       });
-    } catch {
-      // Ignore malformed or missing extension package manifests.
-    }
+    } catch {}
   }
   return {
     ids: entries
@@ -502,7 +497,6 @@ async function spawnText(
       if (!useProcessGroup || typeof child.pid !== "number") {
         return false;
       }
-      // Snapshot work belongs to the bounded drain, not this initial presence check.
       return (
         inspectManagedProcessGroup(child, {
           deadlineAt: Date.now(),
@@ -650,8 +644,6 @@ async function spawnText(
       abortListener();
     }
     const failOutputStream = (streamName: "stdout" | "stderr", error: Error) => {
-      // Keep the first stop cause: killing for a timeout or output cap can make
-      // the stdio pipes fail secondarily while the child is shutting down.
       if (terminalFailure) {
         return;
       }
@@ -755,7 +747,6 @@ async function renderBundledRootHelpText(
   ].join("\n");
   return await spawnText(["--input-type=module", "--eval", inlineModule], {
     cwd: _distDirOverride,
-    // RootHelpRenderOptions marks env optional; spawnText requires one.
     env: renderContext.env ?? process.env,
     failureMessage: `Failed to render bundled root help from ${bundleIdentity.bundleName}`,
     onTerminalFailure: taskContext?.reportFailure,
@@ -831,9 +822,7 @@ async function renderSourceCommandHelpTextRecord(
         helpTexts[commandName] = await supervisor.run(async (taskContext) =>
           renderSourceCommandHelpText(commandName, renderContext, taskContext),
         );
-      } catch {
-        // Keep the mapper fulfilled so p-map waits for every active process-tree drain.
-      }
+      } catch {}
     },
     {
       concurrency: COMMAND_HELP_RENDER_CONCURRENCY,
@@ -891,9 +880,7 @@ async function writeCliStartupMetadata(options?: {
   let existing: ExistingCliStartupMetadata | undefined;
   try {
     existing = JSON.parse(readFileSync(resolvedOutputPath, "utf8")) as ExistingCliStartupMetadata;
-  } catch {
-    // Missing or malformed existing metadata means we should regenerate it.
-  }
+  } catch {}
 
   const reusableExisting =
     existing?.generatorSignature === generatorSignature &&
@@ -960,15 +947,11 @@ async function writeCliStartupMetadata(options?: {
               renderContext,
               taskContext,
             )
-          : // Missing built metadata is the only source-fallback contract. A built
-            // renderer failure is terminal and must cancel the whole render group.
-            (options?.renderSourceRootHelpText ?? renderSourceRootHelpText)(
+          : (options?.renderSourceRootHelpText ?? renderSourceRootHelpText)(
               renderContext,
               taskContext,
             ),
       );
-  // Root help traverses the plugin metadata graph too; finish it before command
-  // fan-out so sibling cold boots cannot starve its bounded render.
   const afterRootHelp = <T>(render: () => Awaitable<T>) => rootHelpTextPromise.then(render);
   const runSourceRenderer = <T>(render: SourceHelpRenderer<T>) =>
     afterRootHelp(() => supervisor.run((taskContext) => render(renderContext, taskContext)));
@@ -1076,7 +1059,6 @@ async function writeCliStartupMetadata(options?: {
       null,
       2,
     )}\n`,
-    // Keep build artifact permissions; the atomic helper defaults to private files/directories.
     mode: 0o666 & ~process.umask(),
     dirMode: fs.statSync(outputDir).mode,
     preserveExistingMode: true,

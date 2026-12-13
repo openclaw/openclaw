@@ -4,7 +4,6 @@ import { handleTrustedInternalChatSend } from "./chat-send-handler.js";
 import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, SessionMutationAuthorization } from "./types.js";
 
-/** A completed card action queues hidden input; chat owns deduplication and the visible reply. */
 export async function continuePluginCardChat(
   invocation: GatewayRequestHandlerOptions,
   target: NonNullable<SessionMutationAuthorization["admittedTarget"]>,
@@ -22,7 +21,6 @@ export async function continuePluginCardChat(
     {
       ...invocation,
       req: { ...invocation.req, method: "chat.send" },
-      // The wizard can outlive the start RPC. Chat takes its own reference to the admitted target.
       sessionMutationAuthorization: authorization && {
         ...authorization,
         takeRelease: authorization.retain,
@@ -30,7 +28,6 @@ export async function continuePluginCardChat(
       params: {
         sessionKey: target.sessionKey,
         agentId: target.agentId,
-        // Chat admission checks the retained physical target, including its session incarnation.
         idempotencyKey:
           action.method +
           ":" +

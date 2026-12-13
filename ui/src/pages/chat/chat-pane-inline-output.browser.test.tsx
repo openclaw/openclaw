@@ -92,8 +92,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
       { gatewayUrl, chatInlineCommands, chatShowToolCalls: true },
       { selectGateway: false },
     );
-    // The mount fixture creates several contexts; refresh the theme owner
-    // serving this pane rather than the last context's global write listener.
     mounted.context.theme.refresh();
   };
   setInline(false);
@@ -128,7 +126,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
       publishedPositionSettled = pane.transcript.isPositionSettled;
     }),
   );
-  // Native virtualization measures newly mounted rows over successive frames.
   const settleViewport = async () => {
     for (let frame = 0; frame < 4; frame++) {
       await new Promise(requestAnimationFrame);
@@ -172,14 +169,11 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   emit("lifecycle", { phase: "start" });
   start("first", "printf first-command");
   output("First stdout line.");
-  // The first live event loads its dispatcher; measure publication after that import settles.
   await vi.dynamicImportSettled();
   await expect.poll(() => state.chatToolMessages.length).toBe(1);
   await expect.poll(() => state.toolStreamSyncTimer).toBeNull();
   expect(JSON.stringify(state.chatToolMessages)).not.toContain("First stdout line.");
-  // No new stdout follows the toggle: admission must recover the quiet command.
   setInline(true);
-  // The first enable loads the inline renderer before requesting live tool output.
   await vi.dynamicImportSettled();
   const waitForOutputAdmission = async () => {
     await expect.poll(() => state.chatSessionMessageSubscription?.includeLiveToolOutput).toBe(true);
@@ -204,12 +198,9 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     "running command row",
   );
   expect(disclosureRow.classList.contains("chat-tool-row--running")).toBe(true);
-  // Full verbosity has an open ordinary default. Inline overrides its presentation;
-  // choosing that same stored value must still publish the new explicit choice.
   expect(disclosureRow.getAttribute("aria-expanded")).toBe("false");
   disclosureRow.click();
   await expect.poll(() => disclosureRow.getAttribute("aria-expanded")).toBe("true");
-  // Finish the lazy expanded-body/catalog load before measuring independent stdout work.
   await vi.dynamicImportSettled();
   await expect
     .poll(() => pane.querySelector(".chat-tool-term__out code")?.textContent)
@@ -236,15 +227,12 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     ]);
     expect(state.chatMessage).toBe(draft);
   };
-  // Roster and viewport setup can retire rows before the output-only measurement.
   await expect.poll(() => runtime.swarm.hydrator?.childrenRead).toBe(true);
   await settleViewport();
   await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   await expect
     .poll(() => pane.querySelector(".chat-command-trail__preview pre")?.textContent)
     .toBe("First stdout line.");
-  // Lifecycle events mutate the retained Map; no tool or settings change may
-  // wake the pane in place of its explicit nontext publication.
   const waitingApprovals = state.waitingApprovalStatuses;
   expect(waitingApprovals.size).toBe(0);
   emit("lifecycle", { phase: "waiting-approval", approvalId: "retained-map-approval" });
@@ -294,8 +282,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   const assertNoStaticWork = () => {
     expect.soft(unrelatedOptionReads.count, "unrelated tool options enumerated by stdout").toBe(0);
     staticWork.forEach((read) => expect.soft(read.mock.calls.length, read.getMockName()).toBe(0));
-    // Geometry may consult cached structural messages; changing invocation
-    // snapshots must never require generic card extraction.
     for (const message of state.chatToolMessages) {
       expect
         .soft(vi.mocked(extractToolCardsCached).mock.calls.some(([arg]) => arg === message))
@@ -317,10 +303,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   assertNoStaticWork();
   expect(firstRow.querySelector(".chat-cmd--name")).toBe(commandToken);
 
-  // Grouped disclosure consumes the same invocation facts through its full body.
   setInline(false);
-  // Replacing the lease also publishes approval replay; finish that pane frame
-  // before measuring the independent stdout update below.
   await expect(chatHistoryRequests(state).subscriptionReady).resolves.toBe(true);
   await pane.updateComplete;
   const activity = expectDefined(
@@ -341,7 +324,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     .toBe("Fresh stdout line.");
   await waitForOutputAdmission();
   await settleViewport();
-  await expect.poll(() => publishedPositionSettled).toBe(true);
+  await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   await pane.updateComplete;
   const detail = expectDefined(
     pane.querySelector(".chat-tool-term__out code"),
@@ -369,7 +352,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   await expect
     .poll(() => pane.querySelector(".chat-tool-term__out code")?.textContent)
     .toBe("Parked stdout line.");
-  // Keep the user's explicit disclosure choice when changing presentation modes.
   const expandedRow = expectDefined(
     pane.querySelector<HTMLButtonElement>(".chat-tool-row"),
     "expanded command row",
@@ -397,14 +379,10 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
       (node) => node.textContent,
     );
   await expect.poll(previews).toEqual(["Parked stdout line.", "Second stdout line."]);
-  // Reveal restarts the roster owner; its delayed startup is independent of stdout.
   await expect.poll(() => runtime.swarm.hydrator?.childrenRead).toBe(true);
-  // The new invocation also adds a measured row; settle its viewport before stdout-only work.
   await settleViewport();
   await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   await pane.updateComplete;
-  // Initial placement can settle before its public notification reaches the pane.
-  // Observe that notification before measuring subsequent output-only updates.
   await expect.poll(() => publishedPositionSettled).toBe(true);
   await pane.updateComplete;
   const commandRows = Array.from(pane.querySelectorAll(".chat-tool-row"));
@@ -496,7 +474,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   expect(latest.getAttribute("aria-hidden")).toBe("true");
   assertComposer();
 
-  // A continuing accepted output must not turn the next reader gesture into a pane frame.
   await settleViewport();
   renders.mockClear();
   output("Adjacent reader stdout.");
@@ -505,8 +482,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   await expect.poll(() => state.chatFollowLocked).toBe(true);
   await pane.updateComplete;
   expect.soft(renders.mock.calls.length, "output-adjacent reader pane renders").toBe(0);
-  // Virtualization can retire a row as the reader moves. Retain the currently
-  // displayed row only across the output-only update, not a viewport transition.
   await expect
     .poll(() => pane.querySelector(".chat-command-trail__preview pre")?.textContent)
     .toBe("Adjacent reader stdout.");
@@ -570,7 +545,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   expect(vi.mocked(resolveToolCallView).mock.calls.length).toBeGreaterThan(0);
   assertComposer();
 
-  // Compact panes show the progress disclosure in the composer rather than Details.
   pane.compact = true;
   state.settings = {
     ...state.settings,
@@ -597,7 +571,6 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   state.chatReadingHistory = true;
   await pane.updateComplete;
   expect.soft(renders.mock.calls.length, "progress history policy pane renders").toBe(0);
-  // Fixed gestures exercise the real disclosure owner after the producer's leaf update.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   try {
     for (let gesture = 0; gesture < 2; gesture++) {

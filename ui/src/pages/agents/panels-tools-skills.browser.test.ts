@@ -308,7 +308,6 @@ describe("agents tools panel (browser)", () => {
         expect(section.textContent).toContain("repo, workflow");
         expect(section.textContent).toContain("Uses the shared agent account");
       }
-      // Accounts are set in Profile; this panel only reads the agent's account.
       expect(section.querySelector(".settings-secret input")).toBeNull();
       expect(section.textContent).not.toContain("Continue with GitHub");
       expect(section.textContent).not.toContain("Use a PAT instead");

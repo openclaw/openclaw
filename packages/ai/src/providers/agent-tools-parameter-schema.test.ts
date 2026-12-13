@@ -186,7 +186,6 @@ it("retains Responses payload inlining", () => {
 });
 
 it("keeps batch types through shared normalization and Codex projection", () => {
-  // Inlining crosses Codex's 5,000-byte limit and erases item types.
   expect(JSON.stringify(normalize(batch)).length).toBeGreaterThan(5000);
   const normalized = normalize(batch, openai);
   const projected = projectRuntimeToolInputSchema(normalizeOpenAIStrictCompatSchema(normalized));
@@ -367,7 +366,6 @@ describe("schema depth", () => {
 
   afterEach(() => configureAiTransportHost({}));
 
-  // Vitest's worker stack can accept validators that overflow a cold CLI main thread.
   it("compiles model-emitted arguments on a cold main-thread stack", async () => {
     const { stdout } = await execFileAsync(
       process.execPath,

@@ -18,7 +18,6 @@ export async function failControlUiModuleForDocuments(
       documentSequence += 1;
     }
   });
-  // These cases model retired chunks after an update, rather than same-build downtime.
   await page.route("**/index.html", async (route) => {
     if (
       route.request().headers()["x-openclaw-reachability-probe"] !== "1" ||
@@ -58,7 +57,6 @@ function buildPaths(buildRoot: string | undefined) {
   return { assetsDir: path.join(buildRoot, "assets"), html: path.join(buildRoot, "index.html") };
 }
 
-/** Resolve the emitted implementation, including when optimization removes its facade. */
 export function controlUiE2eBuiltModuleRequest(
   modulePath: string,
   buildRoot = inject("controlUiE2eBuildRoot"),
@@ -91,7 +89,6 @@ export function controlUiE2eBuiltModuleRequest(
   return builtAssetRequest([chunks[0]!.slice(0, -".map".length)]);
 }
 
-/** Raw ?url assets retain source bytes instead of participating in module sourcemaps. */
 export function controlUiE2eBuiltAssetRequest(
   sourcePath: string,
   buildRoot = inject("controlUiE2eBuildRoot"),
@@ -109,7 +106,6 @@ export function controlUiE2eBuiltAssetRequest(
   return builtAssetRequest(assets);
 }
 
-/** Hold the route-only styles actually emitted by the preload owner. */
 export function controlUiE2eRouteStylesheetRequest(
   route: "chat" | "new",
   loadedRoute: "chat" | "new",

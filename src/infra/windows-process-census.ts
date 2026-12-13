@@ -3,7 +3,6 @@ import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { listProcesses } from "@openclaw/proc-safe/inspect";
 import { PinnedProcess } from "@openclaw/proc-safe/windows-job";
 
-/** Missing fields never establish absence for same-user or unknown-owner work. */
 export function readWindowsProcessCensus(timeoutMs: number) {
   return listProcesses({ timeoutMs, includeCommand: true }).flatMap(
     ({ pid, owner, identity, command }) => {
@@ -18,17 +17,13 @@ export function readWindowsProcessCensus(timeoutMs: number) {
             expect: { startTimeMicros: identity.startTimeMicros },
           });
           executable = pinned?.imagePath;
-        } catch {
-          // Image names are best-effort diagnostics, never proof of non-custody.
-        }
+        } catch {}
       }
       let accessDenied: true | undefined;
       if (owner === "unknown" && !identity && !command) {
         try {
           readProcessIdentity(pid);
         } catch (error) {
-          // The census omits the reason for missing facts; only access denial
-          // proves that a same-account, non-elevating handoff could not own it.
           if (error instanceof ProcSafeError && error.code === "access-denied") {
             accessDenied = true;
           }
@@ -40,7 +35,6 @@ export function readWindowsProcessCensus(timeoutMs: number) {
           ...(identity
             ? {
                 parentPid: identity.parentPid,
-                // Existing census/receipt identities are milliseconds since the Unix epoch.
                 startIdentity: String(Math.floor(identity.startTimeMicros / 1000)),
               }
             : {}),

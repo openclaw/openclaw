@@ -36,7 +36,6 @@ export function registerRequiredReplyCompletionCases({
     "delivers a missing-answer card for a steered primary internal run ending %s",
     async (ending) => {
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
-        // The person's message joins this automatic run before it ends.
         if (params.replyOperation) {
           markReplyOperationUserReplyAccepted(params.replyOperation, "result-required");
         }
@@ -153,7 +152,6 @@ export function registerRequiredReplyCompletionCases({
         const operation = findSessionControllerOperationByRunId(params.runId);
         expect(operation).toBeDefined();
         operation?.markSourceReplyDelivered();
-        // Channel progress UI must stop before later tool events of this run render.
         expect(onObservedReplyDelivery).toHaveBeenCalledTimes(reportsEarly ? 1 : 0);
         return { payloads: [], meta: {} };
       });

@@ -1,4 +1,3 @@
-// Inventory needs capability facts without artifact inspection or lifecycle writes.
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { PLUGIN_DECLARED_SURFACE_GROUPS } from "../../packages/gateway-protocol/src/schema/plugin-declared-surface-groups.js";
 import type {
@@ -87,7 +86,6 @@ export function mergePluginDeclaredSurfaces(
   return merged;
 }
 
-/** Acceptance belongs to the package; missing siblings must never shrink its review. */
 export function resolvePluginPackageDeclaredSurface(
   ownership: Pick<InstalledPluginPackageOwnership, "pluginIds">,
   manifests: ReadonlyMap<string, PluginManifestRecord>,
@@ -148,11 +146,6 @@ export function buildPluginCapabilitySummary(params: {
   manifest: PluginCapabilityManifest;
   origin: PluginOrigin | "official";
   entryConfig?: PluginEntryConfig;
-  /**
-   * Installed plugins: whether their approved review includes conversation access.
-   * Previews (catalog, template plan, consent review): `"if-declared"` shows the grant
-   * that approving this surface produces.
-   */
   conversationAccessAccepted?: boolean | "if-declared";
 }): { declared: PluginDeclaredSurface; grants: PluginOperatorGrants } {
   const { manifest, entryConfig } = params;
@@ -293,7 +286,6 @@ export function buildPluginCapabilityConsentReview(params: {
   widened?: Partial<PluginAcceptedDeclaredSurface>;
 }): PluginCapabilityConsentReview {
   const { pluginId, manifest, record } = params;
-  // The review shows the grants its approval produces.
   const summary = buildPluginCapabilitySummary({
     manifest,
     origin: "global",
@@ -322,7 +314,6 @@ export function buildPluginCapabilityConsentReview(params: {
     reviewToken: computeDeclaredSurfaceHash(declared),
     source: {
       kind: record.source,
-      // Keep operational specs in install records; prompts and RPCs receive display-safe copies.
       ...(spec ? { spec: redactSensitiveUrlLikeString(spec) } : {}),
       ...(packageName ? { packageName } : {}),
       ...resolvePluginInstallRecordIntegrity(record),

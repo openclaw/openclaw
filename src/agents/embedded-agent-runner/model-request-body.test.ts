@@ -45,9 +45,7 @@ it.each([0, 2])("rejects an encoder that applies its finalizer %i times", async 
     for (let i = 0; i < count; i++) {
       try {
         finalizer?.(payload);
-      } catch {
-        // Even an encoder swallowing the second-call error cannot publish bytes.
-      }
+      } catch {}
     }
     return serializeModelRequestBody(payload);
   };
@@ -68,9 +66,7 @@ it.each([undefined, Object.freeze({ failure: "synthetic-finalizer" })])(
     state.encode = async (payload, finalizer) => {
       try {
         finalizer?.(payload);
-      } catch {
-        // A returned body cannot erase the finalizer's original failure.
-      }
+      } catch {}
       return serializeModelRequestBody(payload);
     };
     await expect(
@@ -193,7 +189,6 @@ it("encodes the final large provider body off-thread and shares its exact bytes 
   try {
     const stream = await wrapped(model, context, options);
     for await (const event of stream) {
-      // Completion diagnostics belong to the consumed transport stream.
       void event;
     }
     expect((await stream.result()).stopReason).toBe("stop");

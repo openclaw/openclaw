@@ -1,4 +1,3 @@
-// Gateway Protocol schema module defines protocol validation shapes.
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { AgentDatabaseAdmissionRefusalSchema } from "./agent-database-admission.js";
@@ -59,19 +58,8 @@ export type {
   ModelsListResult,
 } from "./model-catalog.js";
 
-/**
- * Agent, model, skill, and effective tool schemas.
- *
- * These contracts back dashboard selectors, agent management, model catalogs,
- * skill upload/install flows, skill workshop proposals, and effective tool
- * discovery. Keep public request/result schemas documented because they are
- * shared by gateway RPC, CLI, and UI clients.
- */
-
-/** Condensed agent record returned by list APIs. */
 export const AgentSummarySchema = closedObject({
   id: NonEmptyString,
-  /** Effective explicit utility model; absent for automatic or disabled utility routing. */
   utilityModel: Type.Optional(NonEmptyString),
   status: Type.Optional(Type.Literal("degraded")),
   admissionRefusal: Type.Optional(AgentDatabaseAdmissionRefusalSchema),
@@ -103,11 +91,8 @@ export const AgentSummarySchema = closedObject({
   thinkingLevels: Type.Optional(Type.Array(GatewayThinkingLevelOptionSchema)),
   thinkingOptions: Type.Optional(Type.Array(NonEmptyString)),
   thinkingDefault: Type.Optional(NonEmptyString),
-  /** Only with an agent-level thinkingDefault: the level clearing it would resolve to. */
   thinkingInheritedDefault: Type.Optional(NonEmptyString),
-  // Configured posture for display only, never an authorization decision.
   defaultPermissionMode: Type.Optional(SessionPermissionModeSchema),
-  /** Explicit default for new attended sessions; existing-session Default keeps tool policy. */
   newSessionPermissionMode: Type.Optional(SessionPermissionModeSchema),
 });
 
@@ -121,31 +106,26 @@ export const AgentsListResultSchema = closedObject({
   agents: Type.Array(AgentSummarySchema),
 });
 
-/** Updates mutable agent identity, workspace, and model fields; null clears the model override. */
 export const AgentsUpdateParamsSchema = closedObject({
   agentId: NonEmptyString,
   name: Type.Optional(NonEmptyString),
   workspace: Type.Optional(NonEmptyString),
   model: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
-  /** Exact catalog runtime for a model-only selection; native authentication stays with it. */
   agentRuntime: Type.Optional(NonEmptyString),
   emoji: Type.Optional(Type.String()),
   avatar: Type.Optional(Type.String()),
 });
 
-/** Result returned after updating an agent. */
 export const AgentsUpdateResultSchema = closedObject({
   ok: Type.Literal(true),
   agentId: NonEmptyString,
 });
 
-/** Deletes an agent and optionally its workspace/config files. */
 export const AgentsDeleteParamsSchema = closedObject({
   agentId: NonEmptyString,
   deleteFiles: Type.Optional(Type.Boolean()),
 });
 
-/** Result returned after deleting an agent and unbinding sessions. */
 export const AgentsDeleteResultSchema = closedObject({
   ok: Type.Literal(true),
   agentId: NonEmptyString,
@@ -169,7 +149,6 @@ export const AgentsDeleteResultSchema = closedObject({
   purgeFailed: Type.Optional(Type.Literal(true)),
 });
 
-/** Runs a bounded live credential probe for one model provider. */
 export const ModelsProbeParamsSchema = closedObject({
   provider: NonEmptyString,
   profileId: Type.Optional(NonEmptyString),
@@ -188,7 +167,6 @@ export const AuthProbeStatusSchema = Type.Union([
   Type.Literal("no_model"),
 ]);
 
-/** Secret-free result for one provider credential target. */
 export const ModelsProbeTargetResultSchema = closedObject({
   profileId: Type.Optional(NonEmptyString),
   label: NonEmptyString,
@@ -197,7 +175,6 @@ export const ModelsProbeTargetResultSchema = closedObject({
   error: Type.Optional(Type.String()),
 });
 
-/** Provider-level live probe rollup plus per-credential results. */
 export const ModelsProbeResultSchema = closedObject({
   provider: NonEmptyString,
   status: AuthProbeStatusSchema,
@@ -206,24 +183,19 @@ export const ModelsProbeResultSchema = closedObject({
   results: Type.Array(ModelsProbeTargetResultSchema),
 });
 
-/** Reads installed skill status, optionally for a selected agent. */
 export const SkillsStatusParamsSchema = closedObject({
   projection: Type.Optional(Type.Literal("names")),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
-  /** Refresh file-backed discovery before reporting status after an explicit local change. */
   refresh: Type.Optional(Type.Boolean()),
 });
 
-/** The ordered names from the selected workspace status report. */
 export const SkillsStatusNamesResultSchema = closedObject({
   skills: Type.Array(closedObject({ name: Type.String() })),
 });
 
-/** Empty request payload for listing available skill bins. */
 export const SkillsBinsParamsSchema = closedObject({});
 
-/** Skill bin names available to the gateway. */
 export const SkillsBinsResultSchema = closedObject({
   bins: Type.Array(NonEmptyString),
 });
@@ -237,7 +209,6 @@ const SkillUploadDataBase64String = Type.String({
   maxLength: 5_592_408,
 });
 
-/** Starts a chunked skill archive upload. */
 export const SkillsUploadBeginParamsSchema = closedObject({
   kind: Type.Literal("skill-archive"),
   slug: NonEmptyString,
@@ -247,28 +218,20 @@ export const SkillsUploadBeginParamsSchema = closedObject({
   idempotencyKey: Type.Optional(SkillUploadIdempotencyKeyString),
 });
 
-/** Uploads one base64-encoded chunk for a skill archive. */
 export const SkillsUploadChunkParamsSchema = closedObject({
   uploadId: NonEmptyString,
   offset: Type.Integer({ minimum: 0 }),
   dataBase64: SkillUploadDataBase64String,
 });
 
-/** Commits a completed skill archive upload. */
 export const SkillsUploadCommitParamsSchema = closedObject({
   uploadId: NonEmptyString,
   sha256: Type.Optional(Sha256String),
 });
 
-/**
- * ClawHub resolves a bare slug against every publisher, so requests that carry only the slug
- * fail with 409 AMBIGUOUS_SKILL_SLUG once two publishers share it. Clients send the reference
- * `skills.search` returned for the entry the operator picked.
- */
 const CLAWHUB_SKILL_REF_DESCRIPTION =
   "ClawHub skill reference: `@owner/slug`, `skills-sh:owner/repo/slug`, or a bare `slug` when no publisher is known.";
 
-/** Installs a skill from legacy install id, ClawHub, or uploaded archive. */
 export const SkillsInstallParamsSchema = Type.Union([
   closedObject({
     agentId: Type.Optional(NonEmptyString),
@@ -302,7 +265,6 @@ export const SkillsInstallParamsSchema = Type.Union([
   }),
 ]);
 
-/** Updates installed skill settings or refreshes ClawHub-installed skills. */
 export const SkillsUpdateParamsSchema = Type.Union([
   closedObject({
     skillKey: NonEmptyString,
@@ -319,18 +281,15 @@ export const SkillsUpdateParamsSchema = Type.Union([
   }),
 ]);
 
-/** Reads registry detail for one skill. */
 export const SkillsDetailParamsSchema = closedObject({
   slug: Type.String({ minLength: 1, description: CLAWHUB_SKILL_REF_DESCRIPTION }),
   version: Type.Optional(NonEmptyString),
 });
 
-/** Reads current security verdicts for configured skills. */
 export const SkillsSecurityVerdictsParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
 });
 
-/** Security verdict report for installed/requested skills. */
 export const SkillsSecurityVerdictsResultSchema = closedObject({
   schema: Type.Literal("openclaw.skills.security-verdicts.v1"),
   items: Type.Array(
@@ -363,26 +322,22 @@ export const SkillsSecurityVerdictsResultSchema = closedObject({
   ),
 });
 
-/** Reads the current SKILL.md for a discovered, agent-scoped local skill. */
 export const SkillsFileGetParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   path: NonEmptyString,
 });
 
-/** Full source for the skill file preview. */
 export const SkillsFileGetResultSchema = closedObject({
   path: NonEmptyString,
   name: NonEmptyString,
   content: Type.String(),
 });
 
-/** Reads the rendered skill card for one installed skill. */
 export const SkillsSkillCardParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   skillKey: NonEmptyString,
 });
 
-/** Rendered skill card content and file metadata. */
 export const SkillsSkillCardResultSchema = closedObject({
   schema: Type.Literal("openclaw.skills.skill-card.v1"),
   skillKey: NonEmptyString,
@@ -407,7 +362,6 @@ const SkillWorkshopActorSchema = Type.Union([
 ]);
 const TimestampMsSchema = Type.Number({ minimum: 0 });
 
-/** One applied Workshop change; `versionId` names the snapshot taken before it, for undo. */
 export const SkillWorkshopChangeSchema = closedObject({
   id: NonEmptyString,
   agentId: NonEmptyString,
@@ -421,7 +375,6 @@ export const SkillWorkshopChangeSchema = closedObject({
   createdAtMs: TimestampMsSchema,
 });
 
-/** Live Workshop skill with optional usage counters. */
 export const SkillWorkshopSkillSummarySchema = closedObject({
   name: NonEmptyString,
   description: Type.String(),
@@ -432,7 +385,6 @@ export const SkillWorkshopSkillSummarySchema = closedObject({
   lastUsedAtMs: Type.Optional(TimestampMsSchema),
 });
 
-/** Saved versions of one Workshop skill; `live: false` means the skill is archived. */
 export const SkillWorkshopArchivedSkillSchema = closedObject({
   name: NonEmptyString,
   live: Type.Boolean(),
@@ -445,7 +397,6 @@ export const SkillWorkshopArchivedSkillSchema = closedObject({
   ),
 });
 
-/** Lists the selected agent's Workshop skills and saved versions. */
 export const SkillsWorkshopListParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
 });
@@ -456,11 +407,9 @@ export const SkillsWorkshopListResultSchema = closedObject({
   root: NonEmptyString,
   skills: Type.Array(SkillWorkshopSkillSummarySchema),
   archived: Type.Array(SkillWorkshopArchivedSkillSchema),
-  /** Absent from Gateways that predate drafts. */
   drafts: Type.Optional(Type.Array(SkillWorkshopDraftSchema)),
 });
 
-/** Pages the Workshop change feed newest first. */
 export const SkillsWorkshopChangesParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
@@ -471,11 +420,6 @@ export const SkillsWorkshopChangesResultSchema = closedObject({
   changes: Type.Array(SkillWorkshopChangeSchema),
 });
 
-/**
- * Reads one file of a live Workshop skill, of a saved version when `versionId` is set, or of a
- * waiting draft when `draftId` is set. `skills.workshop.applyDraft` and `discardDraft` take the
- * same params with `draftId` required, and answer `SkillsWorkshopChangesResult`.
- */
 export const SkillsWorkshopReadParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   name: NonEmptyString,
@@ -491,16 +435,13 @@ export const SkillsWorkshopReadResultSchema = closedObject({
   files: Type.Array(NonEmptyString),
 });
 
-/** Archives a live Workshop skill; the snapshot stays restorable. */
 export const SkillsWorkshopArchiveParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   name: NonEmptyString,
   reason: Type.Optional(Type.String({ minLength: 1, maxLength: 1_000 })),
-  /** Undo this restore of an archived skill while preserving its previous default version. */
   undoRestoreChangeId: Type.Optional(NonEmptyString),
 });
 
-/** Restores a saved version (newest when omitted); the current live copy is versioned first. */
 export const SkillsWorkshopRestoreParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   name: NonEmptyString,
@@ -511,13 +452,11 @@ export const SkillsWorkshopChangeResultSchema = closedObject({
   change: SkillWorkshopChangeSchema,
 });
 
-/** Reverts every skill change one background review made; `runId` is the review's run id. */
 export const SkillsWorkshopUndoParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   runId: NonEmptyString,
 });
 
-/** `changes` holds this call's reverts; empty with `already-undone`. */
 export const SkillsWorkshopUndoResultSchema = closedObject({
   status: Type.Union([Type.Literal("undone"), Type.Literal("already-undone")]),
   changes: Type.Array(SkillWorkshopChangeSchema),
@@ -701,7 +640,6 @@ export const ToolsGitHubAuthorizeCancelResultSchema = closedObject({
   cancelled: Type.Boolean(),
 });
 
-/** Invokes one tool through the gateway tool dispatcher. */
 export const ToolsInvokeParamsSchema = closedObject({
   name: NonEmptyString,
   args: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
@@ -709,21 +647,15 @@ export const ToolsInvokeParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   confirm: Type.Optional(Type.Boolean()),
   idempotencyKey: Type.Optional(NonEmptyString),
-  /**
-   * Explicit operation-local marker for an authenticated direct operator.
-   * Missing values remain delegated, and agent runtime identity wins server-side.
-   */
   conversationReadOrigin: Type.Optional(Type.Literal("direct-operator")),
 });
 
-/** Normalized error shape for tool invocation failures. */
 export const ToolsInvokeErrorSchema = closedObject({
   code: NonEmptyString,
   message: NonEmptyString,
   details: Type.Optional(Type.Unknown()),
 });
 
-/** Tool invocation result, including approval handoff when required. */
 export const ToolsInvokeResultSchema = closedObject({
   ok: Type.Boolean(),
   toolName: NonEmptyString,
@@ -742,8 +674,6 @@ export const ToolsInvokeResultSchema = closedObject({
   error: Type.Optional(ToolsInvokeErrorSchema),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type AgentKind = Static<typeof AgentKindSchema>;
 export type AgentSummary = Static<typeof AgentSummarySchema>;
 export type GatewayAgentRuntime = Static<typeof GatewayAgentRuntimeSchema>;

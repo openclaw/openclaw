@@ -20,7 +20,6 @@ export function buildCerebrasCatalogModels(): ModelDefinitionConfig[] {
 }
 
 export const CEREBRAS_MODEL_DISCOVERY: OpenAICompatibleModelDiscoveryOptions = {
-  // Public metadata must not receive inference credentials or describe a custom proxy's catalog.
   endpointUrl: {
     url: "https://api.cerebras.ai/public/v1/models",
     requireBaseUrl: manifest.modelCatalog.providers.cerebras.baseUrl,
@@ -49,7 +48,6 @@ export const CEREBRAS_MODEL_DISCOVERY: OpenAICompatibleModelDiscoveryOptions = {
       }
       const seed = seeds.get(id);
       const capabilities = asOptionalRecord(record.capabilities);
-      // Native metadata owns prices and limits; only the seed supplies trusted transport settings.
       models.set(id, {
         ...seed,
         id,

@@ -25,10 +25,6 @@ import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.j
 
 const log = createSubsystemLogger("state/agent-admission");
 
-/** Full verification observes a WAL snapshot without holding the runtime writer queue.
- * Ordinary writes may proceed until proven corruption revokes the physical owner's
- * admission. Only a completed full check supplies verification age and restart seals.
- */
 export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier = async ({
   agentId,
   paths,
@@ -60,7 +56,6 @@ export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier =
           if (databasePath !== checkpointPath || !health.bytePressure) {
             return;
           }
-          // Only this scan's original physical custody can cancel its owned child.
           execution.assertCurrent();
           assertVerificationCurrent();
           controller.abort(
@@ -89,8 +84,6 @@ export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier =
         }
         await readSqliteIntegrityFileIdentityAsync(pathname, undefined, identity);
         assertVerificationCurrent();
-        // Publish refusal before yielding to persistence. Worker grants consume the
-        // same revocation, so already-open handles cannot continue accepting writes.
         recordAgentDatabaseAdmissions(
           [
             ...listAgentDatabaseAdmissionRefusals({ env }).filter(
@@ -114,8 +107,6 @@ export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier =
           });
         }
         sessionChanges.emit({ all: true, scope: { agentId, topology: true } });
-        // The shared-state owner remains available after the agent writer is fenced.
-        // Do not use the now-retired agent execution's signal to record its refusal.
         await recordOpenClawDatabaseQuarantineAsync(pathname, error.message, {
           env,
           signal,
@@ -157,7 +148,6 @@ export const verifyAgentDatabaseStartupIntegrity: AgentDatabaseStartupVerifier =
   }
 };
 
-/** Persist known damage through shared-state custody after the agent writer is fenced. */
 async function recordOpenClawDatabaseQuarantineAsync(
   pathname: string,
   reason: string,

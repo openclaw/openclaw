@@ -85,6 +85,20 @@ describe("worker deploy build plugin", () => {
     },
   );
 
+  it("embeds QuickJS assets regardless of line comments inside the loader", () => {
+    const executor = fs.realpathSync(path.resolve("extensions/code-mode-quickjs/src/executor.ts"));
+    const code = fs.readFileSync(executor, "utf8");
+    const loaderLine = "    const binary = sourceExecution";
+    expect(code).toContain(loaderLine);
+    const withComment = code.replace(loaderLine, `    // Fixture comment.\n${loaderLine}`);
+    const plugin = createWorkerDeployBuildPlugin();
+    const transform = (source: string) =>
+      plugin.transform.handler.call({ error: fail }, source, executor);
+    const emitted = transform(code);
+    expect(emitted).toContain("WebAssembly.compile(Buffer.from(");
+    expect(transform(withComment)).toBe(emitted);
+  });
+
   it.each(["escaped.mjs", "worker/runtime.wasm", "worker/unowned.exe"])(
     "rejects an unstaged emitted %s before publishing the worker graph",
     (fileName) => {

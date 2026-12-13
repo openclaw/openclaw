@@ -78,7 +78,6 @@ export function sessionLineageIdentityHost(
   };
 }
 
-/** Owns routed ancestry requests and the selected descriptor's observation lease. */
 export class SessionLineageOwner {
   routeKey: string | null = null;
   #loaded: ReturnType<typeof resolveUiConversationIdentity> | null = null;
@@ -175,7 +174,6 @@ export class SessionLineageOwner {
       previous.sessions !== context.sessions ||
       previous.gateway !== context.gateway
     ) {
-      // Navigation owns this token even while describes fail or a SID lease retires.
       this.#navigation = {
         key,
         identity,
@@ -204,8 +202,6 @@ export class SessionLineageOwner {
   }
 
   reset(preserveOperatorContext: boolean): void {
-    // A list/filter generation does not retire a still-owned descriptor read.
-    // The capability's ledger, route and connection decide that lease's lifetime.
     if (this.#binding && this.#bindingIsCurrent(this.#binding)) {
       if (this.#binding.target.key !== "global") {
         this.#retireWalk();
@@ -248,14 +244,12 @@ export class SessionLineageOwner {
         normalizeDefaultMainSessionAliasForUi(resolveUiSessionNavigationParentKey(previous)) !==
           normalizeDefaultMainSessionAliasForUi(resolveUiSessionNavigationParentKey(row)))
     ) {
-      // Pending ancestry belongs to the previous row as much as a completed walk does.
       this.#retireWalk();
     }
   }
 
   #observe(scope: LineageScope, target: SessionRowTarget): DescriptorBinding {
     const binding: DescriptorBinding = { ...scope, target, refreshRequested: false };
-    // Registration may synchronously deliver a held live row.
     this.#binding = binding;
     binding.observation = scope.sessions.observeRow(
       target,
@@ -279,7 +273,6 @@ export class SessionLineageOwner {
             binding.refreshRequested = true;
             this.#loaded = null;
             if (this.owner.sessionLineageVisible) {
-              // Join the event's shared descriptor before a later event retires its cache entry.
               void this.load(binding.key);
             }
             this.owner.requestSessionDataUpdate();
@@ -348,7 +341,6 @@ export class SessionLineageOwner {
           }
           return { status: "selected", row: accepted };
         }
-        // A retired incarnation is an admission rejection, not a navigation change.
         if (!binding || !observed || !this.#bindingIsCurrent(binding)) {
           return { status: "selected", row: null };
         }
@@ -370,7 +362,6 @@ export class SessionLineageOwner {
     this.synchronize();
     const key = sessionKey.trim();
     const creation = this.owner.context?.chatSubmissions?.readCreate()?.creation;
-    // A displayed provisional key has no authoritative descriptor to discover yet.
     if (creation?.sessionKey === key && !creation.admitted) {
       return Promise.resolve();
     }
@@ -433,7 +424,6 @@ export class SessionLineageOwner {
         ? row
         : undefined;
     };
-    // Reuse a held descriptor; an empty retained observation still needs the initial lookup.
     const descriptorBinding =
       globalBinding ??
       ((binding === retainedBinding && binding?.observation?.row) ||
@@ -447,7 +437,6 @@ export class SessionLineageOwner {
       promise: Promise.resolve(),
     };
     this.#request = request;
-    // Defer execution until the one public completion promise is installed.
     request.promise = Promise.resolve().then(async () => {
       const isCurrent = () =>
         request === this.#request &&
@@ -510,7 +499,6 @@ export class SessionLineageOwner {
             }
           : {
               publishSelected: (row, reconcile) => {
-                // This walk follows the admitted parent after synchronous observation delivery.
                 request.publishingSelected = true;
                 try {
                   return publishActiveSessionRow(
