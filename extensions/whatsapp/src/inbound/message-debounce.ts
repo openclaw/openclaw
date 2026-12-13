@@ -44,6 +44,16 @@ function byReceipt(a: BufferedMessage, b: BufferedMessage) {
   return (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0);
 }
 
+function groupReplayTurns(entries: BufferedMessage[]) {
+  const groups = new Map<string | undefined, BufferedMessage[]>();
+  for (const entry of entries.toSorted(byReceipt)) {
+    const group = groups.get(entry.replayId) ?? [];
+    group.push(entry);
+    groups.set(entry.replayId, group);
+  }
+  return groups.values();
+}
+
 export function createWhatsAppInboundMessageDebouncer(options: {
   resolveDebounceMs: () => number;
   onMessage: (msg: AdmittedWebInboundCallbackMessage) => Promise<void>;
@@ -86,9 +96,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     if (entries.length === 1) {
       return [entries];
     }
-    const groups = entries[0]?.replayId
-      ? Map.groupBy(entries.toSorted(byReceipt), (entry) => entry.replayId).values()
-      : [entries];
+    const groups = entries[0]?.replayId ? groupReplayTurns(entries) : [entries];
     const turns: BufferedMessage[][] = [];
     for (const group of groups) {
       const turn: BufferedMessage[] = [];
