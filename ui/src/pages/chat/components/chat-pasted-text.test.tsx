@@ -64,7 +64,11 @@ it.each(["src", "sizeBytes", "scope"] as const)(
     chip.click();
     expect(onOpen).toHaveBeenCalledOnce();
 
-    view.update({ ...replacement, src: "/pending.txt" });
+    view.update(
+      field === "scope"
+        ? { ...replacement, scope: "third" }
+        : { ...replacement, src: "/pending.txt" },
+    );
     expect(chip.textContent).toBe("Pasted text");
     expect(requests).toHaveLength(3);
     view.dispose();
