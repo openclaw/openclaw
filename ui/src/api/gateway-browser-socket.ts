@@ -11,11 +11,6 @@ import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 
 declare global {
-  /**
-   * Transport installed by an embedding loader (the OpenClaw ID claw loader's
-   * /_loader/inject.js). It returns a WebSocket-compatible socket for Gateway
-   * URLs it carries over its tunnel, or undefined to use the browser WebSocket.
-   */
   interface Window {
     ["__openclawTransport"]?: { createWebSocket(url: string): WebSocket | undefined };
   }
@@ -47,7 +42,6 @@ export function formatBrowserWebSocketConstructorError(err: unknown, url: string
   };
 }
 
-/** The Gateway answers `/healthz` before any auth, so a 401/403 there comes from in front of it. */
 export async function probeGatewayReachability(
   url: string,
   signal: AbortSignal,
@@ -111,7 +105,6 @@ export function createBrowserGatewaySocket(
       return;
     }
     finishOpening();
-    // The protocol owner can reconnect synchronously from this terminal callback.
     listeners.abort();
     handlers.close(code, reason);
   };
@@ -142,8 +135,6 @@ export function createBrowserGatewaySocket(
     listenerOptions,
   );
 
-  // The protocol challenge timer starts after `open`. Bound the browser's
-  // opening phase to the same default preauth budget used by the Node client.
   openingTimer = setTimeout(() => {
     openingTimer = undefined;
     const reason = t("runtimeErrors.socketTimeout", {
@@ -175,10 +166,7 @@ export function createBrowserGatewaySocket(
         return;
       }
       finishOpening();
-      // Browser-initiated closes reject the shared protocol's 1008 policy code.
       socket.close(code === 1008 ? 4008 : code, reason);
-      // A dead peer may never finish the native closing handshake. Retire locally,
-      // preserving the owner's code rather than the browser-only wire translation.
       finishClose(code ?? 1000, reason ?? "");
     },
   };

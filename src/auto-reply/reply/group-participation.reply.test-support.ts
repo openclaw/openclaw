@@ -81,7 +81,6 @@ export async function createGroupReplyFixture() {
     label: "group-participation-reply",
     env: { OPENCLAW_ALLOW_SLOW_REPLY_TESTS: "1" },
   });
-  // The real reply runtime requires a lifecycle-owned MCP scheduler, even without servers.
   const scheduler = createTestGatewayScheduler();
   await setSessionMcpRuntimeScheduler(scheduler);
   const requests: unknown[] = [];

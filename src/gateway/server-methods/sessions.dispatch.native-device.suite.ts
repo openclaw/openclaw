@@ -84,7 +84,6 @@ export function registerNativeDeviceDispatchTests({
         ensureNodeWorkerBundle,
       });
       const previousRegistry = getActivePluginRegistry();
-      // Core device placement must not require a fabricated plugin owner/manifest.
       setActivePluginRegistry(createEmptyPluginRegistry(), "named-native-device", "default");
       try {
         useDeviceSession();
@@ -104,8 +103,6 @@ export function registerNativeDeviceDispatchTests({
         getDispatchTestMocks().resolveTarget.mockImplementation(
           resolveGatewaySessionStoreTargetInWorker,
         );
-        // Exercise RPC admission and the real profile/provider lifecycle; workspace sync
-        // and placement activation remain the existing dispatch fixture boundary.
         const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>(
           async (request, _onTransition, authorize) => {
             authorize?.();

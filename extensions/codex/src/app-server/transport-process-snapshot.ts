@@ -18,7 +18,6 @@ export type PosixProcess = {
   startTimeMicros?: number;
 };
 
-/** A zombie leader can still own running threads, reported by the ps-style l flag. */
 export function isDeadProcessState(state: string): boolean {
   return state.startsWith("Z") && !state.includes("l");
 }
@@ -43,9 +42,6 @@ export class ProcessInspectionError extends Error {
 }
 
 function remainingInspectionTime(deadline: number): number {
-  // Use the monotonic clock so NTP adjustments or sleep resumes cannot stretch
-  // or shrink the budget while the inspection timers (also monotonic) are in flight.
-  // Math.floor keeps the value integral for AbortSignal.timeout / setTimeout.
   const remainingMs = Math.floor(deadline - performance.now());
   if (remainingMs <= 0) {
     throw new ProcessInspectionError("deadline");
@@ -65,7 +61,6 @@ function inspectionFailure(error: unknown): ProcessInspectionError {
     return error;
   }
   const code = procErrorCode(error);
-  // Every abort signal in this reader is owned by its inspection deadline.
   return new ProcessInspectionError(
     code === "ABORT_ERR"
       ? "deadline"
@@ -85,8 +80,6 @@ export async function readCodexAppServerProcessSnapshot(
   pids?: readonly number[],
   treeRoots?: readonly number[],
 ): Promise<PosixProcess[]> {
-  // Registration proves only known owners. Containment still needs the full tree.
-  // Include the observer so an empty selected ps result cannot prove disappearance.
   const selected = pids === undefined ? undefined : [...new Set([process.pid, ...pids])];
   const rows =
     treeRoots && process.platform === "darwin"
@@ -123,8 +116,6 @@ export async function readCodexAppServerProcessCommand(
       ).catch((error: unknown) => {
         throw inspectionFailure(error);
       });
-      // Linux can expose zero command bytes during exec startup. Wait only for
-      // that state, with the original identity and deadline, including the final read.
       if (command.length === 0 || pending) {
         const current = await readCodexAppServerProcess(observed.pid, deadline);
         if (
@@ -237,7 +228,6 @@ async function readProcessOutput(args: string[], deadline: number): Promise<stri
     );
     timer.unref?.();
   }).catch((error: unknown) => {
-    // Spawn denial can throw before the inspector or its callback exists.
     throw inspectionFailure(error);
   });
 }
@@ -273,8 +263,6 @@ function parseProcesses(output: string, selected: boolean): PosixProcess[] {
   return rows;
 }
 
-// Linux exposes stronger start identities in procfs; BusyBox ps on supported
-// Alpine installs has no lstart. Boot identity prevents reuse across reboots.
 function readLinuxProcesses(
   selected: readonly number[] | undefined,
   deadline: number,
@@ -291,8 +279,6 @@ function readLinuxProcesses(
     const readStat = async (entry: string) => {
       remainingInspectionTime(deadline);
       try {
-        // proc_pid_stat emits a bounded task name and a fixed number of integer
-        // fields, so one read can collect the entire kernel record.
         const stat = await readFile(`/proc/${entry}/stat`);
         if (stat.length > remainingBytes) {
           throw new ProcessInspectionError("unavailable");
@@ -300,7 +286,6 @@ function readLinuxProcesses(
         remainingBytes -= stat.length;
         return parseLinuxProcess(stat.toString("utf8"), entry, bootId, selected !== undefined);
       } catch (error) {
-        // A process can exit between enumeration and read; denial never proves exit.
         if (isMissingProcess(error)) {
           return undefined;
         }
@@ -308,7 +293,6 @@ function readLinuxProcesses(
       }
     };
     const rows: PosixProcess[] = [];
-    // Bound descriptors and scratch space while sharing wakeups across independent reads.
     let batchSize = PROC_STAT_BATCH_SIZE;
     for (let offset = 0; offset < entries.length;) {
       const batch = entries.slice(offset, offset + batchSize);
@@ -323,8 +307,6 @@ function readLinuxProcesses(
           if (batch.length === 1 || (code !== "EMFILE" && code !== "ENFILE")) {
             throw result.reason;
           }
-          // The batch has closed its handles. A host with one spare descriptor
-          // can finish the same census serially, within its original deadline.
           batchSize = 1;
           row = await readStat(batch[slot]!);
         }
@@ -353,7 +335,6 @@ function parseLinuxProcess(
   bootId: string,
   selected: boolean,
 ): PosixProcess | undefined {
-  // comm can contain spaces, newlines and ')'; fields 3..N follow its last ')'.
   const commEnd = stat.lastIndexOf(")");
   const fields = stat
     .slice(commEnd + 1)
@@ -370,8 +351,6 @@ function parseLinuxProcess(
   ) {
     throw new ProcessInspectionError("unavailable");
   }
-  // An exiting task can lose its signal lock and report pgid=-1, threads=0.
-  // Full scans omit that row; selected owners still require usable group evidence.
   if (pgid > 0) {
     const threads = Number(fields[17]);
     if (!/^[1-9]\d*$/.test(fields[17] ?? "") || !Number.isSafeInteger(threads)) {
@@ -388,7 +367,6 @@ function parseLinuxProcess(
   return undefined;
 }
 
-/** A queued or blocked filesystem operation must not hold its caller past the deadline. */
 async function withinInspectionDeadline<T>(deadline: number, read: () => Promise<T>): Promise<T> {
   const remainingMs = remainingInspectionTime(deadline);
   const value = await withTimeout(
@@ -402,7 +380,6 @@ async function withinInspectionDeadline<T>(deadline: number, read: () => Promise
 }
 
 async function readProcFile(file: string, deadline: number, scratch: Buffer): Promise<Buffer> {
-  // No runtime launch: procfs reads cannot load ambient preloads or project config.
   remainingInspectionTime(deadline);
   const handle = await open(file, "r");
   try {
@@ -433,7 +410,6 @@ async function readProcFile(file: string, deadline: number, scratch: Buffer): Pr
       }
     }
   } finally {
-    // A timed-out syscall can finish later; its descriptor still belongs to this read.
     await handle.close();
   }
 }

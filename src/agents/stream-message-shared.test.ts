@@ -1,6 +1,4 @@
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
-// Stream message tests lock down the sanitized assistant message emitted when a
-// provider stream fails mid-response.
 import { describe, expect, it } from "vitest";
 import { buildStreamErrorAssistantMessage, buildUsageWithNoCost } from "./stream-message-shared.js";
 
@@ -16,11 +14,7 @@ describe("buildStreamErrorAssistantMessage", () => {
       model,
       errorMessage: "stream aborted by upstream host=internal.example.com",
     });
-    // Replay-visible content must be the canonical sentinel — replaying raw
-    // provider error strings could leak hostnames/metadata to the model and
-    // turn them into a prompt-injection surface.
     expect(message.content).toEqual([{ type: "text", text: STREAM_ERROR_FALLBACK_TEXT }]);
-    // The detailed error remains available in the peer field for clients/UIs.
     expect(message.errorMessage).toBe("stream aborted by upstream host=internal.example.com");
     expect(message.stopReason).toBe("error");
   });
@@ -28,16 +22,12 @@ describe("buildStreamErrorAssistantMessage", () => {
   it("uses the same sentinel when errorMessage is blank", () => {
     const message = buildStreamErrorAssistantMessage({ model, errorMessage: "   " });
     expect(message.content).toEqual([{ type: "text", text: STREAM_ERROR_FALLBACK_TEXT }]);
-    // Original errorMessage is preserved verbatim for clients that surface it.
     expect(message.errorMessage).toBe("   ");
   });
 });
 
 describe("buildUsageWithNoCost", () => {
   it("synthesizes a cache-inclusive total when no upstream aggregate is present", () => {
-    // Claude CLI transcripts carry input/output/cache buckets without a total_tokens
-    // aggregate. The persisted total must cover cacheRead/cacheWrite so context
-    // accounting sees the real context instead of input + output.
     const usage = buildUsageWithNoCost({
       input: 2,
       output: 1,

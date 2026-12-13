@@ -85,7 +85,6 @@ if (mode === "native-source") {
     });
     references.push(new WeakRef(pool));
   }
-  // An unused pool has no worker resources and needs no explicit close to be collected.
   abandonPool();
   await assertCollected();
 } else if (mode === "cleanup-deadline") {

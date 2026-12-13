@@ -1,10 +1,3 @@
-// Synthetic process-boundary reproduction of a late successful Gateway close step.
-// Copy shutdown-loaded-fixture.mjs's output to a fresh path for each run, then:
-// node --import ./scripts/tsx.mjs scripts/perf/shutdown-close-seal-measure.ts \
-//   --state-dir <copy> --output <new-directory> --hold-ms 6000 [--allocations]
-// The injected scheduler delay models slow settlement, not a production owner attribution.
-// No production state, external model, or external channel is used. SIGKILL at 15s bounds
-// a stranded baseline; snapshots distinguish pending work from skipped retirement.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

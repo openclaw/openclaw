@@ -3,7 +3,6 @@ import { parseTelegramTarget } from "./targets.js";
 
 export const telegramInboundEventDelivery = createInboundEventDeliveryCorrelation({
   targetsMatch(expected, actual) {
-    // A chat-level expectation also accepts deliveries into one of its topics.
     const want = parseTelegramTarget(expected.toLowerCase());
     const got = parseTelegramTarget(actual.toLowerCase());
     return (

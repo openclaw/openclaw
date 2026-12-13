@@ -13,8 +13,6 @@ import {
 
 const catalog = vi.hoisted(() => ({ calls: vi.fn() }));
 
-// Keep registration, candidate env resolution, model validation and persistence real.
-// The catalog boundary is deterministic; no model backend or inference is invoked.
 vi.mock("./config-model-validation.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./config-model-validation.js")>();
   return {

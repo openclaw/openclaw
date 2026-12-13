@@ -269,8 +269,6 @@ export function createPageState(
     toolStreamSyncTimer: null,
     ...createInitialChatRealtimeState(),
     renderLifecycle,
-    // Background warming gates on these edges. Session-event reloads never
-    // re-render the page, so no update can carry the fact to it.
     transcriptLoadingChanged: () => {
       page.transcriptLoadingChanged?.();
       page.dispatchEvent(
@@ -423,7 +421,6 @@ export function createPageState(
   };
   state.cancelQueuedChatMessageEdit = () => {
     if (cancelQueuedMessageEdit(state)) {
-      // Reconnect may have parked the drain on this local hold; Cancel does not write storage.
       void resumeStoredChatOutboxes(state);
     }
   };
@@ -437,8 +434,6 @@ export function createPageState(
       transientResourceScope = scope;
     }
     let normalized = normalizeSidebarLayout(layout);
-    // New tab is a live layout fact, not a saved resource or settings schema.
-    // The persistence normalizer deliberately strips it again below.
     if (layout.newTab && normalized.columns[0]) {
       normalized.newTab = { ...layout.newTab };
       if (layout.columns[0]?.activePanelId === layout.newTab.id) {
@@ -459,14 +454,12 @@ export function createPageState(
       const panel = normalized.columns
         .flatMap((column) => column.panels)
         .find((entry) => entry.slot === resource);
-      // Explicit targets are saved choices, even when discovery first opened the tab.
       if (!panel || panel.environmentId !== undefined) {
         transientResources.delete(resource);
       }
     }
     const retiringResource = options?.retireAutomaticResource;
     if (retiringResource && transientResources.has(retiringResource)) {
-      // Discovery can retire only its own transient tab, never an explicit target.
       normalized = closeSlot(normalized, retiringResource);
       transientResources.delete(retiringResource);
     }
@@ -485,11 +478,9 @@ export function createPageState(
         : undefined;
     if (presentation) {
       const row = selectedChatSessionRow(state);
-      // Unknown metadata cannot establish that the user chose the shared default.
       normalized.dashboardPresentationOverride =
         row && presentation === (row.boardPresentation ?? "split") ? null : presentation;
     }
-    // Every close route commits here; tab switches retain the pending selection.
     if (
       (state.sidebarContent?.kind === "loading" || state.sidebarContent?.kind === "unavailable") &&
       !normalized.columns.some((column) => column.panels.some((panel) => panel.slot === "detail"))
@@ -500,8 +491,6 @@ export function createPageState(
     if (options?.persist === false) {
       return;
     }
-    // Other layout edits cannot persist an automatically discovered target before
-    // ownership is checked again on reload. Dashboard restoration has its own policy.
     let persisted = normalized;
     for (const resource of transientResources) {
       persisted = closeSlot(persisted, resource);
@@ -558,7 +547,6 @@ export function createPageState(
     if (fileTab && content) {
       const preview = openSessionWorkspacePreview(state, fileTab.id, fileTab.label, content);
       if (content.kind === "mcp-app" && preview.content.kind === "mcp-app") {
-        // A second app link changes host context on the retained instance.
         preview.content = content;
         preview.label = fileTab.label;
         const workspace = getSessionWorkspace(state);
@@ -568,7 +556,6 @@ export function createPageState(
     } else {
       state.sidebarContent = content;
     }
-    // Internal catalog navigation updates the retained reader, never the panel selection.
     if (content?.fileTab?.intent === "navigate") {
       return undefined;
     }
@@ -642,7 +629,6 @@ export function createPageState(
   }
   {
     const source = chatRunPresentation(state);
-    // Tool activity also publishes run receipts; it does not change the text row.
     const projection = projectOwner(source, (owner) => owner.values.chatStream, Object.is);
     const nonText = projectSource(source, {
       read: (owner) => owner.values,
@@ -721,7 +707,6 @@ export function createPageState(
             workspace.sessionKey === state.sessionKey &&
             state.sessionWorktreeRemoved
           ) {
-            // A closed Review can miss both removal and restore between renders.
             if (state.sidebarContent === workspace.diffContent) {
               state.sidebarContent = null;
             }

@@ -97,7 +97,6 @@ export function observeSqliteTransactionState(
   const inTransaction = database.isTransaction;
   if (owner.transactionOpen !== inTransaction) {
     if (owner.transactionOpen) {
-      // A read error can roll back SQLite without passing through a tracked write.
       owner.mutationRevision += 1;
     }
     owner.transactionOpen = inTransaction;

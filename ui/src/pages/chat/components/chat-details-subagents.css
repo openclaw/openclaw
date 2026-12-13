@@ -5,7 +5,6 @@
   font-size: var(--control-ui-text-sm);
 }
 
-/* Avatar ink and badges set their own colors, so only the label recedes. */
 .chat-details-subagents__row--finished {
   color: var(--muted);
 }
@@ -33,7 +32,6 @@
   height: 8px;
 }
 
-/* Desktop Details owns the cutout surface; mobile keeps its grouped-row surface. */
 .chat-details-subagents:not(.chat-details-subagents--mobile) {
   --details-subagent-surface: var(--details-surface, var(--card));
 }
@@ -95,7 +93,6 @@
   white-space: nowrap;
 }
 
-/* The summary holds at most two statuses: the lead one beside the avatars, the other trailing. */
 .chat-details-subagents__count:first-child {
   color: var(--text);
 }
@@ -115,6 +112,7 @@
 .chat-details-subagents__collapsed {
   display: flex;
   align-items: center;
+  gap: 6px;
   color: var(--muted);
 }
 

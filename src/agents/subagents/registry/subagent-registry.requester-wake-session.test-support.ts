@@ -44,7 +44,6 @@ export function holdRequesterWakeResponses(
         ? gates.get(sourceSessionKey)
         : undefined;
     if (gate) {
-      // Delay the transport response only after the actual controller turn has completed.
       await gate;
       if (emptyReply()) {
         return { result: { payloads: [] } };

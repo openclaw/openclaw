@@ -27,7 +27,6 @@ export function resolveOpenRouterThinkingProfile(
   }
   const profile = resolveEffortThinkingProfile(context?.compat?.supportedReasoningEfforts);
   if (profile) {
-    // OpenRouter's mandatory flag is projected to off:null during catalog ingestion.
     const levels = profile.levels.filter(
       (level) => level.id !== "off" || context?.thinkingLevelMap?.off !== null,
     );

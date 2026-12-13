@@ -12,7 +12,6 @@ export const WORKER_MODEL_OBSERVATION_METHOD = "worker.model.observe";
 export const WORKER_MODEL_OBSERVATION_MAX_PENDING = 8;
 export const WORKER_MODEL_OBSERVATION_MAX_BYTES = 512;
 
-// Neither the turn identity nor any free-form provider data belongs on this RPC.
 const common = {
   runEpoch: LiveIntegerSchema,
   occurredAtMs: Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 }),

@@ -8,7 +8,6 @@ import { ensureConfigRevisionKeySchema } from "../state/openclaw-state-db-schema
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 
-/** Return the installation key without rotating existing revision or response-session tokens. */
 export function loadOrCreateConfigRevisionKeyInDatabase(
   database: OpenClawStateDatabase,
   candidateKey: Uint8Array,
@@ -18,7 +17,6 @@ export function loadOrCreateConfigRevisionKeyInDatabase(
     getAdmittedSqliteSchemaFacts(database.db)?.tables.has("config_revision_keys") === true;
   const stored = runOpenClawStateWriteTransaction(
     ({ db }) => {
-      // First-use DDL and PostgreSQL fragments retain the state owner's transaction.
       if (!singleStatement) {
         ensureConfigRevisionKeySchema(db);
       }

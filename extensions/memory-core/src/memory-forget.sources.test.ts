@@ -441,14 +441,12 @@ describe("memory forget source removal", () => {
           );
         }),
       ]);
-      // Explicit canonical disposal revokes even a live borrow; eviction would retain it.
       closeOpenClawAgentDatabasesForTest(h.stateDir);
       expect(db.isOpen).toBe(false);
       await closeOpenClawAgentDatabasesAsync(h.stateDir);
       const successor = requireNativeSqliteDatabase(
         openOpenClawAgentDatabase({ agentId: "main" }).db,
       );
-      // Matcher deep-equality diagnostics cannot inspect a closed native handle.
       expect(successor === db).toBe(false);
       const successorLoaded = await load({ db: successor });
       expect(successorLoaded.ok).toBe(true);

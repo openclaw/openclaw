@@ -8,16 +8,11 @@ export type RunSkillUsage = Readonly<{
   source: SkillTelemetrySource;
   activation: "command" | "read";
   skillFile?: string;
-  /** The skill's author declared it a step-by-step workflow (`metadata.openclaw.kind`). */
   workflow?: true;
 }>;
 
 const skillUsageByRun = new Map<string, Map<string, RunSkillUsage>>();
 
-/**
- * Records the skills the foreground run demonstrably invoked or read.
- * Returns the record when this run uses the skill for the first time.
- */
 export function recordRunSkillUsage(
   params: RunSkillUsage & { runId?: string },
 ): RunSkillUsage | undefined {
@@ -36,12 +31,10 @@ export function recordRunSkillUsage(
   return record;
 }
 
-/** The workflow skill an in-progress run is using, if any. */
 export function readRunWorkflowSkill(runId: string): RunSkillUsage | undefined {
   return [...(skillUsageByRun.get(runId)?.values() ?? [])].find((usage) => usage.workflow);
 }
 
-/** Transfers one completed run's usage receipt to its terminal side effects. */
 export function consumeRunSkillUsage(runId: string | undefined): RunSkillUsage[] {
   if (!runId) {
     return [];

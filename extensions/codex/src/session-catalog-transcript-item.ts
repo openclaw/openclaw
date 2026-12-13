@@ -52,7 +52,6 @@ export function toGenericTranscriptItem(item: CodexThreadItem): SessionCatalogTr
     item.aggregatedOutput ??
     (item.result == null ? undefined : JSON.stringify(item.result, null, 2)) ??
     (item.contentItems == null ? undefined : collectDynamicToolContentText(item.contentItems));
-  // File changes carry only a changes array; keep their edits visible.
   const changesText =
     item.type === "fileChange" && Array.isArray(item.changes)
       ? itemTranscriptResultText(item)
@@ -71,7 +70,6 @@ export function toGenericTranscriptItem(item: CodexThreadItem): SessionCatalogTr
   };
 }
 
-/** Gateway display facts; node source pages retain their released wire shape. */
 export function codexCatalogDisplayFacts(item: CodexThreadItem): SessionCatalogTranscriptItem {
   const type = catalogItemType(item);
   if (type !== "toolCall" && type !== "toolResult") {

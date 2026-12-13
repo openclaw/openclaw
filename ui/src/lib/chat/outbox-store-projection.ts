@@ -40,7 +40,6 @@ export type SidebarOutboxSummary = Pick<
 type StoredOutboxReaderScope = ChatComposerScope &
   Required<Pick<ChatComposerScope, "client" | "connected">>;
 
-/** One reader per mounted consumer; canonical storage events retire its projection. */
 export function createStoredChatOutboxReader() {
   let cached: {
     inputs: readonly unknown[];
@@ -95,7 +94,6 @@ export function createStoredChatOutboxReader() {
       inputs?.every((value, index) => Object.is(value, previous.inputs[index])) &&
       summarizeStoredChatOutboxes(lastState, presence).signature === previous.signature
     ) {
-      // New durable input or attention ownership can leave every rendered badge unchanged.
       previous.inputs = readInputs(lastState);
       return previous;
     }
@@ -166,7 +164,6 @@ export function createStoredChatOutboxReader() {
           unsubscribeAttention = undefined;
           unsubscribeDurable?.();
           unsubscribeDurable = undefined;
-          // Changes while detached must be observed on the next subscription.
           markStale();
           presence = undefined;
           invalidate();
@@ -218,9 +215,7 @@ function listStoredComposerRows(
     if (resolvePendingComposerSessions(store, state)) {
       try {
         writeStoredOutboxStore(storage, target, store);
-      } catch {
-        // Readable pending records remain intact if quota blocks their transfer.
-      }
+      } catch {}
     }
     return Object.entries(store.sessions).flatMap(([key, session]) => {
       const scope = parseStoredChatOutboxScope(key);
@@ -320,7 +315,6 @@ function summarizeStoredChatOutboxes(
   }
   const attentionCount = (scopeKey: string) => idsByScope.get(scopeKey)?.attention.size ?? 0;
   const total = [...idsByScope.values()].reduce((count, ids) => count + ids.all.size, 0);
-  // Resolve sidebar queries with this render's state; stored destinations stay captured.
   const sessionScopeKey = (sessionKey: string) =>
     storedChatOutboxScopeKey(resolveUiConversationIdentity(state, sessionKey));
   return {
@@ -335,7 +329,6 @@ function summarizeStoredChatOutboxes(
     summary: {
       total,
       sessions: [...scopes.entries()]
-        // Cleared drafts must not consume the native snapshot's bounded row budget.
         .filter(([key]) => drafts.get(key)?.active || attentionCount(key) > 0)
         .toSorted(([left], [right]) => left.localeCompare(right))
         .map(([key, scope]): StoredSidebarSessionFacts => ({

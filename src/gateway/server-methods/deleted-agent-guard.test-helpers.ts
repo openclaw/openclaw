@@ -1,6 +1,3 @@
-/**
- * Module-level session-utils mocks for deleted-agent guard tests.
- */
 import { vi } from "vitest";
 
 const deletedAgentSessionMocks = vi.hoisted(() => ({
@@ -14,13 +11,11 @@ vi.mock("../session-utils.js", () => ({
   prepareDeletedAgentSessionCheck: deletedAgentSessionMocks.prepareDeletedAgentSessionCheck,
 }));
 
-/** Resets mocked deleted-agent session lookups between tests. */
 export function resetDeletedAgentSessionMocks(): void {
   deletedAgentSessionMocks.loadGatewaySessionEntryReadOnly.mockReset();
   deletedAgentSessionMocks.prepareDeletedAgentSessionCheck.mockReset();
 }
 
-/** Stubs a session that resolves to an agent id no longer present in config. */
 export function mockDeletedAgentSession(
   orphanKey = "agent:deleted-agent:main",
   check: () => string | null | Promise<string | null> = () => "deleted-agent",

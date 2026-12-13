@@ -85,7 +85,6 @@ export async function runHeaderSessionOperation(
       resolveSession: resolveCurrentSession,
     });
   switch (action.kind) {
-    // Header supplies live mutation authority; the organizer retains the draft and operation.
     case "rename": {
       const state = callbacks.state();
       if (!state) {
@@ -128,7 +127,6 @@ export async function runHeaderSessionOperation(
             if (!next) {
               return null;
             }
-            // Renew request authority after reconnect without replacing the captured draft.
             attempt = next;
             state.chatError = state.lastError = null;
             return next.scope;

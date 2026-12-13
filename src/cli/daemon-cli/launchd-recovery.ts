@@ -1,5 +1,4 @@
 import { assertNoSystemLaunchDaemonOwnership } from "../../daemon/launchd-system.js";
-// macOS LaunchAgent recovery helper for daemon lifecycle commands.
 import {
   formatLaunchAgentGuiSessionError,
   launchAgentPlistExists,
@@ -16,7 +15,6 @@ import type {
 const LAUNCH_AGENT_RECOVERY_MESSAGE =
   "Gateway LaunchAgent was installed but not loaded; re-bootstrapped launchd service.";
 
-/** Re-bootstrap an installed but unloaded LaunchAgent after a daemon start/restart command. */
 export async function recoverInstalledLaunchAgent<TResult extends "started" | "restarted">(params: {
   result: TResult;
   repairMissingNode?: boolean;
@@ -31,9 +29,6 @@ export async function recoverInstalledLaunchAgent<TResult extends "started" | "r
     return null;
   }
   const env = params.env ?? process.env;
-  // Check host-wide ownership even when no user plist exists. Otherwise start
-  // and restart would report "not installed" for a gateway already supervised
-  // by a same-label system LaunchDaemon.
   await assertNoSystemLaunchDaemonOwnership(resolveLaunchAgentLabel(env));
   const plistExists = await launchAgentPlistExists(env).catch(() => false);
   if (!plistExists) {
@@ -79,7 +74,6 @@ export async function recoverInstalledLaunchAgent<TResult extends "started" | "r
   };
 }
 
-/** An explicit Gateway start also restores login startup for a held job started externally. */
 export async function resumeOperatorDisabledLaunchAgent(
   target: { serviceNoun: string; service: GatewayService },
   env: GatewayServiceEnv,
@@ -91,7 +85,6 @@ export async function resumeOperatorDisabledLaunchAgent(
   const { isLaunchAgentOperatorDisabled } =
     await import("../../daemon/launchd-operator-disable.js");
   if (await isLaunchAgentOperatorDisabled(env)) {
-    // Native start enables and kickstarts without replacing the running process.
     await target.service.start({ env, stdout });
   }
 }

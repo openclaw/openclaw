@@ -11,7 +11,6 @@ export const deferredSessionTranscriptReadOperations = {
     input: DeferredSessionTranscriptReadOperations["deferredSessionImport.verifyMissingTranscript"]["input"],
     context: SqliteReadOnlyOperationContext,
   ): boolean => {
-    // The read scope owns an artifact-preserving snapshot of the receipt-bound database.
     const db = openSqliteReadOnlyDatabase(context.path);
     try {
       const query = getNodeSqliteKysely<Pick<DB, "transcript_events">>(db);

@@ -150,7 +150,6 @@ export function handleChatLiveEvent(
     () => {
       const previousStream = state.chatStream;
       applyPageGatewayEvent(state, event, isPresented);
-      // Show the first answer promptly; continuing text keeps its frame cadence.
       if (!previousStream && state.chatStream) {
         presentation.publish("immediate", false);
       }
@@ -178,17 +177,8 @@ function applyPageGatewayEvent(
           const sessionMatches = Boolean(
             payload && visibleSessionMatches(state, payload.sessionKey, payload.agentId),
           );
-          const finalMessage =
-            payload?.state === "final" ? asNullableRecord(payload.message) : null;
-          // Retired source text can remain on the wire with an empty display projection.
-          // Like an omitted final, it still needs the durable reply if publication was missed.
           const recoveryRunId =
-            (payload?.state === "error" ||
-              (payload?.state === "final" &&
-                (!finalMessage ||
-                  !readSessionProjectionFinalMessageIdentity(
-                    projectAssistantDisplayContent(finalMessage),
-                  )))) &&
+            (payload?.state === "error" || payload?.state === "final") &&
             sessionMatches &&
             typeof payload.runId === "string" &&
             (!state.chatRunId || state.chatRunId === payload.runId)
@@ -199,7 +189,6 @@ function applyPageGatewayEvent(
             payload?.state === "delta" &&
             typeof payload.runId === "string" &&
             sessionMatches &&
-            // Same-session background streams cannot clear the foreground run's status.
             (!state.chatRunId || state.chatRunId === payload.runId) &&
             state.observerDigest &&
             state.observerDigest.runId !== payload.runId
@@ -220,28 +209,33 @@ function applyPageGatewayEvent(
           }
           if (terminalPayload && sessionMatches) {
             clearPendingQueueItemsForRun(state, terminalPayload.runId);
-            // Refresh stale usage after a run; split panes share the Gateway deadline.
             void refreshChatModelAuthStatus(state, terminalPayload.runId);
           }
           if (shouldRefreshPullRequests && payload) {
             refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
           }
-          const shouldRecoverMissingTerminal = Boolean(
-            recoveryRunId &&
-            recoveryScope &&
-            (payload?.state === "error"
-              ? state.chatRunError?.runId === recoveryRunId
-              : getChatSessionProjection(state, recoveryScope).runs[recoveryRunId]?.status ===
-                "completed"),
-          );
+          let shouldRecoverMissingTerminal = false;
+          if (recoveryRunId && recoveryScope) {
+            if (payload?.state === "error") {
+              shouldRecoverMissingTerminal = state.chatRunError?.runId === recoveryRunId;
+            } else {
+              const run = getChatSessionProjection(state, recoveryScope).runs[recoveryRunId];
+              if (run?.status === "completed") {
+                const message = asNullableRecord(payload?.message);
+                const display = message && projectAssistantDisplayContent(message);
+                const accepted =
+                  display === run.message && run.acceptedFinalMessageIdentities?.length;
+                shouldRecoverMissingTerminal =
+                  !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
+              }
+            }
+          }
           if (
             shouldRecoverMissingTerminal &&
             recoveryRunId &&
             claimTerminalRecovery(state, recoveryRunId)
           ) {
             state.pendingSessionMessageReloadSessionKey = null;
-            // A final persisted after this read catches up through session events or Refresh.
-            // The history owner already rejects results for a replaced connection/session.
             refreshChatEventHistory(state, isPresented(), true);
           } else {
             replayPendingSessionMessageReload(state, payload, isPresented);
@@ -272,8 +266,6 @@ function applyPageGatewayEvent(
       apply();
       return;
     }
-    // A cold Blob read may finish after another connection or retry takes over.
-    // Apply the terminal only after its complete user turn owns independent bytes.
     const scope = resolveUiConversationIdentity(
       state,
       terminalPayload.sessionKey,
@@ -284,8 +276,6 @@ function applyPageGatewayEvent(
     const connectionEpoch = state.connectionEpoch;
     const queued = readDeliveredQueuedChatSendForRun(state, terminalPayload.runId, scope);
     const ownerIsCurrent = captureOutboxPayloadOwner(state);
-    // Keep the complete user display pinned before applying the terminal, but
-    // ordinary input retains its durable retry bytes until consumption is proven.
     const retirement = retireDeliveredQueuedUserTurn(state, terminalPayload.runId, scope, {
       retainUntilConsumed: Boolean(queued && requiresChatInputConsumption(queued)),
     });
@@ -328,8 +318,6 @@ function applyPageGatewayEvent(
       (payload.stream === "tool" || payload.stream === "item") &&
       state.knownAgentRunIds?.has(payload.runId);
     if (handleAgentEvent(state, payload) && !knownToolActivity) {
-      // Existing tool contents publish at their flush; other changed run fields
-      // publish through the enclosing batch. First activity still wakes the pane.
       chatRunPresentation(state).publish("animation-frame");
     }
     return;

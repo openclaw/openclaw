@@ -206,7 +206,6 @@ it.each(["before", "after"] as const)(
           ? vi
               .spyOn(actorScope, "runSessionActorCommand")
               .mockImplementationOnce(async (...args) => {
-                // A preceding terminal write owns the FIFO before this input joins it.
                 const completed = runOutsideStoreWriterContext(() =>
                   runOpenClawAgentWriteAdmission(
                     { agentId: "main", path: f.database.path },
@@ -305,7 +304,6 @@ it.each(["stage", "acceptInput", "adoptRun"] as const)(
           const admitAfterParticipant = async <T>(command: () => Promise<T>) => {
             await recordParticipant();
             const pending = command();
-            // An independent request is already queued when the stale reply arrives.
             participantSettlement = runOutsideStoreWriterContext(recordParticipant);
             return pending;
           };
@@ -401,7 +399,6 @@ it.each([
       };
       const accept = input.actor.acceptInput;
       const adopt = input.actor.adoptRun;
-      // Every submission observes a real metadata write, including a cache-version retry.
       const competingWrite =
         phase === "acceptInput"
           ? vi

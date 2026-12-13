@@ -62,7 +62,6 @@ function sameStartupPresentation(
   return true;
 }
 
-/** Synchronous run state with one publication boundary for each accepted event. */
 class ChatRunPresentation<T extends object> {
   readonly values: ChatRunFields<T> & {
     chatRunStartup?: ChatRunStartupState | null;
@@ -100,7 +99,6 @@ class ChatRunPresentation<T extends object> {
           }
           const previousStartup = this.values.chatRunStartup;
           Reflect.set(this.values, key, value);
-          // Sequence receipts stay synchronous; an unchanged status needs no display frame.
           if (
             key === "chatRunStartup" &&
             sameStartupPresentation(previousStartup, this.values.chatRunStartup)
@@ -108,12 +106,10 @@ class ChatRunPresentation<T extends object> {
             return;
           }
           if (key === "chatToolMessages") {
-            // Direct replacement is structural (reset or history pruning).
             for (const identity of this.toolListeners.keys()) {
               this.changedTools.add(identity);
             }
           }
-          // Arrival and removal change row membership; continuing text does not.
           this.nonTextChanged ||=
             key !== "chatRunStartup" &&
             (key !== "chatStream" ||
@@ -162,7 +158,6 @@ class ChatRunPresentation<T extends object> {
     };
   }
 
-  /** The stream owner distinguishes conversation changes from existing invocation contents. */
   publishToolMessages(
     messages: Record<string, unknown>[],
     structureChanged: boolean,
@@ -197,7 +192,6 @@ class ChatRunPresentation<T extends object> {
   }
 
   publish(mode: ChatRunPublication = "immediate", forceNonText = true): void {
-    // Ordinary explicit publications also cover mutations inside retained objects.
     this.nonTextChanged ||= forceNonText;
     if (this.depth > 0) {
       this.changed = true;
@@ -235,7 +229,6 @@ class ChatRunPresentation<T extends object> {
   }
 
   private readonly notify = () => {
-    // Preserve every sequence update, but compare the final displayed status of the frame.
     const startup = this.values.chatRunStartup;
     const nonTextChanged =
       this.nonTextChanged || !sameStartupPresentation(this.publishedStartup, startup);

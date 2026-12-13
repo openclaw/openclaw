@@ -36,7 +36,6 @@ function OutputName(props: { text: string }) {
     const measure = () => {
       viewport.toggleAttribute("data-overflow", content.scrollWidth > viewport.clientWidth);
     };
-    // Observe both boxes: font/text changes can overflow without resizing the row.
     const stopResize = observeResize([viewport, content], measure);
     measure();
     return stopResize;
@@ -229,7 +228,6 @@ function DashboardStatus(props: ChatOutputsProps) {
   );
 }
 
-/** Content of the desktop Details controlled Outputs disclosure, not a second section owner. */
 export function ChatOutputsDesktop(props: ChatOutputsDesktopProps) {
   return (
     <Show when={hasChatDesktopOutputs(props)}>
@@ -265,7 +263,6 @@ export function ChatOutputsDesktop(props: ChatOutputsDesktopProps) {
   );
 }
 
-/** Body of the mobile Details Outputs child route; the host owns Back, size and area changes. */
 export function ChatOutputsMobile(props: ChatOutputsProps) {
   return (
     <div class="chat-outputs chat-outputs--mobile">

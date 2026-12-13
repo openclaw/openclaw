@@ -78,7 +78,6 @@ type ChatHeaderSessionActionOwner = {
 };
 
 export type ChatHeaderSessionActionSource = {
-  /** Keep mutation authority outside the menu's deep presentation projection. */
   readOwner: () => ChatHeaderSessionActionOwner;
   readRow: () => GatewaySessionRow | undefined;
   stopDisabledReason: string | undefined;
