@@ -20,6 +20,49 @@ describe("OpenShell creation-source admission", () => {
   beforeEach(resetOpenShellBackendMocks);
   afterEach(() => vi.unstubAllEnvs());
 
+  it("creates a private operator working directory before launching from a fresh home", async () => {
+    await using temp = await createOpenShellTestWorkspace("fresh-home");
+    const operator = path.join(temp.dir, "fresh-home", ".openclaw");
+    const workspace = path.join(temp.dir, "workspace");
+    await fs.mkdir(workspace);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(operator, "openclaw.json"));
+    vi.stubEnv("OPENSHELL_SANDBOX_POLICY", "");
+    let launches = 0;
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args, cwd }) => {
+      if (args.includes("--help")) {
+        return { code: 0, stdout: "  --detach", stderr: "" };
+      }
+      if (args[1] === "create") {
+        launches++;
+        expect(cwd).toBe(operator);
+        const directory = await fs.stat(cwd);
+        expect(directory.isDirectory()).toBe(true);
+        if (process.platform !== "win32") {
+          expect(directory.mode & 0o777).toBe(0o700);
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      return { code: 1, stdout: "", stderr: "sandbox not found" };
+    });
+    sandboxMocks.runSshSandboxCommand.mockResolvedValue({
+      stdout: Buffer.from("1\n"),
+      stderr: Buffer.alloc(0),
+      code: 0,
+    });
+    const backend = await createOpenShellSandboxBackendFactory({
+      config: {},
+      pluginConfig: resolveOpenShellPluginConfig({ mode: "remote" }),
+    })({
+      sessionKey: "agent:main:test",
+      scopeKey: "agent:main",
+      workspaceDir: workspace,
+      agentWorkspaceDir: workspace,
+      cfg: createOpenShellBackendSandboxConfig(),
+    });
+    await backend.runShellCommand({ script: "true" });
+    expect(launches).toBe(1);
+  });
+
   it.each([
     ["policy.yaml", ".yaml"],
     ["policy.CEDAR", ".cedar"],
