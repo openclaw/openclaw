@@ -119,6 +119,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const [readerDenial, setReaderDenial] = createSignal<unknown>(null, { ownedWrite: true });
   let accessGeneration = 0;
   let readerCursor: string | null = null;
+  let readerOffset = 0;
   let readerLimit = TRANSCRIPT_PAGE_SIZE;
   let useSmallPages = false;
   let loadedReaderCursor: string | null = null;
@@ -229,7 +230,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const readerTask = createArchiveRead(async (signal, search = routeSearch()) => {
     const client = requestClient();
     const { selector, query } = selection(search);
-    let cursor = readerCursor;
+    const cursor = readerCursor;
     if (!client || !selector) {
       return;
     }
@@ -240,13 +241,11 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       cursor: cursor ?? undefined,
       limit: readerLimit,
     };
-    let smallerPages = false;
-    let firstHalf: TranscriptsGetResult | undefined;
     await readArchive({
       client,
       method: "transcripts.get",
       params,
-      recover: async (error, send, current) => {
+      fallback: (error) => {
         const rejection = asNullableRecord(error);
         if (
           params.limit === TRANSCRIPT_PAGE_SIZE ||
@@ -254,19 +253,11 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           rejection?.gatewayCode !== "INVALID_REQUEST" ||
           asNullableRecord(rejection.details)?.type !== "transcript_result_too_large"
         ) {
-          throw error;
-        }
-        smallerPages = true;
-        const small = { ...params, limit: TRANSCRIPT_PAGE_SIZE };
-        const first = await send(small);
-        if (cursor !== loadedReaderCursor || !first.nextCursor || first.nextCursor === cursor) {
-          return first;
-        }
-        if (!current() || document.hidden) {
           return undefined;
         }
-        firstHalf = first;
-        return send({ ...small, cursor: first.nextCursor });
+        useSmallPages = true;
+        readerLimit = TRANSCRIPT_PAGE_SIZE;
+        return { ...params, limit: readerLimit };
       },
       signal,
       current: () =>
@@ -280,35 +271,27 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           } else if (cursor === loadedReaderCursor) {
             pages.pop();
           }
-          if (firstHalf) {
-            pages.push(firstHalf);
-          }
           pages.push(result);
         });
-        if (smallerPages) {
-          useSmallPages = true;
-          readerLimit = TRANSCRIPT_PAGE_SIZE;
-        }
-        if (firstHalf) {
-          readerCursor = cursor = firstHalf.nextCursor;
-        }
         loadedReaderCursor = cursor;
         onSettled(focusCurrentTarget);
-        if (
-          document.visibilityState !== "hidden" &&
-          result.nextCursor &&
-          result.nextCursor !== cursor
-        ) {
+        if (result.nextCursor && result.nextCursor !== cursor) {
           const nextCursor = result.nextCursor;
           queueMicrotask(() => {
-            if (current() && document.visibilityState !== "hidden") {
-              readerCursor = nextCursor;
-              readerLimit =
-                !useSmallPages &&
-                Object.is(result.session.active, false) &&
-                result.session.stoppedAt
-                  ? STOPPED_SPEECH_CONTINUATION_LIMIT
-                  : TRANSCRIPT_PAGE_SIZE;
+            if (!current()) {
+              return;
+            }
+            readerCursor = nextCursor;
+            readerOffset += readerLimit;
+            readerLimit =
+              !query &&
+              !useSmallPages &&
+              Object.is(result.session.active, false) &&
+              result.session.stoppedAt &&
+              result.session.utteranceCount - readerOffset > STOPPED_SPEECH_CONTINUATION_LIMIT
+                ? STOPPED_SPEECH_CONTINUATION_LIMIT
+                : TRANSCRIPT_PAGE_SIZE;
+            if (document.visibilityState !== "hidden") {
               void readerTask.run();
             }
           });
@@ -365,11 +348,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     client: GatewayClient;
     method: Method;
     params: unknown;
-    recover?: (
-      error: unknown,
-      send: (params: unknown) => Promise<ArchiveReadResults[Method]>,
-      current: () => boolean,
-    ) => Promise<ArchiveReadResults[Method] | undefined>;
+    fallback?: (error: unknown) => unknown;
     signal: AbortSignal;
     current: () => boolean;
     accept: (result: ArchiveReadResults[Method], current: () => boolean) => void;
@@ -381,13 +360,18 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         request.client.request<ArchiveReadResults[Method]>(request.method, params, {
           signal: request.signal,
         });
-      const result = await send(request.params).catch((error: unknown) => {
-        if (!current() || isArchiveAccessDeniedError(error) || !request.recover) {
+      let result: ArchiveReadResults[Method];
+      try {
+        result = await send(request.params);
+      } catch (error) {
+        const fallback =
+          current() && !isArchiveAccessDeniedError(error) && request.fallback?.(error);
+        if (!fallback) {
           throw error;
         }
-        return request.recover(error, send, current);
-      });
-      if (!result || !current()) {
+        result = await send(fallback);
+      }
+      if (!current()) {
         return;
       }
       return request.accept(result, current);
@@ -432,6 +416,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
 
   function resetReader() {
     readerCursor = null;
+    readerOffset = 0;
     readerLimit = TRANSCRIPT_PAGE_SIZE;
     useSmallPages = false;
     loadedReaderCursor = null;

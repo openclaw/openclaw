@@ -125,7 +125,7 @@ describe("meeting transcript library", () => {
 
   const stoppedPage = {
     ...meetingPage,
-    session: { ...meetingEntry, stoppedAt: meetingEntry.updatedAt },
+    session: { ...meetingEntry, stoppedAt: meetingEntry.updatedAt, utteranceCount: 251 },
   };
 
   function oversizedSpeech() {
@@ -136,7 +136,7 @@ describe("meeting transcript library", () => {
     });
   }
 
-  it("loads 151 stopped utterances in three reads without shrinking an oversized refresh", async () => {
+  it("widens only the interior page and preserves all 151 rows if the tail cannot refresh", async () => {
     const utterances = Array.from({ length: 151 }, (_, sequence) => ({
       sequence,
       text: `Speech ${sequence}`,
@@ -171,50 +171,63 @@ describe("meeting transcript library", () => {
     expect(reads).toEqual([
       [0, 50],
       [50, 100],
-      [150, 100],
+      [150, 50],
     ]);
     refreshing = true;
     button(page, "Refresh").click();
     await waitForSolid(() => expect(page.textContent).toContain("Page too large"));
-    expect(reads.slice(3)).toEqual([
-      [150, 100],
-      [150, 50],
-    ]);
-    expect(rows()).toHaveLength(151);
+    expect(reads.slice(3)).toEqual([[150, 50]]);
+    expect(rows()).toEqual(utterances.map((row) => row.text));
   });
 
-  it.each(["manual", "automatic"])(
-    "replaces an oversized accepted tail on %s refresh",
-    async (mode) => {
+  it.each([
+    ["manual", "even"],
+    ["automatic", "even"],
+    ["manual", "front-heavy"],
+    ["automatic", "front-heavy"],
+  ])(
+    "refreshes only the newest speech on %s refresh with %s page sizes",
+    async (mode, distribution) => {
       vi.useFakeTimers();
-      const secondHalf = deferred();
+      const refresh = deferred();
       const reads: Array<[number, number]> = [];
       const labels = Array.from({ length: 150 }, (_, i) => `Speech ${i}`);
       let notes = "";
-      const request = vi.fn(async (method: string, params: { cursor?: string; limit?: number }) => {
-        if (method === "transcripts.list") {
-          return { sessions: [stoppedPage.session], nextCursor: null };
-        }
-        if (params.limit === undefined) {
-          return stoppedPage;
-        }
-        const start = Number(params.cursor ?? 0);
-        const end = start + params.limit;
-        reads.push([start, params.limit]);
-        const result = {
-          session: stoppedPage.session,
-          summary: { ...meetingPage.summary, markdown: notes },
-          utterances: labels.slice(start, end).map((label, i) => ({
-            sequence: start + i,
-            text: label + "|" + "x".repeat(10_300),
-          })),
+      const detail = () => ({
+        session: { ...stoppedPage.session, utteranceCount: labels.length },
+        summary: { ...meetingPage.summary, markdown: notes },
+        nextCursor: null,
+      });
+      const pageAt = (start: number, limit: number) => {
+        const end = start + limit;
+        return {
+          ...detail(),
+          utterances: labels.slice(start, end).map((label, i) => {
+            const sequence = start + i;
+            const olderHalf = sequence >= 50 && sequence < 100;
+            const size = distribution === "even" ? 10_300 : olderHalf ? 20_600 : 0;
+            return { sequence, text: label + "|" + "x".repeat(size) };
+          }),
           nextCursor: end < labels.length ? String(end) : null,
         };
-        if (new TextEncoder().encode(JSON.stringify(result)).byteLength > 1024 * 1024) {
+      };
+      const fits = (result: ReturnType<typeof pageAt>) =>
+        new TextEncoder().encode(JSON.stringify(result)).byteLength <= 1024 * 1024;
+      const request = vi.fn(async (method: string, params: { cursor?: string; limit?: number }) => {
+        if (method === "transcripts.list") {
+          return { sessions: [detail().session], nextCursor: null };
+        }
+        if (params.limit === undefined) {
+          return detail();
+        }
+        const start = Number(params.cursor ?? 0);
+        reads.push([start, params.limit]);
+        const result = pageAt(start, params.limit);
+        if (!fits(result)) {
           throw oversizedSpeech();
         }
-        if (start === 100) {
-          await secondHalf.promise;
+        if (notes && start === 100) {
+          await refresh.promise;
         }
         return result;
       });
@@ -224,31 +237,32 @@ describe("meeting transcript library", () => {
           (p) => p.textContent?.split("|", 1)[0],
         );
       const accepted = [...labels];
+      expect(fits(pageAt(50, 100))).toBe(true);
       await waitForSolid(() => expect(rows()).toEqual(accepted));
-      expect(reads).toEqual([
-        [0, 50],
-        [50, 100],
-      ]);
+      const initialReads = reads.length;
       notes = "n".repeat(24_000);
-      labels[50] = "Updated first half";
-      labels[149] = "Updated second half";
+      labels[100] = "Updated start of tail";
+      labels[149] = "Updated end of tail";
       labels.push("New final utterance");
+      expect(fits(pageAt(50, 100))).toBe(false);
+      expect(fits(pageAt(50, 50))).toBe(distribution === "even");
+      expect(fits(pageAt(100, 50))).toBe(true);
       if (mode === "manual") {
         button(page, "Refresh").click();
       } else {
         await vi.advanceTimersByTimeAsync(3_000);
       }
-      await waitForSolid(() =>
-        expect(reads.slice(2)).toEqual([
-          [50, 100],
-          [50, 50],
-          [100, 50],
-        ]),
-      );
+      await waitForSolid(() => expect(reads.slice(initialReads)).toEqual([[100, 50]]));
       expect(rows()).toEqual(accepted);
-      secondHalf.resolve();
+      refresh.resolve();
       await waitForSolid(() => expect(rows()).toEqual(labels));
-      expect(reads.slice(5)).toEqual([[150, 50]]);
+      expect(reads).toEqual([
+        [0, 50],
+        [50, 50],
+        [100, 50],
+        [100, 50],
+        [150, 50],
+      ]);
       expect(page.textContent).not.toContain("Page too large");
     },
   );
@@ -288,8 +302,16 @@ describe("meeting transcript library", () => {
     await waitForSolid(() => expect(page.textContent).toContain("Match page 2"));
     expect(reads.slice(4)).toEqual([
       [undefined, 50],
+      ["more", 50],
+      ["last", 50],
+    ]);
+    setSearch("?selector=meeting&tab=transcript");
+    await waitForSolid(() => expect(page.textContent).toContain("Speech page 2"));
+    expect(reads.slice(7)).toEqual([
+      [undefined, 50],
       ["more", 100],
-      ["last", 100],
+      ["more", 50],
+      ["last", 50],
     ]);
   });
 
