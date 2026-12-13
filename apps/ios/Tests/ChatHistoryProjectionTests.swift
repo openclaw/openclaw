@@ -356,18 +356,24 @@ final class ChatHistoryProjectionTests: XCTestCase {
         }
     }
 
-    func testCorrectedAnswerReleasesThePreviousTailWhileReusingThePrefix() {
+    func testCorrectedAnswerReleasesThePreviousTailWhileReusingThePrefix() throws {
         let model = self.model()
         defer { model.detachTransport() }
-        let prefix = [
-            OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "First")], timestamp: 1),
+        func prompt(_ name: String, at time: Int) throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"user","content":"Question","timestamp":\(time),"__openclaw":{\
+            "senderIdentity":{"type":"profile","id":"\(name)"},"senderName":"\(name)"}}
+            """.utf8))
+        }
+        let prefix = try [
+            prompt("Alex", at: 1),
             OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Done")], timestamp: 2),
             OpenClawChatMessage(
                 role: "user",
                 content: [.init(type: "text", text: "Context")],
                 timestamp: 3,
                 provenance: .init(kind: "internal_system", sourceTool: "cli_harness_context")),
-            OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 4),
+            prompt("Blair", at: 4),
         ]
         let reply = OpenClawChatMessage(
             role: "assistant", content: [.init(type: "text", text: "Corrected")], timestamp: 5)
@@ -386,10 +392,21 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let projected = self.checked(self.inputs(model))
         XCTAssertEqual(projected.rows.map(\.id), [prefix[0].id, prefix[1].id, prefix[3].id, reply.id])
         XCTAssertNil(previous)
+        let line = ChatReplyLine(name: "Blair", targetID: prefix[3].presentationID)
+        XCTAssertEqual(projected.replyLines[reply.presentationID], line)
+        let expanded = self.checked(self.inputs(model, collapse: false))
+        XCTAssertTrue(expanded.replyLines.isTriviallyIdentical(to: projected.replyLines))
 
         let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Another")], timestamp: 6)
         model.replaceMessages(prefix + [reply, next])
-        _ = self.checked(self.inputs(model))
+        let appended = self.checked(self.inputs(model, collapse: false))
+        XCTAssertEqual(appended.inspectionRows.firstIndex { $0.id == next.id }, 4)
+        XCTAssertEqual(appended.replyLines[reply.presentationID], line)
+
+        model.replaceMessages(prefix + [reply])
+        let restored = self.checked(self.inputs(model, collapse: false))
+        XCTAssertEqual(restored.inspectionRows, projected.inspectionRows)
+        XCTAssertEqual(restored.replyLines, projected.replyLines)
     }
 
     func testTerminalPrefixMatchesFreshProjectionWithLateRunsAndSameIDEdits() {
