@@ -17,6 +17,13 @@ private struct GatewayHealthReadiness: Decodable {
     let ok: Bool?
 
     var isReady: Bool { self.coreReady != false && self.ok != false }
+
+    static func externalResponse(_ data: Data) -> Self? {
+        guard let reply = try? JSONDecoder().decode(Self.self, from: data),
+              reply.coreReady != nil || reply.ok != nil || decodeHealthSnapshot(from: data) != nil
+        else { return nil }
+        return reply
+    }
 }
 
 private struct GatewayHealthStartupPending: LocalizedError, Sendable {
@@ -61,8 +68,13 @@ final class GatewayProcessManager {
             startingPID: Int32?,
             snapshot: HealthSnapshot?,
             server: ExternalGatewayServer)
+        case auditedReady(
+            instance: PortGuardian.Descriptor?,
+            startingPID: Int32?,
+            snapshot: HealthSnapshot?,
+            server: ExternalGatewayServer)
         case superseded
-        case failed(GatewayReadinessFailure)
+        case failed(GatewayReadinessFailure, auditedServer: ExternalGatewayServer? = nil)
     }
 
     var status: Status = .stopped {
@@ -169,22 +181,37 @@ final class GatewayProcessManager {
         var health: (revision: UInt64, readyData: Data?)?
 
         mutating func observeHealth(_ data: Data?) {
-            let readiness = data.flatMap { try? JSONDecoder().decode(GatewayHealthReadiness.self, from: $0) }
+            let readiness = data.flatMap(GatewayHealthReadiness.externalResponse)
             self.health = ((self.health?.revision ?? 0) &+ 1, readiness?.isReady == true ? data : nil)
+        }
+    }
+
+    private struct ExternalGatewayOrigin: Equatable, Sendable {
+        let connection: GatewayConnection
+        let route: GatewayConnection.Route
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.connection === rhs.connection && lhs.route == rhs.route
         }
     }
 
     private struct ExternalGatewayRecovery {
         let port: Int
-        // Only a verified attachment grants snapshot authority. The port alone retains passive waiting intent.
+        // A responder owns the decision not to launch. Only a verified physical server owns readiness.
+        let origin: ExternalGatewayOrigin?
         let server: ExternalGatewayServer?
     }
 
     @ObservationIgnored private var pendingExternalSnapshot: PendingExternalSnapshot?
     @ObservationIgnored private var externalRecovery: ExternalGatewayRecovery? {
         didSet {
-            if self.externalRecovery?.port != oldValue?.port { self.pendingExternalSnapshot = nil }
+            if self.externalRecovery == nil || (oldValue != nil && self.externalRecovery?.port != oldValue?.port) {
+                self.pendingExternalSnapshot = nil
+            }
         }
+    }
+    @ObservationIgnored var readinessListenerDescriptor: @MainActor (Int) async -> PortGuardian.Descriptor? = {
+        await PortGuardian.shared.describe(port: $0)
     }
     @ObservationIgnored var recoveryListenerPresence: @MainActor (Int) async -> PortGuardian.RecoveryListenerPresence = {
         await PortGuardian.shared.recoveryListenerPresence(on: $0)
@@ -276,6 +303,8 @@ final class GatewayProcessManager {
     func setActive(_ active: Bool, source: ActivationSource = .request) {
         guard !self.isTerminating else { return }
         if source == .request {
+            // An inconclusive hello may have left the joined startup waiting; an explicit Retry starts afresh.
+            if active, self.status == .starting, self.externalRecovery != nil { self.status = .stopped }
             self.terminalChildFailureGeneration = nil
             if !active || !self.reportsActiveGateway { self.externalRecovery = nil }
         }
@@ -614,6 +643,13 @@ final class GatewayProcessManager {
         if self.gatewayStartTask == nil, self.reportsActiveGateway, self.externalRecovery?.server?.lease == lease {
             return
         }
+        // A real hello can beat the first health reply. Keep one current receipt, not authority to attach.
+        if self.externalRecovery?.origin == nil {
+            let port = GatewayEnvironment.gatewayPort()
+            guard self.externalSnapshotIsCurrent(receipt, connection: connection, port: port) else { return }
+            self.pendingExternalSnapshot = PendingExternalSnapshot(receipt: receipt)
+            return
+        }
         self.reconcileExternalGateway(receipt, connection: connection, health: nil)
     }
 
@@ -621,14 +657,30 @@ final class GatewayProcessManager {
         _ data: Data, lease: GatewayConnection.ServerLease, connection: GatewayConnection)
     {
         guard let receipt = self.pendingExternalSnapshot?.receipt, receipt.lease == lease else { return }
+        if self.externalRecovery?.origin == nil {
+            guard let port = lease.route.url.port,
+                  self.externalSnapshotIsCurrent(receipt, connection: connection, port: port)
+            else { return }
+            self.pendingExternalSnapshot?.observeHealth(data)
+            return
+        }
         self.reconcileExternalGateway(receipt, connection: connection, health: data)
     }
 
-    func invalidateExternalGatewayHealth(_ lease: GatewayConnection.ServerLease, connection: GatewayConnection) {
-        guard let receipt = self.pendingExternalSnapshot?.receipt, receipt.lease == lease,
-              self.isCurrentGatewayStart(receipt.generation), connection.serverLeaseMatchesCurrentState(lease)
-        else { return }
+    @discardableResult
+    func invalidateExternalGatewayHealth(_ lease: GatewayConnection.ServerLease, connection: GatewayConnection) -> Bool {
+        guard let receipt = self.pendingExternalSnapshot?.receipt, receipt.lease == lease, let port = lease.route.url.port,
+              self.externalSnapshotIsCurrent(receipt, connection: connection, port: port)
+        else { return false }
         self.pendingExternalSnapshot?.observeHealth(nil)
+        return true
+    }
+
+    private func isLocalExternalConnection(_ connection: GatewayConnection) -> Bool {
+        #if DEBUG
+        if let testingConnection { return testingConnection === connection }
+        #endif
+        return connection === GatewayConnection.shared
     }
 
     private func allowsExternalGatewayAttachment(on port: Int) -> Bool {
@@ -638,18 +690,35 @@ final class GatewayProcessManager {
             self.gatewayHosting == .app
     }
 
+    private func externalSnapshotIsCurrent(
+        _ receipt: ExternalGatewaySnapshot, connection: GatewayConnection, port: Int) -> Bool
+    {
+        guard self.isCurrentGatewayStart(receipt.generation), self.isLocalExternalConnection(connection),
+              receipt.lease.route.url.port == port, self.allowsExternalGatewayAttachment(on: port)
+        else { return false }
+        if let recovery = self.externalRecovery, let origin = recovery.origin {
+            return recovery.port == port && origin.connection === connection &&
+                connection.serverLeaseMatchesCurrentState(receipt.lease, on: origin.route)
+        }
+        return connection.serverLeaseMatchesCurrentState(receipt.lease)
+    }
+
+    /// Once a responder and a current hello meet, only that receipt can publish its ordered health evidence.
+    private func pendingSnapshotOwnsAttachment(port: Int, generation: UInt64) -> Bool {
+        guard let origin = self.externalRecovery?.origin, let receipt = self.pendingExternalSnapshot?.receipt,
+              receipt.generation == generation else { return false }
+        return self.externalSnapshotIsCurrent(receipt, connection: origin.connection, port: port)
+    }
+
     private func reconcileExternalGateway(
         _ receipt: ExternalGatewaySnapshot, connection: GatewayConnection, health: Data?)
     {
         let lease = receipt.lease
-        guard let port = self.externalRecovery?.port, lease.route.url.port == port,
-              let previous = self.externalRecovery?.server
-        else { return }
+        guard let recovery = self.externalRecovery, let origin = recovery.origin else { return }
+        let port = recovery.port
         let isEligible: @MainActor @Sendable () -> Bool = {
-            self.externalRecovery?.port == port && self.isCurrentGatewayStart(receipt.generation) &&
-                self.allowsExternalGatewayAttachment(on: port) &&
-                connection.serverLeaseMatchesCurrentRoute(previous.lease) &&
-                connection.serverLeaseMatchesCurrentState(lease)
+            self.externalRecovery?.origin == origin &&
+                self.externalSnapshotIsCurrent(receipt, connection: connection, port: port)
         }
         guard isEligible() else { return }
         if let health {
@@ -657,7 +726,7 @@ final class GatewayProcessManager {
             self.pendingExternalSnapshot?.observeHealth(health)
             guard self.pendingExternalSnapshot?.reconciling == false,
                   self.pendingExternalSnapshot?.health?.readyData != nil else { return }
-        } else {
+        } else if self.pendingExternalSnapshot?.receipt != receipt {
             self.pendingExternalSnapshot = PendingExternalSnapshot(receipt: receipt)
         }
         self.pendingExternalSnapshot?.reconciling = true
@@ -669,19 +738,24 @@ final class GatewayProcessManager {
         let priorStart = self.gatewayStartTask
         let priorDisable = self.launchAgentDisableTask
         self.beginGatewayStartTask(generation: receipt.generation) {
+            var published = false
             defer {
-                if self.pendingExternalSnapshot?.receipt == receipt {
+                if !published, self.pendingExternalSnapshot?.receipt == receipt {
                     self.pendingExternalSnapshot?.reconciling = false
                 }
             }
             await priorStart?.value
+            guard canAttach() else { return }
             await priorDisable?.value
-            guard canAttach(), await self.recoveryListenerPresence(port) == .present, canAttach(),
-                  let listener = await PortGuardian.shared.describe(port: port), canAttach()
+            guard canAttach(), await connection.isCurrentServerLease(lease), canAttach(),
+                  await self.recoveryListenerPresence(port) == .present, canAttach(),
+                  let listener = await self.readinessListenerDescriptor(port), canAttach()
             else { return }
-            if self.reportsActiveGateway {
+            if self.status == .starting || self.reportsActiveGateway {
                 // A persistent forward can keep its listener PID while the Gateway behind it restarts.
-                guard self.externalRecovery?.server?.lease != lease else {
+                if self.reportsActiveGateway, self.externalRecovery?.server?.lease == lease,
+                   self.pendingExternalSnapshot?.health == nil
+                {
                     self.pendingExternalSnapshot = nil
                     return
                 }
@@ -711,18 +785,15 @@ final class GatewayProcessManager {
                 let stillCurrent = {
                     canAttach() && self.pendingExternalSnapshot?.health?.revision == observed.revision
                 }
-                guard let current = await PortGuardian.shared.describe(port: port), current.pid == listener.pid
+                guard let current = await self.readinessListenerDescriptor(port), current.pid == listener.pid
                 else { return }
                 guard stillCurrent() else { continue }
                 let terminal = GatewayReadinessTerminal.externalReady(
                     instance: current, startingPID: listener.pid, snapshot: decodeHealthSnapshot(from: data),
                     server: ExternalGatewayServer(connection: connection, lease: lease))
-                if await self.publishGatewayReadinessTerminal(
+                published = await self.publishGatewayReadinessTerminal(
                     terminal, context: context, snapshotIsEligible: stillCurrent)
-                {
-                    if self.pendingExternalSnapshot?.receipt == receipt { self.pendingExternalSnapshot = nil }
-                    return
-                }
+                if published { return }
                 // Retry publication only for evidence delivered during validation; never re-probe.
                 if stillCurrent() { return }
             }
@@ -1033,17 +1104,23 @@ final class GatewayProcessManager {
         startGeneration: UInt64) async -> Bool
     {
         let port = requestedPort ?? GatewayEnvironment.gatewayPort()
-        let instance = await PortGuardian.shared.describe(port: port)
-        guard self.isCurrentGatewayStart(startGeneration) else { return true }
+        let mayAttach = {
+            self.isCurrentGatewayStart(startGeneration) &&
+                !self.pendingSnapshotOwnsAttachment(port: port, generation: startGeneration)
+        }
+        guard mayAttach() else { return true }
+        let instance = await self.readinessListenerDescriptor(port)
+        guard mayAttach() else { return true }
         let hasListener = instance != nil
         if hasListener,
            await !(self.profileOwnsGateway(
                instance,
                port: port,
-               startGeneration: startGeneration))
+               startGeneration: startGeneration, ifEligible: mayAttach))
         {
             return true
         }
+        guard mayAttach() else { return true }
 
         let context = self.gatewayReadinessContext(
             purpose: .attach,
@@ -1054,11 +1131,11 @@ final class GatewayProcessManager {
             context: context,
             deadlinePolicy: .fixed(timeout: hasListener ? 6.5 : 2),
             clock: self.readinessClock)
-        if !hasListener, case .failed = terminal {
+        guard mayAttach() else { return true }
+        if !hasListener, case .failed = terminal, self.externalRecovery?.port != port {
             guard self.isCurrentGatewayReadiness(context) else { return true }
             self.existingGatewayDetails = nil
-            // A listener that disappeared during passive reattachment is still its external owner's to restart.
-            if self.externalRecovery?.port != port { self.gatewayOwnership = nil }
+            self.gatewayOwnership = nil
             return false
         }
         return await self.finishExistingGatewayAttachment(terminal, context: context, hasListener: hasListener)
@@ -1071,6 +1148,7 @@ final class GatewayProcessManager {
         if !published, case .externalReady = terminal {
             // The external server answered even if the initial listener lookup missed it. Never start a competitor.
             if self.status == .starting, self.isCurrentGatewayReadiness(context),
+               !self.pendingSnapshotOwnsAttachment(port: context.port, generation: context.generation),
                !context.launchAgentInstalled, self.launchAgentInstallGeneration != context.generation,
                self.allowsExternalGatewayAttachment(on: context.port)
             {
@@ -1079,7 +1157,8 @@ final class GatewayProcessManager {
             }
             return true
         }
-        return hasListener || published || !self.isCurrentGatewayStart(context.generation)
+        return hasListener || published || self.externalRecovery?.port == context.port ||
+            !self.isCurrentGatewayStart(context.generation)
     }
 
     private func profileOwnsGateway(
@@ -1278,6 +1357,10 @@ extension GatewayProcessManager {
         // Slow cold starts receive their whole budget. A disappearing or replaced process may
         // cost the remaining wait; ownership is still checked before publishing or repairing.
         let deadline = startedAt.advanced(by: .seconds(timeout))
+        let auditedServer = self.externalServerForAudit(context)
+        let isEligible = {
+            self.genericReadinessIsEligible(context, auditedServer: auditedServer)
+        }
         let bindExternalServer = (context.purpose == .attach || context.purpose == .audit) &&
             !context.migrationDrain && !context.launchAgentInstalled &&
             self.launchAgentInstallGeneration != context.generation && !self.hasAppHostedGateway &&
@@ -1287,32 +1370,46 @@ extension GatewayProcessManager {
         var responsiveStartupProgressObserved = false
         var latestProbeError: Error?
         while clock.now < deadline {
-            guard self.isCurrentGatewayReadiness(context) else { return .superseded }
+            guard isEligible() else { return .superseded }
             do {
                 let remaining = clock.now.duration(to: deadline).components
                 let remainingMs = max(1, Double(remaining.seconds) * 1000 + Double(remaining.attoseconds) / 1e15)
-                let connection = await self.connection
+                let connection = if let auditedServer {
+                    auditedServer.connection
+                } else {
+                    await self.connection
+                }
+                guard isEligible() else { return .superseded }
                 let (data, server) = try await self.probeGatewayHealth(
                     connection: connection, timeoutMs: min(1500, remainingMs), clock: clock,
-                    bindExternalServer: bindExternalServer)
-                if let previous = self.externalServerForAudit(context), previous.connection !== connection {
-                    return .superseded
-                }
-                guard self.isCurrentGatewayReadiness(context) else { return .superseded }
-                let instance = await PortGuardian.shared.describe(port: context.port)
-                guard self.isCurrentGatewayReadiness(context) else { return .superseded }
+                    externalContext: bindExternalServer || auditedServer != nil ? context : nil,
+                    auditedServer: auditedServer)
+                guard isEligible() else { return .superseded }
+                let instance = await self.readinessListenerDescriptor(context.port)
+                guard isEligible() else { return .superseded }
                 let snapshot = decodeHealthSnapshot(from: data)
+                if let auditedServer {
+                    return .auditedReady(
+                        instance: instance, startingPID: context.readinessPID, snapshot: snapshot, server: auditedServer)
+                }
                 if let server {
                     return .externalReady(
                         instance: instance, startingPID: context.readinessPID, snapshot: snapshot, server: server)
                 }
                 return .ready(instance: instance, startingPID: context.readinessPID, snapshot: snapshot)
             } catch {
-                guard self.isCurrentGatewayReadiness(context) else { return .superseded }
+                guard isEligible() else { return .superseded }
+                if auditedServer != nil, self.probeFailureIsCancellation(error) { return .superseded }
                 latestProbeError = error
+                if context.purpose == .attach, self.externalRecovery?.port == context.port,
+                   self.externalRecovery?.origin != nil, self.externalRecovery?.server == nil
+                {
+                    // A responder is known. Wait for its hello or a user retry, not another startup probe.
+                    return await self.gatewayProbeFailureTerminal(error, context: context, auditedServer: auditedServer)
+                }
                 switch self.probeFailureDisposition(error) {
                 case .fail:
-                    return await self.gatewayProbeFailureTerminal(error, context: context)
+                    return await self.gatewayProbeFailureTerminal(error, context: context, auditedServer: auditedServer)
                 case .retryWithRepair:
                     latestRetryDisposition = .retryWithRepair
                 case .retryWithoutRepair:
@@ -1331,6 +1428,7 @@ extension GatewayProcessManager {
 
         return await self.gatewayReadinessTimeout(
             context: context,
+            auditedServer: auditedServer,
             policy: deadlinePolicy,
             latestDisposition: latestRetryDisposition,
             latestError: latestProbeError,
@@ -1339,14 +1437,15 @@ extension GatewayProcessManager {
 
     private func gatewayReadinessTimeout(
         context: GatewayReadinessContext,
+        auditedServer: ExternalGatewayServer?,
         policy: GatewayReadinessDeadlinePolicy,
         latestDisposition: GatewayProbeFailureDisposition?,
         latestError: Error?,
         responsiveStartupProgressObserved: Bool) async -> GatewayReadinessTerminal
     {
-        guard self.isCurrentGatewayReadiness(context) else { return .superseded }
+        guard self.genericReadinessIsEligible(context, auditedServer: auditedServer) else { return .superseded }
         if case .attach = context.purpose, let latestError {
-            return await self.gatewayProbeFailureTerminal(latestError, context: context)
+            return await self.gatewayProbeFailureTerminal(latestError, context: context, auditedServer: auditedServer)
         }
         let migration = if case .startup = policy {
             true
@@ -1360,7 +1459,7 @@ extension GatewayProcessManager {
                 ?? .deadlineWithoutRepairEvidence
         }
         guard latestDisposition == .retryWithRepair else {
-            return migration ? .failed(fallbackFailure) : .superseded
+            return migration ? .failed(fallbackFailure, auditedServer: auditedServer) : .superseded
         }
         let failure: GatewayReadinessFailure? = if migration || context.readinessCandidate != nil {
             await self.resolveLaunchAgentReadinessFailure(
@@ -1370,22 +1469,24 @@ extension GatewayProcessManager {
         } else {
             context.readinessFailure.map(GatewayReadinessFailure.timeoutWithRepairEvidence)
         }
-        guard self.isCurrentGatewayReadiness(context) else { return .superseded }
+        guard self.genericReadinessIsEligible(context, auditedServer: auditedServer) else { return .superseded }
         guard let failure else {
-            return migration ? .failed(fallbackFailure) : .superseded
+            return migration ? .failed(fallbackFailure, auditedServer: auditedServer) : .superseded
         }
-        return .failed(failure)
+        return .failed(failure, auditedServer: auditedServer)
     }
 
     private func gatewayProbeFailureTerminal(
         _ error: Error,
-        context: GatewayReadinessContext) async -> GatewayReadinessTerminal
+        context: GatewayReadinessContext,
+        auditedServer: ExternalGatewayServer?) async -> GatewayReadinessTerminal
     {
-        let instance = await PortGuardian.shared.describe(port: context.port)
-        guard self.isCurrentGatewayReadiness(context) else { return .superseded }
+        guard self.genericReadinessIsEligible(context, auditedServer: auditedServer) else { return .superseded }
+        let instance = await self.readinessListenerDescriptor(context.port)
+        guard self.genericReadinessIsEligible(context, auditedServer: auditedServer) else { return .superseded }
         let reason = self.describeAttachFailure(error, port: context.port, instance: instance)
         if case .attach = context.purpose { return .failed(.attachProbe(reason)) }
-        return .failed(.responsiveProbe(reason))
+        return .failed(.responsiveProbe(reason), auditedServer: auditedServer)
     }
 
     private func probeFailureDisposition(_ error: Error) -> GatewayProbeFailureDisposition {
@@ -1518,14 +1619,28 @@ extension GatewayProcessManager {
         context: GatewayReadinessContext,
         snapshotIsEligible: (() -> Bool)? = nil) async -> Bool
     {
-        let ifEligible = snapshotIsEligible ?? { true }
+        let auditedServer: ExternalGatewayServer? = switch terminal {
+        case let .auditedReady(_, _, _, server): server
+        // A direct failure (e.g. from a caller with its own evidence) still has to match the current owner.
+        case let .failed(_, server): server ?? self.externalServerForAudit(context)
+        default: nil
+        }
+        let ifEligible = {
+            if let snapshotIsEligible {
+                return self.isCurrentGatewayReadiness(context) && snapshotIsEligible()
+            }
+            return self.genericReadinessIsEligible(context, auditedServer: auditedServer)
+        }
+        guard ifEligible() else { return false }
         // Fixed audits without fresh endpoint evidence return `.superseded`, so a terminal failure
         // from this generation is replaced only by a later result carrying endpoint evidence.
         switch terminal {
-        case let .ready(instance, startingPID, snapshot), let .externalReady(instance, startingPID, snapshot, _):
-            let verified: ExternalGatewayServer? = if case let .externalReady(_, _, _, server) = terminal {
-                server
-            } else { nil }
+        case let .ready(instance, startingPID, snapshot), let .externalReady(instance, startingPID, snapshot, _),
+             let .auditedReady(instance, startingPID, snapshot, _):
+            let verified: ExternalGatewayServer? = switch terminal {
+            case let .externalReady(_, _, _, server), let .auditedReady(_, _, _, server): server
+            default: nil
+            }
             let readyIsEligible = {
                 guard ifEligible() else { return false }
                 if let server = verified {
@@ -1589,8 +1704,13 @@ extension GatewayProcessManager {
             // displayed status (including to failed) without making this process ours to launch.
             if self.gatewayHosting == .app, !self.hasAppHostedGateway, self.gatewayOwnership?.installation == .external
             {
-                let previous = self.externalRecovery?.port == context.port ? self.externalRecovery?.server : nil
-                self.externalRecovery = ExternalGatewayRecovery(port: context.port, server: verified ?? previous)
+                let previous = self.externalRecovery?.port == context.port ? self.externalRecovery : nil
+                self.externalRecovery = ExternalGatewayRecovery(
+                    port: context.port,
+                    origin: previous?.origin ?? verified.map {
+                        ExternalGatewayOrigin(connection: $0.connection, route: $0.lease.route)
+                    },
+                    server: verified ?? previous?.server)
             } else {
                 self.externalRecovery = nil
             }
@@ -1606,6 +1726,9 @@ extension GatewayProcessManager {
             // Snapshot reconciliation already verified the current socket; a PID change must not tear it down.
             if snapshotIsEligible == nil {
                 self.refreshControlChannelIfNeeded(reason: refreshReason, force: replaced)
+            } else {
+                // Consume this revision in the same main-actor turn as its publication.
+                self.pendingExternalSnapshot = nil
             }
             self.lastObservedGatewayPID = instance?.pid ?? self.lastObservedGatewayPID
             self.clearCompletedLaunchAgentInstall(generation: context.generation)
@@ -1613,8 +1736,9 @@ extension GatewayProcessManager {
             if let pid = instance?.pid { self.childSupervisor.markHealthy(pid: pid) }
             return true
 
-        case let .failed(terminalFailure):
-            let instance = await PortGuardian.shared.describe(port: context.port)
+        case let .failed(terminalFailure, _):
+            let instance = await self.readinessListenerDescriptor(context.port)
+            guard ifEligible() else { return false }
             // Ownership only matters when something is listening. With no listener, a named
             // profile's startup failure is its own; reporting a port conflict would hide it.
             let publishable = if instance == nil {
@@ -1684,66 +1808,157 @@ extension GatewayProcessManager {
             startGeneration: context.generation,
             ifEligible: ifEligible)
         else { return false }
-        return self.isCurrentGatewayReadiness(context)
+        return self.isCurrentGatewayReadiness(context) && ifEligible()
+    }
+
+    private func genericReadinessIsEligible(
+        _ context: GatewayReadinessContext, auditedServer: ExternalGatewayServer?) -> Bool
+    {
+        guard self.isCurrentGatewayReadiness(context) else { return false }
+        guard !context.migrationDrain, context.purpose == .attach || context.purpose == .audit,
+              !context.launchAgentInstalled, self.launchAgentInstallGeneration != context.generation
+        else { return auditedServer == nil }
+        if self.pendingSnapshotOwnsAttachment(port: context.port, generation: context.generation) { return false }
+        guard let auditedServer else { return true }
+        guard let owner = self.externalServerForAudit(context), owner.connection === auditedServer.connection,
+              owner.lease == auditedServer.lease, self.externalRecovery?.port == context.port,
+              auditedServer.lease.route.url.port == context.port, self.isLocalExternalConnection(owner.connection),
+              self.allowsExternalGatewayAttachment(on: context.port)
+        else { return false }
+        return owner.connection.serverLeaseMatchesCurrentState(owner.lease)
     }
 
     private func externalServerForAudit(_ context: GatewayReadinessContext) -> ExternalGatewayServer? {
-        guard context.purpose == .audit, let server = self.externalRecovery?.server,
+        guard context.purpose == .audit, !context.migrationDrain, let server = self.externalRecovery?.server,
               !context.launchAgentInstalled, self.launchAgentInstallGeneration != context.generation,
               self.gatewayHosting == .app, !self.hasAppHostedGateway
         else { return nil }
         return server
     }
 
+    /// Record a decoded reply immediately, on the main actor, before looking up a lease, PID or service owner.
+    /// A timeout or retirement during those later checks cannot turn this into permission to launch.
+    private func retainExternalResponder(
+        _ data: Data, origin: ExternalGatewayOrigin, context: GatewayReadinessContext) throws
+    {
+        guard let reply = GatewayHealthReadiness.externalResponse(data) else { throw GatewayHealthStartupPending() }
+        guard self.genericReadinessIsEligible(context, auditedServer: nil),
+              self.isLocalExternalConnection(origin.connection),
+              origin.route.url.port == context.port, self.allowsExternalGatewayAttachment(on: context.port),
+              !context.launchAgentInstalled, self.launchAgentInstallGeneration != context.generation,
+              self.installation(for: context.port, whenMissing: .external) == .external
+        else { throw CancellationError() }
+        if let retained = self.externalRecovery?.origin {
+            guard retained == origin else { throw CancellationError() }
+        } else {
+            self.externalRecovery = ExternalGatewayRecovery(port: context.port, origin: origin, server: nil)
+            if let receipt = self.pendingExternalSnapshot?.receipt, receipt.generation == context.generation,
+               origin.connection.serverLeaseMatchesCurrentState(receipt.lease, on: origin.route)
+            {
+                // Rendezvous with a hello delivered during preflight. No second hello or generic recovery required.
+                self.reconcileExternalGateway(receipt, connection: origin.connection, health: nil)
+            } else {
+                // A provisional hello on another route cannot own attachment; the responder still prevents launch.
+                self.pendingExternalSnapshot = nil
+            }
+        }
+        guard reply.isReady else { throw GatewayHealthStartupPending() }
+    }
+
+    private func probeExternalGatewayHealth(
+        connection: GatewayConnection, context: GatewayReadinessContext, auditedServer: ExternalGatewayServer?)
+        async throws -> (Data, ExternalGatewayServer?)
+    {
+        guard self.genericReadinessIsEligible(context, auditedServer: auditedServer) else { throw CancellationError() }
+        let method = GatewayConnection.Method.health.rawValue
+        if let auditedServer {
+            // The lease-bound request validates the configured route and physical socket before and after dispatch.
+            // Never preflight, reconnect, or capture a replacement lease for an audit.
+            let data: Data
+            do {
+                data = try await auditedServer.connection.request(
+                    method: method, params: nil, timeoutMs: 0, ifCurrentServerLease: auditedServer.lease)
+            } catch OpenClawChatTransportSendError.notDispatched {
+                throw CancellationError()
+            }
+            guard self.genericReadinessIsEligible(context, auditedServer: auditedServer) else {
+                throw CancellationError()
+            }
+            guard GatewayHealthReadiness.externalResponse(data)?.isReady == true else {
+                throw GatewayHealthStartupPending()
+            }
+            return (data, auditedServer)
+        }
+        let origin: ExternalGatewayOrigin
+        if let retained = self.externalRecovery?.origin {
+            guard retained.connection === connection else { throw CancellationError() }
+            origin = retained
+        } else {
+            let route = try await connection.captureRequiredRoute()
+            origin = ExternalGatewayOrigin(connection: connection, route: route)
+        }
+        let isEligible = {
+            self.genericReadinessIsEligible(context, auditedServer: nil) && self.isLocalExternalConnection(connection) &&
+                self.allowsExternalGatewayAttachment(on: context.port)
+        }
+        guard isEligible(), origin.route.url.port == context.port else { throw CancellationError() }
+        let lease: GatewayConnection.ServerLease
+        if let connected = await connection.captureServerLease() {
+            lease = connected
+        } else {
+            guard isEligible() else { throw CancellationError() }
+            let preflight: Data
+            do {
+                preflight = try await connection.request(
+                    method: method, params: nil, timeoutMs: 0, ifCurrentRoute: origin.route)
+            } catch is GatewayTLSValidationError {
+                guard isEligible() else { throw CancellationError() }
+                // Only native learned-pin renewal may retry this typed pre-dispatch failure. Do not adopt
+                // its result if renewal replaced the original route; the next startup probe captures it afresh.
+                preflight = try await connection.request(
+                    method: method, params: nil, timeoutMs: 0, retryTransportFailures: false, preflightRoute: origin.route)
+                guard await connection.isCurrentRoute(origin.route) else { throw CancellationError() }
+            }
+            try self.retainExternalResponder(preflight, origin: origin, context: context)
+            guard isEligible(), let connected = await connection.captureServerLease() else { throw CancellationError() }
+            lease = connected
+        }
+        guard isEligible(), connection.serverLeaseMatchesCurrentState(lease, on: origin.route) else {
+            throw CancellationError()
+        }
+        do {
+            let data = try await connection.request(
+                method: method, params: nil, timeoutMs: 0, ifCurrentServerLease: lease)
+            try self.retainExternalResponder(data, origin: origin, context: context)
+            return (data, ExternalGatewayServer(connection: connection, lease: lease))
+        } catch OpenClawChatTransportSendError.notDispatched {
+            throw CancellationError()
+        }
+    }
+
     private func probeGatewayHealth<C: Clock>(
-        connection: GatewayConnection, timeoutMs: Double, clock: C, bindExternalServer: Bool)
+        connection: GatewayConnection, timeoutMs: Double, clock: C, externalContext: GatewayReadinessContext?,
+        auditedServer: ExternalGatewayServer?)
         async throws -> (Data, ExternalGatewayServer?) where C.Duration == Duration
     {
-        // Startup readiness owns retry cadence and deadline; boot-time refusals must not delay a ready Gateway.
-        await connection.clearConnectFailureBackoff()
-        // Startup owns recovery and its monotonic deadline. A normal request can recursively
-        // start the Gateway and spend several 30-second connect retries before its RPC timer begins.
-        // Disable the inner RPC timer so it cannot race the owner's typed probe timeout.
-        let (data, server): (Data, ExternalGatewayServer?) = try await AsyncTimeout.withTimeout(
+        // Startup owns backoff, retry cadence and the sole RPC deadline.
+        if auditedServer == nil { await connection.clearConnectFailureBackoff() }
+        return try await AsyncTimeout.withTimeout(
             seconds: max(0.001, timeoutMs / 1000),
             clock: clock,
             onTimeout: { GatewayHealthProbeTimeout(timeoutMs: timeoutMs) },
             operation: {
-                let method = GatewayConnection.Method.health.rawValue
-                func probe() async throws -> Data {
-                    try await connection.request(
-                        method: method, params: nil, timeoutMs: 0, retryTransportFailures: false)
+                if let externalContext {
+                    return try await self.probeExternalGatewayHealth(
+                        connection: connection, context: externalContext, auditedServer: auditedServer)
                 }
-                guard bindExternalServer else { return (try await probe(), nil) }
-                let lease: GatewayConnection.ServerLease
-                if let connected = await connection.captureServerLease() {
-                    lease = connected
-                } else {
-                    // Connect with ordinary startup/TLS failure handling, never recursive transport recovery.
-                    // The preflight cannot attest a socket; only the subsequent lease-bound read can.
-                    let preflight = try await probe()
-                    guard (try? JSONDecoder().decode(GatewayHealthReadiness.self, from: preflight))?.isReady == true
-                    else {
-                        throw GatewayHealthStartupPending()
-                    }
-                    guard let connected = await connection.captureServerLease() else { throw CancellationError() }
-                    lease = connected
-                }
-                do {
-                    let data = try await connection.request(
-                        method: method, params: nil, timeoutMs: 0, ifCurrentServerLease: lease)
-                    return (data, ExternalGatewayServer(connection: connection, lease: lease))
-                } catch OpenClawChatTransportSendError.notDispatched {
-                    // A socket replaced before dispatch is stale work, not a permanent attach failure.
-                    throw CancellationError()
-                }
+                let data = try await connection.request(
+                    method: GatewayConnection.Method.health.rawValue, params: nil, timeoutMs: 0,
+                    retryTransportFailures: false)
+                let readiness = try? JSONDecoder().decode(GatewayHealthReadiness.self, from: data)
+                if readiness?.coreReady == false { throw GatewayHealthStartupPending() }
+                return (data, nil)
             })
-        // Keep older payloads compatible. An explicitly unsuccessful reply cannot attest an external server.
-        let readiness = try? JSONDecoder().decode(GatewayHealthReadiness.self, from: data)
-        if readiness?.coreReady == false || (server != nil && readiness?.isReady != true) {
-            throw GatewayHealthStartupPending()
-        }
-        return (data, server)
     }
 
     func clearLog() {

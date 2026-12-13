@@ -924,6 +924,13 @@ extension GatewayConnection {
         self.publicationIsCurrent(lease, connected: true)
     }
 
+    nonisolated func serverLeaseMatchesCurrentState(_ lease: ServerLease, on route: Route) -> Bool {
+        lease.route.generation == route.generation &&
+            lease.route.authority == route.authority &&
+            lease.route.url == route.url &&
+            self.serverLeaseMatchesCurrentState(lease)
+    }
+
     /// Durable intents survive socket reconnects, but not configured-client retirement.
     /// Reads and ephemeral approvals still require the exact connected server lease.
     nonisolated func serverLeaseMatchesCurrentRoute(_ lease: ServerLease) -> Bool {
