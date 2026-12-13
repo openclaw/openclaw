@@ -18,6 +18,13 @@ beforeEach(() => {
   key = `goal-priority-${++sequence}`;
 });
 const settings = createQueueSettings({ mode: "followup", cap: 1, dropPolicy: "new" });
+const createPlan = () =>
+  createRun({
+    prompt: "Check the plan",
+    messageId: "plan-nudge",
+    planFollowup: { sessionId: "sess" },
+  });
+const createUser = () => createRun({ prompt: "New user instruction", messageId: "user-1" });
 const createGoal = () =>
   createRun({
     prompt: "Advance",
@@ -38,7 +45,7 @@ it.each(["new", "old", "summarize"] as const)(
     goal.turnAdoptionLifecycle = { onAdopted: () => {}, onSettled };
     const policy = { ...settings, dropPolicy };
     expect(enqueue(goal, policy)).toBe(true);
-    const user = createRun({ prompt: "New user instruction", messageId: "user-1" });
+    const user = createUser();
     expect(enqueue(user, policy)).toBe(true);
     const queue = getExistingFollowupQueue(key);
     expect([queue?.items, queue?.droppedCount]).toEqual([[user], 0]);
@@ -48,7 +55,7 @@ it.each(["new", "old", "summarize"] as const)(
 it("wakes the Goal queue with the incoming user's callback", async ({ signal }) => {
   vi.useFakeTimers();
   const goal = createGoal();
-  const user = createRun({ prompt: "New user instruction", messageId: "user-1" });
+  const user = createUser();
   const deliverGoal = vi.fn(async () => {});
   const deliverUser = vi.fn(async () => {});
   expect(
@@ -101,25 +108,15 @@ it("deduplicates a source retry without displacing goal work", () => {
 });
 it("lets user input displace a queued plan follow-up, but not automatic work displace another", () => {
   const policy = { ...settings, cap: 2 };
-  const plan = createRun({
-    prompt: "Check the plan",
-    messageId: "plan-nudge",
-    planFollowup: { sessionId: "sess" },
-  });
+  const plan = createPlan();
   const goal = createGoal();
   expect(enqueue(plan, policy)).toBe(true);
   expect(enqueue(goal, policy)).toBe(true);
   expect(getExistingFollowupQueue(key)?.items).toEqual([plan, goal]);
-  const user = createRun({ prompt: "New user instruction", messageId: "user-1" });
+  const user = createUser();
   expect(enqueue(user, policy)).toBe(true);
   expect(getExistingFollowupQueue(key)?.items).toEqual([user]);
 });
-const createPlan = () =>
-  createRun({
-    prompt: "Check the plan",
-    messageId: "plan-nudge",
-    planFollowup: { sessionId: "sess" },
-  });
 async function runClaimed(run: FollowupRun) {
   enqueue(run);
   const claim = await claimSessionControllerInput(run);

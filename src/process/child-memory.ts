@@ -2,42 +2,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile as readFileCallback, readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import os from "node:os";
-import { promisify } from "node:util";
-import { parseNodeReleaseVersion } from "../../node-version.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readCgroupV2MemoryLimits } from "../infra/host-memory.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { readSmallKernelFile, supportsKernelReadBuffer } from "./small-kernel-file.js";
 
 const rssField = Buffer.from("\nVmRSS:");
 const swapField = Buffer.from("\nVmSwap:");
 const pssField = Buffer.from("\nPss:");
 const swapPssField = Buffer.from("\nSwapPss:");
-
-const nodeVersion = parseNodeReleaseVersion(process.versions.node);
-const reuseReadBuffer =
-  !process.versions.bun &&
-  nodeVersion &&
-  ((nodeVersion.major === 24 && nodeVersion.minor >= 19) ||
-    (nodeVersion.major === 26 && nodeVersion.minor >= 4 && nodeVersion.minor < 8));
-const nativeReadFile: (file: string) => Promise<Buffer> = promisify(readFileCallback);
-const readKernelFile: (file: string) => Promise<Buffer> = reuseReadBuffer
-  ? readSmallKernelFile
-  : nativeReadFile;
-
-function readSmallKernelFile(file: string): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    readFileCallback(file, { buffer: Buffer.allocUnsafe(4096) }, (error, content) => {
-      if (hasErrnoCode(error, "ERR_INVALID_ARG_VALUE")) {
-        nativeReadFile(file).then(resolve, reject);
-      } else if (error) {
-        reject(error);
-      } else {
-        resolve(content);
-      }
-    });
-  });
-}
 
 function readStatusNumber(buffer: Buffer, field: Buffer): number {
   const start = buffer.indexOf(field);
@@ -155,7 +129,7 @@ function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Prom
 
 async function readMemory(pid: number): Promise<HostExecMemoryUsage> {
   try {
-    const rollup = await readKernelFile(`/proc/${pid}/smaps_rollup`);
+    const rollup = await readSmallKernelFile(`/proc/${pid}/smaps_rollup`);
     if (rollup.includes(pssField)) {
       return {
         memoryBytes: readStatusNumber(rollup, pssField) * 1024,
@@ -163,7 +137,7 @@ async function readMemory(pid: number): Promise<HostExecMemoryUsage> {
       };
     }
   } catch {}
-  const status = await readKernelFile(`/proc/${pid}/status`);
+  const status = await readSmallKernelFile(`/proc/${pid}/status`);
   return {
     memoryBytes: readStatusNumber(status, rssField) * 1024,
     swapBytes: readStatusNumber(status, swapField) * 1024,
@@ -172,8 +146,8 @@ async function readMemory(pid: number): Promise<HostExecMemoryUsage> {
 
 export async function readCgroupMemoryUsage(directory: string): Promise<HostExecMemoryUsage> {
   const [memory, swap] = await Promise.all([
-    readKernelFile(`${directory}/memory.current`),
-    readKernelFile(`${directory}/memory.swap.current`),
+    readSmallKernelFile(`${directory}/memory.current`),
+    readSmallKernelFile(`${directory}/memory.swap.current`),
   ]);
   const memoryBytes = Number(memory.toString().trim());
   const swapBytes = Number(swap.toString().trim());
@@ -191,7 +165,7 @@ export async function readCgroupMemoryUsage(directory: string): Promise<HostExec
 async function readChildren(pid: number): Promise<number[]> {
   const taskDirectory = `/proc/${pid}/task`;
   const tids = await readdir(taskDirectory);
-  const options = reuseReadBuffer ? { buffer: Buffer.allocUnsafe(4096) } : undefined;
+  const options = supportsKernelReadBuffer ? { buffer: Buffer.allocUnsafe(4096) } : undefined;
   const pids: number[] = [];
   return new Promise((resolve, reject) => {
     let index = 0;
