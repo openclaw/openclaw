@@ -5,11 +5,6 @@ import { GatewayClient } from "openclaw/plugin-sdk/gateway-runtime";
 import { acquireTestPortBlock, stopChildProcess, withServer } from "openclaw/plugin-sdk/test-env";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, it, onTestFinished, vi } from "vitest";
-import {
-  OLLAMA_PULL_CANCEL_METHOD,
-  OLLAMA_PULL_PROGRESS_EVENT,
-  OLLAMA_PULL_START_METHOD,
-} from "./pull-gateway.js";
 
 const STARTUP_TIMEOUT_MS = 60_000;
 // The disconnect must stop the download well inside this bound.
@@ -169,7 +164,7 @@ it.each(CASES)(
           const requester = await vi.waitFor(
             () =>
               connect((event) => {
-                if (event.event === OLLAMA_PULL_PROGRESS_EVENT) {
+                if (event.event === "plugin.ollama.pull.progress") {
                   firstProgress.resolve();
                 }
               }),
@@ -177,12 +172,12 @@ it.each(CASES)(
           );
           // The handshake can finish before plugin methods register; cancel is a harmless probe.
           await vi.waitFor(
-            () => requester.request(OLLAMA_PULL_CANCEL_METHOD, { pullId: "readiness-probe" }),
+            () => requester.request("ollama.pull.cancel", { pullId: "readiness-probe" }),
             { timeout: STARTUP_TIMEOUT_MS, interval: 250 },
           );
 
           const started = requester
-            .request(OLLAMA_PULL_START_METHOD, { pullId: PULL_ID, provider, model })
+            .request("ollama.pull.start", { pullId: PULL_ID, provider, model })
             .catch(() => undefined);
           await firstProgress.promise;
           expect(pulls).toBe(1);
@@ -192,7 +187,7 @@ it.each(CASES)(
             await requester.stopAndWait({ timeoutMs: 1_000 });
             await started;
           } else {
-            await requester.request(OLLAMA_PULL_CANCEL_METHOD, { pullId: PULL_ID });
+            await requester.request("ollama.pull.cancel", { pullId: PULL_ID });
             expect(await started).toMatchObject({ outcome: "detached", provider, model });
           }
 
@@ -209,7 +204,7 @@ it.each(CASES)(
           finishNext = true;
           const next = await connect();
           const outcome = await vi.waitFor(
-            () => next.request(OLLAMA_PULL_START_METHOD, { pullId: PULL_ID, provider, model }),
+            () => next.request("ollama.pull.start", { pullId: PULL_ID, provider, model }),
             { timeout: DISCONNECT_BOUND_MS, interval: 100 },
           );
           expect(outcome).toMatchObject({ outcome: "succeeded", provider });
