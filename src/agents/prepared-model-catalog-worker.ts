@@ -629,6 +629,7 @@ export function createPreparedModelCatalogWorker(
             progress = next;
           },
           onRequest: async (payload, { signal }) => {
+            // SAFETY: The catalog worker is the sole producer on this private task channel.
             const hostRequest = payload as PreparedModelCatalogHostRequest;
             if (hostRequest?.kind === "source-admission") {
               signal.throwIfAborted();
