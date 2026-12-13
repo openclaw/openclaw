@@ -21,6 +21,7 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import { memoryImportDates } from "./memory-import-dates.js";
 import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
@@ -404,6 +405,7 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
+            let verified = false;
             if (finishing && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
@@ -413,7 +415,7 @@ export function createKnowledgeService(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              await verifyMemoryImportSource(
+              verified = await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
@@ -464,11 +466,13 @@ export function createKnowledgeService(
                 }
                 let counts;
                 if (learning) {
+                  const { items, unresolved } = memoryImportDates(learning, verified);
+                  const batch = { excerpt: learning.excerpt, items };
                   const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
+                    canonical(["memory-import", sourceKey, sha256, batch]),
                   );
                   const saved = await runtime.client.call("remember", access, {
-                    value: { ...learning, attribution: path, requestId },
+                    value: { ...batch, attribution: path, requestId },
                   });
                   if (
                     saved.items.length !== learning.items.length ||
@@ -479,7 +483,11 @@ export function createKnowledgeService(
                     );
                   }
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
-                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                  counts = {
+                    saved: inserted,
+                    alreadyKnown: saved.items.length - inserted,
+                    ...(unresolved ? { unresolvedDate: true as const } : {}),
+                  };
                 }
                 if (finishing.operation === "save") {
                   return { completed: [], ...counts };

@@ -102,6 +102,9 @@ checks.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
+  For new memories, Knowledge keeps the date at the precision the source gives.
+  If the date is unclear, it keeps the passage and leaves the date blank.
+  Importing a note leaves existing memories intact.
 - **Learn from Notion** reads Notion pages, read-only, through the
   [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
   project state in them, updating the people, companies, and projects involved.

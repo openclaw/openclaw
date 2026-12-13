@@ -156,6 +156,61 @@ it("keeps a completion authored alongside the last page pending until a later re
   });
 });
 
+it("dates only the cited event when importing a Memory note", async () => {
+  const closed = "The hotel closed.";
+  const opened = "The hotel opened";
+  const renewal = "The permit was renewed in 2025-06.";
+  const due = "File the report by 2026-12-15.";
+  const excerpt = [closed, `${opened} on March 2, 2022.`, renewal, due].join(" ");
+  const { f, workspace, work, file } = await openImport(excerpt);
+  await f.tool(progress, { operation: "check" });
+  const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
+    work.observe({ completed: [], readPage: page }),
+  );
+  const page = await read.execute("read", { path: file.path });
+  const readReceipt = page.content
+    .find((c) => c.type === "text")
+    ?.text.match(/"readReceipt":"([^"]+)"/)?.[1];
+  const result = {
+    excerpt,
+    items: [
+      { kind: "event", text: closed, occurred_at: "2022-03-02" },
+      { kind: "event", text: opened, occurred_at: "2022-03-02" },
+      { kind: "event", text: renewal, occurred_at: "2025-06" },
+      { kind: "commitment", text: due, due_at: "2026-12-15", occurred_at: "2026-12-15" },
+    ],
+  };
+  const complete = { operation: "complete", file, readReceipt, result };
+  expect(await f.tool(progress, complete)).toMatchObject({ saved: 4, completed: [file.path] });
+  const records = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  const details = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
+  const dates = Object.fromEntries(
+    details.map((r) => [r.body.trim(), [r.occurredAt, r.metadata.due_at]]),
+  );
+  expect(dates).toEqual({
+    [closed]: [undefined, undefined],
+    [opened]: ["2022-03-02", undefined],
+    [renewal]: ["2025-06", undefined],
+    [due]: [undefined, "2026-12-15"],
+  });
+  expect(await f.tool(progress, complete)).toMatchObject({ unchanged: true });
+});
+
+it("keeps the source wording when a Memory import has no usable calendar date", async () => {
+  const text = "The Orchard committee meets at noon.";
+  const { f, file } = await openImport(text);
+  const result = { excerpt: text, items: [{ kind: "event", text, occurred_at: "12:00" }] };
+  expect(await f.tool(progress, { operation: "save", file, result })).toMatchObject({
+    saved: 1,
+    unresolvedDate: true,
+    completed: [],
+  });
+  const [hit] = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  const saved = await f.ui("record_detail", { id: hit.id, includeEvidence: true });
+  expect(saved.record.occurredAt).toBeUndefined();
+  expect(saved.evidence[0]).toMatchObject({ verified: true, excerpt: text });
+});
+
 it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is retried", async () => {
   const fact = "The reference kit is called Copper Wren.";
   const source = `Bench decision: ${fact}`;
