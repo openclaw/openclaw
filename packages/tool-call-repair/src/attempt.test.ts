@@ -14,7 +14,6 @@ const wrappedXml =
   "<tool_call><function=read><parameter=path>proof.txt</parameter></function></tool_call>";
 const react = 'Action: read\nAction Input: {"path":"proof.txt"}';
 const legacy = '[TOOL_CALL]{tool => "read", args => {"path":"proof.txt"}}[/TOOL_CALL]';
-// Byte-for-byte what OpenAI-compatible replay renders for a call it cannot send natively.
 const replayed = '[tool call id=call_read name=read] {"path":"notes.txt"}';
 
 it.each([
@@ -153,7 +152,6 @@ it("names the tool in a replay-notation call", () => {
   expect(detectToolCallShapedText("[tool call id=call_read name=read] done")).toBeNull();
 });
 
-// Each reply shape below took seconds on the former single-regex checks.
 it.each([
   [
     "a wrapper tag followed by blank characters",
