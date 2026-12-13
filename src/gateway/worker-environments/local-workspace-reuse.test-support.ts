@@ -367,10 +367,8 @@ export async function proveWarmWorkspaceReuse(owner: LocalWorkspaceOwner) {
     (await readLocalWorkspaceProjection(owner.worktree.id))?.projection_fingerprints,
   ).not.toBeNull();
   const quiesce = vi.spyOn(quiescence, "quiesceLocalWorkspace");
-  // The first reuse must detect a same-size edit despite the retained initialization identities.
   const source = path.join(first.workspaceDir, "source.txt");
   const before = await fs.stat(source);
-  // An independent writer bypasses command finalization and host-write hooks.
   const background = await runCommandWithTimeout(
     [
       process.execPath,
@@ -429,7 +427,6 @@ export async function proveWarmWorkspaceReuseFailure(
 ) {
   using first = await prepareSandboxCheckpointFixture(owner);
   if (failure === "observation") {
-    // An unchanged inode needs no acceptance; replace it without changing the content.
     const source = path.join(first.workspaceDir, "source.txt");
     await fs.copyFile(source, `${source}.replacement`);
     await fs.rename(`${source}.replacement`, source);
@@ -510,7 +507,6 @@ export async function proveWarmWorkspaceConflictRecovery(owner: LocalWorkspaceOw
   expect((await readLocalWorkspaceProjection(owner.worktree.id))?.pending_ref).toBeNull();
 }
 
-/** Keep native projection/registry custody; gate only the expensive cold-template boundary. */
 export async function proveColdPreparationCapacityIsolation(
   owner: LocalWorkspaceOwner,
   signal: AbortSignal,
@@ -586,7 +582,6 @@ export async function proveColdPreparationCapacityIsolation(
       awaitGateBeforeSettlement(entered.promise, preparing, "Cold preparation never started"),
       signal,
     );
-    // Fail immediately on the old global holder rather than waiting for a test timeout.
     const contend = (scope: string, key: string) =>
       leases.withOpenClawStateLeaseAsync(
         { scope, key, leaseMs: 60_000, waitMs: 0 },

@@ -67,6 +67,24 @@ function automation(id: string, jobId = "daily", source = sessionKey) {
   };
 }
 
+function drawActivity(group: Parameters<typeof view.render>[0], assistantName?: string) {
+  const expanded = new Map<string, boolean>();
+  const draw = () =>
+    view.render(group, {
+      showReasoning: false,
+      showToolCalls: false,
+      agentId: "main",
+      assistantName,
+      isToolMessageExpanded: (id) => expanded.get(id),
+      onToggleToolMessageExpanded: (id, previous) => {
+        expanded.set(id, !previous);
+        draw();
+      },
+    });
+  draw();
+  return { expanded, draw };
+}
+
 describe("session activity", () => {
   it("collapses recorded automation inputs and reveals their exact run from the shared disclosure", () => {
     const input = automation("execution");
@@ -75,19 +93,7 @@ describe("session activity", () => {
     if (group?.kind !== "group") {
       throw new Error("expected automation activity group");
     }
-    const expanded = new Map<string, boolean>();
-    const draw = () =>
-      view.render(group, {
-        showReasoning: false,
-        showToolCalls: false,
-        agentId: "main",
-        isToolMessageExpanded: (id) => expanded.get(id),
-        onToggleToolMessageExpanded: (id, previous) => {
-          expanded.set(id, !previous);
-          draw();
-        },
-      });
-    draw();
+    const { expanded, draw } = drawActivity(group);
     const disclosure = container.querySelector<HTMLDetailsElement>(".chat-session-activity");
     expect(disclosure).not.toBeNull();
     expect(disclosure?.open).toBe(false);
@@ -221,20 +227,7 @@ describe("session activity", () => {
     if (group?.kind !== "group") {
       throw new Error("expected activity group");
     }
-    const expanded = new Map<string, boolean>();
-    const draw = () =>
-      view.render(group, {
-        showReasoning: false,
-        showToolCalls: false,
-        agentId: "main",
-        assistantName: "OpenClaw",
-        isToolMessageExpanded: (id) => expanded.get(id),
-        onToggleToolMessageExpanded: (id, previous) => {
-          expanded.set(id, !previous);
-          draw();
-        },
-      });
-    draw();
+    drawActivity(group, "OpenClaw");
     const disclosures = container.querySelectorAll(".chat-message-disclosure--description");
     expect(disclosures).toHaveLength(2);
     const first = disclosures[0]!;

@@ -1,4 +1,3 @@
-/** Verifies Docker packaging prunes plugin dist artifacts to the supported runtime surface. */
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -202,7 +201,6 @@ describe("pruneDockerPluginDist", () => {
           : {}),
       });
     }
-    // Isolated pnpm installs link plugin-local packages into the shared virtual store.
     const sourceModules = path.join(repoRoot, "extensions", "kept-external", "node_modules");
     const storedPackage = (name: string) =>
       path.join(

@@ -9,7 +9,6 @@ import { createJiti } from "./jiti-factory.js";
 import { createPluginGenerationArtifact } from "./plugin-generation-capture.js";
 import { visitPluginSourceReferences } from "./plugin-source-references.js";
 
-/** Acquire the same literal module inputs as execution, without evaluating plugin code. */
 export function inspectPluginSourceDependencies(
   entries: readonly { rootDir: string; entryFile: string }[],
   dependencyLookupBoundary?: Parameters<typeof createPluginGenerationArtifact>[5],
@@ -26,7 +25,6 @@ export function inspectPluginSourceDependencies(
     }
     seenEntries.add(source);
     const root = fs.realpathSync(entry.rootDir);
-    // This scope grants source acquisition only. No module evaluation or registration runs here.
     const artifact = createPluginGenerationArtifact(
       root,
       source,
@@ -97,7 +95,6 @@ export function inspectPluginSourceDependencies(
                   "ERR_UNSUPPORTED_DIR_IMPORT",
                 ].some((code) => hasNodeErrorCode(error, code))
               ) {
-                // Optional imports can deliberately fall back; execution owns their outcome.
                 unresolved.push({ source: original, specifier });
                 return;
               }
@@ -136,7 +133,6 @@ export function inspectPluginSourceDependencies(
   };
 }
 
-/** Inspect the same source graph the module owner will capture, without evaluating it. */
 export function inspectPluginGenerationSources(
   entries: readonly { pluginId: string; rootDir: string; entryFile?: string }[],
 ) {

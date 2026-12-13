@@ -81,7 +81,6 @@ function inspectStartupHolder(
   return undefined;
 }
 
-/** Retry a refused state read after the managed Gateway releases its startup maintenance. */
 export async function readServiceStartupState<T>(
   read: () => T | Promise<T>,
   action: "start" | "repair",
@@ -91,7 +90,6 @@ export async function readServiceStartupState<T>(
   const readState = async () => {
     const result = await read();
     const snapshot = snapshotOf?.(result);
-    // Plugin validation can retain the refusal on a failed snapshot rather than throw it.
     const cause =
       snapshot && !snapshot.valid && isConfigReadFailure(snapshot)
         ? createConfigReadError(snapshot).cause
@@ -105,7 +103,6 @@ export async function readServiceStartupState<T>(
     return await readState();
   } catch (error) {
     if (isStartupMaintenance(error, action)) {
-      // An admitted read may itself return undefined (no Gateway owner).
       const result = await waitForServiceStartupMaintenance(
         error,
         action,
@@ -120,7 +117,6 @@ export async function readServiceStartupState<T>(
   }
 }
 
-/** Wait for a running Gateway to finish its startup migration before update Doctor begins. */
 export async function waitForServiceRepairState(): Promise<void> {
   try {
     assertStateDatabaseAccessAllowed(resolveOpenClawStateSqlitePath());
@@ -128,7 +124,6 @@ export async function waitForServiceRepairState(): Promise<void> {
     if (error instanceof StateDatabaseOfflineMaintenanceError) {
       await waitForServiceStartupMaintenance(error, "repair");
     }
-    // Other holds and read failures keep the command's normal admission and diagnostics.
   }
 }
 
@@ -198,8 +193,6 @@ async function waitForServiceStartupMaintenance<T extends object>(
             throw error;
           }
         }
-        // Normal validation owns its lifetime once admitted. If this read encounters
-        // the next migration, the original deadline still bounds further waiting.
         const result = await retryRead?.();
         const start =
           action === "start" && attributed ? getGatewayServiceStartContext() : undefined;

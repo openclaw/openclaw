@@ -20,7 +20,6 @@ import {
 } from "./user-profiles-internal.js";
 import { ensureUserProfilesSchema, UserProfileMergeError } from "./user-profiles-schema.js";
 
-/** OCE owns account linking. Native aliases must never acquire or move this identity. */
 export function assertProfilesAreNotDelegated(db: EngineConnection, profileIds: string[]): void {
   const binding = executeSqliteQueryTakeFirstSync(
     db,
@@ -37,7 +36,6 @@ export function assertProfilesAreNotDelegated(db: EngineConnection, profileIds: 
   }
 }
 
-/** The existing profile worker serializes lookup and insert in one SQLite transaction. */
 export function ensureDelegatedUserProfile(
   input: DelegatedUserIdentity,
   options: UserProfileMutationOptions,
@@ -81,8 +79,6 @@ export function ensureDelegatedUserProfile(
           created_at: now,
         }),
       );
-      // A new immutable binding changes no existing alias or account selection.
-      // Publishing an alias change here would revoke its own first HTTP admission.
       options.mutation?.authority(profile.id);
       options.mutation?.publish(profile.id);
       publishUserProfileAuthorityChange(db, profile.id);

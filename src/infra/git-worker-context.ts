@@ -106,8 +106,6 @@ async function requestHost(request: GitWorkerHostRequest): Promise<unknown> {
     (request.type === "git.text" || request.type === "git.buffer") &&
     request.input.options.input instanceof Uint8Array
   ) {
-    // The Git caller may reuse stdin after the command. Copy on the worker,
-    // then move this operation-owned transport buffer without detaching caller data.
     const input = Uint8Array.from(request.input.options.input);
     request.input.options.input = input;
     transfers.push(input.buffer);
@@ -118,7 +116,6 @@ async function requestHost(request: GitWorkerHostRequest): Promise<unknown> {
   });
 }
 
-/** Independent Git reads keep their parallelism inside the pool's serial host channel. */
 async function drainHostRequests(state: GitWorkerContext): Promise<void> {
   try {
     while (state.pending.length > 0) {

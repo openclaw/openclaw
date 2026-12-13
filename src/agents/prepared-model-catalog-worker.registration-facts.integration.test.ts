@@ -97,7 +97,6 @@ module.exports = { id: ${JSON.stringify(setupId)}, register(api) {
     const refreshed = await snapshot.loadFullModelCatalog!({ refresh: true, wait: true });
     expect(refreshed.entries).toContainEqual(expect.objectContaining({ provider: PROVIDER_ID }));
     expect.soft(readObservations().filter((entry) => entry.threadId !== threadId)).toEqual([]);
-    // Setup remains available at its explicit parent-owned preparation boundary.
     const setup = resolvePluginRuntimeLoadContext({
       config: {
         ...fixture.config,
@@ -124,7 +123,6 @@ it.each([false])(
       offsets: [0],
       createListener: () =>
         createServer((request, response) => {
-          // Count rejected requests too: an HTTP 401 does not prove denial before egress.
           requests.push(request.headers.authorization);
           const accepted =
             expectedAuth !== null && request.headers.authorization === `Bearer ${expectedAuth}`;

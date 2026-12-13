@@ -467,12 +467,30 @@ export async function startSessionPlacementInitialTurn(
       error: "Session identity is unavailable. Retry.",
     };
   }
+  // A device folder belongs to the session the Gateway created, not to a refused message.
+  // Reclaim addresses the key, so it runs only for this session confirmed without a folder;
+  // a replacement, a moved placement or an inconclusive read keeps the session.
+  const keepsRefusedPlacement = async () => {
+    if (params.target.kind !== "device") {
+      return false;
+    }
+    try {
+      const session = (await requests.describe({ key: params.key }, { refresh: true, client }))
+        ?.session;
+      return session?.sessionId !== sessionId || Boolean(session.deviceFolder);
+    } catch {
+      return true;
+    }
+  };
   const rejectBeforeDelivery = async (
     error: string,
     status: "send-not-started" | "send-definitive-rejected",
+    refused = false,
   ): Promise<SessionPlacementStartOutcome> => {
     const cleanupError =
-      params.mode === "resend" ? undefined : await reclaimSessionPlacement(client, params);
+      params.mode === "resend" || (refused && (await keepsRefusedPlacement()))
+        ? undefined
+        : await reclaimSessionPlacement(client, params);
     return {
       status,
       messageId,
@@ -534,7 +552,7 @@ export async function startSessionPlacementInitialTurn(
       return rejectBeforeDelivery(formatUiError(error), "send-not-started");
     }
     if (!isAmbiguousDispatchError(error)) {
-      return rejectBeforeDelivery(formatUiError(error), "send-definitive-rejected");
+      return rejectBeforeDelivery(formatUiError(error), "send-definitive-rejected", true);
     }
     return {
       status: "send-rejected",

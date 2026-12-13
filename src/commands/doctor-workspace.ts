@@ -20,11 +20,7 @@ import {
 import { shortenHomePath } from "../utils.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 
-// AGENTS.md is only scanned for a memory-system reference; a small cap prevents
-// a huge file from being buffered just for one regex check.
 const AGENTS_MD_MAX_BYTES = 1024 * 1024;
-// Root memory files are markdown journals; 8 MiB is generous while preventing
-// a runaway file from OOMing the migration path.
 const ROOT_MEMORY_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
 export const MEMORY_SYSTEM_PROMPT = [
@@ -36,7 +32,6 @@ export const MEMORY_SYSTEM_PROMPT = [
   "https://github.com/openclaw/openclaw/commit/7d1fee70e76f2f634f1b41fca927ee663914183a",
 ].join("\n");
 
-/** Returns the workspace git-backup tip when the workspace exists but is not a git repo. */
 export function collectWorkspaceBackupTip(workspaceDir: string): string | null {
   if (!safeStatSync(workspaceDir)?.isDirectory()) {
     return null;
@@ -56,15 +51,11 @@ export async function shouldSuggestMemorySystem(workspaceDir: string): Promise<b
       if (stat.isFile()) {
         return false;
       }
-    } catch {
-      // keep scanning
-    }
+    } catch {}
   }
 
   const agentsPath = path.join(workspaceDir, DEFAULT_AGENTS_FILENAME);
   try {
-    // Workspace instruction files may intentionally be symlinked. Resolve the
-    // final target first, then keep the descriptor-backed read bounded.
     const resolvedAgentsPath = await fs.promises.realpath(agentsPath);
     const { buffer } = await readRegularFile({
       filePath: resolvedAgentsPath,
@@ -77,9 +68,7 @@ export async function shouldSuggestMemorySystem(workspaceDir: string): Promise<b
     ) {
       return false;
     }
-  } catch {
-    // no AGENTS.md or unreadable; treat as missing memory guidance
-  }
+  } catch {}
 
   return true;
 }
@@ -141,13 +130,10 @@ async function moveLegacyRootMemoryFileToArchive(params: {
 }): Promise<string> {
   const repairDir = resolveRootMemoryRepairDir(params.workspaceDir);
   await fs.promises.mkdir(repairDir, { recursive: true });
-  // A later repair must never reuse a directory containing earlier recovery copies.
   const archiveDir = await fs.promises.mkdtemp(
     path.join(repairDir, `${new Date().toISOString().replaceAll(":", "-").replaceAll(".", "-")}-`),
   );
   const archivePath = path.join(archiveDir, LEGACY_ROOT_MEMORY_FILENAME);
-  // Source and repair archive live under one workspace. If a mounted file makes
-  // this cross-device, fail before mutation instead of copying an unbounded file.
   await fs.promises.rename(params.legacyPath, archivePath);
   return archivePath;
 }
@@ -168,7 +154,6 @@ function buildMergedLegacyRootMemorySection(params: {
   ].join("\n");
 }
 
-/** Archives and merges a legacy root memory file into canonical memory. */
 async function migrateLegacyRootMemoryFile(
   workspaceDir: string,
 ): Promise<RootMemoryMigrationResult> {
@@ -203,8 +188,6 @@ async function migrateLegacyRootMemoryFile(
     return buffer.toString("utf-8");
   };
   try {
-    // Reject unsafe inputs, including invalid UTF-8, before the
-    // archive rename. The archived snapshot is read again after the atomic move.
     await Promise.all([
       readMemoryFile(detection.canonicalPath),
       readMemoryFile(detection.legacyPath),
@@ -230,10 +213,6 @@ async function migrateLegacyRootMemoryFile(
     ]);
   } catch (err) {
     const skipped = skippedForReadFailure(err);
-    // The archive is the independent recovery copy. Do not link or copy it
-    // back into the live path: linking lets later in-place writes corrupt the
-    // archive, while copying a concurrently growing file would reintroduce an
-    // unbounded read. A concurrent replacement at legacyPath stays untouched.
     return {
       ...skipped,
       changed: true,
@@ -246,15 +225,11 @@ async function migrateLegacyRootMemoryFile(
       legacyText,
       archivedLegacyPath: shortenHomePath(archivedLegacyPath),
     })}`;
-    // Preserve the canonical bytes independently before publishing the merge.
-    // Keep the atomic writer's unlink/copy fallback disabled to avoid torn writes.
     canonicalBackupPath = path.join(
       path.dirname(archivedLegacyPath),
       `${CANONICAL_ROOT_MEMORY_FILENAME}.pre-merge`,
     );
     await fs.promises.copyFile(detection.canonicalPath, canonicalBackupPath);
-    // Workspace aliases are supported, but the atomic writer needs a real parent
-    // and continues to reject a symlink at the final MEMORY.md path.
     const publicationDir = await fs.promises.realpath(detection.workspaceDir);
     await replaceFileAtomic({
       allowDrvfsRenameRecovery: true,
@@ -309,7 +284,6 @@ export async function noteWorkspaceMemoryHealth(scope: WorkspaceMemoryDoctorScop
   }
 }
 
-/** Prompts to merge legacy root memory into canonical memory when both files exist. */
 export async function maybeRepairWorkspaceMemoryHealth(params: {
   prompter: DoctorPrompter;
   scope: WorkspaceMemoryDoctorScope;

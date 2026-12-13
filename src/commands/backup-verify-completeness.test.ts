@@ -600,7 +600,6 @@ describe("archive PostgreSQL capsule verification", () => {
             fixture.root,
             fixture.archiveRoot,
             "valid",
-            // The checkpointed control image is sealed without the open writer's sidecars.
             [
               anchorPath,
               `${directoryPath}/anchor.sqlite`,
@@ -628,7 +627,6 @@ describe("archive PostgreSQL capsule verification", () => {
         manifest.assets[0]!.archivePath += "/missing";
         await writeJson(archiveManifestPath, manifest);
       } else if (damage === "truncated archive") {
-        // Truncate the compressed stream after a complete, otherwise valid capture.
       } else if (walWriter) {
         walWriter.exec(
           damage === "database WAL"

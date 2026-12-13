@@ -46,7 +46,6 @@ export const runPluginEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] 
     throw new Error("Plugin embedded-agent memory audience must be host-minted.");
   }
   params.abortSignal?.throwIfAborted();
-  // Plugin turns can outlive both the triggering request root and its async work scope.
   return runWithGatewayDetachedWorkContinuation(
     () => runPluginEmbeddedAgentTurn(pluginId, params),
     `plugin:${pluginId}:run-embedded-agent`,
@@ -59,8 +58,6 @@ async function runPluginEmbeddedAgentTurn(
   params: Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0],
 ) {
   const config = params.config ?? getRuntimeConfig();
-  // The child run owns its delegated grant: it binds the child's current incarnation
-  // and close() releases it, so a reset child cannot keep reading memory.
   const delegated = params.memoryAudience
     ? await delegateMemoryAudience(params.memoryAudience, {
         sessionKey: params.sessionKey?.trim() ?? params.sessionTarget?.sessionKey ?? "",
@@ -76,7 +73,6 @@ async function runPluginEmbeddedAgentTurn(
   const decisionOccurrenceId = randomUUID();
   let admittedRunContext: AdmittedRunContext | undefined;
   let preparedRunAdmission: ReturnType<typeof prepareAgentRunAdmission>;
-  // Admission preparation is the last step before close() owns the delegated grant.
   try {
     preparedRunAdmission = prepareAgentRunAdmission({
       cfg: config,
@@ -130,17 +126,12 @@ async function runPluginEmbeddedAgentTurn(
       delegated?.release();
     }
   };
-  // Abort owns authority revocation independently of core completion; the
-  // post-registration check closes the prepare-to-listener race.
   params.abortSignal?.addEventListener("abort", close, { once: true });
   try {
     params.abortSignal?.throwIfAborted();
     const { githubPublicationAvailable: _, ...runParams } = params;
     const onBlockReply = runParams.onBlockReply;
     if (onBlockReply && !runParams.resolveReplyDelivery) {
-      // Shipped block callbacks own normal channel messages, unlike partial
-      // previews. Handoff retains caller custody, not proof of delivery: a
-      // callback can throw after sending. Only its observer can prove no send.
       runParams.onBlockReply = async (payload, context) => {
         const messageIndex =
           context?.assistantMessageIndex ??
@@ -185,7 +176,6 @@ async function runPluginEmbeddedAgentTurn(
     }
     return result;
   } finally {
-    // Accepted terminal writes commit under this admission; abort still closes it immediately.
     try {
       await drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance);
     } finally {

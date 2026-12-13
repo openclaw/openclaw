@@ -435,7 +435,6 @@ describe("cached plugin load failures", () => {
     );
 
     const active = createEmptyPluginRegistry();
-    // Staging preserves the cached generation until a successor commits its retirement.
     stageActivePluginRegistry(active, "existing-registry", "default");
 
     await expect(async () => load({ ...options, throwOnLoadError: true })).rejects.toThrow(
@@ -582,7 +581,6 @@ describe("clearPluginRegistryLoadCache", () => {
       stageActivePluginRegistry(candidate, "candidate", "default");
       expect(cache.get("original")).toBe(original);
       expect(cache.get("candidate")).toBe(candidate);
-      // Reusing a key must not let the old value's retirement evict its successor.
       cache.set("reused-key", original);
       cache.set("reused-key", candidate);
 

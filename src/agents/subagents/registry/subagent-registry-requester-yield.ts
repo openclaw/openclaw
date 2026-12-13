@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { promoteGoalContinuationYield } from "../../../auto-reply/reply/goal-continuation-return.js";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -53,7 +52,6 @@ import {
 } from "./subagent-run-liveness.js";
 import { getSubagentSessionStartedAt } from "./subagent-session-metrics.js";
 
-/** Accepted steering keeps the child's execution and transfers only its requester-turn claim. */
 export async function adoptSubagentRunForRequesterTurnInRuns(params: {
   expected: SubagentRunRecord;
   requesterSessionKey: string;
@@ -132,10 +130,6 @@ export type RequesterInitialTransfer = (params: {
   afterRelease?: (entries: readonly SubagentRunRecord[]) => void;
 }) => Promise<void>;
 
-/**
- * The turn-end transfer is one synchronous transaction over the rows it rereads.
- * Promotions run at publication, before any released child can arm a continuation.
- */
 export async function commitRequesterTransfer(
   params: Parameters<RequesterInitialTransfer>[0],
   options: {
@@ -186,27 +180,15 @@ export async function commitRequesterTransfer(
   params.afterRelease?.(published);
 }
 
-/** A requester child whose completion is still owed to the requester session. */
 export type UnsettledRequesterChild = {
   runId: string;
   childSessionKey: string;
   label?: string;
   startedAt?: number;
-  /**
-   * Running tasks are executing or waiting on their own work; completing tasks
-   * still owe delivery. Paused tasks need an incoming message to continue.
-   */
   state: "running" | "completing" | "paused";
-  /** True when an earlier requester yield already armed a settle wake for this child. */
   wakeArmed: boolean;
 };
 
-/**
- * Lists this requester session's announcing children whose completion has not
- * reached the requester yet, regardless of which requester turn spawned them.
- * Children still bound to `excludeRequesterTurnRunId` belong to that turn's own
- * claim and are omitted, as is the settle-wake cohort already reaching that turn.
- */
 export function listUnsettledRequesterChildrenInRuns(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -219,8 +201,6 @@ export function listUnsettledRequesterChildrenInRuns(params: {
     return [];
   }
   const excludedTurnRunId = params.excludeRequesterTurnRunId?.trim() || undefined;
-  // Select each child session's latest generation before judging eligibility,
-  // so a superseded generation cannot stand in for a killed or collected successor.
   const latestByChildSessionKey = new Map<string, SubagentRunRecord>();
   for (const entry of params.runs.values()) {
     if (
@@ -281,7 +261,33 @@ export function listUnsettledRequesterChildrenInRuns(params: {
   return children.toSorted((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
 }
 
-/** Completion children that a requester turn still claims. */
+export function listAwaitedSubagentSpawningRunIds(params: {
+  requesterSessionKey: string;
+  requesterAgentId: string;
+}): ReadonlySet<string> | undefined {
+  const runIds = new Set<string>();
+  for (const child of listUnsettledRequesterChildrenInRuns({ ...params, runs: subagentRuns })) {
+    const entry = subagentRuns.get(child.runId);
+    if (!entry || subagentRuns.isCompletionAuthorityRetired(entry)) {
+      return undefined;
+    }
+    if (child.state === "paused") {
+      continue;
+    }
+    const wake = entry.requesterSettleWake;
+    const runId =
+      entry.requesterTurnRunId ??
+      (wake?.requesterYieldBatch === true && wake.batchRunIds?.includes(entry.runId)
+        ? wake.requesterRunId
+        : undefined);
+    if (!runId) {
+      return undefined;
+    }
+    runIds.add(runId);
+  }
+  return runIds;
+}
+
 function selectRequesterTurnChildren(
   runs: ReadonlyMap<string, SubagentRunRecord>,
   requesterSessionKey: string,
@@ -322,7 +328,6 @@ function selectRequesterTurnChildren(
 const nextRearmGeneration = (entries: readonly SubagentRunRecord[]) =>
   Math.max(0, ...entries.map((entry) => entry.requesterSettleWake?.rearmGeneration ?? 0)) + 1;
 
-/** Persists explicit yield intent before the requester run is aborted. */
 export async function markRequesterTurnYieldedInRuns(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -400,8 +405,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     return false;
   }
 
-  // Completion rows keep their original task owner across steer; inline or
-  // non-completion spawns are intentionally outside this batch.
   const retiredReceipts: SubagentRunRecord[] = [];
   const boundEntries = selectRequesterTurnChildren(
     params.runs,
@@ -409,7 +412,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     params.requesterAgentId,
     requesterTurnRunId,
     (entry) => {
-      // A newer execution retires delivery, but the stopped task still accounts for its receipt.
       if (!owesRequesterCompletion(entry)) {
         retiredReceipts.push(entry);
       }
@@ -437,13 +439,9 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     }
     requiredRunIds.delete(entry.taskRunId ?? entry.runId);
   }
-  // Accepted completion receipts outlive registry rows. A surviving subset
-  // cannot attest that the whole requester obligation transferred to a wake.
   if (requiredRunIds.size > 0 || boundEntries.length + retiredReceipts.length === 0) {
     return false;
   }
-  // A cohort holds the remaining obligations, plus members the yield claimed that retired
-  // since; those resolve into the cohort's one continuation instead of disappearing.
   const isCohortMember = (entry: SubagentRunRecord) =>
     owesRequesterCompletion(entry) || (params.requesterYielded && hasRequesterTurnYielded(entry));
   const selectedEntries = boundEntries.filter(isCohortMember);
@@ -529,7 +527,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
             isRequesterYieldCohortMember(entry, preparedBatchRunIds, preparedWake.rearmGeneration)
           );
         });
-      // Retirement removes obsolete rows, not the surviving wake's frozen identity.
       batchRunIds = preparedCohort ? preparedBatchRunIds : selectedBatchRunIds;
       rearmGeneration = preparedCohort ? preparedWake.rearmGeneration : undefined;
       needsCohortRelease = params.requesterYielded && !requesterAlreadyDeliveredFinal;
@@ -552,8 +549,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
         for (const entry of entries) {
           const existing = entry.requesterSettleWake;
           const completionEnded = typeof entry.execution.endedAt === "number";
-          // An in-progress delivery may already target the requester run being aborted.
-          // Re-arm it like a delivered result so that completion cannot die with that turn.
           entry.requesterSettleWake = {
             ...(existing?.pauseNotice ? { pauseNotice: existing.pauseNotice } : {}),
             status: "pending",
@@ -561,8 +556,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
             batchRunIds,
             requesterYieldBatch: true,
             requesterRunId: requesterTurnRunId,
-            // Written only by builds that let a yielded requester answer; released
-            // markerless private batches keep their admitted private policy.
             yieldedFinalDeliverable: true,
             ...(completionEnded ? { afterRequesterYield: true } : {}),
             rearmGeneration,
@@ -570,7 +563,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
           };
         }
       } else if (!preparedCohort) {
-        // Distinct tasks sharing a child retain one completion owner after the turn retires.
         const completionGeneration =
           !requesterAlreadyDeliveredFinal &&
           new Set(entries.map((entry) => entry.childSessionKey)).size < entries.length
@@ -591,8 +583,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
             delete entry.delivery.requesterVisibleFinal;
           }
           if (requesterAlreadyDeliveredFinal) {
-            // The receipt proves this yielded batch already reached requester-visible delivery.
-            // Clear its provisional wake so settling the parent cannot replay the batch.
             entry.requesterSettleWake = undefined;
           }
           if (
@@ -600,7 +590,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
             typeof entry.execution.endedAt === "number" &&
             entry.delivery?.status === "pending"
           ) {
-            // Private delivery becomes eligible only when its spawning turn releases it.
             entry.delivery.windowStartedAt ??= Date.now();
             entry.delivery.deadlineAt ??=
               entry.delivery.windowStartedAt + SESSION_DELIVERY_DEADLINE_MS;
@@ -610,8 +599,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
           }
         }
       }
-      // A finished child can dispatch its wake before the requester's lifecycle-end
-      // event. Publish the paused task owner in the same commit as that wake batch.
       if (pauseRequester) {
         markSubagentRunPausedAfterYield({ entry: pauseRequester });
       }
@@ -621,7 +608,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
       const entries = children(members);
       trackSubagentProgressYield(requesterTurnRunId, entries);
       promoteFollowupYield({ requesterTurnRunId, entries, rearmGeneration });
-      promoteGoalContinuationYield({ requesterTurnRunId, entries, rearmGeneration });
       promoteRequesterCronAuthority({ requesterTurnRunId, batch: entries, rearmGeneration });
       if (rearmGeneration !== undefined && params.requesterAgentId) {
         promoteRequesterFinalAttachment({
@@ -648,8 +634,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
           params.schedule(entry.runId, entry, "completion");
         }
       }
-      // A result that finished before the yield wakes the requester now. Members still
-      // working keep the frozen batch; their normal completion owner schedules it.
       if (rearmGeneration !== undefined) {
         const ready = entries.find(isRequesterSettleMemberReady);
         if (ready) {
@@ -661,8 +645,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
         return;
       }
       if (!params.requesterYielded) {
-        // A terminal child cannot wake while its requester still owns the turn.
-        // Once a normal parent response settles, resume its original per-child delivery.
         for (const entry of entries) {
           if (params.runs.has(entry.runId)) {
             params.schedule(entry.runId, entry, "settle");

@@ -30,7 +30,6 @@ import { updateResult } from "./update-command-maintenance-fixtures.test-support
 import { inspectActivatedUpdateState } from "./update-command-migrated.js";
 import { resolveUpdateResultNextAction } from "./update-recovery-guidance.js";
 
-// The retained updater reads through the real candidate's newer schema contract.
 vi.mock("../../state/openclaw-schema-versions.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../state/openclaw-schema-versions.js")>();
   return { ...actual, OPENCLAW_STATE_SCHEMA_VERSION: actual.OPENCLAW_STATE_SCHEMA_VERSION - 1 };
@@ -157,7 +156,6 @@ it.each([
           { env },
         );
       }
-      // The candidate also advances shared state: the old parent cannot reopen it.
       shared.db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
     }
     if (changed === "shared" || changed === "agent" || changed === "content-published") {
@@ -302,7 +300,6 @@ it("refuses state inspection when activation leaves no known runtime root", asyn
   });
 });
 
-/** A main agent store at the installed schema, registered as the serving Gateway leaves it. */
 async function servingAgentStore(prefix: string) {
   const state = await fixture(prefix);
   runOpenClawAgentWriteTransaction(() => {}, { agentId: "main", env: state.env });
@@ -316,7 +313,6 @@ async function servingAgentStore(prefix: string) {
   return { ...state, agentPath, schemaVersions };
 }
 
-/** Any unreadable store: the read fails without saying whether the schema moved. */
 async function makeUnreadable(file: string) {
   await fs.rm(`${file}-wal`, { force: true });
   await fs.rm(`${file}-shm`, { force: true });
@@ -326,9 +322,7 @@ async function makeUnreadable(file: string) {
 const nextSchemas = { ...currentSchemas, agent: OPENCLAW_AGENT_SCHEMA_VERSION + 1 };
 
 it.each([
-  // A switched release: nothing from the candidate has run before the restart.
   { path: "Git release", gitRelease: true, opened: false, status: "ok", atRisk: false },
-  // Activation failed before the candidate Doctor ran.
   {
     path: "package, before Doctor",
     gitRelease: false,
@@ -403,7 +397,6 @@ it.each([
         env,
       }),
     ).resolves.toBe(blocked);
-    // The previous Gateway still serves the old schema; no Doctor ran to finish it.
     expect(result).toMatchObject({ status: "ok", steps: [] });
   },
 );

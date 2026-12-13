@@ -226,8 +226,6 @@ function sourceFingerprint(
   );
 }
 
-/** Offline repair retires the old selector only after backed-up, verified same-owner copies. */
-/** Read-only: whether {@link repairRelativeSessionStores} has a relative store to move. */
 export function checkRelativeSessionStoresPending(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;

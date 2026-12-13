@@ -228,7 +228,6 @@ describe("applyProviderAuthConfigPatchWithNormalization", () => {
       };
       const baseLocal = providerPatch({ litellm: canonical, LiteLLM: alias });
       const sourceRow = baseLocal.models.providers[updatedKey];
-      // Auth plugins may return the whole config, including unchanged duplicate rows.
       const patch = providerPatch({
         ...baseLocal.models.providers,
         [updatedKey]: {
