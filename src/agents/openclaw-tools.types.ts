@@ -189,6 +189,7 @@ export type OpenClawToolsOptions = {
   agentTo?: string;
   /** Thread/topic identifier for routing replies to the originating thread. */
   agentThreadId?: string | number;
+  loopbackDeliveryThreadId?: string;
   loopbackTurnCapability?: { token: string; sessionKey: string };
   /** Private factory admission for a new scheduled message invocation. */
   admitScheduledMessageInvocation?: () => OpenClawConfig;

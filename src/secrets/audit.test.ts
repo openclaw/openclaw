@@ -23,7 +23,7 @@ import {
   OPENAI_API_KEY_ENV_REF as ENV_REF,
   writeJsonFile,
 } from "./apply.test-support.js";
-import { runSecretsAudit } from "./audit.js";
+import { resolveSecretsAuditExitCode, runSecretsAudit } from "./audit.js";
 import { describeSecretResolutionError } from "./resolve-errors.js";
 import { resolveSecretRefString } from "./resolve.js";
 import { isRetryableSecretDegradationReason } from "./runtime-degraded-state.js";
@@ -242,6 +242,58 @@ describe("secrets audit", () => {
       expect(JSON.stringify(report)).not.toContain("synthetic-ssh-material");
     },
   );
+
+  it.each([
+    { name: "inline credentials", plaintext: true },
+    { name: "SecretRefs", plaintext: false },
+  ])("audits Control UI, edge header, and storage $name", async ({ plaintext }) => {
+    const value = "synthetic-credential";
+    const credential = (id: string) => {
+      fixture.env[id] = value;
+      return plaintext ? value : { ...ENV_REF, id };
+    };
+    const location = (id: string) => ({
+      provider: "filesystem",
+      settings: { path: fixture.rootDir },
+      encryption: { passphrase: credential(id) },
+    });
+    await writeConfig({
+      gateway: {
+        controlUi: { github: { token: credential("PREVIEW_TOKEN") } },
+        remote: {
+          url: "wss://gateway.example.test",
+          edgeAuth: {
+            "CF-Access-Client-Secret": credential("EDGE_CLIENT_SECRET"),
+            "X-Access.Token": credential("EDGE_TOKEN"),
+          },
+        },
+      },
+      storage: {
+        locations: { backup: location("BACKUP_KEY"), archive: location("ARCHIVE_KEY") },
+      },
+    });
+
+    const report = await audit();
+    expect(report.summary).toMatchObject({
+      plaintextCount: plaintext ? 5 : 0,
+      unresolvedRefCount: 0,
+    });
+    expect(report.resolution.refsChecked).toBe(plaintext ? 0 : 5);
+    expect(report.findings).toHaveLength(plaintext ? 5 : 0);
+    if (plaintext) {
+      for (const jsonPath of [
+        "gateway.controlUi.github.token",
+        "gateway.remote.edgeAuth.CF-Access-Client-Secret",
+        'gateway.remote.edgeAuth["X-Access.Token"]',
+        "storage.locations.archive.encryption.passphrase",
+        "storage.locations.backup.encryption.passphrase",
+      ]) {
+        expectFinding(report, { code: "PLAINTEXT_FOUND", jsonPath });
+      }
+      expect(JSON.stringify(report)).not.toContain(value);
+    }
+    expect(resolveSecretsAuditExitCode(report, true)).toBe(plaintext ? 1 : 0);
+  });
 
   it("keeps malformed file provider contents out of audit findings", async () => {
     const filePath = path.join(fixture.rootDir, "secrets.json");

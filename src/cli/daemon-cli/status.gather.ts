@@ -232,12 +232,10 @@ async function gatherDaemonStatusImpl(
   }
   const restartHandoff = opts.deep ? readGatewayRestartHandoffSync(serviceEnv) : null;
   const configAudit: ServiceConfigAudit = await import("../../daemon/service-audit.js").then(
-    ({ auditGatewayServiceConfig }) =>
-      auditGatewayServiceConfig({
-        env: process.env,
-        command,
-        timeoutMs,
-      }),
+    async ({ auditGatewayServiceConfig, reportableDefinitionError }) => {
+      const audit = await auditGatewayServiceConfig({ env: process.env, command, timeoutMs });
+      return { ...audit, definitionDriftError: reportableDefinitionError(audit) };
+    },
   );
   const {
     mergedDaemonEnv,

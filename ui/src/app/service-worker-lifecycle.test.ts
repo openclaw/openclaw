@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -368,7 +369,7 @@ type NotificationClickScenario = {
 };
 
 type ServiceWorkerPushPayload = {
-  completion?: Record<string, string>;
+  completion?: { v: number; key: string };
   title: string;
   body: string;
   renotify?: boolean;
@@ -531,5 +532,7 @@ it("retains completion identity without waking pages after delivery", async () =
     completion,
   });
   expect(shown.options.data).toMatchObject({ completion });
-  expect(worker.windowClients[0].postMessage).not.toHaveBeenCalled();
+  expect(
+    expectDefined(worker.windowClients[0], "notification test client").postMessage,
+  ).not.toHaveBeenCalled();
 });

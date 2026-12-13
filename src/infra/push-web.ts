@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import https from "node:https";
 import type { LookupFunction } from "node:net";
 import path from "node:path";
@@ -12,7 +12,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/paths.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import { webPushCompletionKey } from "../shared/web-push-completion.js";
+import { webPushCompletionInput } from "../shared/web-push-completion.js";
 import { shouldUseEnvHttpProxyForUrl } from "./net/proxy-env.js";
 import {
   assertHostnameAllowedWithPolicy,
@@ -41,7 +41,7 @@ import {
   type WebPushMutationGuard,
 } from "./push-web-store.js";
 
-type WebPushSendResult = {
+export type WebPushSendResult = {
   ok: boolean;
   subscriptionId: string;
   statusCode?: number;
@@ -67,6 +67,7 @@ export {
 };
 export type { BoundWebPushSubscription } from "./push-web-store.js";
 export {
+  getWebPushEventBindings,
   deleteWebPushApprovalDeliveryTargets,
   listTerminalWebPushApprovalDeliveryIds,
   listWebPushApprovalDeliveryTargets,
@@ -258,7 +259,12 @@ export async function prepareWebPushNotificationSender(
     if (completion) {
       const withCompletion = JSON.stringify({
         ...boundedNotification,
-        completion: { v: 1, key: await webPushCompletionKey(completion, completion.profileId) },
+        completion: {
+          v: 1,
+          key: createHash("sha256")
+            .update(webPushCompletionInput(completion, completion.profileId))
+            .digest("hex"),
+        },
       });
       if (Buffer.byteLength(withCompletion) <= 3_993) {
         encodedPayload = withCompletion;

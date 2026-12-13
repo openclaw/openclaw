@@ -231,7 +231,10 @@ struct RootTabs: View {
 
     private var sidebarOpeningRegion: SidebarDrawerGesturePolicy.OpeningRegion {
         guard self.isSidebarDetailRootVisible, self.sidebarNavigationPath.isEmpty else { return .disabled }
-        return self.selectedSidebarDestination == .chat ? .content : .edge
+        return switch self.selectedSidebarDestination {
+        case .chat, .usage: .content
+        default: .edge
+        }
     }
 
     private var sidebarSplitContent: some View {

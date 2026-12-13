@@ -891,7 +891,7 @@ describe("sending", () => {
       runId,
       messageId: `key:${runId}`,
     };
-    await send({
+    const delivery = send({
       subscriptions: [selected],
       payload: {
         title: "Agent finished",
@@ -899,6 +899,9 @@ describe("sending", () => {
         completion: { ...completion, profileId: "alice" },
       },
     });
+    const synchronousStarts = sendNotification.mock.calls.length;
+    await delivery;
+    expect(synchronousStarts).toBe(1);
     const encoded = sendNotification.mock.calls[0]?.[1] as string;
     expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(3_993);
     expect(JSON.parse(encoded).icon).toBe(`data:image/png;base64,${"A".repeat(2378)}`);

@@ -239,7 +239,8 @@ export class GatewayClient {
     }
     return new BaseGatewayClient({
       ...baseOptions,
-      ...(!baseOptions.onEvent &&
+      ...((baseOptions.role ?? "operator") === "operator" &&
+        !baseOptions.onEvent &&
         !baseOptions.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS) && {
           caps: [...(baseOptions.caps ?? []), GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
         }),

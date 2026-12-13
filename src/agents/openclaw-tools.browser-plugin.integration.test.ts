@@ -345,6 +345,17 @@ describe("createOpenClawTools browser plugin integration", () => {
       senderIsOwner: false,
       messageActionTurnCapability: token,
     } as const;
+    await resolveGatewayScopedTools({
+      ...base,
+      surface: "loopback",
+      currentThreadTs: "77",
+      messageActionTurnCapability: undefined,
+    });
+    const projected = firstResolvePluginToolsParams().context;
+    expect(projected.deliveryContext?.threadId).toBe("77");
+    expect(projected.delivery).toBeUndefined();
+
+    hoisted.resolvePluginTools.mockClear();
     await resolveGatewayScopedTools({ ...base, surface: "loopback" });
     expect(firstResolvePluginToolsParams().context).toMatchObject({
       nativeChannelId: "native-123",
