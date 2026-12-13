@@ -14,20 +14,12 @@ export function createSystemdExecFixture(
 ): typeof import("./exec-file.js").execFileUtf8 {
   return async (command, args, options) => {
     if (
-      command === "systemctl" &&
+      command === "busctl" &&
       !version.useLegacyStateResponse &&
-      args.slice(-7).join("\0") ===
-        [
-          "list-units",
-          "--all",
-          "--plain",
-          "--no-legend",
-          "--no-pager",
-          "--full",
-          "clawdbot-gateway.service",
-        ].join("\0")
+      args.includes("GetUnit") &&
+      args.at(-1) === "clawdbot-gateway.service"
     ) {
-      return nativeExit();
+      return nativeExit("", "Call failed: Unit clawdbot-gateway.service not loaded.", 1);
     }
     if (args.includes("Version")) {
       expect(command).toBe("busctl");

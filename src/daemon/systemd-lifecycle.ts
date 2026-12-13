@@ -18,15 +18,17 @@ import type {
   GatewayServiceRestartResult,
   SystemdServiceReadTarget,
 } from "./service-types.js";
+import { readSystemdUnitObjectPath, systemdUnitCallArgs } from "./systemd-bus-query.js";
+import { createSystemdCommandQuery } from "./systemd-command-query.js";
 import {
   assertSystemdAvailable,
+  disableAndStopSystemdUserUnitForRemoval,
   disableSystemdUserUnitForRemoval,
   execSystemctl,
   execSystemctlUser,
   isRunningAsRoot,
   isSystemctlAvailable,
   reloadSystemdUserManager,
-  stopSystemdUserUnitForRemoval,
   systemdInspectionError,
 } from "./systemd-exec.js";
 import {
@@ -214,24 +216,27 @@ async function assertLegacySystemdRuntimeQuiescent(
   env: GatewayServiceEnv,
   unitName: string,
 ): Promise<void> {
-  const listed = await execSystemctlUser(
+  const unavailable = () => legacySystemdOwnershipError(unitName);
+  const { query, binding, destination, close } = await createSystemdCommandQuery(
     env,
-    ["list-units", "--all", "--plain", "--no-legend", "--no-pager", "--full", unitName],
-    5000,
+    unitName,
+    { timeoutMs: 5000 },
+    unavailable,
   );
-  const rows = listed.stdout.trim().split(/\r?\n/).filter(Boolean);
-  if (listed.termination !== "exit" || listed.code !== 0) {
-    throw legacySystemdOwnershipError(unitName);
-  }
-  if (rows.length === 0) {
-    return;
-  }
-  if (
-    rows.length !== 1 ||
-    rows[0]!.trimStart().split(/\s+/, 1)[0] !== unitName ||
-    !isLegacySystemdRuntimeQuiescent(await readLegacySystemdUnitState(env, unitName))
-  ) {
-    throw legacySystemdOwnershipError(unitName);
+  try {
+    const loaded = await query(systemdUnitCallArgs(destination, unitName, "GetUnit"), ["o"]);
+    if (!loaded) {
+      await binding?.verify();
+      return;
+    }
+    readSystemdUnitObjectPath(loaded[0], unavailable);
+    const state = await readLegacySystemdUnitState(env, unitName);
+    await binding?.verify();
+    if (!isLegacySystemdRuntimeQuiescent(state)) {
+      throw unavailable();
+    }
+  } finally {
+    await close();
   }
 }
 
@@ -295,8 +300,7 @@ export async function uninstallLegacySystemdUnits({
     const backupPath = `${unit.unitPath}.bak`;
     const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);
     const ownedBackup = backup !== undefined && detectSystemdGatewayServiceMarker(backup);
-    await disableSystemdUserUnitForRemoval(env, unitName);
-    await stopSystemdUserUnitForRemoval(env, unitName);
+    await disableAndStopSystemdUserUnitForRemoval(env, unitName);
 
     try {
       await fs.unlink(unit.unitPath);

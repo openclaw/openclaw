@@ -42,6 +42,7 @@ import {
 } from "./systemd-environment-files.js";
 import {
   assertSystemdAvailable,
+  disableAndStopSystemdUserUnitForRemoval,
   disableSystemdUserUnitForRemoval,
   execSystemctlUser,
   isSystemdUnitActive,
@@ -635,7 +636,11 @@ export async function uninstallSystemdService({
     path.posix.basename(fragmentPath) === unitName
       ? fragmentPath
       : (installed?.unitPath ?? resolveSystemdUnitPath(env));
-  await disableSystemdUserUnitForRemoval(env, unitName);
+  if (shouldCleanupLegacySystemdGateway(env)) {
+    await disableAndStopSystemdUserUnitForRemoval(env, unitName);
+  } else {
+    await disableSystemdUserUnitForRemoval(env, unitName);
+  }
 
   let removed = false;
   try {

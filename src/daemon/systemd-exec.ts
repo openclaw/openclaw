@@ -151,11 +151,15 @@ export function isSystemdUnitMissingDetail(detail: string): boolean {
   );
 }
 
-function isSystemdUnitAlreadyMissingOrInactive(detail: string, unitName: string): boolean {
+function isSystemdUnitAlreadyMissingOrInactive(
+  detail: string,
+  unitName: string,
+  allowBareUnitMissing = false,
+): boolean {
   const escapedUnitName = escapeRegExp(normalizeLowercaseStringOrEmpty(unitName));
   return new RegExp(
     `^(?:failed to (?:disable unit|stop\\s+${escapedUnitName}):\\s*)?` +
-      `(?:unit(?: file)?\\s+${escapedUnitName}\\s+does not exist|` +
+      `(?:unit${allowBareUnitMissing ? "(?: file)?" : " file"}\\s+${escapedUnitName}\\s+does not exist|` +
       `unit\\s+${escapedUnitName}(?:\\s+is)?\\s+` +
       `(?:inactive|not\\s+active|not\\s+loaded|not-found|could not be found))[.!]?$`,
     "u",
@@ -299,22 +303,42 @@ export async function execBusctlUser(
   );
 }
 
+async function disableSystemdUserUnitForRemovalInternal(
+  env: GatewayServiceEnv,
+  unitName: string,
+  confirmStop: boolean,
+): Promise<void> {
+  const result = await execSystemctlUser(env, ["disable", "--now", unitName]);
+  const detail = readSystemctlDetail(result);
+  if (
+    result.code !== 0 &&
+    !(
+      result.termination === "exit" &&
+      isSystemdUnitAlreadyMissingOrInactive(detail, unitName, confirmStop)
+    )
+  ) {
+    throw new Error(`systemctl disable failed: ${detail || "unknown error"}`);
+  }
+  if (confirmStop) {
+    await stopSystemdUserUnitForRemoval(env, unitName);
+  }
+}
+
 export async function disableSystemdUserUnitForRemoval(
   env: GatewayServiceEnv,
   unitName: string,
 ): Promise<void> {
-  const result = await execSystemctlUser(env, ["disable", "--now", unitName]);
-  if (result.code === 0) {
-    return;
-  }
-  const detail = readSystemctlDetail(result);
-  if (result.termination === "exit" && isSystemdUnitAlreadyMissingOrInactive(detail, unitName)) {
-    return;
-  }
-  throw new Error(`systemctl disable failed: ${detail || "unknown error"}`);
+  await disableSystemdUserUnitForRemovalInternal(env, unitName, false);
 }
 
-export async function stopSystemdUserUnitForRemoval(
+export async function disableAndStopSystemdUserUnitForRemoval(
+  env: GatewayServiceEnv,
+  unitName: string,
+): Promise<void> {
+  await disableSystemdUserUnitForRemovalInternal(env, unitName, true);
+}
+
+async function stopSystemdUserUnitForRemoval(
   env: GatewayServiceEnv,
   unitName: string,
 ): Promise<void> {
@@ -322,7 +346,7 @@ export async function stopSystemdUserUnitForRemoval(
   const detail = readSystemctlDetail(result);
   if (
     result.termination === "exit" &&
-    (result.code === 0 || isSystemdUnitAlreadyMissingOrInactive(detail, unitName))
+    (result.code === 0 || isSystemdUnitAlreadyMissingOrInactive(detail, unitName, true))
   ) {
     return;
   }

@@ -1812,6 +1812,29 @@ describe("systemd service install and uninstall", () => {
     await expect(fs.readFile(`${template}.bak`, "utf8")).resolves.toBe("previous shared template");
   });
 
+  it.each(["user", "node"] as const)(
+    "does not suppress an unconfirmed bare missing-unit error for %s",
+    async (kind) => {
+      const { env, unitPath } = await fixture(kind);
+      const unitName = kind === "node" ? NODE_SERVICE : GATEWAY_SERVICE;
+      const backup = legacyGatewayUnit("2026.6.35");
+      await writeUnit(`${unitPath}.bak`, backup);
+      execFileMock.mockImplementation(async (_command, args) =>
+        args.includes("disable")
+          ? failure(`Failed to disable unit: Unit ${unitName} does not exist.`)
+          : args[1] === "stop"
+            ? failure("stop job failed")
+            : nativeExit(),
+      );
+
+      await expect(
+        uninstallSystemdService({ env, stdout: captureOutput().stdout }),
+      ).rejects.toThrow(kind === "node" ? "systemctl disable failed:" : "systemctl stop failed:");
+      await expectFiles({ [`${unitPath}.bak`]: backup });
+      expect(execFileMock.mock.calls.some(([, args]) => args[1] === "stop")).toBe(kind === "user");
+    },
+  );
+
   it("refuses to remove the unit when systemctl disable fails", async () => {
     const detail =
       "Failed to disable unit: Access denied.\nUnit openclaw-node.service is not active.";
@@ -2003,8 +2026,8 @@ describe("uninstallLegacySystemdUnits", () => {
     const inspect = vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart");
     execFileMock.mockImplementation(async (_command, args) =>
       nativeExit(
-        args.includes("list-units")
-          ? "clawdbot-gateway.service masked inactive dead fixture\n"
+        args.includes("GetUnit")
+          ? JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/masked_2eservice"] })
           : args.includes("--property=LoadState,ActiveState,MainPID,Job")
             ? "LoadState=masked\nActiveState=inactive\nMainPID=0\nJob=\n"
             : "",
@@ -2018,42 +2041,49 @@ describe("uninstallLegacySystemdUnits", () => {
     expect(inspect).not.toHaveBeenCalled();
   });
 
-  it.each(["absent", "quiescent", "not-found-active", "pending-job", "unavailable"])(
-    "checks exact fileless legacy runtime without loading it: %s",
-    async (kind) => {
-      const env = { HOME: tempDirs.make("openclaw-manager-only-legacy-") };
-      versionFixture.useLegacyStateResponse = true;
-      const inspect = vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart");
-      execFileMock.mockImplementation(async (_command, args) => {
-        if (kind === "unavailable") {
-          return failure("Failed to connect to bus");
-        }
-        if (args.includes("list-units")) {
-          return nativeExit(
-            kind === "absent" ? "" : "clawdbot-gateway.service not-found inactive dead fixture\n",
-          );
-        }
-        return nativeExit(
-          kind === "not-found-active"
-            ? "LoadState=not-found\nActiveState=active\nMainPID=123\nJob=\n"
-            : `LoadState=not-found\nActiveState=inactive\nMainPID=0\nJob=${kind === "pending-job" ? "7" : ""}\n`,
-        );
-      });
-
-      const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
-      if (kind === "absent" || kind === "quiescent") {
-        await expect(removal).resolves.toEqual([]);
-      } else {
-        await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
+  it.each([
+    "absent",
+    "quiescent",
+    "not-found-active",
+    "alias-active",
+    "pending-job",
+    "unavailable",
+  ])("checks exact fileless legacy runtime without loading it: %s", async (kind) => {
+    const env = { HOME: tempDirs.make("openclaw-manager-only-legacy-") };
+    versionFixture.useLegacyStateResponse = true;
+    const inspect = vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart");
+    execFileMock.mockImplementation(async (_command, args) => {
+      if (kind === "unavailable") {
+        return failure("Failed to connect to bus");
       }
-      expect(inspect).not.toHaveBeenCalled();
-      expect(
-        execFileMock.mock.calls.some(
-          ([, args]) => args.includes("disable") || args.includes("stop"),
-        ),
-      ).toBe(false);
-    },
-  );
+      if (args.includes("GetUnit")) {
+        return kind === "absent"
+          ? failure("Call failed: Unit clawdbot-gateway.service not loaded.")
+          : nativeExit(
+              JSON.stringify({
+                type: "o",
+                data: ["/org/freedesktop/systemd1/unit/foreign_2eservice"],
+              }),
+            );
+      }
+      return nativeExit(
+        kind === "not-found-active" || kind === "alias-active"
+          ? "LoadState=not-found\nActiveState=active\nMainPID=123\nJob=\n"
+          : `LoadState=not-found\nActiveState=inactive\nMainPID=0\nJob=${kind === "pending-job" ? "7" : ""}\n`,
+      );
+    });
+
+    const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
+    if (kind === "absent" || kind === "quiescent") {
+      await expect(removal).resolves.toEqual([]);
+    } else {
+      await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
+    }
+    expect(inspect).not.toHaveBeenCalled();
+    expect(
+      execFileMock.mock.calls.some(([, args]) => args.includes("disable") || args.includes("stop")),
+    ).toBe(false);
+  });
 
   it("keeps owned definitions when disable succeeds but stop fails", async () => {
     const env = { HOME: tempDirs.make("openclaw-stop-failed-legacy-") };
@@ -2113,8 +2143,11 @@ describe("uninstallLegacySystemdUnits", () => {
     versionFixture.useLegacyStateResponse = true;
     execFileMock.mockImplementation(async (_command, args) =>
       nativeExit(
-        args.includes("list-units")
-          ? "clawdbot-gateway.service loaded active running fixture\n"
+        args.includes("GetUnit")
+          ? JSON.stringify({
+              type: "o",
+              data: ["/org/freedesktop/systemd1/unit/foreign_2eservice"],
+            })
           : args.includes("--property=LoadState,ActiveState,MainPID,Job")
             ? "LoadState=loaded\nActiveState=active\nMainPID=123\nJob=\n"
             : "",
