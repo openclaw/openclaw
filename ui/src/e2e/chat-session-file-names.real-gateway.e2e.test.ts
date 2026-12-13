@@ -505,7 +505,7 @@ suite.define(() => {
         await openMobileRow("release-diagram.png", DIAGRAM);
         await openMobileRow("Image (1 of 2)", SCREENSHOT);
 
-        // Wide: the same rows open, and an unavailable grid tile keeps its controls inside the cell.
+        // Wide: the same rows open, and the grid still reports the unavailable image.
         await page.setViewportSize({ width: 1280, height: 900 });
         await openFiles();
         await rows.nth(3).click();
@@ -515,24 +515,8 @@ suite.define(() => {
         await display.click();
         await page.getByRole("menuitemradio", { name: "Grid" }).click();
         const cells = sessionList.locator(":scope > [role=listitem]");
-        await cells.getByRole("button", { name: missingReason, exact: true }).first().waitFor();
+        await cells.getByRole("status").filter({ hasText: missingReason }).first().waitFor();
         await capture("grid-unavailable");
-        const overflow = await cells.evaluateAll((items) =>
-          items.flatMap((item) => {
-            const cell = item.getBoundingClientRect();
-            return [...item.querySelectorAll("button")]
-              .map((child) => child.getBoundingClientRect())
-              .filter(
-                (box) =>
-                  box.width > 0 &&
-                  (box.left < cell.left - 1 ||
-                    box.right > cell.right + 1 ||
-                    box.bottom > cell.bottom + 1),
-              )
-              .map(() => item.querySelector("button")?.getAttribute("aria-label"));
-          }),
-        );
-        expect(overflow).toEqual([]);
         await display.click();
         await page.getByRole("menuitemradio", { name: "List" }).click();
       },

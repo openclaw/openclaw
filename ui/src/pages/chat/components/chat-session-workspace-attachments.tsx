@@ -171,8 +171,8 @@ export function TranscriptAttachmentRow(props: {
     const mobile = () => props.presentation === "mobile";
     const grid = () => !mobile() && props.view === "grid";
     const parts = createMemo(() => splitWorkspaceFilename(props.entry.label));
-    // Phone rows and grid tiles keep their size: a failure shows a tappable mark and Retry icon.
-    const compact = () => mobile() || grid();
+    // Phone rows keep their height: a failure shows a tappable mark and Retry icon.
+    const compact = mobile;
     // Untitled transcript images carry only the generic fallback title; the tile speaks for itself.
     const captioned = () =>
       props.entry.kind !== "image" || transcriptImageName(props.entry.image) !== undefined;
