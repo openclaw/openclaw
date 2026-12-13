@@ -3,7 +3,10 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntryReadOnly,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.js";
 import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
 import {
   cronTestDeps,
@@ -137,12 +140,14 @@ it("retains the notice until adoption, not preparation, and never replays it aft
   }
 });
 
-it.each(["pending", "handed off", "batch refused"] as const)(
+it.each(["pending", "first main", "handed off", "batch refused"] as const)(
   "retries a queued one-shot webhook after interruption only before handoff (%s)",
   async (handoff) => {
     const due = Date.now();
+    const freshMain = handoff === "first main";
     const job = cronTestJob({
       ...receiver,
+      sessionTarget: freshMain ? "main" : receiver.sessionTarget,
       id: "one-shot",
       schedule: { kind: "at", at: new Date(due).toISOString() },
       state: { nextRunAtMs: due },
@@ -150,10 +155,17 @@ it.each(["pending", "handed off", "batch refused"] as const)(
     const texts = ["Import finished", "Report ready"];
     const adapter = gateway();
     for (const text of texts) {
-      await adapter.deferSessionEvent(text, job, undefined, () => {}, due);
+      if (freshMain) {
+        const target = await captureSessionEventTargetForHost("main", "agent:main:main");
+        await adapter.deferSessionEvent(text, job, target, () => {}, due, undefined, true);
+      } else {
+        await adapter.deferSessionEvent(text, job, undefined, () => {}, due);
+      }
     }
     job.state.runningAtMs = due + 1;
-    if (handoff !== "pending") {
+    if (freshMain) {
+      expect(loadSessionEntryReadOnly({ sessionKey: "agent:main:main" })?.sessionId).toBeTruthy();
+    } else if (handoff !== "pending") {
       const notices = await prepareAutomationSystemEvents(SESSION, job.id, job.state.runningAtMs);
       if (handoff === "batch refused") {
         const db = openOpenClawStateDatabase().db;

@@ -316,12 +316,15 @@ export function createGatewayCronTargetResolver(
       }
       const accept = (generation?: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision">) =>
         enqueue(target, { agentId, sessionKey }, saved, generation);
+      const capturedHook =
+        target.capturedEmptyDefaultMain ||
+        (incoming?.expectedTarget &&
+          incoming.notice.custody?.kind === "scheduled" &&
+          incoming.notice.custody.pendingHandoff);
       if (
         target.sessionId ||
         !incoming?.createIfMissing ||
-        (incoming.expectedTarget &&
-          !target.capturedEmptyDefaultMain &&
-          incoming.notice.custody?.kind !== "manual") ||
+        (incoming.expectedTarget && !capturedHook && incoming.notice.custody?.kind !== "manual") ||
         resolveCronTarget({ agentId }).sessionKey !== sessionKey
       ) {
         return accept();
@@ -388,7 +391,7 @@ export function createGatewayCronTargetResolver(
             if (isNew) {
               await accept(entry);
               reserved = entry;
-            } else if (target.capturedEmptyDefaultMain) {
+            } else if (capturedHook) {
               throw new Error(
                 "The main conversation opened while the webhook was waiting. Send the webhook again.",
               );
