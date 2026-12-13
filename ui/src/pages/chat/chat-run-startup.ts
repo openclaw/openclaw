@@ -40,7 +40,6 @@ export function isChatRunRecoveryStatus(status: ChatRunStartupState | null | und
   return status?.state === "status" && (status.phase === "retrying" || status.phase === "fallback");
 }
 
-/** Live status and history retain the same agent sequence; chat deltas have a separate counter. */
 export function reconcileChatRunStartup(
   host: { chatRunId?: string | null; chatRunStartup?: ChatRunStartupState | null },
   next: ChatRunStartupState,
@@ -58,7 +57,6 @@ export function reconcileChatRunStartup(
         (next.phase === "starting_model" &&
           currentIsStatus &&
           current.phase === "waiting_for_model"));
-    // Keep unsequenced startup updates from reopening settled output.
     if (
       currentIsStatus &&
       next.seq === undefined &&
@@ -87,8 +85,6 @@ export function reconcileChatRunStartup(
     ) {
       return;
     }
-    // Chat deltas use a different sequence; retain the agent sequence so an
-    // older reconnect snapshot cannot resurrect an already-cleared retry.
     if (next.seq === undefined && current.seq !== undefined) {
       host.chatRunStartup = { ...next, seq: current.seq };
       return;
@@ -166,7 +162,6 @@ export function chatStartupStatusLabel(
     case "starting":
       return t("newSession.starting");
     default:
-      // Ordinary send latency uses the same working indicator as an active turn.
       return undefined;
   }
 }

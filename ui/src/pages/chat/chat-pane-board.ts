@@ -172,8 +172,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       if (!result) {
         throw new Error(t("chat.sidePanel.defaultSaveFailed"));
       }
-      // The session capability publishes the acknowledged metadata. Never turn
-      // its value into a personal override or rearrange any active viewer.
       showToast({
         severity: "success",
         message: t("chat.sidePanel.defaultSaved"),
@@ -208,7 +206,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     if (options?.automaticResource || options?.retireAutomaticResource) {
       const mobile = this.mobileHost(state.sidebarLayout);
       if (options.automaticResource && mobile && !mobile.open) {
-        // Fresh discovery reveals the resource; restoring a saved layout does not.
         mobile.navigate({ area: "panels", slot: options.automaticResource });
       } else if (
         options.retireAutomaticResource &&
@@ -458,7 +455,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
           (savedLayout.dashboardPresentationOverride === undefined ||
             savedPresentation === presentation)
         ) {
-          // Preserve side tabs and legacy layouts when their presentation still applies.
           this.retainDashboardPresentation();
           this.commitSidebarLayout(this.restorePaneSidebarLayout(savedLayout), { persist: false });
         } else {
@@ -493,7 +489,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
 
   protected refreshSwarmRoster(): void {
     const context = this.context;
-    // Load before admission so mounting cannot retire the state captured by a held import.
     void import("../../lib/sessions/swarm-roster.ts")
       .then((swarm) => {
         if (!this.isConnected || this.context !== context) {
@@ -543,8 +538,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       context.runtimeConfig ? currentDisplayConfig(context.runtimeConfig.state) : null,
       agentId,
     );
-    // The child roster also owns ordinary subagent waits, launch rows, and
-    // attention. Disabling swarm must not hide those recorded outcomes.
     if (!state.connected) {
       this.swarm.hydrator?.dispose();
       this.swarm.hydrator = null;
@@ -613,7 +606,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
   }
 
   private pageBoardWidget(layout: SidebarLayout | undefined, board: ResolvedBoardView) {
-    // Eligibility belongs to the loaded snapshot, not the lazy renderer registration.
     if (
       !layout ||
       !this.state ||
@@ -651,7 +643,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
         ) {
           return;
         }
-        // The retained board owns actions and errors; the header only relocates its menu.
         const view = this.boardView;
         if (
           view?.isConnected &&
@@ -688,7 +679,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       return;
     }
     const layout = openDashboardPresentation(state.sidebarLayout, expanded ? "expanded" : "split");
-    // Retain the transient layout until the parent acknowledges its route.
     this.retainDashboardPresentation(this.routeFace !== "dashboard" && !this.dashboardExpanded);
     this.commitSidebarLayout(layout, { persist: false });
     this.onFaceChange?.(this.paneId, this.sessionKey, "dashboard");

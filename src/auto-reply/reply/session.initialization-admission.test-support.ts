@@ -127,7 +127,6 @@ export function registerSessionInitializationAdmissionTests({
     await seed(hostScope, "host-session", "host-generation");
     await expect(startTurn(hostScope)).rejects.toThrow(/requires a sandboxed session/u);
     expect(loadSessionEntry({ ...hostScope, readConsistency: "latest" })?.sandbox).toBeUndefined();
-    // The owner's own sandboxed session and a session the turn creates stay available.
     const sandboxedScope = await makeScope("sandbox-required-own-session");
     await upsertSessionEntryCore(sandboxedScope, {
       sessionId: "sandboxed-session",
@@ -277,7 +276,6 @@ export function registerSessionInitializationAdmissionTests({
       target,
       updateMode: "none",
     });
-    // The Gateway recorder predates first-session initialization and has no read source yet.
     let gatewayInput: ReturnType<typeof acquireSessionInputActor> | undefined;
     bindUserTurnInputActor(recorder, {
       phase: "acceptInput",
@@ -337,7 +335,6 @@ export function registerSessionInitializationAdmissionTests({
             items: [{ state: "queued", message: { role: "user", content: text, idempotencyKey } }],
           });
           expect(existsSync(scope.storePath)).toBe(false);
-          // This existing callback follows source staging and precedes model/memory work.
           throw checkpoint;
         },
       });
@@ -432,7 +429,6 @@ export function registerSessionInitializationAdmissionTests({
           closed = true;
           return result;
         });
-        // One scheduler checkpoint lets the real close run; no elapsed-time delay or polling.
         await yieldImmediate();
         expect(closed).toBe(false);
         continueHandoff.resolve();
@@ -602,7 +598,6 @@ export function registerSessionInitializationAdmissionTests({
       .mockImplementation(async (params) => {
         const cleanup = await prepareCleanup(params);
         if (params.expectedSession?.sessionId === replacementSessionId) {
-          // Finalizers can replace the parent during awaited cleanup preparation.
           cleanupPrepared.resolve();
           await postDrainFinalization.catch((error: unknown) => {
             cleanup.release();

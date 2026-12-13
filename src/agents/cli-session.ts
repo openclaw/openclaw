@@ -1,8 +1,3 @@
-/**
- * CLI session persistence helpers.
- * Keeps provider-keyed session bindings and reuse fingerprints in one
- * normalized session-store contract.
- */
 import crypto from "node:crypto";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -21,14 +16,10 @@ export {
 
 const CLAUDE_CLI_BACKEND_ID = "claude-cli";
 
-/** Whether a failover proves the provider-side conversation can no longer be resumed. */
 export function isCliSessionInvalidatingFailoverReason(reason: FailoverReason): boolean {
-  // Auth identity changes are handled by the reuse fingerprint's auth epoch.
-  // Other execution failures say nothing about the persisted transcript.
   return reason === "session_expired";
 }
 
-/** Hash CLI session-sensitive text so reuse checks can compare stable fingerprints. */
 export function hashCliSessionText(value: string | undefined): string | undefined {
   const trimmed = normalizeOptionalString(value);
   if (!trimmed) {
@@ -37,7 +28,6 @@ export function hashCliSessionText(value: string | undefined): string | undefine
   return crypto.createHash("sha256").update(trimmed).digest("hex");
 }
 
-/** Projects explicit native continuity; diagnostic sessionId can name the local session. */
 export function applyCliSessionBindingResult(
   entry: SessionEntry,
   provider: string,
@@ -56,21 +46,17 @@ export function applyCliSessionBindingResult(
   return true;
 }
 
-/** Revalidates the exact turn owner at native continuity's synchronous commit edge. */
 export function assertCliSessionBindingResultCommitAllowed(
   meta: { clearCliSessionBinding?: boolean } | undefined,
   assertSettlementCurrent: () => void,
   abortSignal?: AbortSignal,
 ): void {
   assertSettlementCurrent();
-  // Explicit invalidation is owner cleanup: abort may clear an unusable
-  // handle, but never through a closed, released, or replaced turn.
   if (meta?.clearCliSessionBinding !== true) {
     abortSignal?.throwIfAborted();
   }
 }
 
-/** Store a CLI session binding and mirror it to the provider-keyed session-id map. */
 export function setCliSessionBinding(
   entry: SessionEntry,
   provider: string,
@@ -151,7 +137,6 @@ export function clearCliSession(entry: SessionEntry, provider: string): void {
   }
 }
 
-/** Cancellation invalidates an unfinished replacement, not established continuity. */
 export function shouldClearInterruptedCliSessionBinding(params: {
   interrupted: boolean;
   bindingReplacedDuringRun: boolean;
@@ -168,7 +153,6 @@ export function shouldClearFailedCliSessionBinding(params: {
   if (!normalizeOptionalString(params.binding?.sessionId)) {
     return false;
   }
-  // Detached media delivers back into this run later and still needs the binding.
   if (params.hasNewGeneratedMediaTask === true) {
     return false;
   }
@@ -194,8 +178,6 @@ const LEGACY_EXPLICIT_FALSE_MESSAGE_TOOL_POLICY_HASH = hashCliSessionText(
 
 function normalizeCliMessageToolPolicyHash(value: string | undefined): string | undefined {
   const hash = normalizeOptionalString(value);
-  // v2026.9.8 used these two encodings for automatic replies with implicit targets.
-  // Ordinary turn settlement upgrades them to the current fingerprint on the same binding.
   return hash === undefined || hash === LEGACY_EXPLICIT_FALSE_MESSAGE_TOOL_POLICY_HASH
     ? DEFAULT_MESSAGE_TOOL_POLICY_HASH
     : hash;
@@ -273,8 +255,6 @@ export function resolveCliSessionReuse(params: {
   }
   const storedMcpResumeHash = normalizeOptionalString(binding?.mcpResumeHash);
   if (storedMcpResumeHash && currentMcpResumeHash) {
-    // Resume hashes are stricter than raw MCP config hashes: a match proves the
-    // exact resumed CLI tool topology still belongs to this session.
     if (storedMcpResumeHash !== currentMcpResumeHash) {
       return { mode: "invalidate" as const, invalidatedReason: "mcp" as const };
     }
@@ -287,7 +267,6 @@ export function resolveCliSessionReuse(params: {
 
   const storedPromptToolNamesHash = normalizeOptionalString(binding?.promptToolNamesHash);
   if (storedPromptToolNamesHash !== currentPromptToolNamesHash) {
-    // The loopback bridge cannot notify a resumed CLI to refresh its cached tool catalog.
     return { mode: "invalidate" as const, invalidatedReason: "prompt-tools" as const };
   }
   const storedExtraSystemPromptHash = normalizeOptionalString(binding?.extraSystemPromptHash);

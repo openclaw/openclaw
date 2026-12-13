@@ -5,7 +5,6 @@ import {
   type DockReservationPreview,
 } from "./dock-reservation-preview.ts";
 
-/** Geometry and open intent stay synchronous for panel actions and persistence. */
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   layout: DockPanelLayoutStore<TDock>;
   reservationPrefix: string;
@@ -27,7 +26,6 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     preview = undefined;
   };
   const isFullscreen = () => deps.isFullscreen?.() === true;
-  // Embedded/fullscreen parents own geometry; only standalone docks reserve the viewport.
   const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.();
   const resizeBounds = () => {
     const sidebar = deps.rightSidebar?.();
@@ -117,7 +115,6 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       dock.setOpen(false, false);
     },
 
-    /** Route takeovers preserve saved intent; explicit opens still win. */
     setSuppressed(next: boolean): boolean {
       if (suppressed === next) {
         return false;

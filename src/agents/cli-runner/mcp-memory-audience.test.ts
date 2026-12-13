@@ -36,7 +36,6 @@ import { resolveCliMcpMemoryAudience } from "./mcp-memory-audience.js";
 
 const STORE_PATH = "/tmp/openclaw-cli-mcp-memory-audience/main.sqlite";
 
-// One admitted owner CLI turn over a current direct root row.
 function admittedTurn() {
   const sessionKey = `agent:main:telegram:direct:${randomUUID()}`;
   const entry = {

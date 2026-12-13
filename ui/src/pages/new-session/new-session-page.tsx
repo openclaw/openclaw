@@ -106,7 +106,6 @@ const preloadSubmissionViews = () => {
 };
 
 export function NewSessionRoute(props: SolidRouteProps<NewSessionRouteData>) {
-  // Instant-thread handoff parks and restores this exact registered host across route roots.
   return (
     <Show
       when={restoredInstantThreadPage(props.data)}
@@ -119,7 +118,6 @@ export function NewSessionRoute(props: SolidRouteProps<NewSessionRouteData>) {
 }
 
 const pageOwners = new WeakMap<PageHost, NewSessionPageOwner>();
-// Retained draft hosts can reconnect under a fresh native bridge root.
 const renderedPages = new WeakSet<PageHost>();
 
 function DraftAgentSelect(props: {
@@ -221,9 +219,7 @@ function DraftBlock(props: {
   return (
     <div
       class="new-session-page__draft"
-      ref={(element) => {
-        root = element;
-      }}
+      ref={[(element) => (root = element), chatThreadWidthReader()]}
       aria-busy={props.submitting ? "true" : "false"}
       onCompositionStart={() => props.page().titlePreparation?.setComposing(true)}
       onCompositionEnd={() => props.page().titlePreparation?.setComposing(false)}
@@ -289,7 +285,7 @@ function DraftBlock(props: {
       </Show>
       <NewSessionComposer
         contextControls={
-          <div class="new-session-page__triggers" ref={chatThreadWidthReader()}>
+          <div class="new-session-page__triggers">
             <Loading fallback={<PickerSkeleton tray checkout={place().checkoutVisible} />}>
               <NewSessionPlaceControls
                 params={placeOptions()}
@@ -309,7 +305,6 @@ function DraftBlock(props: {
       />
       <Show when={submission().blockedSubmitNotice()}>
         <div
-          ref={chatThreadWidthReader()}
           class="new-session-page__blocked-submit agent-chat__composer-status"
           data-tone="info"
           role="status"
@@ -338,13 +333,11 @@ function DraftBlock(props: {
 
 function PageContent(shell: NewSessionPageProps, host: PageHost) {
   const context = useOptionalApplication();
-  // Native bridge roots do not inherit the router's error boundary.
   const Content = () => renderPageContent(host, shell);
   const RenderError = (props: { error: unknown; reset: () => void }) => {
     onSettled(() => {
       let active = true;
       if (context && !renderedPages.has(host)) {
-        // Only failed initial mounts reload; later errors must preserve active drafts.
         void reloadAfterRenderErrorOnce(
           createGatewayControlUiReloadOptions(context.gateway, () => active && host.isConnected),
         );
@@ -395,7 +388,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
           ),
       )
     : undefined;
-  // Recents own their row subscription; only draft-wide session facts reconcile the page.
   onSettled(() => sessionFacts?.subscribe(owner.changed));
   onSettled(() => {
     owner.connect();
@@ -426,7 +418,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
       }
     };
   });
-  // Both draft presentations share one preparation per revision, not one per binding.
   const options = createMemo(() => page().composerOptions());
   const Draft = () => (
     <NewSessionComposerTextareaContext value={owner.submission.composerTextarea}>
@@ -440,7 +431,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
   );
   onSettled(() => {
     const document = host.ownerDocument;
-    // Model configuration does not need the deferred submission views.
     const preloadOnIntent = (event: Event) => {
       if (event.target instanceof Element && event.target.closest(".chat-composer-model-control")) {
         return;
@@ -484,7 +474,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
     incognitoDisabledReason: () => page().submission.incognitoDisabledReason(),
     setVisibility: (visibility: Parameters<DraftSubmissionFlow["setVisibility"]>[0]) => {
       owner.submission.setVisibility(visibility);
-      // Say what Incognito means when it is turned on; restored drafts stay quiet.
       setNoteOpen(owner.submission.visibility === "incognito" && dockedLayout.read());
     },
   };
@@ -492,7 +481,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
   const creationComposer = createMemo(() => {
     const submission = page().submission;
     const composer = submission.creationComposer;
-    // Rollback restores the initial composer; keep a second one only for retained input.
     return submission.pendingMessage || composer?.hasInput ? composer : undefined;
   });
   const userId = () => {
@@ -533,7 +521,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
     const attachment = panel();
     return attachment ? { ...attachment.content } : null;
   };
-  // The draft binds Gateway facts before its first child reads defaults.
   return (
     <Show when={initialConnectionReady()}>
       {(_ready) => {

@@ -55,7 +55,6 @@ function normalizeNostrTarget(target: string): string {
   try {
     return normalizePubkey(cleaned);
   } catch {
-    // Invalid prefixed tokens must stay distinct from "*" so formatting cannot widen access.
     return target.trim();
   }
 }

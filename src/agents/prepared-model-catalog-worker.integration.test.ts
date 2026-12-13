@@ -130,7 +130,6 @@ const saveProfiles = (
 
 async function createReadyWorkerFixture(spinMs = 0) {
   const fixture = await createStaticSnapshot(spinMs);
-  // Warm the worker without running discovery hooks.
   await requestAuth(fixture.snapshot, []);
   expect(fs.existsSync(fixture.marker)).toBe(false);
   return fixture;
@@ -201,7 +200,6 @@ describe("prepared model catalog worker boundary", () => {
     retireAfterTest(() => {
       unregisterResolvedAgentDir({ agentId: "main", agentDir, env: fixture.env });
     });
-    // The fixture harness retires published owners and joins their workers before cleanup.
     const snapshot = await publishPreparedModelRuntimeSnapshot(input, { catalogMode: "static" });
     const modelCatalog = await loadCompletedFullCatalog(snapshot);
     expect(modelCatalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
@@ -338,7 +336,6 @@ describe("prepared model catalog worker boundary", () => {
       {},
       { receiptBroadcastName: receipts.broadcastName },
     );
-    // Configured publication reads the parent environment, unlike explicit fixture builds.
     stubCatalogEnv(fixture.env);
     const siblingDir = path.join(fixture.root, "sibling-agent");
     const configWithSiblingPolicy = (ask: "off" | "always") =>
@@ -520,7 +517,6 @@ describe("prepared model catalog worker boundary", () => {
       const reason = new Error("catalog generation superseded");
       fixture.retire(reason);
       await nextTurn();
-      // Against the old owner, keep the response held through actual worker exit.
       await terminate.mock.results[0]?.value;
       expect(terminate).not.toHaveBeenCalled();
       fixture.releaseResponse();
@@ -711,7 +707,6 @@ describe("prepared model catalog worker boundary", () => {
   ] as const)(
     "auth-refresh worker request scopes native login/logout to explicit sharing (nativeOwner=%s, homeScope=%s)",
     async (nativeOwner, homeScope) => {
-      // Ambient OpenAI auth would make the route available before the staged login.
       vi.stubEnv("OPENAI_API_KEY", undefined);
       const codexHome = makeTempDir("openclaw-models-list-codex-");
       fs.writeFileSync(
@@ -797,7 +792,6 @@ describe("prepared model catalog worker boundary", () => {
     const catalog = work.track(loadCompletedFullCatalog(fixture.snapshot));
     const accepted: ReturnType<typeof loadPreparedModelRuntimeAuth>[] = [];
     await work.entered(catalog, signal);
-    // Alternating scopes reach the worker instead of sharing the latest auth request.
     for (let index = 0; index < 127; index += 1) {
       const auth = work.track(
         requestAuth(

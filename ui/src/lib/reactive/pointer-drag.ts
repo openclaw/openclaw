@@ -23,7 +23,6 @@ type PointerDragOptions = {
   coalesceMoves?: boolean;
 };
 
-/** Own one pointer's capture and listeners; callers own admission, geometry, and commit policy. */
 export function createPointerDrag(options?: PointerDragOptions) {
   let active: PointerDragSession | undefined;
   let disposed = false;
@@ -35,7 +34,6 @@ export function createPointerDrag(options?: PointerDragOptions) {
     }
     active = undefined;
     current.stops.forEach((stop) => stop());
-    // Releasing capture may synchronously emit lostpointercapture. It must not complete twice.
     if (current.target.hasPointerCapture(current.pointerId)) {
       current.target.releasePointerCapture(current.pointerId);
     }
@@ -68,7 +66,6 @@ export function createPointerDrag(options?: PointerDragOptions) {
       try {
         target.setPointerCapture(event.pointerId);
       } catch (error) {
-        // Synthetic pointer events have no browser-owned pointer to capture; window tracking works.
         if (!(error instanceof DOMException) || error.name !== "NotFoundError") {
           throw error;
         }
@@ -107,7 +104,6 @@ export function createPointerDrag(options?: PointerDragOptions) {
         listen(view, "blur", () => finish()),
       ];
       if (options?.cancelOnEscape) {
-        // A sortable gesture handles Escape before the Settings shell's back shortcut.
         current.stops.push(
           listen(
             target.ownerDocument,

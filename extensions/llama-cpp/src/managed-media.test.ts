@@ -81,7 +81,6 @@ beforeEach(async () => {
 
 function useSmallMediaArtifacts(projectorPayload = "GGUF") {
   const resolveArtifact = mediaCatalog.resolveLlamaCppMediaArtifact;
-  // Keep real curated identities and replace only bytes/digests at the artifact boundary.
   vi.spyOn(mediaCatalog, "resolveLlamaCppMediaArtifact").mockImplementation((source) => {
     const artifact = resolveArtifact(source);
     const payload = source === recipe.projector.source ? projectorPayload : "GGUF";

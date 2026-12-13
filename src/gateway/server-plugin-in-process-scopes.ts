@@ -16,7 +16,6 @@ import {
 } from "./operator-scopes.js";
 import type { DispatchGatewayMethodInProcessOptions } from "./server-plugin-in-process-dispatch.types.js";
 
-/** Project the recorded caller ceiling to this native dispatch without manufacturing grants. */
 export function resolveInProcessSyntheticScopes({
   method,
   params,
@@ -40,8 +39,6 @@ export function resolveInProcessSyntheticScopes({
 }) {
   const syntheticScopeMode = options?.syntheticScopeMode;
   const cronScope = agentRuntimeIdentity && resolveAgentRuntimeCronScope(method);
-  // Scheduling retains the initiating grant for the saved continuation, not only
-  // permission to edit its job. Other scoped cron calls need just cron authority.
   const cronScopes = cronScope
     ? ((method === "cron.add" || method === "cron.update" ? operatorScopes : undefined) ?? [
         cronScope,
@@ -65,14 +62,11 @@ export function resolveInProcessSyntheticScopes({
       ? broad
       : requested;
   });
-  // Narrow by authority, not literal membership: write also authorizes reads
-  // and Talk, including tools called by a synthetic continuation.
   const participantPublication = readParticipantPublicationAuthority(method, params);
   const participantChild = isInProcessSessionRun(method, params)
     ? operatorAuthority?.participationCeiling
     : undefined;
   const participantLaunch = Boolean(participantChild || participantPublication);
-  // The launch normally needs only read. Its child also needs the parent's existing scheduling scope.
   const parent =
     participantChild && readPersonalCronGrant(agentRuntimeIdentity?.operationalRunInstance.runId);
   const participantScopes =

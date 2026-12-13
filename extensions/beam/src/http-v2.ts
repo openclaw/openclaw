@@ -100,8 +100,6 @@ export function createBeamV2Handler(options: {
       fail(res, 401, "authentication_required", "Sign in to the receiving Gateway.");
       return true;
     }
-    // The host distinguishes revoked credentials from an unavailable access policy.
-    // Preserve the original rejection even if a worker serializes the error at admission.
     const publisher = publisherFor(admitted);
     const write = req.method !== "GET";
     const sharedRead = admitted.scopes.includes("operator.read") || publisher?.kind === "staff";
@@ -298,8 +296,6 @@ export function createBeamV2Handler(options: {
           return true;
         }
         try {
-          // The shared bounded body reader exposes a lossless one-byte encoding. Decode
-          // strictly in the packet validator before converting accepted bytes to text.
           const raw = Buffer.from(
             await readRequestBodyWithLimit(req, {
               maxBytes: rich
@@ -440,7 +436,6 @@ export function createBeamV2Handler(options: {
         return true;
       }
       const retained = await options.readPublication(beamId).catch(() => undefined);
-      // This admitted read may finish after a role edit. A disconnected request may not.
       authority.assertCurrent();
       if (!retained) {
         fail(res, 503, "temporary", "The receiving Gateway could not read the publication.");
@@ -535,8 +530,6 @@ export function createBeamV2Handler(options: {
             ? "The request body exceeds the size limit for this operation."
             : "The request body could not be read.",
         );
-        // A response-first body limit has already selected this connection for closure.
-        // Finish its framed rejection so the next request opens a usable connection.
         res.setHeader("Cache-Control", "no-store");
         await sendHttpRequestRejection(
           req,

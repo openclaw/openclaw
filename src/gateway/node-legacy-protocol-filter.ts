@@ -1,5 +1,3 @@
-// N-1 (legacy protocol) node feature filtering, kept out of the oversized
-// node-command-policy.ts file.
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -13,9 +11,6 @@ import {
   TALK_PTT_COMMANDS,
 } from "./node-command-policy.js";
 
-// Command ids the runtime already knows natively on some platform. Plugin-only
-// surfaces (e.g. the Linux node plugin) must not strip these from a legacy node
-// that declares them via its own native handler.
 const BUILT_IN_NODE_COMMANDS = new Set<string>([
   ...Object.values(PLATFORM_DEFAULTS).flat(),
   ...DEFAULT_DANGEROUS_NODE_COMMANDS,
@@ -33,7 +28,6 @@ const LEGACY_NODE_HOST_DESKTOP_METADATA: Readonly<
   windows: { platform: "windows", deviceFamily: "Windows" },
 };
 
-/** Normalizes desktop aliases used by protocol-v3-compatible node hosts. */
 export function normalizeNodeHostCompatibilityMetadata(
   client: ConnectParams["client"],
 ): ConnectParams["client"] {
@@ -63,8 +57,6 @@ export function filterLegacyNodeProtocolFeatures(params: {
   commands: readonly string[];
   pluginSurfaces: readonly string[];
 }): { caps: string[]; commands: string[] } {
-  // N-1 nodes predate plugin-hosted surfaces. Preserve their durable pairing
-  // declarations elsewhere, but hide unusable plugin features from this session.
   const registry = getActivePluginGatewayNodePolicyRegistry();
   if (!registry) {
     return { caps: [...params.caps], commands: [...params.commands] };

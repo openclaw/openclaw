@@ -215,7 +215,6 @@ describe("setActivePluginRegistry", () => {
         ),
       ).toContain(previous);
     } finally {
-      // The synthetic failed prerequisite has no external resource left to recover.
       for (const [completion, entry] of getPluginRegistryState()?.retiredRegistryCleanups ?? []) {
         if (entry.registry === previous) {
           getPluginRegistryState()?.retiredRegistryCleanups?.delete(completion);
@@ -383,7 +382,6 @@ describe("setActivePluginRegistry", () => {
 
     setActivePluginRegistry(previous);
     setActivePluginRegistry(next);
-    // The race starts inside cleanup; cold lazy imports are not a cleanup deadline.
     await firstCleanupStarted.promise;
 
     refresh(next);
@@ -492,7 +490,6 @@ describe("setActivePluginRegistry", () => {
     );
     assert(pending);
     const [settled, { work }] = pending;
-    // The retained v2026.9.5 scope has no newer prototype method.
     Object.defineProperty(work, "isActiveHere", { value: undefined });
     const closing = clearActivePluginRegistry();
     void closing.catch(() => {});

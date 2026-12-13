@@ -71,7 +71,6 @@ const HumanMentionMenuView = lazy(() => import("./chat-composer-mention-menu.tsx
   export: "HumanMentionMenuView",
 });
 const EmojiMenu = lazy(() => import("./chat-composer-emoji.tsx"), { export: "EmojiMenu" });
-// The reply strip loads with the first reply, outside the chat boot bundle.
 const ReplyPreview = lazy(() => import("./chat-composer-reply-preview.tsx"), {
   export: "ComposerReplyPreview",
 });
@@ -148,7 +147,6 @@ export function renderChatComposerView(
       (props.realtimeTalkCameraDevices?.length ?? 0) >= 2 && Boolean(props.onSwitchRealtimeCamera),
   );
   const slashMenuAnnouncementId = () => paneDomId(props.paneId, "slash-active-announcement");
-  // Owner refreshes replace the banner and callback values, not the focused action's DOM.
   const disabledBanner = (
     <Show when={props.disabledBanner?.presentation !== "hidden" ? props.disabledBanner : undefined}>
       {(banner) => (
@@ -160,11 +158,9 @@ export function renderChatComposerView(
       )}
     </Show>
   );
-  // The built-in composer can show plugin tasks; a replacement composer cannot.
   onSettled(() => presentComposerTasks(state));
   const application = useOptionalApplication();
   const gateway = application?.gateway && projectGateway(application.gateway);
-  // Once discovery is advertised, the catalog owns refresh and reconnect for this composer.
   const loadCatalog = createMemo(
     (loaded = false) =>
       loaded ||
@@ -243,14 +239,12 @@ export function renderChatComposerView(
           }
         : null,
   );
-  // Keep the same branch while a status is visible, including its focused controls.
   const composerStatusEntry = createMemo(() => showComposerInput() && primaryComposerStatus(), {
     equals: (previous, next) => Boolean(previous) === Boolean(next),
   });
   const composerStatus = (
     <Show when={composerStatusEntry()} keyed>
       {(initialStatus) => {
-        // Solid can rerun the outgoing bindings after the live status clears.
         const status = () => primaryComposerStatus() ?? initialStatus;
         const [expanded, setExpanded] = createSignal<boolean | undefined>(undefined);
         let text: HTMLSpanElement;
@@ -349,10 +343,7 @@ export function renderChatComposerView(
     >
       {lifecycle}
       <div class="agent-chat__composer-float" ref={[elementRef(props.onComposerFloatRef)]}>
-        <div
-          class="chat-footer__context"
-          ref={[(element) => (state.composerContext = element), chatThreadWidthReader()]}
-        >
+        <div class="chat-footer__context" ref={(element) => (state.composerContext = element)}>
           {props.footerContent}
           <ComposerTaskSlot
             state={state}
@@ -555,7 +546,6 @@ export function renderChatComposerView(
                     sessionKey={props.sessionKey}
                     agentId={props.currentAgentId}
                     bindResourceCatalog={(catalog) => {
-                      // A direct app workspace already owns its resource entrypoint.
                       if (!shell?.closest(".mcp-app-workspace")) {
                         setThreadCatalog(catalog);
                       }

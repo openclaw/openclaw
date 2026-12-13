@@ -130,7 +130,7 @@ it("closes install stdin without approval and retains failed command diagnostics
   });
 
   expect(result.stdoutTail).toContain("Build type error");
-  expect(result.stdoutTail?.length).toBeLessThanOrEqual(8001); // includes the truncation marker
+  expect(result.stdoutTail?.length).toBeLessThanOrEqual(8001);
   expect(result).toMatchObject({ stderrTail: "Command failed", exitCode: 1 });
   expect(runCommandWithTimeout.mock.calls[0]?.[1].input).toBe("");
 });

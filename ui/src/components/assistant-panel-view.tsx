@@ -27,7 +27,6 @@ import { Icon } from "./solid/icon.tsx";
 import { LazyViewError } from "./solid/lazy-view-error.tsx";
 import { askBrandLabel } from "./theme-brand-label.ts";
 
-// Reuse the resolved renderer across context-only remounts of the same host.
 const Content = lazy(() => import("./assistant-panel-content-solid.tsx"), {
   export: "AssistantPanelContent",
 });
@@ -40,8 +39,6 @@ export function AssistantPanelView(props: {
   const visible = () => state().available() && state().dockLayout.open;
   const frame = () => state().dockLayout.frame;
   const dock = () => frame().dock;
-  // Matches the sheet layout in assistant-panel.css. Importing createMediaQuery here
-  // pushes chat boot JS over its size budget.
   const media = matchMedia("(max-width: 640px)");
   const [phone, setPhone] = createSignal(media.matches);
   onSettled(() => listen(media, "change", () => setPhone(media.matches)));
@@ -184,7 +181,6 @@ export function AssistantPanelView(props: {
       </header>
       <Show when={state().contentDefined() || state().shouldLoadContent()}>
         {(_shown) => {
-          // The boundary reports rejection; success still notifies a dismissed view.
           void Content.preload().then(
             () => props.onContentLoaded(),
             () => {},

@@ -2245,6 +2245,7 @@ function diagnosticSanitizer(redactSensitiveText, outcome) {
     // Keep the latest startup/native events after redacting the whole input.
     const tail =
       label === "missing-load-path/baseline-gateway.log" ||
+      label === "pending-activation-launcher.log" ||
       label === "native-assignment-messages.jsonl";
     const lines = redacted.split(/(?<=\n)/u);
     if (tail) {

@@ -24,7 +24,6 @@ it("keeps pending models out of the picker and waits for their listing on the fi
 }) => {
   await using state = await createModelsTestState("first-read", { layout: "state-only" });
   const provider = "first-read-fixture";
-  // The account listing omits "manifest-only"; the response stays held until the first read is done.
   const listingStarted = createDeferred<ServerResponse>();
   const releaseListing = createDeferred();
   const bodies: unknown[] = [];

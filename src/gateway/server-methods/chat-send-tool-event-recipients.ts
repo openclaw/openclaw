@@ -21,9 +21,6 @@ export function registerChatSendToolEventRecipients(
   });
   if (observeRun) {
     observeRun(runId);
-    // Register for any other active runs *in the same chat* so late-joining clients
-    // (e.g. page refresh mid-response) receive in-progress tool events without
-    // leaking cross-session data.
     if (selectedAgent.agentId === undefined) {
       return;
     }

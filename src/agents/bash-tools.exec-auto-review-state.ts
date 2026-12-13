@@ -17,7 +17,6 @@ export function recordAutoReviewDenial(sessionKey: string | undefined): number {
   return count;
 }
 
-/** Keep unobserved review IDs compatible with saved tool results. */
 export function createExecAutoReviewId(toolCallId: string, observed: boolean): string {
   return `guardian:${observed ? randomUUID() : toolCallId}`;
 }

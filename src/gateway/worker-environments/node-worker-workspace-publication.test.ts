@@ -179,7 +179,6 @@ it.each([
           } else {
             expect(await uploadOutcome).toBe("completed");
           }
-          // The data channel can outlive a lost control-channel command result.
           return workspaceCommandResult(workspaceDir, {
             stderr: "control channel lost its result",
             code: 1,

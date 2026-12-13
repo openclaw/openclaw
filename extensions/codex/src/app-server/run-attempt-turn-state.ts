@@ -35,13 +35,9 @@ class CodexAttemptState {
   pluginRuntimeRefreshStop?: Promise<void>;
   localCompletionRequested = false;
   terminalTurnNotificationQueued = false;
-  // App-server collapses user interrupts and replacements to "interrupted";
-  // this marker remains the user-interrupt hint until Codex exposes abortReason.
   sawCodexInterruptMarker = false;
   timeout?: AgentHarnessAttemptTimeout;
-  // Only the correlated completed-answer deadline fills this slot.
   settlementWarning?: AttemptSettlementWarning;
-  // Finalization fills this slot while its transcript mirror is pending.
   pendingSettlementStage?: string;
   readRetainedNativeCommands?: () => ReadonlyMap<string, string>;
   clientClosedPromptError?: string;
@@ -77,8 +73,6 @@ export function createCodexAttemptTurnState(resources: StartedCodexAttemptResour
   const { promise: completion, resolve: resolveCompletion } = createDeferred<void>();
   const settlementExpired = createDeferred<void>();
   const pendingOpenClawDynamicToolCompletionIds = new Set<string>();
-  // One execution promise per call id prevents duplicate delivery from
-  // repeating non-idempotent computer input while the attempt remains active.
   const openClawDynamicToolExecutions = createAgentHarnessToolExecutionRegistry<
     Pick<CodexDynamicToolCallParams, "threadId" | "turnId" | "callId">,
     CodexDynamicToolRuntimeResponse

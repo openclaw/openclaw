@@ -338,7 +338,6 @@ it.each([
         target: { ...f.scope, expectedSessionId: f.scope.sessionId, sessionEntry: undefined },
         ...(explicit ? { expectedSessionState: expectedState } : {}),
         beforeMessageWrite: ({ message }) => {
-          // Queue settlement after preparation, ahead of the input actor command.
           completion = input.actor.completeTurn(
             {
               commandId: "preceding-run-complete",

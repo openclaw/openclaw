@@ -32,7 +32,6 @@ import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 import { applyProviderRenames, planProviderRenames } from "./provider-rename.js";
 
-// Bind the pure transform here so ordinary config reads do not import Doctor implementations.
 export const restoreDoctorConfigEnvRefs =
   (restoreConfigEnvRefsWithContracts<DoctorConfigReferenceSource>).bind(
     undefined,
@@ -99,7 +98,6 @@ export function applyLegacyCompatibilityStep(params: {
     };
   }
   const hasAuthoredIncludes = containsAuthoredInclude(params.snapshot.parsed);
-  // State repairs must inspect resolved paths, not literal env templates.
   const {
     config: migrated,
     sourceConfig: migratedSource,
@@ -115,7 +113,6 @@ export function applyLegacyCompatibilityStep(params: {
     },
   });
   const migrationCandidate = migratedSource ?? migrated;
-  // Read-time normalization still needs persistence; unresolved advice alone does not.
   const hasLegacyChanges =
     changes.length > 0 ||
     !isDeepStrictEqual(
@@ -126,8 +123,6 @@ export function applyLegacyCompatibilityStep(params: {
 
   return {
     state: {
-      // Keep migrated previews in memory; confirmation controls persistence.
-      // Safe partial repairs still commit when unrelated validation issues remain.
       ...params.state,
       ...(migrationCandidate ? { cfg: migrationCandidate, candidate: migrationCandidate } : {}),
       pendingChanges: params.state.pendingChanges || hasLegacyChanges,
@@ -145,7 +140,6 @@ export function applyLegacyCompatibilityStep(params: {
   };
 }
 
-/** Retire heartbeat data before removing unknown configuration keys. */
 export async function applyRetiredConfigStep(params: {
   state: DoctorConfigMutationState;
   shouldRepair: boolean;
@@ -223,7 +217,6 @@ export type DoctorConfigReferenceSource = {
   installedPluginIdRecovery?: InstalledPluginIdRecovery;
 };
 
-/** Keep the matched planning read independent of later write receipts and environment changes. */
 export function prepareDoctorConfigReferenceSource(
   snapshot: ConfigFileSnapshot,
 ): DoctorConfigReferenceSource | undefined {
@@ -237,7 +230,6 @@ export function prepareDoctorConfigReferenceSource(
   };
 }
 
-/** A moved template must still have its original read-time value after migration. */
 function retainValuePreservingMigrationRefs(
   template: unknown,
   migratedResolved: unknown,
@@ -262,8 +254,6 @@ function retainValuePreservingMigrationRefs(
   collect(source.authored, source.resolved);
   const retain = (authored: unknown, resolved: unknown): unknown => {
     if (typeof authored === "string" && /\$\{[A-Z_][A-Z0-9_]*\}/.test(authored)) {
-      // Exact template text identifies its read-time substitution, including escapes
-      // and composite strings. Never infer an environment from a resolved substring.
       return values.has(authored) &&
         !ambiguous.has(authored) &&
         isDeepStrictEqual(values.get(authored), resolved)
@@ -288,7 +278,6 @@ function retainValuePreservingMigrationRefs(
   return retain(template, migratedResolved);
 }
 
-/** Restore unchanged and moved references without substituting a later environment. */
 export function restoreDoctorConfigReferences(
   contracts: PluginDoctorConfigContracts,
   candidate: OpenClawConfig,
@@ -301,7 +290,6 @@ export function restoreDoctorConfigReferences(
   if (!source) {
     return candidate;
   }
-  // Both views use the original resolved roster identity, including escaped-id facts.
   const projectRoster = (rootAuthoredConfig: OpenClawConfig) =>
     projectAuthoredAgentRosterForWrite({
       rootAuthoredConfig,
@@ -320,7 +308,6 @@ export function restoreDoctorConfigReferences(
     context: { authoredRaw: source.parsed, resolvedRaw: source.resolved },
     pluginCompatibility: contracts,
   };
-  // Replay the resolved routing decision on authored templates before plugin cleanup.
   const providerRenames = planProviderRenames(canonicalResolved, contracts.providerRenames);
   const authoredProviderConfig = applyProviderRenames(canonicalAuthored, providerRenames).config;
   const migratedAuthored = applyLegacyDoctorMigrations(authoredProviderConfig, options);
@@ -331,12 +318,8 @@ export function restoreDoctorConfigReferences(
   if (!isRecord(authoredView) || !isRecord(resolvedView)) {
     throw new Error("Doctor reference migrations must preserve config object roots.");
   }
-  // Snapshot records and roster/legacy projections keep object roots. Use the
-  // reader's structural typing without resolving or validating raw reference leaves.
   const migratedAuthoredConfig = coerceConfig(authoredView);
   const migratedResolvedConfig = coerceConfig(resolvedView);
-  // Only migration-owned destinations participate in the second pass. Unchanged policy
-  // templates must not restore retired IDs after their resolved values were canonicalized.
   const referenceTemplate = createMergePatch(canonicalAuthored, migratedAuthoredConfig);
   const resolvedTemplate = createMergePatch(canonicalResolved, migratedResolvedConfig);
   const restored = restoreEnvVarRefsFromResolved(
@@ -357,8 +340,6 @@ export function restoreDoctorConfigReferences(
     movedAuthored = migratePluginConfigId(movedAuthored, legacyId, pluginId);
     movedResolved = migratePluginConfigId(movedResolved, legacyId, pluginId);
   }
-  // Only moved entry destinations carry templates. Policy IDs are canonical values,
-  // even when the old allow/deny/slot was authored through an environment reference.
   const pluginReferences = createMergePatch(
     migratedAuthoredConfig.plugins?.entries ?? {},
     movedAuthored.plugins?.entries ?? {},

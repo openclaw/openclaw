@@ -59,7 +59,6 @@ export type { ShellViewHost } from "./app-shell-view-state.ts";
 
 const NavigationSidebar = lazy(async () => {
   await import("../components/app-sidebar.tsx");
-  // Keep the native host that callers assign before registration and move between layouts.
   return {
     default: (props: { host: ShellViewHost }) => {
       onSettled(() => props.host.shellComponentMounted(props.host.navigationSidebar));
@@ -121,7 +120,6 @@ export function ApplicationShell(props: {
     );
   });
   const [navResizing, setNavResizing] = createSignal(false);
-  // Plugin pages decide their sidebar from plugin navigation, which arrives after the route.
   const [pluginRevision, setPluginRevision] = createSignal(0);
   onSettled(() =>
     props.host.context?.plugins.subscribe(() => setPluginRevision((value) => value + 1)),
@@ -137,8 +135,6 @@ export function ApplicationShell(props: {
     "grid-template-columns": `${px} minmax(0, 1fr)`,
   }));
   const navWidthPreview = shellNavWidthReader((px) => ({ width: px }));
-  // `.content` spans every column and insets itself with a border, so the grid
-  // column moves only the sidebar and the notice row.
   const contentNavPreview = shellNavWidthReader((px) => ({ "border-inline-start-width": px }));
   const contentDockPreview = shellDockReservationReader((side, total) => ({
     transition: "none",
@@ -151,8 +147,6 @@ export function ApplicationShell(props: {
   const toastDockPreview = shellDockReservationReader((side, total) =>
     side === "right" ? { "--shell-dock-reserve-right": total } : undefined,
   );
-  // A page with a sidebar opens it at once after a page without one. Its next collapse
-  // change clears this, so the explicit toggle keeps its motion.
   const navPageShown = createMemo<{ hidden: boolean; collapsed: boolean; instant: boolean }>(
     (previous) => {
       const { navPageHidden: hidden, navCollapsed: collapsed } = view();
@@ -164,7 +158,6 @@ export function ApplicationShell(props: {
       };
     },
   );
-  // Single-attribute bindings lack an equality guard; resize-only updates keep inert unchanged.
   const sidebarAlongsidePage = createMemo(() => view().sidebarProperties.sidebarAlongsidePage);
   const navBackdropInert = createMemo(() => !view().navDrawerOpen);
   const settingsSaveStatusInert = createMemo(() => view().mobileNavLayout && view().navDrawerOpen);
@@ -248,8 +241,6 @@ export function ApplicationShell(props: {
         ? t("nav.gateway.connected")
         : "";
   });
-  // Legacy Mac hosts stamp this immutable host class before mounting the shell.
-  // The web-chrome flag remains a reactive view read for the current host path.
   const legacyMacChrome = () =>
     !view().nativeWebChrome && document.documentElement.classList.contains("openclaw-native-macos");
   const workspace = (
@@ -342,11 +333,8 @@ export function ApplicationShell(props: {
                 when={
                   view().mobileNavLayout &&
                   !view().mergedChatChrome &&
-                  // New Session is already the destination of this action.
                   view().activeRoute !== "new-session" &&
-                  // Settings starts no session; the phone pill keeps its shape on every page.
                   (view().floatingHeader || !view().settingsTakeover) &&
-                  // The floating pill keeps its shape behind the drawer's backdrop.
                   (view().floatingHeader || !view().navDrawerOpen) &&
                   !view().onboarding &&
                   !view().nativeWebChrome &&
@@ -367,7 +355,7 @@ export function ApplicationShell(props: {
         </Show>
         <Show when={view().collapsedControls}>
           <div class="shell-chrome-controls" onMouseDown={beginNativeWindowDrag}>
-            {/* Native hosts retain their window-control expand action; web uses the rail. */}
+            {}
             <Show when={view().nativeWebChrome || legacyMacChrome()}>
               <openclaw-tooltip>
                 <span slot="content">

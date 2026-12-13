@@ -104,7 +104,6 @@ it("preserves a current session introduced after staging while importing unrelat
   });
 });
 
-// Observe the real allocator on both POSIX and Windows without replacing its permission checks.
 function observeStages() {
   const allocation = vi.spyOn(sqliteDirectories, "createPrivateSqliteTempDirectorySync");
   return () =>
