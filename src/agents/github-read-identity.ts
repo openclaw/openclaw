@@ -17,13 +17,10 @@ import { resolveGitHubHost } from "./github-host-runtime.js";
 const GITHUB_IDENTITY_COMMAND_TIMEOUT_MS = 15_000;
 export const GITHUB_IDENTITY_OUTPUT_LIMIT_BYTES = 32 * 1024;
 
-// API reads wait after 60 seconds; options may display stale facts during refresh.
-// Publication and environment tokens stay live.
 const NATIVE_GITHUB_TOKEN_TTL_MS = 60_000;
 const nativeTokens = createStaleWhileRevalidateCache<string | undefined>({
   maxEntries: 32,
   ttlMs: NATIVE_GITHUB_TOKEN_TTL_MS,
-  // Failed reads and anonymous absence proofs must not hide later sign-in.
   cacheable: (token) => token !== undefined,
 });
 
@@ -32,12 +29,10 @@ let nativeConfiguration:
   | { host: string; state: NativeGitHubConfiguration; hostsStamp?: string }
   | undefined;
 
-/** Gateway-process selection only; caller environment overlays never share this fact. */
 export function readNativeGitHubConfiguration(host: string): NativeGitHubConfiguration {
   return nativeConfiguration?.host === host ? nativeConfiguration.state : "unknown";
 }
 
-/** The GitHub lifecycle samples local configuration off the turn path, without API verification. */
 export async function refreshNativeGitHubConfiguration(): Promise<void> {
   const host = resolveGitHubHost();
   const previous = nativeConfiguration;
@@ -58,9 +53,7 @@ export async function refreshNativeGitHubConfiguration(): Promise<void> {
   let state: NativeGitHubConfiguration = "unknown";
   try {
     state = (await readNativeGitHubToken({}, true, host)) ? "configured" : "unconfigured";
-  } catch {
-    // Rejected, locked, offline, or unreadable accounts are not proof of absence.
-  }
+  } catch {}
   if (nativeConfiguration === current) {
     current.state = state;
   }
@@ -73,9 +66,7 @@ export function clearNativeGitHubTokenCache(): void {
   nativeConfiguration = undefined;
   try {
     githubIdentityChanges.onChange?.();
-  } catch {
-    // Discovery is best effort; cache retirement must still succeed.
-  }
+  } catch {}
 }
 
 function ambientGitHubCredential(env: NodeJS.ProcessEnv, host = resolveGitHubHost()) {
@@ -105,8 +96,6 @@ export async function readCachedNativeGitHubToken(
   if (token) {
     return normalizeGitHubToken(token);
   }
-  // Include the complete command context: operators can provide gh wrappers,
-  // and relative config/executable paths depend on the current directory.
   const key = sha256Hex(
     JSON.stringify([
       host,
@@ -161,8 +150,6 @@ function resolveGitHubCliConfigDir(env: NodeJS.ProcessEnv, cwd: string): string 
   const home = value(windows ? "USERPROFILE" : "HOME");
   const xdg = value("XDG_CONFIG_HOME");
   const appData = value("APPDATA");
-  // Match gh's external config contract, including Windows USERPROFILE rather
-  // than OpenClaw's own home overrides.
   const configured =
     value("GH_CONFIG_DIR") ||
     (xdg ? nativePath.join(xdg, "gh") : undefined) ||
@@ -171,7 +158,6 @@ function resolveGitHubCliConfigDir(env: NodeJS.ProcessEnv, cwd: string): string 
   return configured ? nativePath.resolve(cwd, configured) : undefined;
 }
 
-/** `gh auth login` and `gh auth logout` rewrite hosts.yml; an unchanged file needs no keyring read. */
 async function readGitHubHostsStamp(): Promise<string | undefined> {
   const directory = resolveGitHubCliConfigDir(process.env, process.cwd());
   if (!directory) {
@@ -217,15 +203,11 @@ export async function readNativeGitHubToken(
   requireAbsentProof = false,
   githubHost = resolveGitHubHost(),
 ): Promise<string | undefined> {
-  // Match child-process overlay semantics: an explicit undefined must keep a
-  // preview or other owner's inherited credential scrubbed, including on Windows.
   const effectiveEnv = mergeProcessEnv([process.env, env]);
   const { token } = ambientGitHubCredential(effectiveEnv, githubHost);
   if (token) {
     return normalizeGitHubToken(token);
   }
-  // gh also accepts public ambient tokens for ghe.com tenants. Native lookup
-  // must read only the explicitly selected host's stored profile.
   const commandEnv = {
     ...env,
     GH_HOST: githubHost,
@@ -260,8 +242,6 @@ export async function readNativeGitHubToken(
       ) {
         throw new GitHubIdentityError("unverified");
       }
-      // An absent optional CLI on a clean host permits public reads. This does
-      // not assert an empty OS keyring or fall back from a configured account.
       await assertNoNativeGitHubConfiguration(effectiveEnv, cwd);
       return undefined;
     } catch (error) {
@@ -275,12 +255,8 @@ export async function readNativeGitHubToken(
   if (remainingMs <= 0) {
     throw new GitHubIdentityError("unverified");
   }
-  // gh's JSON status includes an entry even for locked, rejected, or timed-out
-  // configured accounts. Only an empty host map proves anonymous admission.
   const observed = await runGitHubIdentityCommand(
     ["gh", "auth", "status", "--active", "--hostname", githubHost, "--json", "hosts"],
-    // gh counts GH_HOST as a configured host even without credentials.
-    // --hostname already selects the issuer; absence proof must not invent an account.
     { ...commandEnv, GH_HOST: undefined },
     undefined,
     remainingMs,
@@ -315,17 +291,12 @@ export type GitHubIdentityPreparation = {
   agentId: string;
   env?: NodeJS.ProcessEnv;
 };
-/** Release admission after starting the operation, before its asynchronous result settles. */
 export type GitHubReadIdentityStarter = <T>(start: () => T) => Promise<Awaited<T>>;
 
 export type GitHubReadIdentityPreparation = GitHubIdentityPreparation & {
-  /** Fixed public capabilities ignore the repository host; other reads use its configured issuer. */
   issuer?: "github.com";
-  /** Only request owners that await revoke before returning may mint App credentials. */
   allowAppInstallation?: boolean;
-  /** Restrict App admission and issuance to this configured owner/repository. */
   requestedRepository?: string;
-  /** Account display facts may refresh in the background; never grants write authority. */
   allowStale?: boolean;
   getCurrentConfig: () => OpenClawConfig;
   assertActive: () => void;
@@ -333,7 +304,6 @@ export type GitHubReadIdentityPreparation = GitHubIdentityPreparation & {
   refresh: () => Promise<void>;
 };
 
-/** The caller's owner admits the operation; selection is checked inside that admission. */
 export function startGitHubIdentityOperation<T>(
   operation: () => T,
   authority: { assertCurrent?: () => void; startCurrent?: GitHubReadIdentityStarter },
@@ -416,8 +386,6 @@ export function createGitHubReadIdentity(
     revalidate: () => start(() => undefined),
     start,
   };
-  // Durable selection excludes credentials; the in-process result cache still
-  // separates rotations, and later native sign-in closes anonymous authority.
   return params.token === undefined
     ? { ...authority, token: undefined, selection: Object.freeze(params.selection) }
     : { ...authority, token: params.token, selection: Object.freeze(params.selection) };

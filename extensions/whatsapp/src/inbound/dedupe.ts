@@ -23,7 +23,6 @@ function buildMessageKey(params: {
   const accountId = params.accountId.trim();
   const rawRemoteJid = params.remoteJid.trim();
   const hostedPhone = isHostedPnUser(rawRemoteJid);
-  // Match Baileys cleanMessage: hosted domains collapse before device stripping.
   let remoteJid: string;
   if (hostedPhone || isHostedLidUser(rawRemoteJid)) {
     const decodedJid = jidDecode(rawRemoteJid);
@@ -70,7 +69,6 @@ export function isRecentOutboundMessage(params: {
   if (recentOutboundMessages.peek(key)) {
     return true;
   }
-  // Baileys exposes phone/LID aliases for direct chats only; never cross groups.
   if (!params.alternateRemoteJid || isJidGroup(params.remoteJid)) {
     return false;
   }

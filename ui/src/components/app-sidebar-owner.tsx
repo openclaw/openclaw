@@ -92,7 +92,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   isOrdinaryPinRoot(pin: SidebarRecentSession): boolean {
-    // Involving me requires membership in the roster returned by the Gateway.
     if (pin.offPageRoot && !this.sessionInvolvingMeFilterActive) {
       return !this.catalogOnlySessionKeys()?.has(pin.key);
     }
@@ -102,7 +101,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   override readonly sessionOrganizer = new SessionOrganizer(this, () => this.invalidate());
-  // Native sidebar custody outlives provider/view roots.
   override readonly sidebarMenus = createSidebarMenus({
     host: this,
     element: this.hostElement,
@@ -114,7 +112,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   readonly disposeMenus = this.sidebarMenus.dispose;
   readonly people = new SidebarPeoplePreferences(() => this.invalidate());
   peopleView?: ReturnType<typeof createSidebarPeople>;
-  // A connected host retains its pending boot read when Solid recreates the view.
   readonly snapshot = createSidebarSnapshot(this);
   scroll?: ReturnType<typeof createSidebarScroll>;
 
@@ -163,7 +160,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         return row ? [row] : [];
       }),
     );
-    // Newer pagination choices override the saved view, independently per mode.
     if (snapshot.mode === "roster") {
       const limits = snapshot.sections.map(
         ({ id, visibleLimit }) =>
@@ -234,7 +230,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     return snapshot && Array.isArray(snapshot.gateways) ? snapshot : null;
   }
 
-  // Catalog rows load when their keyed section needs them.
   private readonly Catalog = lazy(
     async () => {
       const {
@@ -270,8 +265,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     if (this.context.plugins.registryStatus === "complete") {
       this.sidebarPluginSnapshot = null;
     }
-    // An open switcher tracks roster/reconnect updates; otherwise only hydrate
-    // the active card and avoid background RPCs for every configured agent.
     const identityIds =
       this.sidebarMenus.agentMenuPosition === null
         ? [this.expandedAgentId()]
@@ -407,7 +400,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const previousGroups = new Map(
       this.zonedVisibleSections(initialRows).sections.map((group) => [group.id, group]),
     );
-    // Server pages include workers and scheduled/system sessions hidden by the projection.
     for (;;) {
       const previous = this.sessionData.sessionsResult;
       const offset = previous?.nextOffset ?? previous?.sessions.length;
@@ -570,8 +562,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
               aria-busy={this.connectionPending ? "true" : undefined}
             >
               <Show when={!this.connectionPending} fallback={<GatewaySidebarSkeleton />}>
-                {/* Every panel header sits above the scroller so it stays pinned, keeps
-                  one geometry across views, and the scroll fade starts below it. */}
+                {}
                 <SidebarPanelHeader host={this} toolbar={toolbar} />
                 <div
                   ref={scrollRef}

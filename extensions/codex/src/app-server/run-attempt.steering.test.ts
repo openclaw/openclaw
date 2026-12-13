@@ -468,7 +468,6 @@ it.each([
     `${params.runId}:steer:user`,
   );
 
-  // Transcript ordering is independent of wall-clock filesystem latency.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const run = runCodexAppServerAttempt(params, {
     pluginConfig: { appServer: { mode: "yolo" } },
@@ -497,8 +496,6 @@ it.each([
     taskSuggestionDeliveryMode: "gateway",
   });
 
-  // This public queue returns immediate eligibility; the handle's delivery
-  // promise stays pending until the matching item/completed notification below.
   expect(
     queueActiveRunMessageForTest(params.sessionId, "steer this active turn", {
       debounceMs: 0,
@@ -680,7 +677,6 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
   });
   const params = createSteeringParams();
 
-  // This tests receipt ordering, not elapsed time during SQLite preparation.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const run = runCodexAppServerAttempt(params);
   await run.waitForTurnAccepted();
@@ -703,8 +699,6 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
   });
   const unsentRejected = expect(unsentDelivery).rejects.toThrow("queue admission sealed");
 
-  // Raw receipt seals admission immediately, while serialized projection still
-  // honors the matching consumption notification already ahead of the terminal.
   const consumed = notify(consumedUser(clientUserMessageId));
   const completed = completeTurn({ threadId: "thread-1", turnId: "turn-1" });
   await Promise.all([consumed, completed]);

@@ -23,7 +23,6 @@ const WORKSPACE_FILE_LIMIT_GUIDANCE = "\nThe file limit is ";
 export const OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX =
   "Cloud workspace staged result exceeds its byte limit";
 const RECOVERY_CANDIDATES_PREFIX = "Largest new files: ";
-/** Worker errors preserve messages, not custom fields; these paths are advice, never authority. */
 export function workspaceSizeRecoveryPaths(error: Error): string[] {
   if (error.message.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX)) {
     const file = error.message.slice(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX.length);
@@ -126,7 +125,6 @@ export function changedPaths(
 
 export function diffNodePaths(baseNodes: ManifestNodes, currentNodes: ManifestNodes): Set<string> {
   const changed = new Set<string>();
-  // Preserve base order followed by newly introduced current paths.
   for (const entry of baseNodes.values()) {
     if (!sameEntry(entry, currentNodes.get(entry.path))) {
       changed.add(entry.path);
@@ -140,7 +138,6 @@ export function diffNodePaths(baseNodes: ManifestNodes, currentNodes: ManifestNo
   return changed;
 }
 
-/** Immutable source facts live for one apply; every preflight still reads the target afresh. */
 export function prepareWorkspaceReconciliation(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,

@@ -180,7 +180,6 @@ async function createMediaFixture(scenario: Scenario, managed = false) {
     },
     waitForTranscriptCommit: true,
     images: mixed ? [inline] : [],
-    // Deliberately disagree with the recorder's canonical facts and layout.
     media: canonical ? [green, { kind: "image" }, blue] : media,
     imageOrder: canonical
       ? ["inline", "offloaded", "offloaded"]
@@ -251,8 +250,6 @@ async function withActiveMediaTurn(
   harness: StartedHarness,
   exercise: (controller: AbortController) => Promise<void>,
 ) {
-  // Drive media/closure ordering without charging filesystem setup to the run budget.
-  // The turn-context handoff adds another native request before steering becomes active.
   fixture.params.timeoutMs = 60_000;
   vi.useFakeTimers();
   const controller = new AbortController();
@@ -267,7 +264,6 @@ async function withActiveMediaTurn(
   };
   const run = runCodexAppServerAttempt(fixture.params);
   try {
-    // Polling waitFor advances fake time while cold runtime preparation is still loading.
     await started.promise;
     await run.waitForTurnAccepted();
     expect(harness.requests.some((entry) => entry.method === "turn/start")).toBe(true);
@@ -276,7 +272,6 @@ async function withActiveMediaTurn(
     );
     await exercise(controller);
   } finally {
-    // Assertions may fail while a steer awaits consumption; always retire its owner.
     controller.abort();
     await run;
   }
@@ -509,7 +504,6 @@ describe("Codex active-run steering media", () => {
           },
         }),
       };
-      // Deferred originals must be resolved even when the initial snapshot has no file paths.
       fixture.recorder.message = { ...fixture.message, __openclaw: { media: [{ kind: "image" }] } };
       fixture.options.media = [];
       const note = "Attachments are available in /remote/workspace/.inputs/steered-turn.";
@@ -781,8 +775,6 @@ describe("Codex active-run steering media", () => {
         expect(accepted).not.toHaveBeenCalled();
         closeHost();
         prepared.resolve(fixture.message);
-        // Host closure does not settle the queue itself: rejection here comes
-        // from the authority check after the real hydrator returns.
         await vi.waitFor(() => expect(accepted).toHaveBeenCalledExactlyOnceWith(false), fastWait);
         expect(harness.requests.filter((entry) => entry.method === "turn/steer")).toEqual([]);
         expect(fixture.recorder.persistApproved).not.toHaveBeenCalled();
@@ -860,8 +852,6 @@ describe("Codex active-run steering media", () => {
         imageOrder: structuredClone(originalOptions.imageOrder),
         media: structuredClone(originalOptions.media),
       };
-      // The SDK exposes eligibility plus acceptance, not the Gateway fallback dispatcher.
-      // Consume the actual retained inputs after rejection; do not compare an object to itself.
       const fallback = vi.fn(async (text: string, options: QueueOptions) => ({
         payload: structuredClone({
           text,

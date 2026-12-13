@@ -38,7 +38,6 @@ function respondDeviceRequired(respond: RespondFn): void {
   });
 }
 
-/** Live operator scope-upgrade request and identity-bound wait handlers. */
 export const scopeUpgradeHandlers: GatewayRequestHandlers = {
   "device.scopes.requestUpgrade": defineValidatedGatewayHandler(
     "device.scopes.requestUpgrade",
@@ -175,7 +174,6 @@ export const scopeUpgradeHandlers: GatewayRequestHandlers = {
         return;
       }
       if (result.status === "approved") {
-        // Approval may outlive a role change; use the current ceiling before releasing the token.
         const rolePolicy = resolveOperatorRolePolicy(client, context.getRuntimeConfig());
         if (
           rolePolicy &&

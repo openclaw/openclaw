@@ -39,12 +39,10 @@ import {
 } from "./chat-pane-mobile-chrome.runtime.tsx";
 import type { ChatPanePlacementProps } from "./chat-pane-placement.tsx";
 import { canManageChatSessionSharing } from "./chat-session-sharing-shared.tsx";
-// The route retains its sharing stylesheet while optional People content loads separately.
 import "../../../styles/chat/sharing-mobile.css";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
-/** Composition only: destinations and resources remain owned by the pane's native host. */
 export function ChatPaneMobileComposition(props: {
   header: ChatPaneHeaderProps;
   details: Component<{ placement?: ChatPanePlacementProps; onOpenMachine: () => void }>;
@@ -56,7 +54,6 @@ export function ChatPaneMobileComposition(props: {
   ) => Element;
 }) {
   let disposed = false;
-  // The destination's first visit mounts its content under this retained header owner.
   const retainPage = (render: () => Element) => {
     const opened = createMemo<boolean>(
       (previous) => previous === true || activePageRender() === page,
@@ -132,7 +129,6 @@ export function ChatPaneMobileComposition(props: {
   const readMachineName = createMemo(() => props.header.readMachineName);
   const machineNameRead = createMemo(() => {
     const read = readMachineName();
-    // A new request identity starts empty while Solid retires the previous result.
     if (!read) {
       return undefined;
     }
@@ -152,7 +148,6 @@ export function ChatPaneMobileComposition(props: {
     }),
   );
   const Details = dynamic(() => props.details);
-  // The component identity and its DOM stay retained across mobile and desktop placement.
   const details = (
     <Details
       placement={showsChatMachineMenu(placement.session) ? placement : undefined}
@@ -194,7 +189,6 @@ export function ChatPaneMobileComposition(props: {
     },
     { lazy: true },
   );
-  // Retained destination content keeps this presentation alive after its first use.
   const adapter = createMemo(
     () => {
       return createAdapter()(sharing, {
@@ -227,8 +221,6 @@ export function ChatPaneMobileComposition(props: {
       )),
     },
   };
-  // A viewport round-trip parks this page. Only entering/leaving the native
-  // destination starts/releases the explicit People lookup, not rendering it.
   const peopleActive = createMemo<boolean>((previous) => {
     const current = host();
     return current ? current.open && current.destination === people : (previous ?? false);
@@ -318,7 +310,6 @@ export function ChatPaneMobileComposition(props: {
     const current = host();
     return {
       request,
-      // Desktop parking retains navigation; only an observed native entry can exit it.
       visited: Boolean(
         request &&
         ((current?.destination === movePage && current.open) ||
@@ -372,13 +363,10 @@ export function ChatPaneMobileComposition(props: {
   const actionsPageOpen = createMemo(() =>
     Boolean(presented() && host()?.open && host()?.destination.page?.key.startsWith("session-")),
   );
-  // One native menu also serves desktop/native-command callers. Its page roots
-  // outlive the placement of the trigger in either header.
   const sessionCommandsAvailable = () =>
     !mobile() ||
     !props.header.gatewayStatus?.kind ||
     props.header.gatewayStatus.kind === "connected";
-  // Keep the trigger mounted as metadata arrives or the connection changes so keyboard focus survives.
   const sessionMenuAction = () =>
     sessionCommandsAvailable() ? props.header.sessionMenuAction : undefined;
   const sessionMenu = (
@@ -398,7 +386,6 @@ export function ChatPaneMobileComposition(props: {
           paneTitle={sessionMenuAction() ? undefined : props.header.title}
           readPresentationActions={readPresentationActions}
           onAction={(action) => {
-            // Session keys can repeat across panes; retain the originating pane identity.
             if (mobile() && action.kind === "move-session") {
               openMove();
             } else if (!mobile() && action.kind === "split-right" && props.header.onSplitRight) {
@@ -417,9 +404,6 @@ export function ChatPaneMobileComposition(props: {
       </span>
     </Show>
   );
-  // The first mobile frame needs this header’s height and focus targets.
-  // The host retains page JSX across viewport changes. Keep its owner (including
-  // the native session menu's page roots) mounted while its chrome is parked.
   const chrome = (
     <ChatPaneMobileChrome
       header={props.header}
@@ -443,8 +427,6 @@ export function ChatPaneMobileComposition(props: {
         if (!current) {
           return;
         }
-        // Set native expansion before revealing the destination, in the same synchronous intent.
-        // A closed host has no visible dock to reserve behind the expanded page.
         if (current.mode !== "expanded") {
           const shell = current.detailsMount?.closest<HTMLElement>(".chat-mobile-host");
           current.toggleExpanded(

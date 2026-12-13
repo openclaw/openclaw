@@ -9,7 +9,6 @@ import { createDirtyDirectoryWatch } from "./session-catalog-tree-watch.js";
 vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => ({
   ...(await original<typeof import("openclaw/plugin-sdk/file-access-runtime")>()),
 }));
-// Mirrors the production idle window for poll-mode catalog watches.
 const POLL_WATCH_IDLE_CLOSE_MS = 60_000;
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const owners: Array<ReturnType<typeof createDirtyDirectoryWatch>> = [];
@@ -24,7 +23,6 @@ it("retires an idle polling watch and re-arms it on the next catalog read", asyn
   const subscriptions: observation.WatchSubscription[] = [];
   const original = observation.watch;
   const attach = vi.spyOn(observation, "watch").mockImplementation((authority, options) => {
-    // Bun has no event transport, so "auto" resolves to this mode in the macOS worker.
     const subscription = original(authority, { ...options, mode: "poll" });
     subscriptions.push(subscription);
     return subscription;
@@ -38,7 +36,6 @@ it("retires an idle polling watch and re-arms it on the next catalog read", asyn
   await first.ready;
   await vi.waitFor(() => expect(owner.takeDirty()).toEqual(new Set()));
 
-  // A reader inside the window keeps coverage; the deadline restarts from that read.
   await vi.advanceTimersByTimeAsync(POLL_WATCH_IDLE_CLOSE_MS - 1_000);
   expect(owner.takeDirty()).toEqual(new Set());
   await vi.advanceTimersByTimeAsync(POLL_WATCH_IDLE_CLOSE_MS - 1_000);
@@ -48,7 +45,6 @@ it("retires an idle polling watch and re-arms it on the next catalog read", asyn
   await vi.waitFor(() => expect(first.health().state).toBe("closed"));
   expect(attach).toHaveBeenCalledTimes(1);
 
-  // Changes made while unwatched are covered by a full rescan.
   await fs.mkdir(path.join(directory, "new"));
   expect(owner.takeDirty()).toBe("all");
   await vi.waitFor(() => expect(attach).toHaveBeenCalledTimes(2));
@@ -68,7 +64,6 @@ it("keeps an event-backed replacement armed after a polling watch restarts", asy
   vi.spyOn(observation, "watch").mockImplementation((authority, options) => {
     const subscription = original(authority, { ...options, mode: "poll" });
     subscriptions.push(subscription);
-    // The replacement reports events, as after macOS FSEvents admission recovers.
     return subscriptions.length === 1
       ? subscription
       : { ...subscription, health: () => ({ ...subscription.health(), mode: "events" }) };
@@ -83,7 +78,6 @@ it("keeps an event-backed replacement armed after a polling watch restarts", asy
   await fs.rename(directory, path.join(home, "retired"));
   await expect(subscriptions[0]!.reconcile()).rejects.toThrow();
   await fs.mkdir(directory);
-  // Pass the retry backoff on the wall and the monotonic clock.
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_001);
   await vi.advanceTimersByTimeAsync(5_001);
   expect(owner.takeDirty()).toBe("all");

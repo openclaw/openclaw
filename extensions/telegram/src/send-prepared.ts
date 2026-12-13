@@ -107,8 +107,6 @@ export function createTelegramPreparedSender(config: {
       messageId: resolveTelegramMessageIdOrThrow(part.result, "send"),
       hasInlineKeyboard: Boolean(part.acceptedParams.reply_markup),
     };
-    // One ledger owns provider acceptance. Receipt/cache/projection observers are
-    // fallible and cannot retroactively turn an accepted part into a rejection.
     parts.push(accepted);
     return accepted;
   };
@@ -117,8 +115,6 @@ export function createTelegramPreparedSender(config: {
     observe: ObservePart,
     options: AcceptOptions = {},
   ) => {
-    // One album request accepts every returned message at once. Record all IDs
-    // before any receipt/cache observer can fail, preventing a replay of its tail.
     const accepted = delivered.map(recordAcceptance);
     try {
       if (options.mediaUrls && options.mediaUrls.length === accepted.length) {
@@ -179,7 +175,6 @@ export function createTelegramPreparedSender(config: {
     };
     observe: ObservePart;
     tracking: Tracking;
-    /** Durable text drains definite rejected fallback parts; direct replies stop that page. */
     drainFallback?: boolean;
   }) => {
     const start = parts.length;
@@ -237,8 +232,6 @@ export function createTelegramPreparedSender(config: {
           if (!fallback || !params.drainFallback) {
             throw error;
           }
-          // Keep the producer alive for a definite rejected plain part. A
-          // rejected next() would close its generator and lose the remaining tail.
           reject(error);
           return undefined;
         }
@@ -266,8 +259,6 @@ export function createTelegramPreparedSender(config: {
                 }),
               { rich: true },
             );
-            // Quote fallback rewrites context only. Keep the prepared keyboard
-            // on both physical attempts and record the fields actually accepted.
             return {
               ...sent,
               acceptedParams: { ...sent.acceptedParams, ...markup },
@@ -298,8 +289,6 @@ export function createTelegramPreparedSender(config: {
           }
         }
       } finally {
-        // This producer has no I/O in finalization; return only closes suspended
-        // iteration, so an observer failure cannot publish another fallback part.
         await iterator.return(undefined);
       }
     }

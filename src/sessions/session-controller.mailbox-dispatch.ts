@@ -1,4 +1,3 @@
-/** Selection, preparation and dispatch share one mailbox-owned lifecycle. */
 import {
   prepareNextDeliveryGroup,
   resolveFollowupDeliveryStorageKey,
@@ -57,19 +56,15 @@ function selectSessionControllerMailbox(
   const eligible = mailbox.entries.filter(
     (input) => input.phase !== "consumed" && !input.claim?.operation?.admissionRetired,
   );
-  // A mutation awaits its own turn, so that turn precedes inputs its fence keeps waiting.
   const first =
     eligible.find((input) => isMutationOwnedTurn(owner, input)) ?? priority ?? eligible[0];
   if (!first) {
     return undefined;
   }
   if (!first.ready && !first.task && isGatewayRestartDraining()) {
-    // Do not start queued policy preparation that would resume on rollback alone.
     mailbox.dispatchEnabled = false;
     return undefined;
   }
-  // Settled predecessors yield to the next steer before fallback dispatch;
-  // an unresolved raw reservation still needs its earlier turn selected.
   const pendingInjection = eligible.find(
     (input) => !input.claim && !input.injectionOrder.resolved,
   )?.injection;
@@ -141,7 +136,6 @@ function selectSessionControllerMailbox(
   return { first, priority, sources, isSummary, prepareDelivery };
 }
 
-/** The only successor selector; capability preparation finishes before it creates a claim. */
 export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox): void {
   if (mailbox.preparing) {
     return;
@@ -275,8 +269,6 @@ function claimSessionControllerMailboxSelection(
     settlement: createDeferredCore(),
     abortController: new AbortController(),
   };
-  // Selection can be woken by another Gateway's retiring stack. Attribution
-  // follows the captured source, never that incidental async context.
   bindGatewayContextResolver(claim, getGatewayContextResolver(first));
   mailbox.claim = claim;
   if (mailbox.priority === first) {
@@ -314,7 +306,6 @@ function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): voi
   clearTimeout(mailbox.timer);
   if (mailbox.recentSources.size) {
     const expires = Math.min(...[...mailbox.recentSources.values()].map((value) => value.expires));
-    // Receipt maintenance outlives the completed turn and must not retain its async context.
     mailbox.timer = runInDetachedAsyncContext(() =>
       setTimeout(
         () => {

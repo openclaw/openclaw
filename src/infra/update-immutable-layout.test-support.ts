@@ -7,7 +7,6 @@ import { packageActivationRuntimeIdentity } from "./package-update-activation-pa
 import type { ImmutableInstallDescriptor } from "./update-immutable-install-schema.js";
 export { fileIdentity as identity } from "./package-update-activation-fixtures.test-support.js";
 
-/** Keep real files/inodes; project only the privileges unavailable to CI workers. */
 export function immutableLayout(
   parent: string,
   options: {

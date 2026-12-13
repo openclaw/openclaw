@@ -199,8 +199,6 @@ export async function installPackedSdkConsumer(packages: PackedPackage[], root: 
   await writeJson(root, "package.json", {
     private: true,
     type: "module",
-    // Select local sources only for declared, compatible transitive edges. A loopback
-    // HTTP registry needlessly mixes protocols in npm's proxy-agent cache.
     overrides: Object.fromEntries(
       packages
         .filter(({ manifest }) => manifest.name !== "@openclaw/sdk")
@@ -225,7 +223,6 @@ export async function createPackedSdkConsumer() {
     const packedPackages: PackedPackage[] = [];
     const buildLockTarget = path.join(repoRoot, ".artifacts", "sdk-package-e2e-build");
     await fs.mkdir(path.dirname(buildLockTarget), { recursive: true });
-    // Builds clean shared dist directories: lock through packing and validation.
     await withFileLock(buildLockTarget, SDK_PACKAGE_BUILD_LOCK_OPTIONS, async () => {
       for (const { manifest } of packages) {
         await runPackageCommand(

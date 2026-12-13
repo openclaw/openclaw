@@ -17,14 +17,12 @@ const EXTENDED_RETENTION_MODELS = new Set([
   "gpt-4.1",
 ]);
 
-/** Selects documented lifetime fields shared by Responses and Chat Completions. */
 export function resolveOpenAIPromptCacheParams(
   model: Pick<Model, "id" | "provider" | "baseUrl">,
   cacheRetention: CacheRetention,
   compat: Required<
     Pick<OpenAICompletionsCompat, "supportsPromptCacheKey" | "supportsLongCacheRetention">
   >,
-  // Only Responses callers supply these; Chat Completions keeps its existing behavior.
   promptCacheTtl?: StreamOptions["promptCacheTtl"],
   cachePrewarm?: StreamOptions["cachePrewarm"],
 ): {
@@ -37,7 +35,6 @@ export function resolveOpenAIPromptCacheParams(
     compat,
     promptCacheTtl,
   );
-  // A prewarm reads the prompt into the cache without output; the sent lifetime is unchanged.
   return cachePrewarm
     ? { ...lifetime, prompt_cache_options: { ...lifetime.prompt_cache_options, prewarm: true } }
     : lifetime;
@@ -58,8 +55,6 @@ function resolveOpenAIPromptCacheLifetimeParams(
   ) {
     return {};
   }
-  // GPT-5.6 and later replace legacy retention on both APIs.
-  // https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime
   if (isOpenAIPromptCacheOptionsModel(model)) {
     return promptCacheTtl || cacheRetention === "long"
       ? { prompt_cache_options: { ttl: promptCacheTtl ?? "30m" } }
@@ -74,7 +69,6 @@ function resolveOpenAIPromptCacheLifetimeParams(
     : {};
 }
 
-/** GPT-5.6 and later: `prompt_cache_options`, with a documented 30-minute default lifetime. */
 function isOpenAIPromptCacheOptionsModel(model: Pick<Model, "id">): boolean {
   const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(model.id);
   return Boolean(
@@ -82,12 +76,6 @@ function isOpenAIPromptCacheOptionsModel(model: Pick<Model, "id">): boolean {
   );
 }
 
-/**
- * The minimum prompt-cache lifetime a Responses request on this route is documented to get:
- * the requested `prompt_cache_options.ttl`, or the 30-minute default that native OpenAI applies
- * to GPT-5.6 and later when no lifetime is sent. Undefined when no lifetime is documented
- * (earlier models, compatible endpoints without a lifetime field, caching off).
- */
 export function resolveOpenAIPromptCacheLifetimeMs(
   model: Pick<Model, "id" | "provider" | "baseUrl">,
   cacheRetention: CacheRetention,
@@ -109,10 +97,8 @@ export function resolveOpenAIPromptCacheLifetimeMs(
     : undefined;
 }
 
-/** Maximum prompt cache key length accepted by OpenAI-compatible request metadata. */
 export const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64;
 
-/** Truncates a prompt cache key by Unicode code point count. */
 export function clampOpenAIPromptCacheKey(key: string | undefined): string | undefined {
   if (key === undefined) {
     return undefined;

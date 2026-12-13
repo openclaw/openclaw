@@ -38,7 +38,6 @@ export function createCrabboxProfileSuggestionDiscovery(dependencies: {
         : undefined;
       const selected = isRecord(statuses) ? statuses[provider] : undefined;
       const configuration = isRecord(selected) ? selected.configuration : undefined;
-      // Crabbox records accepted configuration inputs; allocation owns live authentication checks.
       if (!isRecord(configuration) || configuration.state !== "explicit") {
         return undefined;
       }

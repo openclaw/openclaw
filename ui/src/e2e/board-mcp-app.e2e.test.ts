@@ -235,7 +235,6 @@ suite.define(() => {
       await appFrame(page).getByText("Dashboard app", { exact: true }).waitFor();
       expect(await page.locator("mcp-app-view iframe").count()).toBe(1);
       if (change === "scope") {
-        // A scope change retires the whole page, including its previous view owner.
         expect(await initialView?.evaluate((element) => element.isConnected)).toBe(false);
       } else {
         expect(await gateway.getRequests("mcp.app.view")).toHaveLength(2);
@@ -257,7 +256,6 @@ suite.define(() => {
     await panel.waitFor();
     await clickBoardWidgetControl(page, note);
     await panel.waitFor({ state: "hidden" });
-    // Type through actual keyboard focus, not fill(), which would refocus the input.
     await page.keyboard.type("Keep this dashboard draft");
     expect(await note.inputValue()).toBe("Keep this dashboard draft");
     await page.keyboard.press("Escape");
@@ -283,7 +281,6 @@ suite.define(() => {
         timeout: 15_000,
       })
       .toBe(2);
-    // Wait for the renewed binding before reading its replacement iframe's background.
     await expect
       .poll(async () =>
         (await gateway.getRequests("mcp.app.view")).map((request) => request.params),
@@ -479,8 +476,6 @@ suite.define(() => {
           bodyHeightGap: Math.round(available.height - inner.height),
         };
       });
-    // Measure the frame on every poll: a viewport resize settles the board
-    // layout asynchronously, so a size read before polling can be stale.
     const expectHostDimensions = async () => {
       const frame = page.locator("mcp-app-view iframe");
       await expect
@@ -527,7 +522,6 @@ suite.define(() => {
     const inactiveIdentity = await readBoardIdentity(page);
 
     await sidePanel.getByRole("tab", { name: "Dashboard", exact: true }).click();
-    // Reopening uses the split presentation selected before switching to Files.
     await expectRetainedBoardPresentation(page, "split");
     await expect.poll(() => note.inputValue()).toBe("Keep this unsaved dashboard note");
     await focusChatSidePanel(page);

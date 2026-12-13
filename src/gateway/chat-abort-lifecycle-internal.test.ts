@@ -213,7 +213,6 @@ it("joins accepted dispatch before reporting an already-rejected prepared write"
     (error: unknown) => observed({ ok: false, error }),
   );
   try {
-    // Give an early rejection a complete event-loop turn while dispatch is still owned.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

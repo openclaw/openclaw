@@ -22,9 +22,7 @@ const measurements = resolveGlobalSingleton<{
   () => drainSessionDiskBudgetWorkers(),
 );
 
-/** Join admitted scans before retiring workers; later measurements reuse the pool. */
 export function drainSessionDiskBudgetWorkers(): Promise<void> {
-  // A second teardown must join this rotation, not retire its successor worker.
   return (measurements.draining ??= Promise.resolve()
     .then(async () => {
       while (measurements.pending.size > 0) {
@@ -37,20 +35,15 @@ export function drainSessionDiskBudgetWorkers(): Promise<void> {
     }));
 }
 
-/** Captures database cleanup custody, then measures physical artifacts in a worker. */
 export async function measureSessionPhysicalDiskUsage(
   storePath: string,
 ): Promise<SessionPhysicalDiskUsage> {
-  // Discovery opens SQLite siblings to verify ownership and can create WAL sidecars.
-  // Keep the captured family in close custody through the scan, not just global pool drainage.
   const releases: Array<() => void> = [];
   let pending: Promise<SessionPhysicalDiskUsage> | undefined;
   const close = async () => {
     try {
       await pending;
     } catch {
-      // A task can reject before a failed native termination is settled. Keep this
-      // resource registered until the pool's retained retirement owner succeeds.
       await measurements.pool.retryFailedRetirements();
     }
     releases.splice(0).forEach((release) => release());
@@ -62,7 +55,6 @@ export async function measureSessionPhysicalDiskUsage(
           registerOpenClawAgentDatabaseReadCandidateResource({
             path: pathname,
             scope: candidate.scope,
-            // Accepted scans finish before removal; they retain no native handles after reply.
             revoke: () => {},
             close,
           }),

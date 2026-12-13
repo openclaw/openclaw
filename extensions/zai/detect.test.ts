@@ -24,7 +24,6 @@ function makeFetch(replies: Reply[], calls?: string[]) {
     if (!entry) {
       throw new Error(`unexpected url: ${url} model=${String(rawBody?.model ?? "")}`);
     }
-    // Copy byte fixtures into an ArrayBuffer-backed view accepted by BodyInit.
     const body =
       entry[3] instanceof Uint8Array ? new Uint8Array(entry[3]) : JSON.stringify(entry[3] ?? {});
     return new Response(body, {
@@ -56,14 +55,12 @@ describe("detectZaiEndpoint", () => {
         expect(detected).toMatchObject({ endpoint: expected[0], modelId: expected[1] });
       }
     }
-    // Coding Plan keys accept glm-5.4 on coding-global (and also return 200 on global for glm-5.2)
     await check(
       undefined,
       ["coding-global", "glm-5.4"],
       ["coding-global", "glm-5.4", 200],
       ["global", "glm-5.2", 200],
     );
-    // Standard keys reject glm-5.4 with 403/1220 and fall through to general global glm-5.2
     await check(
       undefined,
       ["global", "glm-5.2"],
@@ -127,7 +124,6 @@ describe("detectZaiEndpoint", () => {
   });
 
   it("rejects sub-cap error bodies that are not valid UTF-8 instead of classifying substituted text", async () => {
-    // Invalid UTF-8 must not turn into a trusted error code via replacement characters.
     const corrupt = new TextEncoder().encode('{"code":1211,"msg":"X"}');
     corrupt[corrupt.indexOf(88)] = 0xff;
     const calls: string[] = [];

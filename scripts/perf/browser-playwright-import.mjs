@@ -1,12 +1,3 @@
-/**
- * Fresh-process browser route load and registration benchmark (no browser I/O).
- * Run five times per built revision, alternating revisions when available:
- * node --expose-gc scripts/perf/browser-playwright-import.mjs \
- *   ./dist/extensions/browser/benchmark-api.js 5000
- * Add --allocate for a separate allocation pass (including collected objects).
- * Reports cold import separately from warm registrations. Retained heap is
- * measured after explicit GC; use untraced runs for CPU comparisons.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { createRequire } from "node:module";
@@ -70,8 +61,6 @@ try {
       browser.createBrowserRouteDispatcher(context);
     }
   });
-  // Quantify the remaining on-demand library cost without controlling Chrome.
-  // This is a lower bound for real sessions, which also retain browser objects.
   const onDemand = await measure(async () => {
     assert.equal(require("playwright-core").chromium.name(), "chromium");
   });
