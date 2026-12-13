@@ -770,6 +770,20 @@ suite.define(() => {
               }
               await settleUsage(page);
               await expectToolbarTriggersAligned(page, [".activity-feed__period-trigger"]);
+              const profile = page.locator(".activity-profile");
+              const offsets = await profile.evaluate((container) => {
+                const center = container.getBoundingClientRect().left + container.clientWidth / 2;
+                return Array.from(
+                  container.querySelectorAll(
+                    ".activity-profile__crumb, .activity-profile__header, .activity-profile__usage, .activity-profile__toolbar, .activity-feed__day",
+                  ),
+                  (section) => {
+                    const { left, width } = section.getBoundingClientRect();
+                    return Math.abs(left + width / 2 - center);
+                  },
+                );
+              });
+              expect(Math.max(...offsets)).toBeLessThanOrEqual(0.5);
               if (layout === "phone") {
                 expect(
                   Math.round((await page.locator(".activity-profile__plot").boundingBox())!.height),
