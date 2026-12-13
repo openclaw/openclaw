@@ -112,31 +112,36 @@ function shouldPreferDecodedValidationErrors(
   return matchedDecodedRootType;
 }
 
-function isUnderRejectedRootTypeBranch(
+type RejectedTypeBranch = {
+  schemaPath: string;
+  instancePath: string;
+};
+
+function isUnderRejectedTypeBranch(
   schemaPath: string | undefined,
-  rejectedBranchPaths: readonly string[],
+  instancePath: string,
+  rejectedBranchPaths: readonly RejectedTypeBranch[],
 ): boolean {
   if (!schemaPath) {
     return false;
   }
   return rejectedBranchPaths.some(
-    (branchPath) => schemaPath === branchPath || schemaPath.startsWith(`${branchPath}/`),
+    (branch) =>
+      branch.instancePath === instancePath &&
+      (schemaPath === branch.schemaPath || schemaPath.startsWith(`${branch.schemaPath}/`)),
   );
 }
 
 function isNonMatchingUnionBranchEntry(
   entry: DetailedJsonSchemaValidationError,
-  rejectedBranchPaths: readonly string[],
+  rejectedBranchPaths: readonly RejectedTypeBranch[],
 ): boolean {
   const raw = entry.rawError;
   if (!raw) {
     return false;
   }
-  if (isUnderRejectedRootTypeBranch(raw.schemaPath, rejectedBranchPaths)) {
+  if (isUnderRejectedTypeBranch(raw.schemaPath, raw.instancePath ?? "", rejectedBranchPaths)) {
     return true;
-  }
-  if ((raw.instancePath ?? "") !== "" || entry.error.path !== "<root>") {
-    return false;
   }
   if (raw.keyword === "boolean" || raw.keyword === "anyOf") {
     return true;
@@ -169,15 +174,14 @@ function prioritizeValidationErrors(
   if (valueTypes.length === 0 || errorEntries.length <= 1) {
     return errorEntries.map((entry) => entry.error);
   }
-  const rejectedBranchPaths: string[] = [];
+  const rejectedBranchPaths: RejectedTypeBranch[] = [];
   for (const entry of errorEntries) {
     const raw = entry.rawError;
-    if (
-      raw?.keyword === "type" &&
-      (raw.instancePath ?? "") === "" &&
-      typeof raw.schemaPath === "string"
-    ) {
-      rejectedBranchPaths.push(raw.schemaPath);
+    if (raw?.keyword === "type" && typeof raw.schemaPath === "string") {
+      rejectedBranchPaths.push({
+        schemaPath: raw.schemaPath,
+        instancePath: raw.instancePath ?? "",
+      });
     }
   }
   const primary: JsonSchemaValidationError[] = [];

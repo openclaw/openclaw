@@ -125,6 +125,23 @@ describe("structured_output", () => {
         ],
       },
     ],
+    [
+      "nested union field with leading type branches",
+      {
+        type: "object",
+        properties: {
+          summary: {
+            anyOf: [
+              { type: "null" },
+              { type: "boolean" },
+              { type: "array" },
+              { type: "string", maxLength: 10 },
+            ],
+          },
+        },
+        required: ["summary"],
+      },
+    ],
   ])("matches direct and JSON-encoded field diagnostics for %s", async (label, schema) => {
     const invalid = { summary: "longer than ten characters" };
     const directTool = createStructuredOutputTool({ runId: `${runId}-direct-${label}`, schema });
