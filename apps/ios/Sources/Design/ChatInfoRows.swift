@@ -96,7 +96,10 @@ struct ChatInfoDiscoveryRow: View {
     }
 
     private var row: some View {
-        ChatInfoIconRow(symbol: self.symbol, tint: OpenClawBrand.textTertiary) {
+        ChatInfoIconRow(
+            symbol: self.state == .failed ? "exclamationmark.circle" : self.symbol,
+            tint: OpenClawBrand.textTertiary)
+        {
             // Both text assemblies participate in measurement; a slow/failed read never moves the next heading.
             ZStack(alignment: .leading) {
                 let empty = VStack(alignment: .leading, spacing: 2) {
