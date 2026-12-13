@@ -136,7 +136,6 @@ struct ChatAssistantListCell: Identifiable {
                     group = ChatAssistantRunGroup(id: .row(extra.id), runID: nil, parts: [part])
                 }
             } else {
-                guard !group.parts.isEmpty else { return nil }
                 group.includesLive = false
                 if let extra {
                     let part = ChatAssistantRunGroup.Part.row(extra)
