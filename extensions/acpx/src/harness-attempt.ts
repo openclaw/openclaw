@@ -96,6 +96,7 @@ const CONTEXT_HEADER = "Conversation context before this turn:\n";
 const HISTORY_OMITTED = "[Earlier conversation omitted to fit the prompt limit]";
 const ATTACHMENT_EXCERPT = "[Attachment excerpt: the rest was omitted to fit the prompt limit]";
 const SUMMARY_EXCERPT = "[Summary excerpt: the rest was omitted to fit the prompt limit]";
+const MIN_EXCERPT_BYTES = 1_024;
 const MESSAGE_EXCERPT = "[Message excerpt: the beginning was omitted to fit the prompt limit]";
 
 type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branchSummary" }>;
@@ -204,21 +205,25 @@ function boundReplayContext(
   if (!fits(HISTORY_OMITTED)) {
     return undefined;
   }
-  const clipTurn = (turn: { message: AgentMessage } | undefined, before: string, after: string) => {
+  const clipTurn = (
+    turn: { message: AgentMessage } | undefined,
+    before: string,
+    after: string,
+    maxSize = Number.POSITIVE_INFINITY,
+  ) => {
     const message = turn?.message;
     if (!message || !isClippable(message)) {
       return "";
     }
-    const size = largestFitting(Buffer.byteLength(messageText(message)), (n) =>
-      fits(join(before, clipMessage(message, n), after)),
-    );
+    const length = Math.min(Buffer.byteLength(messageText(message)), maxSize);
+    const size = largestFitting(length, (n) => fits(join(before, clipMessage(message, n), after)));
     return size > 0 ? clipMessage(message, size) : "";
   };
   const newest = replay.turns.at(-1);
-  const reserved =
-    newest && fits(join(HISTORY_OMITTED, newest.text))
-      ? newest.text
-      : clipTurn(newest, HISTORY_OMITTED, "");
+  const newestWhole = newest !== undefined && fits(join(HISTORY_OMITTED, newest.text));
+  const reserved = newestWhole
+    ? newest.text
+    : clipTurn(newest, HISTORY_OMITTED, "", MIN_EXCERPT_BYTES);
   const latest = replay.summaries.at(-1);
   const summaryFits = (size: number) =>
     latest !== undefined && fits(join(clipSummary(latest, size), HISTORY_OMITTED, reserved));
@@ -228,8 +233,8 @@ function boundReplayContext(
       ? clipSummary(latest, largestFitting(Buffer.byteLength(latest.summary), summaryFits))
       : "";
   const head = join(summary, HISTORY_OMITTED);
-  if (reserved !== newest?.text) {
-    return join(head, reserved);
+  if (!newestWhole) {
+    return join(head, clipTurn(newest, head, ""));
   }
   const separatorTokens = estimateTextTokens(PART_SEPARATOR);
   let bytes = Buffer.byteLength(join(head, reserved));

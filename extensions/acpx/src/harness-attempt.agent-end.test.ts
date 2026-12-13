@@ -2382,9 +2382,10 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     return Buffer.byteLength(text) - Buffer.byteLength("[User]: TINY");
   };
   const replayParts = (text: string) => {
-    const start = text.indexOf("Conversation context before this turn:\n");
+    const header = "Conversation context before this turn:\n";
+    const start = text.indexOf(header);
     const end = text.lastIndexOf("\n\nCurrent turn:\n");
-    return start < 0 ? [] : text.slice(start, end).split("\n\n").slice(1);
+    return start < 0 ? [] : text.slice(start + header.length, end).split("\n\n");
   };
 
   it("keeps a just-fitting summary from crowding out the newest correction", async () => {
