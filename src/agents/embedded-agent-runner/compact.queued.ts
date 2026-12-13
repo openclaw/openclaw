@@ -3,7 +3,10 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import { projectExecutionSessionEntry } from "../../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
+import {
+  evaluateContextEngineHostSupport,
+  OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST,
+} from "../../context-engine/host-compat.js";
 import { ensureContextEnginesInitialized } from "../../context-engine/init.js";
 import {
   resolveContextEngine,
@@ -567,7 +570,17 @@ async function compactEmbeddedAgentSessionImpl(
         contextEngineSelectionSource: contextEngine.info.id === "legacy" ? "default" : "configured",
         promptTokenBudget: contextTokenBudget,
       });
-      const contextEngineOwnsCompaction = contextEngine.info.ownsCompaction === true;
+      const contextEngineOwnsCompaction =
+        contextEngine.info.ownsCompaction === true &&
+        evaluateContextEngineHostSupport({
+          contextEngineInfo: contextEngine.info,
+          operation: "agent-run",
+          host: {
+            id: `agent-harness:${preparedHarnessRuntime}`,
+            label: `agent harness "${preparedHarnessRuntime}"`,
+            capabilities: preparedAuth?.selectedPreparedHarness.contextEngineHostCapabilities ?? [],
+          },
+        }).ok;
       const harnessResult =
         attemptNativeHarnessCompaction && (!contextEngineOwnsCompaction || lockedNativeHarness)
           ? await runPrimaryNativeCompactionInLanes(

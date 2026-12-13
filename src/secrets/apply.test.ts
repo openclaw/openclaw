@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { parse as parseDotEnv } from "dotenv";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { registerResolvedAgentDir } from "../agents/agent-dir-registry.js";
@@ -9,7 +10,9 @@ import { captureAuthProfileAuthorization } from "../agents/auth-profiles/authori
 import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import { getRuntimeAuthProfileStoreCredentialMutationToken } from "../agents/auth-profiles/mutation-lineage.js";
 import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { loadPersistedSharedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { failNextRuntimeAuthSnapshotPublication } from "../agents/auth-profiles/profile-mutations.test-support.js";
+import { upsertAuthProfileAsync } from "../agents/auth-profiles/profiles.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   replaceRuntimeAuthProfileStoreSnapshots,
@@ -28,6 +31,8 @@ import {
 } from "../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
+import * as pluginManifestRegistry from "../plugins/manifest-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -50,6 +55,8 @@ import {
 } from "./apply.test-support.js";
 import { buildConfigureCandidatesForScope, buildSecretsConfigurePlan } from "./configure-plan.js";
 import type { SecretsApplyPlan } from "./plan.js";
+import { createPluginSecretProviderFixture } from "./plugin-secret-provider.test-support.js";
+import { resolveSecretRefValue } from "./resolve.js";
 
 const { prepareSecretsRuntimeSnapshotMock } = vi.hoisted(() => ({
   prepareSecretsRuntimeSnapshotMock: vi.fn(
@@ -183,7 +190,14 @@ describe("secrets apply", () => {
   const project = (plan: SecretsApplyPlan) =>
     applyTesting.projectConfigForTest({ plan, env: fixture.env });
   const scrubPlan = () =>
-    createPlan({ targets: [createOpenAiProviderTarget()], options: SCRUB_OPTIONS });
+    createPlan({
+      targets: [
+        createOpenAiProviderTarget({
+          ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+        }),
+      ],
+      options: SCRUB_OPTIONS,
+    });
   const writeConfig = (config: unknown) => writeJsonFile(fixture.configPath, config);
   const writeStore = (store: unknown) => writeJsonFile(fixture.authStorePath, store);
   const writeProfiles = (profiles: Record<string, unknown>) =>
@@ -243,6 +257,7 @@ describe("secrets apply", () => {
   beforeEach(async () => {
     prepareSecretsRuntimeSnapshotMock.mockClear();
     fixture = await createApplyFixture(tempDirs.make("openclaw-secrets-apply-"));
+    fixture.env.OPENAI_KEY_NEXT = fixture.env.OPENAI_API_KEY;
     vi.stubEnv("OPENCLAW_STATE_DIR", fixture.stateDir);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", fixture.configPath);
     await seedDefaultApplyFixture(fixture);
@@ -317,10 +332,11 @@ describe("secrets apply", () => {
       fixture.envPath,
       "GH_TOKEN=sk-openai-plaintext\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n", // pragma: allowlist secret
     );
-    fixture.env.OPENAI_KEY_NEXT = fixture.env.OPENAI_API_KEY;
     const plan = createPlan({
       targets: [
-        createOpenAiProviderTarget(),
+        createOpenAiProviderTarget({
+          ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+        }),
         { ...createAuthTarget(), ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" } },
       ],
       options: SCRUB_OPTIONS,
@@ -355,7 +371,7 @@ describe("secrets apply", () => {
 
     expect(await readJsonFile(fixture.configPath)).toHaveProperty(
       "models.providers.openai.apiKey",
-      OPENAI_API_KEY_ENV_REF,
+      { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
     );
 
     const profile = (await readAuthStore(fixture)).profiles["openai:default"];
@@ -370,6 +386,249 @@ describe("secrets apply", () => {
     expect(await readText(fixture.envPath)).toBe(
       "UNRELATED=value\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n",
     );
+  });
+
+  it.each(["existing", "upserted", "deleted"] as const)(
+    "preserves surviving %s exec provider passEnv sources",
+    async (mode) => {
+      const command = path.join(fixture.rootDir, "resolver.sh");
+      await fs.writeFile(command, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      const provider = { source: "exec" as const, command, passEnv: ["GH_TOKEN"] };
+      await writeConfig({
+        secrets: { providers: mode === "upserted" ? {} : { execmain: provider } },
+        models: { providers: { openai: createOpenAiProviderConfig() } },
+      });
+      await writeProfiles({});
+      await fs.appendFile(fixture.envPath, "GH_TOKEN=sk-openai-plaintext\n");
+      await apply(
+        createPlan({
+          targets: [
+            createOpenAiProviderTarget({
+              ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+            }),
+          ],
+          options: SCRUB_OPTIONS,
+          ...(mode === "upserted" ? { providerUpserts: { execmain: provider } } : {}),
+          ...(mode === "deleted" ? { providerDeletes: ["execmain"] } : {}),
+        }),
+        true,
+        true,
+      );
+      expect(await readText(fixture.envPath)).toBe(
+        mode === "deleted"
+          ? "UNRELATED=value\n"
+          : "UNRELATED=value\nGH_TOKEN=sk-openai-plaintext\n",
+      );
+    },
+  );
+
+  it.each(["active", "unavailable", "deleted"] as const)(
+    "retains only available %s plugin-managed passEnv sources",
+    async (mode) => {
+      const integration = createPluginSecretProviderFixture();
+      try {
+        const plugin = expectDefined(integration.manifestRegistry.plugins[0], "fixture plugin");
+        expectDefined(plugin.secretProviderIntegrations?.vault, "fixture integration").passEnv = [
+          "GH_TOKEN",
+        ];
+        vi.spyOn(pluginManifestRegistry, "loadPluginManifestRegistryCore").mockReturnValue(
+          integration.manifestRegistry,
+        );
+        await writeConfig({
+          ...integration.config,
+          ...(mode === "unavailable"
+            ? { plugins: { entries: { [plugin.id]: { enabled: false } } } }
+            : {}),
+          models: { providers: { openai: createOpenAiProviderConfig() } },
+        });
+        await writeProfiles({});
+        await fs.appendFile(fixture.envPath, "GH_TOKEN=sk-openai-plaintext\n");
+        await apply(
+          createPlan({
+            targets: [
+              createOpenAiProviderTarget({
+                ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+              }),
+            ],
+            options: SCRUB_OPTIONS,
+            ...(mode === "deleted" ? { providerDeletes: ["vault"] } : {}),
+          }),
+        );
+        expect(await readText(fixture.envPath)).toBe(
+          mode === "active"
+            ? "UNRELATED=value\nGH_TOKEN=sk-openai-plaintext\n"
+            : "UNRELATED=value\n",
+        );
+      } finally {
+        await fs.rm(integration.rootDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([undefined, { scrubEnv: false }])(
+    "preserves durable env refs through a fresh resolution (%j)",
+    async (options) => {
+      const credential = "fake-retained-credential";
+      const configDir = path.join(fixture.rootDir, "config");
+      const configPath = path.join(configDir, "openclaw.json");
+      const configEnvPath = path.join(configDir, ".env");
+      await fs.mkdir(configDir, { recursive: true });
+      await writeJsonFile(configPath, {
+        models: { providers: { openai: createOpenAiProviderConfig(credential) } },
+      });
+      fixture.env.OPENCLAW_CONFIG_PATH = configPath;
+      fixture.env.OPENAI_API_KEY = credential;
+      await writeProfiles({ "openai:default": apiKey(credential) });
+      const source = `OPENAI_API_KEY=old-value\nexport OPENAI_API_KEY="${credential}"\n`;
+      const residue = `GH_TOKEN=${credential}\n`;
+      const adjacent = `OPENAI_API_KEY=config-adjacent-value\n`;
+      await fs.writeFile(fixture.envPath, source + residue);
+      await fs.writeFile(configEnvPath, adjacent + residue);
+      const plan = createPlan({
+        targets: [createOpenAiProviderTarget(), createAuthTarget()],
+        options,
+      });
+      const before = await snapshot();
+      await expect(apply(plan, false)).resolves.toMatchObject({ mode: "dry-run" });
+      expect(await snapshot()).toEqual(before);
+      await expect(apply(plan)).resolves.toMatchObject({ mode: "write" });
+      const expectedResidue = options?.scrubEnv === false ? residue : "";
+      expect(await readText(fixture.envPath)).toBe(source + expectedResidue);
+      expect(await readText(configEnvPath)).toBe(adjacent + expectedResidue);
+      const { OPENAI_API_KEY: _exported, ...freshEnv } = fixture.env;
+      const config = await readJsonFile(configPath);
+      const profile = (await readAuthStore(fixture)).profiles["openai:default"];
+      expect(profile).toEqual({
+        type: "api_key",
+        provider: "openai",
+        keyRef: OPENAI_API_KEY_ENV_REF,
+      });
+      await expect(
+        resolveSecretRefValue(OPENAI_API_KEY_ENV_REF, {
+          config,
+          env: {
+            ...freshEnv,
+            ...parseDotEnv(await readText(configEnvPath)),
+            ...parseDotEnv(await readText(fixture.envPath)),
+          },
+        }),
+      ).resolves.toBe(credential);
+    },
+  );
+
+  it.each([
+    "config",
+    "shorthand",
+    "agent",
+    "shared",
+    "agent-inline-key",
+    "shared-inline-token",
+    "agent-token-precedence",
+  ])("preserves an untouched %s env ref when providers share a credential", async (surface) => {
+    const credential = "fake-shared-proxy-key";
+    const ref = { ...OPENAI_API_KEY_ENV_REF, id: "ANTHROPIC_API_KEY" };
+    const profile =
+      surface === "agent-inline-key"
+        ? { type: "api_key" as const, provider: "anthropic", key: "${ANTHROPIC_API_KEY}" }
+        : surface === "shared-inline-token"
+          ? { type: "token" as const, provider: "anthropic", token: "${ANTHROPIC_API_KEY}" }
+          : surface === "agent-token-precedence"
+            ? {
+                type: "token" as const,
+                provider: "anthropic",
+                token: "${GH_TOKEN}",
+                tokenRef: ref,
+              }
+            : { type: "api_key" as const, provider: "anthropic", keyRef: ref };
+    const otherDir = path.join(fixture.rootDir, "other-agent");
+    const config = {
+      agents: {
+        ownership: "explicit" as const,
+        entries: { main: {}, other: { agentDir: otherDir } },
+      },
+      models: {
+        providers: {
+          openai: createOpenAiProviderConfig(credential),
+          ...(surface === "config" || surface === "shorthand"
+            ? {
+                anthropic: createOpenAiProviderConfig(
+                  surface === "config" ? ref : "${ANTHROPIC_API_KEY}",
+                ),
+              }
+            : {}),
+        },
+      },
+    };
+    await writeConfig(config);
+    await writeProfiles({});
+    if (surface.startsWith("agent")) {
+      await writeAgentStore(otherDir, { "anthropic:other": profile });
+      if (surface === "agent-token-precedence") {
+        writePersistedAuthProfileStoreRaw(
+          createAuthProfileStoreFixture({ "anthropic:other": profile }),
+          otherDir,
+        );
+      }
+    }
+    if (surface.startsWith("shared")) {
+      saveAuthProfileStore(
+        createAuthProfileStoreFixture({ "anthropic:shared": profile }),
+        undefined,
+        { sharedStoreWrite: true, syncExternalCli: false },
+      );
+    }
+    fixture.env.ANTHROPIC_API_KEY = credential;
+    const source = `ANTHROPIC_API_KEY=${credential}\nUNRELATED=preserve-me\n`;
+    await fs.writeFile(fixture.envPath, `${source}GH_TOKEN=${credential}\n`);
+    const plan = createPlan({
+      targets: [
+        createOpenAiProviderTarget({
+          ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+        }),
+      ],
+    });
+    await apply(plan);
+    expect(await readText(fixture.envPath)).toBe(source);
+    const storedProfile = surface.startsWith("agent")
+      ? (await readAuthStore({ ...fixture, agentDir: otherDir })).profiles["anthropic:other"]
+      : surface.startsWith("shared")
+        ? loadPersistedSharedAuthProfileStore(fixture.env)?.profiles["anthropic:shared"]
+        : undefined;
+    let effectiveRef: SecretRef = ref;
+    if (surface.startsWith("agent") || surface.startsWith("shared")) {
+      const persistedProfile = expectDefined(storedProfile, "persisted credential");
+      expect(persistedProfile).toEqual(profile);
+      if (persistedProfile.type === "oauth") {
+        throw new Error("expected a static credential");
+      }
+      const resolved = resolveSecretInputRef({
+        value: persistedProfile.type === "api_key" ? persistedProfile.key : persistedProfile.token,
+        refValue:
+          persistedProfile.type === "api_key" ? persistedProfile.keyRef : persistedProfile.tokenRef,
+      });
+      expect(resolved.ref).toEqual(ref);
+      effectiveRef = expectDefined(resolved.ref, "persisted credential reference");
+    }
+    await expect(
+      resolveSecretRefValue(effectiveRef, {
+        config: await readJsonFile(fixture.configPath),
+        env: parseDotEnv(await readText(fixture.envPath)),
+      }),
+    ).resolves.toBe(credential);
+  });
+
+  it("scrubs an env ref overwritten at the same destination", async () => {
+    const replacement = { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" };
+    const plan = createPlan({
+      targets: [
+        createOpenAiProviderTarget(),
+        createAuthTarget(),
+        createOpenAiProviderTarget({ ref: replacement }),
+        { ...createAuthTarget(), ref: replacement },
+      ],
+    });
+    await apply(plan);
+    expect(await readText(fixture.envPath)).toBe("UNRELATED=value\n");
   });
 
   it.each([
@@ -550,6 +809,24 @@ describe("secrets apply", () => {
     const runtime = getRuntimeAuthProfileStoreSnapshot(agentDir);
     expect(runtime?.profiles["openai:inherited"]).toEqual(shared.profiles["openai:inherited"]);
     expect(runtime?.profiles["openai:default"]).toBeUndefined();
+  });
+
+  it("preserves a profile saved during preflight and rejects the stale apply", async () => {
+    const agentDir = path.join(fixture.stateDir, "agents", "worker", "agent");
+    const profiles = { "openai:default": apiKey("original") };
+    await writeAgentStore(agentDir, profiles);
+    const credential = apiKey("concurrent");
+    prepareSecretsRuntimeSnapshotMock.mockImplementationOnce(async () => {
+      await upsertAuthProfileAsync({ agentDir, profileId: "openai:second", credential });
+    });
+
+    await expect
+      .soft(apply(targetPlan(createAuthTarget("worker"))))
+      .rejects.toThrow("Saved account data changed");
+    expect((await readAuthStore({ ...fixture, agentDir })).profiles).toEqual({
+      ...profiles,
+      "openai:second": credential,
+    });
   });
 
   it("rolls back committed auth rows when runtime publication fails", async () => {
@@ -779,6 +1056,7 @@ describe("secrets apply", () => {
     const env = {
       HOME: homeDir,
       OPENAI_API_KEY: "sk-openai-plaintext", // pragma: allowlist secret
+      OPENAI_KEY_NEXT: "fake-next-key",
     };
 
     await writeJsonFile(canonical.configPath, {
@@ -819,6 +1097,7 @@ describe("secrets apply", () => {
   it.each(["valid", "config", "config-env", "state-env"])(
     "safely rewrites config and external env files (%s bytes)",
     async (encoding) => {
+      await writeProfiles({});
       const configDir = path.join(fixture.rootDir, "config");
       const configPath = path.join(configDir, "openclaw.json");
       const configEnvPath = path.join(configDir, ".env");

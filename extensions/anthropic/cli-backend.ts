@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type {
   CliBackendExecuteContext,
   CliBackendPlugin,
@@ -13,12 +13,17 @@ import {
   CLAUDE_CLI_MODEL_ALIASES,
   CLAUDE_CLI_SESSION_ID_FIELDS,
 } from "./cli-constants.js";
+import { createClaudeUserInput } from "./cli-input-message.js";
 import {
   classifyClaudeCliErrorCode,
   parseClaudeCliJsonlEvent,
   parseClaudeCliJsonlLifecycleEvent,
   createClaudeCompactionValidator,
 } from "./cli-output.js";
+import {
+  assertClaudeManagedRuntimeSupported,
+  CLAUDE_MANAGED_INPUT_ENV,
+} from "./cli-runtime-policy-api.js";
 import {
   normalizeClaudeBackendConfig,
   resolveClaudeCliAutoCompactEnv,
@@ -262,8 +267,6 @@ export function buildAnthropicCliBackend(
       input: "stdin",
       modelArg: "--model",
       modelAliases: CLAUDE_CLI_MODEL_ALIASES,
-      imageArg: "@",
-      imagePathScope: "workspace",
       sessionArgs: ["--session-id", "{sessionId}"],
       sessionMode: "always",
       reseedFromRawTranscriptWhenUncompacted: true,
@@ -276,6 +279,15 @@ export function buildAnthropicCliBackend(
       serialize: true,
     },
     normalizeConfig: normalizeClaudeBackendConfig,
+    encodeInput: ({ prompt, images }) =>
+      images.length > 0
+        ? {
+            stdin: `${JSON.stringify(createClaudeUserInput({ text: prompt, images, uuid: randomUUID() }))}\n`,
+            args: ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+            output: "jsonl",
+          }
+        : undefined,
+    validateExecution: assertClaudeManagedRuntimeSupported,
     // Bare ids keep the CLI default; an explicit 1M selection must override
     // Claude's settings.json 200K limit. The 200K choice is enforced by env below.
     resolveModelId: ({ modelId, contextWindow }) =>
@@ -306,6 +318,7 @@ export function buildAnthropicCliBackend(
           // the conversation prefix after workspace edits or commits. OpenClaw
           // supplies workspace instructions; Git state can be read with tools.
           CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+          ...CLAUDE_MANAGED_INPUT_ENV,
           ...(context.toolAvailability
             ? {
                 ENABLE_TOOL_SEARCH:

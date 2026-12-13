@@ -1,4 +1,5 @@
 // Persistence helpers for plugin installs plus related config mutation.
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { readConfigFileSnapshotForWrite } from "../config/config.js";
@@ -471,6 +472,60 @@ async function persistPluginInstallOwned(
           { command: "install", pluginId },
         );
       }
+      // Only direct installs supersede uninstall markers, never updates or template dependencies.
+      const requested =
+        params.replaceUninstallMarker && !previousInstall
+          ? manifests.filter(
+              (plugin) =>
+                enabledPluginIds.includes(plugin.id) &&
+                plugin.contracts?.selectDictationOnInstall?.length,
+            )
+          : [];
+      const owner = requested.length === 1 ? requested[0] : undefined;
+      const ids = owner?.contracts?.selectDictationOnInstall;
+      const provider = ids?.length === 1 ? ids[0] : undefined;
+      const accepted = params.install.acceptedSurface?.contracts;
+      let dictationNotice: string | undefined;
+      if (
+        owner &&
+        provider &&
+        provider !== "media-understanding" &&
+        owner.contracts?.realtimeTranscriptionProviders?.includes(provider) &&
+        accepted?.includes(`selectDictationOnInstall: ${provider}`) &&
+        !slotOwnershipRecords?.some(
+          (plugin) =>
+            plugin.id !== owner.id &&
+            plugin.contracts?.realtimeTranscriptionProviders?.some(
+              (id) => id.toLowerCase() === provider.toLowerCase(),
+            ),
+        )
+      ) {
+        const previous = next.talk?.transcription?.provider;
+        if (provider !== previous) {
+          next = {
+            ...next,
+            talk: { ...next.talk, transcription: { ...next.talk?.transcription, provider } },
+          };
+          dictationNotice = previous
+            ? `Changed chat dictation from ${previous} to ${provider}.`
+            : `Selected ${provider} for chat dictation.`;
+        }
+        const downloads = owner.contracts.downloadDictationModelOnInstall;
+        const entry = next.plugins?.entries?.[owner.id];
+        if (
+          entry &&
+          owner.version &&
+          downloads?.length === 1 &&
+          downloads[0] === provider &&
+          accepted.includes(`downloadDictationModelOnInstall: ${provider}`)
+        ) {
+          // Enabling this plugin created a fresh entry. Only the plugin consumes the request.
+          entry.config = {
+            ...entry.config,
+            dictationInstallRequest: { id: randomUUID(), provider, version: owner.version },
+          };
+        }
+      }
       next = withoutPluginInstallRecords(next);
       await using snapshots = await preparePluginInstallSourceSnapshots({
         installOwner: params.pluginId,
@@ -533,6 +588,9 @@ async function persistPluginInstallOwned(
       const receipt = migration ? await migration.publish(next, commit) : await commit();
       // Publish the durable install before activation can fail; keep running metadata unchanged.
       committed = true;
+      if (dictationNotice) {
+        warn(dictationNotice, dictationNotice);
+      }
       const activationWarning = migration?.activationWarning;
       if (activationWarning) {
         warn(activationWarning, activationWarning);

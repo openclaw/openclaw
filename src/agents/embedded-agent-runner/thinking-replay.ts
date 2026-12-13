@@ -73,15 +73,11 @@ function withoutThinking<T, B>(
   return changed ? adapter.replace(message, filtered, OMITTED_ASSISTANT_REASONING_TEXT) : message;
 }
 
-/**
- * Drop thinking from assistant turns generated before the latest compaction. Their signatures
- * bind the replaced prompt prefix, so every request replays those turns without thinking,
- * including the in-flight tool turn; a turn's replay never changes after it was sent.
- */
 function dropStaleThinkingWithAdapter<T, B>(
   messages: T[],
   adapter: ThinkingReplayAdapter<T, B>,
   timestamp: (message: T) => number | undefined,
+  keepSigned: boolean,
 ): T[] {
   let latestCompaction: number | undefined;
   for (const message of messages) {
@@ -103,7 +99,7 @@ function dropStaleThinkingWithAdapter<T, B>(
     if (at === undefined || at >= compactedAt) {
       return message;
     }
-    const next = withoutThinking(message, adapter, false);
+    const next = withoutThinking(message, adapter, keepSigned);
     touched ||= next !== message;
     return next;
   });
@@ -187,9 +183,15 @@ export function shouldPreserveLatestAssistantThinking(messages: AgentMessage[]):
   );
 }
 
-export function dropStaleThinking(messages: AgentMessage[]): AgentMessage[] {
-  return dropStaleThinkingWithAdapter(messages, thinkingArrayAdapter, (message) =>
-    parseDateFirstTimestampMs(message.timestamp),
+export function dropStaleThinking(
+  messages: AgentMessage[],
+  options?: { preserveSigned?: boolean },
+): AgentMessage[] {
+  return dropStaleThinkingWithAdapter(
+    messages,
+    thinkingArrayAdapter,
+    (message) => parseDateFirstTimestampMs(message.timestamp),
+    options?.preserveSigned === true,
   );
 }
 

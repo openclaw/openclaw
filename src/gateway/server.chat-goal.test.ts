@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { StatementSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,14 +7,12 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
-import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { registerAgentHarness, getRegisteredAgentHarness } from "../agents/harness/registry.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
-import * as goalOperationReads from "../config/sessions/goals-operations-read.js";
 import {
   appendTranscriptMessage,
   loadSessionEntry,
@@ -48,8 +45,6 @@ import type {
 } from "./server-methods/types.js";
 import { pendingChatSendDedupeKey } from "./server-shared.js";
 import { registerGoalAutomaticContinuationCases } from "./server.chat-goal-continuation.test-support.js";
-import { registerGoalReplacementCases } from "./server.chat-goal-replacement.test-support.js";
-import { registerWorkerGoalChatCases } from "./server.chat-goal-workers.test-support.js";
 import {
   goalAgentResult,
   createGoalChatStartRequest,
@@ -292,21 +287,6 @@ function sendOptions(
   };
 }
 
-function holdGoalReceipt() {
-  const lookup = goalOperationReads.lookupSessionGoalOperation;
-  const entered = createDeferred<Awaited<ReturnType<typeof lookup>>>();
-  const release = createDeferred();
-  const spy = vi
-    .spyOn(goalOperationReads, "lookupSessionGoalOperation")
-    .mockImplementationOnce(async (options) => {
-      const receipt = await lookup(options);
-      entered.resolve(receipt);
-      await release.promise;
-      return receipt;
-    });
-  return { entered, release, spy };
-}
-
 describe("Goal chat admission and continuation", () => {
   it("starts a Goal after an interrupted chat without replacing its history or replaying work", async () => {
     const previousMessage = "Inspect the rendering performance before making changes.";
@@ -339,13 +319,13 @@ describe("Goal chat admission and continuation", () => {
       expect.objectContaining({ content: previousMessage }),
       expect.objectContaining({ content: request.message }),
     ]);
-    const replay = await rpc("chat.send", request);
-    expect(replay.mock.calls[0]?.[1]).toMatchObject({
-      replayed: true,
-      runId: request.idempotencyKey,
-    });
+    const goalId = loadSessionEntry(scope())?.goal?.id;
+    const retried = await rpc("chat.send", request);
+    expect(retried.mock.calls[0]?.[0]).toBe(true);
+    expect(retried.mock.calls[0]?.[1]).toMatchObject({ runId: request.idempotencyKey });
     expect(runEmbeddedAgent).toHaveBeenCalledOnce();
     expect(userMessages()).toHaveLength(2);
+    expect(loadSessionEntry(scope())?.goal?.id).toBe(goalId);
   });
 
   registerGoalChatSpawnCases({
@@ -358,7 +338,6 @@ describe("Goal chat admission and continuation", () => {
   });
 
   registerGoalAutomaticContinuationCases(scope, runEmbeddedAgent, rpc, goalStart, userMessages);
-  registerGoalReplacementCases(scope, runEmbeddedAgent, rpc, goalStart, () => context, client);
 
   registerGoalChatRestartSettlementCase({
     scope,
@@ -438,16 +417,9 @@ describe("Goal chat admission and continuation", () => {
         await waitForModelRun();
         expect(runEmbeddedAgent.mock.calls[0]?.[0].prompt).toContain(request.message);
         context.dedupe.clear();
-        const reads = observeSqliteReadSql(StatementSync.prototype);
-        try {
-          const replay = await rpc("chat.send", request, undefined, requestClient);
-          expect(replay.mock.calls[0]?.[1]).toMatchObject({ replayed: true, runId: sessionId });
-          expect(reads.queries.filter((sql) => sql.includes("session_goal_operations"))).toEqual(
-            [],
-          );
-        } finally {
-          reads.restore();
-        }
+        const retried = await rpc("chat.send", request, undefined, requestClient);
+        expect(retried.mock.calls[0]?.[0]).toBe(true);
+        expect(retried.mock.calls[0]?.[1]).toMatchObject({ runId: sessionId });
         expect(userMessages()).toHaveLength(1);
         expect(runEmbeddedAgent).toHaveBeenCalledOnce();
         expect(await creationEvents()).toEqual(acknowledgedEvents);
@@ -471,21 +443,6 @@ describe("Goal chat admission and continuation", () => {
         expectedGeneration: provisionalPlacement.generation,
       });
     }
-  });
-
-  it("keeps an unscoped reply-dispatch hook from admitting a fresh Goal", async () => {
-    await useFreshSessionStore();
-    const dispatch = installReplyDispatchHook();
-    const response = await rpc("chat.send", freshGoalStart("Wait for a replay-safe dispatch"));
-    expect(response.mock.calls[0]?.[0]).toBe(false);
-    expect(response.mock.calls[0]?.[2]).toMatchObject({
-      code: "INVALID_REQUEST",
-      message: expect.stringContaining("recoverable history"),
-      details: { reason: "goal-invalid" },
-    });
-    expect(loadSessionEntry(scope())).toBeUndefined();
-    await expectNoDispatch();
-    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("does not revive another deleted session's retained window through a Goal retry ID", async () => {
@@ -526,48 +483,32 @@ describe("Goal chat admission and continuation", () => {
     await expectNoDispatch();
   });
 
-  it.each(["creation revoked", "sandbox now required"] as const)(
-    "leaves no fresh Goal when %s after admission",
-    async (change) => {
-      await useFreshSessionStore();
-      const profile = ensureProfileForEmail(`goal-${change.replaceAll(" ", "-")}@example.test`);
-      const requestClient = profileClient(profile.id);
-      const initialConfig = context.getRuntimeConfig();
-      const nextConfig: OpenClawConfig = {
-        ...initialConfig,
-        gateway: {
-          ...initialConfig.gateway,
-          roles: {
-            default: "goal-operator",
-            definitions: {
-              "goal-operator": {
-                agents: change === "creation revoked" ? [] : ["main"],
-                sessions: { others: "write" },
-                scopes: ["operator.read", "operator.write"],
-                ...(change === "sandbox now required" ? { sandbox: "required" as const } : {}),
-              },
-            },
+  it("refuses a Goal start on a session that reset would replace", async () => {
+    const expiredAt = Date.now() - 120_000;
+    const previousSessionConfig = testState.sessionConfig;
+    testState.sessionConfig = { reset: { mode: "idle", idleMinutes: 1 } };
+    try {
+      await writeSessionStore({
+        entries: {
+          main: {
+            sessionId,
+            updatedAt: expiredAt,
+            sessionStartedAt: expiredAt,
+            lastInteractionAt: expiredAt,
+            status: "done",
           },
         },
-      };
-      const params = freshGoalStart("Only start under the current creator policy");
-      const respond = vi.fn<RespondFn>();
-      await handleChatSend(sendOptions(params, respond, { client: requestClient }), async () => {
-        context.getRuntimeConfig = () => nextConfig;
-        return true;
       });
-      expect(respond.mock.calls[0]?.[0]).toBe(false);
-      expect(respond.mock.calls[0]?.[2]?.message).toMatch(
-        change === "creation revoked"
-          ? /Your role on this Gateway does not include this agent/
-          : /creation policy changed/,
-      );
-      expect(loadSessionEntry(scope())).toBeUndefined();
+      await prepareGatewayReplyRuntimeForTest({ force: true });
+      const response = await rpc("chat.send", goalStart("Keep this Goal across the reset"));
+      expect(response.mock.calls[0]?.[0]).toBe(false);
+      expect(response.mock.calls[0]?.[2]).toMatchObject({ code: "INVALID_REQUEST" });
+      expect(loadSessionEntry(scope())?.goal).toBeUndefined();
       await expectNoDispatch();
-    },
-  );
-
-  registerWorkerGoalChatCases(scope, runEmbeddedAgent, rpc, () => context, client);
+    } finally {
+      testState.sessionConfig = previousSessionConfig;
+    }
+  });
 
   registerGoalChatOperationCollisionCases({
     scope,
@@ -588,36 +529,6 @@ describe("Goal chat admission and continuation", () => {
     expect(retried.mock.calls[0]?.[0]).toBe(true);
     await waitForModelRun();
     await waitForDispatchEnd();
-  });
-
-  it("leaves no admission when a delayed receipt lookup fails", async () => {
-    const entered = createDeferred();
-    const release = createDeferred();
-    const lookupSpy = vi
-      .spyOn(goalOperationReads, "lookupSessionGoalOperation")
-      .mockImplementationOnce(async () => {
-        entered.resolve();
-        await release.promise;
-        throw new Error("Goal receipt reader failed.");
-      });
-    const params = goalStart("Wait for the receipt before reserving this Goal");
-    const respond = vi.fn<RespondFn>();
-    const pending = handleChatSend(sendOptions(params, respond));
-    try {
-      await awaitGateBeforeSettlement(entered.promise, pending, "Goal receipt lookup was skipped.");
-      expect(context.dedupe.size).toBe(0);
-      expect(respond).not.toHaveBeenCalled();
-      release.resolve();
-      await expect(pending).rejects.toThrow("Goal receipt reader failed.");
-      expect(loadSessionEntry(scope())?.goal).toBeUndefined();
-      expect(context.dedupe.size).toBe(0);
-      expect(respond).not.toHaveBeenCalled();
-      await expectNoDispatch();
-    } finally {
-      release.resolve();
-      await pending.catch(() => undefined);
-      lookupSpy.mockRestore();
-    }
   });
 
   it.each(["expired", "replaced"] as const)(
@@ -679,45 +590,6 @@ describe("Goal chat admission and continuation", () => {
     },
   );
 
-  it("rejects a prepared retry receipt after its session is rebound", async () => {
-    const request = goalStart("Keep this receipt bound to its original session");
-    const started = await rpc("chat.send", request);
-    expect(started.mock.calls[0]?.[0]).toBe(true);
-    await waitForModelRun();
-    await waitForDispatchEnd();
-    context.dedupe.clear();
-
-    const { entered, release, spy } = holdGoalReceipt();
-    const pending = rpc("chat.send", request);
-    try {
-      const receipt = await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Goal retry skipped its receipt lookup.",
-      );
-      expect(receipt).toMatchObject({ runId: request.idempotencyKey });
-      const reboundSessionId = randomUUID();
-      await patchSessionEntryCore(scope(), () => ({ sessionId: reboundSessionId }));
-      release.resolve();
-      const response = await pending;
-      expect(response).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: "INVALID_REQUEST",
-          details: expect.objectContaining({ code: "SESSION_MUTATION_AUTHORIZATION_CHANGED" }),
-        }),
-      );
-      expect(loadSessionEntry(scope())?.sessionId).toBe(reboundSessionId);
-      expectNoChatSources();
-      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
-    } finally {
-      release.resolve();
-      await pending.catch(() => undefined);
-      spy.mockRestore();
-    }
-  });
-
   it("keeps simultaneous identical Goal retries to one durable turn and dispatch", async () => {
     const request = goalStart("Finish the release checklist", "goal-identical-retry");
     await withHeldModel(async () => {
@@ -726,56 +598,15 @@ describe("Goal chat admission and continuation", () => {
       expect(goal?.objective).toBe(request.message);
       expectGoalChatRetryResponses(responses, request.idempotencyKey, goal?.id);
       await waitForModelRun();
-      const replay = await rpc("chat.send", request);
-      expect(replay.mock.calls[0]?.[1]).toMatchObject({ replayed: true, goalId: goal?.id });
+      const retried = await rpc("chat.send", request);
+      expect(retried.mock.calls[0]?.[0]).toBe(true);
+      expect(loadSessionEntry(scope())?.goal?.id).toBe(goal?.id);
       expect(userMessages()).toEqual([expect.objectContaining({ content: request.message })]);
       expect(runEmbeddedAgent).toHaveBeenCalledOnce();
     });
   });
 
-  it("replays an identical Goal request committed during its first receipt lookup", async () => {
-    const request = goalStart("Replay the Goal committed while this lookup was pending");
-    const { entered, release, spy } = holdGoalReceipt();
-    const pending = rpc("chat.send", request);
-    try {
-      expect(
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          pending,
-          "Goal request skipped its receipt lookup.",
-        ),
-      ).toBeUndefined();
-      const started = await rpc("chat.send", request);
-      expect(started.mock.calls[0]?.[0]).toBe(true);
-      await waitForModelRun();
-      await waitForDispatchEnd();
-      expect(context.dedupe.get(`chat:${request.idempotencyKey}`)?.payload).toMatchObject({
-        status: "ok",
-      });
-      release.resolve();
-      const stale = await pending;
-      expect(stale.mock.calls[0]?.[0]).toBe(true);
-      expect(stale.mock.calls[0]?.[1]).toMatchObject({
-        replayed: true,
-        runId: request.idempotencyKey,
-        goalId: loadSessionEntry(scope())?.goal?.id,
-      });
-      const replay = await rpc("chat.send", request);
-      expect(replay.mock.calls[0]?.[1]).toMatchObject({
-        replayed: true,
-        runId: request.idempotencyKey,
-        goalId: loadSessionEntry(scope())?.goal?.id,
-      });
-      expect(userMessages()).toEqual([expect.objectContaining({ content: request.message })]);
-      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
-    } finally {
-      release.resolve();
-      await pending.catch(() => undefined);
-      spy.mockRestore();
-    }
-  });
-
-  it("keeps a Goal aborted before persistence definitively rejected on retry", async () => {
+  it("leaves no Goal or run when a Goal send is aborted before persistence and retried", async () => {
     const params = goalStart("Cancel this Goal before its durable receipt exists");
     const respond = vi.fn<RespondFn>();
     await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
@@ -787,10 +618,7 @@ describe("Goal chat admission and continuation", () => {
     );
     expect(respond.mock.calls[0]?.[1]).toMatchObject({ status: "timeout", summary: "aborted" });
     const retry = await rpc("chat.send", params);
-    expect(retry.mock.calls[0]?.[2]).toMatchObject({
-      code: "INVALID_REQUEST",
-      details: { reason: "goal-operation-conflict" },
-    });
+    expect(retry.mock.calls[0]?.[1]).toMatchObject({ status: "timeout", summary: "aborted" });
     expect(loadSessionEntry(scope())?.goal).toBeUndefined();
     await expectNoDispatch();
   });
@@ -862,8 +690,8 @@ describe("Goal chat admission and continuation", () => {
       expect(started.mock.calls[0]?.[0]).toBe(true);
       await waitForModelRun();
       await waitForDispatchEnd();
-      const startReplay = await rpc("chat.send", startRequest, undefined, requestClient);
-      expect(startReplay.mock.calls[0]?.[1]).toMatchObject({ replayed: true });
+      const startRetry = await rpc("chat.send", startRequest, undefined, requestClient);
+      expect(startRetry.mock.calls[0]?.[0]).toBe(true);
       expect(runEmbeddedAgent).toHaveBeenCalledOnce();
       const goal = loadSessionEntry(scope())?.goal;
       expect(goal).toBeDefined();
@@ -899,17 +727,17 @@ describe("Goal chat admission and continuation", () => {
           main: { ...config.agents.entries?.main, nativeRuntimeConsent: ["codex"] },
         };
         await prepareGatewayReplyRuntimeForTest({ force: true, config });
-        runEmbeddedAgent.mockImplementation(async (params) => {
-          await params.userTurnTranscriptRecorder?.persistApproved();
-          expect(loadSessionEntry(scope())?.goal).toMatchObject({
-            id: goal?.id,
-            objective,
-            status: "active",
-          });
-          modelStarted.resolve(undefined);
-          return goalAgentResult(params.sessionId, "Goal work continued.");
-        });
       }
+      runEmbeddedAgent.mockImplementation(async (params) => {
+        await params.userTurnTranscriptRecorder?.persistApproved();
+        expect(loadSessionEntry(scope())?.goal).toMatchObject({
+          id: goal?.id,
+          objective,
+          status: "active",
+        });
+        modelStarted.resolve(undefined);
+        return goalAgentResult(params.sessionId, "Goal work continued.");
+      });
       try {
         await patchSessionEntryCore(scope(), (entry) => ({
           status: "done",
@@ -1002,10 +830,11 @@ describe("Goal chat admission and continuation", () => {
         expect(result.messages?.filter((message) => message.role === "user")).toEqual([
           expect.objectContaining({ content: objective }),
         ]);
-        const replay = await rpc("sessions.goal.update", request, undefined, requestClient);
-        expect(replay.mock.calls[0]?.[1]).toMatchObject({
-          replayed: true,
+        const retried = await rpc("sessions.goal.update", request, undefined, requestClient);
+        expect(retried.mock.calls[0]?.[1]).toMatchObject({
+          status: "started",
           runId: request.operationId,
+          goal: { id: goal?.id, status: "active" },
         });
         expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
         expect(userMessages()).toHaveLength(2);

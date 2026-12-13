@@ -93,7 +93,7 @@ export const diagnosticsHandlers: GatewayRequestHandlers = {
   "diagnostics.heapSnapshot": profileHandler(
     "Heap snapshot",
     validateDiagnosticsHeapSnapshotParams,
-    "diagnostics.heapSnapshot accepts only an optional reason string (at most 256 characters)",
+    "diagnostics.heapSnapshot accepts only an optional reason string (at most 256 characters) and an optional positive integer threadId",
     async (params, authority) => {
       const { captureDiagnosticHeapSnapshot } =
         await import("../../logging/diagnostic-heap-snapshot.js");

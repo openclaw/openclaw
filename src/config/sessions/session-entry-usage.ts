@@ -32,7 +32,6 @@ export type SessionEntryUsageUpdate = {
 export function projectSessionUsageSnapshot(
   usage: NormalizedUsage | undefined,
   estimatedCostUsd: number | undefined,
-  lastCallUsage = usage,
 ): Partial<SessionEntry> {
   if (usage?.usageReport?.state === "unavailable") {
     return {
@@ -56,8 +55,8 @@ export function projectSessionUsageSnapshot(
       ? {
           inputTokens: usage.input ?? 0,
           outputTokens: usage.output ?? 0,
-          cacheRead: lastCallUsage?.cacheRead ?? 0,
-          cacheWrite: lastCallUsage?.cacheWrite ?? 0,
+          cacheRead: usage.cacheRead ?? 0,
+          cacheWrite: usage.cacheWrite ?? 0,
         }
       : {}),
     estimatedCostUsd,
@@ -105,10 +104,7 @@ export function projectSessionEntryUsageUpdate(
     updatedAt,
   };
   if (!update.preserveUserFacingRunState) {
-    Object.assign(
-      patch,
-      projectSessionUsageSnapshot(update.usage, update.estimatedCostUsd, update.lastCallUsage),
-    );
+    Object.assign(patch, projectSessionUsageSnapshot(update.usage, update.estimatedCostUsd));
   }
   const updatesContext = !update.preserveUserFacingRunState || update.hasCurrentContextSnapshot;
   if (totalTokens !== undefined && updatesContext) {

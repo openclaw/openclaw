@@ -302,9 +302,12 @@ describe("Antigravity compaction session", () => {
       ...policy,
     } as unknown as AgentHarnessCompactParams<2>);
     expect(prompts).toEqual(["/compact"]);
-    const sent = streamMock.consume.mock.calls[0]?.[0] as { turn: { handle: AcpRuntimeHandle } };
+    const sent = streamMock.consume.mock.calls[0]?.[0] as {
+      turn: { handle: AcpRuntimeHandle & { bridgeSession?: { contained?: boolean } } };
+    };
     expect(sent.turn.handle.sessionKey).toBe(
       `agent:main:harness:acp-antigravity:${sessionId}${variant}`,
     );
+    expect(sent.turn.handle.bridgeSession?.contained).toBe(variant ? true : undefined);
   });
 });

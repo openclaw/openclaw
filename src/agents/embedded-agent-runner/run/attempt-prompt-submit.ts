@@ -15,6 +15,7 @@ import { agentSessionQueuePromptContext } from "../../sessions/agent-session-pro
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import {
   declarePromptHistoryRewrite,
   recordAggregateTruncation,
@@ -36,7 +37,10 @@ import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wra
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
-import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
+import {
+  buildRepetitionRecoveryReminder,
+  TRANSCRIPT_CONTINUATION_PROMPT,
+} from "./transcript-continuation-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptSubmissionSession = {
@@ -69,6 +73,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "sessionId"
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
+    | "afterRepetition"
     | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
@@ -129,7 +134,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   // prompt again under that key would re-admit the turn and, after the turn's completed
   // tool calls, read as a new request; the attempt continues from the transcript instead.
   const continueFromTranscript =
-    attempt.replayCurrentTranscript === true &&
+    attempt.replayCurrentTranscript !== undefined &&
     currentUserIdempotencyKey !== undefined &&
     !activeSession.messages.some(
       (message) =>
@@ -144,6 +149,15 @@ export async function submitEmbeddedAttemptPrompt(input: {
     ? TRANSCRIPT_CONTINUATION_PROMPT
     : input.transcriptPrompt;
 
+  const replayInstruction =
+    attempt.replayCurrentTranscript === "with_tool_failure_instruction"
+      ? {
+          role: "user" as const,
+          content: TOOL_FAILURE_INSTRUCTION,
+          operatorMessage: { turnScoped: true },
+          timestamp: Date.now(),
+        }
+      : undefined;
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
     let attemptDispatched = false;
@@ -167,8 +181,20 @@ export async function submitEmbeddedAttemptPrompt(input: {
           assertRequestCurrent();
           await input.persistToolResultProjections();
           assertRequestCurrent();
-          const requestContext = context;
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+          const afterRepetition =
+            !attemptDispatched && attempt.afterRepetition && attempt.skipPreparedUserTurnMessage;
+          const requestContext =
+            foregroundRequest && (replayInstruction || afterRepetition)
+              ? {
+                  ...context,
+                  messages: [
+                    ...context.messages,
+                    ...(replayInstruction ? [replayInstruction] : []),
+                    ...(afterRepetition ? [buildRepetitionRecoveryReminder()] : []),
+                  ],
+                }
+              : context;
           // Observe before V2 decides: only this observation can anchor the request's
           // measured prefix. A checkpoint request is observed again as its own request.
           const fixedTokenPressure = foregroundRequest
@@ -197,9 +223,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
               },
               model,
-              requestContext,
+              context,
               options,
-              requestAnchor,
+              requestContext === context ? requestAnchor : undefined,
               fixedTokenPressure,
               assembledView,
             );

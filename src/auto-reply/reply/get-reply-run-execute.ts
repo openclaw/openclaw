@@ -328,6 +328,9 @@ export async function executePreparedReplyRun(
     ...(transportChannel ? { channel: transportChannel } : {}),
     ...(conversationRef ? { conversationRef } : {}),
     ...(transportMessageId ? { messageId: transportMessageId } : {}),
+    ...(!opts?.internalEventExecution && sessionCtx.MessageSids && sessionCtx.MessageSids.length > 1
+      ? { messageIds: sessionCtx.MessageSids }
+      : {}),
     ...(transportReplyToId ? { replyToId: transportReplyToId } : {}),
     ...(transportThreadId ? { threadId: transportThreadId } : {}),
   };

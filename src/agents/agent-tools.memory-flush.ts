@@ -36,10 +36,7 @@ export function resolveMemoryFlushToolSetup(options?: OpenClawCodingToolsOptions
   return {
     isMemoryFlushRun,
     memoryFlushWritePath: isMemoryFlushRun ? options.memoryFlushWritePath : undefined,
-    memoryFlush:
-      isMemoryFlushRun && options?.memoryFlushTools
-        ? { flushId: options.memoryFlushTools.flushId }
-        : undefined,
+    memoryFlush: isMemoryFlushRun ? options.memoryFlushTools : undefined,
   };
 }
 

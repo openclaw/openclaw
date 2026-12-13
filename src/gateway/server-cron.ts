@@ -43,7 +43,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
-import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import { bindAgentDatabaseAdmissionRefusalReader } from "../state/agent-database-admission.js";
 import { runCronCommandUnderSource, withCronHostProcessSource } from "./cron-command-source.js";
 import {
   createCronExitWatchers,
@@ -317,6 +317,7 @@ export function buildGatewayCronService(params: {
       cronLogger.warn({ error }, "Legacy heartbeat diagnostics could not read automation state");
     }
   };
+  const readAgentDatabaseAdmissionRefusal = bindAgentDatabaseAdmissionRefusalReader({ env });
   const cron = new CronService({
     env,
     onProvisionedJobsReloaded: async () => {
@@ -369,7 +370,7 @@ export function buildGatewayCronService(params: {
     },
     isAgentAvailable: (agentId, facts) =>
       !facts.deletionBlocked &&
-      !readAgentDatabaseAdmissionRefusal(agentId, { env }) &&
+      !readAgentDatabaseAdmissionRefusal(agentId) &&
       listAgentIds(getRuntimeConfig()).some((id) => normalizeAgentId(id) === agentId),
     resolveSessionStorePath,
     sessionStorePath,

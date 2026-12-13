@@ -339,10 +339,10 @@ export function applyModelDefaults(
             input,
             cost,
             contextWindow,
-            contextTokens,
             maxTokens,
             api,
           },
+          contextTokens !== undefined || raw.contextTokens !== undefined ? { contextTokens } : {},
           thinkingLevelMap !== undefined ? { thinkingLevelMap } : {},
           compat !== undefined ? { compat } : {},
         ) as ModelDefinitionConfig;

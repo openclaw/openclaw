@@ -421,10 +421,14 @@ export async function extractStructuredWithModel(params: ExtractStructuredWithMo
 }
 
 export async function describeVideoFile(
-  params: DescribeVideoFileParams,
+  params: DescribeVideoFileParams & Pick<MediaRequestOverrides, "resolveModelRequest">,
   execution?: MediaExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
-  return await runFile({ ...params, capability: "video" }, {}, execution);
+  return await runFile(
+    { ...params, capability: "video" },
+    { resolveModelRequest: params.resolveModelRequest },
+    execution,
+  );
 }
 
 /** Prepares the largest input that any configured transcription fallback can accept. */
@@ -480,13 +484,14 @@ export function createAudioInputBudgetReader(readConfig: () => OpenClawConfig) {
 }
 
 type AudioFileRequest = TranscribeAudioFileParams &
-  Pick<MediaRequestOverrides, "resolveModelBearerToken">;
+  Pick<MediaRequestOverrides, "resolveModelBearerToken" | "resolveModelRequest">;
 
 function audioRequest(params: AudioFileRequest): MediaRequestOverrides {
   return {
     prompt: params.prompt?.trim() || params.prompt || undefined,
     language: params.language || undefined,
     resolveModelBearerToken: params.resolveModelBearerToken,
+    resolveModelRequest: params.resolveModelRequest,
   };
 }
 

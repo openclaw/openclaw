@@ -63,9 +63,11 @@ assert(Number.isSafeInteger(concurrency) && concurrency > 0, "Invalid --concurre
 assert(Number.isSafeInteger(payloadBytes) && payloadBytes >= 0, "Invalid --payload-bytes");
 assert(Number.isSafeInteger(skillCount) && skillCount > 0, "--skills must be positive");
 assert(Number.isSafeInteger(backgroundFiles) && backgroundFiles >= 0, "Invalid --background-files");
-const modes = values.mode === "all" ? ["cold", "warm", "refreshed"] : [values.mode];
+const modes = values.mode === "all" ? ["cold", "warm", "registered", "refreshed"] : [values.mode];
 assert(
-  modes.every((mode) => ["cold", "warm", "refreshed", "restarted", "evicted"].includes(mode)),
+  modes.every((mode) =>
+    ["cold", "warm", "registered", "refreshed", "restarted", "evicted"].includes(mode),
+  ),
   "Invalid --mode",
 );
 const output = path.resolve(values.output ?? `.local/sandbox-skills-sync-${process.pid}.json`);
@@ -105,6 +107,7 @@ const owner = (await import(pathToFileURL(ownerPath).href)) as {
   syncWorkspaceSkills: typeof syncWorkspaceSkills;
 };
 const { buildSkillSnapshot } = await import("../../src/skills/loading/workspace-skill-prompt.js");
+const { withDiagnosticsTimelineObserver } = await import("../../src/infra/diagnostics-timeline.js");
 const { getSkillsSnapshotVersion, markSkillsSupportingFilesChanged } =
   await import("../../src/skills/runtime/refresh-state.js");
 const { drainGlobalSingletonLifecycleState } = await import("../../src/shared/global-singleton.js");
@@ -216,9 +219,6 @@ try {
             await sync(seed);
             if (seed !== target) {
               await fs.promises.rename(seed, target);
-              for (const relative of expected.keys()) {
-                await fs.promises.utimes(path.join(target, "skills", relative), 1, 1);
-              }
             }
           }),
         );
@@ -230,6 +230,14 @@ try {
       }
       if (mode === "warm") {
         await sync(targets[0]!);
+      } else if (mode === "registered") {
+        const executionWorkspaceDir = path.join(fixture, "empty-execution");
+        await mkdir(executionWorkspaceDir);
+        const registered = await buildSkillSnapshot(workspace, {
+          ...options,
+          executionWorkspaceDir,
+        });
+        assert.deepEqual(registered.skills, snapshot.skills);
       } else if (mode === "refreshed") {
         const changed = "synthetic-00/references/topics/file-0.txt";
         const content = `${expected.get(changed)}updated\n`;
@@ -256,6 +264,11 @@ try {
           }
         }
       }
+      for (const target of uniqueTargets) {
+        for (const relative of [...expected.keys(), ".gitignore", ".openclaw-sync.json"]) {
+          await fs.promises.utimes(path.join(target, "skills", relative), 1, 1);
+        }
+      }
     }
     const collections: { kind: number; ms: number }[] = [];
     let started = Infinity;
@@ -278,7 +291,9 @@ try {
       const cpuBefore = process.cpuUsage();
       const threadBefore = process.threadCpuUsage();
       const latency: number[] = [];
+      const batchLatency: number[] = [];
       const deliveries: Awaited<ReturnType<typeof sync>>[] = [];
+      let registeredCopyTrees = 0;
       checks = 0;
       let realpaths = 0;
       let lstats = 0;
@@ -310,13 +325,27 @@ try {
       started = performance.now();
       try {
         for (let offset = 0; offset < targets.length; offset += concurrency) {
+          const batchStarted = performance.now();
           const completed = await Promise.allSettled(
             targets.slice(offset, offset + concurrency).map(async (target) => {
               const before = performance.now();
-              deliveries.push(await sync(target));
+              const delivery =
+                mode === "registered"
+                  ? await withDiagnosticsTimelineObserver(
+                      (phase) => {
+                        if (phase.endsWith(".copy_tree")) {
+                          registeredCopyTrees++;
+                        }
+                        return () => {};
+                      },
+                      () => sync(target),
+                    )
+                  : await sync(target);
+              deliveries.push(delivery);
               latency.push(performance.now() - before);
             }),
           );
+          batchLatency.push(performance.now() - batchStarted);
           for (const result of completed) {
             if (result.status === "rejected") {
               throw result.reason;
@@ -346,24 +375,33 @@ try {
       for (const delivery of deliveries) {
         assert.equal(delivery.length, skillCount);
       }
-      let rewrittenFiles = 0;
+      let distinctSkillFilesWritten = 0;
+      let distinctSkillBytesWritten = 0;
+      let distinctGeneratedFilesWritten = 0;
       for (const target of new Set(targets)) {
         const directory = path.join(target, "skills");
         const files = await listDirectoryTreeStrict(directory);
         assert.equal(files.filter((file) => file.dirent.isFile()).length, expected.size + 2);
+        for (const relative of [".gitignore", ".openclaw-sync.json"]) {
+          if ((await fs.promises.stat(path.join(directory, relative))).mtimeMs !== 1000) {
+            distinctGeneratedFilesWritten++;
+          }
+        }
         for (const [relative, content] of expected) {
-          assert.equal(await readFile(path.join(directory, relative), "utf8"), content);
-          if (
-            mode === "restarted" &&
-            (await fs.promises.stat(path.join(directory, relative))).mtimeMs !== 1000
-          ) {
-            rewrittenFiles++;
+          const file = path.join(directory, relative);
+          assert.equal(await readFile(file, "utf8"), content);
+          if ((await fs.promises.stat(file)).mtimeMs !== 1000) {
+            distinctSkillFilesWritten++;
+            distinctSkillBytesWritten += Buffer.byteLength(content);
           }
         }
       }
       results.push({
         workload: mode,
-        ...(mode === "restarted" ? { rewrittenFiles } : {}),
+        distinctSkillFilesWritten,
+        distinctSkillBytesWritten,
+        distinctGeneratedFilesWritten,
+        ...(mode === "registered" ? { registeredCopyTrees } : {}),
         iterations,
         authorityChecksPerSync: checks / iterations,
         nodeRealpathsPerSync: values.untraced ? undefined : realpaths / iterations,
@@ -372,6 +410,7 @@ try {
         elapsedMs: ended - started,
         eventLoopDelayMs: { p95: eventLoop.percentile(95) / 1e6, max: eventLoop.max / 1e6 },
         latency: distribution(latency),
+        batchLatency: distribution(batchLatency),
         processCpuMs: (cpu.user + cpu.system) / 1000,
         mainThreadCpuMs: (thread.user + thread.system) / 1000,
         sampledBytes,

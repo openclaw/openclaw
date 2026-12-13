@@ -48,7 +48,7 @@ export function normalizeVllmResolvedModel({
   // Session setup clamps before stream wrappers run; prepare the same declared choices there.
   const thinkingLevelMap = { ...model.thinkingLevelMap };
   for (const { id } of profile.levels) {
-    if (id === "off" || id === "adaptive" || id === "ultra") {
+    if (id === "off" || id === "adaptive" || id === "ultra" || id === "persistent") {
       continue;
     }
     const { effort } = resolveOpenAIRequestReasoning(model, id);

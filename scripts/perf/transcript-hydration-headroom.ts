@@ -2,10 +2,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { loadavg } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -15,6 +17,9 @@ const { values } = parseArgs({
     revision: { type: "string" },
     rounds: { type: "string", default: "4" },
     "max-mib": { type: "string", default: "64" },
+    compaction: { type: "boolean", default: false },
+    "count-freezes": { type: "boolean", default: false },
+    "hydration-owners-dir": { type: "string" },
     "start-at": { type: "string" },
     "baseline-owners": { type: "boolean", default: false },
   },
@@ -45,6 +50,14 @@ const env = {
 };
 process.env = { ...env };
 await import("./transcript-worker-memory-preload.ts");
+const replaced = values["hydration-owners-dir"]
+  ? ["session-transcript-hydration.ts", "transcript-snapshot.ts"].map((name) =>
+      registerPerfOwnerReplacement(
+        new URL(`../../src/config/sessions/${name}`, import.meta.url).href,
+        path.join(values["hydration-owners-dir"]!, name),
+      ),
+    )
+  : [];
 const [
   { prepareSessionTranscriptHydration },
   { resolveOpenClawAgentSqlitePath },
@@ -58,8 +71,14 @@ const [
   import("../../src/state/openclaw-state-db.js"),
   import("../../src/shared/global-singleton.js"),
 ]);
+assert(
+  replaced.every((loaded) => loaded()),
+  "Baseline hydration owners were not loaded",
+);
 const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
-const limits = { maxBytes: integer(values["max-mib"], "--max-mib") * 1024 ** 2, maxEvents: 10_000 };
+const limits = values.compaction
+  ? { compaction: true as const }
+  : { maxBytes: integer(values["max-mib"], "--max-mib") * 1024 ** 2, maxEvents: 10_000 };
 const rounds = integer(values.rounds, "--rounds");
 if (values["start-at"]) {
   const deadline = integer(values["start-at"], "--start-at");
@@ -70,12 +89,31 @@ const samples: Array<{
   round: number;
   session: number;
   elapsedMs: number;
+  mainCpuMs: number;
+  totalCpuMs: number;
   digest: string;
+  snapshotDigest: string;
+  events: number;
+  freezeVisits?: number;
   serializedBytes: number;
 }> = [];
+const hostLoad = loadavg();
+const freeze = Object.freeze;
+let freezeVisits = 0;
+if (values["count-freezes"]) {
+  Object.freeze = new Proxy(freeze, {
+    apply(target, receiver, args) {
+      freezeVisits++;
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+}
 try {
   for (let round = 0; round < rounds; round++) {
     for (let index = 0; index < seed.sessionCount; index++) {
+      const freezesBefore = freezeVisits;
+      const mainBefore = process.threadCpuUsage();
+      const totalBefore = process.cpuUsage();
       const started = performance.now();
       const result = await prepareSessionTranscriptHydration(
         {
@@ -88,15 +126,24 @@ try {
         limits,
       ).read();
       const elapsedMs = performance.now() - started;
+      const main = process.threadCpuUsage(mainBefore);
+      const total = process.cpuUsage(totalBefore);
+      const freezes = freezeVisits - freezesBefore;
       assert.equal(result.kind, "bounded");
-      const serialized = JSON.stringify(result, (_key, value) =>
-        value instanceof Map ? [...value] : value,
-      );
+      const encode = (_key: string, value: unknown) => (value instanceof Map ? [...value] : value);
+      const serialized = JSON.stringify(result, encode);
       const sample = {
         round,
         session: index,
         elapsedMs,
+        mainCpuMs: (main.user + main.system) / 1000,
+        totalCpuMs: (total.user + total.system) / 1000,
         digest: createHash("sha256").update(serialized).digest("hex"),
+        snapshotDigest: createHash("sha256")
+          .update(JSON.stringify(result.snapshot, encode))
+          .digest("hex"),
+        events: result.snapshot.events.length,
+        ...(values["count-freezes"] ? { freezeVisits: freezes } : {}),
         serializedBytes: Buffer.byteLength(serialized),
       };
       const previous = samples.find((entry) => entry.session === index);
@@ -112,12 +159,13 @@ try {
   writeFileSync(
     path.join(output, "result.json"),
     JSON.stringify(
-      { revision: values.revision, node: process.version, seed, limits, samples },
+      { revision: values.revision, node: process.version, hostLoad, seed, limits, samples },
       null,
       2,
     ),
   );
 } finally {
+  Object.freeze = freeze;
   await agentDb.closeOpenClawAgentDatabasesAsync();
   await stateDb.closeOpenClawStateDatabaseAsync();
   await lifecycle.drainGlobalSingletonLifecycleState();

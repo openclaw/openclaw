@@ -380,7 +380,7 @@ export function createSessionRowPlacementProjection(
                   },
                 },
               })
-            : inOwnerContext(() => lookup(query));
+            : inOwnerContext(lookup, query);
           selectedRows.push(row);
           if (key && row?.entry?.repositoryWorkspaceId) {
             privateSelections.push({ key, row, workspaceId: row.entry.repositoryWorkspaceId });

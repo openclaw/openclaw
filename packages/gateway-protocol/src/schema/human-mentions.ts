@@ -68,6 +68,19 @@ export const UsersMentionableResultSchema = closedObject({
   truncated: Type.Boolean(),
 });
 
+export const MentionPluginPageSchema = closedObject({
+  pluginId: MentionReferenceSchema,
+  id: MentionReferenceSchema,
+  params: Type.Optional(
+    Type.Record(
+      Type.String({ pattern: "^[A-Za-z0-9_-]{1,64}$" }),
+      Type.String({ maxLength: 256 }),
+      { maxProperties: 8, additionalProperties: false },
+    ),
+  ),
+});
+export type MentionPluginPage = Static<typeof MentionPluginPageSchema>;
+
 export const MentionInboxItemSchema = closedObject({
   id: MentionReferenceSchema,
   senderProfileId: MentionReferenceSchema,
@@ -80,6 +93,7 @@ export const MentionInboxItemSchema = closedObject({
   createdAt: MentionTimestampSchema,
   expiresAt: MentionTimestampSchema,
   excerpt: Type.Optional(Type.String({ maxLength: 280 })),
+  pluginPage: Type.Optional(MentionPluginPageSchema),
 });
 
 export const MentionsListParamsSchema = closedObject({});

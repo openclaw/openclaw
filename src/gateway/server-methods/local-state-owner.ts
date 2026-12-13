@@ -1,6 +1,9 @@
 import { statSync } from "node:fs";
 import path from "node:path";
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  ErrorCodes,
+  errorShape,
+} from "../../../packages/gateway-protocol/src/schema/error-codes.js";
 import { resolveGatewayLockPaths } from "../../infra/gateway-lock.js";
 import { captureGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";

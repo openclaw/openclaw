@@ -1,5 +1,5 @@
 import { REPETITIVE_OUTPUT_ERROR_CODE, type AssistantMessage } from "@openclaw/llm-core/types";
-import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
+import { REPETITIVE_OUTPUT_ERROR_MESSAGE, REPETITIVE_OUTPUT_STOPPED_TEXT } from "./errors.js";
 import { RepetitionWatch } from "./repetition-guard.js";
 import type { AgentLoopConfig } from "./types.js";
 
@@ -70,7 +70,7 @@ export class AssistantRepetitionGuard {
           content: [
             ...message.content.slice(0, committed),
             ...message.content.slice(committed, index).filter((item) => item.type !== "toolCall"),
-            { type: "text", text: "[Repetitive output stopped]" },
+            { type: "text", text: REPETITIVE_OUTPUT_STOPPED_TEXT },
           ],
           stopReason: "error",
           endTurn: true,

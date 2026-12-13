@@ -5,6 +5,7 @@ import * as processControl from "../agents/bash-process-control.js";
 import { getSession, listRunningSessions } from "../agents/bash-process-registry.js";
 import { createExecTool } from "../agents/bash-tools.exec-run.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import {
@@ -268,6 +269,136 @@ afterEach(async () => {
   // Vitest cancellation rejects its wrapper before the retained handler body finishes.
   await archiveFixture.cleanup();
   await disposeSessionReadContexts();
+});
+
+test("archiving one session archives only subagent descendants", async () => {
+  const stores = await createConfiguredGlobalAgentSessionStore();
+  const { mainStorePath: storePath, workStorePath } = stores;
+  try {
+    const parent = "agent:main:archive-parent";
+    const child = "agent:main:subagent:archive-child";
+    const grandchild = "agent:work:subagent:archive-grandchild";
+    const visible = "agent:main:dashboard:archive-supervised";
+    const independent = "agent:main:dashboard:archive-independent";
+    const independentChild = "agent:main:subagent:archive-independent-child";
+    await writeSessionStore({
+      agentId: "main",
+      storePath,
+      entries: {
+        [parent]: sessionStoreEntry("archive-parent", sharedEntry),
+        [child]: sessionStoreEntry("archive-child", {
+          spawnedBy: parent,
+          parentSessionKey: parent,
+        }),
+        [visible]: sessionStoreEntry("archive-supervised", {
+          createdVia: "spawn",
+          parentSessionKey: parent,
+          completionOwnerSessionKey: parent,
+        }),
+        [independent]: sessionStoreEntry("archive-independent", {
+          createdVia: "spawn",
+          parentSessionKey: parent,
+          createdIndependently: true,
+        }),
+        [independentChild]: sessionStoreEntry("archive-independent-child", {
+          spawnedBy: independent,
+          parentSessionKey: independent,
+        }),
+      },
+    });
+
+    await writeSessionStore({
+      agentId: "work",
+      storePath: workStorePath,
+      entries: {
+        [grandchild]: sessionStoreEntry("archive-grandchild", {
+          spawnedBy: child,
+          parentSessionKey: child,
+        }),
+      },
+    });
+    const actor = { client: identifiedClient("archive-owner") };
+    const archive = await archiveSession(parent, "archive-parent", actor);
+    expect(archive.ok, archive.error?.message).toBe(true);
+    const archivedAt = (sessionKey: string) =>
+      (sessionKey === grandchild
+        ? loadSessionEntry({ agentId: "work", storePath: workStorePath, sessionKey })
+        : loadSessionEntry({ agentId: "main", storePath, sessionKey })
+      )?.archivedAt;
+    await expect.poll(() => archivedAt(grandchild)).toEqual(expect.any(Number));
+    expect(archivedAt(child)).toEqual(expect.any(Number));
+    expect(archivedAt(visible)).toEqual(expect.any(Number));
+    expect(archivedAt(independent)).toBeUndefined();
+    expect(archivedAt(independentChild)).toBeUndefined();
+    const restored = await directSessionReq(
+      "sessions.patch",
+      { key: parent, archived: false, expectedSessionId: "archive-parent" },
+      actor,
+    );
+    expect(restored.ok, restored.error?.message).toBe(true);
+    expect(archivedAt(parent)).toBeUndefined();
+    expect(archivedAt(grandchild)).toEqual(expect.any(Number));
+  } finally {
+    await resetConfiguredGlobalAgentSessionStore(stores);
+  }
+});
+
+test("reconciliation repairs prior archives without interrupting work or modifying missing-parent rows", async ({
+  signal,
+}) => {
+  const { storePath } = await createSessionStoreDir();
+  const parent = "agent:main:old-archive";
+  const running = "agent:main:subagent:running";
+  const settled = "agent:main:subagent:settled";
+  const pinned = "agent:main:subagent:pinned";
+  const missing = "agent:main:subagent:missing";
+  const unlinked = "agent:main:subagent:unlinked";
+  await writeSessionStore({
+    entries: {
+      [parent]: sessionStoreEntry("old-archive", { archivedAt: 1 }),
+      [running]: sessionStoreEntry("running", { spawnedBy: parent }),
+      [settled]: sessionStoreEntry("settled", { spawnedBy: running }),
+      [pinned]: sessionStoreEntry("pinned", { spawnedBy: parent, pinnedAt: 1 }),
+      [missing]: sessionStoreEntry("missing", { spawnedBy: "agent:main:missing-parent" }),
+      [unlinked]: sessionStoreEntry("unlinked"),
+    },
+  });
+  const store = { agentId: "main", storePath };
+  const sweep = (reportOnly?: true) =>
+    reconcileSubagentArchivePage({
+      cfg: { session: { store: storePath, maintenance: { mode: "warn" } } },
+      store,
+      reportOnly,
+    });
+  const archivedAt = (sessionKey: string) => loadSessionEntry({ ...store, sessionKey })?.archivedAt;
+  const onInterrupt = vi.fn();
+  const admission = await beginSessionEffect({
+    signal,
+    scope: storePath,
+    identities: [running, "running"],
+    assertAllowed() {},
+    onInterrupt,
+  });
+  try {
+    expect(await sweep(true)).toMatchObject({
+      archived: 0,
+      unresolved: 2,
+      samples: [missing, unlinked],
+    });
+    expect(archivedAt(settled)).toBeUndefined();
+    expect(await sweep()).toMatchObject({ archived: 1, unresolved: 2 });
+    expect(archivedAt(settled)).toEqual(expect.any(Number));
+    expect(archivedAt(running)).toBeUndefined();
+    expect(onInterrupt).not.toHaveBeenCalled();
+  } finally {
+    admission.release();
+  }
+  expect(await sweep()).toMatchObject({ archived: 1, unresolved: 2 });
+  expect(archivedAt(running)).toEqual(expect.any(Number));
+  expect(archivedAt(pinned)).toBeUndefined();
+  expect(archivedAt(missing)).toBeUndefined();
+  expect(archivedAt(unlinked)).toBeUndefined();
+  expect(await sweep()).toMatchObject({ archived: 0, unresolved: 2 });
 });
 
 archiveTest(

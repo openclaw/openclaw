@@ -275,10 +275,7 @@
 }
 
 .sessions-hub-header .page-subtitle {
-  margin-block-start: 4px;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 20px;
+  display: none;
 }
 
 .content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs {
@@ -340,8 +337,13 @@
   line-height: 20px;
 }
 
+.sessions-hub-header .hub-page-header__title,
 .sessions-hub-header .hub-page-header__actions {
   align-self: start;
+}
+
+.sessions-hub-header .hub-page-header__title {
+  min-height: 36px;
 }
 
 :is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page) .settings-page {
@@ -352,6 +354,18 @@
 .sessions-hub-header openclaw-agent-select {
   width: auto;
   min-width: 0;
+}
+
+@media not all and (max-width: 640px) {
+  @media (max-width: 768px),
+    (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+    .content-header.hub-page-header--stacked.sessions-hub-header {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "title actions"
+        "tabs tabs";
+    }
+  }
 }
 
 @media (max-width: 640px) {

@@ -213,7 +213,7 @@ describe("delivery-queue storage", () => {
     );
     try {
       // Count the native kernel's reads; the public ACK now runs in a separate worker.
-      const spoolPaths = runOpenClawStateWriteTransaction(
+      const { spoolPaths } = runOpenClawStateWriteTransaction(
         (database) =>
           ackDeliveryInDatabase(database, id, stateDir, {
             expectedPlatformSendAttemptId: secondAttemptId,
