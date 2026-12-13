@@ -46,25 +46,82 @@ struct OpenClawVoiceNoteButton: View {
     }
 }
 
+private struct VoiceNoteMeter: View {
+    let recorder: OpenClawVoiceNoteRecorder
+
+    var body: some View {
+        Circle()
+            .fill(OpenClawChatTheme.danger)
+            .frame(width: 9, height: 9)
+
+        TalkWaveformView(phase: .listening(level: self.recorder.level, speechActive: false))
+            .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
+            .accessibilityLabel("Recording")
+
+        Text(openClawVoiceNoteDurationLabel(self.recorder.elapsedSeconds))
+            .font(OpenClawChatTypography.mono(size: 13, relativeTo: .footnote))
+            .foregroundStyle(.secondary)
+    }
+}
+
+#if os(iOS)
+struct PhoneVoiceNoteRecordingRow: View {
+    let recorder: OpenClawVoiceNoteRecorder
+    let canSend: Bool
+    let send: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { self.recorder.cancel() } label: {
+                Image(systemName: "xmark")
+                    .font(OpenClawChatTypography.composerGlyph)
+                    .foregroundStyle(CleanChatComposerMetrics.footerInk)
+                    .frame(
+                        width: CleanChatComposerMetrics.controlTouchSize,
+                        height: CleanChatComposerMetrics.controlTouchSize)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Cancel voice note")
+            .disabled(!self.recorder.isRecording && self.recorder.completedRecording == nil)
+
+            if self.recorder.isRecording {
+                HStack(spacing: 10) { VoiceNoteMeter(recorder: self.recorder) }
+            } else {
+                Text("Voice note")
+                    .font(OpenClawChatTypography.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(openClawVoiceNoteDurationLabel(self.recorder.elapsedSeconds))
+                    .font(OpenClawChatTypography.mono(size: 13, relativeTo: .footnote))
+                    .foregroundStyle(.secondary)
+            }
+
+            Button(action: self.send) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: OpenClawChatTypography.scaled(18), weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(
+                        width: CleanChatComposerMetrics.primaryVisualSize,
+                        height: CleanChatComposerMetrics.primaryVisualSize)
+                    .background(OpenClawChatTheme.accent, in: Circle())
+                    .frame(
+                        width: CleanChatComposerMetrics.controlTouchSize,
+                        height: CleanChatComposerMetrics.controlTouchSize)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Send voice note")
+            .disabled(!self.canSend || (!self.recorder.isRecording && self.recorder.completedRecording == nil))
+        }
+        .buttonStyle(.plain)
+    }
+}
+#else
 struct OpenClawVoiceNoteRecordingRow: View {
     let recorder: OpenClawVoiceNoteRecorder
     var embedded = false
 
     var body: some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(OpenClawChatTheme.danger)
-                .frame(width: 9, height: 9)
-
-            // Live capture wave replaces a static "Recording" label; the level is
-            // real recorder metering, so silence reads flat and speech moves.
-            TalkWaveformView(phase: .listening(level: self.recorder.level, speechActive: false))
-                .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
-                .accessibilityLabel("Recording")
-
-            Text(openClawVoiceNoteDurationLabel(self.recorder.elapsedSeconds))
-                .font(OpenClawChatTypography.mono(size: 13, relativeTo: .footnote))
-                .foregroundStyle(.secondary)
+            VoiceNoteMeter(recorder: self.recorder)
 
             Spacer(minLength: 8)
 
@@ -100,3 +157,4 @@ struct OpenClawVoiceNoteRecordingRow: View {
         }
     }
 }
+#endif

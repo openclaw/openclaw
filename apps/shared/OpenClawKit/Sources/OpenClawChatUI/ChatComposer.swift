@@ -374,12 +374,18 @@ struct OpenClawChatComposer: View {
 
     private var recorderLifecycleComposer: some View {
         self.platformComposer
-            .onChange(of: self.voiceNoteControl?.recorder.completedRecording) { _, recording in
-                guard recording != nil else { return }
-                self.stageCompletedVoiceNoteIfNeeded()
-            }
-            .onChange(of: self.voiceNoteControl?.recorder.ownsPendingChatAttachment) { _, _ in
-                self.viewModel.attachmentOwnerActivityChanged()
+            #if os(iOS)
+                .onChange(of: self.voiceNoteControl?.recorder.isRecording) { wasRecording, isRecording in
+                    if wasRecording == true, isRecording == false { self.sendCompletedVoiceNote() }
+                }
+            #else
+                .onChange(of: self.voiceNoteControl?.recorder.completedRecording) { _, recording in
+                    guard recording != nil else { return }
+                    self.stageCompletedVoiceNoteIfNeeded()
+                }
+            #endif
+                .onChange(of: self.voiceNoteControl?.recorder.ownsPendingChatAttachment) { _, _ in
+                    self.viewModel.attachmentOwnerActivityChanged()
             }
             .onChange(of: self.voiceNoteControl?.recorder.errorMessage) { _, message in
                 if let message {
@@ -406,7 +412,9 @@ struct OpenClawChatComposer: View {
             }
             .onAppear {
                 self.viewModel.attachmentOwnerActivityChanged()
+                #if !os(iOS)
                 self.stageCompletedVoiceNoteIfNeeded()
+                #endif
             }
             .onDisappear {
                 #if os(iOS)
@@ -426,7 +434,7 @@ struct OpenClawChatComposer: View {
             if self.composerChrome == .clean {
                 self.cleanComposerCard
             } else {
-                if self.style == .standard, self.voiceNoteControl?.recorder.isRecording != true {
+                if self.style == .standard, self.presentedVoiceNote == nil {
                     self.composerToolbar
                 }
 
@@ -436,8 +444,8 @@ struct OpenClawChatComposer: View {
 
                 self.composerContextRows
 
-                if let voiceNoteControl, voiceNoteControl.recorder.isRecording {
-                    OpenClawVoiceNoteRecordingRow(recorder: voiceNoteControl.recorder)
+                if let recorder = self.presentedVoiceNote {
+                    self.voiceNoteRow(recorder, embedded: false)
                         .padding(self.composerPadding)
                 } else {
                     self.editor
@@ -658,7 +666,10 @@ struct OpenClawChatComposer: View {
     }
 
     private var showsAttachmentsStrip: Bool {
-        self.style == .standard
+        #if os(iOS)
+        if self.presentedVoiceNote != nil { return false }
+        #endif
+        return self.style == .standard
             && (!self.viewModel.composerAttachments.isEmpty || !self.viewModel.composerPreparingAttachments.isEmpty)
     }
 
@@ -767,13 +778,10 @@ struct OpenClawChatComposer: View {
                 self.composerContextRows
                 #endif
 
-                if let voiceNoteControl, voiceNoteControl.recorder.isRecording {
-                    OpenClawVoiceNoteRecordingRow(
-                        recorder: voiceNoteControl.recorder,
-                        embedded: true)
+                if let recorder = self.presentedVoiceNote {
+                    self.voiceNoteRow(recorder, embedded: true)
                         #if os(iOS)
-                            .padding(.horizontal, CleanChatComposerMetrics.footerInlineInset)
-                            .padding(.vertical, CleanChatComposerMetrics.footerBlockInset)
+                            .padding(CleanChatComposerMetrics.collapsedControlInset)
                         #endif
                 } else {
                     self.editor
@@ -1509,6 +1517,49 @@ extension OpenClawChatComposer {
                 inputModel.composerAttachments.isEmpty && inputModel.composerPreparingAttachments.isEmpty)
     }
 
+    private var presentedVoiceNote: OpenClawVoiceNoteRecorder? {
+        guard let recorder = voiceNoteControl?.recorder else { return nil }
+        #if os(iOS)
+        return recorder.ownsPendingChatAttachment && !recorder.isRequestingPermission ? recorder : nil
+        #else
+        return recorder.isRecording ? recorder : nil
+        #endif
+    }
+
+    private func voiceNoteRow(_ recorder: OpenClawVoiceNoteRecorder, embedded: Bool) -> some View {
+        #if os(iOS)
+        PhoneVoiceNoteRecordingRow(
+            recorder: recorder,
+            canSend: self.isComposerEnabled && self.isAttachmentInputEnabled && self.viewModel
+                .canSendSeparateAttachment,
+            send: {
+                if recorder.isRecording {
+                    recorder.finish()
+                } else {
+                    self.sendCompletedVoiceNote()
+                }
+            })
+        #else
+        OpenClawVoiceNoteRecordingRow(recorder: recorder, embedded: embedded)
+        #endif
+    }
+
+    #if os(iOS)
+    private func sendCompletedVoiceNote() {
+        guard self.isComposerEnabled, self.isAttachmentInputEnabled, self.viewModel.canSendSeparateAttachment,
+              let recorder = self.voiceNoteControl?.recorder, let recording = recorder.claimCompletedRecording()
+        else { return }
+        let model = self.viewModel
+        Task {
+            if await model.sendVoiceNote(recording) {
+                try? FileManager.default.removeItem(at: recording.fileURL)
+                recorder.completeStaging(recording)
+            } else {
+                recorder.restoreUnsentRecording(recording)
+            }
+        }
+    }
+    #else
     private func stageCompletedVoiceNoteIfNeeded() {
         guard let recorder = voiceNoteControl?.recorder,
               let recording = recorder.claimCompletedRecording()
@@ -1522,6 +1573,8 @@ extension OpenClawChatComposer {
             recorder.completeStaging(recording)
         }
     }
+
+    #endif
 
     private func cancelActiveVoiceNoteIfNeeded() {
         guard let recorder = voiceNoteControl?.recorder,
