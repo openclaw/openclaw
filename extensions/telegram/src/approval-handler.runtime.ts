@@ -156,7 +156,7 @@ function buildPendingPayload(params: {
           nowMs: params.nowMs,
         } satisfies ExecApprovalPendingReplyParams);
   return {
-    text: payload.text ?? "",
+    text: params.view.renderedText ?? payload.text ?? "",
     buttons: resolveTelegramInlineButtons({
       presentation: buildApprovalPresentationFromActionDescriptors(params.view.actions),
     }),

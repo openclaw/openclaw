@@ -827,3 +827,78 @@ it.each([
     expect(text).toContain("/approve req-dm deny");
   }
 });
+
+it("sends approval_render card text and labels while keeping core callback data", async () => {
+  sendTyping.mockResolvedValue({ ok: true });
+  sendMessage.mockResolvedValue({ chatId: "9", messageId: "m1" });
+  const view: PendingApprovalView = {
+    approvalKind: "exec",
+    approvalId: "req-1",
+    phase: "pending",
+    title: "Exec approval",
+    metadata: [],
+    commandText: "echo hi",
+    expiresAtMs: 60_000,
+    renderedText: "Asystent chce uruchomić: echo hi",
+    actions: [
+      approvalAction("exec", "req-1", "allow-once", "Zgoda raz", "success"),
+      approvalAction("exec", "req-1", "deny", "Odmów", "danger"),
+    ],
+  };
+  await deliver({
+    ...base,
+    request: execRequest("req-1"),
+    approvalKind: "exec" as const,
+    view,
+    plannedTarget: {
+      surface: "approver-dm" as const,
+      reason: "preferred" as const,
+      target: { to: "telegram:9" },
+    },
+  });
+
+  expect(sendMessage).toHaveBeenCalledWith(
+    "telegram:9",
+    "Asystent chce uruchomić: echo hi",
+    expect.objectContaining({
+      buttons: [
+        [
+          expect.objectContaining({ text: "Zgoda raz", callback_data: "tga1:e:o:req-1" }),
+          expect.objectContaining({ text: "Odmów", callback_data: "tga1:e:d:req-1" }),
+        ],
+      ],
+    }),
+  );
+});
+
+it("uses approval_render text for resolved and expired card edits", async () => {
+  const request = execRequest("req-1");
+  const common = {
+    approvalKind: "exec",
+    approvalId: "req-1",
+    title: "Exec approval",
+    metadata: [],
+    commandText: "echo hi",
+  };
+  const resolved = await presentation.buildResolvedResult({
+    ...base,
+    request,
+    resolved: { id: "req-1", decision: "deny", resolvedBy: "telegram:9", ts: 1 },
+    view: {
+      ...common,
+      phase: "resolved",
+      decision: "deny",
+      renderedText: "❌ Odrzucone: echo hi",
+    } as never,
+    entry: { chatId: "9", messageId: "m1" },
+  });
+  const expired = await presentation.buildExpiredResult({
+    ...base,
+    request,
+    view: { ...common, phase: "expired", renderedText: "⏱️ Wygasło: echo hi" } as never,
+    entry: { chatId: "9", messageId: "m1" },
+  });
+
+  expect(resolved).toEqual({ kind: "update", payload: { text: "❌ Odrzucone: echo hi" } });
+  expect(expired).toEqual({ kind: "update", payload: { text: "⏱️ Wygasło: echo hi" } });
+});

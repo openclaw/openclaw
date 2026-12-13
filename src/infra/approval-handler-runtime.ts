@@ -27,6 +27,7 @@ import type {
   ChannelNativeApprovalTransportSpec,
 } from "./approval-native-runtime-types.js";
 import { createChannelNativeApprovalRuntimeAsync } from "./approval-native-runtime.js";
+import { applyApprovalRenderHook } from "./approval-render-hook.js";
 import { normalizeApprovalRequest } from "./approval-types.js";
 import {
   buildExpiredApprovalView,
@@ -479,8 +480,16 @@ export async function createChannelApprovalHandlerFromCapability(params: {
     let buildResult: (
       entry: unknown,
     ) => ReturnType<ChannelApprovalNativeRuntimeAdapter["presentation"]["buildResolvedResult"]>;
+    const renderTarget = {
+      channel: params.channel,
+      accountId: params.accountId,
+      sessionKey: request.request.sessionKey,
+    };
     if (outcome.phase === "resolved") {
-      const view = buildResolvedApprovalView(request, outcome.resolved);
+      const view = await applyApprovalRenderHook(
+        buildResolvedApprovalView(request, outcome.resolved),
+        renderTarget,
+      );
       buildResult = (entry) =>
         nativeRuntime.presentation.buildResolvedResult({
           ...context,
@@ -490,7 +499,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
           entry,
         });
     } else {
-      const view = buildExpiredApprovalView(request);
+      const view = await applyApprovalRenderHook(buildExpiredApprovalView(request), renderTarget);
       buildResult = (entry) =>
         nativeRuntime.presentation.buildExpiredResult({
           ...context,
@@ -580,7 +589,11 @@ export async function createChannelApprovalHandlerFromCapability(params: {
     },
     content: {
       buildPendingContent: async ({ request, approvalKind, nowMs }) => {
-        const view = buildPendingApprovalView(request);
+        const view = await applyApprovalRenderHook(buildPendingApprovalView(request), {
+          channel: params.channel,
+          accountId: params.accountId,
+          sessionKey: request.request.sessionKey,
+        });
         return {
           view,
           payload: await nativeRuntime.presentation.buildPendingPayload({
