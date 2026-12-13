@@ -139,7 +139,7 @@ describe("hook agent account routing product proof", () => {
 
       expect(response.json).toMatchObject({ ok: true, runId: expect.any(String) });
 
-      await waitOutbound(outboundCountBefore + 1, "work", "hook-recipient", MARKER);
+      await waitOutbound(outboundCountBefore + 1, "work", "hook-recipient", `[Hook]\n${MARKER}`);
       await sleep(500);
 
       const outbound = fixture.outbound();
@@ -158,7 +158,7 @@ describe("hook agent account routing product proof", () => {
         outboundCountBefore + 2,
         "default",
         "hook-default-recipient",
-        DEFAULT_MARKER,
+        `[Hook]\n${DEFAULT_MARKER}`,
       );
     },
   );
