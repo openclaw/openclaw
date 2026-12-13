@@ -286,7 +286,6 @@ function createCrabboxSetupSecretsCheck(host: CrabboxDoctorRegistrationHost): He
 export function registerCrabboxWorkerProviderDoctorChecks(
   host: CrabboxDoctorRegistrationHost,
 ): void {
-  // Lookup and registration must use the same host registry across artifact loaders.
   if (!host.getHealthCheck(CRABBOX_SETUP_SECRETS_CHECK_ID)) {
     host.registerHealthCheck(createCrabboxSetupSecretsCheck(host));
   }

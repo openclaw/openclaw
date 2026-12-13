@@ -41,7 +41,6 @@ async function checkNavigation({ page }: { page: Page }, admin: boolean) {
   const customize = heading("Customize UI");
   await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
   await revisionOne.waitFor();
-  // Navigating its own params updates the mounted page instead of mounting it again.
   await page.evaluate(() => (window as NativePluginWindow).nativePluginProof?.open?.("second"));
   await expect
     .poll(() => page.evaluate(() => (window as NativePluginWindow).nativePluginProof))
@@ -55,7 +54,6 @@ async function checkNavigation({ page }: { page: Page }, admin: boolean) {
   const pluginLink = pages.getByRole("link", { name: "UI fixture", exact: true });
   await expect.poll(() => pluginLink.getAttribute("aria-current")).toBe("page");
   const builtInLink = pages.getByRole("link", { name: "Customize", exact: true });
-  // Each choice closes the page menu, so reopen it before reading or choosing in it.
   const openPages = async () => {
     if ((await pagesButton.getAttribute("aria-expanded")) !== "true") {
       await pagesButton.click();
@@ -129,7 +127,6 @@ async function checkPhoneTitle({ page }: { page: Page }) {
   );
   await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
   await page.getByRole("heading", { name: "Fixture revision one", exact: true }).waitFor();
-  // The shared plugin route names the page by its own label, not the generic "Plugin".
   await expect.poll(() => page.locator(".topbar-page-title").textContent()).toBe("UI fixture");
   await expect.poll(() => page.title()).toBe("UI fixture — OpenClaw");
 }

@@ -1,14 +1,3 @@
-/**
- * Managed originals after sandbox preparation, through real hydration/provider owners.
- * Prepare: node --import ./scripts/tsx.mjs scripts/perf/native-image-managed-original-measure.ts --root <new-dir> --prepare
- * Measure serial A/A controls and five interleaved A/B pairs with --sessions 2000.
- * Use --owner <absolute images.ts snapshot> to pin baseline and --mode allocation separately.
- * Acceptance: every admitted original reaches provider input, with zero legacy sandbox stats.
- * Baseline drops images; candidate decodes them. CPU/time growth is the cost of restoring
- * missing work, not a performance regression or a speedup. Report both, never ratios as gains.
- * Fixture: 62,000 files/~1.1 GiB. Hydration never opens session DBs or scans the workspace;
- * no synthetic 35-GiB database is created. This is owner proof, not live Gateway/btrfs proof.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";
@@ -38,7 +27,7 @@ assert(Number.isSafeInteger(sessions) && sessions > 0);
 const workspace = path.join(root, "workspace");
 const manifestPath = path.join(root, "native-image-fixture.json");
 if (values.prepare) {
-  await fs.mkdir(root); // Never replace an existing operator directory.
+  await fs.mkdir(root);
   const files = 62_000;
   const payload = Buffer.alloc(19_052, 0x61);
   for (let index = 0; index < files; index++) {

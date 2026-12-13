@@ -28,7 +28,6 @@ let provider: Awaited<ReturnType<typeof startEchoInference>>;
 const proxies: ViteDevServer[] = [];
 const urls: string[] = [];
 
-// Only inference is synthetic: it answers the latest question it received.
 async function startEchoInference() {
   const responses = new Set<ServerResponse>();
   const questions: string[] = [];
@@ -44,7 +43,6 @@ async function startEchoInference() {
         response.writeHead(404).end();
         return;
       }
-      // The question is the newest one in the request; earlier context may precede it.
       const question = Buffer.concat(chunks)
         .toString("utf8")
         .match(/Question [AB]\d/g)
@@ -183,7 +181,6 @@ const suite = createControlUiE2eSuite({
         urls.push(url);
       }
       const config = JSON.parse(await readFile(instance.configPath, "utf8"));
-      // The instance helper defaults to token auth; this fixture uses real proxy identities.
       delete config.gateway.auth.token;
       config.gateway.controlUi.allowedOrigins = urls.map((url) => new URL(url).origin);
       await instance.state.writeConfig(config);
@@ -277,7 +274,6 @@ suite.define(() => {
             await b.ask("Question B1");
             expect(provider.questions).toEqual(["Question A1", "Question B1"]);
 
-            // Each person sees only their own exchange, including after reloading.
             for (const [index, page] of pages.entries()) {
               await openSession(page, index);
             }
@@ -291,7 +287,6 @@ suite.define(() => {
               expect(await own.text("Answer to Question " + other).count()).toBe(0);
             }
 
-            // Clearing one person's thread leaves the other person's thread intact.
             await exactButton(bob, "Close Side chat").click();
             await b.text("Answer to Question B1").waitFor({ state: "detached" });
             await openSession(alice, 0);

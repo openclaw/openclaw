@@ -484,12 +484,10 @@ suite.define(() => {
           await pathInput.fill("/tmp");
           const expectedRequests = [{ path: workspace }];
           if (timing === "after") {
-            // Typing /tmp lists its parent for completion after the 300 ms debounce.
             await page.clock.runFor(400);
             expectedRequests.push({ path: "/" });
           }
           await pathInput.press("Enter");
-          // Enter must cancel a pending completion, not let it issue a trailing read.
           await page.clock.runFor(400);
           expectedRequests.push({ path: "/tmp" });
           await expect

@@ -150,8 +150,6 @@ export function buildDashscopeVideoGenerationInput(params: {
   const mode = resolveDashscopeWanVideoMode(params.req);
   assertDashscopeWanVideoInputs({ ...params, mode });
   const wan27 = isDashscopeWan27Model(params.req.model);
-  // Model Studio allows 20 MB for Wan 2.5/2.6 I2V and Wan 2.7 media images;
-  // older or unlisted generations use the conservative 10 MB limit.
   const maxImageMb = /^wan2\.[567](?:-|$)/iu.test(params.req.model) ? 20 : 10;
   const assertImageWithinLimit = (bytes: number) => {
     if (bytes > maxImageMb * 1024 * 1024) {
@@ -225,8 +223,6 @@ export function buildDashscopeVideoGenerationParameters(
   const sizeGeometry = requestedSize
     ? resolveDashscopeWanVideoSizeGeometry(requestedSize)
     : undefined;
-  // Wan 2.6 I2V and all Wan 2.7 models use resolution tiers. Wan 2.6 T2V/R2V
-  // use exact dimensions in `size`; folding these together causes API rejection.
   if (wan27 || mode === "i2v") {
     const resolution = req.resolution?.trim() || sizeGeometry?.resolution;
     if (resolution) {
@@ -277,8 +273,6 @@ function resolveDashscopeWanVideoSizeGeometry(
   return undefined;
 }
 
-// DashScope may return videos in results[] or a top-level output.video_url.
-// De-dupe so downstream downloads produce one asset per unique URL.
 export function extractDashscopeVideoUrls(payload: DashscopeVideoGenerationResponse): string[] {
   const urls = [
     ...(payload.output?.results?.map((entry) => entry.video_url).filter(Boolean) ?? []),
@@ -299,7 +293,6 @@ function createDashscopeBodyReadOptions(params: {
   };
 }
 
-// Successful response bodies remain caller-owned, outside request retries.
 async function fetchDashscopeGuardedResponse(params: {
   providerLabel: string;
   stage: "poll" | "download";
@@ -353,8 +346,6 @@ async function fetchDashscopeGuardedResponse(params: {
             bodyTimeoutMs: params.bodyReadOptions.timeoutMs,
             onBodyTimeout: (timeout) => {
               const error = params.bodyReadOptions.onTimeout(timeout);
-              // The same deadline also owns retry backoff; never sleep after
-              // response-body timeout has exhausted the operation budget.
               retryController.abort(error);
               return error;
             },
@@ -426,8 +417,6 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
     if (status === "SUCCEEDED") {
       return payload;
     }
-    // DashScope reports missing or expired task IDs as UNKNOWN, not PENDING;
-    // waiting cannot recover them and hides the actionable provider outcome.
     if (status === "UNKNOWN") {
       const reason = payload.output?.message?.trim() || payload.message?.trim();
       throw new Error(
@@ -436,8 +425,6 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
         }`,
       );
     }
-    // Terminal failure statuses carry provider messages; nonterminal statuses
-    // continue until the shared operation deadline or max poll attempts wins.
     if (status === "FAILED" || status === "CANCELED") {
       throw new Error(
         payload.output?.message?.trim() ||
@@ -568,8 +555,6 @@ function resolveDashscopeVideoDownloadTimeoutMs(
   return downloadTimeoutMs;
 }
 
-// Downloads task result URLs into generated video assets. The byte limit comes
-// from OpenClaw media config so provider URLs cannot overfill memory.
 export async function downloadDashscopeGeneratedVideos(params: {
   providerLabel: string;
   urls: string[];
@@ -586,8 +571,6 @@ export async function downloadDashscopeGeneratedVideos(params: {
   }
   const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
   const downloadLabel = `${params.providerLabel} generated video download`;
-  // Numeric budgets and lazy resolvers share one absolute deadline across URLs.
-  // Continue consulting a caller resolver so it can fail closed after headers.
   let deadline = params.deadline;
   const resolveTimeoutMs = () => {
     const timeoutMs = resolveDashscopeVideoDownloadTimeoutMs(
@@ -620,14 +603,11 @@ export async function downloadDashscopeGeneratedVideos(params: {
     try {
       const contentType = normalizeMimeType(result.response.headers.get("content-type"));
       if (contentType === "binary/octet-stream") {
-        // Keep DashScope's stricter binary alias policy without waiting on a capture tee.
         const error = new Error(`${downloadLabel}: malformed video response`);
         void result.response.body?.cancel(error).catch(() => undefined);
         throw error;
       }
 
-      // The shared reader resolves the remaining budget at body consumption and
-      // cancels before release even when the resolver throws or capture holds a tee.
       buffer = await readProviderBinaryResponse(result.response, downloadLabel, "video", {
         ...bodyReadOptions,
         maxBytes: params.maxBytes,

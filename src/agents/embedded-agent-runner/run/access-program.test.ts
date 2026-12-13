@@ -19,9 +19,29 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import type { ModelCatalogSnapshot } from "../../model-catalog.types.js";
 import { setPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-auth.js";
 import { createPreparedAccountCatalogAccess } from "../../prepared-model-runtime.catalog-auth.js";
+import { PreparedModelRuntimeSupersededBeforeRequestError } from "../../prepared-model-runtime.errors.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { prepareEmbeddedAccessProgramGuard, readDispatchAccessPrograms } from "./access-program.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
+
+const accountDiscovery = vi.hoisted(() => ({ during: undefined as (() => void) | undefined }));
+vi.mock("../../models-config.providers.catalog-context.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../models-config.providers.catalog-context.js")>();
+  return {
+    ...actual,
+    loadSelectedProviderAccountCatalog: async (
+      ...args: Parameters<typeof actual.loadSelectedProviderAccountCatalog>
+    ) => {
+      const during = accountDiscovery.during;
+      if (!during) {
+        return await actual.loadSelectedProviderAccountCatalog(...args);
+      }
+      during();
+      return [];
+    },
+  };
+});
 
 let provider: ProviderPlugin;
 beforeAll(async () => {
@@ -510,5 +530,46 @@ it("repairs Blue to permitted Standard instead of a role-denied Red replacement"
     ).rejects.toMatchObject({ code: "OPENAI_ACCESS_PROGRAM_UNAVAILABLE" });
   } finally {
     admission.close();
+  }
+});
+
+it("reports a publication during dispatch account discovery as superseded before any request", async () => {
+  let current = true;
+  const attempt = attemptWith(discovered, ["standard"]);
+  const preparedModelRuntime = {
+    ...attempt.preparedModelRuntime!,
+    workspaceDir: "/tmp/openclaw-dispatch-account-discovery",
+    accountCatalog: createPreparedAccountCatalogAccess(() => current),
+    isCurrent: () => current,
+  } as EmbeddedRunAttemptParams["preparedModelRuntime"];
+  accountDiscovery.during = () => {
+    current = false;
+  };
+  try {
+    await expect(
+      readDispatchAccessPrograms(
+        {
+          runInput: { preparedModelRuntime },
+          preparedRuntime: {
+            provider: "openai",
+            modelId: attempt.modelId,
+            resolveRunAttemptAuthProfileStore: () => attempt.authProfileStore!,
+          },
+        },
+        {
+          agentHarness: { id: "openclaw" },
+          lastProfileId: profileId,
+          activePreparedAuthPlan: {
+            providerForAuth: "openai",
+            authProfileProviderForAuth: "openai",
+            modelRoute: attempt.runtimePlan!.auth.modelRoute,
+            selectedAuthMode: "oauth",
+          },
+        },
+        "daybreak_blue",
+      ),
+    ).rejects.toBeInstanceOf(PreparedModelRuntimeSupersededBeforeRequestError);
+  } finally {
+    accountDiscovery.during = undefined;
   }
 });

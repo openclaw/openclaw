@@ -53,7 +53,6 @@ export class CodexReasoningProjection {
     }
     const item = this.ensureReasoningItem(itemId);
     const previousText = item.text;
-    // Codex indexes reasoning sections independently within an item.
     const index = params[method === "item/reasoning/textDelta" ? "contentIndex" : "summaryIndex"];
     const groupIndex =
       typeof index === "number" && Number.isInteger(index) && index >= 0 ? index : 0;
@@ -106,7 +105,6 @@ export class CodexReasoningProjection {
       .filter((part): part is string => Boolean(part))
       .join("\n");
     if (planText) {
-      // Structured turn updates are the canonical latest plan for terminal classification.
       this.turnPlanText = planText;
     }
     if (source === "codex-app-server" && plan) {
@@ -129,14 +127,11 @@ export class CodexReasoningProjection {
     if (item?.type === "reasoning") {
       const state = this.ensureReasoningItem(item.id);
       const previousText = state.text;
-      // Contributors can suppress deltas; completed sections are authoritative.
       state.summary = readReasoningSections(item.summary);
       state.content = readReasoningSections(item.content);
       refreshReasoningItemText(state);
       if (!state.completed) {
         state.completed = true;
-        // An orphaned item after stream recovery must not block tool durability.
-        // Partial reasoning is retained by the terminal snapshot instead.
         this.options.checkpointMessage({ read: () => this.reasoningMessage(item.id, state) });
       }
       await this.publishReasoning(item.id, state, previousText);
@@ -238,7 +233,6 @@ export class CodexReasoningProjection {
 
   private async emitReasoning(itemId: string, text: string, delta: string): Promise<void> {
     this.reasoningStarted = true;
-    // Agent events serve Web chat independently of optional channel callbacks.
     this.emitAgentEvent({
       stream: "thinking",
       data: { itemId, text, delta },

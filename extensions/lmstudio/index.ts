@@ -129,7 +129,6 @@ export default definePluginEntry({
           ? createLmstudioChatStream()
           : undefined,
       wrapStreamFn: wrapLmstudioInferencePreload,
-      // Preload captures the agent's config. Keep it scoped to owned completions.
       wrapSimpleCompletionStreamFn: (ctx) =>
         ctx.agentDir ? wrapLmstudioInferencePreload(ctx) : undefined,
       ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),

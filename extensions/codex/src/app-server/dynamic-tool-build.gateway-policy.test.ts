@@ -54,7 +54,6 @@ it("applies Gateway policy after shell aliases without disabling the native surf
     sandbox: null,
   });
   expect(nativeToolSurfaceEnabled).toBe(true);
-  // The native replacement removes exec; an added gateway_exec has its own identity.
   expect(tools.map((tool) => tool.name)).toEqual(["session_status"]);
   const excluded = await buildDynamicToolsForTest(params, workspaceDir, {
     nativeToolSurfaceEnabled,

@@ -48,7 +48,6 @@ async function main(argv: string[]): Promise<void> {
     await waitForStart();
     repairCanonicalSqliteIndexes(database, databasePath, INDEX_REPAIR_SCHEMA_CATALOG, {
       validateAfterRepair: () => {
-        // All repaired indexes remain inside the owner's unreleased savepoint.
         process.send?.({ kind: "crash-point" });
         while (true) {
           Atomics.wait(SLEEP_BUFFER, 0, 0, 60_000);
