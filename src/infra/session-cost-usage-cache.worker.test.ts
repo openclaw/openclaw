@@ -601,6 +601,8 @@ it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
       const scope = new AsyncWorkScope();
       const entered = createDeferred();
       const release = createDeferred();
+      let lost = a;
+      let chooseFromBatch = extra > 0;
       const run = costRefreshLane.pool.run;
       using scan = vi
         .spyOn(costRefreshLane.pool, "run")
@@ -613,10 +615,15 @@ it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
             ...taskOptions,
             onRequest: async (value, context) => {
               if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
-                if (value.input.sessionFile === a) {
+                const file = value.input.sessionFile;
+                if (chooseFromBatch && typeof file === "string" && file !== b) {
+                  lost = file;
+                  chooseFromBatch = false;
+                }
+                if (file === lost) {
                   entered.resolve();
                   await release.promise;
-                  await fs.rm(a);
+                  await fs.rm(lost);
                 } else if (value.input.sessionFile === slow) {
                   slowStarted.resolve();
                   await releaseSlow.promise;
@@ -648,7 +655,9 @@ it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
           await entered.promise;
           if (mode === "timeout") {
             await fs.writeFile(slow, usageLine("pending"));
-            scope.run(() => requestCostUsageCacheRefresh({ ...request, sessionFiles: [slow] }));
+            scope.run(() =>
+              requestCostUsageCacheRefresh({ ...request, sessionFiles: [slow], coalesce: true }),
+            );
           } else if (mode !== "mixed") {
             scope.run(() =>
               requestCostUsageCacheRefresh({ ...request, sessionFiles: [b], coalesce: true }),
@@ -662,6 +671,8 @@ it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
             sessions: selected.map((sessionFile) => ({ sessionFile })),
             maxPublicationWaitMs: 10_000,
           });
+        const aggregate =
+          mode === "timeout" ? scope.run(() => loadCostUsageSummaryFromCache(options)) : undefined;
         const reading = details
           ? mode === "timeout"
             ? scope.run(readSelected)
@@ -673,8 +684,9 @@ it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
           if (queued) {
             await vi.waitFor(() =>
               expect(
-                timer.mock.calls.some(([, ms]) => ms !== undefined && ms > 5000 && ms <= 10000),
-              ).toBe(true),
+                timer.mock.calls.filter(([, ms]) => ms !== undefined && ms > 5000 && ms <= 10000)
+                  .length,
+              ).toBeGreaterThanOrEqual(aggregate ? 2 : 1),
             );
           } else {
             await awaitGateBeforeSettlement(entered.promise, reading, "Refresh skipped the file");
@@ -702,12 +714,27 @@ it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
           );
           return;
         }
+        if (aggregate) {
+          await expect(aggregate).resolves.toMatchObject({
+            totals: { totalCost: 1 },
+            cacheStatus: { status: "partial" },
+          });
+        }
         releaseSlow.resolve();
         await scope.runWhenIdle(() => undefined);
         await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
           totals: { totalCost: mode === "timeout" ? 2 : 1 + extra },
           cacheStatus: { status: "fresh" },
         });
+        if (aggregate) {
+          const reread = await scope.run(readSelected);
+          expect(reread.summaries.map((summary) => summary?.totalCost ?? null)).toEqual([
+            null,
+            1,
+            1,
+          ]);
+          await scope.runWhenIdle(() => undefined);
+        }
         if (mode === "mixed") {
           const failures = await openUsageCostRefreshFailures(state.env).entries();
           expect(failures.map(({ value }) => value.sessionFile)).toEqual([a]);
@@ -717,16 +744,16 @@ it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
             expect.objectContaining({ usageRefreshFailed: true }),
           );
           const failures = openUsageCostRefreshFailures(state.env);
-          expect((await failures.entries()).map(({ value }) => value.sessionFile)).toEqual([a]);
+          expect((await failures.entries()).map(({ value }) => value.sessionFile)).toEqual([lost]);
           note.mockClear();
           await maybeRepairLegacyRuntimeFiles(false, state.env);
-          expect(note).toHaveBeenCalledWith(expect.stringContaining(a), "Usage cost cache");
+          expect(note).toHaveBeenCalledWith(expect.stringContaining(lost), "Usage cost cache");
           await fs.appendFile(b, usageLine("later"));
           await refresh(agentId, [b]);
           expect(await failures.entries()).toHaveLength(1);
           scan.mockRestore();
-          await fs.writeFile(a, usageLine("restored"));
-          await refresh(agentId, [a]);
+          await fs.writeFile(lost, usageLine("restored"));
+          await refresh(agentId, [lost]);
           expect(await failures.entries()).toEqual([]);
           await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
             totals: { totalCost: 3 + extra },
