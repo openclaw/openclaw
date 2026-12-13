@@ -923,6 +923,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     const childEntry = {
       sessionId: "session-child",
       updatedAt: Date.now(),
+      continuationChainId: "chain-drain-child",
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
       continuationChainTokens: 5_000,
