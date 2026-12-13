@@ -168,8 +168,8 @@ final class GatewayProcessManager {
         var reconciling = false
         var health: (revision: UInt64, readyData: Data?)?
 
-        mutating func observeHealth(_ data: Data) {
-            let readiness = try? JSONDecoder().decode(GatewayHealthReadiness.self, from: data)
+        mutating func observeHealth(_ data: Data?) {
+            let readiness = data.flatMap { try? JSONDecoder().decode(GatewayHealthReadiness.self, from: $0) }
             self.health = ((self.health?.revision ?? 0) &+ 1, readiness?.isReady == true ? data : nil)
         }
     }
@@ -624,6 +624,20 @@ final class GatewayProcessManager {
         self.reconcileExternalGateway(receipt, connection: connection, health: data)
     }
 
+    func invalidateExternalGatewayHealth(_ lease: GatewayConnection.ServerLease, connection: GatewayConnection) {
+        guard let receipt = self.pendingExternalSnapshot?.receipt, receipt.lease == lease,
+              self.isCurrentGatewayStart(receipt.generation), connection.serverLeaseMatchesCurrentState(lease)
+        else { return }
+        self.pendingExternalSnapshot?.observeHealth(nil)
+    }
+
+    private func allowsExternalGatewayAttachment(on port: Int) -> Bool {
+        !self.hostingChangeInProgress && self.profilePortConflict == nil && !self.hasAppHostedGateway &&
+            AppStateStore.shared.connectionMode == .local && !AppStateStore.shared.isPaused &&
+            GatewayEnvironment.gatewayPort() == port && GatewayEnvironment.profileGatewayPortConflict() == nil &&
+            self.gatewayHosting == .app
+    }
+
     private func reconcileExternalGateway(
         _ receipt: ExternalGatewaySnapshot, connection: GatewayConnection, health: Data?)
     {
@@ -633,11 +647,9 @@ final class GatewayProcessManager {
         else { return }
         let isEligible: @MainActor @Sendable () -> Bool = {
             self.externalRecovery?.port == port && self.isCurrentGatewayStart(receipt.generation) &&
-                !self.hostingChangeInProgress && self.profilePortConflict == nil && !self.hasAppHostedGateway &&
-                AppStateStore.shared.connectionMode == .local && !AppStateStore.shared.isPaused &&
+                self.allowsExternalGatewayAttachment(on: port) &&
                 connection.serverLeaseMatchesCurrentRoute(previous.lease) &&
-                connection.serverLeaseMatchesCurrentState(lease) && GatewayEnvironment.gatewayPort() == port &&
-                GatewayEnvironment.profileGatewayPortConflict() == nil && self.gatewayHosting == .app
+                connection.serverLeaseMatchesCurrentState(lease)
         }
         guard isEligible() else { return }
         if let health {
@@ -680,11 +692,20 @@ final class GatewayProcessManager {
                 purpose: .attach, port: port, generation: receipt.generation, readinessPID: listener.pid)
             if self.pendingExternalSnapshot?.health == nil {
                 // Only an unobserved hello needs a probe. A real ControlChannel read can arrive while it runs.
-                let reply = try? await connection.request(
-                    method: GatewayConnection.Method.health.rawValue, params: nil, timeoutMs: 1500,
-                    ifCurrentServerLease: lease)
+                let reply: Data
+                do {
+                    reply = try await connection.request(
+                        method: GatewayConnection.Method.health.rawValue, params: nil, timeoutMs: 1500,
+                        ifCurrentServerLease: lease)
+                } catch {
+                    // A later error is unknown, not confirmation of an earlier buffered ready reply.
+                    if self.pendingExternalSnapshot?.receipt == receipt {
+                        self.invalidateExternalGatewayHealth(lease, connection: connection)
+                    }
+                    return
+                }
                 guard canAttach() else { return }
-                if let reply { self.pendingExternalSnapshot?.observeHealth(reply) }
+                self.pendingExternalSnapshot?.observeHealth(reply)
             }
             while canAttach(), let observed = self.pendingExternalSnapshot?.health, let data = observed.readyData {
                 let stillCurrent = {
@@ -1040,8 +1061,25 @@ final class GatewayProcessManager {
             if self.externalRecovery?.port != port { self.gatewayOwnership = nil }
             return false
         }
+        return await self.finishExistingGatewayAttachment(terminal, context: context, hasListener: hasListener)
+    }
+
+    func finishExistingGatewayAttachment(
+        _ terminal: GatewayReadinessTerminal, context: GatewayReadinessContext, hasListener: Bool) async -> Bool
+    {
         let published = await self.publishGatewayReadinessTerminal(terminal, context: context)
-        return hasListener || published || !self.isCurrentGatewayStart(startGeneration)
+        if !published, case .externalReady = terminal {
+            // The external server answered even if the initial listener lookup missed it. Never start a competitor.
+            if self.status == .starting, self.isCurrentGatewayReadiness(context),
+               !context.launchAgentInstalled, self.launchAgentInstallGeneration != context.generation,
+               self.allowsExternalGatewayAttachment(on: context.port)
+            {
+                self.fail("The Gateway connection changed before attachment was verified. " +
+                    "Retry to check the external Gateway again.")
+            }
+            return true
+        }
+        return hasListener || published || !self.isCurrentGatewayStart(context.generation)
     }
 
     private func profileOwnsGateway(
@@ -1491,10 +1529,8 @@ extension GatewayProcessManager {
             let readyIsEligible = {
                 guard ifEligible() else { return false }
                 if let server = verified {
-                    guard self.gatewayHosting == .app, !self.hasAppHostedGateway,
-                          AppStateStore.shared.connectionMode == .local, !AppStateStore.shared.isPaused,
-                          self.profilePortConflict == nil, GatewayEnvironment.profileGatewayPortConflict() == nil,
-                          GatewayEnvironment.gatewayPort() == context.port, server.lease.route.url.port == context.port,
+                    guard self.allowsExternalGatewayAttachment(on: context.port),
+                          server.lease.route.url.port == context.port,
                           server.connection.serverLeaseMatchesCurrentState(server.lease)
                     else { return false }
                     guard !context.launchAgentInstalled, self.launchAgentInstallGeneration != context.generation

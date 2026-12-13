@@ -325,8 +325,18 @@ final class ControlChannel {
         let start = Date()
         let params = timeout.map { ["timeout": AnyHashable(Int($0 * 1000))] }
         let timeoutMs = (timeout ?? 15) * 1000
-        let payload = try await self.request(
-            method: "health", params: params, timeoutMs: timeoutMs, ifCurrentServerLease: lease)
+        let payload: Data
+        do {
+            payload = try await self.request(
+                method: "health", params: params, timeoutMs: timeoutMs, ifCurrentServerLease: lease)
+        } catch {
+            if let lease, generation == self.compatibilityAlerts.routeGeneration,
+               lease.endpointRevision == self.endpointRevision(), self.gateway.serverLeaseMatchesCurrentState(lease)
+            {
+                self.processManager.invalidateExternalGatewayHealth(lease, connection: self.gateway)
+            }
+            throw error
+        }
         if lease.map(self.gateway.serverLeaseMatchesCurrentState) != false,
            self.reconcileCurrentConnection(generation: generation)
         {

@@ -123,10 +123,64 @@ struct GatewayProcessManagerTests {
         await connection.shutdown()
     }
 
+    @Test(.testWaitLimit, arguments: [false, true], [false, true])
+    func `retired initial external readiness handles attachment without starting a competitor`(
+        hasListener: Bool, superseded: Bool) async throws
+    {
+        let port = try self.availableGatewayPort()
+        let url = try #require(URL(string: "ws://127.0.0.1:\(port)"))
+        var childStarts = 0
+        let supervisor = GatewayChildSupervisor(launcher: { _ in
+            childStarts += 1
+            throw CocoaError(.userCancelled)
+        })
+        let (_, connection, manager) = self.makeGatewayReadinessFixture(url: url, childSupervisor: supervisor) {
+            self.gatewayTask(healthSucceedsAfter: 0)
+        }
+        try await self.withExternalGatewayFixture(port: port, connection: connection, manager: manager) {
+            manager._testBeginGatewayStartGeneration()
+            manager.setTestingStatus(.starting)
+            let context = manager.gatewayReadinessContext(
+                purpose: .attach, port: port, generation: manager.gatewayStartGeneration,
+                readinessPID: hasListener ? 4343 : nil)
+            let terminal = await manager.observeGatewayReadiness(
+                context: context, deadlinePolicy: .fixed(timeout: 2), clock: ContinuousClock())
+            guard case let .externalReady(_, _, _, server) = terminal else {
+                Issue.record("Expected the initial health RPC to verify an external Gateway")
+                return
+            }
+            try #require(server.lease.route.url == url)
+            try #require(connection.serverLeaseMatchesCurrentState(server.lease))
+            await connection.shutdown()
+            try #require(!connection.serverLeaseMatchesCurrentState(server.lease))
+            if superseded { manager._testBeginGatewayStartGeneration() }
+            try #require(manager.status == .starting)
+
+            #expect(await manager.finishExistingGatewayAttachment(terminal, context: context, hasListener: hasListener))
+            if superseded {
+                // This .starting now belongs to the newer generation.
+                #expect(manager.status == .starting)
+                #expect(manager.lastFailureReason == nil)
+            } else {
+                guard case let .failed(reason) = manager.status else {
+                    Issue.record("A retired initial lease must leave an actionable attachment failure")
+                    return
+                }
+                #expect(reason.contains("Retry"))
+                #expect(manager.lastFailureReason == reason)
+            }
+            #expect(manager.existingGatewayDetails == nil)
+            #expect(manager.gatewayOwnership == nil)
+            #expect(manager.gatewayStartTask == nil)
+            #expect(!manager.hasAppHostedGateway)
+            #expect(childStarts == 0)
+        }
+    }
+
     @Test(.testWaitLimit, arguments: [
         "outage", "replacement", "fast-return", "late-ready", "fast-late-ready", "overlapping-absence", "failed-audit",
         "invalid-before-probe", "invalid-during-wait", "retry-during-wait", "concurrent-ready", "ordered-probe",
-        "stable-pid", "audit-first",
+        "ordered-probe-unavailable", "stable-pid", "audit-first",
     ])
     func `app recovery waits for an external Gateway to return without launching a child`(scenario: String) async throws {
         let port = try self.availableGatewayPort()
@@ -141,15 +195,16 @@ struct GatewayProcessManagerTests {
         let returnedPID: Int32 = stablePID ? 4343 : 4545
         let fastLateReady = scenario == "fast-late-ready" || stablePID
         let lateReady = scenario == "late-ready" || fastLateReady
-        let fastReturn = scenario == "fast-return" || fastLateReady
+        let orderedUnavailable = scenario == "ordered-probe-unavailable"
+        let fastReturn = scenario == "fast-return" || fastLateReady || orderedUnavailable
         let overlappingAbsence = scenario == "overlapping-absence"
         let concurrentReady = scenario == "concurrent-ready"
-        let orderedProbe = scenario == "ordered-probe"
+        let orderedProbe = scenario == "ordered-probe" || orderedUnavailable
         let auditFirst = scenario == "audit-first"
         let ready = #"{"coreReady":true}"#
         let notReady = #"{"coreReady":false}"#
         // Request 1 is dispatched first but its reply arrives after request 2.
-        let payloads = orderedProbe ? [notReady, ready, #"{"ok":false,"coreReady":true}"#, ready] :
+        let payloads = scenario == "ordered-probe" ? [notReady, ready, #"{"ok":false,"coreReady":true}"#, ready] :
             (lateReady ? [notReady, ready] : [ready])
         let replacementListening = Mutex(false)
         let replacementConnecting = AsyncTestGate()
@@ -161,7 +216,7 @@ struct GatewayProcessManagerTests {
             guard replacementListening.withLock({ $0 }) else { return self.gatewayTask(healthSucceedsAfter: 0) }
             replacementConnecting.open()
             return self.gatewayTask(
-                healthSucceedsAfter: 0,
+                healthSucceedsAfter: orderedUnavailable ? 1 : 0,
                 healthPayloads: payloads,
                 connectGate: releaseHello,
                 healthResponseGates: orderedProbe ? [releaseProbe] : [],
@@ -263,7 +318,7 @@ struct GatewayProcessManagerTests {
                 generation = manager.gatewayStartGeneration
             }
             let outageSteps: [Int] = switch scenario {
-            case "fast-return", "fast-late-ready", "stable-pid", "overlapping-absence": []
+            case "fast-return", "fast-late-ready", "stable-pid", "overlapping-absence", "ordered-probe-unavailable": []
             case "outage": [20, 20, 20]
             default: [60]
             }
@@ -354,18 +409,20 @@ struct GatewayProcessManagerTests {
                     try #require(try JSONDecoder().decode([String: Bool].self, from: early)["coreReady"] == true)
                     try #require(manager.gatewayStartTask == hello)
                     try #require(manager.status == .stopped)
-                    // The later response to the already-dispatched request is coreReady:false.
+                    // Deliver request 1 last: a structured UNAVAILABLE error or a successful not-ready payload.
                     releaseProbe.open()
-                    try await TestWait.value(of: hello, "hello reconciled the later not-ready reply")
+                    try await TestWait.value(of: hello, "hello reconciled the later negative response")
                     await manager.waitForStartupAttempt()
                     try #require(manager.status == .stopped)
                     try #require(manager.existingGatewayDetails == nil)
                     try #require(replacementHealthRequests.withLock { $0 } == 2)
 
-                    let failed = try await control.health(ifCurrentServerLease: newLease)
-                    try #require(try JSONDecoder().decode([String: Bool].self, from: failed)["ok"] == false)
-                    await manager.waitForStartupAttempt()
-                    try #require(manager.status == .stopped)
+                    if !orderedUnavailable {
+                        let failed = try await control.health(ifCurrentServerLease: newLease)
+                        try #require(try JSONDecoder().decode([String: Bool].self, from: failed)["ok"] == false)
+                        await manager.waitForStartupAttempt()
+                        try #require(manager.status == .stopped)
+                    }
                     // Another native subscriber receives the same cached hello. It must not erase negative evidence.
                     let replay = ControlChannel(gateway: connection, processManager: manager, endpointRevision: { 1 })
                     try await TestWait.observed("second ControlChannel received the same hello") {
@@ -373,7 +430,7 @@ struct GatewayProcessManagerTests {
                     }
                     await manager.waitForStartupAttempt()
                     try #require(manager.status == .stopped)
-                    try #require(replacementHealthRequests.withLock { $0 } == 3)
+                    try #require(replacementHealthRequests.withLock { $0 } == (orderedUnavailable ? 2 : 3))
                     let latest = try await control.health(ifCurrentServerLease: newLease)
                     try #require(try JSONDecoder().decode([String: Bool].self, from: latest)["coreReady"] == true)
                 }
@@ -407,7 +464,7 @@ struct GatewayProcessManagerTests {
                 #expect(connection.connectedEndpointRevision == 1)
                 #expect(control.state == .connected)
                 #expect(session.snapshotMakeCount() == originalSocketCount + 1)
-                let expectedHealthRequests = orderedProbe ? 4 : (lateReady ? 2 : 1)
+                let expectedHealthRequests = orderedProbe ? (orderedUnavailable ? 3 : 4) : (lateReady ? 2 : 1)
                 #expect(replacementHealthRequests.withLock { $0 } == expectedHealthRequests)
                 if overlappingAbsence { #expect(emptyProbes == 1) }
                 #expect(manager.gatewayOwnership?.port == port)
@@ -1084,6 +1141,27 @@ struct GatewayProcessManagerTests {
         port: Int, connection: GatewayConnection, manager: GatewayProcessManager, auditFirst: Bool = false,
         _ body: @MainActor () async throws -> Void) async throws
     {
+        try await self.withExternalGatewayFixture(port: port, connection: connection, manager: manager) {
+            if auditFirst {
+                manager.desiredActive = true
+                try #require(manager.gatewayOwnership == nil)
+                try #require(!manager.hasAppHostedGateway)
+                try #require(await manager.waitForGatewayReady(timeout: 0.5))
+                try #require(manager.status == .running(details: "pid 4343"))
+            } else {
+                try #require(await manager._testAttachExistingGatewayIfAvailable(port: port))
+                try #require(self.displaysAttachedPID(4343, manager: manager))
+            }
+            try #require(manager.gatewayOwnership?.port == port)
+            try #require(manager.installation == .external)
+            try await body()
+        }
+    }
+
+    private func withExternalGatewayFixture(
+        port: Int, connection: GatewayConnection, manager: GatewayProcessManager,
+        _ body: @MainActor () async throws -> Void) async throws
+    {
         try await self.withLaunchAgentEnvironment(port: port) {
             let appState = AppStateStore.shared
             let previousMode = appState.connectionMode
@@ -1112,18 +1190,6 @@ struct GatewayProcessManagerTests {
                 await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
             }
             do {
-                if auditFirst {
-                    manager.desiredActive = true
-                    try #require(manager.gatewayOwnership == nil)
-                    try #require(!manager.hasAppHostedGateway)
-                    try #require(await manager.waitForGatewayReady(timeout: 0.5))
-                    try #require(manager.status == .running(details: "pid 4343"))
-                } else {
-                    try #require(await manager._testAttachExistingGatewayIfAvailable(port: port))
-                    try #require(self.displaysAttachedPID(4343, manager: manager))
-                }
-                try #require(manager.gatewayOwnership?.port == port)
-                try #require(manager.installation == .external)
                 try await body()
             } catch {
                 await cleanup()
