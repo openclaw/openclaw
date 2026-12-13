@@ -126,7 +126,7 @@ async function readHistory(
 }
 
 type UiCall = { method: string; params: unknown; result?: unknown; ackAt?: number };
-const UI_METHODS = new Set(["chat.send", "chat.steerNow", "chat.abort"]);
+const UI_METHODS = new Set(["chat.send", "chat.steerNow", "chat.abort", "sessions.abort"]);
 
 async function openControlUi(
   gateway: {
@@ -672,7 +672,11 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           mark("stop click");
           if (ui) {
             await ui.stop.click();
-            const call = await waitFor("abort ack", () => ui!.acked("chat.abort")[0]);
+            // Stop uses the session-owned route when the session is abortable, still by run ID.
+            const call = await waitFor(
+              "abort ack",
+              () => ui!.acked("sessions.abort")[0] ?? ui!.acked("chat.abort")[0],
+            );
             ackAt = call.ackAt!;
             abortAck = call.result;
             abortRunId = (call.params as { runId?: string } | undefined)?.runId;
@@ -755,6 +759,21 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             requestsAtAck: isStop ? requestsAtAck : undefined,
             initiatedAfterAck: initiations.filter((at) => at > ackAt).length,
             requestRuns,
+            // What each run's first model request starts from: roles and counts, never content.
+            runInputs: requests.flatMap((request, index) => {
+              if (requestRuns[index - 1] === requestRuns[index]) {
+                return [];
+              }
+              const users = request.messages.filter((message) => message.role === "user");
+              return [
+                {
+                  run: requestRuns[index],
+                  lastRole: request.messages.at(-1)?.role,
+                  users: users.length,
+                  lastUserHasNonce: text(users.at(-1)?.content).includes(nonce),
+                },
+              ];
+            }),
             abortAck,
             abortTargeted: isStop ? abortRunId === workRunId : undefined,
             requester: (requesterFinished as { status?: string } | undefined)?.status,

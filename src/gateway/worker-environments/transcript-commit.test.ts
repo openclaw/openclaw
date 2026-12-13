@@ -1029,7 +1029,7 @@ describe("worker transcript commit application", () => {
           ? {
               prepared: pendingInput.message,
               withPendingInput: <T>(run: () => T) => pendingInput.run(run),
-              withPendingInputCurrent: async <T>(run: () => T) =>
+              withPendingInputCurrent: async <T>(run: () => T): Promise<Awaited<T>> =>
                 await expectDefined(pendingInput.runAsync, "Expected async custody")(run),
               getPendingInputMessage: () => pendingInput.message,
             }

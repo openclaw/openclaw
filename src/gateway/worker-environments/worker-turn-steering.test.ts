@@ -279,18 +279,21 @@ describe("worker turn steering", () => {
       await expect(committed).resolves.toBeUndefined();
     });
 
+    const sendWithDeadline = (deliveryTimeoutMs: number) => {
+      const context = setup(true, true, deliveryTimeoutMs);
+      context.steering.attach((frame) => context.frames.push(frame) > 0, true);
+      const result = context.send();
+      result.catch(() => undefined);
+      return { ...context, result };
+    };
+    const withdrawnAtDeadline = ["worker.turn.steer", "worker.turn.steer.withdraw"];
+
     it("withdraws an input still queued at its delivery deadline so it falls back once", async () => {
-      const { result, frames, receive, options } = await (async () => {
-        const context = setup(true, true, 5);
-        return { ...context, ...(await context.sent()) };
-      })();
-      receive("queued");
+      const { result, frames, receive, options } = sendWithDeadline(5);
       await vi.waitFor(() =>
-        expect(frames.map((frame) => frame.event)).toEqual([
-          "worker.turn.steer",
-          "worker.turn.steer.withdraw",
-        ]),
+        expect(frames.map((frame) => frame.event)).toEqual(withdrawnAtDeadline),
       );
+      receive("queued");
       receive("withdrawn");
       await expect(result).rejects.toMatchObject({ runtimeReason: "transcript_commit_timeout" });
       await expect(result).rejects.toBeInstanceOf(MessageInjectionWithdrawnError);
@@ -298,21 +301,22 @@ describe("worker turn steering", () => {
     });
 
     it("keeps an input committed before or despite its delivery deadline", async () => {
-      const taken = setup(true, true, 5);
-      const { result: late } = await taken.sent();
+      const taken = sendWithDeadline(5);
+      await vi.waitFor(() =>
+        expect(taken.frames.map((frame) => frame.event)).toEqual(withdrawnAtDeadline),
+      );
       taken.receive("queued");
-      await vi.waitFor(() => expect(taken.frames).toHaveLength(2));
       taken.receive("not_withdrawn");
       await taken.steering.settleCommitted("input-1", row, async () => anchor);
-      await expect(late).resolves.toBeUndefined();
+      await expect(taken.result).resolves.toBeUndefined();
 
-      const committed = setup(true, true, 20);
-      const { result: early } = await committed.sent();
+      const committed = sendWithDeadline(200);
+      await vi.waitFor(() => expect(committed.frames).toHaveLength(1), { interval: 1 });
       committed.receive("queued");
       await committed.steering.settleCommitted("input-1", row, async () => anchor);
-      await expect(early).resolves.toBeUndefined();
+      await expect(committed.result).resolves.toBeUndefined();
       await new Promise((resolve) => {
-        setTimeout(resolve, 40);
+        setTimeout(resolve, 300);
       });
       expect(committed.frames).toHaveLength(1);
     });
