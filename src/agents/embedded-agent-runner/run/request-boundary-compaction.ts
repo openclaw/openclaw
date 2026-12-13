@@ -185,10 +185,8 @@ export function createRequestBoundaryCompaction(params: {
               : estimateToolSchemaTokenPressure(context.tools),
           });
     const maintenance = preflight ?? outgoing;
-    const contextTokens = Math.min(
-      params.contextTokenBudget,
-      model.contextWindow ?? params.contextTokenBudget,
-    );
+    const windowTokens = model.contextWindow ?? params.contextTokenBudget;
+    const contextTokens = Math.min(params.contextTokenBudget, windowTokens);
     const softTriggerTokens = Math.min(
       outgoing.promptBudgetBeforeReserve,
       Math.max(
@@ -405,8 +403,7 @@ export function createRequestBoundaryCompaction(params: {
     ) {
       return undefined;
     }
-    const overWindow =
-      outgoing.estimatedPromptTokens > (model.contextWindow ?? params.contextTokenBudget);
+    const overWindow = outgoing.estimatedPromptTokens > windowTokens;
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
@@ -425,15 +422,23 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
+    const summaryPrefixTokens =
+      historyMessages === context.messages
+        ? outgoing.estimatedPromptTokens
+        : estimateProjectedRequestTokenPressure({
+            model,
+            fixedTokenPressure,
+            context: { ...context, messages: historyMessages },
+          }).estimatedPromptTokens;
     await compact(
-      overWindow
+      summaryPrefixTokens > windowTokens
         ? undefined
         : async (instructions, signal, onProgress) => {
             if (
-              outgoing.estimatedPromptTokens +
+              summaryPrefixTokens +
                 Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
                 maxOutputTokens >
-              (model.contextWindow ?? params.contextTokenBudget)
+              windowTokens
             ) {
               throw new Error("the request, instruction and output exceed the context window");
             }

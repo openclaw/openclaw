@@ -534,15 +534,19 @@ describe("warm text compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(0);
   });
 
-  it("sends the cached prefix unchanged plus one unmarked summarize item", async () => {
-    const plain = await fixture({ boundary: false });
+  it("keeps the summary warm when only the retry guidance would put it over the window", async () => {
+    const retryModel = { ...model, contextWindow: 15_164, maxTokens: 4_000 };
+    const plain = await fixture({ boundary: false, model: retryModel });
     await plain.submit();
     const [normal] = requests;
     expect(requests).toHaveLength(1);
 
     requests = [];
     replies = ["summary"];
-    const f = await fixture();
+    const f = await fixture({
+      model: retryModel,
+      replayCurrentTranscript: "with_tool_failure_instruction",
+    });
     await f.submit();
     expect(requests).toHaveLength(1);
     const warm = requests[0]!;
