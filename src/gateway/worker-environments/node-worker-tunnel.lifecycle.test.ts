@@ -318,9 +318,16 @@ describe("node worker tunnel lifetime", () => {
       });
       truncated = false;
       available = false;
-      await expect(manager.refreshProcessCustody(binding, () => {})).rejects.toThrow(
-        "Worker process observation unavailable",
-      );
+      expect(
+        await manager
+          .refreshProcessCustody(binding, () => {})
+          .then(
+            () => false,
+            (error: unknown) =>
+              error instanceof Error &&
+              error.message.includes("Worker process observation unavailable"),
+          ),
+      ).toBe(true);
       expect(getExecRequestAccessLossLineage(ref.deref()!).remoteTargets.size).toBe(1);
       available = true;
       expect(processCalls).toEqual(processCalls.map(() => ({ action: "list" })));
