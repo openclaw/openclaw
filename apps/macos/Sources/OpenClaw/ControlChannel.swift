@@ -172,6 +172,7 @@ final class ControlChannel {
 
     private let logger = Logger(subsystem: "ai.openclaw", category: "control")
     let gateway: GatewayConnection
+    private let processManager: GatewayProcessManager
     private let endpointRevision: @Sendable () -> UInt64
 
     private var eventTask: Task<Void, Never>?
@@ -243,9 +244,11 @@ final class ControlChannel {
 
     init(
         gateway: GatewayConnection = .shared,
+        processManager: GatewayProcessManager = .shared,
         endpointRevision: @escaping @Sendable () -> UInt64 = { GatewayEndpointStore.shared.routeRevision })
     {
         self.gateway = gateway
+        self.processManager = processManager
         self.endpointRevision = endpointRevision
         self.startEventStream()
     }
@@ -573,7 +576,7 @@ final class ControlChannel {
                     "mode=\(String(describing: mode), privacy: .public) " +
                     "reason=\(reasonText, privacy: .public)")
             if mode == .local {
-                GatewayProcessManager.shared.setActive(true, source: .recovery)
+                self.processManager.setActive(true, source: .recovery)
             }
             if mode == .remote {
                 do {
@@ -679,7 +682,9 @@ final class ControlChannel {
         case let .event(evt) where evt.event == "config.changed":
             self.refreshGatewayAccent(delivery: delivery)
         case .snapshot:
-            self.reconcileCurrentConnection(generation: self.synchronizeRouteGeneration())
+            if self.reconcileCurrentConnection(generation: generation) {
+                self.processManager.reconcileExternalGatewaySnapshot(delivery.serverLease, connection: self.gateway)
+            }
             self.refreshProfileAccent(delivery: delivery)
             self.refreshGatewayAccent(delivery: delivery)
         default:

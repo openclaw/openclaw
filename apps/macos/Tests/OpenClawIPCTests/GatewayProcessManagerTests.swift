@@ -123,33 +123,45 @@ struct GatewayProcessManagerTests {
         await connection.shutdown()
     }
 
-    @Test(arguments: [
+    @Test(.testWaitLimit, arguments: [
         "outage", "replacement", "failed-audit", "invalid-before-probe", "invalid-during-wait", "retry-during-wait",
     ])
     func `app recovery waits for an external Gateway to return without launching a child`(scenario: String) async throws {
         let port = try self.availableGatewayPort()
-        let url = try #require(URL(string: "ws://example.invalid"))
+        let url = try #require(URL(string: "ws://127.0.0.1:\(port)"))
         let clock = ManualTestClock()
         var childStarts = 0
         let supervisor = GatewayChildSupervisor(clock: clock, launcher: { _ in
             childStarts += 1
             throw CocoaError(.userCancelled)
         })
-        let (_, connection, manager) = self.makeGatewayReadinessFixture(
-            url: url, clock: clock, childSupervisor: supervisor)
-        {
-            self.gatewayTask(healthSucceedsAfter: 0)
-        }
-        try await self.withLaunchAgentEnvironment(port: port) {
+        let session = GatewayTestWebSocketSession { self.gatewayTask(healthSucceedsAfter: 0) }
+        let connection = GatewayConnection(
+            testEndpointProvider: {
+                GatewayConnection.EndpointSnapshot(config: (url, nil, nil), routeAuthority: nil, revision: 1)
+            },
+            currentEndpointRevision: { 1 },
+            sessionBox: WebSocketSessionBox(session: session))
+        let manager = GatewayProcessManager(readinessClock: clock, childSupervisor: supervisor)
+        manager.setTestingConnection(connection)
+        manager.setTestingSkipControlChannelRefresh(true)
+
+        @MainActor func exerciseRecovery() async throws {
             let appState = AppStateStore.shared
             let previousMode = appState.connectionMode
             let previousPause = appState.isPaused
             let previousHosting = AppDefaults.standard.object(forKey: GatewayHosting.defaultsKey)
+            let previousProfileAccent = appState.profileAccent
+            let previousSeamColor = appState.seamColorHex
+            let previousMainKey = WorkActivityStore.shared.mainSessionKey
             defer {
                 manager.desiredActive = false
                 appState.connectionMode = previousMode
                 appState.isPaused = previousPause
                 AppDefaults.standard.set(previousHosting, forKey: GatewayHosting.defaultsKey)
+                appState.profileAccent = previousProfileAccent
+                appState.seamColorHex = previousSeamColor
+                WorkActivityStore.shared.setMainSessionKey(previousMainKey)
             }
             appState.connectionMode = .local
             appState.isPaused = false
@@ -174,8 +186,12 @@ struct GatewayProcessManagerTests {
             }
             var generation = manager.gatewayStartGeneration
             let restartDeadline = clock.now.advanced(by: .seconds(60))
+            var emptyProbes = 0
             manager.recoveryListenerPresence = { _ in
-                guard clock.now >= restartDeadline else { return .absent }
+                guard clock.now >= restartDeadline else {
+                    emptyProbes += 1
+                    return .absent
+                }
                 return PortGuardian.recoveryListenerPresence(from: .init(
                     stdout: "p4545\nf12\n", stderr: "", exitCode: 0, timedOut: false, success: true,
                     errorMessage: nil, preflightError: nil, terminationSignal: nil))
@@ -210,26 +226,51 @@ struct GatewayProcessManagerTests {
                 #expect(childStarts == 0)
                 generation = manager.gatewayStartGeneration
             }
-            for _ in 0..<3 {
+            let outageSteps = scenario == "outage" ? [20, 20, 20] : [60]
+            for seconds in outageSteps {
+                let priorEmptyProbes = emptyProbes
                 manager.setActive(true, source: .recovery)
                 await manager.waitForStartupAttempt()
-                #expect(manager.status == .stopped)
+                #expect(emptyProbes == priorEmptyProbes + 1)
+                try #require(manager.status == .stopped)
                 #expect(manager.gatewayStartGeneration == generation)
                 #expect(childStarts == 0)
-                clock.advance(by: .seconds(20))
+                clock.advance(by: .seconds(seconds))
             }
 
+            // Retire the first hello before subscribing; only the replacement handshake can reattach.
+            let originalSocket = try #require(session.latestTask())
+            await connection.shutdown()
+            #expect(!connection.hasConnectedServer)
+            manager._testClearControlChannelRefreshForces()
+            let control = ControlChannel(gateway: connection, processManager: manager, endpointRevision: { 1 })
             await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4545), forPort: port)
-            manager.setActive(true, source: .recovery)
-            await manager.waitForStartupAttempt()
-            if case .attachedExisting = manager.status {
-                #expect(manager.installation == .external)
-            } else {
-                Issue.record("Recovery did not reattach to the returning external Gateway")
+            do {
+                _ = try await connection.request(method: "health", params: nil, retryTransportFailures: false)
+                try await TestWait.observed("external Gateway reattached by its replacement hello") {
+                    if case .attachedExisting = manager.status { return true }
+                    return false
+                }
+                let replacementSocket = try #require(session.latestTask())
+                #expect(replacementSocket !== originalSocket)
+                #expect(connection.connectedEndpointRevision == 1)
+                #expect(control.state == .connected)
+                if case let .attachedExisting(details) = manager.status {
+                    #expect(details?.contains("pid 4545") == true)
+                } else {
+                    Issue.record("The replacement hello did not attach the external Gateway")
+                }
+                #expect(manager._testControlChannelRefreshForces().isEmpty)
+                #expect(manager.gatewayOwnership?.installation == .external)
+                #expect(manager.gatewayStartGeneration == generation)
+                #expect(childStarts == 0)
+            } catch {
+                await control.disconnect()
+                throw error
             }
-            #expect(manager.gatewayStartGeneration == generation)
-            #expect(childStarts == 0)
-            // Stop while the replacement is away, not after the wait latch has cleared.
+            await control.disconnect()
+
+            // Exercise explicit Stop/Retry during a second outage, after the snapshot-driven return.
             manager.recoveryListenerPresence = { _ in .absent }
             await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
             manager.setActive(true, source: .recovery)
@@ -259,7 +300,16 @@ struct GatewayProcessManagerTests {
             manager.setActive(false)
             await manager.waitForStartupAttempt()
         }
-        await connection.shutdown()
+        try await self.withLaunchAgentEnvironment(port: port) {
+            do {
+                try await exerciseRecovery()
+            } catch {
+                await connection.shutdown()
+                await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
+                throw error
+            }
+            await connection.shutdown()
+        }
     }
 
     @Test func `inconclusive listener checks leave attached Gateway recovery unchanged`() async throws {
