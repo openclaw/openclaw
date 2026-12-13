@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import type { SqliteSchemaCatalog } from "../../src/infra/sqlite-schema-catalog-types.ts";
-import { fingerprintSqliteSchemaCatalog } from "../../src/infra/sqlite-schema-fingerprint.ts";
+import {
+  canonicalSqliteTable,
+  fingerprintSqliteSchemaCatalog,
+} from "../../src/infra/sqlite-schema-fingerprint.ts";
 import { formatGeneratedModule } from "./format-generated-module.mts";
 import { readSqliteSchemaCatalog } from "./sqlite-schema-catalog.mts";
 import type { SqliteSchemaInput } from "./sqlite-schema-inputs.mts";
@@ -112,7 +115,8 @@ export async function generateSqliteSchemaCatalogs(
     try {
       await prepare?.(db);
       db.exec(sql);
-      const catalog = readSqliteSchemaCatalog(db);
+      const native = readSqliteSchemaCatalog(db);
+      const catalog = { ...native, tables: native.tables.map(canonicalSqliteTable) };
       const catalogs = grouped.get(store) ?? [];
       const generated = {
         id,
