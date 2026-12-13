@@ -987,20 +987,32 @@ it("keeps the latest import result through later questions until another import 
     __openclaw: { idempotencyKey: `knowledge:scribe:memory:memory:${attempt}:user` },
   });
   const question = userText("What did you find?");
+  const report = { ...statusLine("done", "One file read."), timestamp: 1000 };
   const messages = [
     start("first"),
-    { ...statusLine("done", "One file read."), timestamp: 1000 },
+    report,
     question,
     { role: "assistant", content: "A greenhouse." },
   ];
-  const { render, ui } = fixture({ sessions: { [label]: session }, history: { memory: messages } });
+  const { render, ui, calls } = fixture({
+    sessions: { [label]: session },
+    history: { memory: messages },
+    olderHistory: [start("first")],
+  });
   ui.s.scribe = "memory";
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
   messages.pop();
   Object.assign(session, { status: "killed", startedAt: 2000 });
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.shift();
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(calls).toContainEqual(["chat.history", expect.objectContaining({ cursor: "older" })]);
+  Object.assign(report, { __openclaw: { runId: "knowledge:scribe:memory:memory:first" } });
+  calls.length = 0;
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
   messages.push(start("retry"), question);
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Available");
+  expect(calls.some(([, params]) => params?.cursor === "older")).toBe(false);
 });
 
 it("targets only a confirmed running import when two are active", async () => {

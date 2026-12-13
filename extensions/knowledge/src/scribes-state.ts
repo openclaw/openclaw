@@ -224,6 +224,7 @@ const lastSent = (messages: readonly unknown[]) =>
   messages.findLastIndex((message) => isRecord(message) && message.role === "user");
 
 type ScribeHistory = {
+  olderCursor?: string;
   messages?: unknown[];
   inFlightRun?: { runId: string; startedAt?: number };
 };
@@ -406,14 +407,53 @@ async function findJobs(host: ScribeReader, agentId: string) {
   return jobs;
 }
 
-function readHistory(host: ScribeReader, session: ScribeSession, agentId: string) {
+function readHistory(host: ScribeReader, session: ScribeSession, agentId: string, cursor?: string) {
   return host
     .request<ScribeHistory>("chat.history", {
       sessionKey: session.key,
       agentId,
       limit: 100,
+      ...(cursor ? { cursor } : {}),
     })
     .catch(() => undefined);
+}
+
+function belongsToImport(message: unknown, key: string) {
+  if (!isRecord(message)) {
+    return false;
+  }
+  const meta = message["__openclaw"];
+  const ids = isRecord(meta) ? [meta.idempotencyKey, meta.runId] : [message.idempotencyKey];
+  return ids.some((id) => typeof id === "string" && id.startsWith(key));
+}
+
+async function latestImportReported(
+  host: ScribeReader,
+  session: ScribeSession,
+  agentId: string,
+  history: ScribeHistory,
+  resultIndex: number,
+) {
+  const key = setupIdempotencyKey("memory", session.key, "");
+  const messages = history.messages ?? [];
+  const latest = messages.findLastIndex(
+    (message, index) =>
+      (index === resultIndex || (isRecord(message) && message.role === "user")) &&
+      belongsToImport(message, key),
+  );
+  if (latest >= 0) {
+    return latest <= resultIndex;
+  }
+  let cursor = history.olderCursor;
+  const seen = new Set<string>();
+  let earlier = messages.slice(0, resultIndex);
+  while (cursor && !seen.has(cursor) && lastSent(earlier) < 0) {
+    seen.add(cursor);
+    const page = await readHistory(host, session, agentId, cursor);
+    earlier = page?.messages ?? [];
+    cursor = page?.olderCursor;
+  }
+  return belongsToImport(earlier[lastSent(earlier)], key);
 }
 
 // When a message was written, when the transcript records it.
@@ -520,21 +560,13 @@ export async function loadScribes(
       }
       let memory;
       if (scribe.id === "memory" && session && !session.archived && !job) {
-        if (!current && said) {
-          const key = setupIdempotencyKey("memory", session.key, "");
-          const attempt = messages.findLastIndex((message) => {
-            if (!isRecord(message) || message.role !== "user") {
-              return false;
-            }
-            const meta = message["__openclaw"];
-            const id = isRecord(meta)
-              ? (meta.idempotencyKey ?? meta.runId)
-              : message.idempotencyKey;
-            return typeof id === "string" && id.startsWith(key);
-          });
-          if (attempt >= 0 && resultIndex > attempt) {
-            current = said;
-          }
+        if (
+          !current &&
+          said &&
+          chat &&
+          (await latestImportReported(host, session, agentId, chat, resultIndex))
+        ) {
+          current = said;
         }
         const at = messageTime(messages[resultIndex]);
         const fromThisTurn =
