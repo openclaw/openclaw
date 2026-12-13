@@ -10,10 +10,7 @@ import type { createMicrophoneMeter } from "./microphone-meter.ts";
 import type { RealtimeTalkStatus } from "./session.ts";
 
 const renderer = vi.hoisted(() => ({ create: vi.fn<typeof createMicrophoneMeter>() }));
-vi.mock("./microphone-meter.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./microphone-meter.ts")>()),
-  createMicrophoneMeter: renderer.create,
-}));
+vi.mock("./microphone-meter.ts", () => ({ createMicrophoneMeter: renderer.create }));
 beforeEach(() => {
   renderer.create.mockReset();
   renderer.create.mockImplementation(() => ({ setLevel: vi.fn(), dispose: vi.fn() }));
@@ -34,8 +31,7 @@ it("keeps silence in CSS and preserves the first level transition when activity 
 
     source.set(0.6);
     expect(host?.getAttribute("data-level")).toBe("0.6");
-    await vi.dynamicImportSettled();
-    expect(renderer.create).toHaveBeenCalledOnce();
+    await waitForSolid(() => expect(renderer.create).toHaveBeenCalledOnce());
     const active = expectDefined(renderer.create.mock.results[0], "active renderer").value;
     expect(vi.mocked(active.setLevel).mock.calls).toEqual([[0], [0.6]]);
     expect(host?.getAttribute("data-level")).toBe("0.6");
@@ -162,7 +158,7 @@ it("keeps the peak and current level while the meter loads", async () => {
     source.set(0.2);
     source.set(0.8);
     source.set(0);
-    await vi.dynamicImportSettled();
+    await waitForSolid(() => expect(renderer.create).toHaveBeenCalledOnce());
     const meter = expectDefined(renderer.create.mock.results[0], "active renderer").value;
     expect(vi.mocked(meter.setLevel).mock.calls).toEqual([[0], [0.8], [0]]);
   } finally {
