@@ -149,6 +149,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "template-draft-runtime";
     case "src/shared/dedupe-by-key.ts":
       return "control-ui-boot-shared";
+    case "ui/src/lib/text-diff.ts":
     case "ui/src/pages/chat/components/chat-message-media.ts":
     case "ui/src/pages/chat/components/chat-message-deferred.tsx":
     case "ui/src/pages/chat/components/widget-preview-layout.ts":
@@ -171,6 +172,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":
     case "packages/gateway-client/src/session-subscriptions.ts":
     case "ui/src/i18n/locales/en-session-skill-library.ts":
+    case "ui/src/pages/plugins/detail-tabs.ts":
     case "ui/src/components/confirm-dialog.ts":
     case "ui/src/components/confirm-dialog-loading.tsx":
     case "ui/src/components/menu-surface.ts":
@@ -182,7 +184,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
-    case "ui/src/pages/plugins/plugin-icon-owner.ts":
     case "ui/src/components/desktop/desktop-source.ts":
     case "ui/src/components/solid/panel-loading-skeleton.tsx":
     case "ui/src/components/solid/sanitized-html.tsx":
@@ -197,6 +198,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "deferred-ui-support";
     case "src/agents/core-tool-facts.ts":
     case "ui/src/pages/chat/chat-tool-icon-artwork.ts":
+    case "ui/src/pages/plugins/plugin-icon-owner.ts":
       return "plugin-tool-artwork";
     case "ui/src/styles/panel-loading-skeleton.css":
       return "deferred-ui-support";
