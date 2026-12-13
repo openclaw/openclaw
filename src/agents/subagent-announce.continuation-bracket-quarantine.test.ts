@@ -4945,8 +4945,36 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         await import("../state/late-subagent-bracket-fence.js");
       const { appendTranscriptEventInTransaction } =
         await import("../config/sessions/session-accessor.sqlite-transcript-store.js");
+      const { mutateSubagentRuns } =
+        await import("./subagents/registry/subagent-registry-persistence.js");
       const { resolveSqliteTranscriptScope } =
         await import("../config/sessions/session-accessor.sqlite-scope.js");
+
+      // Round 32 (2): Ordinary bracket-free final answer completes cleanly (no over-retention).
+      const plainCompleteRun = await spawnRun();
+      const plainCompleteEndedAt = await markRunEnd();
+      await mutateSubagentRuns([plainCompleteRun.runId], (rows) => {
+        const cur = rows.get(plainCompleteRun.runId);
+        if (!cur) {
+          return { value: undefined };
+        }
+        const next = { ...cur, suppressCompletionDelivery: true };
+        return { value: next, postimages: new Map([[next.runId, next]]) };
+      });
+      await writeRealRunTranscript(plainCompleteRun, plainCompleteEndedAt, [
+        "Ordinary bracket-free final answer.",
+      ]);
+      await endRun(plainCompleteRun, plainCompleteEndedAt, "Ordinary bracket-free final answer.");
+      await waitFor(
+        () =>
+          typeof getSubagentRunByRunId(plainCompleteRun.runId)?.cleanupCompletedAt === "number" &&
+          typeof getSubagentRunByRunId(plainCompleteRun.runId)?.continuationBracketResolvedAt ===
+            "number",
+        10_000,
+      );
+      expect(getSubagentRunByRunId(plainCompleteRun.runId)?.continuationElectionPending).not.toBe(
+        true,
+      );
 
       // Round 30 (1): Nested savepoint transaction (worker-turn commit pattern):
       // inner savepoint appends a raw delegate bracket and releases its savepoint;
@@ -5101,7 +5129,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         "Committed bracket [[CONTINUE_DELEGATE: QR-R31-ATOMIC-PUBLISH-GUARD]]",
       ]);
       const { assertNoCommittedLateBracketBeforeCleanupPublish } =
-        await import("../state/late-subagent-bracket-fence.js");
+        await import("../state/late-subagent-bracket-cleanup-guard.worker.js");
       const atomicRow = getSubagentRunByRunId(atomicRun.runId)!;
       expect(() =>
         assertNoCommittedLateBracketBeforeCleanupPublish(sharedStateDb, {
@@ -5117,6 +5145,79 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
             },
             cleanupHandled: true,
             cleanupCompletedAt: atomicEndedAt + 1,
+          }),
+        }),
+      ).toThrow(/committed continuation delegate bracket requires custody/);
+
+      // Round 32 (1): Archive guard detects archived raw delegate bracket (0 hot rows) and
+      // refuses publishing cleanupCompletedAt; key-only ordinary session does not throw no-such-table.
+      const { createHash } = await import("node:crypto");
+      const archGuardRun = await spawnRun();
+      const archGuardEndedAt = await markRunEnd();
+      const archGuardStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: archGuardRun.childAgentId,
+      });
+      const archGuardSessionId = `session-${archGuardRun.runId}`;
+      const archGuardLines = [
+        JSON.stringify({
+          type: "session",
+          version: 3,
+          id: archGuardSessionId,
+          timestamp: new Date(archGuardEndedAt - 20).toISOString(),
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "r32-arch-guard-1",
+          timestamp: new Date(archGuardEndedAt - 10).toISOString(),
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Archived [[CONTINUE_DELEGATE: QR-R32-ARCH-GUARD]]" }],
+            api: "messages",
+            provider: "anthropic",
+            model: "claude-test",
+            stopReason: "stop",
+            timestamp: archGuardEndedAt - 10,
+            __openclaw: { runId: archGuardRun.runId, runTerminal: true },
+          },
+        }),
+      ].join("\n");
+      const archGuardBlob = Buffer.from(archGuardLines, "utf8");
+      const archGuardAgentDb = openOpenClawAgentDatabase({
+        agentId: archGuardRun.childAgentId,
+        storePath: archGuardStorePath,
+      });
+      archGuardAgentDb.db
+        .prepare(
+          `INSERT INTO session_transcript_archives
+            (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at, published_at)
+           VALUES (?, ?, ?, 'deleted', 'identity', ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          archGuardSessionId,
+          `gen-${archGuardRun.runId}`,
+          archGuardRun.childSessionKey,
+          archGuardBlob,
+          createHash("sha256").update(archGuardBlob).digest("hex"),
+          `${archGuardSessionId}.deleted.jsonl`,
+          archGuardEndedAt,
+          archGuardEndedAt,
+        );
+      await closeOpenClawAgentDatabasesForTestAsync();
+      const archGuardRow = getSubagentRunByRunId(archGuardRun.runId)!;
+      expect(() =>
+        assertNoCommittedLateBracketBeforeCleanupPublish(sharedStateDb, {
+          run_id: archGuardRun.runId,
+          child_session_key: archGuardRun.childSessionKey,
+          payload_json: JSON.stringify({
+            ...archGuardRow,
+            execution: {
+              ...archGuardRow.execution,
+              status: "terminal",
+              endedAt: archGuardEndedAt,
+              outcome: { status: "ok" },
+            },
+            cleanupHandled: true,
+            cleanupCompletedAt: archGuardEndedAt + 1,
           }),
         }),
       ).toThrow(/committed continuation delegate bracket requires custody/);

@@ -76,17 +76,7 @@ export async function readSubagentRunAnnounceResultUsing(
   };
   const terminalReply = child.completion?.terminalReply;
   const capturedResult = resolveSubagentCompletionResultText(child);
-  const isLegacyResultWithoutTerminalReply =
-    !terminalReply &&
-    (typeof child.completion?.resultText === "string" ||
-      typeof child.completion?.fallbackResultText === "string");
-  const inspectRawReply =
-    child.execution.outcome?.status === "ok" &&
-    ((terminalReply?.disposition === "visible" && Boolean(capturedResult)) ||
-      isLegacyResultWithoutTerminalReply ||
-      terminalReply?.disposition === "empty" ||
-      terminalReply?.disposition === "silent" ||
-      child.cleanupCompletedAt !== undefined);
+  const inspectRawReply = child.execution.outcome?.status === "ok";
   if (!inspectRawReply) {
     return { text: capturedResult, isCurrent };
   }

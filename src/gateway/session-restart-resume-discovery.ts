@@ -121,8 +121,7 @@ async function prepareRestartStore(
                   child.delivery?.status === "pending" ||
                   child.delivery?.status === "in_progress" ||
                   child.continuationElectionPending === true ||
-                  (child.cleanupCompletedAt !== undefined &&
-                    child.execution.outcome?.status === "ok" &&
+                  (child.execution.outcome?.status === "ok" &&
                     child.continuationBracketResolvedAt === undefined)
                 ) {
                   return true;
