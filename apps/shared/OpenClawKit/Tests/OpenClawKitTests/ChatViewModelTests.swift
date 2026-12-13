@@ -15635,6 +15635,31 @@ struct ChatHistoryCoalescingTests {
         #expect(model.historyDeltaCursor == "route-B")
     }
 
+    @Test @MainActor func `a completed history refresh releases the replaced rows`() async {
+        let live = chatTextMessage(role: "assistant", text: "Live", timestamp: 2)
+        let transport = TestChatTransport(historyResponses: [
+            .init(sessionKey: "main", sessionId: "main", messages: [live], thinkingLevel: "off"),
+        ])
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        weak var oldDetails: NSString?
+        autoreleasepool {
+            let detail = NSString(string: UUID().uuidString)
+            oldDetails = detail
+            let cached = OpenClawChatMessage(
+                role: "assistant",
+                content: [.init(type: "text", text: "Cached")],
+                timestamp: 1,
+                details: AnyCodable(detail))
+            model.paintCachedTranscript([cached], session: model.currentSessionSnapshot())
+        }
+        #expect(oldDetails != nil)
+        model.load()
+        await model.bootstrapTask?.value
+        #expect(model.messages.flatMap { $0.content.compactMap(\.text) } == ["Live"])
+        #expect(oldDetails == nil)
+    }
+
     @Test @MainActor func `equivalent overlapping refreshes share one wire read and publication`() async {
         let script = HistoryDeltaScript()
         let gate = SessionSubscribeGate()

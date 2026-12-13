@@ -645,7 +645,8 @@ public final class OpenClawChatViewModel {
 
     @ObservationIgnored
     var completedHistoryRefresh: (
-        request: HistoryRequest,
+        id: UInt64,
+        sharingKey: HistoryRequest.SharingKey,
         policy: HistoryRefreshPolicy,
         result: RunHistoryRefreshResult)?
 
