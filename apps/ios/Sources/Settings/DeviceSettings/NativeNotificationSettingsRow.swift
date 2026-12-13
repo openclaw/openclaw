@@ -107,7 +107,7 @@ struct NativeNotificationSettingsRow: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("NativeSettings.AgentFinished.Unsupported")
         } else {
-            HStack(spacing: 10) {
+            VStack(alignment: .listRowSeparatorLeading, spacing: 4) {
                 Toggle(isOn: self.$agentFinished) {
                     self.completionLabel(unsupported: false)
                 }
@@ -115,18 +115,30 @@ struct NativeNotificationSettingsRow: View {
                 .disabled(!self.servingEnabled || (!self.agentFinished && !self.canEnableCompletion))
                 .accessibilityIdentifier("NativeSettings.AgentFinished")
                 .onChange(of: self.agentFinished) { _, _ in self.retryCompletion() }
-                if self.completionPending, self.appModel.gatewayConnected {
-                    Button("Retry") { self.retryCompletion() }
-                        .font(SettingsType.label)
-                        .buttonStyle(.borderless)
-                        .accessibilityIdentifier("NativeSettings.AgentFinished.Retry")
+                if self.appModel.completionConfirmationPending || self.isRetryingCompletion {
+                    HStack(spacing: 8) {
+                        if self.appModel.gatewayConnected {
+                            Button("Retry") { self.retryCompletion() }
+                                .font(SettingsType.label)
+                                .buttonStyle(.borderless)
+                                .disabled(self.isRetryingCompletion)
+                                .accessibilityIdentifier("NativeSettings.AgentFinished.Retry")
+                        }
+                        Group {
+                            if self.isRetryingCompletion {
+                                Text("Saving…")
+                            } else {
+                                Text(self.appModel
+                                    .gatewayConnected ? "Not confirmed by Gateway" : "Waiting for OpenClaw")
+                            }
+                        }
+                        .font(SettingsType.description)
+                        .foregroundStyle(SettingsInk.secondary)
+                    }
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                 }
             }
         }
-    }
-
-    private var completionPending: Bool {
-        !self.isRetryingCompletion && self.appModel.completionConfirmationPending
     }
 
     private func retryCompletion() {
@@ -140,17 +152,11 @@ struct NativeNotificationSettingsRow: View {
     private func completionLabel(unsupported: Bool) -> some View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Agent finished").font(SettingsType.label)
+                Text("Agent finished")
+                    .font(SettingsType.label)
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                 if unsupported {
                     Text("Update your Gateway to get these alerts.")
-                        .font(SettingsType.description)
-                        .foregroundStyle(SettingsInk.secondary)
-                } else if self.completionPending {
-                    Text(self.appModel.gatewayConnected ? "Not confirmed by Gateway" : "Waiting for OpenClaw")
-                        .font(SettingsType.description)
-                        .foregroundStyle(SettingsInk.secondary)
-                } else if self.isRetryingCompletion {
-                    Text("Saving…")
                         .font(SettingsType.description)
                         .foregroundStyle(SettingsInk.secondary)
                 }
