@@ -7,7 +7,10 @@ import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setti
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
-import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
+import {
+  getCompatibleProcessGatewayPluginMetadataSnapshot,
+  getCurrentPluginMetadataSnapshot,
+} from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginDiscoveryResult } from "../plugins/discovery.js";
 import { collectConfiguredSpeechProviderIds } from "../plugins/gateway-startup-speech-providers.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
@@ -478,11 +481,17 @@ export function resolvePluginAutoEnableManifestRegistry(params: {
   if (!configMayNeedPluginManifestRegistry(params.config)) {
     return EMPTY_PLUGIN_MANIFEST_REGISTRY;
   }
-  let snapshot = getCurrentPluginMetadataSnapshot({
-    config: params.config,
-    env: params.env,
-    allowWorkspaceScopedSnapshot: true,
-  });
+  let snapshot =
+    getCurrentPluginMetadataSnapshot({
+      config: params.config,
+      env: params.env,
+      allowWorkspaceScopedSnapshot: true,
+    }) ??
+    getCompatibleProcessGatewayPluginMetadataSnapshot({
+      config: params.config,
+      env: params.env,
+      allowWorkspaceScopedSnapshot: true,
+    });
   if (!snapshot && normalizePluginsConfig(params.config.plugins).loadPaths.length === 0) {
     const candidate = getCurrentPluginMetadataSnapshot({
       env: params.env,
