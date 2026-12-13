@@ -1,6 +1,8 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { prepareSubagentContinuationAccounting } from "../agents/subagent-announce.continuation.accounting.js";
+import { loadSessionEntryByKey } from "../agents/subagents/announce/subagent-announce-delivery.runtime.js";
 import {
   getSubagentRunsForRequesterSession,
   subagentRuns,
@@ -18,6 +20,7 @@ import {
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { loadConfig } from "../config/config.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
@@ -356,6 +359,34 @@ async function settleRefusedRestartCompletions(params: {
   assertCurrent: () => void;
 }): Promise<number> {
   const { chat, refused, notice, assertCurrent } = params;
+  // Decouple continuation fold accounting from delivery refusal: a refused delivery
+  // may be discarded, but its pending fold debt must reach durable custody first.
+  const cfg = loadConfig();
+  for (const child of refused) {
+    assertCurrent();
+    const recordedUsage = child.completion?.usage ?? child.collectorCompletion?.usage;
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child.childSessionKey,
+      childRunId: child.runId,
+      ...(child.childSessionIdentity ? { childSessionIdentity: child.childSessionIdentity } : {}),
+      ...(child.completion?.usageAbsentAtTerminal
+        ? { childUsageAbsentAtTerminal: true }
+        : recordedUsage
+          ? { childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens }
+          : {}),
+      requesterSessionKey: child.requesterSessionKey,
+      task: child.task,
+      queueCutoff: {},
+      cfg,
+      loadEntry: (key) =>
+        loadSessionEntryByKey(
+          key,
+          key === child.childSessionKey ? child.childAgentId : child.requesterAgentId,
+        ),
+      invalidateSessionEntry: () => {},
+    });
+  }
   const now = Date.now();
   const recent = refused.filter(
     (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,

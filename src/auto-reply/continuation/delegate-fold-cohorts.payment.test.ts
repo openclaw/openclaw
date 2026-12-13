@@ -5961,4 +5961,169 @@ describe("fold payment across the state and agent databases", () => {
       subagentRuns.delete(c.runId);
     }
   });
+
+  it("preserves durable continuation fold holds across cold restart even when requesterOperatorSource is absent and delivery is refused (R20)", async () => {
+    const custodyStore = await import("./custody/custody-store.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+    const { createSubagentRegistrationRecord } =
+      await import("../../agents/subagents/registry/subagent-registry-run-launch-record.js");
+    const { subagentRuns } =
+      await import("../../agents/subagents/registry/subagent-registry-memory.js");
+    const { saveSubagentRegistryToSqlite, loadSubagentRegistryFromSqlite } =
+      await import("../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js");
+    const { prepareRestartCompletionCustody } =
+      await import("../../gateway/session-restart-resume-custody.js");
+    const r20StorePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+    const cases = [
+      {
+        label: "r7-no-source",
+        runId: "run-r20-r7-no-source",
+        childKey: "agent:main:subagent:r20-r7-child",
+        reqKey: "agent:main:r20-r7-req",
+        childIdentity: { sessionId: "sess-r20-r7", lifecycleRevision: "rev-r20-r7-1" },
+        usageAbsentAtTerminal: false,
+      },
+      {
+        label: "flag-no-source",
+        runId: "run-r20-flag-no-source",
+        childKey: "agent:main:subagent:r20-flag-child",
+        reqKey: "agent:main:r20-flag-req",
+        childIdentity: {
+          sessionId: "sess-r20-flag",
+          continuationChainId: "chain-r20-flag",
+          lifecycleRevision: "rev-r20-flag-1",
+        },
+        usageAbsentAtTerminal: true,
+      },
+    ] as const;
+
+    const records = new Map<string, ReturnType<typeof createSubagentRegistrationRecord>>();
+    const restartEntries: Array<{
+      sessionKey: string;
+      entry: { sessionId: string; lifecycleRevision: string };
+    }> = [];
+    for (const c of cases) {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: c.childKey, storePath: r20StorePath },
+        {
+          sessionId: c.childIdentity.sessionId,
+          ...("continuationChainId" in c.childIdentity
+            ? { continuationChainId: c.childIdentity.continuationChainId }
+            : {}),
+          lifecycleRevision: c.childIdentity.lifecycleRevision,
+          updatedAt: Date.now(),
+          continuationChainTokens: BASE_TOKENS,
+          continuationChainCount: 1,
+          continuationChainStartedAt: Date.now() - 10_000,
+        },
+      );
+      const reqSessionId = `sess-req-${c.label}`;
+      const reqLifecycleRevision = `rev-req-${c.label}-1`;
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: c.reqKey, storePath: r20StorePath },
+        {
+          sessionId: reqSessionId,
+          continuationChainId: `chain-req-${c.label}`,
+          lifecycleRevision: reqLifecycleRevision,
+          updatedAt: Date.now(),
+          continuationChainTokens: BASE_TOKENS,
+          continuationChainCount: 1,
+          continuationChainStartedAt: Date.now() - 10_000,
+        },
+      );
+      restartEntries.push({
+        sessionKey: c.reqKey,
+        entry: { sessionId: reqSessionId, lifecycleRevision: reqLifecycleRevision },
+      });
+
+      const rec = createSubagentRegistrationRecord(
+        {
+          runId: c.runId,
+          childSessionKey: c.childKey,
+          childAgentId: "main",
+          requesterSessionKey: c.reqKey,
+          requesterDisplayKey: c.reqKey,
+          task: "[continuation:chain-hop:2] cold restart without requester source",
+          cleanup: "keep",
+        },
+        {
+          now: Date.now() - 5_000,
+          generation: 1,
+          lifecycleGeneration: "gen-r20-1",
+          childAgentId: "main",
+          requesterAgentId: "main",
+        },
+      );
+      // Explicitly NO saved requesterOperatorSource (matches Astra's R18/R19 witnesses).
+      rec.requesterOperatorSource = undefined;
+      rec.childSessionIdentity = c.childIdentity;
+      rec.execution.status = "terminal";
+      rec.execution.endedAt = Date.now() - 1_000;
+      rec.completion = {
+        ...rec.completion,
+        required: rec.completion?.required ?? true,
+        resultText: "done",
+        capturedAt: Date.now() - 1_000,
+        ...(c.usageAbsentAtTerminal ? { usageAbsentAtTerminal: true } : {}),
+      };
+      rec.delivery = { ...rec.delivery, status: "pending" };
+      rec.cleanupHandled = false;
+      records.set(c.runId, rec);
+      subagentRuns.set(c.runId, rec);
+      subagentRuns.retireCompletionAuthority(rec);
+    }
+    saveSubagentRegistryToSqlite(records);
+
+    const runColdRestartCustody = () =>
+      prepareRestartCompletionCustody(
+        {
+          context: {} as Parameters<typeof prepareRestartCompletionCustody>[0]["context"],
+          signal: new AbortController().signal,
+          log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+        } as Parameters<typeof prepareRestartCompletionCustody>[0],
+        {
+          target: { agentId: "main", storePath: r20StorePath },
+          entries: restartEntries as Parameters<
+            typeof prepareRestartCompletionCustody
+          >[1]["entries"],
+        },
+      );
+
+    // 1. Persistent-fault control: if hold persistence STILL fails during cold restart,
+    //    refusal settlement must NOT discard the row (it must stay pending for the next restart).
+    const holdFailSpy = vi
+      .spyOn(custodyStore, "annotateContinuationFoldCohort")
+      .mockRejectedValue(new Error("r20-persistent-hold-failure"));
+    try {
+      await runColdRestartCustody();
+    } finally {
+      holdFailSpy.mockRestore();
+    }
+    for (const c of cases) {
+      expect(loadSubagentRegistryFromSqlite().get(c.runId)?.delivery?.status).toBe("pending");
+    }
+
+    // 2. Fault cleared: cold restart refuses unauthorized delivery (status="discarded")
+    //    AND durably preserves all 4/4 paired child+requester held/amountUnknown obligations.
+    await runColdRestartCustody();
+    const held = await listContinuationFoldCohorts({ states: ["held"] });
+    const byId = new Map(held.map((row) => [row.cohortId, row]));
+    for (const c of cases) {
+      const stored = loadSubagentRegistryFromSqlite().get(c.runId);
+      expect(stored?.delivery?.status).toBe("discarded");
+      expect(stored?.suppressCompletionDelivery).toBe(true);
+      const cId = continuationFoldEventCohortId(c.childKey, c.runId);
+      const rId = continuationFoldRequesterCohortId(c.childKey, c.runId);
+      expect(byId.get(cId)).toMatchObject({ state: "held", amountUnknown: true });
+      if (c.label === "r7-no-source") {
+        expect(byId.get(cId)?.targetChainId).toBeUndefined();
+      }
+      expect(byId.get(rId)).toMatchObject({ state: "held", amountUnknown: true });
+      expect(entry(c.childKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+      expect(entry(c.reqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+      subagentRuns.delete(c.runId);
+    }
+  });
 });
