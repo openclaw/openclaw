@@ -34,6 +34,8 @@ export type RestartStoreTarget = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
 };
+export type PreparedRestartSession = { ready: Deferred; requested: Deferred };
+
 export type PreparedRestartStore = {
   target: RestartStoreTarget;
   windows?: GatewayRestartResumeWindow[];
@@ -41,7 +43,7 @@ export type PreparedRestartStore = {
   orphaned: Awaited<ReturnType<typeof listOrphanedSessionPendingInputTargets>>;
   /** Orphaned sessions whose queued input belongs to another restart resume scope. */
   outOfScope: Set<string>;
-  sessions: Map<string, Deferred>;
+  sessions: Map<string, PreparedRestartSession>;
 };
 
 type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
@@ -159,7 +161,7 @@ async function prepareRestartStore(
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
-        createDeferredCore(),
+        { ready: createDeferredCore(), requested: createDeferredCore() },
       ]),
     ),
     windows:

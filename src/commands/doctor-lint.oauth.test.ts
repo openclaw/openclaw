@@ -1,4 +1,3 @@
-// Read-only Doctor must not rotate a server credential into a discarded database.
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBundleMcpToolRuntime } from "../agents/agent-bundle-mcp-tools.js";
@@ -198,7 +197,6 @@ describe("Doctor OAuth snapshot isolation", () => {
           }),
         );
 
-        // Normal runtime probing still rotates exactly once and commits the replacement.
         const liveRuntime = await createBundleMcpToolRuntime({
           cfg,
           workspaceDir: state.workspaceDir,

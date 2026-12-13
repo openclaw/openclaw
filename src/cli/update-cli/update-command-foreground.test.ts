@@ -441,7 +441,6 @@ it("parks a foreground Gateway that holds PostgreSQL ownership instead of refusi
     steps: [],
   });
   const events: string[] = [];
-  // The foreground Gateway holds state ownership until the handoff parks it.
   const acquire = gatewayLock.acquireGatewayLock;
   vi.spyOn(gatewayLock, "acquireGatewayLock").mockImplementation(async (options) =>
     options?.role === "sqlite-maintenance" && !events.includes("park") ? null : acquire(options),

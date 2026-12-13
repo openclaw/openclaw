@@ -45,7 +45,6 @@ afterEach(async () => {
   const databasePath = resolveInstalledPluginIndexStorePath({ stateDir: root });
   clearPluginMetadataLifecycleCaches();
   await closeOpenClawStateDatabaseByPathAsync(databasePath);
-  // Physical admissions outlive handles; retire this fixture before deleting its files.
   retireSqliteDatabaseAdmissionForPath(databasePath);
   await fs.rm(root, { recursive: true, force: true });
   expect(captureSqliteDatabaseAdmissions().map(({ location }) => location)).not.toContain(

@@ -107,8 +107,8 @@ suite.define(() => {
         await bubble(`${progress} Still streaming.`).waitFor();
         await composer.fill("");
         await stop.click();
-        const aborted = await gateway.waitForRequest("chat.abort");
-        expect(aborted.params).toEqual({ sessionKey, runId, userInitiated: true });
+        const aborted = await gateway.waitForRequest("sessions.abort");
+        expect(aborted.params).toEqual({ key: sessionKey, userInitiated: true });
       } else {
         expect(await successorTool.isVisible()).toBe(true);
         expect(await successorTool.locator(".chat-tool-row__cmd").textContent()).toContain(

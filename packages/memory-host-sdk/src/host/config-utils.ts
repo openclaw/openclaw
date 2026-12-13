@@ -25,7 +25,6 @@ type MemorySearchConfig = {
   extraPaths?: MemoryExtraPath[];
 };
 
-/** Trim and deduplicate configured extra-memory roots without losing pattern identity. */
 export function normalizeConfiguredMemoryExtraPaths(
   extraPaths?: MemoryExtraPath[],
 ): MemoryExtraPath[] {
@@ -54,7 +53,6 @@ type AgentContextLimitsConfig = {
   memoryGetMaxChars?: number;
 };
 
-/** Secret reference accepted by provider header config. */
 type SecretInput =
   | string
   | {
@@ -71,7 +69,6 @@ type AgentConfig = {
   contextLimits?: AgentContextLimitsConfig;
 };
 
-/** Narrow OpenClaw config shape consumed by memory host utilities. */
 export type OpenClawConfig = {
   agents?: {
     ownership?: "explicit";
@@ -105,8 +102,6 @@ export function resolveRememberAcrossConversations(cfg: OpenClawConfig, agentId:
   if (explicit !== undefined) {
     return explicit;
   }
-  // Recall is per-agent/private-shaped, not per-sender. Any DM isolation signals a
-  // multi-user install, where silently recalling across senders would leak context.
   return (
     (cfg.session?.dmScope === undefined || cfg.session.dmScope === "main") &&
     !cfg.bindings?.some((binding) => {
@@ -127,7 +122,6 @@ export const MEMORY_HOST_ROOT_FILENAME = "MEMORY.md";
 
 const DEFAULT_AGENT_ID = "main";
 
-/** Preserve raw default-marker, then first-agent, workspace inheritance. */
 function resolveDefaultAgentId(cfg: OpenClawConfig): string {
   return normalizeAgentId(
     tryResolveRawLegacyDefaultAgentId(cfg) ?? listAgentEntries(cfg)[0]?.id ?? DEFAULT_AGENT_ID,
@@ -139,7 +133,6 @@ function resolveAgentConfig(cfg: OpenClawConfig, agentId: string): AgentConfig |
   return listAgentEntries(cfg).find((entry) => normalizeAgentId(entry.id) === id);
 }
 
-/** Remove null bytes before paths are handed to filesystem APIs. */
 function stripNullBytes(value: string): string {
   return value.replaceAll("\0", "");
 }
@@ -155,8 +148,6 @@ export function resolveMemoryHostAgentWorkspaceDir(
     return stripNullBytes(resolveUserPath(configured, env));
   }
   const fallback = cfg.agents?.defaults?.workspace?.trim();
-  // Legacy reader inputs keep default-marker, then first-agent inheritance. Explicit ownership uses
-  // the same legacy data owner as search, independently of the runtime default.
   const inheritedWorkspaceAgentId =
     cfg.agents?.ownership === "explicit"
       ? tryResolveLegacyDataOwner(cfg)
@@ -172,7 +163,6 @@ export function resolveMemoryHostAgentWorkspaceDir(
   return stripNullBytes(path.join(resolveStateDir(env), `workspace-${id}`));
 }
 
-/** Resolve context limits for an agent with defaults fallback. */
 export function resolveMemoryHostAgentContextLimits(
   cfg: OpenClawConfig | undefined,
   agentId?: string | null,
@@ -185,7 +175,6 @@ export function resolveMemoryHostAgentContextLimits(
   return overrides ? { ...defaults, ...overrides } : defaults;
 }
 
-/** Resolve enabled memory search config plus deduplicated extra paths for an agent. */
 export function resolveMemoryHostSearchPathConfig(
   cfg: OpenClawConfig,
   agentId: string,

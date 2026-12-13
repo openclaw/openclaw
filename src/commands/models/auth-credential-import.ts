@@ -13,7 +13,6 @@ type ImportedProviderCredential = {
   configUpdated: boolean;
 };
 
-/** Imports only the credential item declared by the selected login method. */
 export async function tryImportProviderCredential(params: {
   method: ProviderAuthMethod;
   providerId: string;

@@ -1,4 +1,3 @@
-/** Verifies opted-in non-owner memory plugins load only as passive backends for the slot owner. */
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, expect, it } from "vitest";
@@ -80,7 +79,6 @@ function loadMemoryPlugins(params: {
   memoryBackend?: boolean;
   slot?: string;
   activate: boolean;
-  /** Owner manifest declares `memoryBackends: true`. */
   ownerRequestsBackends?: boolean;
 }) {
   useNoBundledPlugins();
@@ -155,7 +153,6 @@ it.each([
 
 it("opens backends through a standalone slot owner lookup", async () => {
   const { config } = loadMemoryPlugins({ memoryBackend: true, activate: false });
-  // The standalone path loads its own scoped registry: the slot owner plus opted-in backends.
   resetStandaloneMemoryRegistrySlot();
   const acquired = await getActiveMemoryProviderCore({
     cfg: config,

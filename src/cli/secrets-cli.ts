@@ -31,14 +31,12 @@ function serializePlanFile(plan: SecretsApplyPlan, pathname: string): string {
 }
 
 async function readPlanFile(pathname: string): Promise<SecretsApplyPlan> {
-  // Apply consumes a generated plan shape, not arbitrary JSON.
   const [fsModule, { readFileDescriptorBounded }, { isSecretsApplyPlan }] = await Promise.all([
     import("node:fs"),
     import("../infra/boundary-file-read.js"),
     import("../secrets/plan.js"),
   ]);
   const fsConstants = fsModule.constants as typeof fsModule.constants & { O_NONBLOCK?: number };
-  // Non-blocking open lets descriptor stat reject special files without a FIFO stalling first.
   const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
   const file = await fsModule.promises.open(pathname, openFlags).catch((err: unknown) => {
     if (hasErrnoCode(err, "ENOENT")) {
@@ -275,7 +273,6 @@ export function registerSecretsCli(program: Command): void {
               }
             }
             if (shouldApply) {
-              // Interactive apply needs the same one-way migration warning as --apply.
               if (!opts.yes && !opts.json) {
                 const { confirm } = await import("@clack/prompts");
                 const confirmed = await confirm({
@@ -346,8 +343,6 @@ export function registerSecretsCli(program: Command): void {
             });
           },
           (err) => {
-            // The missing-plan wrapper already carries a user-facing message. Keep its
-            // ENOENT cause available to diagnostics without rendering the raw filesystem error.
             const message =
               err instanceof SecretsPlanFileNotFoundError ? err.message : formatErrorMessage(err);
             defaultRuntime.error(

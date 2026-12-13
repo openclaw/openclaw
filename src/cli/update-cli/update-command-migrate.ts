@@ -56,7 +56,6 @@ import { withUpdateFinishDatabaseEngines } from "./update-command-database-engin
 const ReceiptSchema = z.object({
   schemaVersion: z.literal(1),
   runId: z.string().uuid(),
-  // Receipts written before this field remain on disk and must stay finishable.
   startedAtMs: z.number().int().nonnegative().optional(),
   stateDir: z.string(),
   configPath: z.string(),
@@ -153,7 +152,6 @@ async function readConfigIdentity(configPath: string): Promise<Receipt["configId
     : null;
 }
 
-/** The external supervisor owns drain/start; the candidate owns backup and schema repair. */
 export async function updateMigrateCommand(
   backupRoot: string,
   options: { fullIntegrityCheck?: boolean } = {},
@@ -172,7 +170,6 @@ export async function updateMigrateCommand(
     );
   }
   const env = process.env;
-  // Validate Doctor's projection without retiring config before its state is backed up.
   const source = await measure("config-admission", () =>
     withArtifactPreservingStateReads(() =>
       captureTargetDatabaseSchemaContext(env, {
@@ -219,8 +216,6 @@ export async function updateMigrateCommand(
           config: source.config,
           env,
           stopped: true,
-          // Parity with the native update path: server recovery captures keep
-          // non-state PostgreSQL stores on the database instead of local exports.
           postgresSchemaCaptures: source.config.database?.postgres?.recoveryCaptures === "server",
         }),
       );
@@ -269,15 +264,12 @@ export async function updateMigrateCommand(
   } finally {
     await lock.release();
   }
-  // Update mode reuses this capture instead of creating a second standalone Doctor archive.
-  // The supervisor retains service ownership and its admission fence through verification.
   const doctorEnv = {
     OPENCLAW_SERVICE_REPAIR_POLICY: "external",
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: "1",
     OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",
     OPENCLAW_UPDATE_PARENT_RUNS_POST_ACTIVATION_INSPECTIONS: "reported-checks",
-    // Native migration owns the in-process receipt, not an inherited parent IPC file.
     [UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]: "",
   };
   const previous = Object.fromEntries(Object.keys(doctorEnv).map((key) => [key, env[key]]));
@@ -343,7 +335,6 @@ export async function updateMigrateCommand(
   });
 }
 
-/** Rollback of a stopped, still-fenced candidate may discard its startup bookkeeping. */
 export async function updateRestoreCommand(backupRoot: string): Promise<void> {
   const { file, receipt } = await readReceipt(backupRoot);
   if (receipt.status === "finished") {
@@ -357,8 +348,6 @@ export async function updateRestoreCommand(backupRoot: string): Promise<void> {
         env: process.env,
         assertCurrent: () => {},
         onJournalReconciliationFailures: (failures) => {
-          // Recoverable: databases are restored either way. Report separately from
-          // state restoration on stderr so the supervised updater log keeps it.
           for (const failure of failures) {
             console.error(
               `[update] journal policy re-establishment failed (recoverable; while no process holds the files run PRAGMA journal_mode=WAL): ${failure}`,
@@ -390,7 +379,6 @@ export async function updateRestoreCommand(backupRoot: string): Promise<void> {
           const configPath = config.pathSnapshot.targetPath;
           const current = await readUpdateConfigSnapshot(configPath);
           assertCurrent();
-          // Unchanged includes may be readable but intentionally not writable by the runtime.
           if (current.raw === config.raw) {
             continue;
           }
@@ -421,7 +409,6 @@ export async function updateRestoreCommand(backupRoot: string): Promise<void> {
             }
             (receipt.configDisplacementHashes ??= {})[target] = current.hash;
             await saveReceipt(file, receipt);
-            // Keep the selected config readable until its original is atomically restored.
             const staged = `${target}.pending-${randomUUID()}`;
             try {
               await writeTextAtomic(staged, current.raw, {
@@ -482,7 +469,6 @@ export async function updateRestoreCommand(backupRoot: string): Promise<void> {
   defaultRuntime.writeJson({ status: receipt.status, receipt: file, databases: receipt.databases });
 }
 
-/** The supervisor calls this only after accepting the candidate and retiring its rollback journal. */
 export async function updateFinishCommand(backupRoot: string): Promise<void> {
   const { file, receipt } = await readReceipt(backupRoot);
   if (receipt.status !== "migrated" && receipt.status !== "finished") {
@@ -496,7 +482,6 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
     const exportDirectories = receipt.backup.databases.flatMap((entry) =>
       entry.exportDirectory ? [entry.exportDirectory] : [],
     );
-    // A finished receipt can be retried after its backup was already removed.
     if (
       exportDirectories.length > 0 &&
       (await fs.stat(receipt.backup.directory).catch(ignoreMissingPath))
@@ -516,9 +501,6 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
     );
   }
   const cleanupDiagnostics: string[] = [];
-  // Cleanup retires rollback originals only after a later update succeeds. Starting the
-  // run at migration keeps originals from this update's own Doctor run protected; a
-  // receipt without its start time cannot prove that ordering and is not recorded.
   const { startedAtMs } = receipt;
   if (startedAtMs !== undefined) {
     let historyRecorded = false;
@@ -597,7 +579,6 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
           });
           const inspection = result.steps.at(-1)!;
           const complete = inspection.deferredInspectionCheckIds?.length === 0;
-          // Replace earlier retry warnings while preserving bounded lint findings in status.
           const diagnostics = new Map(
             recorded.steps
               .filter((step) => step.step.startsWith(`warning:${inspection.name}`))
@@ -610,7 +591,6 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
               diagnostics.set(step.step, step.detail);
             }
           }
-          // Retire the pending warning last, after the findings are durable.
           const settledWarning = diagnostics.get(pendingStep)!;
           diagnostics.delete(pendingStep);
           diagnostics.set(pendingStep, settledWarning);

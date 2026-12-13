@@ -74,8 +74,6 @@ function ensureMemoryHostDir(dir: string): string {
 
 export { ensureMemoryHostDir as ensureDir };
 
-// File discovery skips non-regular entries. Keep the same rule when a listed
-// file changes before its index entry is built, or one path can abort the sync.
 async function statEnumerableMemoryFile(absPath: string): Promise<fsSync.Stats | null> {
   try {
     const stat = await fs.lstat(absPath);
@@ -100,20 +98,17 @@ function expandHomePath(value: string): string {
 
 type NormalizedExtraMemoryPath = { path: string; pattern?: string; evergreen?: true };
 
-// One glob contract for every configured memory pattern; runtime globbers (Bun.Glob) differ.
 const memoryGlobOptions: MinimatchOptions = {
   dot: false,
   nonegate: true,
   nocomment: true,
   windowsPathsNoEscape: true,
   optimizationLevel: 2,
-  // Configured globs use slash-separated relative paths on every host.
   platform: "linux",
   nocase: process.platform === "win32" || process.platform === "darwin",
   nocaseMagicOnly: true,
 };
 
-// Parsed patterns live only as long as their configured scan/read entry.
 const extraMemoryPathMatchers = new WeakMap<
   NormalizedExtraMemoryPath,
   { file: Minimatch; directories?: Minimatch[] }
@@ -174,7 +169,6 @@ export function matchesExtraMemoryPathEntry(
       const parentCount = segments.at(-1) === "**" ? segments.length : segments.length - 1;
       matchers = {
         file: new Minimatch(entry.pattern, memoryGlobOptions),
-        // Prefix matches preserve dot rules; partial matches can enter hidden directories.
         directories: conservative
           ? undefined
           : Array.from(
@@ -194,10 +188,6 @@ export function matchesExtraMemoryPathEntry(
   }
 }
 
-/**
- * Workspace paths kept out of memory search: dreaming's generated phase reports, then configured
- * exclusions. Matches workspace-relative paths only; outside extra roots are not governed here.
- */
 export function shouldSkipMemorySearchPath(params: {
   workspaceDir: string;
   absPath: string;
@@ -208,7 +198,6 @@ export function shouldSkipMemorySearchPath(params: {
     return false;
   }
   const normalized = relative.replaceAll(path.sep, "/");
-  // Dreaming writes these reports from indexed memory; indexing them lets them outrank their sources.
   if (normalized === "memory/dreaming" || normalized.startsWith("memory/dreaming/")) {
     return true;
   }
@@ -222,7 +211,6 @@ export function shouldSkipMemorySearchPath(params: {
   }
   return matchers.some(
     (matcher) =>
-      // "dir/**" does not match "dir"; match the directory so scans and watchers prune it.
       (matcher.pattern.endsWith("/**") && normalized === matcher.pattern.slice(0, -3)) ||
       matcher.match(normalized),
   );
@@ -317,7 +305,6 @@ async function collectMemoryFilesFromDir(
   }
   // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private path array.
   const paths = scan.entries.map((entry) => entry.path).sort();
-  // One directory can contain more paths than a single function call accepts.
   for (const file of paths) {
     files.push(file);
   }
@@ -328,7 +315,6 @@ export async function listMemoryFiles(
   extraPaths?: MemoryExtraPath[],
   multimodal?: MemoryMultimodalSettings,
   onSkippedSymlinkRoot?: (root: string) => void,
-  // False disables search-only exclusions for maintenance, not filesystem safeguards.
   excludePaths?: readonly string[] | false,
 ): Promise<string[]> {
   const result: string[] = [];
@@ -356,7 +342,6 @@ export async function listMemoryFiles(
   try {
     const dirStat = await scanMemorySource(memoryDir, () => fs.lstat(memoryDir));
     if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
-      // Default memory roots stay Markdown-only; multimodal discovery is an extraPaths opt-in.
       await collectMemoryFilesFromDir(memoryDir, result, undefined, shouldSkipWorkspaceMemoryPath);
     }
   } catch (error) {
@@ -407,7 +392,6 @@ export async function listMemoryFiles(
   if (result.length <= 1) {
     return result;
   }
-  // Bound filesystem pressure; deduplicate in discovery order, not completion order.
   const canonicalPaths = await runWithConcurrency(
     result.map((entry) => () => fs.realpath(entry).catch(() => entry)),
     4,
@@ -433,7 +417,6 @@ async function readIndexingFile(params: Parameters<typeof readRegularFile>[0], l
       return null;
     }
     if (error instanceof FsSafeError && error.code === "path-mismatch") {
-      // Deletion after open is also a path mismatch. Existing replacements must still fail.
       const missing = await fs.lstat(params.filePath).then(() => false, isFileMissingError);
       if (missing) {
         return null;
@@ -468,7 +451,6 @@ export async function buildFileEntry(
   if (!read) {
     return null;
   }
-  // An editor can replace the admitted path before the guarded read opens it.
   const { buffer, stat } = read;
   if (modality) {
     const mimeType = await detectMime({ buffer: buffer.subarray(0, 512), filePath: absPath });
@@ -503,7 +485,6 @@ export async function buildFileEntry(
     absPath,
     mtimeMs: stat.mtimeMs,
     size: stat.size,
-    // Existing indexes hash replacement characters for malformed UTF-8.
     hash: sha256Hex(isUtf8(buffer) ? buffer : buffer.toString("utf-8")),
     kind: "markdown",
   };

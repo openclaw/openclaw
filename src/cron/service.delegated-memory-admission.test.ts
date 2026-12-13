@@ -59,7 +59,6 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
       controllers.set(`${leaf}/memory.current`, String(GiB));
       await scheduler.wake(state);
       expect(await running()).toHaveLength(9);
-      // This membership is outside the delegated view, so its free capacity is unknown.
       controllers.set("/proc/self/cgroup", "0::/elsewhere");
       native.mockReturnValue(3 * GiB);
       await scheduler.wake(state);

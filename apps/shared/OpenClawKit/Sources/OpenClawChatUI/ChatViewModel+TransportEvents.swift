@@ -45,10 +45,9 @@ extension OpenClawChatViewModel {
             self.observeActivityChildChange(change)
             return self.handleSessionsChangedEvent(change)
         case let .sessionObserver(digest):
-            self.sessions = ChatSessionSidebarModel.applying(
-                observerDigest: digest,
-                to: self.sessions,
-                activeAgentId: self.currentSessionSnapshot().deliveryAgentID)
+            self.projectSessionRow(key: digest.sessionkey) { rows, agentID in
+                ChatSessionSidebarModel.applying(observerDigest: digest, to: rows, activeAgentId: agentID)
+            }
         case let .chat(chat):
             return self.handleChatEvent(chat)
         case let .sessionMessage(message):
@@ -167,17 +166,49 @@ extension OpenClawChatViewModel {
         _ = await (models, questions, swarm)
     }
 
+    @discardableResult
+    private func projectSessionChange(_ change: OpenClawChatSessionsChangedEvent) -> Bool {
+        self.projectSessionRow(key: change.sessionKey ?? change.session?.key) { rows, agentID in
+            ChatSessionSidebarModel.applying(sessionChange: change, to: rows, activeAgentId: agentID)
+        }
+    }
+
+    @discardableResult
+    private func projectSessionRow(
+        key: String?,
+        apply: ([OpenClawChatSessionEntry], String?) -> [OpenClawChatSessionEntry]?) -> Bool
+    {
+        let agentID = self.currentSessionSnapshot().deliveryAgentID
+        // A global observer can need cleanup even when a different row received the event.
+        guard self.sidebarData == nil, let key, let positions = self.sessionRosterIndex?.exact,
+              positions["global"] == nil, let index = positions[key]
+        else {
+            guard let rows = apply(self.sessions, agentID) else { return false }
+            self.sessions = rows
+            return true
+        }
+
+        let current = self.legacySessions[index]
+        guard let next = apply([current], agentID)?.first else { return false }
+        if next != current {
+            self.legacySessions[index] = next
+            if next.key != current.key || next.agentId != current.agentId {
+                self.sessionRosterIndex = nil
+            }
+        }
+        // Even an unchanged row can confirm that a previously live run has ended.
+        self.syncContextUsageFraction()
+        self.syncActiveSessionMetadata()
+        return true
+    }
+
     func applySessionChangeProjection(
         _ change: OpenClawChatSessionsChangedEvent,
         ownedSwarmActivityNote: Bool)
     {
-        let projectedSessions = ChatSessionSidebarModel.applying(
-            sessionChange: change,
-            to: self.sessions,
-            activeAgentId: self.currentSessionSnapshot().deliveryAgentID)
-        if let projectedSessions {
-            self.sessions = projectedSessions
-        } else if !ownedSwarmActivityNote, change.reason != "patch", change.reason != "command-metadata" {
+        if !self.projectSessionChange(change), !ownedSwarmActivityNote, change.reason != "patch",
+           change.reason != "command-metadata"
+        {
             let context = self.currentSessionSnapshot()
             Task { await self.fetchSessions(limit: 50, sessionSnapshot: context) }
         }
@@ -306,13 +337,7 @@ extension OpenClawChatViewModel {
         if change.session != nil {
             mergedSnapshot = self.mergeLifecycleSessionSnapshot(change, phase: phase, runID: runID)
         } else {
-            if let projected = ChatSessionSidebarModel.applying(
-                sessionChange: change,
-                to: self.sessions,
-                activeAgentId: self.currentSessionSnapshot().deliveryAgentID)
-            {
-                self.sessions = projected
-            }
+            self.projectSessionChange(change)
             mergedSnapshot = false
         }
 
@@ -512,13 +537,7 @@ extension OpenClawChatViewModel {
                 hasActiveRun: payload.hasActiveRun,
                 activeRunIds: payload.activeRunIds,
                 activeRunIdsPresent: payload.activeRunIdsPresent)
-            if let projected = ChatSessionSidebarModel.applying(
-                sessionChange: change,
-                to: self.sessions,
-                activeAgentId: self.currentSessionSnapshot().deliveryAgentID)
-            {
-                self.sessions = projected
-            }
+            self.projectSessionChange(change)
             if payload.activeRunIdsPresent {
                 self.updateActiveSessionRunIDs(payload.activeRunIds ?? [])
             }
@@ -602,10 +621,9 @@ extension OpenClawChatViewModel {
         if chat.state == "delta", let runID = explicitRunID {
             guard self.pendingRuns.isEmpty || self.pendingRuns.contains(runID) else { return nil }
             self.invalidateRunSnapshots()
-            self.adoptRun(
-                runId: runID,
-                bufferedText: OpenClawChatEventText.assistantText(from: chat) ?? "")
-            if let text = OpenClawChatEventText.assistantText(from: chat), !text.isEmpty {
+            let text = OpenClawChatEventText.assistantText(from: chat) ?? ""
+            self.adoptRun(runId: runID, bufferedText: text)
+            if !text.isEmpty {
                 self.reconcileRunStartup(ChatRunStartup(runID: runID, state: .answering, seq: nil))
             }
             return nil
@@ -859,7 +877,7 @@ extension OpenClawChatViewModel {
         switch evt.stream {
         case "assistant":
             if let text = evt.data["text"]?.value as? String {
-                self.liveRunStateByRunID[evt.runId, default: ChatLiveRunState()].hasAgentAssistantText = true
+                self.recordAgentAssistantText(for: evt.runId)
                 self.updateActiveSessionRunWithoutChatSnapshot(false)
                 if evt.data["itemId"]?.value as? String == "cli-assistant:\(evt.runId)" {
                     self.updateCLIAssistantText(text, runID: evt.runId)

@@ -108,8 +108,6 @@ export async function changeFallbacksCommand(
         cfg: runtimeConfig,
         entries: getFallbacks(runtimeConfig, params.key),
       }).map((ref) => (ref ? modelKey(ref.provider, ref.model) : undefined));
-      // Compare effective refs, but filter their source positions so unrelated
-      // placeholders and source-authored values survive the config write.
       const fallbacks =
         params.action === "add"
           ? existingKeys.includes(targetKey)

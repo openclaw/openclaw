@@ -21,7 +21,6 @@ const PortalSummaryMetadataFields = {
   path: Type.Optional(Type.String({ pattern: "^/" })),
   description: Type.Optional(Type.String()),
   origin: Type.Optional(Type.String()),
-  /** Present when `gateway.portals.permanent` declares this portal; `name` is its config key. */
   permanent: Type.Optional(
     closedObject({ name: NonEmptyString, icon: Type.Optional(NonEmptyString) }),
   ),
@@ -38,7 +37,6 @@ export const PortalSummarySchema = closedObject({
 const PortalEnvironmentFields = { environmentId: Type.Optional(NonEmptyString) };
 
 export const PortalListParamsSchema = closedObject({ ...PortalEnvironmentFields });
-/** A config-declared portal an operator closed; `portal.open` with its port reopens it. */
 export const ClosedPermanentPortalSchema = closedObject({
   name: NonEmptyString,
   title: NonEmptyString,
@@ -49,7 +47,6 @@ export const ClosedPermanentPortalSchema = closedObject({
 
 export const PortalListResultSchema = closedObject({
   portals: Type.Array(PortalSummarySchema),
-  /** Gateway portals only: permanent portals closed since the Gateway started. */
   closedPermanent: Type.Optional(Type.Array(ClosedPermanentPortalSchema)),
 });
 

@@ -173,7 +173,6 @@ it.each(["cancelled", "request-changed"] as const)(
       if (change === "cancelled") {
         await expect(pending).resolves.toEqual({ status: "skipped", reason: "aborted" });
       } else {
-        // Caller refusal keeps precedence over a concurrent physical-store retirement.
         await expect(pending).rejects.toBe(requestFailure);
       }
       expect(reads).toBe(2);

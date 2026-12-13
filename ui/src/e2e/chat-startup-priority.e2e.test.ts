@@ -223,4 +223,26 @@ suite.define(() => {
       await settleStartup(page, gateway);
     });
   });
+
+  it("loads existing unread replies for inactive chips after the selected transcript", async () => {
+    await withPendingChat(async (page, gateway) => {
+      await expectBulkReadsHeld(gateway);
+      await settleStartup(page, gateway);
+      const chipQuery = { source: "agent-roster" };
+      const request = await gateway.waitForRequest("sessions.list", { match: chipQuery });
+      expect(request.params).not.toHaveProperty("includeLastMessage");
+      await gateway.resolveDeferred(
+        "sessions.list",
+        {
+          ts: 3,
+          defaults: { model: null, modelProvider: null, contextTokens: null },
+          sessions: [{ ...ownedSession("agent:main:main", "Unread Home", 2), unread: true }],
+        },
+        { match: chipQuery },
+      );
+      await page.locator(".sidebar-agent-card__menu-unread").waitFor();
+      await expectBulkReadsReleased(gateway);
+      expect(await gateway.getRequests("sessions.list", chipQuery)).toHaveLength(1);
+    });
+  });
 });
