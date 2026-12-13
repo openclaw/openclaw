@@ -2966,6 +2966,166 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
+    "survives full real-writer lifecycle (bracket-only empty display -> suppressCompletionDelivery -> disable -> restart -> real registry resume -> re-enable -> resolve once) and retains unavailable disabled empty runs",
+    { timeout: 45_000 },
+    async () => {
+      const task = "QR-E2E-EMPTY-DISABLE-LIFECYCLE";
+      const rawBracketReply = `[[CONTINUE_DELEGATE: ${task}]]`;
+      const projected = prepareTerminalAssistantReply({
+        content: [{ type: "text", text: rawBracketReply }],
+        stopReason: "stop",
+      });
+      expect(projected.terminalReply).toEqual({ disposition: "empty" });
+
+      const run = await spawnRun();
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      await writeRealRunTranscript(run, runEndedAt, [rawBracketReply]);
+      gatewayState.waitResults.set(run.runId, {
+        status: "ok",
+        startedAt: run.startedAt,
+        endedAt: runEndedAt,
+      });
+      // Fail attempt 1 custody commit + A1 marker write so the run is left genuinely UNMARKED
+      // with the real writer's untouched suppressCompletionDelivery=true and presence=undefined.
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
+      markerCommitFault.runId = run.runId;
+      markerCommitFault.mode = "outcome-unknown-before";
+      custodyFault.onTrigger = () => {
+        markerCommitFault.armed = true;
+      };
+      emitAgentEvent({
+        runId: run.runId,
+        stream: "lifecycle",
+        sessionKey: run.childSessionKey,
+        data: {
+          phase: "end",
+          startedAt: run.startedAt,
+          endedAt: runEndedAt,
+          terminalReply: projected.terminalReply,
+        },
+      });
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await waitFor(() => markerCommitFault.armed === false, 10_000);
+      await settle(200);
+
+      // Disable continuation BEFORE restart + real registry/cleanup/resume path.
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: false }));
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      await closeOpenClawAgentDatabasesForTestAsync();
+      await closeOpenClawStateDatabaseAsync();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
+      const restored = getSubagentRunByRunId(run.runId)!;
+      // Untouched real-writer row: unmarked, presence unknown, suppressCompletionDelivery=true.
+      expect(restored.continuationElectionPending).toBeUndefined();
+      expect(restored.continuationBracketPresence).toBeUndefined();
+      expect(restored.suppressCompletionDelivery).toBe(true);
+      expect(restored.cleanupCompletedAt).toBeUndefined();
+
+      // Cold-start selection must discover the unmarked uncleaned run even while disabled.
+      expect(
+        selectPendingRequesterCompletionRuns(
+          rootRequester.sessionKey,
+          rootRequester.agentId,
+          false,
+        ).some((candidate) => candidate.runId === run.runId),
+      ).toBe(true);
+
+      // Drive the REAL registry resume -> startSubagentAnnounceCleanupFlow path while disabled.
+      subagentRuns.bindCompletionAuthority(restored, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(run.runId);
+      await waitFor(
+        () => getSubagentRunByRunId(run.runId)?.continuationElectionPending === true,
+        10_000,
+      );
+      await settle(200);
+      // Must NOT have retired/completed cleanup while unresolved and disabled.
+      expect(getSubagentRunByRunId(run.runId)?.cleanupCompletedAt).toBeUndefined();
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+
+      // Re-enable continuation -> automatic registry retry resolves the election ONCE.
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: true }));
+      await waitFor(
+        async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
+        20_000,
+      );
+      await settle(200);
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+
+      // Outside wake: unmarked disabled empty run with UNAVAILABLE transcript must retain custody.
+      const unavailEmpty = await spawnRun();
+      const unavailEmptyEndedAt = await markRunEnd();
+      const unavailEmptyEntry = getSubagentRunByRunId(unavailEmpty.runId)!;
+      subagentRuns.set(unavailEmpty.runId, {
+        ...unavailEmptyEntry,
+        continuationBracketPresence: undefined,
+        continuationElectionPending: undefined,
+        execution: {
+          ...unavailEmptyEntry.execution,
+          status: "terminal",
+          endedAt: unavailEmptyEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: null,
+          terminalReply: { disposition: "empty" },
+        },
+      });
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: false }));
+      let unavailEmptyMarked = 0;
+      const unavailEmptyOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: unavailEmpty.childSessionKey,
+        childAgentId: unavailEmpty.childAgentId,
+        childRunId: unavailEmpty.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: unavailEmpty.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: unavailEmptyEndedAt,
+        outcome: { status: "ok" },
+        suppressRequesterPost: true,
+        terminalReply: { disposition: "empty" },
+        onContinuationElectionUnresolved: () => {
+          unavailEmptyMarked += 1;
+        },
+      });
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: true }));
+      expect(unavailEmptyOutcome).toBe("election_unresolved");
+      expect(unavailEmptyMarked).toBe(1);
+      expect(coordinatorTracker.callsByRunId.get(unavailEmpty.runId) ?? 0).toBe(0);
+    },
+  );
+
+  it(
     "refuses to record absent from silent/empty display disposition when raw parts hide a delegate bracket, survives restart and real pre-wake path, flags unresolved agentId unavailable, and clears presence on steer replacement",
     { timeout: 35_000 },
     async () => {

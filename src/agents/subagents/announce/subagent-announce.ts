@@ -116,6 +116,7 @@ async function runSubagentAnnounceFlowBound(
   const bracketCheckNeeded = () =>
     Boolean(params.hasPendingContinuationElection) ||
     initialChildRun?.continuationBracketPresence === "present" ||
+    initialChildRun?.cleanupCompletedAt === undefined ||
     getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
@@ -351,12 +352,7 @@ async function runSubagentAnnounceFlowBound(
     ) => {
       const candidateOwnResult = prepared.ownResult;
       const candidateText = prepared.reply;
-      if (
-        (cfg.agents?.defaults?.continuation?.enabled === true ||
-          params.hasPendingContinuationElection ||
-          initialChildRun?.continuationBracketPresence === "present") &&
-        candidateOwnResult?.authoritativeSourceUnavailable
-      ) {
+      if (candidateOwnResult?.authoritativeSourceUnavailable) {
         shouldDeleteChildSession = false;
         await params.onContinuationElectionUnresolved?.();
         return { kind: "unavailable" as const };
