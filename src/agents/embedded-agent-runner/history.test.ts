@@ -24,6 +24,7 @@ const config = {
   channels: {
     "z.ai": { historyLimit: 17 },
     discord: { dmHistoryLimit: 10 },
+    slack: { dmHistoryLimit: 3, dms: { u123: { historyLimit: 1 } } },
     telegram: {
       historyLimit: 8,
       dmHistoryLimit: 4,
@@ -35,6 +36,7 @@ const config = {
         "direct:peer": { historyLimit: 31 },
         peer: { historyLimit: 32 },
         "user:thread:abc": { historyLimit: 9 },
+        "123:topic:1.2": { historyLimit: 7 },
       },
       accounts: {
         work: account,
@@ -81,6 +83,15 @@ describe("getHistoryLimitFromSessionKey", () => {
     ["unknown:dm:123", undefined],
     ["discord:channel:123", undefined],
     ["agent:main:main", undefined],
+    ["agent:main:slack:direct:u123:thread:1778110574.653649", 1],
+    ["agent:main:slack:direct:u123:thread:1778110574.653649", 1, { peerId: "U123" }],
+    ["agent:main:slack:direct:u123:thread:1778110574.", 3],
+    ["agent:main:slack:direct:u123:thread:.653649", 3],
+    ["agent:main:slack:direct:u123:thread:abc.123", 3],
+    ["agent:main:slack:direct:u123:thread:1.2.3", 3],
+    ["agent:main:slack:direct:u123:thread:1.2:extra", 3],
+    ["agent:main:slack:direct:u123:topic:1.2", 3],
+    ["agent:main:telegram:direct:123:topic:1.2", 7],
     ["telegram:dm:other", 4],
     ["agent:main:telegram:dm:other", 4],
     ["telegram:direct:other", 4],
@@ -179,6 +190,32 @@ describe("getHistoryLimitFromSessionKey", () => {
       expectLimit(key, 12, { peerId: "changed" }, cfg);
     },
   );
+
+  it("preserves a route-less Slack canonical identity ending in a decimal thread suffix", () => {
+    const cfg: OpenClawConfig = {
+      session: { identityLinks: { "alice:thread:1.2": ["slack:U123"] } },
+      channels: {
+        slack: {
+          dmHistoryLimit: 3,
+          dms: { alice: { historyLimit: 99 }, "alice:thread:1.2": { historyLimit: 7 } },
+        },
+      },
+    };
+    const key = buildAgentPeerSessionKey({
+      agentId: "main",
+      channel: "slack",
+      peerKind: "direct",
+      peerId: "U123",
+      dmScope: "per-channel-peer",
+      identityLinks: cfg.session?.identityLinks,
+    });
+    expectLimit(key, 7, undefined, cfg);
+    expectLimit(`${key}:thread:1778110574.653649`, 7, undefined, cfg);
+    expectLimit(key, 3, undefined, {
+      ...cfg,
+      channels: { slack: { dmHistoryLimit: 3, dms: { alice: { historyLimit: 99 } } } },
+    });
+  });
 
   it.each(["work-team", "Work Team", "WORK TEAM"])(
     "matches the operator-written account key for %s",
