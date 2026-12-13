@@ -24,7 +24,7 @@ import {
   isOpenClawSystemUpdateMessage,
   orderSystemUpdateMessages,
   resolvePendingRuntimeContextReplay,
-  type CurrentInboundPromptContext,
+  type SteeringInboundContext,
 } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { stripFrontmatter } from "../utils/frontmatter.js";
@@ -426,7 +426,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     imageOrder?: PromptImageOrderEntry[],
     queueIdentity?: string,
     canInject?: () => boolean,
-    currentInboundContext?: CurrentInboundPromptContext,
+    currentInboundContext?: SteeringInboundContext,
     prepareInjection?: () => Promise<void>,
     onAccepted?: () => void,
   ): Promise<void> {
@@ -446,7 +446,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         media,
         imageOrder,
         queueIdentity,
-        currentInboundContext,
       );
       let notify: (() => void) | undefined;
       let failure: { error: unknown } | undefined;
@@ -455,6 +454,10 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           if (canInject && !canInject()) {
             throw new MessageInjectionClosedError();
           }
+          attachSteeringRuntimeContext(
+            message,
+            currentInboundContext?.consumeForSubmission?.() ?? currentInboundContext,
+          );
           notify = this.queueSteer(message, expandedText);
           onAccepted?.();
         });
@@ -497,7 +500,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     media?: MediaFact[],
     imageOrder?: PromptImageOrderEntry[],
     queueIdentity?: string,
-    currentInboundContext?: CurrentInboundPromptContext,
   ): AgentMessage {
     const runtimeMessage = this.createUserMessage(
       annotateInterSessionPromptText(text, transcriptContext?.message.provenance),
@@ -507,7 +509,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     const promptMessage = media?.length
       ? attachRuntimePromptMediaFacts(runtimeMessage, media, imageOrder)
       : runtimeMessage;
-    attachSteeringRuntimeContext(promptMessage, currentInboundContext);
     setSteeringMessageIdentity(promptMessage, queueIdentity);
     return transcriptContext
       ? attachRuntimeUserTurnTranscriptContext(promptMessage, transcriptContext)

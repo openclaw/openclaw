@@ -1,5 +1,6 @@
 import {
   MessageInjectionAcceptedUnconfirmedError,
+  MessageInjectionTargetUnavailableError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
@@ -17,11 +18,24 @@ import type {
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
+import {
+  projectRuntimeContextFragments,
+  type CurrentInboundPromptContext,
+} from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import type { PreparedCliRunContext } from "./types.js";
+
+function projectContext(context: CurrentInboundPromptContext): CliBackendPromptContext {
+  return {
+    prependContext: labelRuntimeContextText(
+      projectRuntimeContextFragments(
+        context.fragments ?? [{ kind: "conversation-data", text: context.text }],
+      ),
+    ),
+  };
+}
 
 export function createSteeredCliMessageInjection(params: {
   getInjection: () => CliBackendMessageInjection | undefined;
@@ -64,17 +78,10 @@ export function createSteeredCliMessageInjection(params: {
           })
         : [];
       const inbound = options?.currentInboundContext;
-      const context = inbound?.consumeForSubmission?.() ?? inbound;
+      const draft =
+        inbound && (gate || !inbound.consumeForSubmission) ? projectContext(inbound) : undefined;
       let steeredText = text;
-      let promptContext: CliBackendPromptContext | undefined = context
-        ? {
-            prependContext: labelRuntimeContextText(
-              projectRuntimeContextFragments(
-                context.fragments ?? [{ kind: "conversation-data", text: context.text }],
-              ),
-            ),
-          }
-        : undefined;
+      let promptContext = draft;
       if (gate) {
         const request = await gate(
           toCliModelRequestPayload(steeredText, promptContext),
@@ -83,6 +90,13 @@ export function createSteeredCliMessageInjection(params: {
         steeredText = request.prompt;
         promptContext = readCliPromptContext(request);
       }
+      const nativeOptions = {
+        ...(isHostGeneratedInputProvenance(message?.provenance)
+          ? { promptOrigin: "host" as const }
+          : {}),
+        ...(promptContext ? { promptContext } : {}),
+        ...(images.length > 0 ? { images } : {}),
+      };
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -90,6 +104,18 @@ export function createSteeredCliMessageInjection(params: {
           try {
             await withMessageInjectionAdmission(prepareCurrent, () => {
               assertInjectionCurrent();
+              if (inbound?.consumeForSubmission) {
+                const current = projectContext(inbound.consumeForSubmission());
+                if (gate && current.prependContext !== draft?.prependContext) {
+                  throw new MessageInjectionTargetUnavailableError(
+                    "Group history changed before CLI submission.",
+                    "turn_not_steerable",
+                  );
+                }
+                if (!gate) {
+                  nativeOptions.promptContext = current;
+                }
+              }
               submit();
               submitted = true;
               params.onInputSubmitted?.(
@@ -103,13 +129,7 @@ export function createSteeredCliMessageInjection(params: {
             throw cause;
           }
         },
-        {
-          ...(isHostGeneratedInputProvenance(message?.provenance)
-            ? { promptOrigin: "host" as const }
-            : {}),
-          ...(promptContext ? { promptContext } : {}),
-          ...(images.length > 0 ? { images } : {}),
-        },
+        nativeOptions,
       );
       accepted = true;
       options?.onQueueAccepted?.(true);
