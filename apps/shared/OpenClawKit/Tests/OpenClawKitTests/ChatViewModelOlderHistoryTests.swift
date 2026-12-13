@@ -476,6 +476,92 @@ struct ChatViewModelOlderHistoryTests {
         #expect(Self.texts(model) == ["one", "two"])
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `discarding a chat preserves an accepted correction for offline history`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        let cache = databases.store(gatewayID: "gateway")
+        let newest = historyPage([historyRow("latest", id: "m3", seq: 3)], olderCursor: "before-m3")
+        let original = [historyRow("old", id: "m1", seq: 1), historyRow("deleted", id: "m2", seq: 2)]
+        await cache.storeHistoryPage(
+            OpenClawChatViewModel.decodeMessages(original),
+            sessionKey: "main",
+            agentID: "alpha",
+            cursor: "before-m3",
+            depth: 0)
+        let outbox = ScriptedOutbox(base: cache)
+        await outbox.setRecoveryAvailable(false)
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard cursor != nil else { return newest }
+            return historyPage([AnyCodable([
+                "role": "assistant", "content": [["type": "text", "text": "corrected"]],
+                "idempotencyKey": "send-1", "__openclaw": ["id": "m1", "seq": 1],
+            ])])
+        })
+        let reader = OpenClawChatViewModel(
+            sessionKey: "main", transport: transport, activeAgentId: "alpha", transcriptCache: cache, outbox: outbox)
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        await outbox.holdNextLoad()
+        let load = Task { await reader.loadOlderHistory() }
+        await outbox.waitUntilSnapshotCaptured()
+        #expect(Self.texts(reader) == ["corrected", "latest"])
+        reader.detachTransport()
+        let other = OpenClawChatViewModel(
+            sessionKey: "main", transport: transport, activeAgentId: "beta", transcriptCache: cache)
+        other.inheritTranscriptPresentation(from: reader)
+        #expect(other.messages.isEmpty)
+        await outbox.releaseSnapshot()
+        #expect(await load.value)
+        await reader.pendingCacheWriteTask?.value
+        #expect(await cache.loadHistoryPage(sessionKey: "main", agentID: "beta", cursor: "before-m3") == nil)
+        other.detachTransport()
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let offline = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard cursor == nil else { throw URLError(.notConnectedToInternet) }
+            return newest
+        })
+        let returning = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: offline,
+            activeAgentId: "alpha",
+            transcriptCache: reopened.store(gatewayID: "gateway"))
+        defer { returning.detachTransport() }
+        try #require(await returning.refreshHistoryAfterRun().applied)
+        #expect(await returning.loadOlderHistory())
+        #expect(returning.olderHistoryLoadFailed)
+        #expect(Self.texts(returning) == ["corrected", "latest"])
+        await returning.pendingCacheWriteTask?.value
+    }
+
+    @Test @MainActor
+    func `discarding a chat cancels its older page request`() async throws {
+        let started = OlderHistoryGate()
+        let finish = OlderHistoryGate()
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard cursor != nil else {
+                return historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1")
+            }
+            await started.open()
+            await finish.wait()
+            #expect(Task.isCancelled)
+            return historyPage([historyRow("one", id: "m1", seq: 1)])
+        })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        try #require(await model.refreshHistoryAfterRun().applied)
+        let read = Task { await model.loadOlderHistory() }
+        await started.wait()
+
+        model.detachTransport()
+        await finish.open()
+
+        #expect(await !(read.value))
+        #expect(Self.texts(model) == ["two"])
+    }
+
     @Test @MainActor
     func `session switch drops an in-flight older page and clears the boundary`() async {
         let gate = OlderHistoryGate()
