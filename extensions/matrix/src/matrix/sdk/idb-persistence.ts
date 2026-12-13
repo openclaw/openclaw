@@ -390,8 +390,6 @@ export async function persistCryptoBeforeKeyUpload(params: {
   }
   const signal = init?.signal ?? (resource instanceof Request ? resource.signal : undefined);
   signal?.throwIfAborted();
-  // The server must never publish keys whose private account state can be
-  // lost before the periodic snapshot. A failed durable write denies I/O.
   await persistIdbToDisk({
     snapshotPath: params.snapshotPath,
     databasePrefix: params.databasePrefix,
