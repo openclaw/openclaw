@@ -1,5 +1,6 @@
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import type { ChannelThreadingToolContext } from "../../channels/plugins/types.core.js";
+import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import type { MessageToolOptions } from "./message-tool-execution.types.js";
 
 type CurrentChannel = Pick<
@@ -12,7 +13,7 @@ export function buildMessageToolThreadingContext(
   current: CurrentChannel,
   thread: Pick<ChannelThreadingToolContext, "currentThreadTs" | "replyToMode">,
   options: MessageToolOptions | undefined,
-): ChannelThreadingToolContext | undefined {
+): InternalChannelThreadingToolContext | undefined {
   if (
     !current.currentChannelId &&
     !current.currentChatType &&
@@ -30,6 +31,12 @@ export function buildMessageToolThreadingContext(
   return {
     currentChannelId: current.currentChannelId,
     currentChatType: current.currentChatType,
+    // Only the kind the host read from a header-bound target is unconfirmed; a session's own
+    // delivery kind replaces it for internal turns.
+    ...(options?.currentChatTypeUnconfirmed === true &&
+    current.currentChatType === options.currentChatType
+      ? { currentChatTypeUnconfirmed: true as const }
+      : {}),
     currentMessagingTarget: current.currentMessagingTarget,
     currentChannelProvider: current.currentChannelProvider,
     currentThreadTs: thread.currentThreadTs,

@@ -72,3 +72,86 @@ it.each([
     await expect(send).rejects.toThrow("confineChatTypes keeps group turns");
   }
 });
+
+// A header-bound call's kind is read from its target. Only a user target confirms it: a Slack
+// `D...` id is a DM that reads as a channel, and a Matrix DM room reads as a room. An unconfirmed
+// call is confined under any listed kind, and its refusal says why.
+it.each([
+  {
+    name: "a Slack DM bound by its conversation id",
+    channel: "slack",
+    agentTo: "D0123456789",
+    target: "channel:C0999999999",
+    confine: ["direct" as const],
+    reason: "could not be confirmed (its target reads as channel)",
+  },
+  {
+    name: "a Slack channel bound by its id",
+    channel: "slack",
+    agentTo: "channel:C0123456789",
+    target: "channel:C0999999999",
+    confine: ["direct" as const],
+    reason: "could not be confirmed (its target reads as channel)",
+  },
+  {
+    name: "a Slack DM bound by its user",
+    channel: "slack",
+    agentTo: "user:U0123456789",
+    target: "channel:C0999999999",
+    confine: ["channel" as const],
+  },
+  {
+    name: "a Matrix room bound by its room id",
+    channel: "matrix",
+    agentTo: "room:!dm:example.org",
+    target: "room:!other:example.org",
+    confine: ["direct" as const],
+    reason: "could not be confirmed (its target reads as channel)",
+  },
+])("judges a send from $name", async ({ channel, agentTo, target, confine, reason }) => {
+  const [{ slackPlugin }, { matrixPlugin }] = await Promise.all([
+    loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+      pluginId: "slack",
+      artifactBasename: "channel-plugin-api.ts",
+    }),
+    loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
+      pluginId: "matrix",
+      artifactBasename: "channel-plugin-api.ts",
+    }),
+  ]);
+  setActivePluginRegistry(
+    createTestRegistry([
+      { pluginId: "slack", plugin: slackPlugin, source: "test" },
+      { pluginId: "matrix", plugin: matrixPlugin, source: "test" },
+    ]),
+  );
+  const boundCfg: OpenClawConfig = {
+    plugins: { enabled: false },
+    channels: {
+      slack: { botToken: "xoxb-test", appToken: "xapp-test" },
+      matrix: {
+        homeserver: "https://matrix.example.org",
+        accessToken: "test",
+        userId: "@bot:example.org",
+      },
+    },
+    tools: { message: { crossContext: { confineChatTypes: confine } } },
+  };
+  setRuntimeConfigSnapshot(boundCfg);
+  const { tools } = await resolveGatewayScopedTools({
+    cfg: boundCfg,
+    sessionKey: "agent:main:main",
+    surface: "http",
+    senderIsOwner: true,
+    messageProvider: channel,
+    agentTo,
+  });
+  const send = tools
+    .find((tool) => tool.name === "message")
+    ?.execute("direct-1", { action: "send", channel, target, message: "probe", dryRun: true });
+  if (reason) {
+    await expect(send).rejects.toThrow(reason);
+  } else {
+    expect(JSON.stringify(await send)).toContain('"dryRun":true');
+  }
+});

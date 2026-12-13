@@ -216,6 +216,8 @@ export type OpenClawToolsOptions = {
   resolveCronCreatorToolAuthority?: CronToolOptions["resolveCreatorToolAuthority"];
   /** Trusted normalized conversation kind for the active inbound turn. */
   currentChatType?: ChatType;
+  /** `currentChatType` was read from a header-bound target and not confirmed by ingress. */
+  currentChatTypeUnconfirmed?: boolean;
   /** Fail closed instead of posting same-channel thread-originated replies at the root. */
   sameChannelThreadRequired?: boolean;
   pairedNodeComputerUse?: PreparedPairedComputerUse;

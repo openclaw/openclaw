@@ -391,9 +391,11 @@ export async function resolveGatewayScopedTools(
   const boundChannelId = params.currentChannelId ?? params.agentTo;
   // A direct invocation is bound to a conversation only by its hints. Report that
   // conversation's kind as outbound targets infer it, so chat-type confinement
-  // applies as it does to a turn from there.
+  // applies as it does to a turn from there. Only a target naming a user confirms
+  // its kind; any other reading can miss a DM addressed by its conversation id.
+  const headerBound = surface === "http" && Boolean(messageProvider && boundChannelId);
   const directInvocationChatType =
-    surface === "http" && messageProvider && boundChannelId
+    headerBound && messageProvider && boundChannelId
       ? inferChatTypeFromTarget({ channel: messageProvider, to: boundChannelId })
       : undefined;
   const delegatedExecPolicy = projectAgentToolsExecPolicy({
@@ -465,6 +467,9 @@ export async function resolveGatewayScopedTools(
     loopbackDeliveryThreadId: surface === "loopback" ? params.currentThreadTs : undefined,
     currentChannelId: boundChannelId,
     currentChatType: directInvocationChatType,
+    ...(headerBound && directInvocationChatType !== "direct"
+      ? { currentChatTypeUnconfirmed: true }
+      : {}),
     nativeChannelId: surface === "loopback" ? params.nativeChannelId : undefined,
     currentThreadTs: params.currentThreadTs ?? params.agentThreadId,
     replyToMode: params.replyToMode,

@@ -26,6 +26,8 @@ export type MessageToolOptions = {
   admitScheduledInvocation?: () => OpenClawConfig;
   currentChannelId?: string;
   currentChatType?: ChatType;
+  /** `currentChatType` was read from a header-bound target and not confirmed by ingress. */
+  currentChatTypeUnconfirmed?: boolean;
   currentMessagingTarget?: string;
   messageActionTurnCapability?: string;
   currentChannelProvider?: string;

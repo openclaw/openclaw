@@ -13,6 +13,7 @@ import type {
   ChannelMessageActionName,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
+import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
@@ -339,7 +340,7 @@ export function enforceCrossContextPolicy(params: {
   channel: ChannelId;
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
-  toolContext?: ChannelThreadingToolContext;
+  toolContext?: InternalChannelThreadingToolContext;
   cfg: OpenClawConfig;
   agentId?: string | null;
 }): void {
@@ -353,11 +354,20 @@ export function enforceCrossContextPolicy(params: {
   const currentProvider = params.toolContext?.currentChannelProvider;
   // Confinement keys on the host-reported conversation kind; turns without one are not confined.
   const chatType = params.toolContext?.currentChatType;
-  const confined =
-    chatType !== undefined && crossContext?.confineChatTypes?.includes(chatType) === true;
-  const confinedReason = confined
+  const confinedKinds = crossContext?.confineChatTypes ?? [];
+  const confinedByKind = chatType !== undefined && confinedKinds.includes(chatType);
+  // A header-bound call's kind read from its target can miss a DM addressed by its conversation
+  // id (Slack `D...`, a Matrix DM room), so it is confined under any listed kind.
+  const confinedUnconfirmed =
+    !confinedByKind &&
+    confinedKinds.length > 0 &&
+    params.toolContext?.currentChatTypeUnconfirmed === true;
+  const confined = confinedByKind || confinedUnconfirmed;
+  const confinedReason = confinedByKind
     ? ` tools.message.crossContext.confineChatTypes keeps ${chatType} turns in their current conversation.`
-    : "";
+    : confinedUnconfirmed
+      ? ` tools.message.crossContext.confineChatTypes confines this call because the kind of the conversation its headers bind could not be confirmed (its target reads as ${chatType ?? "unknown"}).`
+      : "";
   const allowWithinProvider = !confined && crossContext?.allowWithinProvider !== false;
   const allowAcrossProviders = !confined && crossContext?.allowAcrossProviders !== false;
 
