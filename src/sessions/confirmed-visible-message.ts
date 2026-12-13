@@ -25,7 +25,7 @@ import { resolveAgentRoute } from "../routing/resolve-route.js";
 import type { RoutePeer } from "../routing/resolve-route.js";
 import { normalizeAgentId, toAgentStoreSessionKey } from "../routing/session-key.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import { deliveryContextKey } from "../utils/delivery-context.shared.js";
+import { deliveryContextKey, hasDeliveryTargetFields } from "../utils/delivery-context.shared.js";
 import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
 import type { BackgroundSessionResultProvenance } from "./background-session-result.js";
 
@@ -63,14 +63,20 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   diagnostics,
 });
 
-// One plugin action is one visible send. When its handler already recorded the send
-// through core delivery (under the queue's own identity, which recovery reuses), the
-// action's receipt commit must not add a second row.
-const pluginActionScope = new AsyncLocalStorage<{ recorded: boolean }>();
+// One plugin action is one visible send by the action's turn. A handler's own core-delivery
+// send names that turn as its producer, and when it records the send (under the queue's own
+// identity, which recovery reuses), the action's receipt commit must not add a second row.
+const pluginActionScope = new AsyncLocalStorage<{
+  producer?: OutboundSessionContext;
+  recorded: boolean;
+}>();
 
-/** Runs a plugin action so its receipt commit can see sends core delivery already recorded. */
-export function runPluginActionHistoryScope<T>(run: () => Promise<T>): Promise<T> {
-  return pluginActionScope.run({ recorded: false }, run);
+/** Runs a plugin action so sends inside it record under the action's producing turn, once. */
+export function runPluginActionHistoryScope<T>(
+  producer: OutboundSessionContext | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  return pluginActionScope.run({ producer, recorded: false }, run);
 }
 
 /** True when a send inside the current plugin action was already added to history. */
@@ -86,17 +92,19 @@ export async function commitConfirmedVisibleMessage(
   if (params.stateDir !== undefined && resolveStateDir(process.env) !== params.stateDir) {
     return skipped("state root changed after the delivery began");
   }
-  const agentId = params.producer?.agentId ?? resolveDefaultAgentId(params.config);
+  const scope = pluginActionScope.getStore();
+  const producer = scope?.producer ?? params.producer;
+  const agentId = producer?.agentId ?? resolveDefaultAgentId(params.config);
   const storePath = resolveSessionStorePathCore(params.config.session?.store, { agentId });
   const toStoreKey = (requestKey: string) =>
     toAgentStoreSessionKey({ agentId, requestKey, mainKey: params.config.session?.mainKey });
-  const producerKey = params.producer?.key ? toStoreKey(params.producer.key) : undefined;
+  const producerKey = producer?.key ? toStoreKey(producer.key) : undefined;
 
   const resolved = await resolveConfirmedDestination({ params, agentId, storePath });
   if ("skip" in resolved) {
     return skipped(resolved.skip);
   }
-  const { destination, route } = resolved;
+  const { destination, route, bindOnlyIfMissing } = resolved;
   const destinationKey = toStoreKey(destination.sessionKey);
   if (producerKey === destinationKey) {
     return { ok: true };
@@ -114,7 +122,7 @@ export async function commitConfirmedVisibleMessage(
 
   params.assertCurrent?.();
   const existing =
-    route && !resolved.bindOnlyIfMissing
+    route && !bindOnlyIfMissing
       ? undefined
       : await readSessionEntryInWorker({
           agentId,
@@ -122,10 +130,15 @@ export async function commitConfirmedVisibleMessage(
           storePath,
           readConsistency: "latest",
         });
-  if (!existing) {
-    if (!route) {
-      return { ok: false, reason: "destination conversation is unavailable" };
-    }
+  if (!existing && !route) {
+    return { ok: false, reason: "destination conversation is unavailable" };
+  }
+  if (
+    route &&
+    (!existing ||
+      (bindOnlyIfMissing === "deliveryTarget" &&
+        !hasDeliveryTargetFields(deliveryContextFromSession(existing))))
+  ) {
     await bindOutboundSessionEntry({
       cfg: params.config,
       channel: params.channel,
@@ -154,7 +167,6 @@ export async function commitConfirmedVisibleMessage(
       assertCurrent: params.assertCurrent,
     }),
   );
-  const scope = pluginActionScope.getStore();
   if (scope && result.ok && !result.skipped) {
     scope.recorded = true;
   }
@@ -171,7 +183,7 @@ async function resolveConfirmedDestination(input: {
   | {
       destination: ConfirmedDestination;
       route: OutboundSessionRoute | null | undefined;
-      bindOnlyIfMissing?: true;
+      bindOnlyIfMissing?: "session" | "deliveryTarget";
     }
   | { skip: string }
 > {
@@ -214,7 +226,7 @@ async function resolveConfirmedDestination(input: {
         route.sessionKey === primary.sessionKey &&
         route.chatType === primary.kind
       ) {
-        return { destination: route, route, bindOnlyIfMissing: true };
+        return { destination: route, route, bindOnlyIfMissing: "session" };
       }
     }
     logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
@@ -240,10 +252,15 @@ async function resolveConfirmedDestination(input: {
       };
     }
     // The route identifies the transcript. Don't replace its inbound address (or Home's latest DM).
-    return { destination: route, route, bindOnlyIfMissing: true };
+    return { destination: route, route, bindOnlyIfMissing: "session" };
   }
   return route
-    ? { destination: route, route }
+    ? {
+        destination: route,
+        route,
+        bindOnlyIfMissing:
+          route.recipientSessionExact && route.chatType === "group" ? "deliveryTarget" : undefined,
+      }
     : {
         skip: "Conversation context skipped: destination conversation could not be resolved without a network lookup.",
       };

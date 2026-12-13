@@ -6,6 +6,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane.tsx";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiSessionUrl, type ControlUiMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -475,7 +476,6 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
         // The fixture viewer is Riley; this shared checkout belongs to Peter.
         await selectAllSidebarSessions(page);
         await page.getByText("OpenClaw work checkout", { exact: true }).click();
-        await page.getByRole("button", { name: "Type a message first." }).waitFor();
         const activePane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
         // The composer can mount before the selected session's history arrives.
         await activePane
@@ -484,31 +484,30 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
             exact: true,
           })
           .waitFor();
+        const readPaneState = () =>
+          activePane.evaluate((element) => {
+            const chatPane = element as ChatPaneElement;
+            const constructor = customElements.get("openclaw-chat-pane");
+            return {
+              connected: chatPane.isConnected,
+              sessionKey: chatPane.sessionKey,
+              transcriptReady: chatPane.transcriptReady,
+              registered: constructor !== undefined,
+              upgraded: constructor !== undefined && chatPane instanceof constructor,
+            };
+          });
+        await expect.poll(readPaneState).toEqual({
+          connected: true,
+          sessionKey: "agent:main:work-openclaw",
+          transcriptReady: true,
+          registered: true,
+          upgraded: true,
+        });
         if (captureUiProof) {
           await page.screenshot({ path: path.join(artifacts, "chat.png") });
         }
         expect(await page.locator(".community-invite-card").count()).toBe(0);
         expect(await page.getByText("OpenClaw was updated", { exact: true }).count()).toBe(0);
-        const paneState = await activePane.evaluate(async (pane) => {
-          const chatPane = pane as HTMLElement & {
-            transcriptReady: boolean;
-            updateComplete: Promise<unknown>;
-          };
-          await chatPane.updateComplete;
-          const constructor = customElements.get("openclaw-chat-pane");
-          return {
-            connected: chatPane.isConnected,
-            transcriptReady: chatPane.transcriptReady,
-            registered: constructor !== undefined,
-            upgraded: constructor !== undefined && chatPane instanceof constructor,
-          };
-        });
-        expect(paneState).toEqual({
-          connected: true,
-          transcriptReady: true,
-          registered: true,
-          upgraded: true,
-        });
         expect(await page.getByRole("button", { name: "Stop" }).count()).toBe(0);
 
         const prompt = "generic mock send probe";

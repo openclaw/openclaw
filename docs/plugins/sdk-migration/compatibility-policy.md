@@ -148,7 +148,7 @@ remain available for existing third-party plugins without a contract change. Bun
 channels no longer use question reactions. New integrations should declare
 native question input through
 [`agentPrompt.questionInputMode`](/plugins/sdk-channel-plugins#what-your-plugin-owns)
-or let the agent ask in plain text. No removal date has been announced.
+or let the agent ask in plain text. Native controls use `questionGatewayRuntime.resolveOption` with `version: 2` and the verified channel, account, and sender identity in `caller`. This hosted path honors the question creator’s strict-collaboration setting and can return `denied`; keep the controls usable after denial. The existing operator-level resolver and reaction contracts are unchanged. No removal date has been announced.
 
 `openclaw/plugin-sdk/sandbox.resolveSandboxRuntimeStatus` is deprecated. Await
 `resolveSandboxRuntimeStatusAsync` for a session lookup, or use

@@ -186,3 +186,48 @@ it.each(["default", "home", "profile", "state", "argv", "windows", "windows-lowe
     });
   },
 );
+
+// #211777: a service written for an older package tree forwards through its launcher marker to
+// the release this Gateway runs, so it is not an older installation.
+it("does not report an older service when its package tree forwards to this release", async () => {
+  await withMockedPlatform("darwin", async () => {
+    const home = dirs.make("forwarded-service-");
+    const env = { HOME: home, OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.forwarded-test" };
+    const prefix = path.join(home, ".openclaw", "git-install");
+    const release = path.join(prefix, "releases", "r2", "openclaw");
+    await fs.mkdir(path.join(release, "dist"), { recursive: true });
+    await fs.writeFile(
+      path.join(release, "package.json"),
+      '{"name":"openclaw","version":"2099.1.2"}',
+    );
+    await fs.writeFile(path.join(release, "dist", "index.js"), "");
+    await fs.symlink(path.relative(prefix, release), path.join(prefix, "openclaw"));
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
+    await fs.writeFile(launcher, "");
+    const tree = path.join(home, "npm", "lib", "node_modules", "openclaw");
+    await fs.mkdir(tree, { recursive: true });
+    await fs.writeFile(path.join(tree, "package.json"), '{"name":"openclaw","version":"2026.7.1"}');
+    await fs.writeFile(path.join(tree, "openclaw.mjs"), "");
+    await fs.writeFile(path.join(tree, "release-launcher-forward.mjs"), "");
+    await fs.writeFile(path.join(tree, ".openclaw-launcher"), `${launcher}\n`);
+    const plist = resolveLaunchAgentPlistPath(env);
+    await fs.mkdir(path.dirname(plist), { recursive: true });
+    await fs.writeFile(
+      plist,
+      buildLaunchAgentPlist({
+        label: env.OPENCLAW_LAUNCHD_LABEL,
+        programArguments: [process.execPath, path.join(tree, "openclaw.mjs"), "gateway"],
+        stdoutPath: path.join(home, "stdout.log"),
+        stderrPath: path.join(home, "stderr.log"),
+      }),
+    );
+    vi.spyOn(openClawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(release);
+
+    await expect(inspectCliGatewayServiceInstallation(env)).resolves.toBeUndefined();
+
+    await fs.rm(path.join(tree, ".openclaw-launcher"));
+    await expect(inspectCliGatewayServiceInstallation(env)).resolves.toMatchObject({
+      version: "2026.7.1",
+    });
+  });
+});

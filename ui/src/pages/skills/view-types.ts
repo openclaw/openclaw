@@ -16,6 +16,7 @@ export type SkillsRouteData = {
   gateway: ApplicationContext["gateway"];
   gatewaySnapshot: ApplicationGatewaySnapshot;
   agents: ApplicationContext["agents"];
+  requestedAgentId: string | null;
   selectedAgentId: string | null;
   selectionIntentRevision: number;
   /** An admitted prefetch adopted by the mounted Skills request owner. */
@@ -67,6 +68,8 @@ export type SkillsProps = {
   library?: JSX.Element;
   pageMenu?: () => JSX.Element;
   showInventory?: boolean;
+  workspaceInventoryVisible: boolean;
+  workspaceInventoryVisibilityPending?: boolean;
   canUpdate: boolean;
   canInstall: boolean;
   loading: boolean;
@@ -98,6 +101,7 @@ export type SkillsProps = {
   onDetailClose: () => void;
   onSkillCardRetry: (skillKey: string) => void;
   onClawHubQueryChange: (query: string) => void;
+  onClawHubQuerySubmit?: () => void;
   /** Opens a ClawHub skill's page. */
   onClawHubDetailOpen: (ref: string) => void;
   onClawHubInstall: (ref: string, version?: string) => void;

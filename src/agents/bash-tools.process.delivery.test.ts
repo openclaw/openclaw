@@ -111,6 +111,15 @@ function processCodeMode(lazy = false) {
 const runProcessInCodeMode = (args: Record<string, unknown>) =>
   processCodeMode()(`return await process(${JSON.stringify(args)});`);
 
+test("chat can interrupt a process poll but not a process mutation", () => {
+  const { interruptible } = createLazyProcessTool();
+  if (typeof interruptible !== "function") {
+    throw new Error("Expected action-specific process interruption");
+  }
+  expect(interruptible({ action: "poll" })).toBe(true);
+  expect(interruptible({ action: "kill" })).toBe(false);
+});
+
 test("retains a waiting poll completion through failed persistence and acknowledges late receipts", async () => {
   vi.useFakeTimers();
   const h = pollFixture();

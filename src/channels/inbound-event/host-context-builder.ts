@@ -15,23 +15,85 @@ import {
   bindHostChannelContextAdmissionEvidence,
   prepareHostChannelContextAdmissionEvidence,
   takeChannelParticipantInput,
+  type AdmittedChannelIngressScope,
 } from "../message-access/admission-evidence.js";
 import { bindChildSessionPublication } from "../message-access/child-session-publication.js";
 import type { ChannelIngressHostOwner } from "../message-access/ingress-host-owner.js";
-import type { ChannelIngressContextBinding } from "../message-access/runtime-types.js";
 
 type HostContextParams = {
   channel: string;
   accountId?: string;
   channelIngress?: Parameters<typeof prepareHostChannelContextAdmissionEvidence>[0]["ingress"];
-  sender: { id?: string | number | null };
-  route: { agentId: string; routeSessionKey: string; dispatchSessionKey?: string };
-  reply: { nativeChannelId?: string };
-  conversation: { nativeChannelId?: string };
+  sender: { id?: string };
+  route: {
+    agentId: string;
+    accountId?: string;
+    routeSessionKey: string;
+    dispatchSessionKey?: string;
+  };
+  reply: { nativeChannelId?: string; messageThreadId?: string | number; threadParentId?: string };
+  conversation: {
+    kind: "direct" | "group" | "channel";
+    id: string;
+    parentId?: string;
+    threadId?: string;
+    nativeChannelId?: string;
+  };
   messageId?: string;
   message: { inboundEventKind?: "user_request" | "room_event" };
 };
 type MaybePromise<T> = T | Promise<T>;
+
+/**
+ * Build the context in the conversation, route and sender the host admitted. Plugin values are
+ * kept only where they already name the admitted fact, so their own types (numeric thread ids)
+ * and route carriers stay unchanged.
+ */
+function admittedContextParams<Params extends HostContextParams>(
+  params: Params,
+  admitted: AdmittedChannelIngressScope,
+): Params {
+  const { conversation, contextBinding } = admitted;
+  const accountId = admitted.accountId || DEFAULT_ACCOUNT_ID;
+  const nativeId = params.reply.nativeChannelId ?? params.conversation.nativeChannelId;
+  const nativeChannelId =
+    contextBinding.nativeChannelId ??
+    ([conversation.id, conversation.parentId, conversation.threadId].includes(nativeId)
+      ? nativeId
+      : undefined);
+  const replyThreadId = params.reply.messageThreadId;
+  return {
+    ...params,
+    messageId: contextBinding.messageId ?? params.messageId,
+    sender: {
+      ...params.sender,
+      id: admitted.rawPrincipalRef == null ? undefined : String(admitted.rawPrincipalRef),
+    },
+    route: {
+      ...params.route,
+      agentId: contextBinding.agentId,
+      ...((params.route.accountId ?? params.accountId ?? DEFAULT_ACCOUNT_ID) === accountId
+        ? {}
+        : { accountId }),
+      ...((params.route.dispatchSessionKey ?? params.route.routeSessionKey) ===
+      contextBinding.sessionKey
+        ? {}
+        : { dispatchSessionKey: contextBinding.sessionKey }),
+    },
+    conversation: { ...params.conversation, ...conversation, nativeChannelId },
+    reply: {
+      ...params.reply,
+      nativeChannelId,
+      threadParentId: conversation.parentId,
+      messageThreadId:
+        replyThreadId !== undefined && String(replyThreadId) === conversation.threadId
+          ? replyThreadId
+          : conversation.threadId,
+    },
+    message: { ...params.message, inboundEventKind: contextBinding.inboundEventKind },
+  };
+}
+
 /** Wrap the ordinary builder with the private bundled-channel evidence binding. */
 export function createHostChannelInboundEventContextBuilder<
   Params extends HostContextParams,
@@ -41,46 +103,24 @@ export function createHostChannelInboundEventContextBuilder<
   owner?: ChannelIngressHostOwner,
 ): (params: Params) => MaybePromise<Built> {
   return (params) => {
-    const preparation = prepareHostChannelContextAdmissionEvidence({
+    const { preparation, admitted: scope } = prepareHostChannelContextAdmissionEvidence({
       owner,
       channelId: params.channel,
-      accountId: params.accountId,
       ingress: params.channelIngress,
-      rawPrincipalRef: params.sender.id,
-      contextParams: params,
     });
-    const result = buildContext(params);
+    const result = buildContext(scope ? admittedContextParams(params, scope) : params);
     const bindEvidence = (built: Built) => {
-      if (owner?.channelId === params.channel) {
-        const binding: ChannelIngressContextBinding = {
-          agentId: params.route.agentId,
-          sessionKey: params.route.dispatchSessionKey ?? params.route.routeSessionKey,
-          nativeChannelId: params.reply.nativeChannelId ?? params.conversation.nativeChannelId,
-          messageId: params.messageId,
-          inboundEventKind: params.message.inboundEventKind ?? "user_request",
-        };
+      const ingress = params.channelIngress;
+      if (owner && scope && ingress && ingress !== "unsupported") {
+        const binding = scope.contextBinding;
         const bindParticipants = () => {
-          if (!params.channelIngress || params.channelIngress === "unsupported") {
-            return;
-          }
-          const resolutions = Array.isArray(params.channelIngress)
-            ? params.channelIngress
-            : [params.channelIngress];
-          const batch = resolutions.map(takeChannelParticipantInput);
-          // Batched ingress uses the final transport message id; every source keeps its own accepted time.
+          const batch = (Array.isArray(ingress) ? ingress : [ingress]).map(
+            takeChannelParticipantInput,
+          );
           if (
-            batch.at(-1)?.binding.messageId !== binding.messageId ||
             !owner.isLive() ||
             batch.some(
-              (input) =>
-                !input ||
-                input.owner !== owner ||
-                input.gatewayContext !== owner.resolveGatewayContext?.() ||
-                input.identity.pluginId !== params.channel ||
-                input.binding.agentId !== binding.agentId ||
-                input.binding.sessionKey !== binding.sessionKey ||
-                input.binding.nativeChannelId !== binding.nativeChannelId ||
-                input.binding.inboundEventKind !== binding.inboundEventKind,
+              (input) => !input || input.gatewayContext !== owner.resolveGatewayContext?.(),
             )
           ) {
             return;

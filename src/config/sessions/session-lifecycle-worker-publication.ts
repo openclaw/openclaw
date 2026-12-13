@@ -22,4 +22,7 @@ export function publishSessionLifecycleWorkerEffects(
   for (const sessionKey of result.value.progressCardResetKeys ?? []) {
     emitSessionLifecycleEvent({ agentId: plan.agentId, sessionKey, reason: "progress-card-reset" });
   }
+  for (const sessionKey of result.value.publicShareRevokedKeys ?? []) {
+    emitSessionLifecycleEvent({ agentId: plan.agentId, sessionKey, reason: "sharing" });
+  }
 }

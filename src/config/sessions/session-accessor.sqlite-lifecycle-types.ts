@@ -68,6 +68,7 @@ export type SessionEntryDeletionPlanResult =
         current: SqliteLifecycleTargetSnapshot[number];
         entryPlans: SessionStateDeletePlan[];
         historicalGenerationIds: string[];
+        purgeOwnedGenerationIds?: readonly string[];
         admissionSessionIds: string[];
         targetSnapshot: SqliteLifecycleTargetSnapshot;
       };
@@ -125,6 +126,7 @@ export type ProjectedLifecycleCommitResult = {
   removedSessionKeys: string[];
   pendingArchives: boolean;
   progressCardResetKeys?: string[];
+  publicShareRevokedKeys?: string[];
   projectionReconcileSessionIds?: string[];
 };
 
@@ -288,6 +290,7 @@ export type SqliteSessionReclamationPlan =
       deleteParams: ReclamationDeleteParams;
       kind: "entry";
       preparedTargetSnapshot: SqliteLifecycleTargetSnapshot;
+      purgeOwnedGenerationIds?: readonly string[];
     })
   | (SessionReclamationPlanBase & {
       agentId: string;
@@ -374,7 +377,7 @@ export type SessionEntryMaintenancePlan = SessionEntryMaintenanceCounts & {
   /** An exhaustive over-cap scan found only durable protection, without runtime/recent guards. */
   durableNoCandidates?: true;
   /** Exact rows written by planning; parent publication must not rescan the store. */
-  archivedEntries: Array<{ sessionKey: string; sessionId?: string }>;
+  archivedEntries: Array<{ sessionKey: string; sessionId?: string; hasWorktree?: true }>;
   entryRemovals: SessionEntryRemovalPlan[];
   stateDeletePlans: SessionStateDeletePlan[];
 };

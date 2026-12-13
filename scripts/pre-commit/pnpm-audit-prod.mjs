@@ -110,6 +110,7 @@ export function collectProdResolvedPackagesFromLockfile(lockfileText) {
   const queue = [...lockfile.importers];
   // These build inputs ship as code in the core and AI bundles.
   for (const [importer, name] of [
+    [".", "entities"],
     [".", "tar"],
     ["packages/ai", "@mistralai/mistralai"],
   ]) {

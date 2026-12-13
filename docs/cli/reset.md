@@ -49,6 +49,7 @@ imports remain owned by Doctor; reset does not recursively delete session direct
 ## Notes
 
 - Run `openclaw backup create` first for a restorable snapshot before removing local state.
+- A full reset shows progress in the terminal without recreating logs in the state directory. If `logging.file` points outside that directory, the CLI continues writing to it.
 - Both scopes that remove sessions require exclusive state ownership, except with `--dry-run`. If an unmanaged or externally supervised Gateway is still running, reset refuses before removing any selected data and asks you to stop it first.
 - Before stopping the managed gateway, `config+creds+sessions` warns that an older version may lead to a partial reset and offers **Continue** or **Cancel** (default). If you continue, it lists the databases it skips. Continue removes config, credentials, and compatible session history. If the shared state database is incompatible, all session history depends on it and is kept. Cancel changes nothing.
 - In non-interactive mode, a partial reset requires `--scope config+creds+sessions --yes --non-interactive --allow-partial`. Without explicit opt-in it exits nonzero before cleanup. An agreed skip is not an error: reset reports a partial reset and exits 0 if the remaining removals succeed. Unrelated removal failures still exit nonzero.

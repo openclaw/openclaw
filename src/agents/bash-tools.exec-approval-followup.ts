@@ -37,6 +37,10 @@ import {
   formatExecDeniedReasonMessage,
   parseExecApprovalResultText,
 } from "./exec-approval-result.js";
+import {
+  getGatewayToolCallerIdentity,
+  resolveGatewayToolOperatorSelection,
+} from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const log = createSubsystemLogger("agents/exec-approval-followup");
@@ -58,15 +62,31 @@ async function callExecApprovalFollowupGateway(
 ): Promise<Record<string, unknown>> {
   const gatewayRuntime = getGatewayLifecycleRuntime();
   if (gatewayRuntime) {
-    return method === "agent"
-      ? await gatewayRuntime.dispatchAgent(
-          params as Parameters<typeof gatewayRuntime.dispatchAgent>[0],
-          timeoutMs,
-        )
-      : await gatewayRuntime.waitForAgent(
-          params as Parameters<typeof gatewayRuntime.waitForAgent>[0],
-          timeoutMs,
-        );
+    if (method === "agent.wait") {
+      return await gatewayRuntime.waitForAgent(
+        params as Parameters<typeof gatewayRuntime.waitForAgent>[0],
+        timeoutMs,
+      );
+    }
+    const caller = getGatewayToolCallerIdentity();
+    const selection = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
+    return await gatewayRuntime.dispatchAgent(
+      params as Parameters<typeof gatewayRuntime.dispatchAgent>[0],
+      timeoutMs,
+      {
+        operatorRunAuthority: selection.operatorAuthority,
+        ...(caller && selection.requesterOrigin
+          ? {
+              agentToolCaller: {
+                agentId: caller.agentId,
+                sessionKey: caller.sessionKey,
+                runtimePolicySessionKey: caller.runtimePolicySessionKey,
+                requesterOrigin: selection.requesterOrigin,
+              },
+            }
+          : {}),
+      },
+    );
   }
   return await callGatewayTool(method, { timeoutMs }, params);
 }

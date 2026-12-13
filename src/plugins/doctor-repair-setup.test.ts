@@ -5,6 +5,7 @@ import { runDoctorRepairSequence } from "../commands/doctor/repair-sequencing.js
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withPluginMetadataSnapshotScope } from "./current-plugin-metadata-snapshot.js";
+import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lookup.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
@@ -57,6 +58,12 @@ it("prepares setup after Doctor config repair before auto-enabling a repaired pl
           const snapshot = loadPluginMetadataSnapshot({ config, env: state.env });
           expect(snapshot.plugins).toMatchObject([{ id, setupSource }]);
           expect(cache.setupModules.size).toBe(0);
+          await readPluginDoctorContracts({
+            config,
+            env: state.env,
+            manifestRegistry: snapshot.manifestRegistry,
+            surface: "configRepair",
+          });
           const repairNote = "Completed configured plugin install repair.";
           installRepair.mockImplementationOnce(async () => {
             // The earlier configRepair preparation succeeded but did not prepare setup.

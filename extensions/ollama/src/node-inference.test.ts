@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { text } from "node:stream/consumers";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { withServer } from "openclaw/plugin-sdk/test-env";
@@ -65,6 +66,7 @@ async function withOllamaServer(
     stallPath?: string;
     stallCount?: number;
     delays?: Partial<Record<string, number>>;
+    onRequest?: (path: string) => void;
     showContextWindow?: number;
     chatContent?: string;
   },
@@ -92,10 +94,15 @@ async function withOllamaServer(
       throw new Error("Ollama deadline test received an empty POST body");
     }
     const delay = options?.delays?.[path];
-    if (delay !== undefined) {
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, delay);
-      });
+    const delayed =
+      delay === undefined
+        ? undefined
+        : new Promise<void>((resolve) => {
+            setTimeout(resolve, delay);
+          });
+    options?.onRequest?.(path);
+    if (delayed) {
+      await delayed;
       if (response.destroyed) {
         return;
       }
@@ -421,24 +428,42 @@ describe("Ollama node inference deadline", () => {
   ] as const)(
     "bounds %s by one inference deadline",
     async (_name, delayMs, timeout, phases, exact) => {
-      await withOllamaServer(
-        async (baseUrl, _chats, requestedPaths) => {
-          const startedAtMs = performance.now();
-          await expect(
-            chat(baseUrl, { model: CHAT_MODEL, prompt: "deadline", timeoutMs: timeout }),
-          ).rejects.toThrow(/timed out|unavailable/);
-          expect(performance.now() - startedAtMs).toBeLessThan(2_000);
-          expect(exact ? requestedPaths : requestedPaths.slice(0, phases)).toEqual(
-            PHASES.slice(0, phases),
-          );
-        },
-        {
-          models: [{ name: CHAT_MODEL }],
-          loadedModels: false,
-          chatContent: "within the requested deadline",
-          delays: Object.fromEntries(delayMs.map((delay, index) => [PHASES[index], delay])),
-        },
-      );
+      const arrivals = PHASES.map(() => createDeferred<void>());
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        await withOllamaServer(
+          async (baseUrl, _chats, requestedPaths) => {
+            const startedAtMs = performance.now();
+            const rejected = expect(
+              chat(baseUrl, { model: CHAT_MODEL, prompt: "deadline", timeoutMs: timeout }),
+            ).rejects.toThrow(/timed out|unavailable/);
+            let elapsed = 0;
+            for (let index = 0; index < phases; index++) {
+              await arrivals[index]!.promise;
+              if (index < phases - 1) {
+                const delay = delayMs[index] ?? 0;
+                await vi.advanceTimersByTimeAsync(delay);
+                elapsed += delay;
+              }
+            }
+            await vi.advanceTimersByTimeAsync(timeout - elapsed);
+            await rejected;
+            expect(performance.now() - startedAtMs).toBeLessThan(2_000);
+            expect(exact ? requestedPaths : requestedPaths.slice(0, phases)).toEqual(
+              PHASES.slice(0, phases),
+            );
+          },
+          {
+            models: [{ name: CHAT_MODEL }],
+            loadedModels: false,
+            chatContent: "within the requested deadline",
+            delays: Object.fromEntries(delayMs.map((delay, index) => [PHASES[index], delay])),
+            onRequest: (path) => arrivals[PHASES.indexOf(path)]?.resolve(),
+          },
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 });

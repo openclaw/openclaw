@@ -5,7 +5,7 @@ import {
   getActiveGatewayRootWorkCount,
   isGatewayRestartDraining,
   rollbackGatewayRestartSignalFence,
-  runWithGatewayIndependentRootWorkAdmission,
+  runWithGatewayDetachedWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
@@ -560,7 +560,7 @@ async function emitPreparedGatewayRestart(
     // A delayed restart can become due after host suspension prepared. Independent
     // root admission makes the transition atomic: due restarts block preparation,
     // while a prepared suspension defers emission until it resumes.
-    return await runWithGatewayIndependentRootWorkAdmission(
+    return await runWithGatewayDetachedWorkAdmission(
       async () => {
         if (signal?.aborted || transientGeneration !== restartTransientGeneration) {
           return false;
@@ -740,7 +740,7 @@ export function deferGatewayRestartUntilIdle(
       const current = { controller, startedAt: monotonicNow() };
       preparation = current;
       // Same idle rule as the fenced attempt below, checked from this root.
-      void runWithGatewayIndependentRootWorkAdmission(
+      void runWithGatewayDetachedWorkAdmission(
         async () => {
           if (!timedOut && !isIdleOutsideCaller()) {
             return false;

@@ -232,7 +232,9 @@ suite.define(() => {
       const details = panel.locator("details");
       const summary = details.locator("summary");
       await summary.scrollIntoViewIfNeeded();
-      const chevron = await summary.locator("svg").boundingBox();
+      const chevronIcon = summary.locator("svg");
+      await waitForControlUiProofSurface(chevronIcon, []);
+      const chevron = await chevronIcon.boundingBox();
       expect(chevron?.width).toBe(15);
       expect(chevron?.height).toBe(15);
       expect((await summary.boundingBox())?.height).toBe(48);

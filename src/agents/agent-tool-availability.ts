@@ -80,6 +80,12 @@ export function isAgentToolRunPolicyDenied(tool: object): boolean {
  * while this turn may not run it.
  */
 export function gateAgentToolExecution<T extends AnyAgentTool>(tool: T, message: string): T {
+  const execute: T["execute"] = async () =>
+    markToolExecutionRefused(textResult(message, { gated: true }), {
+      kind: "gated",
+      reason: message,
+    });
+  markToolExecutionRefused(execute, { kind: "gated", reason: message, pureGate: true });
   return markAgentToolExecutionUnavailable(
     copyAgentToolAvailability(tool, {
       ...tool,
@@ -89,11 +95,7 @@ export function gateAgentToolExecution<T extends AnyAgentTool>(tool: T, message:
       finalizeBeforeToolCallParams: undefined,
       // A denial is guidance for the model, not a tool failure that fails the run;
       // a failure-like `status` detail would reclassify it as an error.
-      execute: async () =>
-        markToolExecutionRefused(textResult(message, { gated: true }), {
-          kind: "gated",
-          reason: message,
-        }),
+      execute,
     }),
   );
 }

@@ -217,6 +217,19 @@ describe("memory actor pending input custody", () => {
       committed: { messageId: "event-1", message },
     });
     expect(source(false, "old-session")).toEqual({ kind: "source", current: false });
+    const direct = {
+      ...event,
+      id: "direct-event",
+      message: { ...message, idempotencyKey: "direct:user" },
+    };
+    state.events.push({ rawSeq: 2, event: direct, eventJson: JSON.stringify(direct) });
+    state.hot.transcript.idempotency.push({ key: "direct:user", eventId: direct.id, rawSeq: 2 });
+    const lookup = { ...scope, runIds: ["direct", "missing"] };
+    expect(pending.receipts(lookup)).toEqual([
+      { runId: "direct", state: "consumed", consumedByEventId: direct.id },
+    ]);
+    expect(pending.receipts({ ...lookup, sessionId: "old-session" })).toEqual([]);
+    expect(pending.receipts({ ...lookup, sessionKey: "other-session" })).toEqual([]);
   });
 
   it("pages unconsumed inputs and reconciles receipts without exposing payloads", () => {

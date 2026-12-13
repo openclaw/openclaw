@@ -1,5 +1,6 @@
 import { parseControlUiSessionPath } from "@openclaw/session-url-contract/parse";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { isRetryableGatewayStartupUnavailableError } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   patchSessionEntryCore,
@@ -186,6 +187,50 @@ it("opens the main route before its first message without telling absent from hi
       expect(await resolve(null, "/chat/main", true)).toBeNull();
       authorityCurrent = false;
       expect(absent?.isCurrent()).toBe(false);
+    },
+    false,
+    { scenario: "minimal", prepareProfileCatalog: true },
+  );
+});
+
+it("refuses allowed readers retryably, never as denied, when cold membership outlasts the cap", async () => {
+  await withSessionRowProjectionState(
+    async (create) => {
+      const cfg: OpenClawConfig = { ...config(), ...rolePolicyConfig() };
+      setRuntimeConfigSnapshot(cfg);
+      const owner = roleClient("none", "cold-owner");
+      const viewer = roleClient("view", "cold-viewer");
+      const key = "agent:main:dashboard:87654321-cccc-4000-8000-000000000001";
+      await put(key, "cold-session", {
+        visibility: "read-only",
+        createdActor: {
+          type: "human",
+          source: "profile",
+          id: owner.authenticatedUserProfile!.profileId,
+        },
+      });
+      const projection = await create({ cfg, modelCatalog: [] });
+      const resolve = resolver(projection);
+      // Membership never published and its preparation never settles.
+      vi.spyOn(projection, "sharingTargetState").mockReturnValue({ status: "pending" });
+      vi.spyOn(projection, "membershipPublished", "get").mockReturnValue(false);
+      vi.spyOn(projection, "needsMembershipPreparation").mockReturnValue(true);
+      vi.spyOn(projection, "prepareMembership").mockImplementation(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        queueMicrotask(() => vi.advanceTimersByTime(10_000));
+        return new Promise<void>(() => {});
+      });
+      try {
+        for (const client of [owner, viewer]) {
+          const refusal = await resolve("dashboard/87654321-cccc-4000-8000-000000000001", client)
+            .then(() => undefined)
+            .catch((error: unknown) => error);
+          expect(isRetryableGatewayStartupUnavailableError(refusal)).toBe(true);
+          vi.useRealTimers();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     },
     false,
     { scenario: "minimal", prepareProfileCatalog: true },

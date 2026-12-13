@@ -189,7 +189,6 @@ function normalizeFailoverStatus(status: number | undefined, code?: string): num
 const FAILOVER_STATUS = new Map<FailoverReason, number>([
   ["billing", 402],
   ["server_error", 500],
-  ["route_unavailable", 503],
   ["rate_limit", 429],
   ["overloaded", 503],
   ["auth", 401],
@@ -439,12 +438,15 @@ function resolveFailoverClassificationFromErrorInternal(
       ...normalizeErrorSignal(err, providerHint),
       message: err.rawError ?? err.message,
     });
-    if (classification?.kind === "reason" && classification.sameModelRetry === false) {
-      return { kind: "reason", reason: err.reason, sameModelRetry: false };
-    }
     return {
       kind: "reason",
       reason: err.reason,
+      ...(classification?.kind === "reason"
+        ? {
+            sameModelRetry: classification.sameModelRetry,
+            retryDelaysMs: classification.retryDelaysMs,
+          }
+        : {}),
     };
   }
   const signal = normalizeErrorSignal(err, providerHint);

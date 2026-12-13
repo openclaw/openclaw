@@ -60,7 +60,6 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { resolveEffectiveAgentSkillFilter } from "../skills/discovery/agent-filter.js";
 import {
   loadVisibleSkills,
   loadWorkspaceSkills,
@@ -148,35 +147,16 @@ vi.mock("../agents/harness/hook-helpers.js", () => ({
   runAgentHarnessBeforeMessageWriteHook: ({ message }: { message: unknown }) => message,
 }));
 
-// mock-isolation: Command cases own model metadata; runtime catalog hydration is tested separately.
-vi.mock("../agents/thinking-runtime.js", () => {
-  // Runtime selection is covered in thinking-runtime.test.ts.
-  type Catalog = Array<{ id: string; provider: string; reasoning?: boolean }>;
-  const hasEntry = (catalog: Catalog | undefined, provider: string, model: string) =>
-    catalog?.some(
-      (entry) =>
-        entry.provider.toLowerCase() === provider.toLowerCase() &&
-        entry.id === model &&
-        entry.reasoning !== undefined,
-    ) ?? false;
-  return {
-    hasResolvedThinkingCatalogEntry: (params: {
-      catalog?: Catalog;
-      provider: string;
-      model: string;
-    }) => hasEntry(params.catalog, params.provider, params.model),
-    needsThinkHydration: (
-      catalog: Catalog | undefined,
-      provider: string,
-      model: string,
-      runtime: string,
-    ) => runtime !== "openclaw" || !hasEntry(catalog, provider, model),
-    normalizeThinkingCatalogProviders: <T extends { provider: string }>(catalog: T[]) =>
-      catalog.map((entry) => ({ ...entry, provider: entry.provider.toLowerCase() })),
-    resolveCandidateThinkingLevel: ({ level }: { level?: string }) => level,
-    resolveEffectiveAgentRuntime: vi.fn(() => "openclaw"),
-  };
-});
+// Both direct selection and the candidate resolver's internal policy lookup use the fixture.
+const fixtureRuntime = vi.hoisted(() => vi.fn(() => "openclaw"));
+vi.mock("../agents/harness/availability.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/harness/availability.js")>()),
+  resolveAvailableAgentHarnessPolicy: () => ({ runtime: fixtureRuntime(), runtimeSource: "model" }),
+}));
+vi.mock("../agents/thinking-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/thinking-runtime.js")>()),
+  resolveEffectiveAgentRuntime: fixtureRuntime,
+}));
 
 vi.mock("../cli/command-secret-targets.js", () => ({
   // These fixtures contain no SecretRefs.
@@ -818,7 +798,6 @@ describe("agentCommand", () => {
     cfg,
   }) => {
     cfg.agents!.defaults!.skills = ["allowed-skill"];
-    vi.mocked(resolveEffectiveAgentSkillFilter).mockReturnValueOnce(["allowed-skill"]);
     mockUserInvocableSkills(home, ["hidden-skill"]);
 
     await expect(runIngress({ message: "$hidden_skill", agentId: "main" })).rejects.toThrow(

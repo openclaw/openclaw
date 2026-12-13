@@ -17,6 +17,7 @@ import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -37,6 +38,7 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { formatSessionArchiveTimestamp } from "./artifacts.js";
 import {
   appendSessionTranscriptReport,
+  readLatestSessionTranscriptReport,
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "./session-accessor.js";
@@ -229,6 +231,57 @@ async function embedFixtureArchive(fixture: Fixture) {
 }
 
 describe("cold transcript storage workers", () => {
+  it.each(["notice", "cleared"] as const)(
+    "reads the active %s report without restoring a cold transcript",
+    async (targetId) => {
+      const fixture = await createFixture();
+      const scope = { ...fixture.scope, sessionId: currentId };
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: currentId, version: 3 },
+        {
+          type: "custom_message",
+          id: "notice",
+          parentId: null,
+          customType: "status",
+          content: "retained",
+          display: true,
+        },
+        {
+          type: "custom_message",
+          id: "cleared",
+          parentId: "notice",
+          customType: "status",
+          content: "",
+          display: false,
+        },
+        {
+          type: "custom_message",
+          id: "inactive",
+          parentId: null,
+          customType: "status",
+          content: "other branch",
+          display: true,
+        },
+        { type: "leaf", id: "rewind", parentId: "inactive", targetId },
+      ]);
+      setTranscriptActivity(fixture.options, currentId);
+      await expectCounts(maintain(fixture), 2);
+      const descriptor = readSessionColdTranscript(fixture.database(), currentId);
+      expect(descriptor).toBeDefined();
+      const before = fixture.snapshot();
+      expect(await readLatestSessionTranscriptReport(scope, ["status"])).toMatchObject({
+        ok: true,
+        value: { content: targetId === "notice" ? "retained" : "" },
+      });
+      expect(await readLatestSessionTranscriptReport(scope, ["absent"])).toEqual({
+        ok: true,
+        value: undefined,
+      });
+      expect(readSessionColdTranscript(fixture.database(), currentId)).toEqual(descriptor);
+      expect(fixture.snapshot()).toEqual(before);
+    },
+  );
+
   it("reuses cold restoration execution after closing each database lease and preserves every transcript", async () => {
     const fixture = await createBatchFixture();
     const storePath = fixture.scope.storePath;
@@ -983,10 +1036,11 @@ describe("cold transcript storage workers", () => {
     async ({ version, expected }) => {
       const fixture = await createFixture();
       const db = fixture.database();
-      db.exec(`DROP TABLE session_transcript_cold_archives; PRAGMA user_version = ${version};`);
-      db.prepare("UPDATE schema_meta SET schema_version = ? WHERE meta_key = 'primary'").run(
-        version,
-      );
+      db.exec("DROP TABLE session_transcript_cold_archives");
+      if (version !== OPENCLAW_AGENT_SCHEMA_VERSION) {
+        db.exec(`PRAGMA user_version = ${version}`);
+        persistAgentSchemaMetadata(db, fixture.options.agentId, version);
+      }
       await closeOpenClawAgentDatabaseByPathAsync(fixture.options.path);
       closeOpenClawAgentDatabasesForTest();
       const before = await fileHash(fixture.scope.storePath);

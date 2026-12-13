@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   compact: vi.fn(),
   lifecycle: vi.fn(),
   exportTrajectory: vi.fn(),
+  exportTrajectories: vi.fn(),
   ownerLoaded: vi.fn(),
   setVerbose: vi.fn(),
   runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
@@ -51,6 +52,10 @@ vi.mock("../../commands/export-trajectory.js", () => {
   mocks.ownerLoaded();
   return { exportTrajectoryCommand: mocks.exportTrajectory };
 });
+// mock-isolation: Replace the bulk export command without loading storage.
+vi.mock("../../commands/export-trajectories.js", () => ({
+  exportTrajectoriesCommand: mocks.exportTrajectories,
+}));
 vi.mock("../../globals.js", () => ({ setVerbose: mocks.setVerbose }));
 vi.mock("../../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime.js")>()),
@@ -80,6 +85,28 @@ const key = "agent:work:main";
 const request = "eyJzZXNzaW9uS2V5IjoiYWdlbnQ6bWFpbjp0ZWxlZ3JhbTpkaXJlY3Q6b3duZXIifQ";
 
 beforeEach(() => vi.clearAllMocks());
+
+it("dispatches bulk trajectory exports with their own bounded controls", async () => {
+  await run(
+    "sessions export-trajectories --agent main --output-dir /archive --raw --after cursor --limit-runs 5 --max-logical-bytes 8mb --json",
+  );
+  expectOptions(mocks.exportTrajectories, {
+    agent: "main",
+    outputDir: "/archive",
+    raw: true,
+    after: "cursor",
+    limitRuns: "5",
+    maxLogicalBytes: "8mb",
+    json: true,
+  });
+});
+
+it("rejects a parent store override before sending a bulk acknowledgement", async () => {
+  await expect(
+    run("sessions --store /other export-trajectories --agent main --ack cursor"),
+  ).rejects.toThrow(/does not support.*--store/);
+  expect(mocks.exportTrajectories).not.toHaveBeenCalled();
+});
 
 it.each([
   [

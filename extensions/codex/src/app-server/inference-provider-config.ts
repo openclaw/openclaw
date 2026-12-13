@@ -1,3 +1,4 @@
+import { isRouteBaseUrl } from "./inference-cache-route.js";
 import type { CodexInferenceProxy } from "./inference-proxy.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
@@ -20,7 +21,7 @@ export function resolveCodexThreadFingerprintConfig(
   let normalized = config;
   for (const provider of configuredProviders(config)) {
     const route = inference.inferenceProviderRoutes?.get(provider) ?? inference.inferenceRoute;
-    if (route && readProviderBaseUrl(config, provider) === route.baseUrl) {
+    if (route && isRouteBaseUrl(readProviderBaseUrl(config, provider), route.baseUrl)) {
       normalized = withProviderBaseUrl(normalized, provider, route.configurationIdentity);
     }
   }

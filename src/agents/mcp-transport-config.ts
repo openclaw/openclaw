@@ -1,7 +1,6 @@
 /**
  * Resolves MCP transport command, environment, and timeout configuration.
  */
-import { redactSensitiveUrl } from "@openclaw/net-policy/redact-sensitive-url";
 import {
   clampPositiveTimerTimeoutMs,
   resolvePositiveTimerTimeoutMs,
@@ -175,7 +174,7 @@ export function resolveMcpTransportConfig(
     ...(typeof record?.sslVerify === "boolean" ? { sslVerify: record.sslVerify } : {}),
     ...(clientCert ? { clientCert } : {}),
     ...(clientKey ? { clientKey } : {}),
-    description: redactSensitiveUrl(launch.config.url),
+    description: new URL(launch.config.url).origin,
     ...common(),
   };
 }

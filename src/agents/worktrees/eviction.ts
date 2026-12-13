@@ -90,7 +90,7 @@ export async function evictManagedWorktree(params: {
       const { withSettledLocalWorkspace } =
         await import("../../gateway/worker-environments/local-workspace-projection.js");
       const value = await withSettledLocalWorkspace<WorktreeEvictionReason | "dirty-purged">(
-        { worktree: record, env, assertCurrent, workerAuthority, retireRuntime: true },
+        { worktree: record, env, assertCurrent, workerAuthority, retireRuntime: "archive" },
         async (accepted) => {
           const ownerAuthority = accepted?.workerAuthority ?? workerAuthority;
           const heldClaimsAuthority = (): WorktreeWorkerAuthority => ({
@@ -144,14 +144,13 @@ export async function evictManagedWorktree(params: {
                   { signal: guard.signal, beforeRun },
                 ),
               );
-              if (accepted) {
+              if (accepted?.archiveSnapshot) {
                 const snapshotCommit = await git.require(
                   record.repoRoot,
                   ["rev-parse", `${snapshotRef}^{commit}`],
                   { signal: guard.signal, beforeRun },
                 );
-                const archive = await accepted.prepareArchive?.();
-                await archive?.(snapshotCommit);
+                await accepted.archiveSnapshot(snapshotCommit);
               }
             },
           );

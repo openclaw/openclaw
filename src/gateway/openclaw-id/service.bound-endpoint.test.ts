@@ -33,8 +33,11 @@ describe("tunnel child restarts for a linked claw", () => {
         }
         return claw.store.read();
       },
-      write: async (...args: Parameters<typeof claw.store.write>) => {
-        await claw.store.write(...args);
+      write: async (
+        ...[next, assertCurrent, roles, onCommitted]: Parameters<typeof claw.store.write>
+      ) => {
+        // Lose the native receipt along with the acknowledgement while the fault is armed.
+        await claw.store.write(next, assertCurrent, roles, uncertain ? undefined : onCommitted);
         if (uncertain) {
           throw new Error("acknowledgement lost");
         }
@@ -93,8 +96,10 @@ describe("tunnel child restarts for a linked claw", () => {
           }
           return store.read();
         },
-        write: async (...args: Parameters<typeof store.write>) => {
-          await store.write(...args);
+        write: async (
+          ...[next, assertCurrent, roles, onCommitted]: Parameters<typeof store.write>
+        ) => {
+          await store.write(next, assertCurrent, roles, uncertain ? undefined : onCommitted);
           if (uncertain) {
             // Persistence completed, but the caller still sees the pre-write cached record.
             pinBeforeAcknowledgement = runtime.boundEndpointKey?.();

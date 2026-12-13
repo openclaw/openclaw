@@ -1,9 +1,12 @@
+import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import type { TimerOptions } from "node:timers";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { WebSocketServer } from "../../packages/gateway-client/src/websocket.test-support.js";
 import {
   WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
   WORKER_LINEAGE_START_PROTOCOL_FEATURE,
@@ -29,6 +32,7 @@ import { NodeWorkerCapacity } from "./node-worker-capacity.js";
 import { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
 import { NodeWorkerLaunchStore } from "./node-worker-launch-store.js";
 import type { NodeWorkerChildAdapter } from "./node-worker-launch-transport.js";
+import * as workerLaunchTransport from "./node-worker-launch-transport.js";
 import * as workerProcessIdentity from "./node-worker-process-identity.js";
 import { createNodeWorkerLaunchRecovery } from "./node-worker-supervisor-recovery.js";
 import {
@@ -44,6 +48,7 @@ import {
   testIsolatedWorkerLaunchInput as launchInput,
   testWorkerLaunchInput,
 } from "./node-worker-supervisor.test-support.js";
+import { listen } from "./node-worker-transfer-client.test-support.js";
 import * as workerTreeControl from "./node-worker-tree-control.js";
 
 const recoveryClock = vi.hoisted(() => ({
@@ -121,6 +126,52 @@ async function prepareWindowsRecovery(
 }
 
 describe("node worker startup", () => {
+  it.each(["completed", "failed"] as const)(
+    "preconnects before spawn and closes the upstream after a %s launch",
+    async (state) => {
+      const gateway = http.createServer();
+      const ws = new WebSocketServer({ server: gateway });
+      const url = (await listen(gateway)) + "/__openclaw__/worker";
+      const connected = once(ws, "connection");
+      const closed = connected.then(([remote]) => once(remote, "close"));
+      // Do not leave transport preparation blocked if an assertion fails.
+      const release = createDeferred();
+      await using f = fixture();
+      const prepare = workerLaunchTransport.prepareNodeWorkerLaunchTransport;
+      vi.spyOn(workerLaunchTransport, "prepareNodeWorkerLaunchTransport").mockImplementation(
+        async (options) => {
+          // Require a real upstream before any custody anchor or worker can spawn.
+          await Promise.race([connected, release.promise]);
+          return await prepare(options);
+        },
+      );
+      try {
+        const input = launchInput(f.workspaceDir, "preconnected-turn");
+        if (state === "failed") {
+          fs.unlinkSync(
+            path.join(
+              f.bundleRoot,
+              input.gatewayNamespace,
+              "bundles",
+              input.expectedBundleHash,
+              "worker.mjs",
+            ),
+          );
+        }
+        await f.supervisor.launch(input, { kind: "websocket", url });
+        expect(await f.terminal(input.launchId)).toMatchObject({ state });
+        await closed;
+      } finally {
+        release.resolve();
+        for (const peer of ws.clients) {
+          peer.terminate();
+        }
+        ws.close();
+        await gateway[Symbol.asyncDispose]();
+      }
+    },
+  );
+
   it.runIf(process.platform === "linux" || process.platform === "darwin").each([
     { build: "native-v1", lineage: true, nativeOwner: "v1" },
     { build: "native-v2", lineage: true, nativeOwner: "v2" },

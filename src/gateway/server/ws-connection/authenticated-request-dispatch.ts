@@ -17,6 +17,7 @@ import {
   formatValidationErrors,
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
   createChildDiagnosticTraceContext,
@@ -46,6 +47,7 @@ import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
+import { workerCapacityErrorShape } from "../../worker-overload-error.js";
 import {
   formatForLog,
   formatRequestHandlerErrorForLog,
@@ -489,6 +491,8 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         const cancelOnDisconnect =
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
+          req.method === "sessions.usage.logs" ||
+          req.method === "sessions.usage.timeseries" ||
           (req.method === "plugins.reload" &&
             asOptionalRecord(req.params)?.waitForDrain === true) ||
           (req.method === "node.invoke" &&
@@ -608,13 +612,17 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             false,
             undefined,
             staleInstall?.error ??
+              workerCapacityErrorShape(err, req.method) ??
               errorShapeFromError(ErrorCodes.UNAVAILABLE, err, {
                 message: formatForLog(err),
                 ...(err instanceof GatewayClientRequestError
                   ? {
                       retryable: err.retryable,
                       retryAfterMs: err.retryAfterMs,
-                      details: err.details,
+                      // Clients retry a startup refusal only when it names their request's method.
+                      details: isRetryableGatewayStartupUnavailableError(err)
+                        ? { ...asOptionalRecord(err.details), method: req.method }
+                        : err.details,
                     }
                   : startTimedOut
                     ? { retryable: true, details: { reason: "request-start-timeout" } }

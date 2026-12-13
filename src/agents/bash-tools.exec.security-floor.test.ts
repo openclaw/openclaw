@@ -109,6 +109,8 @@ let envSnapshot: ReturnType<typeof captureEnv>;
 let tempRoot: string;
 
 beforeEach(() => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
   envSnapshot = captureEnv([
     "HOME",
     "USERPROFILE",

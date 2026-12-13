@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { ensurePinnedCommit } from "./validate-authorized-beta-focused-evidence.mts";
 
 const FORWARDED_OPTIONS = new Set([
   "--artifact",
@@ -48,24 +49,18 @@ function main() {
     Array.isArray(policy) ||
     policy.schema !== "openclaw.authorized-beta-focused-policy.v1" ||
     policy.mode !== "authorized-beta-focused-v1" ||
-    typeof policy.candidateSha !== "string" ||
-    !/^[a-f0-9]{40}$/u.test(policy.candidateSha)
+    ![policy.candidateSha, policy.baseCandidateSha, policy.reviewedHeadSha].every(
+      (sha) => typeof sha === "string" && /^[a-f0-9]{40}$/u.test(sha),
+    )
   ) {
     throw new Error("invalid trusted focused evidence policy or candidate SHA");
   }
 
   const candidateSha = policy.candidateSha;
-  const git = (args, options = {}) =>
-    execFileSync("git", ["-C", repositoryRoot, ...args], { stdio: "inherit", ...options });
-  const hasCandidate = () =>
-    spawnSync("git", ["-C", repositoryRoot, "cat-file", "-e", `${candidateSha}^{commit}`], {
-      stdio: "ignore",
-    }).status === 0;
-  if (!hasCandidate()) {
-    git(["fetch", "--no-tags", "origin", candidateSha], { timeout: 120_000 });
-    if (!hasCandidate()) {
-      throw new Error(`trusted focused evidence candidate is unavailable: ${candidateSha}`);
-    }
+  const git = (args) => execFileSync("git", ["-C", repositoryRoot, ...args], { stdio: "inherit" });
+  // Acquire pinned commits in the source repository, before linking the object-only worktree.
+  for (const sha of new Set([candidateSha, policy.baseCandidateSha, policy.reviewedHeadSha])) {
+    ensurePinnedCommit(repositoryRoot, sha);
   }
 
   const directory = mkdtempSync(join(tmpdir(), "authorized-beta-focused-candidate-"));

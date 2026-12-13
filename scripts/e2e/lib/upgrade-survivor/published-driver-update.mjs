@@ -25,6 +25,50 @@ export function publishedDriverFixtureVersion(candidateVersion, driverVersion) {
   return comparison < 0 ? driverVersion : candidateVersion;
 }
 
+/**
+ * @param {{booted?: boolean, serviceRunning?: boolean, coreReady?: boolean, versionMatch?: boolean, runningVersion?: string, runningBuildId?: string} | undefined} verification
+ * @param {{version: string, buildId?: string}} build
+ */
+export function assertPublishedDriverResidentVerification(verification, build) {
+  assert(
+    verification?.booted === true &&
+      verification.serviceRunning === true &&
+      verification.coreReady === true &&
+      verification.versionMatch === true,
+    "Resident update did not verify the managed Gateway",
+  );
+  assert.equal(
+    verification.runningVersion,
+    build.version,
+    "Resident update verified the wrong version",
+  );
+  assert(
+    build.buildId && verification.runningBuildId === build.buildId,
+    "Resident update did not verify the candidate serving build",
+  );
+}
+
+const candidateDoctorWorker = /(?:^|\/)update-migrated-finalize\.worker\.js\s+--doctor(?:\s|$)/u;
+
+/**
+ * @param {{updateSteps?: Array<{command?: string, exitCode?: number}>, recordedSteps?: Array<{step?: string}>, selectedRelease?: {leased?: boolean}}} update
+ * @returns {"candidate-doctor" | "resident"}
+ */
+export function publishedDriverActivationPath({
+  updateSteps = [],
+  recordedSteps = [],
+  selectedRelease,
+}) {
+  const candidateDoctor = updateSteps.some(
+    (step) => step.exitCode === 0 && candidateDoctorWorker.test(step.command ?? ""),
+  );
+  const resident =
+    selectedRelease?.leased === true &&
+    !recordedSteps.some((step) => /doctor/iu.test(step.step ?? ""));
+  assert.notEqual(candidateDoctor, resident, "Ambiguous update activation path");
+  return candidateDoctor ? "candidate-doctor" : "resident";
+}
+
 export function readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun }) {
   let backupPath = configPath + ".pre-update";
   if (reportsRun) {

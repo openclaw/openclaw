@@ -8,6 +8,7 @@ import {
 } from "./sql-connection.js";
 import {
   isSqliteDatabaseAdmissionFactCurrent as valid,
+  isSqliteDatabaseAdmissionRetired as isRetired,
   hasSqliteDatabaseSchemaAdmission,
   readSqliteDatabaseFactRevision,
   readSqliteDatabaseGeneration,
@@ -273,7 +274,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     let fact = record.facts.get(key.name);
     let current = fact && new Int32Array(fact.current);
     return () => {
-      if (Atomics.load(generation, SqliteDatabaseGenerationSlot.retired) !== 0) {
+      if (isRetired(record, generation)) {
         return undefined;
       }
       const published = record.facts.get(key.name);
@@ -304,7 +305,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   }
 
   function hasSqliteDatabaseSchemaAdmissionForPath(location: string): boolean {
-    return hasSqliteDatabaseSchemaAdmission(pathAdmission(location));
+    return hasSqliteDatabaseSchemaAdmission(state.registry.forLocation(location));
   }
 
   /** Admission owns the descriptor's immutable identity; callers do not re-stat its pathname. */

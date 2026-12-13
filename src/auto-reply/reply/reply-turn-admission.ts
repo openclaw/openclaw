@@ -226,10 +226,14 @@ export async function admitReplyTurn(
       try {
         const storePath = params.storePath;
         let operation: ReplyOperation | undefined;
+        let inspectAwaitedOperation: ReturnType<typeof bindReplyAdmissionRelease> | undefined =
+          undefined;
         let admittedSessionEntry: InternalSessionEntry | undefined;
         let interruptedBeforeOperation = false;
         const admission = storePath
           ? await beginSessionEffect({
+              producer: "reply-turn",
+              inspectAwaitedOperation: () => inspectAwaitedOperation?.(),
               agentId: params.agentId,
               scope: storePath,
               isSettling: () =>
@@ -347,6 +351,7 @@ export async function admitReplyTurn(
                   {
                     allowPendingWorkspace: workspaceReadiness ? true : undefined,
                     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+                    ...(params.resetTriggered ? { purpose: "lifecycle-reset" as const } : {}),
                   },
                 );
                 if (archivedSessionError) {
@@ -434,7 +439,7 @@ export async function admitReplyTurn(
             : error;
         }
         const databaseClaim = admittedDatabaseClaim;
-        bindReplyAdmissionRelease({
+        inspectAwaitedOperation = bindReplyAdmissionRelease({
           operation,
           admission,
           databaseClaim,

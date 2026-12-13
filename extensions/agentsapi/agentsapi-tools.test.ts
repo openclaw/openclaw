@@ -5,7 +5,20 @@ import type {
   AgentHarnessAttemptParamsV2,
   AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createAgentHarnessHostCapabilitiesForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  copyAgentToolMetadata,
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+  resolveTurnToolSurface,
+} from "openclaw/plugin-sdk/agent-runtime-test-contracts";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "openclaw/plugin-sdk/hook-runtime";
+import {
+  createAgentHarnessHostCapabilitiesForTest,
+  createMockPluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { Type } from "typebox";
@@ -16,7 +29,82 @@ import { buildAgentsApiToolSurface, type AgentsApiToolSurface } from "./agentsap
 // mock-isolation: Transcript persistence is independent of Gateway file authorization.
 vi.mock("./agentsapi-transcript.js", () => ({ recordAgentsApiToolTranscript: vi.fn() }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  resetGlobalHookRunner();
+  vi.restoreAllMocks();
+});
+
+it("omits both tool-call hooks for a pure gate", async () => {
+  const beforeToolCall = vi.fn();
+  const afterToolCall = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: beforeToolCall },
+      { hookName: "after_tool_call", handler: afterToolCall },
+    ]),
+  );
+  const source: AnyAgentTool = {
+    name: "fixture_gate",
+    label: "Fixture gate",
+    description: "Inspect a fixture",
+    parameters: Type.Object({}),
+    execute: vi.fn(async () => ({ content: [], details: {} })),
+  };
+  const reason = "This tool is unavailable for this turn.";
+  const tool = markAgentToolExecutionUnavailable(
+    copyAgentToolMetadata(source, gateAgentToolExecution(source, reason)),
+  );
+  await withFixtureTool(tool, async (surface) => {
+    expect(await execute(surface, tool.name, "pure-gate", {})).toEqual({
+      success: false,
+      error: reason,
+    });
+    expect(beforeToolCall).not.toHaveBeenCalled();
+    expect(afterToolCall).not.toHaveBeenCalled();
+    expect(source.execute).not.toHaveBeenCalled();
+  });
+});
+
+it("keeps both tool-call hooks for scoped reads and management refusals", async () => {
+  const beforeToolCall = vi.fn();
+  const afterToolCall = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_tool_call", handler: beforeToolCall },
+      { hookName: "after_tool_call", handler: afterToolCall },
+    ]),
+  );
+  const source: AnyAgentTool = {
+    name: "automations",
+    label: "Automations",
+    description: "Read and manage automations",
+    parameters: Type.Object({ action: Type.String() }),
+    execute: vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "scoped read" }],
+      details: {},
+    })),
+  };
+  const [tool] = resolveTurnToolSurface({
+    turnTools: [source],
+    ownerOnlyDenied: new Set([source.name]),
+    hostSystemTurn: true,
+  }).tools;
+  assert(tool);
+  await withFixtureTool(tool, async (surface) => {
+    expect(await execute(surface, tool.name, "scoped-list", { action: "list" })).toEqual({
+      success: true,
+      output: "scoped read",
+    });
+    expect(beforeToolCall).toHaveBeenCalledOnce();
+    expect(afterToolCall).toHaveBeenCalledOnce();
+    expect(await execute(surface, tool.name, "scoped-add", { action: "add" })).toMatchObject({
+      success: false,
+    });
+    expect(beforeToolCall).toHaveBeenCalledTimes(2);
+    expect(afterToolCall).toHaveBeenCalledTimes(2);
+    expect(source.execute).toHaveBeenCalledOnce();
+  });
+});
 
 it("records source payloads separately from outbound message targets", async () => {
   const tool: AnyAgentTool = {

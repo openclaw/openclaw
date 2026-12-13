@@ -22,6 +22,7 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { resolveGatewayStateOwnerPath } from "../infra/gateway-state-owner.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { createSqliteReadOnlyWorkerError } from "../infra/sqlite-readonly-worker-protocol.js";
+import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { readBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import {
   createInstalledPluginIndex,
@@ -32,6 +33,7 @@ import {
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
 } from "../state/agent-database-admission.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import * as databasePreflight from "../state/openclaw-database-preflight.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
@@ -126,6 +128,51 @@ it("reports plugin metadata work and state upgrade timing in startup admission t
         stderr.mockRestore();
       }
     });
+  });
+});
+
+it("plans a new build's automations without staging a copy of the current state database", async () => {
+  await withDoctorConfigPreflightHome(async (home) => {
+    writeConfig(home, { gateway: { mode: "local" }, plugins: { enabled: false } });
+    await retiredDatabase(true);
+    const stage = vi.spyOn(snapshotStaging, "createSqliteSnapshotStagingDirectory");
+    try {
+      await using snapshots = createConfigPreflightSnapshotReader();
+      const result = await readAdmittedConfigSnapshot({
+        env: process.env,
+        readSnapshot: () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
+      });
+      expect(result.snapshot.valid).toBe(true);
+      expect(stage).not.toHaveBeenCalled();
+    } finally {
+      stage.mockRestore();
+    }
+  });
+});
+
+it("projects included legacy config for startup without rewriting source", async () => {
+  await withDoctorConfigPreflightHome(async (home) => {
+    const configPath = writeConfig(home, {
+      gateway: { $include: "gateway.json" },
+      plugins: { enabled: false },
+    });
+    const includePath = path.join(path.dirname(configPath), "gateway.json");
+    const includedRaw = '{ "mode": "local", "bind": "localhost" }\n';
+    fs.writeFileSync(includePath, includedRaw);
+    const initial = await readCore();
+    expect(initial.valid).toBe(false);
+    await using snapshots = createConfigPreflightSnapshotReader();
+    const result = await withLiveStateReads(
+      () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
+      { startupConfig: true },
+    );
+    expect(result.snapshot).toMatchObject({ valid: true, issues: [] });
+    expect(result.snapshot.config.gateway?.bind).toBe("loopback");
+    expect(result.snapshot.hash).toBe(initial.hash);
+    expect(result.snapshot.raw).toBe(initial.raw);
+    expect(fs.readFileSync(configPath, "utf8")).toBe(initial.raw);
+    expect(fs.readFileSync(includePath, "utf8")).toBe(includedRaw);
+    expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
   });
 });
 

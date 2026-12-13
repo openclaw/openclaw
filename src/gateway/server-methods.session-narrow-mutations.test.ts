@@ -426,7 +426,9 @@ describe("invocation-owned session mutations", () => {
             const respond = await dispatchAuthorizationRequest(
               method,
               {
-                ...(method === "chat.abort" ? { sessionKey: requestKey } : { key: requestKey }),
+                ...(method === "chat.abort"
+                  ? { sessionKey: requestKey }
+                  : { key: requestKey, ...(explicit ? {} : { clearQueued: true }) }),
                 ...(explicit ? { runId } : {}),
               },
               { client, context, extraHandlers: stopHandlers },
@@ -493,7 +495,7 @@ describe("invocation-owned session mutations", () => {
         );
         const respond = await dispatchAuthorizationRequest(
           method,
-          method === "chat.abort" ? { sessionKey: key } : { key },
+          method === "chat.abort" ? { sessionKey: key } : { key, clearQueued: true },
           { client, context, extraHandlers: stopHandlers },
           "registration",
         );

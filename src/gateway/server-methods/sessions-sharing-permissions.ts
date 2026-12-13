@@ -34,6 +34,7 @@ import {
   authorizeSessionAgentRun,
   wasSessionSendAdmitted,
   resolveSessionVisibility,
+  type PreparedSessionMutationFacts,
   type SessionSharingTarget,
 } from "../session-sharing-policy.js";
 import { prepareProjectedSessionSharing } from "../session-sharing-read.js";
@@ -148,6 +149,41 @@ export function resolveSessionMemberInvitationAccess(
   cfg: OpenClawConfig,
 ) {
   return resolveSessionInvitationAccess(currentMemberRole(identityId, cfg)?.policy, access);
+}
+
+/** Classify explicit invitations once at session admission, not on a later send or retry. */
+export function hasInvitedSessionWriter(
+  cfg: OpenClawConfig,
+  { target, membership, memberAccess }: PreparedSessionMutationFacts,
+): boolean {
+  if (!target) {
+    return false;
+  }
+  for (const id of membership) {
+    const access = memberAccess?.[id];
+    if (access && access !== "send") {
+      continue;
+    }
+    const person = currentMemberRole(id, cfg);
+    if (!person || isSessionCreatorProfile(target.entry.createdActor, person.profileId)) {
+      continue;
+    }
+    const { policy } = person;
+    if (
+      resolveSessionMemberAccess({
+        policy,
+        scopes: policy?.scopes ?? ["operator.write"],
+        creator: false,
+        admin: false,
+        member: { present: true, access },
+        visibility: resolveSessionVisibility(target.entry),
+        incognito: target.entry.incognito || isIncognitoSessionKey(target.canonicalKey),
+      }).access === "send"
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Synchronous profile-policy projection, not a login or transport admission. */

@@ -10,6 +10,7 @@ struct ChatInputHistory: Equatable, Sendable {
     private(set) var cursor: Int?
     private(set) var stashedDraft: String?
     private var stashedDraftRevision: UInt64?
+    private(set) var lastEditRevision: UInt64 = 0
     private var hasSeededTranscript = false
     private var transcriptSnapshot: [String] = []
     private var pendingTranscriptEchoes: [String] = []
@@ -46,12 +47,7 @@ struct ChatInputHistory: Equatable, Sendable {
             }
         }
         // An edit can bring the draft back to the submitted text before recall starts.
-        if let stash = self.stashedDraft,
-           self.stashedDraftRevision == submittedRevision,
-           Self.normalized(stash) == text
-        {
-            self.stashedDraft = ""
-        }
+        if self.stashedDraftRevision == submittedRevision { self.retireStashedDraft(matching: text) }
     }
 
     /// Reconciles canonical user messages with locally captured inputs. Inputs
@@ -114,10 +110,16 @@ struct ChatInputHistory: Equatable, Sendable {
         return draft
     }
 
-    mutating func draftChanged(to draft: String) {
-        guard let cursor, self.entries.indices.contains(cursor),
-              !self.entries[cursor].utf8.elementsEqual(draft.utf8) else { return }
-        self.resetNavigation()
+    @discardableResult
+    mutating func retireStashedDraft(matching input: String) -> Bool {
+        guard let stash = self.stashedDraft, Self.normalized(stash) == Self.normalized(input) else { return false }
+        self.stashedDraft = ""
+        return true
+    }
+
+    mutating func draftChanged(revision: UInt64) {
+        self.lastEditRevision = revision
+        if self.isRecalling { self.resetNavigation() }
     }
 
     func draftForSessionSwitch(currentDraft: String) -> String {
@@ -215,13 +217,8 @@ extension OpenClawChatViewModel {
         return { [weak self] in
             guard let self, !self.isTransportDetached,
                   self.sessionKey == session.key,
-                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID
-            else { return nil }
-            let contractSensitive = self.usesMutableContractRouting(
-                sessionKey: self.sessionKey,
-                contract: session.sessionRoutingContract) ||
-                self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: self.sessionRoutingContract)
-            guard !contractSensitive || self.sessionRoutingContract == session.sessionRoutingContract
+                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID,
+                  !self.routingContractChangeAffectsSession(session.sessionRoutingContract)
             else { return nil }
             return self
         }
@@ -312,7 +309,8 @@ extension OpenClawChatViewModel {
         let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1
         self.clearComposerNotice()
-        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(to: self.input)
+        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(
+            revision: self.composerRevisionsBySession[key, default: 0])
         self.scheduleComposerDraftSave()
     }
 
@@ -347,11 +345,12 @@ extension OpenClawChatViewModel {
         }
         self.inputHistoriesBySession[currentKey, default: ChatInputHistory()].resetNavigation()
         self.inputHistoriesBySession[nextKey, default: ChatInputHistory()].resetNavigation()
-        self.replyTarget = nil
+        self.savedReplyTargetsBySession[currentKey] = self.replyTarget
     }
 
     func restoreComposerAfterSessionSwitch() {
         let key = self.composerSessionKey(for: self.sessionKey)
+        self.replyTarget = self.savedReplyTargetsBySession.removeValue(forKey: key)
         guard self.composerDraftStore != nil else {
             self.applyRecalledInput(self.draftsBySession[key] ?? "", advancesRevision: false)
             return

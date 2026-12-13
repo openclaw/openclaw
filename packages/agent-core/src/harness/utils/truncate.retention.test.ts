@@ -1,34 +1,19 @@
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import {
-  resolveRuntimeWorkerArgv,
-  resolveRuntimeWorkerUrl,
-} from "../../../../../src/infra/runtime-worker-url.js";
-import { resolveTestNodeExecPath } from "../../../../../src/test-utils/node-process.js";
-import { runNodeScript } from "../../../../../test/helpers/run-node-script.js";
+import { runRetentionNodeScript } from "../../../../../test/helpers/run-node-script.js";
 import { agentCoreRetentionEntrypoints } from "../../retention-runtime.test-support.js";
 
 it.for([64, 4096])(
   "owns head output with a %i limit",
   { timeout: 30_000 },
   async (limit, { signal }) => {
-    const result = await runNodeScript(
-      [
-        "--expose-gc",
-        ...resolveRuntimeWorkerArgv(
-          resolveRuntimeWorkerUrl(agentCoreRetentionEntrypoints.truncate),
-          resolveTestNodeExecPath(),
-        ),
-        String(limit),
-      ],
-      { ...process.env, NODE_OPTIONS: "", TSX_DISABLE_CACHE: "1" },
-      15_000,
+    const result = await runRetentionNodeScript(
+      agentCoreRetentionEntrypoints.truncate,
       {
         cwd: fileURLToPath(new URL("../../../../../", import.meta.url)),
         signal,
-        maxBuffer: 64 * 1024,
-        requireProcessTreeExit: process.platform !== "win32",
       },
+      [String(limit)],
     );
     expect(result.error, result.stderr).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);

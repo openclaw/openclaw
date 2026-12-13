@@ -189,7 +189,7 @@ it.each<Rejection>([
   [
     { inputVideos },
     { videoToVideo: { enabled: true, maxInputVideos: 1 } },
-    /does not support reference video inputs/,
+    /does not support reference videos/,
     { videoToVideo: { enabled: false } },
   ],
   [

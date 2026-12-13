@@ -8,7 +8,10 @@ import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-
 export async function readLocalWorkspaceReviewBase(params: {
   agentId: string;
   sessionKey: string;
-  entry: Pick<InternalSessionEntry, "sessionId" | "worktree" | "label" | "displayName">;
+  entry: Pick<
+    InternalSessionEntry,
+    "sessionId" | "worktree" | "label" | "displayName" | "createdAt" | "updatedAt"
+  >;
   cwd: string;
   assertCurrent: () => void;
 }) {
@@ -38,6 +41,8 @@ export async function readLocalWorkspaceReviewBase(params: {
     binding,
     label: params.entry.label ?? params.entry.displayName,
     sessionKey: params.sessionKey,
+    createdAt: params.entry.createdAt,
+    updatedAt: params.entry.updatedAt,
     assertCurrent: params.assertCurrent,
   });
   if (!prepared) {

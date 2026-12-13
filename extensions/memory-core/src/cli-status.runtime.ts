@@ -262,8 +262,6 @@ export async function runMemoryStatus(
             options: opts,
             onError: (err) => {
               indexError = formatErrorMessage(err);
-              defaultRuntime.error(terminalText`Memory index failed: ${indexError}`);
-              process.exitCode = 1;
             },
           });
         } else if (opts.index && !syncFn) {
@@ -271,6 +269,13 @@ export async function runMemoryStatus(
         }
       }
       const status = await readMemorySearchManagerStatus(manager);
+      if (opts.index && syncFn) {
+        indexError ??= status.lastSyncError;
+        if (indexError) {
+          defaultRuntime.error(terminalText`Memory index failed: ${indexError}`);
+          process.exitCode = 1;
+        }
+      }
       const scan = await scanMemoryManagerSources(status);
       const workspaceDir = status.workspaceDir;
       let audit: ShortTermAuditSummary | undefined;
@@ -404,7 +409,7 @@ export async function runMemoryStatus(
           : embeddingProbe.ok
             ? "ready"
             : "unavailable";
-      addState("Embeddings", state);
+      addState(opts.index ? "Embeddings before indexing" : "Embeddings", state);
       addField("Embeddings error", embeddingProbe.error, warn);
     } else {
       const refusal = asNullableRecord(status.custom)?.embeddingRefusal;

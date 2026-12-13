@@ -97,8 +97,7 @@ suite.define(() => {
             .map((text) => text.trim())
             .filter((text) => labels.has(text));
         const initial = [...messages.map((message) => message.content), handoffText];
-        // Inter-session updates start collapsed in the real transcript.
-        await thread.locator(".chat-session-activity__chevron").click();
+        await thread.getByText(handoffText, { exact: true }).waitFor({ state: "visible" });
         await expect.poll(order).toEqual(initial);
 
         // Another client can publish a saved turn without a local optimistic row.

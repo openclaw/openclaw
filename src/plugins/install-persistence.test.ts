@@ -214,11 +214,19 @@ it.each<[string, boolean, string[] | undefined, string[] | undefined]>([
         },
       });
     }
+    const applyRuntime = vi.fn<NonNullable<PersistOptions["applyRuntime"]>>().mockResolvedValue({
+      operationId: "test-install",
+      generation: 1,
+      pluginIds: ["vendor-plugin"],
+    });
     const next = await persistNpm("vendor-plugin", {
       config: {},
       install: { source: "path", sourcePath: rootDir },
       enable: enabled,
+      applyRuntime,
     });
+    expect(applyRuntime).toHaveBeenCalledOnce();
+    expect(applyRuntime.mock.calls[0]![0].newInstall === true).toBe(!previousIds);
     const records = writeIndex.mock.calls[0]?.[0] ?? {};
     expect((records["vendor-plugin"] as Record<string, unknown>).contextEngineIdsByPlugin).toEqual(
       declaredIds ? { "vendor-plugin": declaredIds } : undefined,

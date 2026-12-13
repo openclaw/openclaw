@@ -24,6 +24,7 @@ import {
   openAgentEngineStore,
 } from "./openclaw-agent-db-engine.js";
 import { withoutAgentPostgresMemberAccess } from "./openclaw-agent-member-access-schema.js";
+import { withoutAgentPostgresTrajectoryArchive } from "./openclaw-agent-trajectory-archive-schema.js";
 import { agentReaderFloor } from "./openclaw-schema-versions.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
@@ -632,7 +633,9 @@ it.skipIf(!connection)(
       const preview = {
         ...agentEngineSchema,
         version: 44,
-        postgres: withoutAgentPostgresMemberAccess(agentEngineSchema.postgres),
+        postgres: withoutAgentPostgresMemberAccess(
+          withoutAgentPostgresTrajectoryArchive(agentEngineSchema.postgres),
+        ),
         postgresMigrations: [],
       };
       expect(sha256Hex(preview.postgres)).toBe(
@@ -702,7 +705,8 @@ it.skipIf(!connection)(
       );
       old.close();
       fixture.invalidate();
-      const db = fixture.open({ ...agentEngineSchema, ...step.schema, version: 45 });
+      const target = { ...agentEngineSchema, ...step.schema, version: 45 };
+      const db = fixture.open(target);
       expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
         schema_version: 45,
       });
@@ -727,7 +731,7 @@ it.skipIf(!connection)(
       previousReader.close();
       db.close();
       fixture.invalidate();
-      const reopened = fixture.open(agentEngineSchema);
+      const reopened = fixture.open(target);
       expect(getPostgresPhysicalFacts(reopened)).toMatchObject({
         version: 45,
         schemaHash: expect.any(String),

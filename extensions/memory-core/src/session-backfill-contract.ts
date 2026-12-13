@@ -1,3 +1,31 @@
+export type MemorySessionBackfillOptions = {
+  agent?: string;
+  from?: string;
+  to?: string;
+  limitDays?: number;
+  rem?: boolean;
+  apply?: boolean;
+  rollback?: boolean;
+  archiveFiles?: string[];
+  json?: boolean;
+};
+
+export function assertSessionBackfillRollbackOptions(
+  opts: Pick<
+    MemorySessionBackfillOptions,
+    "rollback" | "apply" | "rem" | "from" | "to" | "archiveFiles"
+  >,
+): void {
+  if (
+    opts.rollback &&
+    (opts.apply || opts.rem || opts.from || opts.to || opts.archiveFiles?.length)
+  ) {
+    throw new Error(
+      "Memory session-backfill --rollback cannot be combined with input, range, --rem, or --apply options.",
+    );
+  }
+}
+
 export type SessionBackfillDay = {
   day: string;
   candidateCount: number;

@@ -337,21 +337,12 @@ it("promotes unarchived rows, demotes archived rows, and refreshes only requeste
 });
 
 it.each(["catalog", "archive"] as const)(
-  "keeps archived display rows cold after %s demotion during backfill",
+  "keeps archived display rows cold after %s demotion",
   async (change) => {
-    await withSessionRowProjectionState(async (create, _, cleanup) => {
+    await withSessionRowProjectionState(async (create) => {
       const target = { agentId: "main", sessionKey: "agent:main:archived" };
       const query = { agentId: "main", key: target.sessionKey };
       const entry = { sessionId: "archived", updatedAt: 1 };
-      const completion = createDeferredCore();
-      const backfill = vi
-        .spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields")
-        .mockImplementation(async (params) => {
-          if (params.sessionKey === target.sessionKey) {
-            await completion.promise;
-          }
-          return { lastMessagePreview: "Enriched", fallbackModel: undefined };
-        });
       if (change === "catalog") {
         writeRow("agent:main:live", { sessionId: "live" });
       }
@@ -359,35 +350,37 @@ it.each(["catalog", "archive"] as const)(
         ...entry,
         ...(change === "catalog" ? { archivedAt: 1 } : {}),
       });
-      // Empty rows need no backfill. Seed saved history without cached display facts
-      // so demotion still races pending transcript enrichment.
+      // Saved history without cached display facts: the page's exact read owns them.
       for (const sessionId of change === "catalog" ? ["live", "archived"] : ["archived"]) {
         const scope = { agentId: "main", sessionKey: `agent:main:${sessionId}`, sessionId };
         await appendProjectionMessages(scope, { role: "assistant", content: "Saved history" });
         clearStoredSessionRowTranscriptForTest(scope);
       }
+      const backfill = vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields");
       const projection = await create({ cfg, modelCatalog: [] });
-      cleanup.defer(completion.resolve);
       await listRows(projection);
-      await vi.waitFor(() => expect(backfill).toHaveBeenCalledTimes(1));
       if (change === "catalog") {
-        expect(backfill.mock.calls[0]?.[0].sessionKey).toBe("agent:main:live");
         expect(projection.capture(query)?.materialized).toBeUndefined();
-        expect((await preparedSnapshot(projection, query)).row?.sessionId).toBe("archived");
-        await vi.waitFor(() => expect(backfill).toHaveBeenCalledTimes(2));
+        const archived = await withReadySessionRows(
+          projection,
+          () => [query],
+          () => projection.snapshot(query, { includeLastMessage: true }),
+        );
+        expect(archived.row).toMatchObject({
+          sessionId: "archived",
+          lastMessagePreview: "Saved history",
+        });
         sessionChanges.emit({ all: true, scope: "catalog" });
       } else {
         replaceSessionEntrySync(target, { ...entry, archivedAt: 1 });
       }
       await projection.ensureMaterialized();
       const before = projection.materializedCount;
-      completion.resolve();
-      await nextTurn();
       await nextTurn();
       await projection.ensureMaterialized();
       expect(projection.materializedCount).toBe(before);
       expect(projection.capture(query)?.materialized).toBeUndefined();
-      expect(projection.capture(query)?.lastMessagePreview).toBeUndefined();
+      expect(backfill).not.toHaveBeenCalled();
     });
   },
 );
@@ -865,6 +858,8 @@ it("retains compaction display facts until a branch change requires a new tail",
     await withinTest(changedBranch, signal);
     expect(displayRow()).toMatchObject({ lastMessagePreview: "Keep this request" });
     expect(displayRow()?.lastAssistantMessage).toBeUndefined();
-    expect(backfill).toHaveBeenCalled();
+    // The branch change reaches the row through its exact read, not a background backfill.
+    expect(reads).toContain(scope.sessionKey);
+    expect(backfill).not.toHaveBeenCalled();
   });
 });

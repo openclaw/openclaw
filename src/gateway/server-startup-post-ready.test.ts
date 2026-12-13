@@ -16,6 +16,7 @@ import { getFreePort } from "../test-utils/ports.js";
 import type { GatewayServer } from "./server-public.js";
 import * as retiredArtifacts from "./server-retained-plugin-cleanup.js";
 import * as fixture from "./server-startup-state.test-support.js";
+import * as installation from "./stale-install.js";
 
 const schedulerClock = vi.hoisted(() => ({
   current: undefined as GatewaySchedulerClock | undefined,
@@ -190,6 +191,10 @@ it.each(["settles", "closes", "repair-closes"] as const)(
           expect(cleanup).toHaveBeenCalledOnce();
           const orphan = await produceOrphan();
           expect(fs.readFileSync(orphan.file, "utf8")).toBe("synthetic orphan");
+          vi.spyOn(installation, "checkGatewayInstallationReplacement").mockResolvedValueOnce(true);
+          await clock.advanceBy(60 * 60_000);
+          await clock.advanceBy(30_000);
+          expect(fs.existsSync(orphan.file)).toBe(true);
           await clock.advanceBy(60 * 60_000);
           // Other due Gateway work can occupy the hourly wake; allow its idle retry.
           await clock.advanceBy(30_000);

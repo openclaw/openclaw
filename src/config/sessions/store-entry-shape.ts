@@ -74,10 +74,11 @@ export function projectCanonicalSessionEntryShape(
   } else {
     delete canonicalValue.mainRestartRecovery;
   }
-  // Retired execution-recovery metadata is inert on existing installs.
+  // Retired execution-recovery and delivery-notice metadata is inert on existing installs.
   for (const key of Object.keys(canonicalValue)) {
     if (
       key === "pendingExecNotifications" ||
+      key === "pendingDeliveryNotice" ||
       key === "subagentRecovery" ||
       key.startsWith("restartRecovery")
     ) {
@@ -133,10 +134,6 @@ export function projectCanonicalSessionEntryShape(
   setOptionalField(
     "pendingFinalDelivery",
     normalizePendingFinalDelivery(canonicalValue.pendingFinalDelivery),
-  );
-  setOptionalField(
-    "pendingDeliveryNotice",
-    normalizePendingDeliveryNotice(canonicalValue.pendingDeliveryNotice),
   );
   setOptionalField(
     "pendingTranscriptRepair",
@@ -243,21 +240,6 @@ function normalizePendingFinalDeliveries(
         : [];
     });
   return deliveries.length > 0 ? deliveries : undefined;
-}
-
-function normalizePendingDeliveryNotice(
-  value: unknown,
-): SessionEntry["pendingDeliveryNotice"] | undefined {
-  if (!isRecord(value) || !isRecord(value.context)) {
-    return undefined;
-  }
-  const createdAt = normalizeOptionalTimestamp(value.createdAt);
-  const intentId = normalizeOptionalString(value.intentId);
-  return createdAt !== undefined &&
-    intentId &&
-    (value.state === "owed" || value.state === "unresolved" || value.state === "acknowledged")
-    ? { createdAt, context: value.context, intentId, state: value.state }
-    : undefined;
 }
 
 function normalizePendingTranscriptRepair(

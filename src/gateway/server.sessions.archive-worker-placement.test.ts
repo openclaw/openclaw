@@ -44,8 +44,9 @@ const archivedAt = (storePath: string, key = sessionKey) =>
 function expectUnavailableArchive(
   result: Awaited<ReturnType<typeof directSessionReq>>,
   storePath: string,
+  retryable: boolean,
 ) {
-  expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
+  expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable } });
   expect(archivedAt(storePath)).toBeUndefined();
 }
 
@@ -118,7 +119,7 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     environmentId: "worker-environment",
     providerId: "fixture",
     profileId: "fixture",
-    profileSnapshot: {},
+    profileSnapshot: { settings: {} },
     provisionOperationId: "fixture-provision",
   });
   const unexpectedWorkerWork = async (): Promise<never> => {
@@ -298,7 +299,7 @@ test.each(["rejected", "unavailable"] as const)(
       workerPlacementDispatchService,
     });
 
-    expectUnavailableArchive(archived, fixture.storePath);
+    expectUnavailableArchive(archived, fixture.storePath, false);
     expect(release).toHaveBeenCalledOnce();
     expect(reclaim).toHaveBeenCalledTimes(failure === "rejected" ? 1 : 0);
   },
@@ -311,7 +312,7 @@ test.each(["agent:main:wrong-session", sessionKey])(
     fixture.reclaim.mockResolvedValue(
       workerPlacement({ sessionId, sessionKey: returnedKey, state: "reclaimed" }),
     );
-    expectUnavailableArchive(await fixture.patch(), fixture.storePath);
+    expectUnavailableArchive(await fixture.patch(), fixture.storePath, false);
     expect(fixture.reclaim).toHaveBeenCalledOnce();
   },
 );
@@ -352,7 +353,7 @@ test("sessions.patch rejects a failed placement identity changed during the runt
     });
     drainGate.resolve();
 
-    expectUnavailableArchive(await archive, storePath);
+    expectUnavailableArchive(await archive, storePath, false);
     expect(reclaim).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
   } finally {
@@ -364,7 +365,7 @@ test("sessions.patch rejects a failed placement identity changed during the runt
 test("sessions.patch keeps reconciliation pending before cancellation", async () => {
   const fixture = await preparePlacement("reconciling");
   embeddedRunMock.activeIds.add(sessionId);
-  expectUnavailableArchive(await fixture.patch(), fixture.storePath);
+  expectUnavailableArchive(await fixture.patch(), fixture.storePath, true);
   expect(fixture.reclaim).not.toHaveBeenCalled();
   expect(embeddedRunMock.abortCalls).toEqual([]);
   expectNoSessionQueueCleanup();

@@ -53,6 +53,10 @@ export type PluginCommandDispatchContext = Readonly<{
   diagnosticsPreviewOnly?: PluginCommandContext["diagnosticsPreviewOnly"];
   diagnosticsPrivateRouted?: PluginCommandContext["diagnosticsPrivateRouted"];
   runtimeContext?: {
+    /** Core-only factory; captures the command's admitted manual-pairing authority. */
+    createDevicePairing?: (
+      assertCurrent: () => void,
+    ) => NonNullable<PluginCommandContext["runtimeContext"]>["devicePairingV1"];
     /** Host-only factory, bound to the command invocation before the reader is exposed. */
     createModels?: (params: {
       signal: AbortSignal;
@@ -406,4 +410,32 @@ export function matchPluginCommandInvocation(
     requireAuth: metadata.requireAuth,
     ...(metadata.progressMessage ? { progressMessage: metadata.progressMessage } : {}),
   };
+}
+
+/** Core selection uses executable text, while the selected plugin retains its original arguments. */
+export function matchPluginCommandInvocationWithOriginal(
+  runtime: PluginCommandRuntime,
+  commandBody: string,
+  originalCommandBody: string,
+  options: { channel: string; provider?: string },
+): PluginCommandInvocationMatch | null {
+  const selected = matchPluginCommandInvocation(runtime, commandBody, options);
+  if (!selected || commandBody === originalCommandBody) {
+    return selected;
+  }
+  const original = matchPluginCommandInvocation(runtime, originalCommandBody, options);
+  if (!original) {
+    return null;
+  }
+  const left = dispatchSelections.get(selected.dispatch)?.selection;
+  const right = dispatchSelections.get(original.dispatch)?.selection;
+  return left?.availability === "loaded" && right?.availability === "loaded"
+    ? left.command === right.command
+      ? original
+      : null
+    : left?.availability === "manifest-only" &&
+        right?.availability === "manifest-only" &&
+        left.plugin === right.plugin
+      ? original
+      : null;
 }

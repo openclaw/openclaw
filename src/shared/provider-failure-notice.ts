@@ -1,11 +1,10 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   FAILURE_CAUSES,
-  isProviderFailureReason,
   type ProviderFailureReason,
   type ProviderFailureRecovery,
 } from "./failure-causes.js";
-export type { ProviderFailureReason, ProviderFailureRecovery } from "./failure-causes.js";
+export type { ProviderFailureRecovery } from "./failure-causes.js";
 
 /** Facts from the failure classifier, not a second classifier of the displayed text. */
 export type ProviderFailure = {
@@ -14,28 +13,6 @@ export type ProviderFailure = {
   failoverReason: ProviderFailureReason;
   rateLimitResetAt?: number;
 };
-
-export function resolveProviderFailure(facts: {
-  provider?: string;
-  model?: string;
-  failoverReason?: string | null;
-  rateLimitResetAt?: number;
-}): ProviderFailure | undefined {
-  if (!facts.provider) {
-    return undefined;
-  }
-  const reason = isProviderFailureReason(facts.failoverReason) ? facts.failoverReason : undefined;
-  return reason
-    ? {
-        provider: facts.provider,
-        failoverReason: reason,
-        ...(facts.model ? { model: facts.model } : {}),
-        ...(facts.rateLimitResetAt === undefined
-          ? {}
-          : { rateLimitResetAt: facts.rateLimitResetAt }),
-      }
-    : undefined;
-}
 
 /** Presentation returned by the settings owner, not a second registry of destinations. */
 export type ProviderFailureSetting = {

@@ -450,6 +450,8 @@ export const en = {
       flowQuickstart: "QuickStart (recommended)",
       flowQuickstartHint: "Recommended local setup. Change details later with {command}.",
       intro: "OpenClaw setup",
+      databaseUpgradeRequired:
+        "Your agent data needs an update. Stop the Gateway and any running agents, run {command}, then restart setup.",
       invalidConfigTitle: "Invalid config",
       keepCurrent: "Keep current values",
       localGateway: "Local gateway (this machine)",
@@ -914,6 +916,12 @@ export const en = {
       keepCurrentAllowFrom: "Keep current allowFrom",
       linkLater: "Run `{command}` later to link WhatsApp.",
       linkNowPrompt: "Link WhatsApp now (QR)?",
+      linkedPhonePersonal: "My own number",
+      linkedPhonePersonalHint: "Chat with your agent in Message yourself. Only you can reach it.",
+      linkedPhonePrompt: "Which WhatsApp number will you link?",
+      linkedPhoneSeparate: "A separate number for the agent",
+      linkedPhoneSeparateHint:
+        "Message it from your phone. You approve each new person in OpenClaw.",
       linkingTitle: "WhatsApp linking",
       numberTitle: "WhatsApp number",
       ownerNumberNote: "We need the sender/owner number so OpenClaw can allowlist you.",

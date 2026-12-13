@@ -284,6 +284,7 @@ it("rejects a stale catalog before restoring its transferred profile bindings", 
     pluginCatalogs: [],
     configuredRuntimeModels: [],
     providerAuthLabels: new Map(),
+    oauthRefreshProviders: [],
     credentials: {},
     authStore: { version: 1, profiles: {} },
     authModes: {},
@@ -351,6 +352,7 @@ it("keeps configured target bindings through auth refresh and metadata reuse", a
       pluginCatalogs: [],
       configuredRuntimeModels: [],
       providerAuthLabels: new Map(),
+      oauthRefreshProviders: [],
     });
     await worker.loadCatalog([]);
     const value = received[request + 1]!.value;

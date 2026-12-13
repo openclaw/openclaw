@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
+import { recordLiveServingContextLimit } from "../plugins/provider-catalog-expiry.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { resolveExplicitModelWithRegistry } from "./embedded-agent-runner/model.registry-resolution.js";
@@ -118,6 +119,18 @@ it("refreshes oMLX serving and completion budgets without replacing authored cei
           });
           expect(policy.contextTokenBudget, `run context ${id}`).toBe(context);
           expect(policy.effectiveModel.maxTokens, `run output ${id}`).toBe(output);
+          if (served === 16_384 && (id === "legacy" || id === "manual")) {
+            // A request can reject the configured window after this worker's catalog read.
+            recordLiveServingContextLimit(
+              {
+                id,
+                api: resolved.model.api,
+                baseUrl: resolved.model.baseUrl,
+                tokens: 16_384,
+              },
+              "omlx",
+            );
+          }
         }
       }
     } finally {

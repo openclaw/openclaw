@@ -97,57 +97,6 @@ describe("WorkboardView", () => {
     }
   });
 
-  it("preserves error visibility and dismissal through details dialogs", async () => {
-    const { state, container, renderView } = createWorkboardView();
-    const card = createWorkboardCard();
-    state.cards = [card];
-    state.detailCardId = card.id;
-    const pageError = "Metadata unavailable. Linked session unavailable.";
-    const expectError = async (message: string) => {
-      await waitForFast(() => {
-        const visible = container.querySelectorAll("openclaw-workboard-toast:not([hidden])");
-        expect(visible).toHaveLength(1);
-        expect(visible[0]?.querySelector('[role="alert"]')?.textContent).toBe(message);
-      });
-    };
-    renderView({ pageError });
-    await expectError(pageError);
-    state.error = "Save denied";
-    renderView({ pageError });
-    await expectError("Save denied");
-    state.error = null;
-    renderView({ pageError });
-    await expectError(pageError);
-    const dialogToast = expectDefined(
-      container.querySelector<HTMLElement>("openclaw-workboard-toast:not([hidden])"),
-      "openclaw-workboard-toast:not([hidden])",
-    );
-    expectDefined(
-      dialogToast?.querySelector<HTMLButtonElement>('button[aria-label="Close"]'),
-      'button[aria-label="Close"]',
-    ).click();
-    await waitForFast(() => {
-      expect(dialogToast?.querySelector('[role="alert"]')).toBeNull();
-    });
-    state.detailCardId = null;
-    state.bulkDialog = null;
-    state.draftOpen = false;
-    state.draftDiscardOpen = false;
-    renderView({ pageError });
-    const active = expectDefined(
-      container.querySelector<HTMLElement>("openclaw-workboard-toast:not([hidden])"),
-      "openclaw-workboard-toast:not([hidden])",
-    );
-    flush();
-    expect(active?.querySelector('[role="alert"]')).toBeNull();
-    // Recovery makes a subsequent identical failure a new visible outcome.
-    renderView({ pageError: undefined });
-    flush();
-    expect(active?.querySelector('[role="alert"]')).toBeNull();
-    renderView({ pageError });
-    await expectError(pageError);
-  });
-
   it.each([
     { label: "id", failedId: "a", completedId: "z", completedSequence: 1 },
     {

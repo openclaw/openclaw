@@ -39,7 +39,11 @@ function noProxyValueCoversLocalhost(value: string | undefined): boolean {
       .map((entry) => entry.trim().toLowerCase())
       .filter(Boolean),
   );
-  return entries.has("localhost") && entries.has("127.0.0.1") && entries.has("[::1]");
+  return (
+    entries.has("localhost") &&
+    entries.has("127.0.0.1") &&
+    (entries.has("[::1]") || entries.has("::1"))
+  );
 }
 
 function appendLoopbackEntries(value: string | undefined): string {

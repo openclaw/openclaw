@@ -221,6 +221,9 @@ export function resolveWorkerPlacementModelRuntime(
     provider: string;
     model: string;
     preparedEnvironment?: NodeJS.ProcessEnv;
+    readPreparedAuthStore?: Parameters<
+      typeof resolveCliRuntimeExecutionProvider
+    >[0]["readPreparedAuthStore"];
     metadataSnapshot?: PluginMetadataSnapshot | null;
     resolveEmbeddedRuntime?: () => string;
   },

@@ -11,7 +11,10 @@ import {
   resolveClaudeThinkingProfile,
 } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderDefaultThinkingPolicyContext } from "openclaw/plugin-sdk/plugin-entry";
-import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-types";
+import type {
+  ModelProviderConfig,
+  ProviderResponseModelEquivalenceContext,
+} from "openclaw/plugin-sdk/provider-model-types";
 import { CLAUDE_CLI_OFF_THINKING_PROFILE, CLAUDE_CLI_PROFILE_ID } from "./cli-constants.js";
 import { normalizeAnthropicProviderConfigForProvider } from "./config-defaults.js";
 export { applyAnthropicConfigDefaults as applyConfigDefaults } from "./config-defaults.js";
@@ -21,6 +24,13 @@ export const normalizeConfig = normalizeAnthropicProviderConfigForProvider<Model
 
 export { resolveFastModeSupport } from "./fast-mode-policy.js";
 export { resolveModelProfileClasses } from "./model-profile-policy.js";
+
+export function isResponseModelEquivalent({
+  requestedModelId,
+  responseModelId,
+}: ProviderResponseModelEquivalenceContext): boolean {
+  return responseModelId.replace(/-\d{8}$/u, "") === requestedModelId;
+}
 
 /** Profile ids that native Claude auth has retired from OpenClaw ownership. */
 export const deprecatedProfileIds = [CLAUDE_CLI_PROFILE_ID] as const;

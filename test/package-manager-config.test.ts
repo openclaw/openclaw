@@ -71,12 +71,16 @@ it("keeps optional native Discord opus builds disabled by default", () => {
 
 it("pins forked transitive dependencies with parent-scoped npm-lock overrides", () => {
   const tarVersion = packageJson.devDependencies.tar;
-  const dependencies = { minipass: "3.3.6", tar: tarVersion };
+  // tar 8.0.5 has no dependency edges, so it cannot produce a tar-scoped
+  // override. yallist is still forked in the real lock: minipass@3.3.6 takes
+  // 4.0.0 while lru-cache@5.1.1 takes 3.1.1.
+  const dependencies = { "lru-cache": "5.1.1", minipass: "3.3.6", tar: tarVersion };
   const overrides = readNpmLockOverrides({ dependencies }, process.cwd());
 
   expect(overrides.yallist).toBeUndefined();
   expect(overrides["minipass@3.3.6"]).toMatchObject({ yallist: "4.0.0" });
-  expect(overrides[`tar@${tarVersion}`]).toMatchObject({ yallist: "5.0.0" });
+  expect(overrides["lru-cache@5.1.1"]).toMatchObject({ yallist: "3.1.1" });
+  expect(overrides[`tar@${tarVersion}`]).toBeUndefined();
 });
 
 it.each([

@@ -21,7 +21,7 @@ import { realpathOrResolve } from "./path-existence.js";
 import { parseSemver } from "./runtime-guard.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import {
-  applyNonInteractivePackageManagerEnv,
+  globalPackageManagerProbeOptions,
   type GlobalInstallManager,
 } from "./update-global-env.js";
 import {
@@ -74,7 +74,7 @@ type NpmLifecyclePolicyGate =
   | { policy: NpmLifecyclePolicy | null; error: null }
   | { policy: null; error: string };
 
-function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
+export function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
   const parsed = parseSemver(version);
   if (!parsed) {
     return null;
@@ -109,7 +109,7 @@ async function resolveNpmOwner(params: {
   timeoutMs: number;
 }): Promise<NonNullable<ResolvedGlobalInstallTarget["npmOwner"]>> {
   const result = await params
-    .runCommand([params.command, "--version"], { timeoutMs: params.timeoutMs })
+    .runCommand([params.command, "--version"], globalPackageManagerProbeOptions(params.timeoutMs))
     .catch((error: unknown) => ({
       stdout: "",
       stderr: coerceErrorMessage(error),
@@ -138,18 +138,21 @@ export function isMainPackageTarget(value: string | null): boolean {
 function isExplicitPackageInstallSpec(value: string): boolean {
   const trimmed = value.trim();
   return (
-    /\.(?:tgz|tar\.gz)$/iu.test(trimmed) ||
+    /\.(?:tgz|tar\.gz|tar)$/iu.test(trimmed) ||
     trimmed.includes("://") ||
     trimmed.includes("#") ||
     /^(?:file|github|git\+ssh|git\+https|git\+http|git\+file|npm):/i.test(trimmed)
   );
 }
 
-function resolveNpmInstallScriptsAllowFlag(
+export function npmInstallScriptsAllowArgs(
   spec: string,
   installCwd: string | null | undefined,
   policy: NpmLifecyclePolicy,
-): string {
+): string[] {
+  if (policy === "unflagged") {
+    return [];
+  }
   const normalized = spec.trim();
   const unaliased = stripPrimaryPackageAlias(normalized);
   let identity =
@@ -210,7 +213,7 @@ function resolveNpmInstallScriptsAllowFlag(
       "npm cannot allow lifecycle scripts for this install target; use a package URL or local path without commas",
     );
   }
-  return `--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`;
+  return [`--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`];
 }
 
 function resolveNpmAliasPackageName(spec: string): string | null {
@@ -251,6 +254,9 @@ export function resolveExpectedInstalledVersionFromSpec(
     return null;
   }
   const rawVersion = normalizedSpec.slice(normalizedPackageName.length + 1).trim();
+  if (isExplicitPackageInstallSpec(rawVersion)) {
+    return null;
+  }
   // npm-package-arg classifies registry specs as exact versions with the same
   // loose SemVer check. Everything else may resolve to a different version.
   return validSemver(rawVersion, true);
@@ -841,15 +847,10 @@ async function resolveGlobalRoot(
   if (resolved.manager === "bun") {
     return inferBunGlobalRootFromPackageRoot(pkgRoot) ?? resolveBunGlobalInstallOwner().globalRoot;
   }
-  // Discovery runs while the updater owns the terminal pane: a Corepack shim must not prompt,
-  // and the probe must never wait for input that the pane cannot answer.
-  const probeEnv: NodeJS.ProcessEnv = { ...process.env };
-  applyNonInteractivePackageManagerEnv(probeEnv);
-  const res = await runCommand([resolved.command, "root", "-g"], {
-    timeoutMs,
-    env: probeEnv,
-    input: "",
-  }).catch(() => null);
+  const res = await runCommand(
+    [resolved.command, "root", "-g"],
+    globalPackageManagerProbeOptions(timeoutMs),
+  ).catch(() => null);
   if (!res || res.code !== 0) {
     return null;
   }
@@ -1123,9 +1124,7 @@ export function globalInstallArgs(
     resolved.command,
     "i",
     "-g",
-    ...(npmLifecyclePolicy !== "unflagged"
-      ? [resolveNpmInstallScriptsAllowFlag(spec, installCwd, npmLifecyclePolicy)]
-      : []),
+    ...npmInstallScriptsAllowArgs(spec, installCwd, npmLifecyclePolicy),
     ...(installPrefix ? ["--prefix", installPrefix] : []),
     spec,
     ...NPM_GLOBAL_INSTALL_QUIET_FLAGS,

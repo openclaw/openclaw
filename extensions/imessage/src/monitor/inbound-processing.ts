@@ -1,6 +1,5 @@
 import { normalizeChannelDmPolicy } from "openclaw/plugin-sdk/channel-config-helpers";
 import {
-  buildChannelInboundEventContext,
   buildMentionRegexes,
   formatMediaPlaceholderText,
   filterChannelInboundQuoteContext,
@@ -788,7 +787,7 @@ export async function buildIMessageInboundContext(params: {
   historyLimit: number;
   groupHistories: Map<string, HistoryEntry[]>;
   dmHistory?: IMessageDmHistoryContext;
-  buildContext?: (
+  buildContext: (
     params: BuildChannelInboundEventContextParams,
   ) => BuiltChannelInboundEventContext | Promise<BuiltChannelInboundEventContext>;
 }) {
@@ -909,7 +908,7 @@ export async function buildIMessageInboundContext(params: {
     messageId: messageSid,
     inboundEventKind: "user_request",
   });
-  const ctxPayload = await (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = await params.buildContext({
     channelIngress,
     channel: "imessage",
     supplemental: {

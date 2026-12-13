@@ -26,11 +26,10 @@ export type AgentToolWithMeta<TParameters extends TSchema, TResult> = AgentTool<
   /**
    * Catalog placement when Tool Search or Code Mode is active.
    * - `direct-only`: always model-visible; hidden catalog bridges cannot preserve its result contract.
-   * - `on-demand`: deferred in the catalog until the session first calls it by name, then a
-   *   direct tool for the rest of the prompt series. Catalog bridges refuse it, so its results
-   *   and turn handoffs still run only through a direct call.
    */
-  catalogMode?: "direct-only" | "on-demand";
+  catalogMode?:
+    | "direct-only"
+    | /** @deprecated Treated as an ordinary deferred catalog tool; never changes the tool list. */ "on-demand";
   /** Gateway client capabilities required before this tool can be assembled. */
   requiredClientCaps?: string[];
   /**

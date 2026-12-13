@@ -2,6 +2,7 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it, vi } from "vitest";
+import { observeCronJobCommits } from "../../test/helpers/cron/runtime-mutation.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
@@ -15,7 +16,6 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { readClosedDatabase } from "./server-close.lifecycle.test-support.js";
-import * as cronNotifications from "./server-cron-notifications.js";
 import * as restartResume from "./session-restart-resume.js";
 
 it("readmits persisted participant work after restart without substituting the creator", async ({
@@ -45,24 +45,6 @@ it("readmits persisted participant work after restart without substituting the c
       }
     });
   void observer;
-  const createRepair = cronNotifications.createGatewayCronFailureRepair;
-  let repairSettled = createDeferred();
-  using repairObserver = vi
-    .spyOn(cronNotifications, "createGatewayCronFailureRepair")
-    .mockImplementation((...args) => {
-      const owner = createRepair(...args);
-      return {
-        ...owner,
-        runCronFailureRepair: async (request) => {
-          try {
-            await owner.runCronFailureRepair(request);
-          } finally {
-            repairSettled.resolve();
-          }
-        },
-      };
-    });
-  void repairObserver;
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
@@ -98,6 +80,7 @@ it("readmits persisted participant work after restart without substituting the c
             action: "add",
             job: {
               name: "Retained invitation",
+              declarationKey: "status",
               schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
               sessionTarget: `session:${key}`,
               wakeMode: "now",
@@ -133,6 +116,31 @@ it("readmits persisted participant work after restart without substituting the c
         sessionKey: key,
         source: { agentId: "main" },
       });
+      // The inviter retries the same key in the same chat and account, not Carol's definition.
+      const declare = () =>
+        sender.request<{ job: { id: string }; created: boolean }>(
+          "cron.add",
+          {
+            declarationKey: "status",
+            name: "Inviter status",
+            agentId: "main",
+            owner: job.owner,
+            enabled: false,
+            schedule: job.schedule,
+            sessionTarget: `session:${key}`,
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: "INVITER_STATUS" },
+            delivery: { mode: "none" },
+          },
+          { signal },
+        );
+      const inviter = await declare();
+      expect(inviter).toMatchObject({ created: true, job: { ownerProfileId: fixture.alice.id } });
+      expect(await declare()).toMatchObject({ created: false, job: { id: inviter.job.id } });
+      const afterRetry = (await loadCronJobsStore()).jobs;
+      expect(afterRetry).toHaveLength(2);
+      expect(afterRetry.find(({ id }) => id === job.id)).toEqual(job);
+      await sender.request("cron.remove", { id: inviter.job.id }, { signal });
       // With send retained, startup resumes the requester, never the creator.
       const resumeReached = createDeferred();
       const queuedModel = createDeferred();
@@ -322,16 +330,40 @@ it("readmits persisted participant work after restart without substituting the c
       expect(providerRequests).toHaveLength(beforeRestart);
       expect((await loadCronJobsStore()).jobs[0]?.operatorSource).toEqual(job.operatorSource);
       const activeSender = fixture.sender;
+      let lastAlertId = job.state.lastFailureNotificationId;
+      const runRefusedOccurrence = async () => {
+        const alertDelivered = createDeferred<boolean>();
+        const stopObserving = observeCronJobCommits(job.id, (jobState) => {
+          if (
+            jobState.lastFailureNotificationId &&
+            jobState.lastFailureNotificationId !== lastAlertId &&
+            jobState.lastFailureNotificationDelivered !== undefined
+          ) {
+            lastAlertId = jobState.lastFailureNotificationId;
+            alertDelivered.resolve(jobState.lastFailureNotificationDelivered);
+          }
+        });
+        try {
+          const receipt = await activeSender.request(
+            "cron.run",
+            { id: job.id, mode: "force", waitTimeoutMs: 30_000 },
+            { signal },
+          );
+          expect(receipt).toMatchObject({
+            run: { status: "error", error: expect.stringContaining("authority") },
+          });
+          expect(await withinTest(alertDelivered.promise, signal)).toBe(true);
+          return receipt;
+        } finally {
+          stopObserving();
+        }
+      };
       const before = providerRequests.length;
-      const receipt = await activeSender.request(
-        "cron.run",
-        { id: job.id, mode: "force", waitTimeoutMs: 30_000 },
-        { signal },
+      const receipt = await runRefusedOccurrence();
+      const alertHistory = await activeSender.request("chat.history", target, { signal });
+      expect(JSON.stringify(alertHistory)).toContain(
+        String.raw`Automation \"Retained invitation\" failed`,
       );
-      expect(receipt).toMatchObject({
-        run: { status: "error", error: expect.stringContaining("authority") },
-      });
-      await withinTest(repairSettled.promise, signal);
       expect
         .soft(
           providerRequests.slice(before).map((body) => ({
@@ -354,17 +386,8 @@ it("readmits persisted participant work after restart without substituting the c
           { ...target, identityId: carol.id, access },
           { signal },
         );
-        repairSettled = createDeferred();
         const beforeDowngrade = providerRequests.length;
-        const refused = await activeSender.request(
-          "cron.run",
-          { id: job.id, mode: "force", waitTimeoutMs: 30_000 },
-          { signal },
-        );
-        expect(refused).toMatchObject({
-          run: { status: "error", error: expect.stringContaining("authority") },
-        });
-        await withinTest(repairSettled.promise, signal);
+        await runRefusedOccurrence();
         expect.soft(providerRequests.length, access).toBe(beforeDowngrade);
       }
       await activeSender.request(

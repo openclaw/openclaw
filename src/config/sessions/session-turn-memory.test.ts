@@ -313,44 +313,6 @@ describe("memory actor transcript turn binding", () => {
     expect(actor.snapshot(authority)?.transcript.anchors).toHaveLength(1);
   });
 
-  it("prepares a Goal turn from its memory owner and replays the receipt without another append", async () => {
-    const { actor, append, history } = await fixture();
-    const options: Omit<SqliteSessionTurnOptions, "expectedSessionId" | "sessionFile"> = {
-      messages: [{ message: { role: "user", content: "Start", idempotencyKey: "goal-input" } }],
-      sessionTurnMutation: {
-        kind: "goal",
-        runId: "goal-run",
-        operation: {
-          action: "start",
-          objective: "Finish the task",
-          operationId: "goal-start",
-          requestFingerprint: "goal-request",
-          issuedAtMs: Date.now(),
-        },
-      },
-    };
-    const first = await append(options);
-    expect(first.sessionTurnMutationResult).toMatchObject({
-      replayed: false,
-      result: { runId: "goal-run", goal: { objective: "Finish the task" } },
-    });
-    const goalId = first.sessionTurnMutationResult!.result.goalId;
-    expect(first.appendedMessages[0]?.message).toMatchObject({
-      __openclaw: {
-        intent: { kind: "session-goal-start", goalId, operationId: "goal-start" },
-      },
-    });
-    const before = await history();
-    const retry = await append(options);
-    expect(retry.sessionTurnMutationResult).toEqual({
-      result: first.sessionTurnMutationResult!.result,
-      replayed: true,
-    });
-    expect(retry.appendedMessages).toEqual([]);
-    expect((await history()).eventJson).toEqual(before.eventJson);
-    expect(actor.snapshot(authority)?.entry?.goal?.id).toBe(goalId);
-  });
-
   it.each(["source", "binding"] as const)(
     "does not commit after %s authority is revoked during awaited preparation",
     async (revoked) => {

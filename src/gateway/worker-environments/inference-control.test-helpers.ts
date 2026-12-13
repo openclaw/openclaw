@@ -102,6 +102,7 @@ export function createWorkerInferenceServiceStub(): WorkerEnvironmentServiceCont
     destroySessionAttachment: unexpected,
     openNodePortal: unexpected,
     list: unexpected,
+    listForDisplay: unexpected,
     readPreparedPoolSummary: unexpected,
     readReadyWorkerTarget: unexpected,
     get: () => undefined,

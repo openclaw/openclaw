@@ -3,18 +3,23 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import * as fsSafe from "../infra/fs-safe.js";
 import { createApplyPatchTool } from "./apply-patch.js";
+import * as workspaceState from "./workspace-state-guard.js";
 
-const rootControl = vi.hoisted((): { factory?: typeof fsSafe.root } => ({}));
+type WorkspaceEvidence = workspaceState.WorkspaceFilesystemEvidence;
+
+const rootControl = vi.hoisted(
+  (): { factory?: typeof workspaceState.captureWorkspaceFilesystemEvidence } => ({}),
+);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-vi.mock("../infra/fs-safe.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof fsSafe>();
+vi.mock("./workspace-state-guard.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof workspaceState>();
   return {
     ...actual,
-    root: (...args: Parameters<typeof fsSafe.root>) =>
-      (rootControl.factory ?? actual.root)(...args),
+    captureWorkspaceFilesystemEvidence: (
+      ...args: Parameters<typeof workspaceState.captureWorkspaceFilesystemEvidence>
+    ) => (rootControl.factory ?? actual.captureWorkspaceFilesystemEvidence)(...args),
   };
 });
 
@@ -22,12 +27,12 @@ it("awaits one patch-owned root before completing a contained host no-op envelop
   const dir = tempDirs.make("patch-root-lifetime-");
   const filePath = path.join(dir, "note.txt");
   await fs.writeFile(filePath, "unchanged\n");
-  const root = await fsSafe.root(dir);
-  const initialization = createDeferred<fsSafe.Root>();
+  const root = await workspaceState.captureWorkspaceFilesystemEvidence(dir);
+  const initialization = createDeferred<WorkspaceEvidence>();
   const awaited = createDeferred();
   // Observe promise consumption without timing assumptions. Guarded host reads
   // remain real and can finish independently of this pending initialization.
-  class RootInitialization extends Promise<fsSafe.Root> {}
+  class RootInitialization extends Promise<WorkspaceEvidence> {}
   const pendingRoot = new RootInitialization((resolve, reject) => {
     void initialization.promise.then(resolve, reject);
   });

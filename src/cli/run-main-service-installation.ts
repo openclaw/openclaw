@@ -17,6 +17,7 @@ import {
   resolveIdentityPathViaExistingAncestorSync,
   statIfExists,
 } from "../infra/path-existence.js";
+import { withWorkspaceNeutralProcessExecution } from "../process/process-execution-witness.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
 import { isGatewayRunInvocationArgv } from "./gateway-run-argv.js";
@@ -112,6 +113,14 @@ export async function readOwnGatewayServiceCommand(
 
 /** Unknown service installations retain normal CLI behavior; only proven older installs restrict migration. */
 export async function inspectCliGatewayServiceInstallation(
+  env: NodeJS.ProcessEnv,
+): Promise<GatewayServiceInstallation | undefined> {
+  // CLI startup reads the service manager before the same process becomes a node.
+  // These probes cannot write its prepared workspace or leave workspace writers.
+  return await withWorkspaceNeutralProcessExecution(() => readCliGatewayServiceInstallation(env));
+}
+
+async function readCliGatewayServiceInstallation(
   env: NodeJS.ProcessEnv,
 ): Promise<GatewayServiceInstallation | undefined> {
   try {

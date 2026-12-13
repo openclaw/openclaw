@@ -35,9 +35,8 @@ import {
   persistCliCompactionCheckpoint,
 } from "../cli-session-store.js";
 import { resolveCliSessionAuthMismatch } from "../cli-session.js";
-import type { CompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
 import { DEFAULT_PROVIDER } from "../defaults.js";
-import { coerceToFailoverError, hasModelFallbackStop } from "../failover-error.js";
+import { coerceToFailoverError } from "../failover-error.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { isFallbackSummaryError } from "../model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "../model-fallback-candidates.js";
@@ -66,7 +65,6 @@ import {
   type PreparedCompactEmbeddedAgentSessionParams,
 } from "./direct-compaction-preparation.js";
 import { compactEmbeddedAgentSessionDirectOnce } from "./direct-compaction.js";
-import { log } from "./logger.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { resolveSharedPluginRuntimeWorkspace } from "./run/prepared-runtime-context.js";
 import type { EmbeddedAgentCompactResult, EmbeddedAgentMeta } from "./types.js";
@@ -531,7 +529,6 @@ export async function compactEmbeddedAgentSessionDirect(
       const compactPrepared = async () => {
         if (
           seedCompaction ||
-          params.config?.agents?.defaults?.compaction?.model?.trim() ||
           (
             resolveCompactionFallbacksOverride(params) ??
             resolveAgentModelFallbackValues(params.config?.agents?.defaults?.model)
@@ -540,11 +537,9 @@ export async function compactEmbeddedAgentSessionDirect(
           return await compactEmbeddedAgentSessionDirectOnce(params);
         }
         const resolvedCompactionTarget = resolveEmbeddedCompactionTarget({
-          config: params.config,
           provider: params.provider,
           modelId: params.model,
           authProfileId: params.authProfileId,
-          modelSelectionLocked: params.modelSelectionLocked,
         });
         const primaryProvider = resolvedCompactionTarget.provider;
         const primaryModel = resolvedCompactionTarget.model;
@@ -579,22 +574,20 @@ export async function compactEmbeddedAgentSessionDirect(
         const resolvedPrimaryCandidate = candidates[0];
         const sameRoute = (left: Route, right: Route) =>
           left.provider === right.provider && left.model === right.model;
-        // A refusal is one route's decision: arm one summary retry on the next distinct route.
-        const refusalFallbackArmed = candidates.some(
-          (candidate) =>
-            resolvedPrimaryCandidate && !sameRoute(candidate, resolvedPrimaryCandidate),
-        );
-        let refusedRoute: Route | undefined;
         const runCandidate = async (
           { provider, model }: Route,
-          summaryRefusal: CompactionSummaryRefusalMode | undefined,
+          configuredFallbackProfileId?: string,
         ) => {
           const isPrimaryCandidate =
+            !configuredFallbackProfileId &&
             resolvedPrimaryCandidate !== undefined &&
             sameRoute({ provider, model }, resolvedPrimaryCandidate);
           const preservesPrimaryAuth =
-            isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider));
-          const authProfileId = preservesPrimaryAuth ? params.authProfileId : undefined;
+            (!configuredFallbackProfileId || params.authProfileIdSource === "user") &&
+            (isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider)));
+          const authProfileId = preservesPrimaryAuth
+            ? params.authProfileId
+            : configuredFallbackProfileId;
           return await compactEmbeddedAgentSessionDirectOnce({
             ...params,
             provider,
@@ -602,12 +595,15 @@ export async function compactEmbeddedAgentSessionDirect(
             agentHarnessId: isPrimaryCandidate ? params.agentHarnessId : undefined,
             requestedRouteResolution: isPrimaryCandidate ? undefined : "resolved",
             authProfileId,
-            authProfileIdSource: preservesPrimaryAuth ? params.authProfileIdSource : undefined,
+            authProfileIdSource: preservesPrimaryAuth
+              ? params.authProfileIdSource
+              : configuredFallbackProfileId
+                ? "user"
+                : undefined,
             // The primary attempt retains its already prepared atomic plan. An
             // actual fallback may change runtime/auth class and must rebuild it.
             runtimeAuthPlan: isPrimaryCandidate ? params.runtimeAuthPlan : undefined,
             runtimePlan: isPrimaryCandidate ? params.runtimePlan : undefined,
-            summaryRefusal,
           });
         };
         const fallbackSessionKey =
@@ -634,11 +630,6 @@ export async function compactEmbeddedAgentSessionDirect(
             });
           },
           classifyResult: ({ result, provider, model }) => {
-            if (result.failure?.summaryRefused) {
-              // Not a route failure: no cooldown, and the retry below owns the next route.
-              refusedRoute = { provider, model };
-              return null;
-            }
             const reason = result.ok ? undefined : result.reason?.trim();
             if (!reason) {
               return null;
@@ -650,39 +641,10 @@ export async function compactEmbeddedAgentSessionDirect(
             const failoverError = coerceToFailoverError(failureError, { provider, model });
             return failoverError ? { error: failoverError } : null;
           },
-          run: async (provider, model) =>
-            await runCandidate({ provider, model }, refusalFallbackArmed ? "defer" : undefined),
+          run: async (provider, model, options) =>
+            await runCandidate({ provider, model }, options?.configuredFallbackProfileId),
         });
-        const refused = refusedRoute;
-        if (!refused) {
-          return fallbackResult.result;
-        }
-        const refusedIndex = candidates.findIndex((candidate) => sameRoute(candidate, refused));
-        const next = candidates
-          .slice(refusedIndex + 1)
-          .find((candidate) => !sameRoute(candidate, refused));
-        if (next) {
-          log.warn(
-            `[compaction] summary refused by ${refused.provider}/${refused.model}; ` +
-              `retrying the summary once on ${next.provider}/${next.model}`,
-          );
-          // Setup can throw (for example, a harness that rejects the fallback model). Nothing
-          // was committed yet, so any non-terminal failure still owes the refusal floor.
-          const retry = await runCandidate(next, "fallback").catch((error: unknown) => {
-            if (params.abortSignal?.aborted || hasModelFallbackStop(error)) {
-              throw error;
-            }
-            return buildCompactionFailureResult(formatErrorMessage(error));
-          });
-          if (retry.ok || params.abortSignal?.aborted) {
-            return retry;
-          }
-          log.warn(
-            `[compaction] fallback summary route ${next.provider}/${next.model} failed; ` +
-              `committing the refusal floor: ${retry.reason ?? "unknown"}`,
-          );
-        }
-        return await runCandidate(refused, "floor");
+        return fallbackResult.result;
       };
       return await preparedModelRuntimeLease.run(() =>
         withPluginRuntimeGenerationScope(preparedModelRuntime, () => {

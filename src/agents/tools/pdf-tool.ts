@@ -113,6 +113,7 @@ export function createPdfTool(options?: {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   sandbox?: MediaToolSandbox;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   activeModel?: PdfToolActiveModel;
 }): AnyAgentTool | null {
   const agentDir = options?.agentDir?.trim();
@@ -230,6 +231,7 @@ export function createPdfTool(options?: {
         workspaceDir: options?.workspaceDir,
         cwd: options?.cwd,
         fsPolicy: options?.fsPolicy,
+        mediaHostReadAllowed: options?.mediaHostReadAllowed,
         sandbox: sandboxConfig,
       });
       if (resolvedPath === null) {
@@ -365,8 +367,8 @@ export function createPdfTool(options?: {
         modelOverride,
         operatorAuthority,
         abortSignal: signal,
-        run: async (provider, modelId) => {
-          let modelForAuthorization: ModelRef | undefined;
+        run: async (provider, modelId, configuredDefault) => {
+          let modelForAuthorization: (ModelRef & { configuredDefault: boolean }) | undefined;
           let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
           let modelSignal = signal;
           const assertModelCurrent = () => {
@@ -387,8 +389,11 @@ export function createPdfTool(options?: {
                 modelForAuthorization.model !== logicalRef?.model
               ) {
                 modelExecution?.release();
-                modelForAuthorization = logicalRef;
-                const execution = bindOperatorModelExecution(operatorAuthority, logicalRef);
+                modelForAuthorization = logicalRef && { ...logicalRef, configuredDefault };
+                const execution = bindOperatorModelExecution(
+                  operatorAuthority,
+                  modelForAuthorization,
+                );
                 modelExecution = execution;
                 if (execution) {
                   onAcquired({

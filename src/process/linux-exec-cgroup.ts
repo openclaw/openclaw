@@ -4,11 +4,11 @@ import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
 import { sleep } from "../utils/sleep.js";
 import { getHostExecMemoryBudget } from "./child-memory.js";
+import { EXEC_CGROUP_CONTROLLERS } from "./linux-exec-cgroup-controllers.js";
 
 declare const WORKER_DEPLOY_BUILD: boolean;
 
 const cgroupMount = "/sys/fs/cgroup";
-const controllers = ["cpu", "io", "memory"];
 
 type ExecCgroupPolicy = { directory: string; sessions: boolean };
 let service: {
@@ -329,7 +329,7 @@ export function resolveGatewayServiceCgroupDirectory(): string | undefined {
   const available = new Set(
     fs.readFileSync(path.join(root, "cgroup.controllers"), "utf8").trim().split(/\s+/u),
   );
-  if (!controllers.every((controller) => available.has(controller))) {
+  if (!EXEC_CGROUP_CONTROLLERS.every((controller) => available.has(controller))) {
     throw new Error("the service has not delegated cpu, io, and memory controllers");
   }
   if (fs.readFileSync(path.join(root, "cgroup.procs"), "utf8").trim()) {
@@ -401,7 +401,7 @@ function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
     const ioPolicy = fs.readFileSync(path.join(directory, "io.max"), "utf8").trim();
     const cpuWeight = fs.readFileSync(path.join(directory, "cpu.weight"), "utf8").trim();
     if (
-      controllers.every((controller) => enabled.has(controller)) &&
+      EXEC_CGROUP_CONTROLLERS.every((controller) => enabled.has(controller)) &&
       ioPolicy &&
       cpuWeight === "10"
     ) {
@@ -413,7 +413,7 @@ function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
       );
       service.policy = {
         directory,
-        sessions: controllers.every((controller) => delegated.has(controller)),
+        sessions: EXEC_CGROUP_CONTROLLERS.every((controller) => delegated.has(controller)),
       };
     }
   } catch {

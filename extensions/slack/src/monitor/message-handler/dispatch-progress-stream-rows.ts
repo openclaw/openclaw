@@ -7,6 +7,7 @@ import {
   resolveSlackNativeLineTaskId,
   resolveSlackReasoningTaskIndex,
   type SlackNativeStreamSnapshot,
+  type SlackProgressFinalStatus,
 } from "../../progress-blocks.js";
 import { SLACK_REASONING_CONTINUED_TITLE } from "../../progress-reasoning.js";
 import { planSlackStreamUpdateFit, SlackStreamMessageLedger } from "../../stream-size.js";
@@ -403,7 +404,7 @@ export function planSlackMessageOpening(open: {
   text?: string;
   reserveText?: string;
   reserveFor?: AnyChunk[];
-  finalStatus?: "complete" | "error";
+  finalStatus?: SlackProgressFinalStatus;
   continuation: boolean;
   shownPlanSteps: SlackShownPlanSteps;
   /** Task rows a message may hold (see SlackStreamMessageLedger.taskLimit). */

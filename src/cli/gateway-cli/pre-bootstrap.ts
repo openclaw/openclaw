@@ -58,6 +58,7 @@ let appliedGatewayRunConfigEnvironment: GatewayRunEnvironmentSelection | undefin
 let preparedGatewayRunBootstrap:
   | (Pick<GatewayRunOpts, "allowUnconfigured" | "dev"> & {
       snapshot: ConfigFileSnapshot;
+      pruneRecoveryImages?: import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup;
     })
   | undefined;
 let preparedGatewayRunReset: PreparedGatewayRunReset | undefined;
@@ -210,7 +211,7 @@ async function readGuardedGatewayRunConfig(
       );
       const guard = (snapshot: ConfigFileSnapshot) =>
         enforceGatewayRunFutureConfigGuard({ ...params, snapshot });
-      if (!guard(current)) {
+      if (!(await guard(current))) {
         return null;
       }
       const recovery = await measureGatewayBootstrapStep("cli.environment.config-recovery", () =>
@@ -222,7 +223,7 @@ async function readGuardedGatewayRunConfig(
           measure: (name, run) => measureGatewayBootstrapStep(`cli.environment.${name}`, run),
         }).prepareConfigRecovery(current),
       );
-      return recovery ? (guard(recovery.snapshot) ? recovery.snapshot : null) : current;
+      return recovery ? ((await guard(recovery.snapshot)) ? recovery.snapshot : null) : current;
     }),
   );
 }
@@ -429,8 +430,12 @@ export async function applyFinalGatewayRunConfigEnv(params: {
   lowerPrecedenceEnv?: Readonly<Record<string, string>>;
   runtime: RuntimeEnv;
   snapshot: ConfigFileSnapshot;
+  acceptRecoveryCleanup?: (
+    cleanup: import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup,
+  ) => void;
 }): Promise<boolean> {
-  const preparedSnapshot = preparedGatewayRunBootstrap?.snapshot;
+  const prepared = preparedGatewayRunBootstrap;
+  const preparedSnapshot = prepared?.snapshot;
   preparedGatewayRunBootstrap = undefined;
   if (!params.snapshot.valid) {
     restoreAppliedGatewayRunConfigEnvironment(false);
@@ -502,6 +507,9 @@ export async function applyFinalGatewayRunConfigEnv(params: {
         { replacedLowerPrecedenceKeys },
       ),
     });
+    if (prepared?.pruneRecoveryImages) {
+      params.acceptRecoveryCleanup?.(prepared.pruneRecoveryImages);
+    }
     return true;
   }
   appliedGatewayRunConfigEnvironment = undefined;
@@ -673,6 +681,16 @@ export function publishGatewayRunConfigMigration(snapshot: ConfigFileSnapshot): 
   }
 }
 
+export function deferGatewayRunRecoveryCleanup(
+  cleanup: import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup,
+): boolean {
+  if (!preparedGatewayRunBootstrap) {
+    return false;
+  }
+  preparedGatewayRunBootstrap.pruneRecoveryImages = cleanup;
+  return true;
+}
+
 export async function recheckGatewayRunBootstrap(
   params: GatewayRunGuardParams & {
     snapshot?: ConfigFileSnapshot;
@@ -694,11 +712,11 @@ export async function recheckGatewayRunBootstrap(
     throw new ExitError(1);
   }
   const current = params.snapshot
-    ? enforceGatewayRunFutureConfigGuard({
+    ? (await enforceGatewayRunFutureConfigGuard({
         opts: params.opts,
         runtime: deferredExitRuntime,
         snapshot: params.snapshot,
-      })
+      }))
       ? params.snapshot
       : null
     : await readGuardedGatewayRunConfig({ ...params, runtime: deferredExitRuntime });

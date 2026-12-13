@@ -5,6 +5,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { listOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.test-support.js";
 import {
@@ -16,7 +17,9 @@ import { createAuthProfileStoreFixture } from "../auth-profiles/credential-fixtu
 import { saveAuthProfileStore } from "../auth-profiles/store-runtime.js";
 import { buildCliMcpGrantContext } from "../cli-runner/mcp-grant-context.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
+import { resolveRunEntryCandidateRoute } from "../embedded-agent-runner/run-entry-runtime.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
+import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import { createAgentAttemptLifecycleCallbacks } from "./attempt-callbacks.js";
 import { createCompletionHandoff } from "./attempt-execution.announce.test-support.js";
 import type { runAgentAttempt } from "./attempt-execution.js";
@@ -107,6 +110,17 @@ export function makeRunAgentAttemptParams(
     authProfileProvider: provider,
     sessionHasHistory: false,
     ...overrides,
+    route:
+      overrides.route ??
+      resolveRunEntryCandidateRoute({
+        config: overrides.cfg ?? {},
+        provider,
+        model,
+        agentId: "main",
+        authProfileId: resolveCommandAuthProfileSelection(overrides)?.id,
+        sessionRuntimeOverride: overrides.agentHarnessRuntimeOverride,
+        pinnedHarnessId: resolveSessionPinnedHarnessId(overrides.sessionEntry),
+      }),
     modelRoutingProvenance: overrides.modelRoutingProvenance ?? {
       requestedProvider: overrides.originalProvider ?? provider,
       requestedModel: model,

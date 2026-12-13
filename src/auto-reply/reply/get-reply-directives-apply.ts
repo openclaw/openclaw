@@ -74,6 +74,7 @@ export async function applyInlineDirectiveOverrides(params: {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   storePath?: string;
   sessionScope: SessionScope | undefined;
   isGroup: boolean;

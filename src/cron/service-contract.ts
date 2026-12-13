@@ -1,4 +1,5 @@
 /** Public cron service interface shared by callers and implementations. */
+import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type {
   CronEventRunOptions,
   CronEventRunResult,
@@ -77,7 +78,8 @@ export interface CronServiceContract {
   readJob(id: string): Promise<CronStoredJob | undefined>;
   getDefaultAgentId(): string | undefined;
   wake(opts: {
-    expectedTarget?: import("../auto-reply/reply/session-event-contract.js").SessionEventTarget;
+    expectedTarget?: SessionEventTarget;
+    captureWakeTarget?: (agentId: string, sessionKey: string) => Promise<SessionEventTarget>;
     createIfMissing?: true;
     mode: CronWakeMode;
     text: string;
