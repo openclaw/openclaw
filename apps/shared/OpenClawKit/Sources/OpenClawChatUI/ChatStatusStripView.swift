@@ -145,7 +145,8 @@ struct ChatStatusStripView: View {
         removal: .opacity.animation(.easeIn(duration: 0.08)))
 
     private static func markID(_ status: OpenClawChatStatus) -> String {
-        status.tone == .progress ? "progress" : self.symbol(status)
+        if status.tone == .progress { return status.progress == nil ? "progress" : "progress-ring" }
+        return self.symbol(status)
     }
 
     private static func symbol(_ status: OpenClawChatStatus) -> String {
@@ -155,11 +156,16 @@ struct ChatStatusStripView: View {
 
     private func mark(_ status: OpenClawChatStatus) -> some View {
         ZStack {
-            if status.tone == .progress {
+            if status.tone == .progress, let progress = status.progress {
+                ChatStatusStripProgressRing(progress: progress)
+            } else if status.tone == .progress {
                 // The app's spinner in neutral ink: waiting is not an error.
                 ProgressView()
                     .controlSize(.small)
                     .tint(OpenClawChatTheme.muted)
+            } else if status.tone == .critical {
+                Image(systemName: Self.symbol(status))
+                    .foregroundStyle(OpenClawChatTheme.danger)
             } else {
                 Image(systemName: Self.symbol(status))
             }
@@ -222,6 +228,24 @@ struct ChatStatusStripView: View {
             message.accessibilitySpeechAnnouncementPriority = self.isUrgent ? .high : .default
             AccessibilityNotification.Announcement(message).post()
         }
+    }
+}
+
+/// A determinate circular progress mark the size of the small spinner it replaces, in the same neutral ink.
+private struct ChatStatusStripProgressRing: View {
+    let progress: Double
+    @ScaledMetric(relativeTo: .subheadline) private var size: CGFloat = 16
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(OpenClawChatTheme.muted.opacity(0.3), lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: min(max(self.progress, 0), 1))
+                .stroke(OpenClawChatTheme.muted, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.smooth(duration: 0.24), value: self.progress)
+        }
+        .frame(width: self.size, height: self.size)
     }
 }
 
