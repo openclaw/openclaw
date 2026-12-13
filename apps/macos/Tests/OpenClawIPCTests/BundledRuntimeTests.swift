@@ -290,7 +290,7 @@ struct BundledRuntimeTests {
                 "OPENCLAW_SQLITE_LIBRARY": "saved-library",
                 "OPENCLAW_SERVICE_MARKER": "openclaw",
                 "OPENCLAW_SERVICE_KIND": "gateway",
-                "OPENCLAW_RELEASE_LAUNCHER_FORWARDED": "1",
+                "OPENCLAW_LAUNCHER_IPC": "1",
             ],
             timeout: 5)
         #expect(selected.success)

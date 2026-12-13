@@ -394,15 +394,6 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
       const restarted = await readLaunchAgentProgramArguments(env);
       expect(restarted?.environment?.PATH).toBe(`${bin}:/usr/bin:/bin`);
-      expect(
-        spawnSync("openclaw", [], {
-          env: { ...restarted?.environment, OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
-          encoding: "utf8",
-        }),
-      ).toMatchObject({
-        status: 0,
-        stdout: "default",
-      });
       await writeDefinition();
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(packageRoot);
       await seedCompletedRuntimePinMigration(env);

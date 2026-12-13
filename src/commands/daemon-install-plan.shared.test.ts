@@ -271,9 +271,9 @@ describe("resolveDaemonServicePathDirs", () => {
       );
       expect(reinstalled.environment.PATH?.split(":")[0]).toBe(bin);
       const childEnv = {
-        ...environment,
+        ...reinstalled.environment,
         OPENCLAW_SERVICE_KIND: undefined,
-        OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1",
+        OPENCLAW_LAUNCHER_IPC: "1",
       };
       expect(spawnSync("openclaw", [], { env: childEnv, encoding: "utf8" })).toMatchObject({
         status: 0,

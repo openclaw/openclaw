@@ -155,16 +155,16 @@ extension BundledRuntime {
         return """
         #!/bin/sh
         \(Self.shimSignature)
-        \(profileLine)if [ "${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x \(Self.shellQuote(current.serviceBun.path)) ] && [ -f \(Self.shellQuote(launcher.path)) ]; then
+        \(profileLine)if [ "${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && \
+        [ "${OPENCLAW_LAUNCHER_IPC:-}" = 1 ] && [ -x \(Self.shellQuote(current.serviceBun.path)) ] && [ -f \(Self.shellQuote(launcher.path)) ]; then
           if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then
             export OPENCLAW_SQLITE_LIBRARY=\(Self.shellQuote(current.sqliteLibrary.path))
           fi
-          if [ -f \(Self.shellQuote(selected.path)) ]; then
-            exec \(Self.shellQuote(current.serviceBun.path)) \(Self.shellQuote(selected.path)) "$@"
-          fi
-          if [ -f \(Self.shellQuote(legacy.path)) ]; then
-            exec \(Self.shellQuote(current.serviceBun.path)) \(Self.shellQuote(legacy.path)) "$@"
-          fi
+          for entry in \(Self.shellQuote(selected.path)) \(Self.shellQuote(legacy.path)); do
+            if [ -f "$entry" ]; then
+              OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec \(Self.shellQuote(current.serviceBun.path)) "$entry" "$@"
+            fi
+          done
         fi
         export OPENCLAW_SQLITE_LIBRARY=\(Self.shellQuote(current.sqliteLibrary.path))
         exec \(Self.shellQuote(current.bun.path)) \(Self.shellQuote(cli.path)) "$@"

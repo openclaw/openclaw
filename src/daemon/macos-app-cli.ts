@@ -28,7 +28,7 @@ export async function resolveMacosAppCliBinDir(params: {
     const runtime = fs.realpathSync.native(path.join(state, "runtime"));
     const root = fs.realpathSync.native(params.root);
     const seed = path.relative(runtime, root).split(path.sep);
-    const selected = readPackageReleaseSlotSync(
+    const selectedSlot = readPackageReleaseSlotSync(
       servingGitReleaseSlot(path.join(state, "git-install")),
     );
     if (
@@ -37,7 +37,7 @@ export async function resolveMacosAppCliBinDir(params: {
         !seed[0]?.startsWith(".") &&
         seed.slice(1).join("/") === "lib/node_modules/openclaw"
       ) &&
-      selected?.releaseRoot !== root
+      selectedSlot?.releaseRoot !== root
     ) {
       return undefined;
     }
@@ -63,16 +63,15 @@ export async function resolveMacosAppCliBinDir(params: {
       const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
       const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
       const branch = [
-        `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ] && [ -f ${shellEscapeBackslash(releaseLauncher)} ]; then`,
+        `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_LAUNCHER_IPC:-}" = 1 ] && [ -x ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ] && [ -f ${shellEscapeBackslash(releaseLauncher)} ]; then`,
         '  if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then',
         `    export OPENCLAW_SQLITE_LIBRARY=${shellEscapeBackslash(path.join(current, "lib/libsqlite3.dylib"))}`,
         "  fi",
-        `  if [ -f ${shellEscapeBackslash(selected)} ]; then`,
-        `    exec ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ${shellEscapeBackslash(selected)} "$@"`,
-        "  fi",
-        `  if [ -f ${shellEscapeBackslash(legacy)} ]; then`,
-        `    exec ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ${shellEscapeBackslash(legacy)} "$@"`,
-        "  fi",
+        `  for entry in ${shellEscapeBackslash(selected)} ${shellEscapeBackslash(legacy)}; do`,
+        '    if [ -f "$entry" ]; then',
+        `      OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} "$entry" "$@"`,
+        "    fi",
+        "  done",
         "fi",
       ].join("\n");
       if (
