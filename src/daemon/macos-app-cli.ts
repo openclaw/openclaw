@@ -9,6 +9,7 @@ import { splitShellArgs } from "../utils/shell-argv.js";
 import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
+import type { GatewayServiceCommandSnapshot } from "./service-types.js";
 
 export async function resolveMacosAppCliBinDir(params: {
   root: string | null;
@@ -88,21 +89,25 @@ export async function resolveMacosAppCliBinDir(params: {
 }
 
 export async function resolveMacosAppServicePath(
-  params: Parameters<typeof resolveMacosAppCliBinDir>[0] & { servicePath?: string },
+  params: Parameters<typeof resolveMacosAppCliBinDir>[0] & {
+    command: GatewayServiceCommandSnapshot;
+  },
 ): Promise<string | undefined> {
   const bin = await resolveMacosAppCliBinDir(params);
-  if (!bin || params.servicePath?.split(":").includes(bin)) {
-    return params.servicePath;
+  const servicePath = params.command.environment?.PATH;
+  if (!bin || servicePath?.split(":").includes(bin)) {
+    return servicePath;
   }
   const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env });
-  if (!params.servicePath?.trim()) {
+  if (!servicePath?.trim()) {
     return [bin, ...defaults].join(":");
   }
-  const existing = resolveExecutableFromPathEnv("openclaw", params.servicePath, params.env, {
+  const existing = resolveExecutableFromPathEnv("openclaw", servicePath, params.env, {
+    cwd: params.command.workingDirectory ?? "/",
     useCache: false,
   });
   if (existing && !defaults.includes(path.dirname(existing))) {
-    return params.servicePath;
+    return servicePath;
   }
-  return `${bin}:${params.servicePath}`;
+  return `${bin}:${servicePath}`;
 }

@@ -376,6 +376,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       await fs.cp(packageRoot, release, { recursive: true });
       const definition = {
         label,
+        workingDirectory: env.HOME,
         programArguments: ["/usr/bin/node", launcher, "gateway"],
         environment: {
           ...env,
@@ -395,11 +396,12 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       expect(restarted?.environment?.PATH).toBe(`${bin}:/usr/bin:/bin`);
       const custom = path.join(env.HOME, "custom");
       await writeFile(path.join(custom, "openclaw"), "#!/bin/sh\necho custom\n", 0o755);
-      definition.environment.PATH = `${custom}:/usr/bin:/bin`;
+      definition.environment.PATH = `${privateEnv ? "custom" : custom}:/usr/bin:/bin`;
       await writeDefinition();
       await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
       const override = await readLaunchAgentProgramArguments(env);
       const child = spawnSync("openclaw", [], {
+        cwd: override?.workingDirectory,
         env: override?.environment ?? {},
         encoding: "utf8",
       });
@@ -420,6 +422,12 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       expect(saved?.programArguments).toEqual(["/opt/bun", "--no-install", launcher, "gateway"]);
       expect(saved?.environment?.PATH).toBe(`${bin}:/usr/bin:/bin`);
       expect(saved?.environment?.CUSTOM).toBe("retained");
+      definition.environment.PATH = "custom:/usr/bin:/bin";
+      await writeDefinition();
+      await refresh();
+      expect((await readLaunchAgentProgramArguments(env))?.environment?.PATH).toBe(
+        definition.environment.PATH,
+      );
       await writePlist(plistPath, {
         ...definition,
         environment: { ...definition.environment, PATH: undefined },

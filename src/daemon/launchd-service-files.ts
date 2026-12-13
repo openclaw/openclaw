@@ -660,7 +660,7 @@ export async function stageLaunchAgentBunRuntime({
       ? ((await summarizeGatewayServiceLayout(command))?.packageRootReal ?? null)
       : activeRoot,
     env: effectiveEnv,
-    servicePath: command.environment?.PATH,
+    command,
     platform: "darwin",
   });
   const pathUpdate = servicePath !== command.environment?.PATH ? servicePath : undefined;
@@ -833,7 +833,7 @@ export async function rewriteLaunchAgentPlistForRestart({
       const servicePath = await resolveMacosAppServicePath({
         root: layout?.packageRootReal ?? null,
         env: mergeGatewayServiceEnv(env, existing),
-        servicePath: existing.environment?.PATH,
+        command: existing,
         platform: "darwin",
       });
       if (servicePath !== undefined) {
