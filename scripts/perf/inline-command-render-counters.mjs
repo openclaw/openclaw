@@ -271,7 +271,7 @@ export function installInlineCommandRenderCounters() {
           recovery.readyAt = at;
         }
         if (recovery.visibleAt === null && recovery.readVisible()) {
-          recovery.visibleAt = at;
+          recovery.visibleAt = performance.now();
         }
       };
       const frame = () => {

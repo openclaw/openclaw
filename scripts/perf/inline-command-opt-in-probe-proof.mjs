@@ -613,9 +613,41 @@ try {
       host.querySelector("button").setAttribute("aria-expanded", "true");
       await new Promise(requestAnimationFrame);
       const hidden = probe.recovery().visibleAt;
+      const nativeNow = performance.now.bind(performance);
+      const ownNow = Object.getOwnPropertyDescriptor(performance, "now");
+      const rangeRects = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
+      let geometryFinishedAt = null;
+      let firstClockAfterGeometry = null;
+      Object.defineProperty(performance, "now", {
+        configurable: true,
+        value: () => {
+          const value = nativeNow();
+          if (geometryFinishedAt !== null && firstClockAfterGeometry === null) {
+            firstClockAfterGeometry = value;
+          }
+          return value;
+        },
+      });
+      Object.defineProperty(Range.prototype, "getClientRects", {
+        ...rangeRects,
+        value(...args) {
+          const result = Reflect.apply(rangeRects.value, this, args);
+          if (this.toString() === marker) {
+            geometryFinishedAt = nativeNow();
+            firstClockAfterGeometry = null;
+          }
+          return result;
+        },
+      });
       host.querySelector("pre").style.display = "block";
       await new Promise(requestAnimationFrame);
       const visibleAt = probe.recovery().visibleAt;
+      Object.defineProperty(Range.prototype, "getClientRects", rangeRects);
+      if (ownNow) {
+        Object.defineProperty(performance, "now", ownNow);
+      } else {
+        delete performance.now;
+      }
       await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);
       const receipt = probe.finishRecovery();
@@ -630,6 +662,8 @@ try {
         collapsed,
         hidden,
         visibleAt,
+        geometryFinishedAt,
+        firstClockAfterGeometry,
         releasedAt,
         receipt,
       };
@@ -647,6 +681,9 @@ try {
     assert.equal(results.recovery.collapsed, null);
     assert.equal(results.recovery.hidden, null);
     assert(Number.isFinite(results.recovery.visibleAt));
+    assert(Number.isFinite(results.recovery.geometryFinishedAt));
+    assert(results.recovery.visibleAt >= results.recovery.geometryFinishedAt);
+    assert.equal(results.recovery.visibleAt, results.recovery.firstClockAfterGeometry);
     assert.equal(results.recovery.receipt.visibleAt, results.recovery.visibleAt);
     assert(results.recovery.receipt.endAt > results.recovery.visibleAt);
     assert.equal(
