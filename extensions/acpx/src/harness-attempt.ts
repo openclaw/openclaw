@@ -902,7 +902,10 @@ export async function runAcpHarnessAttempt(params: {
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (
-      (!text.trim() || (text === SILENT_REPLY_TOKEN && toolFacts?.didSendViaMessagingTool)) &&
+      (!text.trim() ||
+        (text === SILENT_REPLY_TOKEN &&
+          input.trigger === "cron" &&
+          toolFacts?.didSendViaMessagingTool)) &&
       toolMetas.some((tool) => tool.isError) &&
       !toolFacts?.didDeliverSourceReplyViaMessageTool
     ) {

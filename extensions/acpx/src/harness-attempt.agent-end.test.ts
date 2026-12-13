@@ -516,18 +516,26 @@ function failedToolStream(final?: string) {
   );
 }
 
-it.each([undefined, "NO_REPLY"])(
-  "still explains a failed tool when the only send was a progress post (final %s)",
-  async (final) => {
+it.each([
+  { final: undefined, trigger: "user", explained: true },
+  { final: "NO_REPLY", trigger: "cron", explained: true },
+  { final: "NO_REPLY", trigger: "user", explained: false },
+])(
+  "explains a failed tool after a progress post unless an interactive turn chose silence (final $final, trigger $trigger)",
+  async ({ final, trigger, explained }) => {
     toolsMock.close.mockResolvedValue({ didSendViaMessagingTool: true });
     failedToolStream(final);
-    await runToolsTurn();
+    const result = await runToolsTurn(makeInput({ trigger }));
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
       [{ message: { content: Array<{ text?: string }> } }]
     >;
-    expect(calls.at(-1)?.[0].message.content.at(-1)?.text).toContain(
-      "reported a failed tool operation",
-    );
+    const text = calls.at(-1)?.[0].message.content.at(-1)?.text;
+    if (explained) {
+      expect(text).toContain("reported a failed tool operation");
+    } else {
+      expect(text).toBe("NO_REPLY");
+      expect(result.assistantTexts).toEqual(["NO_REPLY"]);
+    }
   },
 );
 
