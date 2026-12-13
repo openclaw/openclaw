@@ -45,8 +45,8 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
         }),
     parameters: opts?.workerPlacement ? PlacedSessionsSendSchema : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
-    execute: wrapGatewayPersonalToolExecution((toolCallId, args) =>
-      executeSessionsSendWithDeadline(opts, toolCallId, args, retain),
+    execute: wrapGatewayPersonalToolExecution((toolCallId, args, signal) =>
+      executeSessionsSendWithDeadline(opts, toolCallId, args, retain, signal),
     ),
   };
 }
@@ -56,6 +56,7 @@ async function executeSessionsSendWithDeadline(
   toolCallId: string,
   args: unknown,
   retain?: ReturnType<typeof createSelfHeldSendRetainer>,
+  callSignal?: AbortSignal,
 ) {
   const params = isRecord(args) ? args : {};
   const mode = readSessionsSendMode(params);
@@ -65,9 +66,10 @@ async function executeSessionsSendWithDeadline(
     (finiteSecondsToTimerSafeMilliseconds(timeoutSeconds) ?? 0);
   const runId = opts?.idempotencyKey ?? crypto.randomUUID();
   const controller = new AbortController();
-  const signal = opts?.signal
-    ? AbortSignal.any([opts.signal, controller.signal])
-    : controller.signal;
+  const signals = [controller.signal];
+  if (opts?.signal) signals.push(opts.signal);
+  if (callSignal) signals.push(callSignal);
+  const signal = AbortSignal.any(signals);
   const boundedOptions: SessionsSendToolOptions = {
     ...opts,
     idempotencyKey: runId,

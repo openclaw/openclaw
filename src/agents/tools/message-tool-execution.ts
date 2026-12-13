@@ -32,7 +32,10 @@ import {
   type MessageActionResult,
   type MessageActionInput,
 } from "../../infra/outbound/message-action-contracts.js";
-import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message-action-execution.js";
+import {
+  projectGatewayQueuedDeliveryResult,
+  projectMessageActionPartialDelivery,
+} from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
@@ -92,7 +95,7 @@ import {
   projectScheduledMessageActionPartialResult,
   shouldRevalidateCompletedMessageAction,
 } from "./message-tool-scheduled-execution.js";
-import { MessageToolSchema } from "./message-tool-schema.js";
+import { MessageToolSchema, messageRunOption } from "./message-tool-schema.js";
 import { resolveExecutingMessageSendFinal } from "./message-tool-send-final.js";
 import {
   enforceSourceReplyOnlyMessageAction,
@@ -534,7 +537,6 @@ function* createMessageToolSteps(
             channel: string;
             accountId: string;
             target: string;
-            message: string;
           }
         | undefined;
       if (run) {
@@ -577,7 +579,7 @@ function* createMessageToolSteps(
               "Run needs a different, already bound conversation. Nothing was posted.",
             );
           }
-          runTarget = { ...address, sessionKey: room.sessionKey, message };
+          runTarget = { ...address, sessionKey: room.sessionKey };
         };
       }
       const pollVoteEchoRoute = resolvePollVoteEchoRoute({
@@ -702,6 +704,14 @@ function* createMessageToolSteps(
               ),
             );
           } catch (error) {
+            if (run && projectMessageActionPartialDelivery(error)) {
+              return jsonResult({
+                post: "partial",
+                session: "not_started",
+                notice:
+                  "Only part of the message was delivered. Do not resend it; inspect the destination.",
+              });
+            }
             const partialResult = projectScheduledMessageActionPartialResult({
               error,
               action,
@@ -909,7 +919,9 @@ function* createMessageToolSteps(
               fact?.status === "settled" &&
               !fact.partialDelivery &&
               resolveMessageActionOutcome(result).ok;
+            const message = result.deliveredText;
             if (
+              message &&
               confirmed &&
               runTarget &&
               result.channel === runTarget.channel &&
@@ -921,7 +933,7 @@ function* createMessageToolSteps(
                   toolCallId + ":run",
                   {
                     sessionKey: runTarget.sessionKey,
-                    message: runTarget.message,
+                    message,
                     timeoutSeconds: 0,
                   },
                   signal,
@@ -967,12 +979,23 @@ function* createMessageToolSteps(
     },
   };
   return bindAgentToolAvailability(tool, {
-    prepare(_tool, callable) {
+    prepare(prepared, callable) {
       const candidate = callable.get("sessions_send");
       boundSend =
         candidate && isExecutable(candidate) && isToolWrappedWithBeforeToolCallHook(candidate)
           ? candidate.execute
           : undefined;
+      if (
+        !options?.scheduledToolPolicy &&
+        !options?.sourceReplyOnly &&
+        (!actions || actions.includes("send"))
+      ) {
+        const schema = prepared.parameters;
+        const properties = { ...schema.properties };
+        if (boundSend) properties.run = messageRunOption;
+        else delete properties.run;
+        prepared.parameters = { ...schema, properties };
+      }
     },
   });
 }

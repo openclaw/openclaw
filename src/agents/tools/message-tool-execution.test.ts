@@ -459,19 +459,28 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         await tool.execute("plain", args);
         expect(sessionsSend).not.toHaveBeenCalled();
         finalizeAgentToolAvailability([tool, sender]);
+        expect(tool.parameters.properties).not.toHaveProperty("run");
         await expect(tool.execute("raw", { ...args, run: true })).rejects.toThrow("sessions_send");
         finalizeAgentToolAvailability([tool, wrapToolWithBeforeToolCallHook(sender, { config })]);
+        expect(tool.parameters.properties).toHaveProperty("run");
         await expect(
           tool.execute("long", { ...args, run: true, message: "x".repeat(281) }),
         ).rejects.toThrow("description");
         await expect(
           tool.execute("missing", { ...args, run: true, target: "nextcloud-talk:unbound" }),
         ).rejects.toThrow("bound conversation");
+        await expect(
+          tool.execute("voice", {
+            ...args,
+            run: true,
+            message: args.message + " [[audio_as_voice]]",
+          }),
+        ).rejects.toThrow("single text post");
         expect(post).toHaveBeenCalledOnce();
         const result = await tool.execute("opt-in", {
           ...args,
           target: "room:reviewroom",
-          message: "<think>private</think>" + args.message + " [[audio_as_voice]]",
+          message: "<think>private</think>" + args.message,
           run: true,
         });
         expect(result.details).toMatchObject({ post: "confirmed", session: "accepted" });

@@ -441,6 +441,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       dryRun ||
       !accountId ||
       resolvedThreadId != null ||
+      sendPayload.asVoice ||
       sendPayload.mediaUrls?.length ||
       sendPayload.mediaUrl
     ) {
