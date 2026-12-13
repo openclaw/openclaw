@@ -548,8 +548,9 @@ describe("createTelegramIngressMonitor", () => {
       payload.update.message.text = testCase.text;
       const id = String("changedId" in testCase ? 132 : 131).padStart(16, "0");
       await queue.enqueue(id, payload, { laneKey: testCase.lane });
+      const observedClaimLanes: Array<string | undefined> = [];
       const dispatch = vi.fn(async () => {
-        expect(await queue.listClaims()).toMatchObject([{ laneKey: testCase.lane }]);
+        observedClaimLanes.push(...(await queue.listClaims()).map((claim) => claim.laneKey));
         return { kind: "completed" as const };
       });
       const monitor = makeMonitor({ botInfo: telegramBotInfoForTest, dispatch });
@@ -557,9 +558,14 @@ describe("createTelegramIngressMonitor", () => {
         monitor.start();
         await monitor.waitForIdle();
         expect(dispatch).toHaveBeenCalledTimes(testCase.reject ? 0 : 1);
+        expect(observedClaimLanes).toEqual(testCase.reject ? [] : [testCase.lane]);
+        expect(await queue.listPending()).toEqual([]);
         expect(await queue.listFailed?.()).toMatchObject(
           testCase.reject ? [{ reason: "invalid-event" }] : [],
         );
+        if (!testCase.reject) {
+          expect((await queue.enqueue(id, payload)).kind).toBe("completed");
+        }
       } finally {
         await monitor.stop();
       }
