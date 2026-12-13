@@ -216,6 +216,29 @@ it("keeps reuse choices, aliases and source freshness when a locale switches for
   }
 });
 
+it("keeps exact legacy copy ahead of overlapping aliases through a compact refresh", () => {
+  const source = { verb: "Open", status: "Open", other: "Open" };
+  const expected = { verb: "Ouvrir", status: "Ouvert", other: "Ouvert" };
+  const rows = [
+    entry("verb", "Open", "Ouvrir"),
+    entry("status", "Open", "Ouvert", { segment_ids: ["verb", "other"] }),
+  ];
+  for (const order of [rows, rows.toReversed()]) {
+    const translationMemory = values.parseControlUiTranslationMemory(
+      order.map((row) => JSON.stringify(row)).join("\n"),
+    );
+    const result = render(plan(source, { translationMemory }));
+    expect(Object.fromEntries(result.nextFlat)).toEqual(expected);
+    const compact = values.parseControlUiTranslationMemory(result.translationMemory);
+    for (const entries of [translationMemory, compact]) {
+      expect(values.materializeControlUiLocaleCatalog(strings(source), entries)).toEqual(expected);
+    }
+    expect(render(plan(source, { translationMemory: compact })).translationMemory).toBe(
+      result.translationMemory,
+    );
+  }
+});
+
 it("rejects incomplete compact memories instead of hiding a broken translation", () => {
   const header = '{"source_path":"fr.ts","src_lang":"en","tgt_lang":"fr"}';
   const row = '["title","Open","Ouvrir","2026-01-01"]';

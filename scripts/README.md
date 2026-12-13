@@ -89,8 +89,13 @@ refresh that returns the same translation for the same English keeps its
 previous timestamp. Sync derives hashes from the stored English so an edit to
 the English catalog cannot make a stale translation current.
 
-The reader also accepts the previous object rows until the isolated refresh
-converts all locales. Retire that reader once the generated change lands.
+The reader also accepts the previous object rows. After landing the reader,
+run an incremental Control UI locale refresh and check `pnpm ui:i18n:check` on
+the generated change before releasing. To roll back, restore the previous
+generated files before reverting the reader. Older readers cannot load the
+compact arrays. Check inactive plugin catalogs for old rows before removing
+the previous format.
+
 Keep the JSONL uncompressed so Git can reuse unchanged lines between revisions.
 Changing the files leaves older Git objects intact.
 

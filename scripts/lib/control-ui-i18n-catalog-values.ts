@@ -1,9 +1,10 @@
 import { hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import type {
-  TranslationMap,
-  TranslationMemoryEntry,
-  TranslationMemoryRow,
+import {
+  indexControlUiTranslationSegments,
+  type TranslationMap,
+  type TranslationMemoryEntry,
+  type TranslationMemoryRow,
 } from "./control-ui-i18n-sync-plan.ts";
 
 export function hashControlUiTranslationText(text: string): string {
@@ -145,24 +146,10 @@ export function materializePreparedControlUiLocaleCatalog(
   source: PreparedControlUiCatalogSource,
   memory: ReadonlyMap<string, TranslationMemoryRow>,
 ): TranslationMap {
-  const translations = new Map<string, string>();
-
-  for (const entry of memory.values()) {
-    for (const key of [entry.segment_id, ...(entry.segment_ids ?? [])]) {
-      const expectedText = source.textByKey.get(key);
-      if (expectedText === undefined) {
-        continue;
-      }
-      if ((entry.text_hash ?? source.hashText(entry.text)) !== source.hashText(expectedText)) {
-        continue;
-      }
-      translations.set(key, entry.translated);
-    }
-  }
-
+  const translations = indexControlUiTranslationSegments(source.textByKey, memory, source.hashText);
   const catalog: TranslationMap = {};
   for (const key of source.textByKey.keys()) {
-    const translated = translations.get(key);
+    const translated = translations.get(key)?.translated;
     if (translated !== undefined) {
       setControlUiCatalogValue(catalog, key, translated);
     }

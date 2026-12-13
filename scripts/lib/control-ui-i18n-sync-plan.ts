@@ -27,8 +27,6 @@ export type TranslationMemoryEntry = TranslationMemoryRow & {
   text_hash: string;
 };
 
-type IndexedTranslation = TranslationMemoryRow & { text_hash: string };
-
 export type LocaleMeta = {
   fallbackKeys: string[];
   generatedAt: string;
@@ -69,6 +67,29 @@ export function flattenTranslations(
   return out;
 }
 
+export function indexControlUiTranslationSegments(
+  sourceFlat: ReadonlyMap<string, string>,
+  memory: ReadonlyMap<string, TranslationMemoryRow>,
+  hashText: (text: string) => string,
+) {
+  const bySegment = new Map<string, TranslationMemoryRow>();
+  for (const row of memory.values()) {
+    const textHash = row.text_hash ?? hashText(row.text);
+    for (const key of [row.segment_id, ...(row.segment_ids ?? [])]) {
+      // Legacy files can also have an exact record for an alias. Both the
+      // catalog and the refresh must prefer that record in either file order.
+      if (key !== row.segment_id && bySegment.get(key)?.segment_id === key) {
+        continue;
+      }
+      const current = sourceFlat.get(key);
+      if (current !== undefined && hashText(current) === textHash) {
+        bySegment.set(key, row);
+      }
+    }
+  }
+  return bySegment;
+}
+
 export function createControlUiLocaleSyncPlan(input: {
   allowTranslate: boolean;
   cacheKeyFor: (key: string, textHash: string) => string;
@@ -90,25 +111,24 @@ export function createControlUiLocaleSyncPlan(input: {
     }
   }
   const previousFallbackKeys = new Set(input.previousMeta?.fallbackKeys ?? []);
-  const bySegment = new Map<string, IndexedTranslation>();
-  const byTextHash = new Map<string, IndexedTranslation>();
-  const reuseOrder = (row: IndexedTranslation) =>
-    row.cache_key ?? input.cacheKeyFor(row.segment_id, row.text_hash);
-  for (const row of input.translationMemory.values()) {
-    const textHash = row.text_hash ?? input.hashText(row.text);
-    const entry = { ...row, text_hash: textHash };
-    for (const key of [entry.segment_id, ...(entry.segment_ids ?? [])]) {
-      const current = input.sourceFlat.get(key);
-      if (current !== undefined && input.hashText(current) === textHash) {
-        bySegment.set(key, entry);
-      }
-    }
+  const bySegment = indexControlUiTranslationSegments(
+    input.sourceFlat,
+    input.translationMemory,
+    input.hashText,
+  );
+  const byTextHash = new Map<string, TranslationMemoryRow>();
+  // Older files were sorted by cache key. Keep their last-match rule even
+  // though compact records are sorted by segment instead.
+  const reuseOrder = (row: TranslationMemoryRow, textHash: string) =>
+    row.cache_key ?? input.cacheKeyFor(row.segment_id, textHash);
+  for (const entry of input.translationMemory.values()) {
+    const textHash = entry.text_hash ?? input.hashText(entry.text);
     const previous = byTextHash.get(textHash);
     if (
       entry.tgt_lang === input.entry.locale &&
       textHash &&
       entry.translated.trim() &&
-      (!previous || reuseOrder(previous) < reuseOrder(entry))
+      (!previous || reuseOrder(previous, textHash) < reuseOrder(entry, textHash))
     ) {
       byTextHash.set(textHash, entry);
     }
@@ -234,7 +254,12 @@ export function createControlUiLocaleSyncPlan(input: {
         fallbackCount: sortedFallbackKeys.length,
         meta: renderJson(nextMeta),
         nextFlat,
-        translationMemory: renderTranslationMemory(bySegment, input.sourceFlat, nextFlat),
+        translationMemory: renderTranslationMemory(
+          bySegment,
+          input.sourceFlat,
+          nextFlat,
+          input.hashText,
+        ),
       };
     },
   };
@@ -245,9 +270,10 @@ export function compareStringArrays(left: readonly string[], right: readonly str
 }
 
 function renderTranslationMemory(
-  bySegment: ReadonlyMap<string, IndexedTranslation>,
+  bySegment: ReadonlyMap<string, TranslationMemoryRow>,
   sourceFlat: ReadonlyMap<string, string>,
   translatedFlat: ReadonlyMap<string, string>,
+  hashText: (text: string) => string,
 ): string {
   const canonical = new Map<string, TranslationMemoryRow>();
 
@@ -256,7 +282,7 @@ function renderTranslationMemory(
     if (!source || source.translated !== translatedFlat.get(key)) {
       continue;
     }
-    const groupKey = JSON.stringify([source.text_hash, source.translated]);
+    const groupKey = JSON.stringify([source.text_hash ?? hashText(text), source.translated]);
     const existing = canonical.get(groupKey);
     if (existing) {
       (existing.segment_ids ??= []).push(key);
