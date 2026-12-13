@@ -27,7 +27,7 @@ it("explains a refused resume without exposing request syntax or Markdown", asyn
   dom.click(page, toggle);
   await harness.waitForCronPage(() =>
     expect(dom.text(page, ".callout.danger")).toBe(
-      "The automation remains paused because the sign-in it runs with cannot be confirmed; sign in with that account and choose Edit to authorize it. Learn more",
+      "The automation remains paused because its sign-in cannot be confirmed. Use the original device connection and authorizing account, then choose Edit. On a replacement or reconnected device, review and change what runs before saving to authorize it again. Learn more",
     ),
   );
   expect(page.querySelector<HTMLInputElement>(toggle)?.checked).toBe(false);

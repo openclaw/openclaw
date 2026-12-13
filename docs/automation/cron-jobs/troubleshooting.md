@@ -27,15 +27,19 @@ With automation access, you can edit any automation you own or created from any 
 You do not need to own the chat, return to the original chat, or recreate the job.
 In a channel or group, use the account linked to your OpenClaw profile.
 
-If the chat can’t confirm the sign-in used to run the automation, sign in with
-the account that last authorized it. Open **Automations**, select the existing
-automation, choose **Edit**, and save your changes. This keeps the same job ID.
+If the chat can’t confirm the sign-in used to run the automation, use the original
+device connection and the account that last authorized it. Open **Automations**,
+select the existing automation, choose **Edit**, and save. This keeps the same job
+ID. If you replaced the device or had to connect and approve it again, saving
+unchanged work does not authorize it under that new connection. Review what the
+automation will run, make the intended change to its instructions, script, tools,
+or execution settings, then save to authorize that work with your current access.
+Changing only its name or timing is not new authorization.
 An account listed in `commands.ownerAllowFrom` acts as the shared owner in chat,
 even when linked to a personal profile. It can pause or resume a job without
 using that profile’s sign-in to change what runs.
 You can still pause a job whose saved sign-in is out of date. Pausing does not
-renew it, so sign in with the authorizing account and save the job before
-resuming it.
+renew it. Recover its authorization as described above before resuming it.
 
 If an explicit tool policy disables automations in that chat, use **Edit** on the
 **Automations** page. If the job is not yours, ask its owner or creator.
