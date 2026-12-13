@@ -593,12 +593,15 @@ suite.define(() => {
           .toBeLessThan(2);
         const threadTop = await thread.evaluate((el) => el.scrollTop);
         expect(threadTop).toBeGreaterThan(0);
+        const detailsTop = await detailsScroll.evaluate((el) =>
+          Math.min(el.scrollTop + 600, el.scrollHeight - el.clientHeight),
+        );
         await detailsScroll.hover();
         await page.mouse.wheel(0, 600);
-        await expect.poll(() => detailsScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        await expect.poll(() => detailsScroll.evaluate((el) => el.scrollTop)).toBe(detailsTop);
+        expect(detailsTop).toBeGreaterThan(0);
         expect(await thread.evaluate((el) => el.scrollTop)).toBe(threadTop);
         expect(await composer.inputValue()).toBe("Keep my draft while I inspect Details.");
-        const detailsTop = await detailsScroll.evaluate((el) => el.scrollTop);
         await thread.hover();
         await page.mouse.wheel(0, -600);
         await expect.poll(() => thread.evaluate((el) => el.scrollTop)).toBeLessThan(threadTop);
