@@ -53,11 +53,11 @@ export function trackMSTeamsPendingHistory(
   const messageId = activity.id;
   const senderId = activity.from?.aadObjectId ?? activity.from?.id;
   if (!messageId || !senderId || activity.type !== "message") {
-    return;
+    return undefined;
   }
   const { conversationType, historyKey } = resolveMSTeamsConversationScope(activity);
   if (!historyKey || (conversationType === "personal" && !activity.conversation?.isGroup)) {
-    return;
+    return undefined;
   }
   return createChannelHistoryWindow({ owner, historyKey }).track(
     { messageId, body: undefined },

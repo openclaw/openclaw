@@ -173,7 +173,7 @@ describe("Microsoft Teams durable ingress", () => {
       accountId: "app-id",
       queue,
       runtime: deps.runtime,
-      trackHistory: (activity) => trackMSTeamsPendingHistory(deps, activity),
+      trackHistory: (incoming) => trackMSTeamsPendingHistory(deps, incoming),
       dispatch: async (delivered, lifecycle, liveContext) => {
         deliveries.push(delivered.text);
         if (liveContext) {
