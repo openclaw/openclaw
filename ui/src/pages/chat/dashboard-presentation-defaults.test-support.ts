@@ -114,8 +114,6 @@ export function createDashboardHarness(
   pane.dashboardExpanded = options.expandedLink ?? false;
   pane.paneWidth = 1400;
   pane.boardProvider = createMockBoardProvider(current.key);
-  // The detached pane exposes real runtime methods without running unrelated
-  // connectedCallback polling. Header templates are mounted separately below.
   pane.context.gateway.snapshot.hello = gatewayHelloForMethods(
     ["sessions.patch"],
     options.scopes ?? ["operator.write", "operator.read"],
@@ -135,8 +133,6 @@ export function createDashboardHarness(
   };
   const sync = () => pane.syncRetainedBoardSession(pane.resolveBoardView());
   const revisit = () => {
-    // Exercise the real presented setter and its activation reset, without
-    // starting unrelated connection hydration on this detached fixture.
     Object.defineProperty(pane, "isConnected", { configurable: true, value: false });
     pane.presented = false;
     pane.presented = true;
@@ -172,8 +168,6 @@ export function createDashboardHarness(
     renderPaneHeaderInto(presentation, mount);
     await settleDashboardMenu();
     if (!dashboard) {
-      // The board renderer is mocked here; host the actual retained control
-      // produced by the header, as the Dashboard view does.
       dashboard = mountSolid(() => pane.dashboardControls);
       onTestFinished(dashboard.unmount);
     }

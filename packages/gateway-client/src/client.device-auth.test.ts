@@ -136,7 +136,6 @@ afterEach(async () => {
   for (const client of clients.splice(0)) {
     await client.stopAndWait();
   }
-  // Restore timer spies before uninstalling the fake clock.
   vi.restoreAllMocks();
   vi.useRealTimers();
 });

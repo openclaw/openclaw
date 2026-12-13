@@ -253,7 +253,6 @@ describe("generateConversationLabel", () => {
   it("stops the utility chain when its owner retires during an attempt", async () => {
     const retired = new Error("The title owner retired.");
     let current = true;
-    // Isolated completion re-checks its caller after resolving the model.
     runIsolatedCompletion.mockImplementation(async (request: { assertCurrent?: () => void }) => {
       request.assertCurrent?.();
       current = false;

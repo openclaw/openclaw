@@ -246,7 +246,7 @@ The refresh flow is automatic; you generally do not need to manage tokens manual
 
 Auth health distinguishes access-token expiry from the end of your sign-in:
 
-- Automatically renewable OAuth stays healthy even when its access token expires.
+- Automatically renewable OAuth stays healthy even when its access token expires. If an embedded request gets a temporary authentication error for a superseded access token, the refreshed token stays available. A permanent account rejection can still disable the profile.
 - If the provider supplies a refresh-grant expiry, status and Doctor warn within 24 hours of that date. Sign in again by the displayed date. The account is expired when the grant ends.
 - OAuth without automatic refresh and static tokens still use their access-token expiry.
 - A permanent refresh failure reports `refresh_failed` and requires you to sign in again, even without a known grant expiry.

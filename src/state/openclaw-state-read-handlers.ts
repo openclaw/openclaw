@@ -10,7 +10,6 @@ import {
   readConfigMachineStateCommandInDatabase,
 } from "./config-machine-state.js";
 import type { OpenClawStateReadRequest } from "./openclaw-state-read.types.js";
-/** Load only the selected query owner before entering its synchronous database read. */
 export async function prepareOpenClawStateRead(
   input: OpenClawStateReadRequest,
   command: OpenClawStateReadRequest["command"],
@@ -34,7 +33,6 @@ export async function prepareOpenClawStateRead(
     const { readOutboundDeliveriesInDatabase } =
       await import("../infra/outbound/delivery-queue-storage.kernel.js");
     return (db: EngineConnection) => {
-      // Custody reads retain queue ownership admission even on a read-only connection.
       assertOpenClawStateWriteAllowed({
         database: db,
         databasePath: input.databasePath,

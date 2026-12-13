@@ -4,7 +4,6 @@ import type { AccessParams } from "./access-location.ts";
 import { personInitials } from "./people-format.ts";
 import type { Member, MemberRecoveryUse } from "./types.ts";
 
-/** Gateway-owned history remains visible even when its member or browser no longer exists. */
 export function RecoveryUses(props: {
   uses: MemberRecoveryUse[];
   members: Member[];

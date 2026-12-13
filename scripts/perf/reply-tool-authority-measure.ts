@@ -1,15 +1,3 @@
-/**
- * Reply-authority owner probe (synthetic state; no Gateway or external provider).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/reply-tool-authority-measure.ts
- *   --iterations 3000 --mode timing|allocation|promotion --output <file.json>
- * Optional --owner <absolute module path> selects a baseline owner with the same imports.
- * A 205-property attempt matches the dispatch literal's breadth; 40 synthetic plugin
- * configs and 64 concurrent retained owners model a busy shared Gateway's input shape.
- * Each reply prepares, fingerprints, projects its caller, rechecks, and closes.
- * Compare timing without inspector; allocation includes minor- and major-collected
- * samples; promotion excludes minor-collected samples. Sampling is an estimate,
- * not V8's exact promoted-byte counter. No forced GC inside the measured workload.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -79,7 +67,6 @@ const input: ReplyToolAuthorityInput = {
     toolBindings: { browser: { kind: "tab", targetId: "synthetic-tab" } },
   },
 };
-// Runtime attempts include optional fields even when absent; model their property cost.
 for (let index = Object.keys(input.run).length; index < 205; index++) {
   Reflect.set(input.run, `unrelatedAttemptField${index}`, undefined);
 }

@@ -76,8 +76,6 @@ export function registerPluginSubagentFollowupAdoptionCase() {
           expectsCompletionMessage: true,
         });
 
-        // A requester-bound follow-up lands at a higher generation than the paused
-        // owner, so it becomes the newest row for this session.
         await registerPluginSubagentRunFromGateway({
           assertCurrent: () => sessionEntry,
           runId: "plugin-subagent-sibling",
@@ -104,10 +102,6 @@ export function registerPluginSubagentFollowupAdoptionCase() {
           pluginId: "memory-core",
         });
 
-        // Adoption selects the newest *paused* row, not the newest row overall.
-        // Matching on generation alone would pick the sibling, decline adoption,
-        // and leave the original requester parked behind a row that can never
-        // announce. The sibling's own liveness is irrelevant to that choice.
         const requesterRuns = listSubagentRunsForRequester(originalRequester);
         expect(requesterRuns.map((entry) => entry.runId)).toEqual([
           "plugin-subagent-default-followup",

@@ -217,7 +217,6 @@ it.each(["ambient", "configured", "personal"] as const)(
             expect(model.available).toBe(false);
             expect(model.unavailableReason).toBeDefined();
           } else {
-            // Ambient worker auth stays unknown until admission, not positively available.
             expect(model).not.toHaveProperty("available");
             expect(model).not.toHaveProperty("unavailableReason");
           }
@@ -232,7 +231,6 @@ it.each(["ambient", "configured", "personal"] as const)(
           });
         }
         if (selection === "personal") {
-          // The same catalog identity must not carry a different requester's private pin.
           const ambient = await modelsReader(context, { agentId: "main", view: "configured" })();
           expect(ambient?.models.every((model) => model.available === undefined)).toBe(true);
           expect(
@@ -346,7 +344,6 @@ it("publishes catalog status and policy changes while retaining a retired owner 
         });
         expect(prepareProjection).toHaveBeenCalledTimes(2);
         current = false;
-        // A retired owner keeps serving its last list until the replacement publishes.
         expect(await read()).toMatchObject({
           models: expect.arrayContaining([expect.objectContaining({ id: "first" })]),
         });
@@ -495,7 +492,6 @@ it("isolates saved account and runtime choices between sessions", async () => {
         const warmReadsPerRequest = sessionRead.mock.calls.length;
         expect(await Promise.all([read(), read()])).toEqual([result, result]);
         expect(loadNativeCatalog).not.toHaveBeenCalled();
-        // Model/runtime cardinality must not multiply live session authority acquisitions.
         expect(readsPerRequest).toBeLessThanOrEqual(12);
         expect(warmReadsPerRequest).toBeLessThanOrEqual(2);
         expect(prepareProjection).toHaveBeenCalledOnce();

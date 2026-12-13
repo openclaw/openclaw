@@ -1,4 +1,3 @@
-// Control UI tests cover plugin mutations serialized behind pending config drafts.
 import { expect, it } from "vitest";
 import type { PluginsInspectResult } from "../lib/plugins/index.ts";
 import {

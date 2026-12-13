@@ -334,7 +334,6 @@ it.for([
         return;
       }
 
-      // Old scheduled prompts may still name a Gateway; the bound Gateway handles them.
       pending = existingGatewayJob
         ? execute("existing-job-message", sameHostConnection)
         : execute("accepted-before-revocation");

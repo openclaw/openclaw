@@ -24,6 +24,7 @@ const enChatCommandResults = {
         failedWithReason: "Couldn’t compact this session. Try again.\n\n{reason}",
         skipped: "Compaction skipped.",
         skippedWithReason: "Compaction skipped.\n\n{reason}",
+        sentWithReason: "Compaction sent.\n\n{reason}",
       },
       model: {
         current: "**Current model:** {model}",

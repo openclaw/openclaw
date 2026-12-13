@@ -1,4 +1,3 @@
-// Markdown Core owns provider-tag scanning and CommonMark/GFM ownership.
 import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown, type Extension, type Handle } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
@@ -51,7 +50,6 @@ type MarkdownInlineSource = {
 export type MarkdownIndentedSource = {
   value: string;
   offsets: number[];
-  /** Source framing before the first content token, including its owning containers. */
   context: string;
   ownerStart: number;
   nested: boolean;
@@ -70,7 +68,6 @@ function appendMarkdownSource(
   token: Parameters<Handle>[0],
   value: string,
 ): void {
-  // A tab partly consumed by a container contributes virtual spaces to its first source unit.
   const extra = value.length - (token.end.offset - token.start.offset);
   for (let cursor = start + source.offsets.length; cursor < token.end.offset; cursor += 1) {
     const consumed = cursor - token.start.offset;
@@ -126,7 +123,6 @@ function captureInlineSources(text: string, sources: Map<number, MarkdownInlineS
     enter: {
       codeTextData(token) {
         observe.call(this, token);
-        // Preserve normal data compilation; the observation only records source/content ownership.
         expectDefined(this.config.enter.data, "Markdown data handler").call(this, token);
       },
       lineEnding: observe,
@@ -242,8 +238,6 @@ export function parseMarkdownOwnership(text: string, options?: MarkdownOwnership
       next.line !== undefined &&
       next.line > endLine + 1
     ) {
-      // Include the blank separator so projections can retain the completed block boundary.
-      // Unresolved reference labels can still become image alt text after a later definition.
       paragraph = {
         start: blockStart,
         end: next.offset,
@@ -315,7 +309,6 @@ export function parseMarkdownOwnership(text: string, options?: MarkdownOwnership
         pending.push(child);
       }
     }
-    // A later image reference definition can turn inline code into unprotected alt text.
     if (
       hasReferenceCandidate &&
       hasInlineCode &&
@@ -346,7 +339,6 @@ export function parseMarkdownOwnership(text: string, options?: MarkdownOwnership
   };
 }
 
-/** Returns parser-owned CommonMark/GFM code ranges with block ownership. */
 export function findMarkdownCodeRegions(
   text: string,
   options?: MarkdownOwnershipOptions,
@@ -391,7 +383,6 @@ function scanBracketOwnership(
   };
 }
 
-/** Preserve an open container without retaining its already-stable literal lines. */
 function findContainerContinuation(
   text: string,
   block: PositionedNode | undefined,
@@ -402,7 +393,6 @@ function findContainerContinuation(
   if (start === undefined || end === undefined || retainStart < start || /\r(?!\n)/u.test(text)) {
     return undefined;
   }
-  // Keep the last content line and trailing blanks: the next line may terminate the container.
   const offset = text.lastIndexOf("\n", end - 1) + 1;
   if (offset <= start) {
     return undefined;
@@ -420,7 +410,6 @@ function findContainerContinuation(
     return undefined;
   }
   const prefix = text.slice(paragraphStart, offset);
-  // Labels, link or reference titles, and code delimiters can gain ownership after an append.
   if (
     /[`|]|\][(:]/u.test(prefix) ||
     scanBracketOwnership(text, paragraphStart, offset, [], 0).hasOpenLabel
@@ -430,7 +419,6 @@ function findContainerContinuation(
   return { offset, context: text.slice(start, paragraphStart) + "x\n" };
 }
 
-/** Retain the current item, including any container framing an earlier reference needs. */
 function findListItemRetentionStart(
   text: string,
   blocks: readonly PositionedNode[],
@@ -441,7 +429,6 @@ function findListItemRetentionStart(
   if (block?.type !== "list") {
     return offset;
   }
-  // A partial marker can still become continuation text; keep it with its predecessor.
   const completeLineEnd = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r"));
   return (
     block.children?.findLast((item) => {
@@ -460,8 +447,6 @@ function findReferenceDefinitionRetention(
   const unsettledDefinitionStarts = definitions
     .filter((definition) => canStillHaveReferenceTitle(text, definition.end))
     .map(({ start }) => start);
-  // Expanded labels cannot be serialized as carried CommonMark definitions (999 source
-  // characters maximum); keep their original source just like unfinished titles.
   const retainStart = definitions.reduce(
     (offset, { identifier, start }) => (identifier.length > 999 ? Math.min(offset, start) : offset),
     Math.min(text.length, ...unsettledDefinitionStarts),
@@ -601,7 +586,6 @@ function getLineEndingWidth(text: string, index: number): number {
   return text[index + 1] === "\n" ? 2 : 1;
 }
 
-/** An unfinished table delimiter can still rejoin its preceding paragraph. */
 function retainTableParagraph(
   retainStart: number,
   textLength: number,

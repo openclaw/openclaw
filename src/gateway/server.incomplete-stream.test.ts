@@ -96,7 +96,6 @@ it(
     await runQaGatewayTestFixture(
       context,
       async ({ signal, verifyCleanup }) => {
-        // Reuse the prepared native Gateway instead of transforming its graph again in Vitest.
         gateway = await createOpenClawTestInstance({
           name: "stream-completion",
           entrypoint: resolveRuntimeWorkerArgv(
@@ -117,7 +116,6 @@ it(
         const workspace = gateway.state.workspaceDir;
         const agentDir = gateway.state.agentDir("main");
         await fs.mkdir(agentDir, { recursive: true });
-        // Isolate terminal stream handling from the separate provider recovery policy.
         await fs.writeFile(
           path.join(agentDir, "settings.json"),
           JSON.stringify({ retry: { provider: { maxRetries: 0 } } }),

@@ -29,7 +29,6 @@ const streamLog = createSubsystemLogger("gateway/node-stream");
 
 type NodeDesktopStreamMetadata = {
   auth: "vnc-password" | "ard-account";
-  /** Managed RFB password for VncAuth or ARD; never returned to a browser. */
   vncPassword?: string;
 };
 
@@ -114,11 +113,7 @@ function readAttachedStream(
       cleanup();
       try {
         const metadata = parseStreamMetadata(data, isBinary, kind);
-        // Install the stream listener before the pairing recheck yields so early
-        // desktop banner or portal response bytes cannot disappear.
         const stream = createWebSocketStream(ws, { allowHalfOpen: false });
-        // Retain a safety listener through the asynchronous registry handoff;
-        // the consumer adds its own lifecycle handler after claiming the stream.
         stream.on("error", onStreamError);
         resolve({
           metadata,
@@ -139,16 +134,11 @@ function readAttachedStream(
     };
     ws.once("message", onMessage);
     ws.once("close", onClose);
-    // Keep this listener for the WebSocket lifetime. Invalid metadata never
-    // creates a Duplex, so it remains the terminal protocol-error guard.
     ws.on("error", onError);
   });
 }
 
-/** Owns one-time node stream tickets and pairs authenticated desktop or portal duplexes. */
 export function createNodeDesktopStreamBroker() {
-  // Redemption keeps the attachment pending through authorization and metadata;
-  // its ticket timer must still reject or cancel that in-flight handoff.
   const pending = new Map<string, TicketEntry>();
   const tickets = createOneTimeTicketStore<TicketEntry>({
     ttlMs: DEFAULT_TICKET_TTL_MS,

@@ -158,7 +158,6 @@ it("publishes scope discovery and reference installs without revisiting unchange
   expect(visited).toBe(0);
   expect([...registry.capture(cursor)[0]!.references.keys()]).toEqual([123]);
 
-  // Worker discovery creates a cell without advancing the host's shared revision.
   const importer = createAdmission();
   createReceipts(importer, { publish: () => {} }).readSqliteDatabaseScopedWriteTokenForPath(
     ":memory:",

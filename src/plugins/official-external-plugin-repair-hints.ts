@@ -1,4 +1,3 @@
-/** Builds doctor/install repair hints for missing official external plugin owners. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveConfiguredChannelPresencePolicy } from "./channel-plugin-ids.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
@@ -13,7 +12,6 @@ import {
   type OfficialExternalPluginCatalogEntry,
 } from "./official-external-plugin-catalog.js";
 
-/** Repair hint for installing an official external plugin that owns a missing surface. */
 export type OfficialExternalPluginRepairHint = {
   pluginId: string;
   channelId?: string;
@@ -28,11 +26,6 @@ type MissingOfficialExternalChannelPluginRepairHint = OfficialExternalPluginRepa
   channelId: string;
 };
 
-/**
- * Bundled plugins ship their dependencies inside the root package, so dependency status is
- * only meaningful for external installs and for externally distributed plugins whose runtime
- * was compiled into the bundled tree without its plugin-local dependencies.
- */
 export function tracksPluginDependencyStatus(candidate: {
   origin: string;
   pluginId: string;
@@ -42,11 +35,6 @@ export function tracksPluginDependencyStatus(candidate: {
   return candidate.origin !== "bundled" || isExternallyDistributedPlugin(candidate);
 }
 
-/**
- * Names the install path when an externally distributed plugin fails to import its runtime
- * dependencies. Source builds compile these plugins into `dist/extensions/<id>` but their
- * dependencies stay plugin-local, so a moved or pruned checkout leaves the dist link dangling.
- */
 export function resolveExternalPluginRuntimeDependencyRepairHint(candidate: {
   origin: string;
   pluginId: string;
@@ -56,8 +44,6 @@ export function resolveExternalPluginRuntimeDependencyRepairHint(candidate: {
   if (!tracksPluginDependencyStatus(candidate)) {
     return undefined;
   }
-  // Only the official package that owns this canonical id earns its install command; a foreign
-  // package reusing the id must not be told to install the official one over itself.
   const entry = getOfficialExternalPluginCatalogEntryForPackage(candidate.packageName);
   const hint =
     entry && resolveOfficialExternalPluginId(entry) === candidate.pluginId
@@ -68,7 +54,6 @@ export function resolveExternalPluginRuntimeDependencyRepairHint(candidate: {
     : `runtime dependencies are missing for externally distributed plugin ${candidate.pluginId}; reinstall or update the plugin package, then restart the Gateway.`;
 }
 
-/** Resolves install/doctor commands for an official external plugin or channel id. */
 export function resolveOfficialExternalPluginRepairHint(
   pluginIdOrChannelId: string,
 ): OfficialExternalPluginRepairHint | null {
@@ -108,11 +93,9 @@ type MissingOfficialExternalChannelPluginRepairHintParams = {
   activationSourceConfig?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
-  /** Prepared manifest facts avoid rebuilding the registry for this resolution. */
   manifestRecords?: readonly PluginManifestRecord[];
 };
 
-/** Resolves repair hints for missing configured channels with one presence-policy pass. */
 export function resolveMissingOfficialExternalChannelPluginRepairHints(
   params: MissingOfficialExternalChannelPluginRepairHintParams & {
     channelIds: readonly string[];
@@ -146,7 +129,6 @@ export function resolveMissingOfficialExternalChannelPluginRepairHints(
   });
 }
 
-/** Resolves a repair hint only when a missing configured channel is blocked by no plugin owner. */
 export function resolveMissingOfficialExternalChannelPluginRepairHint(
   params: MissingOfficialExternalChannelPluginRepairHintParams & { channelId: string },
 ): MissingOfficialExternalChannelPluginRepairHint | null {

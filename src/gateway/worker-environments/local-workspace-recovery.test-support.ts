@@ -42,7 +42,6 @@ export async function proveRejectedWorkspaceCheckpoint(
   const { workerWorkspaceResultStaging: staging, hasWorkerWorkspaceResultRef } =
     await import("./workspace-result-staging.js");
   const stage = staging.stageWorkerWorkspaceResult;
-  // Model an old, already-staged result refused by reconciliation admission.
   const admission = vi
     .spyOn(staging, "stageWorkerWorkspaceResult")
     .mockImplementation(async (params) => {
@@ -80,8 +79,6 @@ export async function proveRejectedWorkspaceCheckpoint(
   if (target === "projection") {
     await writeText(projection, "guest-only.txt", "guest work while host result is parked\n");
   }
-  // A fresh owner consumes durable rejection instead of reapplying the staged
-  // payload. Preparation preserves guest bytes for agent repair.
   for (let attempt = 0; attempt < 2; attempt++) {
     await expect(settle()).rejects.toThrow("add build outputs to .gitignore");
     if (target === "canonical") {
@@ -229,7 +226,6 @@ export async function proveOversizedWorkspaceRecovery({
     pending_ref: null,
     pending_target: null,
   });
-  // Existing source must not be advertised as eligible for artifact relocation.
   const source = path.join(projection, "source.txt");
   await fs.truncate(source, oversizedBytes);
   const sourceFailure = await resumed!.checkpoint().catch((error: unknown) => error);
@@ -290,8 +286,6 @@ export async function proveAggregateWorkspaceRecovery({
   await requireGit(canonical, ["add", admitted, "src/Existing/Existing.csproj"]);
   const first = await prepareSandbox();
   const projection = first!.workspaceDir;
-  // Real aggregate budget, individually valid files: no limit override can hide a staging bypass.
-  // Use eligible output paths; .NET Debug/Release build directories are excluded.
   const artifactBytes = Math.ceil((768 * 1024 * 1024) / 13);
   const artifacts = Array.from(
     { length: 13 },

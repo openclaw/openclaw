@@ -76,7 +76,6 @@ afterEach(async () => {
   trajectoryTempDirs.cleanup();
   clearRuntimeConfigSnapshot();
 });
-// Owner turn, unset chat modes, remembered setup consent.
 async function prepareRememberedOwnerConsent() {
   const storePath = path.join(trajectoryTempDirs.make("harness-native-consent-"), "sessions.json");
   const config: OpenClawConfig = {
@@ -113,7 +112,6 @@ async function prepareRememberedOwnerConsent() {
 it("runs a native harness in full mode under remembered owner consent", async () => {
   const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
   await runAgentHarnessAttempt(attempt);
-  // Native harnesses choose their own approval mode from this field.
   expect(nativeStart.mock.calls[0]?.[0].permissionMode).toBe("full");
 });
 

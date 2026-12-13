@@ -41,7 +41,6 @@ it("reveals identity and following settings before preferences finish, then enab
   try {
     await waitForSolid(() => {
       expect(request).not.toHaveBeenCalledWith("users.self", {});
-      // No person yet and the identity is pending: no agent header that the person would replace.
       expect(page.querySelector(".profile-hero")).toBeNull();
       expect(page.querySelector("#settings-profile-access")).not.toBeNull();
       expect(page.querySelector(".settings-loading-skeleton")).not.toBeNull();

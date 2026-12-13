@@ -217,7 +217,6 @@ it.each<[string, NativeStatusSelectionCase]>([
   const [expectedProvider, expectedModel] = expected.split("/");
   const statusCall = buildStatusReplyMock.mock.calls[0]?.[0];
   expect(statusCall).toMatchObject({ provider: expectedProvider, model: expectedModel });
-  // The real-render sibling covers catalog plumbing; this matrix owns route selection.
   if (expectedProvider === "anthropic") {
     await expect(statusCall.resolveDefaultThinkingLevel()).resolves.toBe("high");
   }

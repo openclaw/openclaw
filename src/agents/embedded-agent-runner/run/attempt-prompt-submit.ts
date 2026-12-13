@@ -15,6 +15,7 @@ import { agentSessionQueuePromptContext } from "../../sessions/agent-session-pro
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import {
   declarePromptHistoryRewrite,
   recordAggregateTruncation,
@@ -36,7 +37,10 @@ import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wra
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
-import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
+import {
+  buildRepetitionRecoveryReminder,
+  TRANSCRIPT_CONTINUATION_PROMPT,
+} from "./transcript-continuation-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptSubmissionSession = {
@@ -69,6 +73,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "sessionId"
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
+    | "afterRepetition"
     | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
@@ -92,7 +97,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
     context: Parameters<StreamFn>[1],
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
-    /** The measured anchor of a request that this request only appends to. */
     extendsRequest?: MeasuredRequestContext,
   ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
   persistToolResultProjections: () => Promise<void>;
@@ -124,12 +128,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
     attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
       ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
       : undefined;
-  // An in-place resend reuses the admitted turn from context. When context lost it (a
-  // compaction summarized it, or a context engine returned its own copy), appending the
-  // prompt again under that key would re-admit the turn and, after the turn's completed
-  // tool calls, read as a new request; the attempt continues from the transcript instead.
   const continueFromTranscript =
-    attempt.replayCurrentTranscript === true &&
+    attempt.replayCurrentTranscript !== undefined &&
     currentUserIdempotencyKey !== undefined &&
     !activeSession.messages.some(
       (message) =>
@@ -144,6 +144,15 @@ export async function submitEmbeddedAttemptPrompt(input: {
     ? TRANSCRIPT_CONTINUATION_PROMPT
     : input.transcriptPrompt;
 
+  const replayInstruction =
+    attempt.replayCurrentTranscript === "with_tool_failure_instruction"
+      ? {
+          role: "user" as const,
+          content: TOOL_FAILURE_INSTRUCTION,
+          operatorMessage: { turnScoped: true },
+          timestamp: Date.now(),
+        }
+      : undefined;
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
     let attemptDispatched = false;
@@ -162,15 +171,24 @@ export async function submitEmbeddedAttemptPrompt(input: {
             options?.signal?.throwIfAborted();
             (input.assertHostActive?.assertScopeCurrent ?? input.assertHostActive)?.();
           };
-          // Runtime admission queues behind the user append; join it outside that write lane.
           await userTurnRecorder?.waitForRuntimePersistence();
           assertRequestCurrent();
           await input.persistToolResultProjections();
           assertRequestCurrent();
-          const requestContext = context;
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
-          // Observe before V2 decides: only this observation can anchor the request's
-          // measured prefix. A checkpoint request is observed again as its own request.
+          const afterRepetition =
+            !attemptDispatched && attempt.afterRepetition && attempt.skipPreparedUserTurnMessage;
+          const requestContext =
+            foregroundRequest && (replayInstruction || afterRepetition)
+              ? {
+                  ...context,
+                  messages: [
+                    ...context.messages,
+                    ...(replayInstruction ? [replayInstruction] : []),
+                    ...(afterRepetition ? [buildRepetitionRecoveryReminder()] : []),
+                  ],
+                }
+              : context;
           const fixedTokenPressure = foregroundRequest
             ? input.prepareRequestTokenPressure?.(requestContext)
             : undefined;
@@ -197,9 +215,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
               },
               model,
-              requestContext,
+              context,
               options,
-              requestAnchor,
+              requestContext === context ? requestAnchor : undefined,
               fixedTokenPressure,
               assembledView,
             );
@@ -207,9 +225,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
           }
           assertRequestCurrent();
           input.assertHostActive?.();
-          // A capturing harness never dispatches unfrozen: before this attempt's first send, a
-          // turn the prompt transform could not project (it left the request) freezes as its own
-          // transcript text.
           const sent =
             foregroundRequest && !attemptDispatched
               ? projectionRecorder?.getPersistedMessage?.()
@@ -251,7 +266,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
         if (providerPromptHistoryTruncation.aggregateTruncatedCount > 0) {
           recordAggregateTruncation(attempt);
         }
-        // Bind measured pressure to the final ID-normalized provider context.
         return input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
       },
     );
@@ -276,8 +290,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
     inFlightPrompt: transcriptPrompt,
   });
 
-  // An internal prompt has no transcript recorder to capture a model-facing projection,
-  // so it is submitted and persisted as the exact text the model receives.
   const internalPrompt =
     continueFromTranscript ||
     attempt.skipPreparedUserTurnMessage === true ||
@@ -310,15 +322,11 @@ export async function submitEmbeddedAttemptPrompt(input: {
     preflightResult: armModelPromptTransform,
   };
   const cleanupProviderPromptHistoryTransform = installProviderPromptHistoryTransform();
-  // Retain the model prefix without attributing a synthetic or internal prompt to a human;
-  // suppressing it would orphan the runtime context persisted after it.
   const modelOnlyPrompt = input.runtimeOnly || internalPrompt;
   if (modelOnlyPrompt) {
     input.setNextUserMessagePersistence?.("runtime");
   }
   try {
-    // Persist after the user (or synthetic runtime prompt), retiring unconsumed
-    // context when preflight handles or rejects the prompt before the loop starts.
     const cleanupRuntimeContextMessage = input.runtimeContextMessage
       ? activeSession[agentSessionQueuePromptContext](input.runtimeContextMessage)
       : () => {};
@@ -329,7 +337,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
     }
   } finally {
     if (modelOnlyPrompt) {
-      // Preflight can fail before consuming the one-shot persistence mode.
       input.setNextUserMessagePersistence?.("normal");
     }
     cleanupProviderPromptHistoryTransform();
@@ -339,7 +346,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
 
 type PromptSubmissionSkipReason = "blank_user_prompt" | "empty_prompt_history_images";
 
-/** Classifies prompt submissions that have no visible current-turn content. */
 export function resolvePromptSubmissionSkipReason(params: {
   prompt: string;
   messages: readonly unknown[];
@@ -378,7 +384,6 @@ function hasNonEmptyContent(content: unknown): boolean {
   return hasNonEmptyContent(record.text) || hasNonEmptyContent(record.content);
 }
 
-/** Classifies prompt failures and performs yield or mid-turn recovery. */
 type PromptErrorAttempt = Pick<EmbeddedRunAttemptParams, "runId" | "sessionId" | "abortSignal">;
 type WithOwnedTranscriptWrite = <T>(operation: () => Promise<T> | T) => Promise<T>;
 
@@ -402,7 +407,6 @@ export async function handleEmbeddedAttemptPromptError(input: {
 }): Promise<EmbeddedAttemptPromptErrorOutcome> {
   const yieldAborted = input.yieldDetected && isSessionsYieldAbortError(input.error);
   if (yieldAborted) {
-    // Publish terminal state before fallible recovery so outer cleanup still recognizes the yield.
     input.markYieldAborted();
   }
   if (yieldAborted) {
@@ -417,7 +421,6 @@ export async function handleEmbeddedAttemptPromptError(input: {
         input.activeSession.sessionManager,
         async () => {
           const rewritten = await stripSessionsYieldArtifacts(input.activeSession);
-          // Append to the same branch, after its synthetic abort suffix has been removed.
           for (const message of input.withdrawnYieldMail ?? []) {
             input.attempt.abortSignal?.throwIfAborted();
             if (await input.activeSession.sessionManager.appendMessageAsync(message)) {
@@ -435,8 +438,6 @@ export async function handleEmbeddedAttemptPromptError(input: {
       }
       const target = transcriptRewritten && input.activeSession.sessionManager.getSessionTarget();
       if (target) {
-        // Yield cleanup owns this rewrite; settle its projection before handing off the lane.
-        // The caller signal stays live during a deliberate sessions_yield provider abort.
         const { waitForSessionTranscriptProjection } =
           await import("../../../config/sessions/session-transcript-reconcile.js");
         await waitForSessionTranscriptProjection(target, input.attempt.abortSignal);
@@ -445,7 +446,6 @@ export async function handleEmbeddedAttemptPromptError(input: {
     return {};
   }
 
-  // The prompt phase records the boundary's committed compaction after the loop settles.
   if (input.error instanceof RequestBoundaryCompactedSignal) {
     return {};
   }

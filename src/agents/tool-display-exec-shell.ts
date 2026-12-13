@@ -1,8 +1,3 @@
-/**
- * Lightweight shell parsing helpers for exec display summaries.
- *
- * Handles common quoting, wrapper, and preamble shapes for UI labels without validating shell syntax.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 type PreambleResult = {
@@ -31,7 +26,6 @@ export type ShellWords = {
   unsupported: boolean;
 };
 
-/** Separates command arguments from unquoted shell redirects before quote removal. */
 export function parseShellWords(input: string | undefined, maxWords = 48): ShellWords {
   const source = input ?? "";
   const result: ShellWords = { words: [], unsupported: false };
@@ -107,7 +101,6 @@ export function parseShellWords(input: string | undefined, maxWords = 48): Shell
       if (next === "(") {
         result.unsupported = true;
       }
-      // Only unquoted adjacent digits or {name} belong to the redirect's fd prefix.
       if (!protectedWord && /^(?:\d+|\{[A-Za-z_][A-Za-z0-9_]*\})$/u.test(current)) {
         current = "";
         started = false;
@@ -160,7 +153,6 @@ export function binaryName(token: string | undefined): string | undefined {
   return normalizeLowercaseStringOrEmpty(segment);
 }
 
-/** Parses option boundaries once; callers supply the command's value-taking options. */
 export function parseShellOptions(words: string[], from = 1, optionsWithValue: string[] = []) {
   const positional: string[] = [];
   const options = new Map<string, string | undefined>();
@@ -203,7 +195,6 @@ export function parseShellOptions(words: string[], from = 1, optionsWithValue: s
   return { positional, options };
 }
 
-/** Reads the first occurrence of any matching short or long option. */
 export function optionValue(words: string[], names: string[]): string | undefined {
   const { options } = parseShellOptions(words, 1, names);
   for (const [name, value] of options) {
@@ -334,7 +325,6 @@ function findHeredocBodyEnd(
 
 function findArithmeticSecondParen(command: string, firstParenIndex: number): number | undefined {
   let index = firstParenIndex + 1;
-  // Bash removes unquoted backslash-newline pairs before recognizing the `((` token.
   while (command[index] === "\\" && command[index + 1] === "\n") {
     index += 2;
   }
@@ -362,7 +352,6 @@ export function scanTopLevelChars(
     if (escaped) {
       escaped = false;
       if (char === "\n") {
-        // A line continuation disappears before tokenization; keep both code units absent.
         previousUnquotedDollar = previousWasUnquotedDollar;
         if (visit("", i - 1) === false || visit("", i) === false) {
           return;
@@ -380,7 +369,6 @@ export function scanTopLevelChars(
       continue;
     }
     if (char === "\\") {
-      // Defer adjacency until the escaped character reveals whether this is a continuation.
       previousUnquotedDollar = previousWasUnquotedDollar;
       escaped = true;
       continue;
@@ -446,7 +434,6 @@ export function scanTopLevelChars(
     }
 
     if (arithmeticSecondParenIndex !== undefined) {
-      // Expose only the `((` opener; separators inside the arithmetic body stay protected.
       if (
         visit(char, i) === false ||
         visit(command.charAt(arithmeticSecondParenIndex), arithmeticSecondParenIndex) === false
@@ -475,7 +462,6 @@ export function scanTopLevelChars(
       const previous = command[i - 1];
       const isWordExpansion = previous === "$" || previous === "<" || previous === ">";
       if (isWordExpansion) {
-        // The expansion is part of the surrounding word, but its body starts a fresh command.
         atWordStart = true;
       } else if (atWordStart) {
         plainSubshellDepth += 1;
@@ -486,7 +472,6 @@ export function scanTopLevelChars(
         plainSubshellDepth -= 1;
         atWordStart = true;
       } else {
-        // Command and process substitutions remain part of the word that opened them.
         atWordStart = false;
       }
     } else if (/[;&|<>]/u.test(char)) {
@@ -532,8 +517,6 @@ function splitTopLevel(
   return parts.map((part) => part.trim()).filter((part) => part.length > 0);
 }
 
-// `&` and `|` start commands unless they belong to redirects such as `>&`, `&>`, or `>|`.
-// Bash pipeline prefixes remain part of the command start that follows them.
 const SHELL_COMMAND_START_PATTERN = String.raw`(?:^|;|\n|(?<!>)\||(?<![<>])&(?![>&]))\s*(?:(?:time(?:\s+-p)?(?:\s+--)?|!)(?:\s+|(?=\()))*`;
 const SHELL_TOKEN_END_PATTERN = String.raw`(?=$|[\s;&|()<>])`;
 const SHELL_NAMED_COMPOUND_START_PATTERN =
@@ -555,7 +538,6 @@ const SHELL_COMPOUND_PATTERNS = [
 );
 
 export function hasShellCompoundCommand(command: string): boolean {
-  // Keep quoted and escaped fragments token-occupying so `"x"select` cannot become `select`.
   const syntaxChars = Array.from({ length: command.length }, () => "\0");
   scanTopLevelChars(command, (char, index) => {
     syntaxChars[index] = char;
@@ -565,10 +547,7 @@ export function hasShellCompoundCommand(command: string): boolean {
   return SHELL_COMPOUND_PATTERNS.some((pattern) => pattern.test(syntax));
 }
 
-/** Splits a command on top-level stage separators such as `;`, `&&`, and `||`. */
 export function splitTopLevelStages(command: string): string[] {
-  // Shell keywords delimit compound commands, not standalone executables. This lightweight
-  // display parser cannot safely distinguish their internal separators from outer stages.
   if (hasShellCompoundCommand(command)) {
     return command.trim() ? [command.trim()] : [];
   }
@@ -583,7 +562,6 @@ export function splitTopLevelStages(command: string): string[] {
   });
 }
 
-/** Splits a command on top-level single pipes without splitting `||`. */
 export function splitTopLevelPipes(command: string): string[] {
   return splitTopLevel(command, (char, index) => {
     if (
@@ -598,15 +576,12 @@ export function splitTopLevelPipes(command: string): string[] {
   });
 }
 
-/** Removes leading setup commands such as exports and cwd changes from display summaries. */
 export function stripShellPreamble(command: string): PreambleResult {
   let rest = command.trim();
   let chdirPath: string | undefined;
 
   for (let i = 0; i < 4; i += 1) {
     let first: { index: number; length: number; isOr?: boolean } | undefined;
-    // Only scan top-level separators so quoted strings and nested shell fragments stay intact in
-    // the command fragment that display code will summarize.
     scanTopLevelChars(rest, (char, idx) => {
       if ((char === "&" || char === "|") && rest[idx + 1] === char) {
         first = { index: idx, length: 2, isOr: char === "|" };
