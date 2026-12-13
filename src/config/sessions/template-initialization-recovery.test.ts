@@ -82,6 +82,23 @@ describe("orphaned Template initialization recovery", () => {
     });
   });
 
+  it("recovers an orphan whose updatedAt was refreshed by later session activity", async () => {
+    const entry = pendingInitializationEntry(Date.now(), {
+      createdAt: Date.now() - 5 * 60_000,
+      templateInitialization: {} as NonNullable<InternalSessionEntry["templateInitialization"]>,
+    });
+    await withPendingSession(entry, async ({ agentId, cfg, scope }) => {
+      // A message touch rewrote updatedAt; creation time still proves the row is old.
+      expect(isRecoverableOrphanedTemplateInitialization(entry, agentId)).toBe(true);
+      await expect(
+        assertAgentInitializationCompleteInWorker(cfg, agentId),
+      ).resolves.toBeUndefined();
+      const stored = await readSessionEntryReadOnlyInWorker(scope);
+      expect(stored?.initializationPending).toBeUndefined();
+      expect(stored?.sessionId).toBe(entry.sessionId);
+    });
+  });
+
   it("keeps blocking a fresh pending row inside the recovery grace", async () => {
     const entry = pendingInitializationEntry(Date.now());
     await withPendingSession(entry, async ({ agentId, cfg, scope }) => {

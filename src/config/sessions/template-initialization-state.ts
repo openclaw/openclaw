@@ -58,9 +58,24 @@ export const TEMPLATE_INITIALIZATION_RECOVERY_GRACE_MS = 60_000;
 type RecoverableInitializationEntry = Partial<
   Pick<
     InternalSessionEntry,
-    "initializationPending" | "templateInitialization" | "templateSetup" | "updatedAt"
+    "initializationPending" | "templateInitialization" | "templateSetup" | "createdAt" | "updatedAt"
   >
 >;
+
+function validTimestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * The pending row's age is its earliest durable timestamp. `updatedAt` is not a
+ * creation fact: ordinary session activity (an inbound message, a touch on
+ * admission) rewrites it, so using it alone would restart the grace window on
+ * every attempt and keep an orphan blocked forever.
+ */
+function resolvePendingSince(entry: RecoverableInitializationEntry): number | undefined {
+  const timestamps = [entry.createdAt, entry.updatedAt].filter(validTimestamp);
+  return timestamps.length > 0 ? Math.min(...timestamps) : undefined;
+}
 
 function hasInitializationCheckpoint(entry: RecoverableInitializationEntry): boolean {
   const initialization = entry.templateInitialization;
@@ -83,14 +98,13 @@ export function isRecoverableOrphanedTemplateInitialization(
   agentId: string,
   now = Date.now(),
 ): boolean {
-  const updatedAt = entry?.updatedAt;
-  const hasUpdatedAt = typeof updatedAt === "number" && Number.isFinite(updatedAt) && updatedAt > 0;
+  const pendingSince = entry ? resolvePendingSince(entry) : undefined;
   return (
     entry?.initializationPending === true &&
     entry.templateInitialization !== undefined &&
     !hasInitializationCheckpoint(entry) &&
     entry.templateSetup === undefined &&
     !isTemplateInitializationActive(agentId, now) &&
-    (!hasUpdatedAt || now - (updatedAt ?? 0) >= TEMPLATE_INITIALIZATION_RECOVERY_GRACE_MS)
+    (pendingSince === undefined || now - pendingSince >= TEMPLATE_INITIALIZATION_RECOVERY_GRACE_MS)
   );
 }
