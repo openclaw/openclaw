@@ -68,21 +68,29 @@ it("keeps only contained creation available after steering", async ({ signal }) 
   );
 }, 60_000);
 
-it.each([true, false])(
-  "only a top-level worker starts its brief after source Stop before input acceptance (asUser=%s)",
-  async (asUser) => {
-    const marker = `PROVENANCE_SOURCE_stop_${asUser}`;
-    const sessionKey = `agent:research:dashboard:stop-${asUser}`;
+it.each([
+  [true, "before"],
+  [false, "before"],
+  [true, "after"],
+  [false, "after"],
+] as const)(
+  "keeps the saved chat on Stop (asUser=%s, %s input acceptance)",
+  async (asUser, when) => {
+    const marker = `PROVENANCE_SOURCE_stop_${asUser}_${when}`;
+    const sessionKey = `agent:research:dashboard:stop-${asUser}-${when}`;
     const agentId = asUser ? "main" : "research";
     const brief = `${marker}_BRIEF`;
     const reply = `${marker}_REPLY`;
-    registerProofModelScript(marker, ({ prompt, tools, output }) => {
+    const stop = Promise.withResolvers<void>();
+    registerProofModelScript(marker, async ({ prompt, tools, output }) => {
       if (!tools.length || output !== undefined) {
         return { text: "Done" };
       }
-      return prompt.includes(brief)
-        ? { text: reply }
-        : { tool: { name: "sessions_create", args: { asUser, agentId, message: brief } } };
+      if (prompt.includes(brief)) {
+        await stop.promise;
+        return { text: reply };
+      }
+      return { tool: { name: "sessions_create", args: { asUser, agentId, message: brief } } };
     });
     await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
     const tools = await import("../agents/tools/in-process-gateway.js");
@@ -94,8 +102,17 @@ it.each([true, false])(
       create({
         ...params,
         afterCreate: async (session) => {
-          stopped = await gateway.client.request("chat.abort", { sessionKey });
-          await params.afterCreate?.(session);
+          try {
+            if (when === "after") {
+              await params.afterCreate?.(session);
+            }
+            stopped = await gateway.client.request("chat.abort", { sessionKey });
+          } finally {
+            stop.resolve();
+          }
+          if (when === "before") {
+            await params.afterCreate?.(session);
+          }
         },
       }),
     );
@@ -111,9 +128,12 @@ it.each([true, false])(
     const saved = await result.value;
     expect(stopped).toMatchObject({ aborted: true });
     assert(isRecord(saved) && typeof saved.key === "string");
-    expect(saved.entry).toMatchObject({ createdVia: asUser ? "operator" : "spawn" });
-    expect(saved.runStarted, JSON.stringify(saved.runError)).toBe(asUser);
-    if (asUser) {
+    expect(loadSessionEntry({ agentId, sessionKey: saved.key })).toMatchObject({
+      sessionId: saved.sessionId,
+      createdVia: asUser ? "operator" : "spawn",
+    });
+    expect(saved.runStarted, JSON.stringify(saved.runError)).toBe(when === "after");
+    if (when === "after") {
       expect(await waitForProofRun(saved.runId)).toMatchObject({ status: "ok" });
     } else {
       expect(saved.runError).toMatchObject({ message: expect.stringContaining("aborted") });
@@ -124,7 +144,7 @@ it.each([true, false])(
     });
     expect(
       history.messages.filter((message) => JSON.stringify(message).includes(reply)),
-    ).toHaveLength(asUser ? 1 : 0);
+    ).toHaveLength(when === "after" ? 1 : 0);
   },
   60_000,
 );

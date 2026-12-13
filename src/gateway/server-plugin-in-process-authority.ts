@@ -405,29 +405,6 @@ export function resolveInProcessGatewayDispatch(
     caller?.operationalRunInstance !== undefined &&
     options.agentToolCaller?.agentId === caller.agentId &&
     options.agentToolCaller.sessionKey === caller.sessionKey;
-  const requester = options?.agentToolCaller;
-  const ownerCreation =
-    transfersCreatedInput &&
-    options.sessionCreation?.via === "operator" &&
-    requester?.assertCurrent !== undefined;
-  let agentToolCaller = requester;
-  if (ownerCreation) {
-    let committed = false;
-    agentToolCaller = {
-      ...requester,
-      assertCurrent: composeSessionSourceAssertion(
-        [assertCallerCurrent, requester.assertCurrent],
-        (check) => {
-          if (!committed) {
-            check();
-          }
-        },
-      ),
-      onSessionCommitted: () => {
-        committed = true;
-      },
-    };
-  }
   const assertInvocationCurrent = composeSessionSourceAssertion([
     // Host-owned agent paths may omit the ambient invocation guard below, but
     // none may outlive or broaden a recovered service operation's tool ceiling.
@@ -619,7 +596,7 @@ export function resolveInProcessGatewayDispatch(
       ? { authenticatedUserProfile: operatorAuthority.authenticatedUserProfile }
       : {}),
     allowModelOverride: options?.allowSyntheticModelOverride === true,
-    agentToolCaller,
+    agentToolCaller: options?.agentToolCaller,
     agentRunTracking: options?.agentRunTracking,
     ...(operatorRoleActor ? { operatorRoleActor } : {}),
     ...(operatorRunAuthority ? { operatorRunAuthority } : {}),
@@ -702,8 +679,8 @@ export function resolveInProcessGatewayDispatch(
       service?.assertCurrent,
       selection?.assertCurrent,
       assertSourceCurrent,
-      method !== "agent" && !ownerCreation ? assertCallerCurrent : undefined,
-      transfersCreatedInput ? agentToolCaller?.assertCurrent : undefined,
+      method !== "agent" ? assertCallerCurrent : undefined,
+      transfersCreatedInput ? options.agentToolCaller?.assertCurrent : undefined,
     ]),
     ...(transfersCreatedInput ? { assertCreatedInputSourceCurrent: assertSourceCurrent } : {}),
     client,

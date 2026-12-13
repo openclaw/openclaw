@@ -153,10 +153,10 @@ model and [new-session permission mode](/gateway/permission-modes#session-root-a
 from the first message. The agent can include a `message` or use the returned
 `sessionKey` with `sessions_send` to send the brief later.
 
-Once OpenClaw saves a top-level chat, stopping the coordinator leaves the
-worker’s opening message in place. To cancel that work, stop the worker in
-its own chat. If you stop the coordinator before a child accepts the message,
-the child chat can remain empty.
+For both top-level chats and child chats, stopping the coordinator cancels
+an opening message the worker hasn't accepted yet. A saved chat stays
+available even if it's empty. Once the worker accepts the message, stop
+the worker in its own chat to cancel the work.
 
 If your coordinator plugin relies on a parent link for follow-ups or restart
 recovery, leave the startup option off until the plugin can track workers by
