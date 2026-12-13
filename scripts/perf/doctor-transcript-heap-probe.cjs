@@ -39,7 +39,6 @@ function record(event) {
   );
 }
 record({ kind: "start", version: process.version, load: loadavg() });
-// oxlint-disable-next-line typescript/unbound-method -- Forwarded with the native database receiver.
 const nativeFunction = DatabaseSync.prototype.function;
 DatabaseSync.prototype.function = function (name, ...args) {
   const callback = args.pop();
@@ -59,7 +58,6 @@ DatabaseSync.prototype.function = function (name, ...args) {
   Object.defineProperty(wrapped, "length", { value: callback.length });
   return nativeFunction.call(this, name, ...args, wrapped);
 };
-// oxlint-disable-next-line typescript/unbound-method -- Forwarded with the native database receiver.
 const nativePrepare = DatabaseSync.prototype.prepare;
 DatabaseSync.prototype.prepare = function (sql) {
   const statement = nativePrepare.call(this, sql);
@@ -88,7 +86,6 @@ DatabaseSync.prototype.prepare = function (sql) {
       }
     };
   }
-  // oxlint-disable-next-line typescript/unbound-method -- Forwarded with the native statement receiver.
   const originalIterate = statement.iterate;
   statement.iterate = function (...args) {
     const iterator = Reflect.apply(originalIterate, this, args);
