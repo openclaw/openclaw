@@ -129,12 +129,16 @@ class TalkModeManagerTest {
   @Test
   fun relayCreationDuringPushToTalkFinalizationKeepsTheCallOwner() = checkTalkSelection("custom", "custom", "custom", finishingPtt = true)
 
+  @Test
+  fun relayUsesExactLegacyRowWhenGatewayConfirmsTheOwner() = checkTalkSelection("Legacy", "custom", "custom", legacy = true)
+
   private fun checkTalkSelection(
     first: String,
     second: String,
     expectedSuffix: String,
     mainSessionKey: String = "agent:main:workbench",
     finishingPtt: Boolean = false,
+    legacy: Boolean = false,
   ) = runBlocking {
     val destinations = ConcurrentLinkedQueue<String>()
     val app = RuntimeEnvironment.getApplication()
@@ -151,6 +155,16 @@ class TalkModeManagerTest {
           manager.setMainSessionKey("agent:main:phone")
         },
         responseForRequest = { request, _ ->
+          if (legacy && request.getValue("method").jsonPrimitive.content == "connect") {
+            return@withStartedTalk """{"features":{"methods":["sessions.resolve"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
+          }
+          if (legacy && request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
+            val params = request.getValue("params").jsonObject
+            if (params["key"] == JsonPrimitive("Legacy") && params["agentId"] == JsonPrimitive("scout")) {
+              return@withStartedTalk """{"ok":true,"key":"Legacy","agentId":"scout"}"""
+            }
+            return@withStartedTalk """{"ok":false}"""
+          }
           if (request.getValue("method").jsonPrimitive.content == "talk.session.create") {
             val params = request.getValue("params").jsonObject
             destinations.add(params.getValue("sessionKey").jsonPrimitive.content)
@@ -159,7 +173,7 @@ class TalkModeManagerTest {
         },
       ) { proof ->
         if (finishingPtt) setPrivateField(proof.manager, "finishingPttCaptureId", null)
-        assertEquals(listOf("agent:scout:$expectedSuffix"), destinations.toList())
+        assertEquals(listOf(if (legacy) first else "agent:scout:$expectedSuffix"), destinations.toList())
         runtime.setTalkModeEnabled(false)
         proof.drainCancelledCapture()
         runtime.setTalkModeEnabled(true)
@@ -610,6 +624,16 @@ class TalkModeManagerTest {
   }
 
   @Test
+  fun typedReplyUsesCanonicalAddressWhenAllResponseSpeechIsEnabled() {
+    val manager = createManager()
+    manager.setMainSessionKey("agent:scout:Custom")
+    manager.ttsOnAllResponses = true
+    val event = chatFinalPayload("typed", "reply").replace("\"main\"", "\"agent:scout:custom\"")
+    manager.handleGatewayEvent("chat", event)
+    assertEquals(1L, playbackGeneration(manager).get())
+  }
+
+  @Test
   fun nativeReplyMatchesStructuredKeyForPendingRunOnly() {
     val manager = createManager()
     manager.setMainSessionKey("agent:scout:Custom:topic")
@@ -675,11 +699,16 @@ class TalkModeManagerTest {
   }
 
   @Test
-  fun globalMainReplyCompletesOnlyThePendingTalkRun() {
+  fun globalMainReplyCompletesOnlyThePendingTalkRun() = checkGlobalMainReply("workbench")
+
+  @Test
+  fun uppercaseMainReplyCompletesOnlyThePendingTalkRun() = checkGlobalMainReply("MAIN")
+
+  private fun checkGlobalMainReply(alias: String) {
     val manager = createManager()
     val session = readPrivateField(manager, "session") as GatewaySession
     setPrivateField(session, "sessionRouting", GatewaySessionRouting("global", "workbench"))
-    manager.setMainSessionKey("agent:scout:workbench")
+    manager.setMainSessionKey("agent:scout:$alias")
     val final = CompletableDeferred<Boolean>()
     setPrivateField(manager, "pendingRunId", "mine")
     setPrivateField(manager, "pendingFinal", final)
@@ -1958,7 +1987,40 @@ class TalkModeManagerTest {
       }
     }
 
+  @Test
+  fun nativeTalkKeepsBareKeyAndOwnerForSendAndHistory() =
+    runBlocking {
+      val history = ConcurrentLinkedQueue<JsonObject>()
+      val app = RuntimeEnvironment.getApplication()
+      val runtime = NodeRuntime(app, SecurePrefs(app, app.getSharedPreferences("legacy-talk", 0)), mode = NodeRuntimeMode.ScreenshotFixture)
+      try {
+        withNativeTalk(
+          enable = { manager ->
+            setPrivateField(runtime, "talkMode\$delegate", lazyOf(manager))
+            runtime.switchChatSession("MixedCase-legacy-key", "ops")
+            runtime.setTalkModeEnabled(true)
+            runtime.switchChatSession("other", "writer")
+          },
+          interceptRequest = { request, _ ->
+            if (request.getValue("method").jsonPrimitive.content == "chat.history") history.add(request.getValue("params").jsonObject)
+            false
+          },
+        ) { proof, sends ->
+          currentRecognizer().triggerOnResults(recognitionResults("continue"))
+          advanceTalkSilence(proof)
+          awaitTalkWork(proof) { sends.isNotEmpty() && history.isNotEmpty() }
+          for (params in listOf(sends.single(), history.first())) {
+            assertEquals("MixedCase-legacy-key", params.getValue("sessionKey").jsonPrimitive.content)
+            assertEquals("ops", params.getValue("agentId").jsonPrimitive.content)
+          }
+        }
+      } finally {
+        closeNodeRuntimeTestFixture(runtime)
+      }
+    }
+
   private suspend fun withNativeTalk(
+    enable: (TalkModeManager) -> Unit = { it.setEnabled(true) },
     history: () -> String = { """{"messages":[{"role":"assistant","content":[{"type":"text","text":"Synthetic native reply"}]}]}""" },
     interceptRequest: (JsonObject, WebSocket) -> Boolean = { _, _ -> false },
     chatAck: String = """{"runId":"native-talk-turn","status":"ok"}""",
@@ -1969,6 +2031,7 @@ class TalkModeManagerTest {
     val sends = ConcurrentLinkedQueue<JsonObject>()
     val relayCreates = ConcurrentLinkedQueue<JsonObject>()
     withStartedTalk(
+      enable = enable,
       playChime = playChime,
       interceptRequest = interceptRequest,
       responseForRequest = { request, _ ->

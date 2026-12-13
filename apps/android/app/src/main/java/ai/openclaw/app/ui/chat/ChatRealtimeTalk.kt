@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.gatewayTalkSetupDescriptionText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeTextResource
@@ -98,7 +99,7 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
     )
   }
   val scope = rememberCoroutineScope()
-  val pendingSession = rememberSaveable(viewModel) { mutableStateOf<Pair<String?, String>?>(null) }
+  val pendingSession = rememberSaveable(viewModel) { mutableStateOf<SelectedTalkTarget?>(null) }
   val requestMicPermission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
       val requested = pendingSession.value

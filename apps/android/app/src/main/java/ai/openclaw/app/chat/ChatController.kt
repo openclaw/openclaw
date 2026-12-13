@@ -3433,9 +3433,9 @@ class ChatController internal constructor(
     return key
   }
 
-  internal fun selectedTalkTarget(): Pair<String?, String> =
+  internal fun selectedTalkTarget(): SelectedTalkTarget =
     synchronized(gatewayScopeApplyLock) {
-      currentCacheScope()?.gatewayId to selectedTalkSessionKey()
+      SelectedTalkTarget(currentCacheScope()?.gatewayId, selectedTalkSessionKey(), _sessionKey.value)
     }
 
   private fun selectedTalkSessionKey(): String {
@@ -10438,3 +10438,9 @@ private fun providerQualifiedModelRef(
   val provider = modelProvider?.trim()?.takeIf { it.isNotEmpty() } ?: return normalizedModel
   return if (normalizedModel.startsWith("$provider/")) normalizedModel else "$provider/$normalizedModel"
 }
+
+internal data class SelectedTalkTarget(
+  val gatewayId: String?,
+  val callKey: String,
+  val selectedKey: String,
+) : java.io.Serializable
