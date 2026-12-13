@@ -29,7 +29,6 @@ export const uiIsolatedTestFiles = [
   "ui/src/components/sidebar-update-card.test.ts",
   "ui/src/components/tooltip-loading.test.ts",
   "ui/src/components/viewer-facepile.test.ts",
-  "ui/src/pages/agents/memory/memory-panel.test.ts",
   "ui/src/pages/chat/chat-composer-context-retention.test.tsx",
   "ui/src/pages/chat/chat-provider-icon-lazy.test.tsx",
   "ui/src/pages/chat/chat-live-events.test.ts",
