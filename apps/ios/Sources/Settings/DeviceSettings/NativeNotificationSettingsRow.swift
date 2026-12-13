@@ -15,6 +15,7 @@ struct NativeNotificationSettingsRow: View {
     @State private var consent = IOSDeviceSettingsConsentPresenter()
     @State private var consentAnchor = UIView(frame: .zero)
     @State private var pendingValue: Bool?
+    @State private var isRetrying = false
 
     private var enrollmentEnabled: Bool {
         self.servingEnabled &&
@@ -51,39 +52,52 @@ struct NativeNotificationSettingsRow: View {
         }
     }
 
+    /// Setup can be retried in place once the choice is on and only this iPhone's side is missing:
+    /// the Apple token or the registration itself. A missing Gateway connection retries on its own.
+    private var canRetry: Bool {
+        self.delivery == .waitingForApple || self.delivery == .notReady
+    }
+
     var body: some View {
-        Group {
-            self.toggle
-            // Registration didn't go through while everything it needs is here: retry it in place,
-            // without turning alerts off or unregistering this iPhone.
-            if self.delivery == .notReady {
-                Button {
-                    self.activate(openSettingsIfDenied: false)
-                } label: {
-                    Text("Try Again").font(SettingsType.label)
+        self.toggle
+            // Lifecycle and the consent anchor live on the switch, which is always present.
+            // Modifiers on the Group would also attach to the retry row and run when it goes away.
+                .background(NativeNotificationConsentAnchor(view: self.consentAnchor))
+                .onAppear { self.isVisible = true }
+                .onDisappear {
+                    self.isVisible = false
+                    self.actionTask?.cancel()
+                    self.actionTask = nil
+                    self.pendingValue = nil
+                    self.isRetrying = false
+                    self.consent.cancel()
                 }
-                .disabled(self.actionTask != nil)
-                .accessibilityIdentifier("NativeSettings.Notifications.Retry")
+                .task { await self.refreshAuthorization() }
+                .onChange(of: self.scenePhase) { _, phase in
+                    guard phase == .active else { return }
+                    if self.resumesActivation {
+                        self.resumesActivation = false
+                        self.activate(openSettingsIfDenied: false)
+                    } else {
+                        Task { await self.refreshAuthorization() }
+                    }
+                }
+        // Asks iOS for the Apple token again and resubmits the registration, without turning
+        // alerts off or unregistering this iPhone. The row stays while the retry runs.
+        if self.canRetry || self.isRetrying {
+            Button {
+                self.retry()
+            } label: {
+                HStack {
+                    Text("Try Again").font(SettingsType.label)
+                    if self.isRetrying {
+                        Spacer(minLength: 8)
+                        ProgressView().controlSize(.small)
+                    }
+                }
             }
-        }
-        .background(NativeNotificationConsentAnchor(view: self.consentAnchor))
-        .onAppear { self.isVisible = true }
-        .onDisappear {
-            self.isVisible = false
-            self.actionTask?.cancel()
-            self.actionTask = nil
-            self.pendingValue = nil
-            self.consent.cancel()
-        }
-        .task { await self.refreshAuthorization() }
-        .onChange(of: self.scenePhase) { _, phase in
-            guard phase == .active else { return }
-            if self.resumesActivation {
-                self.resumesActivation = false
-                self.activate(openSettingsIfDenied: false)
-            } else {
-                Task { await self.refreshAuthorization() }
-            }
+            .disabled(self.actionTask != nil)
+            .accessibilityIdentifier("NativeSettings.Notifications.Retry")
         }
     }
 
@@ -126,39 +140,56 @@ struct NativeNotificationSettingsRow: View {
                 self.actionTask = nil
                 self.pendingValue = nil
             }
-            let authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-            guard !Task.isCancelled, self.isVisible else { return }
-            self.authorization = authorization
-            if authorization == .denied, openSettingsIfDenied {
-                self.resumesActivation = true
-                let opened = await IOSDeviceSettingsActions.openNotificationSettings()
-                if !opened {
-                    self.resumesActivation = false
-                    self.errorText = String(localized: "Couldn’t open iOS Settings.")
-                }
-                return
+            await self.runActivation(openSettingsIfDenied: openSettingsIfDenied)
+        }
+    }
+
+    /// The choice is already on, so the switch keeps its value while setup reruns.
+    private func retry() {
+        guard self.actionTask == nil else { return }
+        self.errorText = nil
+        self.isRetrying = true
+        self.actionTask = Task { @MainActor in
+            defer {
+                self.actionTask = nil
+                self.isRetrying = false
             }
-            let status = await IOSDeviceSettingsActions.activateNativeNotifications(
-                authorization: authorization,
-                confirmDisclosure: {
-                    await self.consent.confirm(.notificationEnrollment, from: self.consentAnchor)
-                },
-                isCurrent: { !Task.isCancelled && self.isVisible })
-            guard !Task.isCancelled, self.isVisible else { return }
-            if let status {
-                self.authorization = status
-            } else {
-                await self.refreshAuthorization()
+            await self.runActivation(openSettingsIfDenied: false)
+        }
+    }
+
+    private func runActivation(openSettingsIfDenied: Bool) async {
+        let authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        guard !Task.isCancelled, self.isVisible else { return }
+        self.authorization = authorization
+        if authorization == .denied, openSettingsIfDenied {
+            self.resumesActivation = true
+            let opened = await IOSDeviceSettingsActions.openNotificationSettings()
+            if !opened {
+                self.resumesActivation = false
+                self.errorText = String(localized: "Couldn’t open iOS Settings.")
             }
-            self.pendingValue = nil
-            if let authorization = self.authorization,
-               SettingsNotificationStatus(authorization).allowsNotifications,
-               self.enrollmentEnabled
-            {
-                await self.appModel
-                    .retryNotificationRegistration(shouldContinue: { !Task.isCancelled && self.isVisible })
-                NotificationDeliveryInputs.fixtureDidRetry()
-            }
+            return
+        }
+        let status = await IOSDeviceSettingsActions.activateNativeNotifications(
+            authorization: authorization,
+            confirmDisclosure: {
+                await self.consent.confirm(.notificationEnrollment, from: self.consentAnchor)
+            },
+            isCurrent: { !Task.isCancelled && self.isVisible })
+        guard !Task.isCancelled, self.isVisible else { return }
+        if let status {
+            self.authorization = status
+        } else {
+            await self.refreshAuthorization()
+        }
+        self.pendingValue = nil
+        if let authorization = self.authorization,
+           SettingsNotificationStatus(authorization).allowsNotifications,
+           self.enrollmentEnabled
+        {
+            await self.appModel
+                .retryNotificationRegistration(shouldContinue: { !Task.isCancelled && self.isVisible })
         }
     }
 

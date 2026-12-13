@@ -147,7 +147,13 @@ struct NotificationDeliveryInputs: Equatable {
     @MainActor
     static func current(_ appModel: NodeAppModel) -> Self {
         #if DEBUG
-        if let fixture { return fixture }
+        if self.fixtureEnabled {
+            // Only the Gateway connection is staged; the token and the retry are the app's own.
+            return Self(
+                gatewayConnected: true,
+                hasDeviceToken: appModel.hasAPNsDeviceToken,
+                registrationSubmitted: self.fixtureSubmitted)
+        }
         #endif
         return Self(
             gatewayConnected: appModel.gatewayConnected,
@@ -156,19 +162,16 @@ struct NotificationDeliveryInputs: Equatable {
     }
 
     #if DEBUG
-    /// Screenshot fixture: registration fails until the person retries.
-    @MainActor private static var fixture: Self? =
+    /// Screenshot fixture without a Gateway: the connection is staged, and the registration counts
+    /// as submitted only after the app model's retry ran with an Apple token.
+    static let fixtureEnabled =
         ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-notification-registration-failure")
-        ? Self(gatewayConnected: true, hasDeviceToken: true, registrationSubmitted: false)
-        : nil
+    @MainActor static var fixtureSubmitted = false
+    /// Screenshot fixture: the token iOS sends for the launch request is lost, as when Apple
+    /// doesn't answer. Tokens are accepted again once the app asks iOS for one from Settings.
+    static let dropsLaunchToken = ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-apns-token-lost")
+    @MainActor static var tokenRequestedAgain = false
     #endif
-
-    @MainActor
-    static func fixtureDidRetry() {
-        #if DEBUG
-        self.fixture?.registrationSubmitted = true
-        #endif
-    }
 }
 
 /// Setup progress for this iPhone once alerts are chosen.
