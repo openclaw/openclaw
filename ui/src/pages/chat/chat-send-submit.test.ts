@@ -615,10 +615,10 @@ describe("Home work context admission", () => {
     "stop",
     "",
   ])("captures ambient context only for ordinary input (%j)", async (mode) => {
-    const ordinary = ["queued", "included", "excluded"].includes(mode);
+    const ordinary = ["queued", "included", "excluded", "stop"].includes(mode);
     const context = { page: "chat", title: "Original work", sessionKey: "agent:main:parser" };
     const getWorkContext = vi.fn(() => (mode === "excluded" ? undefined : context));
-    const message = ordinary ? "Explain this task" : mode;
+    const message = ordinary && mode !== "stop" ? "Explain this task" : mode;
     const host = makeChatHost({
       connected: mode !== "queued",
       chatMessage: message,
@@ -637,7 +637,7 @@ describe("Home work context admission", () => {
     } else if (ordinary) {
       expect(findChatSendPayload(host).message).toBe(message);
       expect(findChatSendPayload(host).workContext).toEqual(
-        mode === "included" ? context : undefined,
+        mode === "included" || mode === "stop" ? context : undefined,
       );
       expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe(message);
     } else {
@@ -650,7 +650,7 @@ describe("Home work context admission", () => {
 });
 
 describe("handleSendChat immediate local commands", () => {
-  it("sends a widget-prompt stop alias as marked text instead of aborting the run", async () => {
+  it("sends widget-prompt text as marked text instead of aborting the run", async () => {
     const host = makeChatHost({
       connected: true,
       chatMessage: "stop",
@@ -658,8 +658,6 @@ describe("handleSendChat immediate local commands", () => {
       requestHandlers: { "chat.send": { status: "started" } },
     });
     await handleSendChat(host, "stop", { widgetPrompt: true });
-    // The widget's conversational text reaches chat.send with its provenance
-    // marker; no local alias interception may turn it into an abort.
     const payload = findChatSendPayload(host);
     expect(payload.message).toBe("stop");
     expect(payload.widgetPrompt).toBe(true);
@@ -671,20 +669,16 @@ describe("handleSendChat immediate local commands", () => {
     expect(host.chatQueue).toEqual([]);
   });
 
-  it("still aborts an operator-typed stop alias immediately", async () => {
+  it("sends typed stop as ordinary input during an active run", async () => {
     const host = makeChatHost({
       connected: true,
       chatMessage: "stop",
       chatRunId: "active-source-run",
-      requestHandlers: { "chat.abort": { status: "ok" } },
+      requestHandlers: { "chat.send": { status: "started" } },
     });
-    await handleSendChat(host, "stop");
-    expect(
-      host.request.mock.calls.some(
-        ([method]) => method === "chat.abort" || method === "sessions.abort",
-      ),
-    ).toBe(true);
-    expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    await handleSendChat(host);
+    expect(findChatSendPayload(host).message).toBe("stop");
+    expect(host.request.mock.calls.some(([method]) => method.endsWith(".abort"))).toBe(false);
   });
   it.each(["completed", "failed"] as const)(
     "runs /fork immediately and retains staged files when %s",

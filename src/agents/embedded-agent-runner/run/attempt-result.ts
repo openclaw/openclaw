@@ -83,6 +83,7 @@ export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
 function resolveSettledTurnFinalizationContext(params: {
   assistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   assistantTexts: readonly string[];
+  answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
   terminal: EmbeddedRunAttemptResult["terminal"];
 }): EmbeddedRunAttemptResult["settledTurnFinalizationContext"] {
@@ -144,7 +145,11 @@ export function completeEmbeddedAttemptResult(
   prompt: EmbeddedAttemptPromptState &
     Pick<
       EmbeddedRunAttemptResult,
-      "messagesSnapshot" | "sessionIdUsed" | "sessionFileUsed" | "beforeAgentFinalizeRevisionReason"
+      | "messagesSnapshot"
+      | "sessionIdUsed"
+      | "sessionFileUsed"
+      | "beforeAgentFinalizeRevisionReason"
+      | "promptTimeoutOutcome"
     >,
 ): EmbeddedRunAttemptWithReceiptEvidence {
   const { attempt } = input;
@@ -274,6 +279,7 @@ export function completeEmbeddedAttemptResult(
   const settledTurnFinalizationContext = resolveSettledTurnFinalizationContext({
     assistant: state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant,
     assistantTexts,
+    answerSegments: subscription.answerSegments,
     messagesSnapshot: state.messagesSnapshot,
     terminal: state.terminal,
   });
@@ -355,6 +361,7 @@ export function completeEmbeddedAttemptResult(
     ...(textToolCall ? { textToolCallAttempt: true, textToolCallName: textToolCall.name } : {}),
     ...state,
     ...evidence,
+    ...(prompt.promptTimeoutOutcome ? { promptTimeoutOutcome: prompt.promptTimeoutOutcome } : {}),
     ...(attempt.inputAlreadyDelivered ? { inputAlreadyDelivered: true as const } : {}),
     preparedTerminalReply: keptReply,
     ...(finalPresentation ? { finalPresentation } : {}),

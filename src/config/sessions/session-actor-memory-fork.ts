@@ -190,7 +190,6 @@ export function executeSessionActorMemoryForkCommand(
           events: window.events,
           pendingInputs: window.pendingInputs,
           completions: window.completions,
-          goalReceipts: window.goalReceipts,
         });
       }
       return {

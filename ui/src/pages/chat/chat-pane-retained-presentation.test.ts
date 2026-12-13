@@ -93,6 +93,27 @@ describe("chat pane retained presentation lifecycle", () => {
     },
   );
 
+  it("shows model fallback only in full chat, not in the Home dock", async () => {
+    const key = "agent:main:main";
+    const fixture = createMountedPanes([{ key, agentId: "main", kind: "direct", updatedAt: 1 }]);
+    const page = fixture.mount(key);
+    const dock = fixture.mount(key);
+    dock.inputRegion = "dock";
+    await Promise.all([page.updateComplete, dock.updateComplete]);
+    for (const pane of [page, dock]) {
+      pane.state.fallbackStatus = {
+        selected: "example/primary",
+        active: "example/backup",
+        attempts: [],
+        occurredAt: Date.now(),
+      };
+    }
+    await Promise.all([page.updateComplete, dock.updateComplete]);
+    expect(page.element.querySelector(".compaction-indicator--fallback")).not.toBeNull();
+    expect(dock.element.querySelector(".agent-chat__composer-shell")).not.toBeNull();
+    expect(dock.element.querySelector(".compaction-indicator--fallback")).toBeNull();
+  });
+
   it("hands native drafts and typing to the focused region without changing the work session", async () => {
     vi.stubGlobal("localStorage", createStorageMock());
     const client = { request: vi.fn(async () => ({})) } as unknown as GatewayBrowserClient;

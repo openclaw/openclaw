@@ -574,7 +574,7 @@ function FramedMessageGroup(props: {
                     frame().isPeerGroup ||
                     (frame().showSenderName && frame().avatarPlacement !== "footer"),
                   ),
-                "chat-group-footer--send-status": frame().statusFooter,
+                "chat-group-footer--send-status": Boolean(frame().pendingSteer),
               },
             ]}
           >
@@ -597,7 +597,8 @@ function FramedMessageGroup(props: {
                 <SenderIdentity frame={frame()} />
                 {/* Keep delivery status and timestamp in one slot to avoid wrapping them together. */}
                 <Show
-                  when={frame().sendStatus}
+                  when={frame().sendStatus?.id}
+                  keyed
                   fallback={
                     <MessageMeta
                       timestamp={frame().footerTimestamp}
@@ -606,7 +607,7 @@ function FramedMessageGroup(props: {
                     />
                   }
                 >
-                  <ChatSendStatus status={frame().sendStatus} actions={options()} />
+                  {(_id) => <ChatSendStatus status={frame().sendStatus} actions={options()} />}
                 </Show>
               </div>
               <Show

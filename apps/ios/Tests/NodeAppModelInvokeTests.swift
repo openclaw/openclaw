@@ -8221,9 +8221,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
     }
 
-    @Test(arguments: [false, true])
+    @Test(arguments: ["history", "removal", "side", "side-error"])
     @MainActor func `Watch reconnect resumes accepted readback after the old observer exits`(
-        retiredDuringRemoval: Bool) async throws
+        scenario: String) async throws
     {
         try await withWatchDeliveryFixture { fixture in
             let receipts = AsyncStream<OpenClawWatchChatDeliveryReceipt>
@@ -8237,7 +8237,13 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 fixture.messaging.sendChatDeliveryReceiptHandler = nil
                 receipts.continuation.finish()
             }
-            let command = fixture.command()
+            let side = scenario.hasPrefix("side")
+            let command = side ? fixture.command(body: .chat(text: "/btw question")) : fixture.command()
+            let expected: OpenClawWatchChatDeliveryOutcome = switch scenario {
+            case "side": .reply(text: "Side answer")
+            case "side-error": .failed(code: "gateway_run_failed", message: "Side failure")
+            default: .reply(text: "Recovered after reconnect")
+            }
             let owner = OpenClawWatchMessageOwner(context: command.context)
             _ = try await fixture.journal.admit(command, nowMs: WatchMessagingPayloadCodec.nowMs())
             let claim = try #require(try await fixture.journal.claim(
@@ -8262,10 +8268,21 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     let payload: [String: Any]
                     switch method {
                     case "agent.wait":
-                        payload = ["status": "ok"]
+                        var reply: [String: Any] = ["text": "Ordinary output"]
+                        if side {
+                            reply["btw"] = ["question": "question"]
+                            reply["text"] = scenario == "side" ? "Side answer" : "Side failure"
+                            reply["isError"] = scenario == "side-error"
+                        }
+                        payload = [
+                            "status": "ok", "runId": holdingHistory ? "another-run" : command.commandId,
+                            "payloads": [reply],
+                        ]
                     case "chat.history":
                         if holdingHistory {
                             _ = await historyGate.holdFirstSend(commandID: command.commandId)
+                        }
+                        if holdingHistory || side {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": []]
                         } else {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": [[
@@ -8310,7 +8327,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             try #require(try await historyGate.waitForFirstSend() == command.commandId)
             #expect(historyGate.commandIDs == [command.commandId])
             await fixture.gateway.disconnect()
-            if retiredDuringRemoval {
+            if scenario == "removal" {
                 try fixture.databases.stageGatewayRemoval(gatewayID: owner.gatewayStableID)
                 fixture.coordinator.retire(gatewayStableID: owner.gatewayStableID)
                 try fixture.databases.cancelGatewayRemoval(gatewayID: owner.gatewayStableID)
@@ -8325,17 +8342,16 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 onTimeout: { URLError(.timedOut) })
             {
                 for await receipt in receipts.stream
-                    where receipt.commandId == command.commandId && receipt.terminal?
-                    .outcome == .reply(text: "Recovered after reconnect")
+                    where receipt.commandId == command.commandId && receipt.isFinal
                 {
-                    return true
+                    return receipt.outcome == expected
                 }
                 return false
             }
             #expect(recovered)
             #expect(!requests.commandIDs.contains("chat.send"))
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
-            #expect(stored.receipt?.terminal?.outcome == .reply(text: "Recovered after reconnect"))
+            #expect(stored.receipt?.terminal?.outcome == expected)
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }

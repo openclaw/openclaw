@@ -86,6 +86,8 @@ openclaw sessions export-trajectories --agent main --status --json
 
 With `session.maintenance.trajectoryArchiveGuard` enabled, age eviction, byte-budget eviction, and the per-session rolling window in dedicated per-agent SQLite stores preserve unacknowledged runs. Shared SQLite and PostgreSQL stores do not support the archive guard and keep their ordinary trajectory behavior. The guard and trajectory byte budget are read from the live configuration on subsequent writes and sweeps, including for existing recorders. If exports stop, the database can grow beyond the configured limits. Monitor archive lag and free disk space. Runs without a recorded terminal event remain protected but do not enter the completed-run archive. The guard does not protect explicit session deletion, incognito runs, or events already lost to the capture limit of a single oversized run.
 
+Trajectory writes trigger the hourly retention scan. When an acknowledgement advances the archive cursor or the retention policy changes, the next write can trigger an earlier scan. Backfill continues between scans. The Gateway logs `backfill only` when a pass advances the archive without scanning for retention.
+
 Before enabling cleanup on a host with a backlog you need to retain, pause bulk session deletion and export and verify the backlog. If the Gateway must start on the new build first, enable the guard before it serves traffic and leave the watermark unset until the uploads are verified. Re-enable automatic updates only after the archive job and guard have been verified.
 
 ## Access

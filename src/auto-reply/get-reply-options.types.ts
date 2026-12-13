@@ -213,6 +213,10 @@ export type GetReplyOptions = {
     key: string;
     limit: number;
     rowCount: number;
+    retainQueuedRows?: (
+      pending: () => readonly HistoryEntry[],
+      until: AbortSignal,
+    ) => (entry: HistoryEntry) => string;
     senders: WeakMap<HistoryEntry, readonly string[]>;
     includesSender: (senderIds: readonly string[]) => boolean;
   };

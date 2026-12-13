@@ -331,16 +331,13 @@ describe("buildOpenAIProvider", () => {
       }),
     });
     expect(provider.models[0]?.compat).not.toHaveProperty("supportedReasoningEfforts");
+    expect(provider.models[0]).not.toHaveProperty("contextWindows");
     expect(provider.models).toMatchObject([
       {
         id: "gpt-6.3-astra",
         name: "GPT-6.3 Astra",
         contextWindow: 1_050_000,
-        contextWindows: [
-          { id: "272k", contextWindow: 272_000 },
-          { id: "1m", contextWindow: 1_050_000 },
-        ],
-        contextWindowDefault: "272k",
+        contextTokens: 272_000,
         maxTokens: 128_000,
         input: ["text", "image"],
         compat: {

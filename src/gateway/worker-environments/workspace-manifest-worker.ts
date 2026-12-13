@@ -60,7 +60,6 @@ function transferableManifestInput(command: GitWorkerCommand): ArrayBuffer[] {
       return [command.input.raw.buffer];
     case "workspace.manifest.base-refresh":
       return [command.input.baseRaw.buffer];
-    case "workspace.manifest.equal":
     case "workspace.manifest.pair":
       return [command.input.baseRaw.buffer, command.input.currentRaw.buffer];
     case "workspace.manifest.stage-input":
@@ -228,29 +227,6 @@ export async function prepareWorkspaceBaseRefresh(
       },
       signal,
     ),
-  );
-}
-
-export async function workspaceSnapshotsEqual(
-  left: { rawManifest: string; manifestRef: string },
-  right: { rawManifest: string; manifestRef: string },
-  buildCacheInputs?: string[],
-  signal?: AbortSignal,
-) {
-  signal?.throwIfAborted();
-  const encoder = new TextEncoder();
-  return await computeWorkspaceManifest(
-    {
-      type: "workspace.manifest.equal",
-      input: {
-        baseRaw: encoder.encode(left.rawManifest),
-        baseRef: left.manifestRef,
-        currentRaw: encoder.encode(right.rawManifest),
-        currentRef: right.manifestRef,
-        buildCacheInputs,
-      },
-    },
-    signal,
   );
 }
 

@@ -80,7 +80,6 @@ export type { SessionGoal } from "../../../src/config/sessions/types.js";
 export type { FastMode } from "@openclaw/normalization-core/string-coerce";
 export type {
   AgentsCreateResult,
-  AgentsDeleteResult,
   AgentsListResult,
   ModelChoice as ModelCatalogEntry,
   ModelCatalogProviderOutcome,
@@ -146,6 +145,7 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   icon?: GatewaySessionRow["icon"];
   color?: GatewaySessionRow["color"];
   category?: GatewaySessionRow["category"];
+  sidebarRoot?: GatewaySessionRow["sidebarRoot"];
   snoozedUntil?: GatewaySessionRow["snoozedUntil"];
   updatedAt?: number;
   createdAt?: number;

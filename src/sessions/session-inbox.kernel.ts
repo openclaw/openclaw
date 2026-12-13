@@ -1,80 +1,31 @@
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
-import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber } from "../infra/sqlite-number.js";
-import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
-import { ensureStatePostgresFragment } from "../state/openclaw-state-db-engine.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
-import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
 
 const KINDS = ["subagent_completion", "final_reply", "cron_notice", "session_message"] as const;
 const STATES = ["pending", "appended", "delivered"] as const;
-export type SessionInboxKind = (typeof KINDS)[number];
-export type SessionInboxState = (typeof STATES)[number];
+type SessionInboxKind = (typeof KINDS)[number];
+type SessionInboxState = (typeof STATES)[number];
 
-export type SessionInboxInsert = {
+export type SessionInboxRow = {
+  id: number;
   targetAgentId: string;
   targetSessionKey: string;
   kind: SessionInboxKind;
   idempotencyKey: string;
   payload: unknown;
-};
-
-export type SessionInboxRow = SessionInboxInsert & {
-  id: number;
   state: SessionInboxState;
   createdAt: number;
 };
 
 type InboxDatabase = Pick<DB, "session_inbox">;
 
-const ensureSqliteSessionInbox = createSqliteSchemaEnsurer(
-  () =>
-    getOpenClawStateFeatureSchemaSql("session_inbox", {
-      endMarker: "WHERE state <> 'delivered';",
-    }),
-  { tables: ["session_inbox"], indexes: ["idx_session_inbox_open"] },
-);
-
 function isMember<T extends string>(values: readonly T[], value: string): value is T {
   return values.some((member) => member === value);
 }
 
-/** Producers call this inside their own terminal write transaction; a repeated key is a no-op. */
-export function insertSessionInboxRowsInDatabase(
-  db: EngineConnection,
-  rows: readonly SessionInboxInsert[],
-  now = Date.now(),
-): void {
-  if (rows.length === 0) {
-    return;
-  }
-  if (isPostgresSqlConnection(db)) {
-    ensureStatePostgresFragment(db, "session_inbox");
-  } else {
-    ensureSqliteSessionInbox(db);
-  }
-  executeSqliteQuerySync(
-    db,
-    getNodeSqliteKysely<InboxDatabase>(db)
-      .insertInto("session_inbox")
-      .values(
-        rows.map((row) => ({
-          target_agent_id: row.targetAgentId,
-          target_session_key: row.targetSessionKey,
-          kind: row.kind,
-          idempotency_key: row.idempotencyKey,
-          payload_json: JSON.stringify(row.payload),
-          state: "pending",
-          created_at: now,
-          updated_at: now,
-        })),
-      )
-      .onConflict((conflict) => conflict.column("idempotency_key").doNothing()),
-  );
-}
-
-/** Open rows in FIFO order for one target; absent storage has none. */
 export function listOpenSessionInboxRowsInDatabase(
   db: EngineConnection,
   targetSessionKey: string,

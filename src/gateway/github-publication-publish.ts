@@ -112,8 +112,17 @@ export async function publishGitHubWorktree(params: {
    * refused, except this request's own recorded head when a restart resumes it.
    */
   confirmed?: { sourceHeadCommit: string; workspaceTree: string };
+  /**
+   * A repository checkpoint already built in a temporary blob-less clone (`cwd`): HEAD is its
+   * parent and this tree is its content. Missing objects are fetched on demand as the publisher.
+   */
+  materialized?: { sourceHeadCommit: string; workspaceTree: string };
+  /** Throws once the request was cancelled; checked before each remote write. */
+  assertCurrent?: () => void;
   /** Refuses continuing a found PR the requester may not write to. */
   assertPullRequestReuse?: (url: string) => Promise<void>;
+  /** Runs once the session branch holds the head, before the pull request step. */
+  recordPush?: (headCommit: string) => Promise<unknown>;
   recordHead?: (facts: {
     sourceHeadCommit: string;
     workspaceTree: string;
@@ -135,7 +144,7 @@ export async function publishGitHubWorktree(params: {
   ) => {
     const result = await runPublicationCommand(argv, {
       ...(argv[0] === "git" ? { cwd } : {}),
-      env: options.env,
+      env: options.env ?? (params.materialized && argv[0] === "git" ? transportEnv : undefined),
       input: options.input,
       timeoutMs: NETWORK_TIMEOUT_MS,
     });
@@ -145,7 +154,11 @@ export async function publishGitHubWorktree(params: {
         { code },
       );
     }
-    return { code: result.code, stdout: result.stdout.toString("utf8").trim() };
+    return {
+      code: result.code,
+      stdout: result.stdout.toString("utf8").trim(),
+      stderr: result.stderr.toString("utf8"),
+    };
   };
   // The workspace's own config (fsmonitor, hooks) must not run commands on the Gateway.
   const git = async (args: string[], options?: Parameters<typeof run>[2]) =>
@@ -176,7 +189,8 @@ export async function publishGitHubWorktree(params: {
     ).stdout.split(/\s/u, 1)[0] ?? "";
 
   // Step 4: settle the workspace (sandbox writes, admitted paths) and commit what is left.
-  const snapshot = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
+  const snapshot =
+    params.materialized ?? (await captureGitHubPublicationWorkspaceSnapshot({ cwd }));
   const { confirmed } = params;
   if (
     confirmed &&
@@ -212,6 +226,7 @@ export async function publishGitHubWorktree(params: {
         "--no-tags",
         "--no-write-fetch-head",
         "--recurse-submodules=no",
+        ...(params.materialized ? ["--filter=blob:none"] : []),
         "--",
         baseRemote,
         `refs/heads/${target.baseBranch}`,
@@ -271,7 +286,8 @@ export async function publishGitHubWorktree(params: {
   // (a retry, or a repeat request) there is nothing to commit.
   const headMessage = await git(["log", "-1", "--format=%B", headCommit]);
   const content = await prepareGitHubPublicationContent({
-    row,
+    // The default title names the branch this publication pushes, not the local checkout name.
+    row: { ...row, branch: target.branch },
     requesterProfileId: params.requesterProfileId,
     participantDisplayName: params.participantDisplayName,
     storePath: params.storePath,
@@ -330,9 +346,10 @@ export async function publishGitHubWorktree(params: {
   }
   // Step 5: push HEAD to the session branch.
 
+  params.assertCurrent?.();
   if (published !== headCommit) {
     const lease = published && !fastForward ? (params.lastPublishedHead ?? "") : published;
-    await run(
+    const pushed = await run(
       [
         "git",
         ...CREDENTIAL_ARGS,
@@ -350,14 +367,23 @@ export async function publishGitHubWorktree(params: {
         `${headCommit}:refs/heads/${target.branch}`,
       ],
       "push_rejected",
-      { env: transportEnv },
+      { env: transportEnv, allowFailure: true },
     );
+    // GitHub may accept the push and lose the response: read the branch once before failing.
+    if (pushed.code !== 0 && (await remoteHead(pushRemote, target.branch)) !== headCommit) {
+      throw new GitHubPublicationKnownFailure(
+        gitHubPublicationFailureLine(pushed.stderr, secrets),
+        { code: "push_rejected" },
+      );
+    }
   }
+  await params.recordPush?.(headCommit);
 
   // Step 6: the head branch is the idempotency key for the pull request.
   if (existing) {
     return { url: existing, headCommit };
   }
+  params.assertCurrent?.();
   const created = await api(`repos/${target.repository}/pulls`, {
     title: content.title,
     body: content.pullRequestBody(),

@@ -14,6 +14,9 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.10" href="/releases/2026.12.10">
+    GPT-6.3 Astra fixes for ChatGPT subscriptions, context windows, speed selection, and audio transcription, plus Persistent reasoning.
+  </Card>
   <Card title="v2026.12.9" href="/releases/2026.12.9">
     Local app pages with permanent portals, steering during eligible command waits, original-task continuation after supported plugin setup, worker questions in the requesting chat, and a structured compaction migration alongside broad fixes.
   </Card>

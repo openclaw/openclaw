@@ -33,6 +33,8 @@ export type Principal = { agentId: string; scope: Partition };
  * writer); the store is chosen by membership, never by the caller. */
 export type VaultAccess = Principal & {
   assertCurrent: () => void;
+  signal?: AbortSignal;
+  onWorkerCheck?: () => void;
   activity?: import("./session-activity.js").ActivityOrigin;
 };
 type MemoryAudience = NonNullable<
@@ -213,10 +215,6 @@ export function memoryPrincipal(
   };
 }
 
-/** Scheduled maintenance acts on one store partition with no session,
- * operator or tool behind it. Only the plugin's own service code mints it
- * (Stores.openMaintenance); no feature, tool or provider path resolves to it,
- * and its writes are attributed to "maintenance", never an agent. */
 const MAINTENANCE_AGENT = "knowledge-maintenance";
 export function maintenancePrincipal(scope: Partition): Principal {
   return { agentId: MAINTENANCE_AGENT, scope };
