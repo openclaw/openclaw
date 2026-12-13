@@ -151,8 +151,11 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "database.postgres.connection",
     "gateway.auth.token",
     "gateway.auth.password",
+    "gateway.controlUi.github.token",
+    "gateway.remote.edgeAuth.*",
     "gateway.remote.password",
     "gateway.remote.token",
+    "storage.locations.*.encryption.passphrase",
   ].map((pathPattern) => createOpenClawConfigSecretTargetEntry(pathPattern)),
   // Command resolution targets; do not add these to migration plans, configure, or audit.
   ...[
