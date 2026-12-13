@@ -14,7 +14,10 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
-import { createWorktreeGitMaintenance } from "./git-maintenance.js";
+import {
+  createWorktreeGitMaintenance,
+  SANDBOX_WRITABLE_SOURCE_DEFERRAL,
+} from "./git-maintenance.js";
 import { runBoundedPackGit } from "./git-pack-consolidation.js";
 import { requireGit, requireGitBuffer } from "./git.js";
 import { insertRegistryWorktree, updateRegistryWorktree } from "./registry.js";
@@ -187,6 +190,79 @@ it.each([
     await git(repo, "fsck", "--full", "--no-dangling");
   },
 );
+
+it("skips automatic maintenance only for sources a sandbox can write", async () => {
+  const writableRoot = tempDirs.make("worktree-sandbox-rw-");
+  const readOnlyRoot = tempDirs.make("worktree-sandbox-ro-");
+  const bindRoot = tempDirs.make("worktree-sandbox-bind-");
+  const writable = await initRepo(writableRoot);
+  const readOnly = await initRepo(readOnlyRoot);
+  const bound = await initRepo(bindRoot);
+  const unrelated = await initRepo(tempDirs.make("worktree-unrelated-"));
+  const config = {
+    agents: {
+      list: [
+        {
+          id: "main",
+          default: true,
+          workspace: writableRoot,
+          sandbox: { mode: "all" as const, workspaceAccess: "rw" as const },
+        },
+        {
+          id: "reader",
+          workspace: readOnlyRoot,
+          sandbox: {
+            mode: "all" as const,
+            workspaceAccess: "ro" as const,
+            docker: { binds: [`${bindRoot}:/source:rw`, `${readOnlyRoot}:/reference:ro`] },
+          },
+        },
+      ],
+    },
+  };
+  const repos = { writable, readOnly, bound, unrelated };
+  for (const [name, repo] of Object.entries(repos)) {
+    await insertRegistryWorktree(env, makeWorktreeRecord(repo, name));
+    for (let sequence = 0; sequence < 3; sequence++) {
+      const oid = await requireGit(repo, ["hash-object", "-w", "--stdin"], {
+        input: `${name} ${sequence}\n`,
+      });
+      await requireGit(repo, ["pack-objects", path.join(repo, ".git/objects/pack/pack")], {
+        input: `${oid}\n`,
+      });
+    }
+    await git(repo, "prune-packed");
+  }
+  const packs = async (repo: string) =>
+    (await fs.readdir(path.join(repo, ".git/objects/pack"))).filter((name) =>
+      name.endsWith(".pack"),
+    ).length;
+  const before = Object.fromEntries(
+    await Promise.all(Object.entries(repos).map(async ([name, repo]) => [name, await packs(repo)])),
+  );
+
+  const automatic = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(env, () => config)({ automatic: true, progress: automatic });
+
+  expect(automatic.result.issues.toSorted((a, b) => a.id!.localeCompare(b.id!))).toEqual(
+    [bound, writable].toSorted().map((id) => ({
+      id,
+      stage: "git-maintenance",
+      outcome: "deferred",
+      reason: SANDBOX_WRITABLE_SOURCE_DEFERRAL,
+    })),
+  );
+  expect(await packs(writable)).toBe(before.writable);
+  expect(await packs(bound)).toBe(before.bound);
+  expect(await packs(readOnly)).toBeLessThan(before.readOnly);
+  expect(await packs(unrelated)).toBeLessThan(before.unrelated);
+
+  const requested = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(env, () => config)({ progress: requested });
+  expect(requested.result.issues).toEqual([]);
+  expect(await packs(writable)).toBeLessThan(before.writable);
+  expect(await packs(bound)).toBeLessThan(before.bound);
+});
 
 it("preserves shared packs across local clones and stops rewriting private packs", async () => {
   const root = tempDirs.make("worktree-hardlinked-packs-");

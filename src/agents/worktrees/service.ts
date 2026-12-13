@@ -11,6 +11,7 @@ import {
   requireAllocationSpace,
   retryWorktreeCapacityReleases,
 } from "./capacity.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { ensureEmptyWorktreeSource, removeUnusedEmptyWorktreeSource } from "./empty-source.js";
 import { hasWorktreeUnknownOutcome, WorktreePendingContentionError } from "./errors.js";
 import type { WorktreeOrphanFailures } from "./gc-artifacts.js";
@@ -139,7 +140,9 @@ export class ManagedWorktreeService {
   constructor(options: ServiceOptions = {}) {
     this.envOverride = options.env;
     this.getConfig = options.getConfig;
-    this.maintainGit = createWorktreeGitMaintenance(this.envOverride);
+    this.maintainGit = createWorktreeGitMaintenance(this.envOverride, () =>
+      (this.getConfig ?? getRuntimeConfig)(),
+    );
     this.capacity = createWorktreeCapacityOwner({
       env: this.envOverride,
       getConfig: this.getConfig,
@@ -155,7 +158,15 @@ export class ManagedWorktreeService {
   }
 
   async prewarm(request: WorktreeWarmPoolRequest, params: WorktreeMutationGuard): Promise<void> {
-    if (this.getConfig?.().worktreeAcceleration === false) {
+    const config = this.getConfig?.();
+    if (
+      config?.worktreeAcceleration === false ||
+      (await isSandboxWritableWorktreeSource(
+        request.template,
+        config ?? getRuntimeConfig(),
+        this.env,
+      ))
+    ) {
       return;
     }
     await withWorktreeRunEnd(this.env, () =>

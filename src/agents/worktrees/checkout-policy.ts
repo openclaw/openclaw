@@ -1,10 +1,62 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveUserPath } from "../../infra/home-dir.js";
+import { isPathInside } from "../../infra/path-guards.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
 import type { ManagedWorktreeRecord } from "./types.js";
+
+async function sandboxWritableHostRoots(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const [
+    { listAgentIds, resolveAgentWorkspaceDir },
+    { resolveSandboxConfigForAgent },
+    { resolveSandboxBindMounts },
+  ] = await Promise.all([
+    import("../agent-scope-config.js"),
+    import("../sandbox/config.js"),
+    import("../sandbox/workspace-mounts.js"),
+  ]);
+  const roots: string[] = [];
+  for (const agentId of listAgentIds(cfg)) {
+    const sandbox = resolveSandboxConfigForAgent(cfg, agentId);
+    roots.push(resolveUserPath(sandbox.workspaceRoot, env));
+    for (const mount of resolveSandboxBindMounts(sandbox.docker.binds)) {
+      if (!mount.readOnly) {
+        roots.push(resolveUserPath(mount.hostPath, env));
+      }
+    }
+    if (sandbox.mode !== "off" && sandbox.workspaceAccess === "rw") {
+      roots.push(resolveAgentWorkspaceDir(cfg, agentId, env));
+    }
+  }
+  return roots.filter(Boolean);
+}
+
+async function physicalPath(target: string): Promise<string> {
+  const resolved = path.resolve(target);
+  return await fs.realpath(resolved).catch(() => resolved);
+}
+
+export async function isSandboxWritableWorktreeSource(
+  source: { repoRoot: string; commonDir?: string },
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const repoRoot = await physicalPath(source.repoRoot);
+  const gitDir = await physicalPath(source.commonDir ?? path.join(source.repoRoot, ".git"));
+  const roots = await Promise.all((await sandboxWritableHostRoots(cfg, env)).map(physicalPath));
+  return roots.some(
+    (root) =>
+      isPathInside(root, repoRoot) || isPathInside(root, gitDir) || isPathInside(gitDir, root),
+  );
+}
 
 export async function usesSourceOnlyWorktreeGit(
   record: ManagedWorktreeRecord,
