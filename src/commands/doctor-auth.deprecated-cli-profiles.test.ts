@@ -57,7 +57,7 @@ vi.mock("./doctor-auth-legacy-paths.js", () => ({
 }));
 
 vi.mock("../agents/auth-profiles/store-runtime.js", () => ({
-  ensureAuthProfileStoreWithoutExternalProfiles: () => authProfileStoreMock.store,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync: async () => authProfileStoreMock.store,
 }));
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({

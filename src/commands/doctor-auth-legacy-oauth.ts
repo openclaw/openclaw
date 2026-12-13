@@ -2,7 +2,7 @@ import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configu
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { repairOAuthProfileIdMismatch } from "../agents/auth-profiles/repair.js";
-import { ensureAuthProfileStoreWithoutExternalProfiles } from "../agents/auth-profiles/store-runtime.js";
+import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import { applyProviderConfigDefaultsForConfig } from "../config/provider-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
@@ -121,7 +121,7 @@ export async function maybeRepairLegacyOAuthProfileIds(
       ) {
         return { config: nextCfg, retiredProfileCleanupPlans, findings };
       }
-      const store = ensureAuthProfileStoreWithoutExternalProfiles();
+      const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync();
       if (Object.keys(store.profiles).length === 0) {
         return { config: nextCfg, retiredProfileCleanupPlans, findings };
       }
