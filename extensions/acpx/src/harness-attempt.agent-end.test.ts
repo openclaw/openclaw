@@ -2585,6 +2585,26 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     },
   );
 
+  it("keeps a complete newest correction when the summary cannot fit beside it", async () => {
+    const fixed = await fixedPromptBytes();
+    const runtime = missed([
+      {
+        type: "compaction",
+        id: "missed-0",
+        firstKeptEntryId: "missed-1",
+        summary: "SUMMARY of earlier work",
+        tokensBefore: 100,
+        timestamp: new Date(2).toISOString(),
+      },
+      { role: "user", content: `OLDER ${"x".repeat(5_000)}`, timestamp: 3 },
+      { role: "user", content: "Use B", timestamp: 4 },
+    ]);
+    await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + 100);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 100);
+    expect(replayParts(text).at(-1)).toBe("[User]: Use B");
+  });
+
   it("skips fresh seed preparation when the fixed prompt exhausts the text limit", async () => {
     const prompt = `${"Q".repeat(50_000)}END-OF-PROMPT`;
     const input = makeInput({ prompt });

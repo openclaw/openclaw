@@ -251,7 +251,10 @@ function boundReplayContext(
       : "";
   const head = join(summary, HISTORY_OMITTED);
   if (!newestWhole) {
-    return join(head, clipTurn(newest, head, ""));
+    return join(
+      head,
+      newest && fits(join(head, newest.text)) ? newest.text : clipTurn(newest, head, ""),
+    );
   }
   const separatorTokens = estimateTextTokens(PART_SEPARATOR);
   let bytes = Buffer.byteLength(join(head, reserved));
