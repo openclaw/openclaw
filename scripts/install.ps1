@@ -2412,17 +2412,31 @@ function Remove-PreviousGitWrapper {
     }
 }
 
+function Get-OpenClawNpmPrefix {
+    param([string]$NpmCommand)
+    $prefixOutput = @(Invoke-NpmCommand -CommandPath $NpmCommand -Arguments @("config", "get", "prefix") 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $prefixOutput.Count) { return $prefixOutput[-1].ToString().Trim() }
+}
+
+function Find-IncompleteNpmPrefix {
+    $prefix = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath)
+    if (-not $prefix -or -not (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json") -PathType Leaf)) { return }
+    foreach ($name in @("openclaw", "openclaw.cmd", "openclaw.ps1")) {
+        if (Test-Path -LiteralPath (Join-Path $prefix $name)) { return }
+    }
+    return $prefix
+}
+
 function Resolve-PreviousNpmShim {
     param([string]$NpmCommand, [string]$PackageRoot)
     $packageJson = Join-Path $packageRoot "package.json"
     $package = Get-Content -LiteralPath $packageJson -Raw | ConvertFrom-Json
     if ($package.name -ne "openclaw") { throw "Refusing to retire a package whose identity is not openclaw." }
-    $prefixOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("config", "get", "prefix") 2>$null)
-    $npmShim = if ($prefixOutput.Count -gt 0) { Join-Path $prefixOutput[-1].ToString().Trim() "openclaw.cmd" } else { $null }
-    if ($LASTEXITCODE -ne 0 -or -not $npmShim -or (Resolve-PhysicalDirectoryPath -Path (Join-Path (Split-Path $npmShim) "node_modules/openclaw")) -ine $PackageRoot) {
+    $prefix = Get-OpenClawNpmPrefix -NpmCommand $NpmCommand
+    if (-not $prefix -or (Resolve-PhysicalDirectoryPath -Path (Join-Path $prefix "node_modules/openclaw")) -ine $PackageRoot) {
         throw "The npm prefix changed before retirement; keeping the previous package."
     }
-    return $npmShim
+    return Join-Path $prefix "openclaw.cmd"
 }
 
 function Remove-PreviousNpmOwner {
@@ -2534,9 +2548,18 @@ function Switch-OpenClawToGit {
                 $shared = -not $newWrapper -and (Resolve-PhysicalDirectoryPath -Path $bin) -ieq (Resolve-PhysicalDirectoryPath -Path $gitBin)
                 $npmSelected = Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $packageRoot "openclaw.mjs")
                 $retry = $false
-                if ($shared -and -not $npmSelected -and (Test-Path -LiteralPath (Join-Path $packageRoot "package.json") -PathType Leaf)) {
+                if ($shared -and -not $npmSelected) {
                     $entry = Join-Path (Resolve-PhysicalDirectoryPath -Path $GitDir) "dist\entry.js"
                     $retry = [IO.File]::ReadAllText($previousCommand) -ieq (Format-OpenClawGitWrapper -EntryPath $entry)
+                }
+                if ($retry -and -not (Test-Path -LiteralPath (Join-Path $packageRoot "package.json") -PathType Leaf)) {
+                    $bin = Find-IncompleteNpmPrefix
+                    $shared = $false
+                    $retry = [bool]$bin
+                    if ($retry) {
+                        $previousCommand = Join-Path $bin "openclaw.cmd"
+                        $packageRoot = Join-Path $bin "node_modules/openclaw"
+                    }
                 }
                 if ($npmSelected -or $retry) {
                     $previousNpmRoot = Resolve-PhysicalDirectoryPath -Path $packageRoot
@@ -2593,7 +2616,7 @@ function Switch-OpenClawToGit {
             }
             if ($previousNpmRoot) {
                 Write-Host "[!] This checkout cannot check Windows services. Keeping the npm installation." -ForegroundColor Yellow
-                $restoreNpm = $shared
+                $restoreNpm = $shared -or -not $npmSelected
             }
         }
 

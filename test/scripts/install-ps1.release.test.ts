@@ -356,7 +356,11 @@ function Invoke-NpmCommand {
     switch ($Arguments -join ' ') {
         'config get prefix' { return $script:NpmPrefix }
         'uninstall -g openclaw' {
-            if ($script:UninstallFails) { $global:LASTEXITCODE = 17; return }
+            if ($script:UninstallFails) {
+                if ($layout -eq 'separate') { Remove-Item -LiteralPath $npmShim, $npmPowerShellShim, $npmShellShim }
+                $global:LASTEXITCODE = 17
+                return
+            }
             Remove-Item -LiteralPath $script:PackageRoot -Recurse -Force
             Remove-Item -LiteralPath (Join-Path $script:NpmPrefix 'openclaw.cmd'), $npmPowerShellShim, $npmShellShim -Force -ErrorAction SilentlyContinue
         }
@@ -451,6 +455,11 @@ try {
             if ($script:InstallExitCode -ne 1 -or -not (Test-Path $npmEntry) -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'A shadowed Git command displaced npm' }
             Remove-Item -LiteralPath $shadow
             $script:InstallExitCode = 0
+            $script:UninstallFails = $true
+            $null = Main
+            if ($script:InstallExitCode -ne 1 -or (Get-OpenClawCommandPath) -ne $gitWrapper -or !(Test-Path $npmEntry)) { throw 'Partial uninstall did not retain Git and the separate npm package' }
+            $script:UninstallFails = $false
+            $script:InstallExitCode = 0
         }
         if ($layout -eq 'shared') {
             $script:VersionFails = $true
@@ -480,11 +489,11 @@ try {
             [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning")')
             $script:UninstallFails = $false
             $script:InstallExitCode = 0
-            $script:RefreshReached = $false
         }
+        $script:RefreshReached = $false
         $null = Main
+        if (-not $script:RefreshReached) { throw "Retry skipped service inspection ($layout)" }
         if ($layout -eq 'shared') {
-            if (-not $script:RefreshReached) { throw 'Git-selected retry skipped service inspection' }
             foreach ($file in Get-ChildItem -LiteralPath $gitBin -Force -File -Filter '.openclaw-shim-backup-*') {
                 $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
                 if ($savedLaunchers[$hash] -and $savedLaunchers[$hash].Contains($file.FullName)) { $savedLaunchers.Remove($hash) }
