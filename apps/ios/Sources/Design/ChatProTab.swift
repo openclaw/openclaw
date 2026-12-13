@@ -40,6 +40,7 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
+    @State private var showsSideChat = false
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
@@ -222,6 +223,9 @@ struct ChatProTab: View {
             .sheet(isPresented: self.$showsShare) {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
+            .sheet(isPresented: self.$showsSideChat) {
+                if let viewModel { ChatSideChatSheet(target: viewModel.currentSessionTarget) }
+            }
             .task(id: self.viewModel?.gatewayHasMultiplePeople) {
                 // Screenshots open Share without a tap: `--openclaw-open-share-sheet`.
                 guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-share-sheet"),
@@ -232,6 +236,7 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
+                self.showsSideChat = false
             }
     }
 
@@ -777,7 +782,8 @@ struct ChatProTab: View {
                 self.appModel.requestNewChat()
             },
             // Sharing needs someone to share with: a Gateway several people sign in to.
-            share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil)
+            share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil,
+            sideChat: self.gatewayConnected ? { self.showsSideChat = true } : nil)
     }
 
     /// Chat follows the operator session; buildChat reports connected only when it can serve chat.
