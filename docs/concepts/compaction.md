@@ -4,6 +4,7 @@ read_when:
   - You want to understand auto-compaction and /compact
   - You are debugging long sessions hitting context limits
   - You saw a degraded compaction warning
+  - You upgraded from a release that re-injected AGENTS.md sections after compaction
 title: "Compaction"
 ---
 
@@ -65,6 +66,19 @@ Built-in compaction keeps messages appended to its active branch while the check
 ## Recovering older detail
 
 When the agent has the `sessions_search` and `sessions_history` tools, the checkpoint ends with a note telling it how to recover exact details from the saved conversation: search the current session with `sessions_search`, then read around the hit with `sessions_history`, including tool output. The agent is told not to guess.
+
+## Workspace rules across compaction
+
+Compaction replaces conversation history only. Workspace bootstrap files such as `AGENTS.md` are injected into the system prompt, or into thread-level developer instructions on the native Codex harness, not into the conversation, so compaction does not remove them. Rules, preferences, and limits stated **in the conversation** are preserved best effort in the checkpoint's **Constraints** section instead.
+
+Earlier releases could re-inject selected `AGENTS.md` sections after each compaction through `compaction.postCompactionSections`, capped by `contextLimits.postCompactionMaxChars`. Those settings are retired: compaction no longer re-injects `AGENTS.md` excerpts, and `openclaw doctor --fix` removes the retired keys. Per-agent instructions now reach the model through the normal workspace bootstrap path on every turn:
+
+- Embedded runs inject workspace files subject to `contextInjection`, `bootstrapMaxChars`, and `bootstrapTotalMaxChars`. Post-compaction turns use normal context resolution even under `continuation-skip`; `contextInjection: "never"` keeps injection off on those turns too. See [Workspace and bootstrap](/gateway/config-agents/workspace-and-bootstrap).
+- On the native Codex harness, Codex loads the execution folder's `AGENTS.md` through its own project-doc discovery; when execution uses another folder, OpenClaw adds a bounded `AGENTS.md` snapshot to the thread-level developer instructions.
+
+To check whether workspace files were injected and how much of each survived truncation, use [`/context list` or `/context detail`](/concepts/context). File names and raw/injected counts also appear in `/status`, doctor, and logs.
+
+Instructions guide the model; they do not enforce anything. For restrictions that must hold — deployments, credentials, spending — use sandbox, tool policy, and scoped credentials instead of prompt rules. See [Sandbox vs tool policy vs elevated](/gateway/sandbox-vs-tool-policy-vs-elevated).
 
 ## When the checkpoint fails
 
@@ -149,6 +163,7 @@ Before compaction, OpenClaw can run a silent turn that saves durable context to 
 - [Agent loop](/concepts/agent-loop): the turn lifecycle that triggers auto-compaction.
 - [Session](/concepts/session): session management and lifecycle.
 - [Session pruning](/concepts/session-pruning): trimming tool results.
+- [System prompt](/concepts/system-prompt): where workspace bootstrap files are injected.
 - [Context](/concepts/context): how context is built for agent turns.
 - [Context engines](/concepts/context-engine): pluggable context assembly.
 - [Hooks](/automation/hooks/event-types): internal compaction events (`session:compact:before`, `session:compact:after`).
