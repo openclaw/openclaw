@@ -415,50 +415,68 @@ async function exhaustRosterRetries(
   vi.useRealTimers();
 }
 
-it("retires only the restored room after empty roster confirmations and accepts a later grant", async () => {
-  const { roomId, senderPublicKey } = fixture;
-  const roster = fixture.events.find(
-    (event) => event.kind === 39002 && event.tags.some(([key, id]) => key === "d" && id === roomId),
-  )!;
-  const unavailable = vi.fn<(error: Error) => void>();
-  const healthy = randomUUID();
-  publishBotRole(healthy, "bot", skipped.createdAt);
-  const delivered = Promise.withResolvers<void>();
-  const bus = await startBus({
-    channelIds: [healthy, roomId],
-    onRoomUnavailable: unavailable,
-    onMessage: async (message) => {
-      messages.push(message.text);
-      delivered.resolve();
-    },
-  });
-  publishArchive(roomId);
-  await bus.refreshDirectory();
-  fixture.sendMessage("held until confirmed", skipped.createdAt + 2);
+it.each(["delayed grant", "sender removal"] as const)(
+  "retires only the restored room after empty roster confirmations with a %s",
+  async (scenario) => {
+    const { roomId, senderPublicKey } = fixture;
+    const roster = fixture.events.find(
+      (row) => row.kind === 39002 && row.tags.some(([key, id]) => key === "d" && id === roomId),
+    )!;
+    const unavailable = vi.fn<(error: Error) => void>();
+    const healthy = randomUUID();
+    publishBotRole(healthy, "bot", skipped.createdAt);
+    const delivered = Promise.withResolvers<void>();
+    const bus = await startBus({
+      channelIds: [healthy, roomId],
+      onRoomUnavailable: unavailable,
+      onMessage: async (message) => {
+        messages.push(message.text);
+        delivered.resolve();
+      },
+    });
+    publishArchive(roomId);
+    await bus.refreshDirectory();
+    fixture.sendMessage("held until confirmed", skipped.createdAt + 2);
 
-  const history = fixture.pauseNextRoomHistory();
-  await restoreDirectoryRoom(bus, roomId);
-  await history.started;
-  const restored = roomSubscriptionIds(roomId).at(-1)!;
-  fixture.events.splice(fixture.events.indexOf(roster), 1);
-  const snapshot = fixture.pauseNextMembershipQuery();
-  history.release();
-  await snapshot.started;
-  await exhaustRosterRetries(bus, snapshot);
-  expect(fatal).toEqual([]);
-  expect(unavailable).toHaveBeenCalledOnce();
-  expect(unavailable.mock.calls[0]?.[0].message).toContain(roomId);
-  expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
-  await bus.sendText({ channelId: healthy, text: "healthy after empty confirmations" });
-  expect(fixture.hasSubscription(restored)).toBe(false);
-  expect(messages).toEqual([]);
+    const history = fixture.pauseNextRoomHistory();
+    await restoreDirectoryRoom(bus, roomId);
+    await history.started;
+    const restored = roomSubscriptionIds(roomId).at(-1)!;
+    if (scenario === "delayed grant") {
+      notifyBotMembership(roomId, 44100, skipped.createdAt + 2);
+      await bus.refreshDirectory();
+      expect(fatal).toEqual([]);
+    }
+    fixture.events.splice(fixture.events.indexOf(roster), 1);
+    const snapshot = fixture.pauseNextMembershipQuery();
+    history.release();
+    await snapshot.started;
+    if (scenario === "sender removal") {
+      memberChange("member_removed", 3);
+      await bus.refreshDirectory();
+      expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+    }
+    await exhaustRosterRetries(bus, snapshot);
+    expect(fatal).toEqual([]);
+    expect(unavailable).toHaveBeenCalledOnce();
+    expect(unavailable.mock.calls[0]?.[0].message).toContain(roomId);
+    expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+    await bus.sendText({ channelId: healthy, text: "healthy after empty confirmations" });
+    expect(fixture.hasSubscription(restored)).toBe(false);
+    expect(messages).toEqual([]);
 
-  publishBotRole(roomId, "bot", skipped.createdAt + 3);
-  notifyBotMembership(roomId, 44100, skipped.createdAt + 3);
-  await delivered.promise;
-  expect(messages).toEqual(["held until confirmed"]);
-  expect(fixture.authenticatedSessions()).toBe(1);
-});
+    if (scenario === "sender removal") {
+      memberChange("member_joined", 4);
+      fixture.sendMessage("after rejoin", skipped.createdAt + 5);
+    }
+    publishBotRole(roomId, "bot", skipped.createdAt + 4);
+    notifyBotMembership(roomId, 44100, skipped.createdAt + 4);
+    await delivered.promise;
+    const expected = scenario === "sender removal" ? "after rejoin" : "held until confirmed";
+    expect(messages).toEqual([expected]);
+    expect(fixture.authenticatedSessions()).toBe(1);
+  },
+);
 
 it("keeps the same 24-hour window through restored subscription and history replay", async () => {
   const { roomId } = fixture;

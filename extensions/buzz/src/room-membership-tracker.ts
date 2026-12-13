@@ -65,7 +65,7 @@ export async function createBuzzRoomMembershipTracker(params: {
     promise: Promise<void>;
   };
   type RestoringRoom = {
-    phase: "history" | "confirming" | "replaying";
+    phase: "confirming" | "replaying";
     changes: Map<string, ExpectedMembership>;
     generation: number;
     since: number;
@@ -293,8 +293,8 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     const pending = pendingMemberships.get(channelId) ?? new Map<string, ExpectedMembership>();
     const present = change.type === "member_joined";
-    const historical = restoring?.phase === "history";
-    if (historical) {
+    const confirming = restoring?.phase === "confirming";
+    if (confirming) {
       const previous = pending.get(change.targetPublicKey);
       if (
         previous &&
@@ -304,14 +304,14 @@ export async function createBuzzRoomMembershipTracker(params: {
         return undefined;
       }
     }
-    const expected = { present, createdAt: event.created_at, restored: historical };
+    const expected = { present, createdAt: event.created_at, restored: confirming };
     if (restoring) {
       restoring.changes.set(change.targetPublicKey, expected);
       restoring.generation += 1;
     }
     pending.set(change.targetPublicKey, expected);
     pendingMemberships.set(channelId, pending);
-    if (!present || historical) {
+    if (!present || confirming) {
       const denied = deniedMembers.get(channelId) ?? new Set<string>();
       denied.add(change.targetPublicKey);
       deniedMembers.set(channelId, denied);
@@ -320,7 +320,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       blockedRooms.add(channelId);
     }
     params.onMembershipsChanged?.(effectiveMemberships());
-    return historical ? undefined : refreshMembershipOnce(room);
+    return confirming && !refreshes.has(room) ? undefined : refreshMembershipOnce(room);
   };
   const handleRoomEvent = (
     room: Room,
@@ -471,9 +471,6 @@ export async function createBuzzRoomMembershipTracker(params: {
               handleRoomEvent(room, event);
             },
             oneose: () => {
-              if (room.restoring) {
-                room.restoring.phase = "confirming";
-              }
               finish();
               if (signal.aborted) {
                 room.close?.();
@@ -767,7 +764,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       const generation = changes.generation;
       const refreshed = await queryMembership(room);
       signal.throwIfAborted();
-      if (generation !== changes.generation || refreshes.has(room)) {
+      if (refreshes.has(room) || (refreshed && generation !== changes.generation)) {
         continue;
       }
       const current = memberships.get(channelId);
@@ -816,7 +813,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       replaceMembership(refreshed);
       signal.throwIfAborted();
       room.restoring = {
-        phase: "history",
+        phase: "confirming",
         changes: new Map(pendingMemberships.get(channelId)),
         generation: 0,
         since: Math.max(
@@ -891,7 +888,9 @@ export async function createBuzzRoomMembershipTracker(params: {
       }
       const room = rooms.get(roomId);
       if (room?.close) {
-        return false;
+        return (
+          room.restoring !== undefined && notification.kind === BUZZ_MEMBER_ADDED_NOTIFICATION_KIND
+        );
       }
       if (room) {
         requestRestoration(room);
