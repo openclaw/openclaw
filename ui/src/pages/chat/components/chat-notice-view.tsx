@@ -1,11 +1,8 @@
-import { lazy, Show } from "solid-js";
+import { Show } from "solid-js";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { ChatFailedReply } from "../chat-failed-reply-loader.ts";
 import { ChatNoticeDetails, type ChatNoticeProps } from "./chat-divider.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-
-const ChatFailedReply = lazy(() => import("./chat-failed-reply.tsx"), {
-  export: "ChatFailedReply",
-});
 
 function FailedReplyText(props: ChatNoticeProps) {
   return (
@@ -22,17 +19,15 @@ function FailedReplyText(props: ChatNoticeProps) {
 }
 
 export function ChatNotice(props: ChatNoticeProps) {
+  const retired = () => props.recovery?.isFailureRetired?.(props.item.runError!.runId);
   const fallback = () => (
-    <Show
-      when={!props.recovery?.isFailureRetired?.(props.item.runError!.runId)}
-      fallback={<span class="chat-retired-failure" hidden />}
-    >
+    <Show when={!retired()} fallback={<span class="chat-retired-failure" hidden />}>
       <FailedReplyText {...props} />
     </Show>
   );
   return (
     <Show when={props.item.runError?.runId} keyed fallback={<ChatNoticeDetails {...props} />}>
-      <ChatLazyBoundary fallback={fallback()} errorContent={fallback()}>
+      <ChatLazyBoundary fallback={fallback()} errorContent={fallback()} hideError={retired()}>
         <ChatFailedReply
           item={props.item}
           recovery={props.recovery}

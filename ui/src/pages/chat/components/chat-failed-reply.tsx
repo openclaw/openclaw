@@ -226,10 +226,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
   };
   return (
-    <Show
-      when={!retired() || (!props.recovery?.failurePresentationPending && textOnly())}
-      fallback={<span class="chat-retired-failure" hidden />}
-    >
+    <Show when={!retired() || textOnly()} fallback={<span class="chat-retired-failure" hidden />}>
       <div
         class="chat-group assistant chat-run-failure-row"
         data-chat-row-key={props.item.key}

@@ -67,6 +67,109 @@ async function receipt(
 }
 
 suite.define(() => {
+  it.each([false, true])(
+    "recovers the failed-reply chunk without violating retirement: %s",
+    async (retireBeforeLoad) => {
+      await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
+        const now = Date.now();
+        const runId = "chunk-recovery";
+        const failedMessage = message("custom", summary, now, ["failure", 3, runId], {
+          customType: "run-failed-before-reply",
+          openclawRunError: { runId, summary },
+        });
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          sessions: [
+            { key: sessionKey, status: "failed", lastRunId: runId, lastRunError: summary },
+          ],
+          historyMessages: [
+            message("user", prompt, now - 2, ["input", 1, runId]),
+            message("assistant", partial, now - 1, ["partial", 2, runId]),
+            failedMessage,
+          ],
+        });
+        const chunk = ({ pathname }: URL) =>
+          pathname.startsWith("/assets/chat-failed-reply-") && pathname.endsWith(".js");
+        let requests = 0;
+        const release = Promise.withResolvers<void>();
+        await page.route(chunk, async (route) => {
+          requests += 1;
+          if (requests === 1) {
+            await route.abort("connectionreset");
+          } else {
+            await release.promise;
+            await route.continue();
+          }
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey), {
+          waitUntil: "domcontentloaded",
+        });
+        const documentStart = await page.evaluate(() => performance.timeOrigin);
+        await paragraph(page, partial).waitFor();
+        const row = page.locator(".chat-run-failure-row");
+        await row.getByRole("status").waitFor();
+        const recovered = page.waitForResponse(
+          (response) =>
+            chunk(new URL(response.url())) &&
+            response.ok() &&
+            response.request().resourceType() === "script",
+        );
+        const card = page.locator(".chat-run-failure--card");
+        const retry = card.getByRole("button", { name: "Try again", exact: true });
+        try {
+          await expect.poll(() => requests).toBe(2);
+          expect(await card.count()).toBe(0);
+          if (retireBeforeLoad) {
+            await gateway.deferNext("chat.send");
+            await page.locator(".agent-chat__input textarea").fill("Summarize the partial reply.");
+            expect(await row.count()).toBe(1);
+            await page.getByRole("button", { name: "Send message" }).click();
+            expect(await gateway.waitForRequest("chat.send")).toMatchObject({
+              params: { message: "Summarize the partial reply." },
+            });
+            await row.waitFor({ state: "detached" });
+          }
+        } finally {
+          release.resolve();
+        }
+        await recovered;
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+        if (retireBeforeLoad) {
+          await gateway.resolveDeferred("chat.send", {
+            __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
+          });
+          await page.locator('.chat-send-status[data-send-state="failed"]').waitFor();
+          await paragraph(page, partial).waitFor();
+          expect(await row.count()).toBe(0);
+          expect(await page.locator(".chat-thread .lazy-view-error__action").count()).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await page.screenshot({
+              path: suite.artifactDir + "/failed-reply-chunk-retired.png",
+              animations: "disabled",
+            });
+          }
+          return;
+        }
+        await retry.waitFor();
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          await page.screenshot({
+            path: suite.artifactDir + "/failed-reply-chunk-recovered.png",
+            animations: "disabled",
+          });
+        }
+        expect(await retry.count()).toBe(1);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await retry.click();
+        expect(await gateway.waitForRequest("chat.send")).toMatchObject({
+          params: { idempotencyKey: "retry:" + runId },
+        });
+        await card.waitFor({ state: "detached" });
+        await paragraph(page, partial).waitFor();
+      });
+    },
+  );
+
   it("keeps recovery after a projected plugin event until a real same-chat send", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       const now = Date.now();

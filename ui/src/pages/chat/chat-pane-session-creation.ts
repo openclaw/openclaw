@@ -1,8 +1,5 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { createSignal } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pathForPluginSettings } from "../../app-route-paths.ts";
-import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { isArchiveHeld, undoHeldArchive } from "../../components/session-archive-hold.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionNavigationEnglish } from "../../i18n/locales/en-session-navigation.ts";
@@ -23,6 +20,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { pluginDetailLocation } from "../plugins/detail-tabs.ts";
 import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
+import { readFailedReply } from "./chat-failed-reply-loader.ts";
 import { isExpiredIncognitoSession, setChatError } from "./chat-history-state.ts";
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
@@ -40,11 +38,6 @@ registerSessionNavigationEnglish();
 
 /** Creates or resets a conversation while guarding its asynchronous ownership. */
 registerSessionOrganizationSharedEnglish();
-
-const [failedReply, setFailedReply] =
-  createSignal<typeof import("./components/chat-failed-reply.tsx")>();
-let failedReplyLoad: Promise<unknown> | undefined;
-const historyHasFailedReply = new WeakMap<readonly unknown[], boolean>();
 
 export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentation {
   readonly sessionCreation = { creatingIncognito: false, creatingHarnessUpdate: false };
@@ -247,24 +240,9 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     const dismiss = {
       onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
     };
-    if (!options.latestFailedRunId()) {
-      let hasFailure = historyHasFailedReply.get(state.chatMessages);
-      if (hasFailure === undefined) {
-        hasFailure = state.chatMessages.some(
-          (message) => asNullableRecord(message)?.openclawRunError,
-        );
-        historyHasFailedReply.set(state.chatMessages, hasFailure);
-      }
-      if (!hasFailure) {
-        return dismiss;
-      }
-    }
-    const recovery = failedReply();
+    const recovery = options.latestFailedRunId() ? readFailedReply() : undefined;
     if (!recovery) {
-      failedReplyLoad ??= retryControlUiImport(
-        () => import("./components/chat-failed-reply.tsx"),
-      ).then(setFailedReply, () => undefined);
-      return { ...dismiss, failurePresentationPending: true };
+      return dismiss;
     }
     const { modelSettingsAgentId } = options;
     return {
