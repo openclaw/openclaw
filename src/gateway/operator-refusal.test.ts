@@ -5,7 +5,6 @@ import { errorShapeFromError } from "./error-shape.js";
 import { OperatorRefusalError, type OperatorRefusalCause } from "./operator-refusal.js";
 import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatch.js";
 
-// Each refusal says what was not done, whose access stopped it and why, and one next step.
 const SENTENCES = {
   "access-ended":
     "I did not start this request. Your access to this Gateway has ended. Ask a Gateway admin to restore it.",
