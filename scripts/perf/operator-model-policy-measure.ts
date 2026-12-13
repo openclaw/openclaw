@@ -1,6 +1,3 @@
-// Diagnostic owner workload: node --import ./scripts/tsx.mjs scripts/perf/operator-model-policy-measure.ts
-// Run the same five passes on each revision; add --allocations for a separate sampled pass.
-// Gateway load proof: scripts/perf/team-shape-stress.ts --operator-model-policy.
 import { Session } from "node:inspector/promises";
 import { performance } from "node:perf_hooks";
 import { prepareOperatorModelPolicy } from "../../src/agents/operator-model-policy.ts";

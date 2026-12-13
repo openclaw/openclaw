@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { resolveOpenAIResponsesRequestServiceTier } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
+import { resolvePromptCachePrewarmRefusal } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
@@ -304,28 +303,26 @@ async function readPlan(
   if (promptTokens >= maxPromptTokens) {
     return "near context limit";
   }
-  const api = resolved.model.api;
-  if (api !== "anthropic-messages" && !isOpenAIResponsesApi(api)) {
-    return "no known warmable lifetime";
-  }
   const extraParams = resolveExtraParams({
     cfg,
     provider: route.provider,
     modelId: route.model,
     agentId: candidate.agentId,
   });
-  const requestedTier = resolveOpenAIResponsesRequestServiceTier(resolved.model, {
+  const retention = parseCacheRetention(extraParams?.cacheRetention);
+  const refusal = resolvePromptCachePrewarmRefusal(resolved.model, {
     ...extraParams,
+    cacheRetention: retention,
     fastMode: fastMode.requestMode,
   });
-  if (requestedTier === "ultrafast") {
-    return "prewarm unsupported on the ultrafast tier";
+  if (refusal) {
+    return refusal;
   }
   const ttlMs = resolvePromptCacheLifetimeMs({
     model: resolved.model,
     route,
     readBranch: () => branch,
-    retention: parseCacheRetention(extraParams?.cacheRetention),
+    retention,
     promptCacheTtl: extraParams?.promptCacheTtl,
   });
   if (ttlMs === undefined || ttlMs > MAX_WARM_TTL_MS) {

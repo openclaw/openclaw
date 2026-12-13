@@ -1,4 +1,3 @@
-// Loopback GitHub runs in the harness process, outside Gateway CPU/allocation measurements.
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
