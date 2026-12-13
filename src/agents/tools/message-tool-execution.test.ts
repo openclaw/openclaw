@@ -404,14 +404,18 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
   onTestFinished(resetPluginRuntimeStateForTest);
   await withOpenClawTestState({ prefix: "send-run-" }, async (state) => {
     const channel = "nextcloud-talk",
-      accountId = "default",
+      accountId = "work",
       to = "nextcloud-talk:reviewroom";
     const sessionKey = "agent:main:nextcloud-talk:group:reviewroom";
     const storePath = state.agentDir() + "/openclaw-agent.sqlite";
     const config = { session: { store: storePath }, channels: { [channel]: { enabled: true } } };
     setRuntimeConfigSnapshot(config);
     registerMessageChannel(
-      createChannelTestPluginBase({ id: channel, capabilities: { chatTypes: ["group"] } }),
+      createChannelTestPluginBase({
+        id: channel,
+        capabilities: { chatTypes: ["group"] },
+        config: { listAccountIds: () => [accountId], defaultAccountId: () => accountId },
+      }),
     );
     await replaceSessionEntry(
       { agentId: "main", storePath, sessionKey },
@@ -470,7 +474,11 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           tool.execute("missing", { ...args, run: true, target: "nextcloud-talk:unbound" }),
         ).rejects.toThrow("bound conversation");
         expect(post).toHaveBeenCalledOnce();
-        const result = await tool.execute("opt-in", { ...args, run: true });
+        const result = await tool.execute("opt-in", {
+          ...args,
+          message: "<think>private</think>" + args.message,
+          run: true,
+        });
         expect(result.details).toMatchObject({ delivery: { ok: true }, session: "accepted" });
         expect(sessionsSend.mock.calls[0]?.slice(0, 2)).toEqual([
           "opt-in:run",
