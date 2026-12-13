@@ -257,6 +257,7 @@ function resolveComponentConsumptionIds(entry: DiscordComponentEntry): string[] 
 async function resolvePersistentRegistryEntry<T extends { id: string }>(params: {
   id: string;
   consume?: boolean;
+  fallback?: T;
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
 }): Promise<T | null> {
   const state = getDiscordComponentRegistryPersistenceState();
@@ -267,7 +268,7 @@ async function resolvePersistentRegistryEntry<T extends { id: string }>(params: 
   try {
     const value =
       params.consume === false ? await store.lookup(params.id) : await store.consume(params.id);
-    return readPersistedRegistryEntry(value);
+    return value === undefined ? (params.fallback ?? null) : readPersistedRegistryEntry(value);
   } catch (error) {
     disablePersistentComponentRegistry(state, error);
     return null;
@@ -335,7 +336,7 @@ async function resolveRegistryEntry<T extends { id: string; expiresAt?: number }
   if (inMemory && (params.consume === false || !inMemory.mayBePersisted)) {
     return inMemory.entry;
   }
-  return resolvePersistentRegistryEntry(params);
+  return resolvePersistentRegistryEntry({ ...params, fallback: inMemory?.entry });
 }
 
 export async function resolveDiscordComponentEntryWithPersistence(params: {

@@ -322,3 +322,72 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
   expect(await b.run(() => resolveModal({ id: "failed" }))).toBeNull();
   expect(await b.run(() => readBoth("memory-only"))).toEqual([null, null]);
 });
+
+it("delivers live callbacks once after their SQLite backups are evicted", async () => {
+  const f = await fixture();
+  const a = f.instance();
+  const ids = ["evicted", "sibling"];
+  await a.run(() =>
+    registerDiscordComponentEntries({
+      entries: [
+        button("evicted", {
+          consumptionGroupId: "choice",
+          consumptionGroupEntryIds: ids,
+        }),
+      ],
+      modals: [modal("evicted")],
+    }),
+  );
+  await a.run(() =>
+    registerDiscordComponentEntries({
+      entries: [
+        button("sibling", {
+          consumptionGroupId: "choice",
+          consumptionGroupEntryIds: ids,
+        }),
+        ...Array.from({ length: 499 }, (_, i) => button(`filler-${i}`)),
+      ],
+      modals: Array.from({ length: 500 }, (_, i) => modal(`filler-${i}`)),
+    }),
+  );
+  const { db } = openOpenClawStateDatabase({ env: f.state.env });
+  expect(
+    db
+      .prepare(
+        "SELECT namespace, COUNT(*) AS count FROM plugin_state_entries WHERE plugin_id = 'discord' GROUP BY namespace ORDER BY namespace",
+      )
+      .all(),
+  ).toEqual([
+    { namespace: "discord.components", count: 500 },
+    { namespace: "discord.modals", count: 500 },
+  ]);
+  const durable = await a.run(async () => getDiscordComponentRegistryPersistenceState());
+  expect(await durable.persistentComponentStore?.lookup("evicted")).toBeUndefined();
+  expect(await durable.persistentModalStore?.lookup("evicted")).toBeUndefined();
+  expect(await durable.persistentComponentStore?.lookup("sibling")).toMatchObject({
+    entry: { id: "sibling" },
+  });
+  expect(await a.run(() => readBoth("evicted"))).toMatchObject([
+    { id: "evicted" },
+    { id: "evicted" },
+  ]);
+  const results = await a.run(() =>
+    Promise.all([
+      resolveComponent({ id: "evicted" }),
+      resolveComponent({ id: "sibling" }),
+      resolveModal({ id: "evicted" }),
+      resolveModal({ id: "evicted" }),
+    ]),
+  );
+  expect(results).toMatchObject([{ id: "evicted" }, null, { id: "evicted" }, null]);
+  expect(await durable.persistentComponentStore?.lookup("sibling")).toBeUndefined();
+  await a.dispose();
+  clearProjection();
+  const b = f.instance();
+  expect(await b.run(() => readBoth("evicted"))).toEqual([null, null]);
+  expect(await b.run(() => resolveComponent({ id: "sibling" }))).toBeNull();
+  expect(await b.run(() => readBoth("filler-498"))).toMatchObject([
+    { id: "filler-498" },
+    { id: "filler-498" },
+  ]);
+});
