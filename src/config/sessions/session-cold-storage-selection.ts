@@ -57,20 +57,42 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
             const archive = readSessionColdTranscript(database.db, row.session_id);
             return archive ? [archive] : [];
           });
+          const candidateWindows = (
+            excludedIds: readonly string[] = [],
+            busyKeys: readonly string[] = [],
+          ) =>
+            db
+              .selectFrom("session_windows as window")
+              .leftJoin(
+                "session_transcript_cold_archives as cold",
+                "cold.session_id",
+                "window.session_id",
+              )
+              .select("window.session_id")
+              .where("cold.session_id", "is", null)
+              .$if(excludedIds.length > 0, (query) =>
+                query.where("window.session_id", "not in", sqliteStringSet(excludedIds)),
+              )
+              // Match window-owned protection here so recent or busy generations never
+              // leave the database just to be sent back as exclusions.
+              .$if(busyKeys.length > 0, (query) =>
+                query.where("window.session_key", "not in", sqliteStringSet(busyKeys)),
+              )
+              .where("window.updated_at", "<", input.beforeMs)
+              .where("window.transcript_updated_at", "<", input.beforeMs)
+              .where((eb) =>
+                eb.exists(
+                  eb
+                    .selectFrom("transcript_events as event")
+                    .select("event.seq")
+                    .whereRef("event.session_id", "=", "window.session_id"),
+                ),
+              );
           let candidates: { session_id: string }[] = [];
-          // A window has to be old by both clocks before protection can affect selection.
-          // Check the indexed window age before reading every logical session on an idle tick.
+          // Read logical-session protection only when a remaining slot could take a transcript.
           if (
             externalizations.length < input.maxTranscripts &&
-            executeSqliteQuerySync(
-              database.db,
-              db
-                .selectFrom("session_windows")
-                .select("session_id")
-                .where("updated_at", "<", input.beforeMs)
-                .where("transcript_updated_at", "<", input.beforeMs)
-                .limit(1),
-            ).rows.length > 0
+            executeSqliteQuerySync(database.db, candidateWindows().limit(1)).rows.length > 0
           ) {
             const { protectedIds: excluded, busyKeys } = readSessionColdNodeProtection(
               database,
@@ -82,33 +104,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
             }
             candidates = executeSqliteQuerySync(
               database.db,
-              db
-                .selectFrom("session_windows as window")
-                .leftJoin(
-                  "session_transcript_cold_archives as cold",
-                  "cold.session_id",
-                  "window.session_id",
-                )
-                .select("window.session_id")
-                .where("cold.session_id", "is", null)
-                .$if(excluded.size > 0, (query) =>
-                  query.where("window.session_id", "not in", sqliteStringSet([...excluded])),
-                )
-                // Match window-owned protection here so recent or busy generations never
-                // leave the database just to be sent back as exclusions.
-                .$if(busyKeys.size > 0, (query) =>
-                  query.where("window.session_key", "not in", sqliteStringSet([...busyKeys])),
-                )
-                .where("window.updated_at", "<", input.beforeMs)
-                .where("window.transcript_updated_at", "<", input.beforeMs)
-                .where((eb) =>
-                  eb.exists(
-                    eb
-                      .selectFrom("transcript_events as event")
-                      .select("event.seq")
-                      .whereRef("event.session_id", "=", "window.session_id"),
-                  ),
-                )
+              candidateWindows([...excluded], [...busyKeys])
                 .orderBy("window.transcript_updated_at")
                 .orderBy("window.session_id")
                 .limit(input.maxTranscripts - externalizations.length),

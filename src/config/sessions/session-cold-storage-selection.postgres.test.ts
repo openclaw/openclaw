@@ -195,14 +195,31 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
     const cleanup = admit(() => selectSessionColdBatch({ ...input, beforeMs: 0 }));
     assert(cleanup.found);
     expect(cleanup.value.cleanupSessionIds).toEqual([]);
-    const eventReads = observation.events.filter(
-      (event) =>
-        isRecord(event) &&
-        event.engine === "postgres" &&
-        typeof event.sql === "string" &&
-        event.sql.includes('from "transcript_events"'),
+    const eventReads = observation.events.flatMap((event) => {
+      if (
+        !isRecord(event) ||
+        event.engine !== "postgres" ||
+        typeof event.sql !== "string" ||
+        !event.sql.includes('from "transcript_events"')
+      ) {
+        return [];
+      }
+      expect(event.outcome).toBe("ok");
+      return [event.sql];
+    });
+    // Cleanup gets one bounded payload page, even when selection checks event membership first.
+    const cleanupPage = eventReads.pop();
+    expect(cleanupPage).toContain('"event_json", "event_zstd", "event_utf8_bytes"');
+    expect(cleanupPage).toMatch(
+      /from "transcript_events" where "session_id" = \$\d+ and "seq" > \$\d+ order by "seq" limit \$\d+$/,
     );
-    expect(eventReads).toHaveLength(1);
+    expect(eventReads.length).toBeLessThanOrEqual(1);
+    for (const probe of eventReads) {
+      expect(probe).toMatch(/^select "window"\."session_id" from "session_windows" /);
+      expect(probe).toContain('exists (select "event"."seq" from "transcript_events" as "event"');
+      expect(probe).toMatch(/where "event"\."session_id" = "window"\."session_id"\) limit \$\d+$/);
+      expect(probe).not.toMatch(/"event_(?:json|zstd|utf8_bytes)"|\b(?:count|max)\(/);
+    }
 
     const beforeOldWindow = observation.events.length;
     const oldArchive = admit(() => selectSessionColdBatch(input));
