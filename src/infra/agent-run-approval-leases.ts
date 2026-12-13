@@ -10,7 +10,6 @@ type ApprovalLease = {
   close: (reason?: AgentRunApprovalClosureReason) => void;
 };
 
-/** Owns subordinate claims and signal listeners; the registry validates their admitted parent. */
 export class AgentRunApprovalLeases {
   private readonly leases = new Map<string, ApprovalLease>();
 
@@ -59,7 +58,6 @@ export class AgentRunApprovalLeases {
           child.close(reason);
         }
       }
-      // Approval closure must not revoke whole-run resources such as secret egress.
       this.onClose(authority, reason);
     };
     const onAbort = () => close();
@@ -103,7 +101,6 @@ export class AgentRunApprovalLeases {
   }
 }
 
-/** The registry supplies the live root; lease ancestry can only narrow that owner. */
 export function isCurrentAgentRunApprovalAuthority(
   root: AgentRunDelegatedAuthority,
   leases: AgentRunApprovalLeases | undefined,

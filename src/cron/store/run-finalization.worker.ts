@@ -36,7 +36,6 @@ import type {
 } from "./runtime-worker.types.js";
 import { settleCronStartupBatchInWorker } from "./scheduler-actor.worker.js";
 
-/** Execution, primary delivery, job state, and history finish in one worker transaction. */
 export function finalizeCronRunsInWorker(
   database: OpenClawStateDatabase,
   input: CronRuntimeWorkerOperations["cron.finalizeRuns"]["input"],
@@ -68,7 +67,6 @@ export function finalizeCronRunsInWorker(
           };
           for (const [outcomeIndex, completed] of policy.outcomes.entries()) {
             const receipt = completed.runReceipt;
-            // A timeout is accounted once while its active receipt still fences execution.
             if (
               receipt &&
               completed.executionPending &&
@@ -91,16 +89,12 @@ export function finalizeCronRunsInWorker(
               storedJob !== undefined &&
               receipt.configRevision === resolveCronJobConfigRevision(storedJob) &&
               !hasCronRunDeliveryStartedInDatabase(db, receipt);
-            // Retention protects the marker still in storage until this mutation flushes.
             const pendingReceiptId =
               storedJob?.state.runningAtMs === undefined
                 ? undefined
                 : storedJob.state.runningReceiptId;
-            // Finishing may prune a removed job's old receipt and its trigger marker.
             const triggerStateRetired =
               receipt && isCronRunTriggerStateRetiredInDatabase({ database: db, handle: receipt });
-            // The conditional write owns terminal idempotency; history and job state
-            // commit with it, or all roll back together.
             if (
               receipt &&
               !finishCronRunReceiptInDatabase({
@@ -175,7 +169,6 @@ export function finalizeCronRunsInWorker(
                 outcome.upsertedJobs.push(currentJob);
               }
               if (completed.request?.runId) {
-                // The manual request finished even though its scheduled occurrence is still pending.
                 recordCronRunInDatabase(
                   db,
                   cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
@@ -245,7 +238,6 @@ export function finalizeCronRunsInWorker(
               );
             }
             if (currentJob && ownsRunningMarker && job.payload.kind === "agentTurn") {
-              // The newest runs, this one included, decide whether the Inbox offers a script.
               const recent = selectCronRunHistoryPage(
                 readNewestCronRunRecordsInDatabase(db, input.storeKey, job.id, MAX_COMPARED_RUNS),
                 { storeKey: input.storeKey, jobId: job.id, limit: MAX_COMPARED_RUNS },

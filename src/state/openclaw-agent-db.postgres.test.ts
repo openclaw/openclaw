@@ -366,7 +366,6 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
         });
       });
       await client.query("BEGIN; SET LOCAL lock_timeout = '1s'");
-      // Acquiring evicted backends' session locks waits for their asynchronous socket closes.
       for (const backend of [...new Set(pids)].slice(0, -2)) {
         await client.query("SELECT pg_advisory_xact_lock($1)", [lockBase + pids.indexOf(backend)]);
       }
@@ -394,7 +393,6 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
             expect(result.value).not.toBe(pids[index]);
           });
         });
-        // Only the requested reads run; retained logical readers do no schema/admission SQL.
         expect(statements).toHaveLength(agents.length);
       } finally {
         observations.unsubscribe(observer);
@@ -705,8 +703,6 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     expect(queued.map((row) => Number(row.enqueue_sequence))).toEqual([1, 2, 3]);
     closeDatabase(database.path);
     await owners.cleanupSessionStateForTest({ stateDir: root });
-    // Reverse timestamps under exclusive fixture custody: a timestamp sorter
-    // would now deliver third first, while durable enqueue order must survive.
     await client.query(
       `UPDATE "${facts.namespace}".context_engine_turn_outbox SET created_at = 4 - enqueue_sequence`,
     );
@@ -745,8 +741,6 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     assert(isPostgresSqlConnection(postgres));
     const facts = postgresFacts(postgres);
     assert(facts);
-    // Cold restoration preserves these nullable/repeated stored IDs; normal
-    // transcript append filters absent IDs and deduplicates event identities.
     const entries = Array.from({ length: count }, (_, index) => ({
       messageId: index % 4 < 2 ? null : "repeated",
       text: `ftskeytoken${index}`,
@@ -791,10 +785,8 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
       expect(ids[index]).toBeGreaterThan(ids[index - 1]!);
     }
     expect(admit(() => exportFts(database, sessionId))).toEqual(expected);
-    // Each observed PostgreSQL statement makes one bridge/server request.
     expect(statements).toBe(2);
     admit(() => {
-      // Keep the first bridge open so the pooled writer uses another backend.
       const next = owners.openAgentEngineStore(
         postgres.anchor,
         options.agentId,

@@ -68,8 +68,6 @@ function createStartupInputMonitor(input: ReadableStream<Uint8Array>): {
         if (done) {
           return;
         }
-        // Drain raw stdin so EOF remains observable before Gateway hello. The
-        // other branch retains the same bytes for the eventual SDK reader.
         bufferedBytes += value.byteLength;
         if (bufferedBytes > MAX_STARTUP_ACP_BUFFER_BYTES) {
           const error = new Error("ACP startup input exceeded the 1 MiB buffer limit");
@@ -113,7 +111,6 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
   let agent: AcpGatewayAgent | null = null;
   let sessionStore: ReturnType<typeof createInMemorySessionStore> | null = null;
   const { promise: closed, resolve: onClosed, reject: onCloseFailed } = createDeferredCore();
-  // Startup can still be awaiting Gateway readiness when shutdown fails.
   void closed.catch(() => {});
   const startupAbortController = new AbortController();
   let stopped = false;
@@ -165,8 +162,6 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
       if (stopped) {
         return;
       }
-      // Gateway delivery stays non-blocking, but translator failures must not
-      // escape this callback as unhandled process rejections.
       void agent?.handleGatewayEvent(evt).catch((err: unknown) => {
         process.stderr.write(`openclaw acp: gateway event ${evt.event} failed\n`);
         if (opts.verbose) {
@@ -192,7 +187,6 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
       agent?.handleGatewayDisconnect(`${code}: ${reason}`);
     },
   });
-  // Monitor EOF before Gateway hello while retaining bounded input for the SDK.
   const rawInput = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;
   const startupInput = createStartupInputMonitor(rawInput);
 
@@ -215,19 +209,14 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
         startupInput.dispose();
         process.stdin.pause();
         resolveGatewayReady();
-        // Revoke ledger access before transport teardown. Retain its cleanup
-        // owner until shutdown succeeds, including across a failed drain.
         stoppingAgent = agent;
         agent = null;
       }
       await stoppingAgent?.shutdown();
-      // The SDK only closes when its reader ends. Pausing Node stdin alone
-      // leaves its Web-stream reader alive after SIGINT/SIGTERM.
       inputLifetime.abort();
       await inputClosed;
       await connection?.closed;
       stoppingAgent = null;
-      // This injected store remains caller-owned through failed shutdown retries.
       sessionStore?.dispose();
       sessionStore = null;
       const gatewayStop = gateway.stopAndWait().catch((err: unknown) => {
@@ -256,7 +245,6 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
   process.on("SIGTERM", onSignal);
 
   try {
-    // Wait for Gateway hello before dispatching buffered ACP requests.
     const readiness = await startGatewayClientWhenEventLoopReady(gateway, {
       clientOptions: { preauthHandshakeTimeoutMs: bootstrap.preauthHandshakeTimeoutMs },
       signal: startupAbortController.signal,
@@ -277,7 +265,6 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
     const output = Writable.toWeb(process.stdout);
     const stream = ndJsonStream(output, bufferedInput);
     const sessionNewOrdering = new AcpSessionNewOrdering();
-    // Store-owned reaping and eviction must retire ordering state, just like session/close.
     sessionStore = createInMemorySessionStore({
       onSessionRemoved: (sessionId) => {
         sessionNewOrdering.forget(sessionId);
@@ -311,7 +298,6 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
         sessionNewOrdering.transformOutbound(message, controller);
       },
     });
-    // Writer failure must close the Gateway and database, just like EOF and SIGTERM.
     void orderedOutbound.readable
       .pipeTo(stream.writable)
       .catch(async (err: unknown) => {
@@ -325,8 +311,6 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
       .catch(onCloseFailed);
     const eventLedger = createSqliteAcpEventLedger();
 
-    // The SDK runs connect handlers before dispatching the first inbound
-    // message. Handlers keep this translator after shutdown revokes `agent`.
     let translator: AcpGatewayAgent | undefined;
     const connectedTranslator = () => {
       if (!translator) {
@@ -373,7 +357,6 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
         connectedTranslator().cancel(params),
       )
       .connect({ writable: orderedOutbound.writable, readable });
-    // SDK EOF must also close the Gateway and database.
     void connection.closed.then(shutdown, shutdown).catch(onCloseFailed);
 
     return await closed;
@@ -401,8 +384,6 @@ function normalizeAcpInitializeProtocolVersion(message: AnyMessage): AnyMessage 
     return message;
   }
 
-  // ACP SDK 0.22 validates this uint16 before the agent handler runs; some
-  // editors send MCP date strings here, so normalize only this handshake field.
   return {
     ...message,
     params: {

@@ -10,7 +10,6 @@ import type { OperatorApprovalStoreGuard } from "../operator-approval-store.type
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
-/** Capture the admitted run's attribution before approval preparation can yield. */
 export function captureApprovalAuditBinding(identity: AgentRuntimeIdentity | undefined) {
   if (!identity) {
     return undefined;
@@ -25,7 +24,6 @@ export function captureApprovalAuditBinding(identity: AgentRuntimeIdentity | und
     bindApprovalAuditSource(record, { ...metadata, runId, sessionKey, sessionId });
 }
 
-/** Channel relays, synthetic clients, and shared credentials never identify a person. */
 export function approvalReviewer(
   client: GatewayClient | null,
   throughChannel: boolean,
@@ -43,7 +41,6 @@ export function approvalReviewer(
   };
 }
 
-/** Retain the original invocation; copying options loses its request-owner binding. */
 export function createApprovalRequestAuthority(options: GatewayRequestHandlerOptions) {
   const authority = readGatewayRequestMutationAuthority(options);
   let closed = false;

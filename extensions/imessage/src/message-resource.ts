@@ -108,8 +108,6 @@ async function authorizeResourceReference(
     return true;
   }
   if (providerBinding === "missing" && params.allowMissingImplicitReply) {
-    // Internal session events have IDs but no native message to reply to. Only a
-    // successful lookup proving absence may turn an inherited anchor into a root send.
     return false;
   }
   if (providerBinding === "mismatch" || providerBinding === "missing") {

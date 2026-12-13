@@ -5,8 +5,6 @@ import { getTrackedWorkerLifecycleSnapshot } from "../../src/infra/worker-cpu.ts
 
 const memoryPressure = channel("openclaw.memory.critical");
 
-// The private benchmark IPC descriptor is the only control surface. Use the real
-// pressure owner to retire idle readers; measured requests still use Gateway RPC.
 if (isMainThread) {
   if (!process.send) {
     throw new Error("Branch rotation measurement requires the benchmark IPC channel");

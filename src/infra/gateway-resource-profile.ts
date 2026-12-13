@@ -41,17 +41,12 @@ function resolveProfile(
     : { profile: "standard", reason: "capacity" };
 }
 
-/**
- * The profile startup will resolve for this configured value, for work that must start
- * before bootstrap publishes it. Reads host memory; publishes nothing.
- */
 export function predictGatewayResourceProfile(
   configured: GatewayResourceProfile["configured"] | undefined,
 ): ResourceProfile {
   return resolveProfile(configured ?? "auto", readEffectiveMemoryLimit().memoryLimitBytes).profile;
 }
 
-/** Resolve once at Gateway startup; readers never inspect config or host files. */
 export function initializeGatewayResourceProfile(resources: GatewayConfig["resources"]) {
   const previous = getResourceProfile();
   const configured = resources?.profile ?? "auto";
@@ -69,17 +64,14 @@ export function initializeGatewayResourceProfile(resources: GatewayConfig["resou
   return owner.current;
 }
 
-/** Resolved host policy; standalone callers retain standard behavior. No host I/O. */
 export function getResourceProfile(): ResourceProfile {
   return owner.current?.profile ?? "standard";
 }
 
-/** Observe future changes, not an initial snapshot. Unsubscribe when the plugin disposes. */
 export function onResourceProfileChange(listener: (profile: ResourceProfile) => void): () => void {
   return registerListener(owner.listeners, listener);
 }
 
-/** Undefined outside a running Gateway; do not substitute a CLI process's host facts. */
 export function getGatewayResourceProfile(): Readonly<GatewayResourceProfile> | undefined {
   return owner.current;
 }

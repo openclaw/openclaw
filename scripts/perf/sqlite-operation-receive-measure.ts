@@ -1,7 +1,3 @@
-// Owner-only receipt delivery screen; no native SQLite or Gateway claims.
-// node --import ./scripts/tsx.mjs scripts/perf/sqlite-operation-receive-measure.ts [timing|allocation]
-// Run the same script on base and candidate, alternating launch order. Allocation
-// sampling includes collected objects; use separate untraced runs for timing/GC.
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";

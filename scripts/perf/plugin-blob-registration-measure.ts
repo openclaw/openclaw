@@ -1,4 +1,3 @@
-/** Synthetic HTTP -> plugin runtime -> blob worker registration workload. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";

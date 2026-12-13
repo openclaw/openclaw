@@ -1,4 +1,3 @@
-// Cron default destination tests cover the global/agent/creator/explicit precedence matrix.
 import { describe, expect, it } from "vitest";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../config/types.cron.js";

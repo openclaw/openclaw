@@ -47,7 +47,6 @@ type ChatQueueProps = {
   onQueueCopy?: (id: string) => void;
 };
 
-/** Queue-level reorder facts: what the column shows, and what may move where. */
 type ChatQueueReorder = {
   segments: readonly (readonly string[])[];
   offered: boolean;
@@ -60,8 +59,6 @@ const QUEUE_ROW_CONTROL_SELECTOR = "a, button, input, select, textarea";
 const QUEUE_DRAG_SCROLL_EDGE = 24;
 const QUEUE_DRAG_SCROLL_MAX_SPEED = 12;
 const queueMentionInputs = new WeakMap<HTMLTextAreaElement, HumanMentionInput>();
-// The leading glyph identifies the object, not its transient delivery state.
-// Row tone, badges, and actions carry failure, review, reconnect, and steer.
 function QueueWaitingIcon() {
   return (
     <StrokeIcon aria-hidden="true">
@@ -137,7 +134,6 @@ function fitQueueEditInput(textarea: HTMLTextAreaElement): void {
 }
 
 function mountQueueEditInput(element: HTMLTextAreaElement, value: string): void {
-  // Seed each mounted editor once so rerenders cannot overwrite user input or selection.
   element.value = value;
   queueMicrotask(() => {
     if (element.isConnected) {
@@ -157,7 +153,6 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
         !isQueuedSendInlineState(item),
     );
     const edit = props.queuedEdit;
-    // A retired source stays available for recovery without recreating an outbox row.
     if (
       edit?.source &&
       edit.editingId === edit.source.id &&
@@ -365,12 +360,8 @@ function ChatQueueItem(rowProps: {
   const segment = createMemo(() => reorder().segments.find((ids) => ids.includes(item().id)) ?? []);
   const moveIndex = () => segment().indexOf(item().id);
   const move = () => rowProps.controls.onQueueMove;
-  // Queue-level: once any row can move, every row's own state icon becomes the
-  // handle so text stays on one x without adding a second grabber column.
   const showsHandle = () => Boolean(move()) && reorder().offered;
   const canMove = () => showsHandle() && moveIndex() >= 0 && segment().length > 1;
-  // Every row keeps its handle and action slots in every state and goes inert
-  // instead of empty while an edit is open, so no column moves mid-flow.
   const editable = () =>
     Boolean(edit()?.onEdit) && isMovableChatQueueItem(item()) && !item().localCommandName;
   const canEdit = () => editable() && !edit()?.editingId;
@@ -402,8 +393,6 @@ function ChatQueueItem(rowProps: {
       <span>{t(`chat.queue.${action}`)}</span>
     </button>
   );
-  // The error occupies the grid's final columns below the primary row, so a
-  // diagnostic grows the attached tray without disturbing its action rail.
   return (
     <div
       class={[
@@ -459,7 +448,6 @@ function ChatQueueItem(rowProps: {
         }
         const draggedId = event.dataTransfer?.getData(DRAG_MIME);
         setDropTarget(event, false);
-        // A drop cannot cross a hidden delivery barrier.
         if (!draggedId || draggedId === item().id || !segment().includes(draggedId)) {
           return;
         }
@@ -495,14 +483,11 @@ function ChatQueueItem(rowProps: {
             if (delta === 0) {
               return;
             }
-            // The handle owns reordering for pointer and keyboard alike, so
-            // arrow keys here must not also scroll the transcript.
             event.preventDefault();
             const targetId = segment()[moveIndex() + delta];
             if (targetId) {
               const handle = event.currentTarget;
               move()?.(item().id, targetId);
-              // Restore only after the keyed move settles, without stealing newer focus.
               onSettled(() => {
                 if (
                   handle.isConnected &&
@@ -657,7 +642,6 @@ function ChatQueueItem(rowProps: {
             aria-busy={item().removing ? "true" : undefined}
             aria-label={t("chat.queue.removeQueuedMessage")}
             onClick={(event: MouseEvent) => {
-              // Chromium retargets click 2 after row removal; detail still owns the gesture.
               if (event.detail <= 1) {
                 rowProps.controls.onQueueRemove(item().id);
               }
@@ -688,7 +672,6 @@ function ChatQueueItem(rowProps: {
                 disabled: !canEdit(),
                 attributes: {
                   onClick: (event) => {
-                    // Programmatic menu focus can retain :focus-visible after a pointer click.
                     pointerSelection = event.detail > 0;
                   },
                 },

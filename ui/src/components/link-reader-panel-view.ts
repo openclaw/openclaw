@@ -26,8 +26,6 @@ export const linkReaderPanelLayout = createDockPanelLayout({
   defaultWidth: 560,
 });
 
-// WebKit 26 can stop matching @scope rules inside native disclosure content.
-// Use the same host-selector nesting as the other docked panels.
 export const linkReaderViewStyles = `
 ${nativePanelTabStripCss}
 ${nativeDockPanelCss}
@@ -69,7 +67,6 @@ export function createReaderReadyView(
   for (const deferred of detail.deferredSections ?? []) {
     next.sections[deferred] = "idle";
   }
-  // Same-revision refreshes retain loaded sections until their replacements arrive.
   if (previous && previous.detail.revision === detail.revision) {
     const old = previous.detail;
     next.detail = {
@@ -92,7 +89,6 @@ type PanelView =
   | ReaderReadyView;
 export type ReaderTab = {
   id: string;
-  /** One item per tab; another item opens another tab. */
   target: LinkReaderTarget | null;
   view: PanelView;
   reloadPending: boolean;

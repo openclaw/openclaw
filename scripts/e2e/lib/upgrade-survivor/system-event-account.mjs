@@ -13,7 +13,6 @@ import { readMockUserText } from "../mock-inference-facts.ts";
 import { waitForUpdateActivation } from "./first-hop-activation.mjs";
 import { readDatabase } from "./observations.mjs";
 
-// Disposable published-driver prefix, fresh state root, packed candidate, full expected commit.
 const [prefix, root, tarball, commit, version, mode, rawPort] = process.argv.slice(2);
 assert(["stored", "literal", "env-ref", "no-model"].includes(mode));
 assert.match(commit, /^[a-f0-9]{40}$/);
@@ -62,7 +61,6 @@ if (mode === "env-ref") {
 const children = new Set();
 const otherKey = "sk-test-synthetic-other-account-207275";
 const accountHits = [];
-// Observe only synthetic account labels at the HTTP boundary, never store credential values.
 const witness =
   mode === "literal"
     ? createServer((req, res) => {
@@ -265,7 +263,6 @@ try {
   await stop(old);
   const original = storedJob(job.id);
   if (latestStable && mode === "stored") {
-    // Retain a successful key-only run before introducing an eligible stored account.
     await saveAccount();
   }
   const updateEnv = { ...env };
@@ -287,8 +284,6 @@ try {
   );
   let updatedGateway;
   if (update.status === "running" && update.phase === "activating" && update.runId) {
-    // A release-aware updater hands off a trial. Its launcher, not the previous npm package,
-    // owns the next Gateway start and the terminal update receipt.
     residentLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
     updatedGateway = await gateway("new-gateway");
     await waitForUpdateActivation(state, update.runId);
@@ -392,7 +387,6 @@ try {
     assert(requests > 0, "saved event did not reach the model");
   }
   if (mode === "stored") {
-    // Reuse the reminder created by the old binary and upgraded by its own updater.
     const notice = "upgrade-pending-notice-" + randomBytes(8).toString("hex");
     const due = Date.now() + 60_000;
     await call(["cron", "edit", job.id, "--at", new Date(due).toISOString(), "--keep-after-run"]);

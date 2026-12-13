@@ -104,8 +104,6 @@ export async function resolvePersonalGitHubStatus(
     revalidatePersonalGitHubStatus(action, status);
   };
   try {
-    // Receipts use the durable selection above; live status must additionally
-    // prove the selected profile can authenticate without borrowing native auth.
     const identity = await preparePersonalGitHubPublicationIdentity({
       profileId: record.selection.profileId,
       accountId: record.selection.accountId,

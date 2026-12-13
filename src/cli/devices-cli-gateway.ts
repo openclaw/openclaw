@@ -18,7 +18,6 @@ export const callDevicesGateway = async (
     sharedStateMode: "read-only",
   });
 
-/** Ctrl+C owns the exit; a read that settles after it must not be printed. */
 export async function readUnlessAborted<T>(
   read: (signal?: AbortSignal) => Promise<T>,
 ): Promise<T | null> {

@@ -58,10 +58,8 @@ it("reads one publication generation and protects a visitor's snapshot across re
     controlUiBasePath: () => "/console",
   });
   await using server = http.createServer((req, res) => {
-    // The public proxy forwards /team to the Gateway root, with no mount header.
     req.url = req.url?.replace(/^\/team(?=\/)/, "");
     void handler(req, res).catch((error: unknown) => {
-      // Production HTTP maps this failure at the Gateway boundary, without exposing the row.
       hostFailure = error;
       res.destroy();
     });
@@ -130,7 +128,6 @@ it("reads one publication generation and protects a visitor's snapshot across re
     expect((await fetch(url)).status).toBe(404);
     expect((await (await fetch(headUrl)).json()).publicationId).not.toBe(head.publicationId);
 
-    // The stable receiver wrote only uploader attribution; no publication generation or owner.
     const oldRow = { ...upload, createdAt: 10, receivedAt: 10, uploaderProfileId: profile };
     await keyedStore.register(upload.beamId, oldRow);
     expect((await fetch(headUrl)).status).toBe(404);
@@ -243,8 +240,6 @@ it("conditionally publishes exact bytes, replays the original receipt and fences
     const duplicate = raw.replace('"version": 2', '"version": 2, "version": 2');
     expect((await put(duplicate, fresh, { "if-match": next.revision })).status).toBe(400);
 
-    // Model two receiver incarnations that retained the exact same content and write token.
-    // The first receiver's enrolled conditional mirror must fail against the second one.
     const row = await keyedStore.lookup(v1.beamId);
     expect(row).toBeDefined();
     await keyedStore.register(v1.beamId, { ...row!, publicationId: "e".repeat(32) });
@@ -392,7 +387,6 @@ it("shares the publishing budget between both protocol versions", async () => {
   );
   try {
     const origin = `http://127.0.0.1:${await listenOnLoopback(server)}`;
-    // Leave one admission in this IP's actual limiter. A malformed v1 JSON body still consumes it.
     for (let i = 0; i < 59; i++) {
       expect(limits.rateLimiter.isRateLimited(addr)).toBe(false);
     }

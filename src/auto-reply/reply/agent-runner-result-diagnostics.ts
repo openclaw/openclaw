@@ -38,7 +38,6 @@ const TRACE_USAGE_FIELDS = [
   ["total", "🔢"],
 ] as const;
 
-/** Builds the same authorized diagnostic supplement for immediate and queued replies. */
 export async function buildReplyDiagnosticsPayload(params: {
   activeSessionEntry: SessionEntry | undefined;
   followupRun: Pick<FollowupRun, "run">;
@@ -68,7 +67,6 @@ export async function buildReplyDiagnosticsPayload(params: {
     preflightCompactionApplied,
   } = params;
   const { runResult, providerUsed, modelUsed, contextTokensUsed, promptTokens } = accounting;
-  // Explicit turn choices win over the terminal owner's session preferences.
   const verboseEnabled =
     (normalizeVerboseLevel(
       followupRun.run.verboseLevelOverride ??
@@ -168,9 +166,7 @@ export async function buildReplyDiagnosticsPayload(params: {
             total: usage.totalTokens,
           };
         }
-      } catch {
-        // Session usage is an optional diagnostic; rendering must still complete.
-      }
+      } catch {}
     }
     const usage = runResult.meta?.agentMeta?.usage;
     const lastTurnCompactions =
@@ -426,9 +422,6 @@ function derivePromptSegments(prompt: string | undefined): EmbeddedAgentRunMeta[
       }
     } else if (line.trim().endsWith(INBOUND_CONTEXT_MARKER)) {
       const fence = lines[index + 1] ?? "";
-      // Generated metadata blocks always use ```json fences (inbound-meta.ts,
-      // channel-prompt-context.ts); other fence languages are user content and must
-      // stay attributed to user_message.
       if (fence.trim() === "```json") {
         while (end < lines.length && !(lines[end] ?? "").startsWith("```")) {
           end += 1;

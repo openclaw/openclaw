@@ -1,4 +1,3 @@
-// Owns route binding, replay, and in-flight lifetime for Gateway message operations.
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { ConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
@@ -39,8 +38,6 @@ type MessageOperationRouteBindingEntry = {
   ts: number;
 };
 
-// Send and poll callers can spell one canonical route four ways by omitting or
-// supplying channel/account defaults. Preserve every alias for the full result budget.
 const MESSAGE_OPERATION_ROUTE_BINDING_MAX = DEDUPE_MAX * 4;
 const messageOperationRouteState = new WeakMap<
   GatewayRequestContext,
@@ -97,8 +94,6 @@ async function acquireMessageOperationRouteBindingLock(params: {
 
   const acquired = createDeferredCore();
   const held = createDeferredCore();
-  // The lock covers mutable route selection through canonical in-flight registration.
-  // Otherwise a later retry can bind newer defaults while the first request is resolving.
   void getMessageOperationRouteState(params.context).queue.enqueue(params.binding.key, async () => {
     acquired.resolve();
     await held.promise;
@@ -177,7 +172,6 @@ function resolveMessageOperationRouteBinding(params: {
   };
 }
 
-/** Validate under the route lock; publish only for accepted replay or newly admitted input. */
 function prepareMessageOperationRouteBinding(params: {
   context: GatewayRequestContext;
   binding: MessageOperationRouteBinding | undefined;
@@ -215,7 +209,6 @@ function updateMessageOperationRouteBinding(params: {
   const bindings = getMessageOperationRouteBindings(params.context);
   const existing = bindings.get(params.binding.key);
   if (existing?.route.requestScope === params.requestScope) {
-    // Active work retains its alias past TTL/capacity pressure; settlement restarts expiry.
     bindings.set(params.binding.key, {
       ...existing,
       ...(!params.retainUntilSettled ? { ts: Date.now() } : {}),
@@ -245,9 +238,7 @@ export async function withMessageOperationRoute<
   routeAccountIds: (binding: MessageOperationRouteBinding | undefined) => readonly unknown[];
   conflictMessage: string;
   authority: MessageActionCallerAuthority;
-  /** Input-only policy never replaces an already accepted receipt. */
   assertNewInputAllowed?: () => void;
-  /** Ephemeral scheduled reads must consult current provider policy on every invocation. */
   replayResults?: boolean;
   resolveChannel: (requestChannel: unknown) => Promise<T | undefined>;
   work: (
@@ -311,8 +302,6 @@ export async function withMessageOperationRoute<
     binding,
   });
   try {
-    // Re-resolve under the lock so route aliases bind against current state; replay
-    // releases first because awaiting while locked would deadlock concurrent retries.
     binding = resolveMessageOperationRouteBinding(bindingParams);
     const reservedReplay = binding?.reservedRoute
       ? resolveGatewayInflightRequest(params, binding.reservedRoute.requestScope)
@@ -368,7 +357,6 @@ export async function withMessageOperationRoute<
       return;
     }
     try {
-      // Routing and attachment preparation may yield while the caller's turn closes.
       if (!authorize()) {
         params.respond(
           false,

@@ -197,8 +197,6 @@ function isAwaitedModuleLoad(expression: ts.Expression) {
   if (!ts.isCallExpression(awaited)) {
     return false;
   }
-  // Literal imports and zero-argument loaders acquire the same lazy boundary;
-  // forwarding its unchanged arguments does not define a second behavior.
   const [specifier] = awaited.arguments;
   return (
     awaited.arguments.length === 0 ||
@@ -337,7 +335,6 @@ function isForwardingOnlyConst(
   );
 }
 
-/** Collects value exports and locally defined exported functions/consts from one module. */
 export function collectModuleExportNames(
   fileName: string,
   sourceFile: ts.SourceFile,
@@ -498,8 +495,6 @@ export function collectModuleExportNames(
     }
   }
 
-  // Only the shared helpers guarantee transparent argument forwarding; a same-named
-  // factory from another module or a selector that adds behavior remains a definition.
   const lazyRuntimeMethods = new Map<string, number>();
   for (const reference of importedSymbolsByLocalName.values()) {
     const source = reference.moduleSpecifier.startsWith(".")
@@ -562,8 +557,6 @@ export function collectModuleExportNames(
           );
           if (aliasSource) {
             if (ts.isIdentifier(constDeclaration.name) && aliasSource.importedName === name) {
-              // Const aliases keep runtime identity even when their declared type narrows.
-              // Retain the edge so real wrappers still resolve through this facade.
               namedReExports.push({
                 exportedName: name,
                 importedName: aliasSource.importedName,
@@ -613,8 +606,6 @@ export function collectModuleExportNames(
         name,
       });
     }
-    // Lazy runtime facades are mandated by AGENTS.md. Exempt only exact same-name
-    // argument forwarding so those boundaries do not become duplicate behavior.
     if (
       implementation &&
       isForwardingOnlyFunction(implementation, name, importedSymbolsByLocalName)
@@ -668,7 +659,6 @@ function collectSdkExportNames(modulesByPath: ReadonlyMap<string, ModuleExports>
   const reachablePaths = new Set(
     [...modulesByPath.keys()].filter((modulePath) => modulePath.startsWith("src/plugin-sdk/")),
   );
-  // Set iteration visits newly added targets once, including shared and cyclic barrels.
   for (const modulePath of reachablePaths) {
     const moduleExports = modulesByPath.get(modulePath);
     if (!moduleExports) {
@@ -687,19 +677,12 @@ function collectSdkExportNames(modulesByPath: ReadonlyMap<string, ModuleExports>
   return names;
 }
 
-// Per-module test-hook namespaces are an intentional same-name family: each module
-// exports its own `testing`/`testApi` object and tests import it qualified from that
-// exact module. Flagging them would push burn-down work to "fix" a deliberate idiom.
 const intentionalSameNameFamilies = new Set(["testing", "testApi"]);
-// Sealed recovery builds substitute these exact loaders for the shared one, so
-// all must implement the same export. Any other implementation is a collision.
 const sealedRecoveryNativeLoaderModules = [
   "src/infra/package-update-activation-native-loader.ts",
   "src/infra/update-managed-service-handoff-native-loader.ts",
   "src/shared/freebsd-process-identity-native.ts",
 ];
-// These module owners implement fixed names required by the worker loaders.
-// Other modules remain collisions, including while these consumers land separately.
 const workerProtocolModules = new Map<string, ReadonlySet<string>>([
   [
     "createNativeWorkerResource",
@@ -813,12 +796,10 @@ function analyzeExportNames(modules: SourceModule[]) {
   };
 }
 
-/** Finds direct renamed re-exports outside the Plugin SDK boundary. */
 export function findAliasingReExports(modules: SourceModule[]) {
   return analyzeExportNames(modules).aliasingReExports;
 }
 
-/** Finds duplicate exported function/const definitions across source modules. */
 export function findExportNameCollisions(modules: SourceModule[]): ExportNameCollision[] {
   return analyzeExportNames(modules).collisions;
 }
@@ -831,8 +812,6 @@ async function collectRepositoryModules(repoRoot: string) {
       scanExtensions: new Set([".ts", ".mts", ".js", ".mjs"]),
       includeDefinitions: true,
     },
-    // Package modules are resolution-only: Plugin SDK barrels can export their
-    // names, but the collision rule itself remains scoped to src/ definitions.
     {
       scanRoots: ["packages"],
       scanExtensions: new Set([".ts", ".mts"]),

@@ -430,7 +430,6 @@ describe.skipIf(process.platform === "win32")("Unix custody reconciliation", () 
   });
 });
 
-// name, interrupted, delegated, inputReleased, running, blocked
 it.each([
   ["normal completion", false, false, undefined, false, false],
   ["unknown interruption", true, false, undefined, false, true],

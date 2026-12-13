@@ -45,11 +45,9 @@ afterEach(() => {
 describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () => {
   const pair = useMixedAgentPair("postgres", "postgres");
   beforeAll(() => {
-    // The history worker's awaited page reads run here on the test thread.
     installDatabaseProcessRole("cli-oneshot");
   });
 
-  // A Claude CLI binding adds a revision read and, after a provider switch, a separate tail read.
   it.each([
     { name: "sparse page", entry: {}, provider: undefined },
     {
@@ -66,7 +64,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
       sessionKey: `agent:main:history-${sessionId}`,
       sessionId,
     };
-    // Hidden replies make the tail scan read several pages for a two-message response.
     const ids = Array.from({ length: 252 }, (_, index) => `row-${index}`);
     withEngineStoreAdmission(() => {
       replaceSessionEntrySync(scope, { sessionId, updatedAt: 1 });
@@ -135,7 +132,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
       runInScopedOpenClawAgentReadSnapshot(async () => {
         expect(() => read("SELECT 1 FROM openclaw_missing_table")).toThrow();
         await Promise.resolve();
-        // An aborted transaction would reject this read.
         expect(read("SELECT 1 AS value")).toEqual({ found: true, value: { value: 1 } });
       }),
     );
