@@ -438,9 +438,6 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
       if (isPrimarySessionListQuery(options)) {
         return refresh(options);
       }
-      if (options.append && options.offset === undefined) {
-        return requests.loadMore(managedList(options));
-      }
       return refreshManagedList(managedList(options), {
         append: options.append === true,
         ...(options.force === true && options.append !== true ? { invalidated: true } : {}),
@@ -587,7 +584,6 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         entry.coordinator.reset();
         entry.startupRetryAttempt = 0;
         entry.pending = entry.queued = null;
-        entry.nextPage = undefined;
         entry.reads.clear();
         if (entry.listeners.size === 0) {
           managedLists.delete(entry.key);

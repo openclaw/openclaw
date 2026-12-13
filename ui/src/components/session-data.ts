@@ -17,6 +17,7 @@ import {
 } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
+import { supportsWorkerKeyFilter } from "../lib/sessions/session-list-query.ts";
 import type { SessionListScope } from "../lib/sessions/session-types.ts";
 import {
   discardEmptyChildSessionSnapshot,
@@ -56,7 +57,6 @@ import {
   hasSidebarListFilter,
   loadSidebarPagination,
   publishScopedSessionError,
-  publishFilteredSidebarSessionList,
   publishSidebarSessionList,
   refreshSidebarSessionList,
   scheduleFilteredSidebarSessions,
@@ -100,18 +100,18 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (selection !== this.sessionListScopeKey || !sessions.isConnectionScopeCurrent(connection)) {
       return undefined;
     }
-    const entry = this.sidebarContinuation ?? paging.openSidebarContinuation(this);
-    return entry?.loadMore();
+    return paging.pageSidebarSessions(this);
   }
 
   publishContinuation(): void {
     const sessions = this.context.sessions;
     if (hasSidebarListFilter(this.inputs)) {
-      publishFilteredSidebarSessionList(
+      publishSidebarSessionList(
         this,
         sessions.listSnapshot(this.sessionListQuery(this.expandedAgentId())),
       );
-    } else if (sessions.presentation.agentId === this.sidebarContinuation?.scope.agentId) {
+      this.requestSessionDataUpdate();
+    } else if (sessions.presentation.agentId === this.expandedAgentId()) {
       this.updateSessions(sessions);
     }
   }
@@ -131,8 +131,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   activeSessionLineageRoot: GatewaySessionRow | null = null;
   activeSessionLineageSelectedRow: GatewaySessionRow | null = null;
   sessionMutationError: string | null = null;
-  private primarySessionListError: string | null = null;
-  private observedPrimarySessionListError: string | null = null;
+  primarySessionListError: string | null = null;
 
   get sessionListError(): string | null {
     return this.primarySessionListError ?? this.sidebarContinuation?.error ?? null;
@@ -586,7 +585,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     }
     publishSidebarSessionList(this, { ...snapshot, ...presentation });
     if (listErrorChanged) {
-      this.publishPrimarySessionListError(listError);
+      this.primarySessionListError = listError;
     }
     this.requestSessionDataUpdate();
   };
@@ -617,6 +616,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.mutations.synchronizeDrafts(gateway);
     const client = gateway.snapshot.client;
     const connected = gateway.snapshot.phase === "connected";
+    if (connected && this.sidebarContinuation && !supportsWorkerKeyFilter(gateway.snapshot)) {
+      this.retireSidebarContinuation();
+      this.publishContinuation();
+    }
     const sessionSourceChanged =
       gateway !== this.gatewaySource ||
       gateway.connectionRevision !== this.gatewayConnectionRevision;
@@ -704,7 +707,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.retireFilteredSessions();
     this.sessionListScopeKey = scopeKey;
     if (!hasSidebarListFilter(this.inputs)) {
-      loadSidebarPagination.peek()?.openSidebarContinuation(this, true);
+      void loadSidebarPagination.peek()?.pageSidebarSessions(this, true);
       return;
     }
     this.unsubscribeFilteredSessions = subscribeFilteredSidebarSessions(
@@ -724,10 +727,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       return rosterActivityStore(this.context).refresh();
     }
     this.bindSessionList();
-    return refreshSidebarSessionList(this, {
-      affectedAgentId,
-      continuationQuery: this.sidebarContinuation?.scope,
-    });
+    return refreshSidebarSessionList(this, affectedAgentId);
   }
 
   /** Gateway time crossed a saved pin's wake outside the sidebar window. */
@@ -825,13 +825,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   setVisibleSessionLimit(sectionId: string, limit: number): void {
     this.visibleSessionLimits = new Map(this.visibleSessionLimits).set(sectionId, limit);
     this.requestSessionDataUpdate();
-  }
-
-  publishPrimarySessionListError(error: string | null): void {
-    if (error !== this.observedPrimarySessionListError) {
-      this.observedPrimarySessionListError = error;
-      this.primarySessionListError = error;
-    }
   }
 
   dismissSessionListError = (): void => {

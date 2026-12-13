@@ -4,7 +4,10 @@ import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
 import { appendSessionResults } from "../lib/sessions/reconcile.ts";
 import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
-import { prepareSessionRefreshOptions } from "../lib/sessions/session-list-query.ts";
+import {
+  prepareSessionRefreshOptions,
+  supportsWorkerKeyFilter,
+} from "../lib/sessions/session-list-query.ts";
 import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
 import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
 import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
@@ -62,7 +65,40 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
   }
 }
 
-export function openSidebarContinuation(owner: SessionDataOwner, restore = false) {
+async function appendDisplayedRoster(owner: SessionDataOwner) {
+  const result = owner.sessionsResult;
+  const query = owner.sessionListQuery(owner.expandedAgentId());
+  if (
+    owner.sessionsLoading ||
+    owner.sessionsAgentId !== query.agentId ||
+    !result?.hasMore ||
+    result.nextOffset === null
+  ) {
+    return undefined;
+  }
+  const offset = result.nextOffset ?? result.sessions.length;
+  await owner.context.sessions.refreshList({ ...query, append: true, offset, force: true });
+  const next = owner.sessionsResult;
+  if (!next || owner.sessionListError || next === result) {
+    return undefined;
+  }
+  return (
+    next.hasMore === true &&
+    next.nextOffset !== null &&
+    (next.nextOffset ?? next.sessions.length) > offset
+  );
+}
+
+export function pageSidebarSessions(owner: SessionDataOwner, restore = false) {
+  const { gateway } = owner.context;
+  if (!supportsWorkerKeyFilter(gateway.snapshot)) {
+    return restore ? undefined : appendDisplayedRoster(owner);
+  }
+  const entry = owner.sidebarContinuation ?? openSidebarContinuation(owner, restore);
+  return restore ? undefined : entry?.loadMore();
+}
+
+function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   const { sessions, gateway } = owner.context;
   const query = owner.sessionListQuery(owner.expandedAgentId());
   const scope = {
@@ -164,7 +200,8 @@ export function openSidebarContinuation(owner: SessionDataOwner, restore = false
     const base = sessions.listSnapshot(query).result;
     const needed = new Set<string>();
     pendingLineage.clear();
-    for (const row of result?.sessions ?? []) {
+    const held = result?.sessions ?? [];
+    for (const row of held) {
       let key = resolveSidebarSessionParentKey(row, mainKeys);
       for (
         let depth = 0;
@@ -173,7 +210,7 @@ export function openSidebarContinuation(owner: SessionDataOwner, restore = false
       ) {
         const known =
           base?.sessions.find((candidate) => candidate.key === key) ??
-          result.sessions.find((candidate) => candidate.key === key);
+          held.find((candidate) => candidate.key === key);
         if (known) {
           key = resolveSidebarSessionParentKey(known, mainKeys);
           continue;

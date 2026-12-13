@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @vitest-environment node
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -39,6 +40,7 @@ function createFilteredSessionController(
   statusFilter: "active" | "archived" | "all",
   rowCount = 1,
   includeActiveRows = false,
+  capabilities = [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS],
 ) {
   vi.stubGlobal("document", {
     addEventListener: vi.fn(),
@@ -92,6 +94,7 @@ function createFilteredSessionController(
     },
   } as GatewayBrowserClient;
   const { gateway, update, emitEvent } = createGatewayHarness(client);
+  update({ hello: { type: "hello-ok", protocol: 4, features: { capabilities } } });
   let selectedAgentId = "main";
   const agentSelection = {
     get state() {
@@ -231,20 +234,22 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 describe("filtered sidebar session event refresh", () => {
   it("keeps the next chat reachable after a worker archive on an unfiltered Gateway", async () => {
     vi.useFakeTimers();
-    const { controller, rows, publishSessionChanged } = createFilteredSessionController(
+    const { controller, rows, list, publishSessionChanged } = createFilteredSessionController(
       "active",
       pageSize * 2 + 2,
       true,
+      [],
     );
     const worker = rows[pageSize]!;
     worker.key = "agent:main:subagent:background";
     const target = rows[pageSize * 2]!.key;
     controller.connect();
     await controller.refreshSidebarSessions();
+    list.mockClear();
     await controller.loadMoreSidebarSessions();
-    if (controller.sessionsResult?.nextOffset === pageSize) {
-      await controller.loadMoreSidebarSessions();
-    }
+    expect(list).toHaveBeenCalledOnce();
+    expect(list.mock.lastCall?.[0]?.offset).toBe(pageSize);
+    expect(list.mock.lastCall?.[0]).not.toHaveProperty("excludeSubagentKeys");
     expect(controller.sessionsResult?.nextOffset).toBe(pageSize * 2);
     rows.splice(pageSize, 1);
     publishSessionChanged({
