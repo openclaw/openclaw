@@ -47,7 +47,6 @@ export function resolveBoardSession(
 }
 
 export function projectBoardSnapshot<T extends BoardSnapshot>(snapshot: T, agentId: string): T {
-  // Observer identities distinguish global boards on the wire, never in stored rows.
   return { ...snapshot, sessionKey: sessionObserverScopeKey(snapshot.sessionKey, agentId) };
 }
 

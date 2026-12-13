@@ -6,25 +6,17 @@ import { formatSenderLabel, type SenderIdentity } from "../../../lib/chat/sender
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { ReplyPreview, ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
 
-/**
- * One "Replying to" line. `hidden` renders nothing, `reserved` keeps an
- * invisible row while the lookup that can fill it runs, `named` shows the
- * author, and `unavailable` is the placeholder for a missing original (after
- * the snapshot's sender name, when it has one).
- */
 export type ReplyLine = {
   state: "hidden" | "reserved" | "named" | "unavailable";
   name?: string;
   text?: string;
   sender?: SenderIdentity;
   agentAvatar?: ReplyPreview["agentAvatar"];
-  /** The original the name navigates to, loaded or not. */
   openId?: string;
 };
 
 export const NO_REPLY_LINE: ReplyLine = { state: "hidden" };
 
-/** Splits a display name after its first word; names without spaces stay whole. */
 export function splitReplyName(name: string): { first: string; rest: string } {
   const match = /^(\S+)(\s.*)$/su.exec(name);
   return match ? { first: match[1]!, rest: match[2]! } : { first: name, rest: "" };
@@ -41,7 +33,6 @@ function foundPreview(result: ReturnType<ReplyPreviewLookup>) {
     : undefined;
 }
 
-/** A known original: a transcript row the thread already names (automatic or resolved current). */
 function resolveSource(
   source: unknown,
   sender: SenderIdentity | undefined,
@@ -64,7 +55,6 @@ function resolveSource(
     : NO_REPLY_LINE;
 }
 
-/** An explicit `replyToId`: never guesses its author; a lookup settles it in place. */
 function resolveTarget(
   id: string,
   snapshot: NormalizedMessage["replyPreview"],
@@ -74,19 +64,11 @@ function resolveTarget(
   const result = lookup?.(id);
   const preview = foundPreview(result);
   const oversized = Boolean(result && "oversized" in result);
-  // Reserve the row only when the answer can fill it: a 1:1 turn whose prompt
-  // is not loaded may be answering that prompt, which stays hidden. Only the
-  // fetched original's run ownership can settle that, never a snapshot.
   const reserves = !context || Boolean(context.replyShared || context.replyTurnSource);
   const known = (reserves && snapshot?.senderLabel) || "";
-  // A missing original, or an oversized one nothing names, keeps its reserved
-  // row as a placeholder: known snapshot facts only, no avatar or link.
   if ((result && "missing" in result) || (reserves && !known && oversized)) {
     return reserves ? { state: "unavailable", name: known } : NO_REPLY_LINE;
   }
-  // A source without sender provenance keeps its neutral label in a 1:1 thread;
-  // shared, only its snapshot can name it. A shared sender with an id but no
-  // name keeps the snapshot's name before its raw id, never the viewer fallback.
   const sender = preview?.sender;
   const label = preview?.senderLabel || formatSenderLabel(sender) || "";
   const idOnly =
@@ -104,13 +86,11 @@ function resolveTarget(
           : idOnly
             ? known || formatSenderLabel(sender)
             : label) || "";
-  // A 1:1 turn answering its own prompt adds nothing, even with the prompt paged out.
   const ownPrompt =
     context &&
     !context.replyShared &&
     ((context.replyTurnSource && persistedMessageEntryId(context.replyTurnSource.message) === id) ||
       (context.runId && preview?.turnRunId === context.runId) ||
-      // Without the turn's prompt, an original with no author or run may be that prompt.
       (!context.replyTurnSource && preview && !preview.sender && !preview.turnRunId));
   if (name && !ownPrompt) {
     return {
@@ -130,7 +110,6 @@ function resolveTarget(
   };
 }
 
-/** A message's own target: a participant's reply, or your own inside its bubble. */
 export function resolveMessageReplyLine(
   message: NormalizedMessage,
   lookup: ReplyPreviewLookup | undefined,
@@ -138,7 +117,6 @@ export function resolveMessageReplyLine(
   shared: boolean | undefined,
 ): ReplyLine {
   const target = message.replyTarget;
-  // A bare reply_to_current names no origin outside its turn context.
   if (target?.kind !== "id") {
     return NO_REPLY_LINE;
   }
@@ -155,10 +133,6 @@ export function resolveMessageReplyLine(
   return line;
 }
 
-/**
- * An assistant group's line. Only the group's own messages carry the target (a
- * frame passes its final answer's group); `replyMessages` lends their snapshots.
- */
 export function resolveGroupReplyLine(
   group: ReplyContext &
     Pick<
@@ -178,7 +152,6 @@ export function resolveGroupReplyLine(
       .map(({ message }) => normalizeMessage(message))
       .filter(({ replyTarget }) => replyTarget?.kind === "id" && replyTarget.id === explicit.id)
       .map(({ replyPreview }) => replyPreview);
-    // Prefer a snapshot that names its sender: the name alone paints the line.
     const snapshot =
       previews.find((preview) => preview?.text && preview.senderLabel) ??
       previews.find((preview) => preview?.senderLabel) ??
@@ -186,8 +159,6 @@ export function resolveGroupReplyLine(
     return resolveTarget(explicit.id, snapshot, lookup, group);
   }
   if (targets.some((target) => target?.kind === "current")) {
-    // reply_to_current resolves only through the prompt that started this run,
-    // never the latest prompt; in 1:1 its own turn's prompt adds nothing.
     const source = group.replyCurrentSource;
     const sender = source && normalizeMessage(source.message).sender;
     return source &&
@@ -196,7 +167,6 @@ export function resolveGroupReplyLine(
       ? resolveSource(source.message, sender, lookup, group.replyPreviousMessageId)
       : NO_REPLY_LINE;
   }
-  // Automatic attribution: several people share this thread.
   return group.replyToSender
     ? resolveSource(
         group.replyToMessage?.message,

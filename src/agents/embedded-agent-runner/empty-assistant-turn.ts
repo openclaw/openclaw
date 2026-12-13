@@ -7,8 +7,6 @@ type EmptyAssistantTurnLike = {
   usage?: unknown;
 };
 
-// Upstream agent runtimes should normalize Anthropic zero-token empty `stop`
-// turns before OpenClaw sees them.
 function hasZeroTokenUsageSnapshot(usage: unknown): boolean {
   const fields = asOptionalObjectRecord(usage);
   if (!fields) {

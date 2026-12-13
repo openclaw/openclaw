@@ -1,4 +1,3 @@
-// Install transport fixtures before publication owners enter the module cache.
 // oxfmt-ignore
 import { installGitHubPublicationTestHarness } from "./github-publication.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -18,7 +17,7 @@ import {
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
 } from "./github-publication-failure.js";
-import { restoreGitHubPublicationRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createRequesterPublicationFixture,
@@ -87,7 +86,6 @@ it("refuses unattested membership and member-attributed System publication snaps
 });
 
 it("keeps stored requester records from before participation byte-identical", () => {
-  // The 2026.11.8 encoder wrote only version/actor/scopes/grant; main later added origin.
   for (const stored of [
     '{"version":1,"actor":{"kind":"operator","profileId":"profile"},"scopes":["operator.write"],"grant":null}',
     '{"version":1,"actor":{"kind":"system"},"scopes":[],"grant":null}',
@@ -150,11 +148,10 @@ describe("member publication authority", () => {
       };
       const json = encodeGitHubPublicationRequester(acceptedSnapshot);
       expect(decodeGitHubPublicationRequester(json)).toEqual(acceptedSnapshot);
-      const restored = await restoreGitHubPublicationRequester(
-        json,
-        f.guestSource.session,
-        f.guestSource.context.getCommittedRuntimeConfig,
-      );
+      const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      });
       onTestFinished(restored.release);
       const claim = await holdWorkerTurn(f);
       const accepted = await f.coordinator.requestForSessionV2(
@@ -169,7 +166,7 @@ describe("member publication authority", () => {
       ).toMatchObject({ requestId: accepted.requestId });
       expect(f.readRequester(accepted.requestId)).toEqual(acceptedSnapshot);
       captured.release();
-      expect(restored.assertCurrent).not.toThrow();
+      expect(restored.requester.assertCurrent).not.toThrow();
       if (change === "removed") {
         setOpenClawIdTunnelPrincipalLookup(() => undefined);
       } else if (change !== "allowed") {
@@ -183,13 +180,12 @@ describe("member publication authority", () => {
         setRuntimeConfigSnapshot(next);
       }
       if (change !== "allowed") {
-        expect(restored.assertCurrent).not.toThrow();
+        expect(restored.requester.assertCurrent).not.toThrow();
         await expect(
-          restoreGitHubPublicationRequester(
-            json,
-            f.guestSource.session,
-            f.guestSource.context.getCommittedRuntimeConfig,
-          ),
+          admitGitHubPublicationRequester(f.guestSource.session, {
+            stored: json,
+            getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+          }),
         ).rejects.toThrow(
           change === "policy required"
             ? GatewayOperatorAccessUnavailableError
@@ -242,11 +238,10 @@ describe("member publication authority", () => {
         scopes: ["operator.admin"],
         grant: null,
       });
-      const restored = await restoreGitHubPublicationRequester(
-        json,
-        f.guestSource.session,
-        f.guestSource.context.getCommittedRuntimeConfig,
-      );
+      const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      });
       onTestFinished(restored.release);
       const claim = await holdWorkerTurn(f);
       const accepted = await f.coordinator.requestForSessionV2(
@@ -260,26 +255,23 @@ describe("member publication authority", () => {
         });
         await mergeCanonicalUserProfiles(linked.id, f.guestProfile);
         if (change === "member") {
-          // The canonical identity remains OCID-bound even with remote access off.
           setOpenClawIdTunnelPrincipalLookup(undefined);
         }
-        const knownNonmember = await restoreGitHubPublicationRequester(
-          currentJson,
-          f.guestSource.session,
-          f.guestSource.context.getCommittedRuntimeConfig,
-        );
+        const knownNonmember = await admitGitHubPublicationRequester(f.guestSource.session, {
+          stored: currentJson,
+          getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+        });
         onTestFinished(knownNonmember.release);
-        expect(knownNonmember.assertCurrent).not.toThrow();
-        expect(restored.assertCurrent).not.toThrow();
+        expect(knownNonmember.requester.assertCurrent).not.toThrow();
+        expect(restored.requester.assertCurrent).not.toThrow();
         await expect(
-          restoreGitHubPublicationRequester(
-            json,
-            f.guestSource.session,
-            f.guestSource.context.getCommittedRuntimeConfig,
-          ),
+          admitGitHubPublicationRequester(f.guestSource.session, {
+            stored: json,
+            getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+          }),
         ).rejects.toThrow(GitHubPublicationRequesterUnavailableError);
       } else {
-        expect(restored.assertCurrent).not.toThrow();
+        expect(restored.requester.assertCurrent).not.toThrow();
         expect(
           await f.coordinator.requestForSessionV2(
             f.request("historical-publication", captured.requester),
@@ -328,14 +320,13 @@ describe("member publication authority", () => {
       });
       const json = encodeGitHubPublicationRequester(captured.requester.snapshot);
       expect(decodeGitHubPublicationRequester(json)).toEqual(captured.requester.snapshot);
-      const restored = await restoreGitHubPublicationRequester(
-        json,
-        f.guestSource.session,
-        f.guestSource.context.getCommittedRuntimeConfig,
-      );
+      const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      });
       onTestFinished(restored.release);
       expect(captured.requester.assertCurrent).not.toThrow();
-      expect(restored.assertCurrent).not.toThrow();
+      expect(restored.requester.assertCurrent).not.toThrow();
       const claim = await holdWorkerTurn(f);
       const accepted = await f.coordinator.requestForSessionV2(
         f.request("recorded-source-publication", captured.requester),
@@ -370,13 +361,12 @@ describe("member publication authority", () => {
     });
     expect(captured.requester.snapshot.grant).toBeNull();
     expect(captured.requester.assertCurrent).not.toThrow();
-    const restored = await restoreGitHubPublicationRequester(
-      encodeGitHubPublicationRequester(captured.requester.snapshot),
-      f.guestSource.session,
-      f.guestSource.context.getCommittedRuntimeConfig,
-    );
+    const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+      stored: encodeGitHubPublicationRequester(captured.requester.snapshot),
+      getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+    });
     onTestFinished(restored.release);
-    expect(restored.assertCurrent).not.toThrow();
+    expect(restored.requester.assertCurrent).not.toThrow();
   });
   it("waits for membership hydration rather than permanently revoking a valid requester", async () => {
     const f = await createRequesterPublicationFixture(checkpoint, "repository");
@@ -401,19 +391,17 @@ describe("member publication authority", () => {
       },
     );
     await expect(
-      restoreGitHubPublicationRequester(
-        json,
-        f.guestSource.session,
-        f.guestSource.context.getCommittedRuntimeConfig,
-      ),
+      admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      }),
     ).rejects.toBeInstanceOf(GitHubPublicationRecoveryPendingError);
     unavailable = false;
-    const restored = await restoreGitHubPublicationRequester(
-      json,
-      f.guestSource.session,
-      f.guestSource.context.getCommittedRuntimeConfig,
-    );
+    const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+      stored: json,
+      getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+    });
     onTestFinished(restored.release);
-    expect(restored.assertCurrent).not.toThrow();
+    expect(restored.requester.assertCurrent).not.toThrow();
   });
 });

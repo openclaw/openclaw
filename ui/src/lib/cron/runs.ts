@@ -42,11 +42,7 @@ type CronRunsRequestIdentity = {
   queued?: Deferred<CronRunsLoadStatus>;
 };
 
-// The selected state owns overview, per-job, filtered, and paginated requests.
-// Mutation completions refresh this view without supplying another job identity.
-// Only its latest exact request may replace the history, error, or load state.
 const activeCronRunsRequests = new WeakMap<CronState, CronRunsRequestIdentity>();
-// Rows and failures belong to the query even after its request settles.
 const cronRunsViews = new WeakMap<CronState, CronRunsRequestIdentity>();
 
 function byRunTimestamp(direction: CronSortDir) {
@@ -56,7 +52,6 @@ function byRunTimestamp(direction: CronSortDir) {
 
 export function getCronRunsForDisplay(state: CronState): CronRunLogEntry[] {
   const view = cronRunsViews.get(state);
-  // If the new read can't start, keep the retained rows in the reader's chosen order.
   return view && view.sortDir !== state.cronRunsSortDir
     ? state.cronRuns.toSorted(byRunTimestamp(state.cronRunsSortDir))
     : state.cronRuns;
@@ -150,7 +145,6 @@ export async function loadCronRuns(
     active.jobId === (scope === "job" ? activeJobId : null) &&
     ownsCronRunsRequest(state, active)
   ) {
-    // Events invalidate one compatible read, never an explicit filter or mutation.
     return (active.queued ??= createDeferredCore<CronRunsLoadStatus>()).promise;
   }
   const request: CronRunsRequestIdentity = {
@@ -168,7 +162,6 @@ export async function loadCronRuns(
     append,
   };
   activeCronRunsRequests.set(state, request);
-  // Retained rows cannot authorize an append until their replacement page arrives.
   if (!append) {
     state.cronRunsHasMore = false;
     state.cronRunsNextOffset = null;
@@ -177,7 +170,6 @@ export async function loadCronRuns(
   try {
     const res = await client.request<CronRunsResult>("cron.runs", {
       view: "summary",
-      // An exact job owns its history; the overview's agent filter may select another owner.
       ...(request.scope === "all" && request.agentId ? { agentId: request.agentId } : {}),
       scope: request.scope,
       id: request.jobId ?? undefined,
@@ -199,7 +191,6 @@ export async function loadCronRuns(
       const first = res.entries[0];
       const combined = state.cronRuns.concat(res.entries);
       const compare = byRunTimestamp(request.sortDir);
-      // Gateway pages are ordered, but a completion between offset reads can move the boundary.
       state.cronRuns =
         last && first && compare(last, first) > 0 ? combined.toSorted(compare) : combined;
     } else {
@@ -216,7 +207,6 @@ export async function loadCronRuns(
     cronRunsViews.set(state, request);
     let reason: CronRunsFailure["reason"] = append ? "more" : "load";
     if (readCronJobNotFoundError(err)) {
-      // The Gateway uses this for both missing and no-longer-visible automations.
       reason = "automationUnavailable";
     } else if (isMissingOperatorReadScopeError(err)) {
       reason = "readAccess";
@@ -245,8 +235,6 @@ export async function loadCronRuns(
         state.cronRunsLoadingMore = false;
       }
     }
-    // Publish successful progress even when dirty. The tail belongs to queued
-    // callers, so sustained events cannot hold the original mutation open.
     request.queued?.resolve(reload ? loadCronRuns(state, opts) : "skipped");
   }
 }

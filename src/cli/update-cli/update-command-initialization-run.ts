@@ -62,7 +62,6 @@ import { resolveUpdateCommandTarget } from "./update-command-target.js";
 import { withUpdateCommandTerminalResult } from "./update-command-terminal.js";
 import { prepareUpdateCommandFailureTriage } from "./update-command-triage.js";
 
-/** A fresh profile must be initialized by an identified, schema-declaring target. */
 async function resolveFreshUpdateMetadata(target: {
   targetVersion: string | null;
   packageTargetSchemaVersions?: OpenClawSchemaVersions;
@@ -92,7 +91,6 @@ export async function initializeAndRunUpdate(
   },
   executorOptions?: UpdateCommandExecutorOptions,
 ): Promise<void> {
-  // Repair uses the invoking operator, even when run registration enters the service environment.
   const operatorEnv = resolveServiceRefreshEnv(process.env, invocationCwd);
   const targetEnv = resolveUpdateTargetEnv({ baseEnv: env, nodeRunner: process.execPath });
   const runId = env.OPENCLAW_UPDATE_RUN_ID?.trim() || randomUUID();
@@ -108,8 +106,6 @@ export async function initializeAndRunUpdate(
             async (originalExecutor) => {
               const executor: UpdateCommandExecutor = {
                 enter: (...args) => {
-                  // enter can acquire ownership before failing. Once attempted, an
-                  // unregistered refusal cannot borrow shared state after settlement.
                   admissionAttempted = true;
                   return originalExecutor.enter(...args);
                 },
@@ -147,8 +143,6 @@ export async function initializeAndRunUpdate(
               const candidateAdmissionEnabled =
                 selectedTarget?.updateInstallKind === "package" &&
                 usesCandidateUpdateAdmission(opts, prepared.installKind);
-              // Candidate execution stays in the selected profile; only installed union checks
-              // can need a separate caller projection.
               const callerLegacyConfigPlan =
                 !policy.malformedConfig &&
                 selectedTarget &&
@@ -166,7 +160,6 @@ export async function initializeAndRunUpdate(
               let registeredRun: NonNullable<UpdateCommandOptions["run"]> | undefined;
               let captureStepRecorded = false;
               let captureWarningsRecorded = 0;
-              // Capture steps join the run when it exists; a later capture adds its own.
               const recordCaptureSteps = () => {
                 const run = registeredRun;
                 if (!run) {
@@ -221,14 +214,7 @@ export async function initializeAndRunUpdate(
                   }
                   registeredRun = run;
                   if (policy.captureOriginal) {
-                    // The execution owner calls this at its first state change: Gateway
-                    // handoff, activation, or Doctor. Refusals and no-op runs copy nothing.
                     run.captureOriginal = async () => {
-                      // The copy has its own step bound. It spends neither the operator's
-                      // --timeout budget nor the executor's activation clock, as before it
-                      // became lazy.
-                      // A lazy copy can follow this run's own prepared package activation;
-                      // the held executor fence, not package admission, proves ownership.
                       const capture = () => captureOriginal({ ownedActivation: true });
                       const outsideActivation = () =>
                         executor.exclude ? executor.exclude(capture) : capture();
@@ -260,7 +246,6 @@ export async function initializeAndRunUpdate(
                 );
               }
               let originalCaptureAttempted = false;
-              // A direct update confirms a downgrade before admission, whether or not it copies.
               const confirmDowngrade = async () => {
                 if (
                   !policy.captureOriginal ||
@@ -279,8 +264,6 @@ export async function initializeAndRunUpdate(
               const runAdmitted = async () => {
                 await confirmDowngrade();
                 if (policy.needsInitialization) {
-                  // No state database yet: the copy is cheap and records that absence
-                  // before this run's history creates one.
                   await captureOriginal();
                 }
                 await runInitialized(initialization);
@@ -333,8 +316,6 @@ export async function initializeAndRunUpdate(
                   if (hasCommandProcessCleanupError(error)) {
                     throw error;
                   }
-                  // Capture is best effort. Lead with continuation guidance because the
-                  // warning is length-bounded and the nested cause can be long.
                   const space = findUpdateCaptureSpaceError(error)?.capacity;
                   warn(
                     space
@@ -504,7 +485,6 @@ export async function initializeAndRunUpdate(
                 if (schemas.state >= OPENCLAW_STATE_SCHEMA_VERSION) {
                   return await runAdmitted();
                 }
-                // Initialization below writes state before execution starts.
                 await captureOriginal();
                 const fence = await executor.enter(target.root, {
                   preflight: true,
@@ -609,11 +589,8 @@ export async function initializeAndRunUpdate(
     if (!handleFailure) {
       return await reportUnreportedUpdateAdmissionOutcome(error, { detached: admissionAttempted });
     }
-    // The admitted run's prepared handler outlives both staged cleanup and the
-    // executor, so no failure is reported while either mutation owner remains live.
     await handleFailure(error);
   } finally {
-    // Terminal publication must flush the last committed phases before observation ends.
     disposePresentation?.();
   }
 }

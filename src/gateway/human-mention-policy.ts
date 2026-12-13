@@ -88,7 +88,6 @@ type PreparedMentionContext = {
   release: () => void;
 };
 
-/** UI labels are text, never identity or an email-address fallback. */
 export function humanMentionDisplayLabel(label: string | undefined, profileId: string): string {
   const text = label
     ?.replace(/[\p{Cc}\p{Cf}]/gu, " ")
@@ -141,7 +140,6 @@ export function createHumanMentionPolicy(params: {
     let profile = displays.get(profileId);
     if (!profile) {
       profile = resolveCurrentUserProfileDisplay(profileId);
-      // Catalog hydration does not advance the profile revision; retry unresolved reads.
       if (profile.kind === "resolved") {
         pruneMapToMaxSize(displays, MAX_DIRECTORY_PROFILES - 1);
         displays.set(profileId, profile);
@@ -192,9 +190,7 @@ export function createHumanMentionPolicy(params: {
     const admin =
       client.connect.scopes?.includes(ADMIN_SCOPE) &&
       (!policy || policy.scopes.includes(ADMIN_SCOPE));
-    // Keep connection authority even when its linked profile has broader local access.
     readerClient.connect.scopes = admin ? [ADMIN_SCOPE] : [SESSION_READ_SCOPE];
-    // The reader lives for one synchronous projection, never across an await.
     const { entryFilter } = prepareSessionSharing({ cfg, client: readerClient });
     return ok({
       profile,
@@ -217,7 +213,6 @@ export function createHumanMentionPolicy(params: {
     canInvite = false,
   ): MentionProfile | undefined {
     const profile = readProfile(profileId);
-    // Administrator read access does not make incognito sessions eligible for mentions.
     if (!profile || target.entry.incognito === true || isIncognitoSessionKey(target.sessionKey)) {
       return undefined;
     }
@@ -486,8 +481,6 @@ export function createHumanMentionPolicy(params: {
       if (!sender || !requesterId || readProfile(requesterId)?.profileId !== sender.profileId) {
         return new Set();
       }
-      // Recovery retains the authenticated sender, not the original socket.
-      // Delivery uses current connections without borrowing invitation authority.
       const cfg = params.getRuntimeConfig();
       return new Set(
         [...params.getClients()].flatMap((connected) => {
@@ -529,7 +522,6 @@ export function createHumanMentionPolicy(params: {
       if (!directory) {
         throw new Error("The mention directory has not been prepared.");
       }
-      // Keystrokes reuse one bounded eligible roster; identity/session/role changes replace it.
       const key = JSON.stringify([
         profileVersion,
         target,
@@ -612,7 +604,6 @@ export function createHumanMentionPolicy(params: {
           online: online.has(candidate.profileId),
           inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
         };
-        // Older clients validate a closed shape; only clients that advertise the cap get the field.
         if (showsInvitePending && candidate.invitePending) {
           user.invitePending = true;
         }
@@ -626,7 +617,6 @@ export function createHumanMentionPolicy(params: {
           record.contributionCount > 0 &&
           record.lastPromptedAt !== null
         ) {
-          // Profile merges retain historical contribution IDs; combine their latest sent times.
           const profileId = readProfile(record.identity.id)?.profileId;
           if (profileId) {
             speakers.set(
@@ -636,8 +626,6 @@ export function createHumanMentionPolicy(params: {
           }
         }
       }
-      // Rank before truncation: a current-chat speaker must not be lost to global names.
-      // Silent members follow speakers; presence and names remain the stable fallback.
       projected.sort(
         (left, right) =>
           Number(speakers.has(right.profileId)) - Number(speakers.has(left.profileId)) ||

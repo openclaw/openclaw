@@ -1,7 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatInputDraft, HumanMention } from "../../lib/chat/chat-types.ts";
 import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
-import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { readHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 
 const CHAT_INPUT_HISTORY_LIMIT = 100;
@@ -11,10 +11,12 @@ type ChatLocalInputHistoryEntry = {
   ts: number;
 };
 
-type ChatInputDraft = {
-  chatMessage: string;
-  chatMentions?: readonly HumanMention[];
-};
+export function captureChatInputDraft(
+  chatMessage: string,
+  chatMentions?: readonly HumanMention[],
+): ChatInputDraft {
+  return { chatMessage, chatMentions: readHumanMentions(chatMessage, chatMentions) };
+}
 
 type ChatInputRecall = {
   sessionKey: string;
@@ -84,10 +86,8 @@ export function handleChatDraftChange(
 }
 
 function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall["items"] {
-  // Snapshot once per navigation round so incoming chat events don't shift arrow-key traversal order.
   const messages = state.chatMessages;
   const localEntries = state.chatLocalInputHistoryBySession[state.sessionKey] ?? [];
-  // Assistant/tool activity must not evict the user inputs it answered.
   const candidates: Array<{ input: ChatInputRecall["items"][number]; ts: number }> =
     localEntries.map(({ text, ts }) => ({ input: text, ts }));
   let transcriptInputs = 0;
@@ -115,7 +115,6 @@ function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall[
   }
 
   candidates.sort((a, b) => b.ts - a.ts);
-  // Recalled drafts use textarea line endings, so reading the field back is not an edit.
   return [
     ...new Set(
       candidates.map(({ input }) =>
@@ -133,8 +132,6 @@ export function handleChatInputHistoryKey(
     onError: () => void;
   },
 ): boolean | Promise<boolean> {
-  // Programmatic draft updates can bypass handleChatDraftChange(); if the current
-  // draft no longer matches the active recalled item, drop back to editing mode.
   const recall = activeChatInputRecall(state);
   state.chatInputRecall = recall;
   if (
@@ -163,7 +160,7 @@ export function handleChatInputHistoryKey(
     sessionId: state.currentSessionId,
     items: collectChatInputHistory(state),
     index: -1,
-    draft: { chatMessage: state.chatMessage, chatMentions: state.chatMentions },
+    draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
   };
   let index = round.index + (up ? 1 : -1);
   while (!state.connected && typeof round.items[index] === "object") {

@@ -37,7 +37,6 @@ vi.mock("./library.js", async (importOriginal) => ({
 }));
 async function runCli(args: string | string[]) {
   const program = new Command().enablePositionalOptions().exitOverride();
-  // The core `skills` parent's own options; the plugin adds `workshop` under it.
   const skills = program
     .command("skills")
     .option("--agent <id>", "Target agent workspace")

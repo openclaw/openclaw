@@ -27,7 +27,6 @@ const localOwnerScope = new AsyncLocalStorage<{
   holdsOfflineTarget?: (databasePath: string, configPath: string) => boolean;
 }>();
 
-/** Only the command holding offline custody can resolve accounts for this target. */
 export function holdsOfflineLocalState(methods: readonly string[]): boolean {
   const scope = localOwnerScope.getStore();
   if (!scope?.holdsOfflineTarget || !methods.includes(scope.method)) {
@@ -46,15 +45,9 @@ type LocalMutationScope = {
   config: OpenClawConfig;
   signal: AbortSignal;
   assertCurrent: () => void;
-  /** This invocation or its enclosing command still holds offline custody for this target. */
   localGatewayAbsent?: true;
 };
 
-/**
- * One request to the selected Gateway owner, on its own guarded connection. For methods
- * without an expected-owner parameter: the method's own guard (for example a config
- * baseHash) binds the effect, and owner identity is revalidated right before dispatch.
- */
 export type OwnerRequest = <R>(
   method: string,
   params: Record<string, unknown>,
@@ -72,11 +65,6 @@ class LocalStateOwnerError extends Error {
   }
 }
 
-/**
- * Detached work a one-shot command admitted (subagent completion, announcements) writes through
- * the command's databases; every owner that closes them lets that work finish unless the user
- * interrupts.
- */
 export async function waitForLocalBackgroundWork(signal: AbortSignal | undefined): Promise<void> {
   await waitForGatewayRootWorkIdle({
     signal,
@@ -85,45 +73,33 @@ export async function waitForLocalBackgroundWork(signal: AbortSignal | undefined
         `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
       ),
   });
-  // That work (a subagent completion wake) can reopen session MCP clients after its run
-  // retired them; their sockets would keep this one-shot process alive.
   const { peekSessionMcpRuntimeManager } =
     await import("../agents/agent-bundle-mcp-manager-cleanup.js");
   await peekSessionMcpRuntimeManager()?.disposeAll();
 }
 
-/** Select one owner before domain admission and retain offline custody through resource settlement. */
 export async function runWithLocalStateOwner<T>(params: {
   method: string;
-  /** Lazy input is collected only for Gateway dispatch, never for the local path. */
   params: Record<string, unknown> | ((signal: AbortSignal) => Promise<Record<string, unknown>>);
   target: string;
   recoveryCommand?: string;
-  /** Caller-owned guidance for commands that cannot route to a running owner. */
   onlineAlternative?: string;
-  /** Internal manifest-bound recovery; never routed to or borrowed from a running owner. */
   databasePortRecovery?: DatabasePortRecoveryIntent;
-  /** Engine transitions retire native handles while retaining exclusive schema custody. */
   databasePortMaintenance?: true;
-  /** Resolve configured engines only after offline custody, before runtime config can write state. */
   databaseEngine?: "configured";
-  /** Bounded config repairs keep offline custody while leaving every database untouched. */
   databaseAccess?: "none";
   requiredCapabilities?: readonly string[];
   scopes?: readonly OperatorScope[];
-  /** Null keeps the connection deadline without limiting the entire admitted operation. */
   timeoutMs?: number | null;
   expectFinal?: boolean;
   requireLocalBackendSharedAuth?: boolean;
   onGatewayResponse?: (request: GatewayRequestFunction, signal: AbortSignal) => Promise<void>;
   onGatewaySignalAbort?: (request: GatewayRequestFunction) => Promise<void>;
-  /** Local inspection must stay read-only and must not load mutation-capable runtime config. */
   onForeignOwner?:
     | "refuse"
     | ((scope: Omit<LocalMutationScope, "config"> & { requestOwner: OwnerRequest }) => Promise<T>);
   assertTargetCurrent?: () => void;
   runLocal: (scope: LocalMutationScope) => Promise<T>;
-  /** Interrupts the wait for detached work before databases close (Ctrl-C). */
   signal?: AbortSignal;
 }): Promise<T> {
   const parent = localOwnerScope.getStore();
@@ -206,8 +182,6 @@ export async function runWithLocalStateOwner<T>(params: {
     const { loadConfig } = await import("../config/config.js");
     assertCurrent();
     let config: OpenClawConfig | undefined;
-    // A process may host other owners. Only the command holding this lock can vouch for
-    // its implicit Gateway target, and detached work must lose that proof when it returns.
     let active = true;
     const holdsOfflineTarget = acquiredOffline
       ? (selectedDatabasePath: string, selectedConfigPath: string) => {
@@ -229,7 +203,6 @@ export async function runWithLocalStateOwner<T>(params: {
       return await localOwnerScope.run(scope, () =>
         params.runLocal({
           env,
-          // Loading config can write state. Config-free owners must reach their own admission first.
           get config() {
             assertCurrent();
             config ??= loadConfig();
@@ -266,7 +239,6 @@ export async function runWithLocalStateOwner<T>(params: {
       let dispatched = false;
       try {
         assertTargetCurrent();
-        // The transport owns reduced connection config; full runtime loading can write state.
         return await callGateway<R>({
           method: gatewayMethod,
           configPath: paths.configPath,
@@ -324,7 +296,6 @@ export async function runWithLocalStateOwner<T>(params: {
             if (!current || current.ownerId !== owner.ownerId || current.pid !== owner.pid) {
               refuse(new Error("Gateway owner changed before dispatch"));
             }
-            // From this point a failure may follow an accepted effect. Never replay it.
             dispatched = true;
           },
         });
@@ -388,7 +359,6 @@ export async function runWithLocalStateOwner<T>(params: {
     }
     let lock;
     try {
-      // A losing acquisition has not entered the domain or opened a writable database.
       lock = await acquireGatewayLock({
         env,
         role: params.databasePortMaintenance ? "sqlite-maintenance" : "agent-embedded",
@@ -459,7 +429,6 @@ export async function runWithLocalStateOwner<T>(params: {
     const runOwned = async () => {
       if (params.databaseAccess !== "none") {
         try {
-          // The configured engine may only now be in scope; take its PostgreSQL custody first.
           await lock.acquireConfiguredPostgresOwner?.();
         } catch (error) {
           await lock.release();
@@ -486,14 +455,11 @@ export async function runWithLocalStateOwner<T>(params: {
       } finally {
         uncertainCleanup ||= cleanup.outcome === "uncertain";
         if (resources) {
-          // The CLI signal gate aborts `controller`; `agent --local` owns SIGINT through its bridge.
           await waitForLocalBackgroundWork(
             params.signal ? AbortSignal.any([controller.signal, params.signal]) : controller.signal,
           );
         }
-        // Failed cleanup keeps physical custody; release cannot race accepted worker/native work.
         await resources?.close();
-        // Stop lending this owner, but keep physical custody until uncertain children exit.
         const retained = uncertainCleanup ? tryBorrowGatewayStateOwner(databasePath) : undefined;
         await lock.release();
         retained?.assertCurrent();

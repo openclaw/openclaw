@@ -287,7 +287,6 @@ describe("automation invocation tools", () => {
     const whole = await read({});
     expect(whole.nextRead).toBeUndefined();
     expect(whole.scratch.content).toBe(content);
-    // If only the length field overflows, prefer a verifiable page to an unmarked full reply.
     maxBytes = Buffer.byteLength(JSON.stringify(snapshot));
     expect(await read({})).toMatchObject({
       totalChars: content.length,
@@ -372,7 +371,6 @@ describe("automation invocation tools", () => {
       "dispatch",
     );
     const call = await dispatch.execute("dispatched", { id: tool.name, args: first });
-    // A quote-heavy snapshot that fits a direct call is not paged again for dispatch.
     expect(call.content).toEqual(direct.content);
   });
 

@@ -3,7 +3,6 @@ const COMMAND_SENDER_AUTHORITY = Symbol("openclaw.commandSenderAuthority");
 type CommandSenderAuthority = () => string | undefined;
 type CommandSenderContext = { [COMMAND_SENDER_AUTHORITY]?: CommandSenderAuthority };
 
-/** Keep the live authority owner through internal context and client copies. */
 export function withCommandSenderAuthority<T extends object>(
   context: T,
   authority: CommandSenderAuthority | undefined,

@@ -9,7 +9,6 @@ type LiveProviderModelConfig =
     }
   | undefined;
 
-/** Redacts live API keys without retaining credential-derived text in test output. */
 export function redactLiveApiKey(value: string | undefined): string {
   const trimmed = value?.trim();
   if (!trimmed) {
@@ -18,7 +17,6 @@ export function redactLiveApiKey(value: string | undefined): string {
   return "<redacted>";
 }
 
-/** Parses comma-separated live-test filters; null means "all". */
 export function parseLiveCsvFilter(
   raw?: string,
   options: { lowercase?: boolean } = {},
@@ -36,7 +34,6 @@ export function parseLiveCsvFilter(
   return values.length > 0 ? new Set(values) : null;
 }
 
-/** Parses provider/model refs keyed by normalized provider id. */
 export function parseProviderModelMap(raw?: string): Map<string, string> {
   return parseProviderModelRefs(raw?.split(",") ?? []);
 }
@@ -61,7 +58,6 @@ function parseProviderModelRefs(refs: readonly (string | undefined)[]): Map<stri
   return entries;
 }
 
-/** Collects primary/fallback provider model refs from live-test config. */
 export function resolveConfiguredLiveProviderModels(
   configured: LiveProviderModelConfig,
 ): Map<string, string> {
@@ -72,7 +68,6 @@ export function resolveConfiguredLiveProviderModels(
   );
 }
 
-/** Returns an empty auth store only when live env keys may be used directly. */
 export function resolveLiveAuthStore(params: {
   requireProfileKeys: boolean;
   hasLiveKeys: boolean;

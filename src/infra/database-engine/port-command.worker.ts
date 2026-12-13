@@ -45,7 +45,6 @@ export type DatabasePortTask =
   | ({ operation: "analyze" } & Common)
   | ({ operation: "inspect"; to: "sqlite" | "postgres" } & Common)
   | { operation: "preflight"; config: OpenClawConfig; probe: boolean; namespace?: string }
-  // Migration and staging consume an exclusively owned private SQLite image.
   | { operation: "migrate"; sourcePath: string; config?: OpenClawConfig }
   | ({
       operation: "stage";
@@ -87,7 +86,6 @@ export class DatabasePortError extends Error {}
 function refuse(fact: string): never {
   throw new DatabasePortDataError(fact);
 }
-// Recorded proofs from builds before typed row digests are checked with their own digest.
 function recordedLegacyDigest(task: DatabasePortTask) {
   const recorded =
     task.operation === "verify"
@@ -118,14 +116,11 @@ async function inspectSqliteImage(
     migrationRequired: false,
     pendingColumns: {},
   };
-  // Port preparation fills first-use objects that the live store may omit.
   const migrationRequired =
     schemaMigrationRequired ||
     pendingTables.length > 0 ||
     Object.values(pendingColumns).some((columns) => columns.length > 0);
   if (allowMigration && migrationRequired) {
-    // Historical repairs use family admission; current first-use repairs still
-    // need the port's complete layout before preparing a private copy.
     const admitted =
       !schemaMigrationRequired || !descriptor.migrateSqliteSource
         ? inspectSqlitePortSchema(db, descriptor, pendingColumns, pendingTables)
@@ -213,13 +208,11 @@ async function stage(
   >,
 ): Promise<{ verification: PortVerification; plannerStatistics?: PostgresPlannerStatistics }> {
   const { migrationRequired, verification } = source;
-  // A legacy recorded source proof keeps this staging, and its receipt, on the legacy digest.
   const legacyDigest = !verification?.digest;
   let plannerStatistics: PostgresPlannerStatistics | undefined;
   if (migrationRequired || !verification) {
     refuse("observed unmigrated private source; required migrate phase before staging");
   }
-  // Fresh and resumed staging share one admission tail; copy equality alone is not admission.
   const admit = async () => {
     assertCurrent();
     await descriptor.admit?.(
@@ -272,11 +265,9 @@ async function stage(
       () => false,
     );
     if (verified) {
-      // Outside the rebuild path: an admission refusal keeps the verified target.
       await admit();
       return { verification };
     }
-    // Only unverified private staging is rebuilt; occupied namespaces are checked below.
     for (const suffix of ["", "-wal", "-shm", "-journal"]) {
       assertCurrent();
       await fs.rm(task.targetPath + suffix, { force: true });
@@ -319,7 +310,6 @@ async function stage(
       if (error instanceof DatabasePortDataError) {
         throw error;
       }
-      // COMMIT may have succeeded despite a lost reply; the fresh connection below decides.
       await withDatabasePortConnection(task.config, async (db) =>
         compare(await inspectPostgres(db, descriptor, task, true, legacyDigest), verification),
       );
@@ -412,7 +402,6 @@ export async function executeDatabasePortTask(
   }
   const { loadDatabasePortDescriptor } = await import("./port-provider-descriptor.js");
   const source = await (async () => {
-    // Published sources still need process isolation; private phase inputs already have it.
     const prepared =
       task.operation === "migrate" || task.operation === "stage"
         ? undefined
@@ -487,13 +476,11 @@ export function runDatabasePortTask<T extends DatabasePortTask>(
   task: T,
   scope: Scope,
 ): Promise<ReplyMap[T["operation"]]>;
-/** Joins the one-shot native worker before the caller may publish any active pathname. */
 export async function runDatabasePortTask(
   task: DatabasePortTask,
   scope: Scope,
 ): Promise<DatabasePortReply> {
   scope.assertCurrent();
-  // Target schema admission needs PostgreSQL while the caller still selects SQLite.
   if (task.operation === "stage" && task.to === "postgres") {
     getPostgresPool();
   }

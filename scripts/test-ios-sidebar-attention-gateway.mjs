@@ -1,8 +1,3 @@
-// Synthetic loopback Gateway for SidebarAttentionUITests. No provider or command execution.
-// Run: node scripts/test-ios-sidebar-attention-gateway.mjs
-// Forward these settings through xcodebuild's TEST_RUNNER_ environment prefix:
-// OPENCLAW_IOS_ATTENTION_FIXTURE_URL=http://127.0.0.1:19877
-// OPENCLAW_IOS_LIVE_SETUP_CODE={"url":"ws://127.0.0.1:19877","token":"synthetic-attention-token"}
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
@@ -11,6 +6,17 @@ const port = Number(process.env.OPENCLAW_IOS_ATTENTION_FIXTURE_PORT ?? 19877);
 const mainKey = "agent:main:main";
 const parentKey = "agent:main:attention-parent";
 const reviewKey = "agent:main:attention-review";
+const histories = {
+  [mainKey]: { sessionId: "synthetic-main-session", text: "Your research workspace is ready." },
+  [parentKey]: {
+    sessionId: "synthetic-attention-parent",
+    text: "The website refresh is ready for review.",
+  },
+  "agent:main:snooze-active": {
+    sessionId: "synthetic-snooze-active",
+    text: "Your planning notes are ready.",
+  },
+};
 const requests = [];
 let questions = [];
 let approvals = [];
@@ -192,7 +198,10 @@ function addParentQuestion() {
         questionId: "page",
         header: "Website",
         question: "Which page should we refresh first?",
-        options: [{ label: "Home page" }, { label: "About page" }],
+        options: [
+          { label: "Home page", description: "The first page visitors see" },
+          { label: "About page" },
+        ],
       },
     ],
     agentId: "main",
@@ -220,13 +229,12 @@ function settleApprovals(status, id) {
     });
   }
 }
-// A separate WebSocket client decides the same item through the RPC used by the phone.
 async function denyFromPeer(id) {
   const peer = new WebSocket(`ws://127.0.0.1:${port}`);
   try {
     const frame = async () =>
       JSON.parse(String((await once(peer, "message", { signal: AbortSignal.timeout(5000) }))[0]));
-    await frame(); // connect.challenge
+    await frame();
     for (const { method, params } of [
       { method: "connect", params: { role: "operator" } },
       { method: "approval.resolve", params: { id, kind: "system-agent", decision: "deny" } },
@@ -280,7 +288,6 @@ async function handleRequest(req, res) {
       for (const ws of wss.clients) {
         ws.close(1001, "Test account changed");
       }
-      // Do not let the UI test pass during the disconnected interval.
       try {
         await rediscovered;
       } catch {
@@ -460,6 +467,7 @@ wss.on("connection", (ws) => {
             },
             {
               key: parentKey,
+              sessionId: histories[parentKey].sessionId,
               displayName: "Website refresh",
               label: "Website refresh",
               category: "Research",
@@ -480,30 +488,24 @@ wss.on("connection", (ws) => {
           ],
         });
         break;
-      case "chat.history":
+      case "chat.history": {
+        const sessionKey = params.sessionKey ?? mainKey;
+        const history = Object.hasOwn(histories, sessionKey)
+          ? histories[sessionKey]
+          : histories[mainKey];
         reply({
-          sessionKey: params.sessionKey ?? mainKey,
-          sessionId:
-            params.sessionKey === "agent:main:snooze-active"
-              ? "synthetic-snooze-active"
-              : "synthetic-main-session",
+          sessionKey,
+          sessionId: history.sessionId,
           messages: [
             {
               role: "assistant",
-              content: [
-                {
-                  type: "text",
-                  text:
-                    params.sessionKey === "agent:main:snooze-active"
-                      ? "Your planning notes are ready."
-                      : "Your research workspace is ready.",
-                },
-              ],
+              content: [{ type: "text", text: history.text }],
               timestamp: created,
             },
           ],
         });
         break;
+      }
       case "question.list":
         reply({ questions: questions.filter((entry) => entry.status === "pending") });
         break;
@@ -521,12 +523,11 @@ wss.on("connection", (ws) => {
           question.answers = params.answers;
         }
         const result = {
-          id: question.id,
           status: question.status,
           ...(question.answers ? { answers: question.answers } : {}),
         };
         reply(result);
-        broadcast("question.resolved", result);
+        broadcast("question.resolved", { id: question.id, ...result });
         break;
       }
       case "approval.get":

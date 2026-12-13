@@ -23,7 +23,6 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 
 type Scope = SessionAccessScope & { agentId: string; sessionId: string };
 
-/** Capture live queue custody now; preserve it only after the session marker commits. */
 export async function captureSessionQueuedInputsForRestart(
   scope: SessionAccessScope & { agentId: string },
   sessions: readonly Pick<Scope, "sessionKey" | "sessionId">[],
@@ -138,8 +137,6 @@ async function readPendingInputRows(
     if (onRead) {
       const { captureSessionEntryNativeMutationWitness } =
         await import("./session-entry-read-ordered.js");
-      // Final consumers retain writer order through publication; reconciliation
-      // belongs to ordinary history reads and must not reacquire a writer here.
       return runOpenClawAgentWriteAdmission(
         databaseOptions,
         async (_identity, assertOwner) => {
@@ -201,7 +198,6 @@ export async function listSessionPendingInputs(
   };
 }
 
-/** Read all unconsumed durable queued inputs without current process custody. */
 export async function readSessionQueuedInputPage(scope: Scope, options: { before?: number } = {}) {
   return readPendingInputRows(scope, {
     ...options,
@@ -214,7 +210,6 @@ export async function readSessionQueuedInputPage(scope: Scope, options: { before
 export async function readSessionPendingInput(
   scope: Scope,
   id: string,
-  /** Consume current facts synchronously before their physical reader and writer order are released. */
   onRead?: (input: SessionPendingInput | undefined) => void,
 ): Promise<SessionPendingInput | undefined> {
   const row = (

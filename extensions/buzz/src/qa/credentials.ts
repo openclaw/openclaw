@@ -16,8 +16,6 @@ function isSafeBuzzQaRelayUrl(value: string): boolean {
 
 const buzzQaCredentialPayloadSchema = z
   .object({
-    // QA credentials may contain relay auth tags, so plaintext WebSockets must
-    // stay on loopback and never cross a network boundary.
     relayUrl: z.string().url().refine(isSafeBuzzQaRelayUrl),
     roomId: z.string().min(1),
     driverPrivateKey: z.string().min(1),
@@ -75,8 +73,6 @@ export async function readBuzzQaCredentialFile(params: {
   try {
     payload = JSON.parse(raw);
   } catch {
-    // JSON.parse errors may include source snippets, so never retain the
-    // secret-bearing parser error as a cause.
     throw new Error(`Buzz QA credential file ${resolvedPath} is not valid JSON.`);
   }
   return parseBuzzQaCredentialPayload(payload);

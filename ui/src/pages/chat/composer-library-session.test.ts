@@ -15,6 +15,10 @@ import { ComposerLibrarySession } from "./composer-library-session.ts";
 
 const read = buildSkillLibraryMock()[0];
 const sessionKey = "agent:main:alice";
+function libraryTarget(client: GatewayBrowserClient, connectionEpoch = 1, isCurrent = () => true) {
+  return { client, connectionEpoch, sessionKey, agentId: "main", isCurrent };
+}
+
 const list: SkillsLibraryListResult = {
   entries: [],
   profileId: "profile-bob",
@@ -57,13 +61,7 @@ describe("composer session library ownership", () => {
       .mockResolvedValue({ commands: [], models: [] });
     onTestFinished(() => request.mockRestore());
     const library = new ComposerLibrarySession(vi.fn());
-    library.synchronize({
-      client,
-      connectionEpoch: 1,
-      sessionKey,
-      agentId: "main",
-      isCurrent: () => true,
-    });
+    library.synchronize(libraryTarget(client));
     await library.load();
 
     const writing = library.activate(
@@ -86,7 +84,6 @@ describe("composer session library ownership", () => {
       expect(library.error).toBe("Selection could not be saved.");
       expect(request).toHaveBeenCalledTimes(2);
     } else {
-      // Another client can add a pin after this tab read its Library list.
       const remote = { ...sibling, skillId: "remote-skill", name: "remote_command" };
       const confirmed = [...after, remote];
       const selections = confirmed.map(({ skillId, name, revision, ownerProfileId }) => ({
@@ -125,13 +122,7 @@ describe("composer session library ownership", () => {
       const request = vi.spyOn(client, "request").mockImplementationOnce(async () => deferred);
       const library = new ComposerLibrarySession(vi.fn());
       let epoch = 1;
-      library.synchronize({
-        client,
-        connectionEpoch: 1,
-        sessionKey,
-        agentId: "main",
-        isCurrent: () => epoch === 1,
-      });
+      library.synchronize(libraryTarget(client, 1, () => epoch === 1));
       const pending =
         operation === "list"
           ? library.load()
@@ -139,13 +130,7 @@ describe("composer session library ownership", () => {
             ? library.openRead(read.entry.skillId, read.entry.revision)
             : library.activate("detach", read.entry.skillId);
       epoch = 2;
-      library.synchronize({
-        client,
-        connectionEpoch: 2,
-        sessionKey,
-        agentId: "main",
-        isCurrent: () => epoch === 2,
-      });
+      library.synchronize(libraryTarget(client, 2, () => epoch === 2));
       resolve(operation === "list" ? list : operation === "read" ? read : activated);
       const feedback = await pending;
       if (operation === "activate") {
@@ -181,13 +166,7 @@ describe("composer session library ownership", () => {
         }
       }
       const library = new ComposerLibrarySession(vi.fn());
-      library.synchronize({
-        client,
-        connectionEpoch: 1,
-        sessionKey,
-        agentId: "main",
-        isCurrent: () => true,
-      });
+      library.synchronize(libraryTarget(client));
       const feedback = await library.activate("refresh", read.entry.skillId);
       expect(feedback).toBe(
         outcome === "success"
@@ -240,16 +219,9 @@ describe("composer session library ownership", () => {
     await open('[null,"/other"]', "agent:main:other");
     const stale = open('[null,"/beta"]');
     const library = new ComposerLibrarySession(vi.fn());
-    library.synchronize({
-      client,
-      connectionEpoch: 1,
-      sessionKey,
-      agentId: "main",
-      isCurrent: () => true,
-    });
+    library.synchronize(libraryTarget(client));
     expect(await library.activate("refresh", read.entry.skillId)).toBeNull();
     expect(library.error).toBe("Chat metadata could not be refreshed.");
-    // A catalog read started before activation can neither apply nor repopulate the cache.
     settleBeta(pin("stale_beta"));
     await stale;
     expect(shown("stale_beta")).toBe(false);
@@ -261,7 +233,6 @@ describe("composer session library ownership", () => {
       await open(scope);
       expect.soft(shown(name), name).toBe(true);
     }
-    // Other sessions keep their cached catalog.
     await open('[null,"/other"]', "agent:main:other");
     expect(shown("other_pin")).toBe(true);
     expect(request.mock.calls.filter(([method]) => method === "commands.list")).toHaveLength(7);

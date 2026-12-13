@@ -10,10 +10,8 @@ type MarkdownFileReference = {
   checkout?: true;
 };
 
-// A complete, directory-qualified filename. Commands, globs and placeholders are examples.
 const NAMED_PATH = /^(?:[\w.@-]+\/)+[\w.@-]+\.[\w-]+(?:#[\w.-]+)?$/u;
 const EXPLICIT_PATH = /^(?:\{baseDir\}|\.\.?)\/(?:[\w.@-]+\/)*[\w.@-]+(?:#[\w.-]+)?$/u;
-// Only the destination of an output/default declaration and its listed alternatives may be absent.
 const OUTPUT_OR_DEFAULT_PREFIX =
   /\b(?:(?:generate|write|save|create)\s+(?:the |an? )?(?:file|output)\s+(?:at|to|as)(?:\s+the requested path,?\s+or)?|(?:config(?:uration)?\s+)?default\s*:)\s*(?:\.\/[\w.@/-]+(?:\s+\/\s+|,?\s+or\s+))*$/iu;
 const OTHER_ROOT_QUALIFIER =
@@ -22,8 +20,6 @@ const OTHER_ROOT_QUALIFIER =
 export function findMarkdownFileReferences(source: string): MarkdownFileReference[] {
   const body = extractMarkdownBody(source);
   const lineOffset = source.split(/\r\n?|\n/u).length - body.split("\n").length;
-  // The parser decodes escapes and entities before exposing text. Record where each
-  // authored newline falls in that text so an encoded newline cannot shift diagnostics.
   const textLineEnds = new Map<number, number>();
   const tree = fromMarkdown(body, {
     mdastExtensions: [
@@ -85,7 +81,6 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
         precedingText,
         body.slice(node.position?.end.offset).split("\n", 1)[0],
       );
-      // Preserve names that can qualify a helper and paths that can introduce another output.
       return /^\$?[\w-]+$/u.test(node.value) ||
         (node.value.startsWith("./") && EXPLICIT_PATH.test(node.value))
         ? precedingText + node.value
@@ -110,7 +105,6 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
       return precedingText + node.value;
     }
     if ("children" in node) {
-      // Link labels can contain images but need not name the destination file.
       const inLabel = linkLabel || node.type === "link" || node.type === "linkReference";
       const inlineFormatting = node.type === "emphasis" || node.type === "strong";
       let previousText = inlineFormatting ? precedingText : "";
