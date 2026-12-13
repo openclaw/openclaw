@@ -49,13 +49,22 @@ the Gateway keeps running and other access methods remain available.
 
 ## Upgrading OpenClaw ID invitation sign-in
 
-Upgrade the configured OpenClaw ID issuer before upgrading Gateways that publish
-invitation recipients. Apply the issuer’s database migrations and configure its
-trusted Discovery service. The issuer must accept a Gateway-signed
-`PUT /invite-recipients/<claw-id>` and return HTTP 204 only after the replacement
-recipient snapshot is durable. Confirm that behavior with a saved test invitation
-before rolling out the Gateway, then update the compatible loader after the
-Gateway has backfilled its saved invitations.
+Upgrade the Discovery Worker and each claw’s mailbox Durable Object before the
+Gateway. Older versions can acknowledge delivery without saving a wrong-email
+refusal. The upgraded Worker returns HTTP 503 for a signed `incorrect_email`
+acknowledgment until the mailbox can save the refusal.
+
+Upgrade the configured OpenClaw ID issuer, apply its database migrations, and
+configure its trusted Discovery service. With a saved test invitation, confirm
+that the issuer returns HTTP 204 for a Gateway-signed
+`PUT /invite-recipients/<claw-id>` only after it durably stores the replacement
+recipient snapshot.
+
+Then upgrade the Gateway. Wait for it to backfill saved invitations before
+updating the loader. Send a test redemption to the Gateway with a different
+verified email address. Check that the sending browser shows **Incorrect email**
+instead of waiting for approval. Confirm that the invited person can still
+request access with the original link.
 
 The snapshot contains the signed invitation audience and expiry, indexed by the
 invite ID and proof-key hash. It does not contain the link secret or redemption
