@@ -2142,7 +2142,6 @@
 ["src/auto-reply/reply/followup-delivery.test.ts","../../channels/plugins/index.js","e031ad897f149f7cdaba81f2d7bf3f466f9962610b32cbc751c2c4f7a7d58bd5",1]
 ["src/auto-reply/reply/followup-delivery.test.ts","../../runtime.js","d03f343d5c6b53df8d00bad0cacecd67beedc21d6175ea4e2f8a5d508fc98d12",1]
 ["src/auto-reply/reply/followup-delivery.test.ts","./route-reply.js","521395e4c61354a7cd7214bc16c81780f4d5d15fd74f0ad5e0a9a8427a034ce8",1]
-["src/auto-reply/reply/followup-runner.test.ts","../../agents/embedded-agent-runner/delivery-evidence.js","31ca6f7d4c9ed79bd27e6cddae71b2c706c6b4add678e18722cdfc4dbf6c9df8",1]
 ["src/auto-reply/reply/followup-runner.test.ts","../../runtime.js","eafffe07224cd5b803047b55ebe1b89c8ba27d05744b4ec16706972a2385ec62",1]
 ["src/auto-reply/reply/followup-runner.test.ts","./agent-runner-result-accounting.js","1aded2fbbce6c8855f68e94d07d09e8b61b2b3d79bce8bd632c4743057621021",1]
 ["src/auto-reply/reply/followup-runner.test.ts","./followup-delivery.js","d147d7fdd33629257e5180aa1e2f3907ac0ffd46b8c3d2787421503f08977a8b",1]
