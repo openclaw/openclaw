@@ -190,7 +190,7 @@ export async function runImagePrompt(params: {
           matchesImageModelEntry({ entry, provider, model: modelId, providerRegistry }),
         );
         const exact = matches?.find((entry) => entry.model?.trim());
-        const firstMatch = matches?.[0];
+        const providerEntry = matches?.find((entry) => !entry.model?.trim());
         const endpointEntry =
           exact?.baseUrl?.trim() ||
           (media?.image?.baseUrl?.trim() &&
@@ -198,7 +198,7 @@ export async function runImagePrompt(params: {
               exact?.request?.headers ||
               exact?.request?.auth?.mode === "authorization-bearer"))
             ? exact
-            : matches?.find((entry) => !entry.model?.trim());
+            : providerEntry;
         const [selected] = resolveModelEntries({
           cfg: providerCfg,
           capability: "image",
@@ -206,7 +206,7 @@ export async function runImagePrompt(params: {
           modelOverride: { provider, model: modelId },
         });
         const timeoutMs = resolveTimeoutMs(
-          exact?.timeoutSeconds ?? firstMatch?.timeoutSeconds ?? media?.image?.timeoutSeconds,
+          exact?.timeoutSeconds ?? providerEntry?.timeoutSeconds ?? media?.image?.timeoutSeconds,
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
         );
         const imageProvider = getMediaUnderstandingProvider(provider, providerRegistry);
