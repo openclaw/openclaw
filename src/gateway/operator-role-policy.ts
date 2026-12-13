@@ -197,6 +197,7 @@ export function resolveOperatorRoleSelection(
   return { effectiveRole: roles.default, roleSource: "default" };
 }
 
+/** An enabled role boundary denies missing identity and unresolvable assignments. */
 export function resolveOperatorRolePolicyForProfile(
   profileId: string | undefined,
   cfg: OpenClawConfig,
