@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 // Continuation custody store: the only SQL owner of `continuation_records`
 // (RFC docs/design/continue-work-signal-v2.md §5.4.2-§5.4.3, Q1 = E). Every
 // write runs inside one synchronous state write transaction in the shared
@@ -402,9 +403,9 @@ export function pruneContinuationRecordsInDatabase(
     for (const row of toDelete) {
       let originRunId: string | undefined;
       try {
-        const state = JSON.parse(row.state_json) as { originRunId?: unknown };
+        const state: unknown = JSON.parse(row.state_json);
         originRunId =
-          typeof state.originRunId === "string" && state.originRunId.trim()
+          isRecord(state) && typeof state.originRunId === "string" && state.originRunId.trim()
             ? state.originRunId.trim()
             : undefined;
       } catch {
@@ -416,20 +417,21 @@ export function pruneContinuationRecordsInDatabase(
       ) {
         continue;
       }
-      const subagentRow = db
+      const subagentRow: unknown = db
         .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
-        .get(originRunId) as { payload_json?: unknown } | undefined;
-      if (!subagentRow || typeof subagentRow.payload_json !== "string") {
+        .get(originRunId);
+      if (!isRecord(subagentRow) || typeof subagentRow.payload_json !== "string") {
         continue;
       }
       try {
-        const parsed = JSON.parse(subagentRow.payload_json) as Record<string, unknown>;
+        const parsed: unknown = JSON.parse(subagentRow.payload_json);
+        if (!isRecord(parsed)) {
+          continue;
+        }
         const resolvedAt = typeof row.ended_at === "number" ? row.ended_at : Date.now();
         const target =
-          parsed.parentCompletion &&
-          typeof parsed.parentCompletion === "object" &&
-          (parsed.parentCompletion as { completionTarget?: unknown }).completionTarget === "parent"
-            ? (parsed.parentCompletion as Record<string, unknown>)
+          isRecord(parsed.parentCompletion) && parsed.parentCompletion.completionTarget === "parent"
+            ? parsed.parentCompletion
             : parsed;
         if (typeof target.continuationBracketResolvedAt !== "number") {
           target.continuationBracketResolvedAt = resolvedAt;

@@ -52,6 +52,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
@@ -232,6 +233,34 @@ export function selectPendingRequesterCompletionRuns(
 const CONTINUATION_CUSTODY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const PERSISTED_LATE_BRACKET_SCAN_LIMIT = 50;
 const scannedPersistedLateBracketRequesters = new Set<string>();
+const persistedLateBracketScanCursors = new Map<string, string>();
+
+function readDurableSubagentBracketResolvedAt(runId: string): number | undefined {
+  try {
+    const row: unknown = openOpenClawStateDatabase()
+      .db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+      .get(runId);
+    if (!isRecord(row) || typeof row.payload_json !== "string") {
+      return undefined;
+    }
+    const parsed: unknown = JSON.parse(row.payload_json);
+    if (!isRecord(parsed)) {
+      return undefined;
+    }
+    if (typeof parsed.continuationBracketResolvedAt === "number") {
+      return parsed.continuationBracketResolvedAt;
+    }
+    if (
+      isRecord(parsed.parentCompletion) &&
+      typeof parsed.parentCompletion.continuationBracketResolvedAt === "number"
+    ) {
+      return parsed.parentCompletion.continuationBracketResolvedAt;
+    }
+  } catch {
+    // State DB unavailable or subagent_runs missing.
+  }
+  return undefined;
+}
 
 async function scanCompletedRunsForPersistedLateBracketsDetailed(
   sessionKey: string,
@@ -243,23 +272,50 @@ async function scanCompletedRunsForPersistedLateBracketsDetailed(
   let hadUnavailable = false;
   let hitCap = false;
   let inspected = 0;
-  const snapshot = [...getSubagentRunsForRequesterSession(sessionKey)];
-  for (const child of snapshot) {
-    if (
-      child.requesterAgentId !== agentId ||
-      !subagentRuns.isCompletionAuthorityRetired(child) ||
-      typeof child.execution.endedAt !== "number" ||
-      child.cleanupCompletedAt === undefined ||
-      child.execution.outcome?.status !== "ok" ||
-      child.continuationBracketResolvedAt !== undefined
-    ) {
-      continue;
-    }
+  const cursorKey = `${agentId}\0${sessionKey}`;
+  const eligible = [...getSubagentRunsForRequesterSession(sessionKey)]
+    .filter(
+      (child) =>
+        child.requesterAgentId === agentId &&
+        subagentRuns.isCompletionAuthorityRetired(child) &&
+        typeof child.execution.endedAt === "number" &&
+        child.cleanupCompletedAt !== undefined &&
+        child.execution.outcome?.status === "ok" &&
+        child.continuationBracketResolvedAt === undefined,
+    )
+    .toSorted((a, b) => a.runId.localeCompare(b.runId));
+  const lastCursorRunId = persistedLateBracketScanCursors.get(cursorKey);
+  const startIndex =
+    lastCursorRunId !== undefined
+      ? eligible.findIndex((child) => child.runId > lastCursorRunId)
+      : 0;
+  const ordered =
+    startIndex > 0 ? [...eligible.slice(startIndex), ...eligible.slice(0, startIndex)] : eligible;
+  let lastInspectedRunId: string | undefined;
+  for (const cachedChild of ordered) {
     if (inspected >= maxRuns) {
       hitCap = true;
       break;
     }
     inspected += 1;
+    lastInspectedRunId = cachedChild.runId;
+    // Read the durable row from SQLite so a warm-registry cache never misses a
+    // prune-time continuationBracketResolvedAt backfill committed directly in state.db.
+    const durableResolvedAt = readDurableSubagentBracketResolvedAt(cachedChild.runId);
+    if (durableResolvedAt !== undefined) {
+      subagentRuns.set(cachedChild.runId, {
+        ...cachedChild,
+        continuationBracketResolvedAt: durableResolvedAt,
+      });
+      continue;
+    }
+    const child = cachedChild;
+    if (
+      child.cleanupCompletedAt === undefined ||
+      child.continuationBracketResolvedAt !== undefined
+    ) {
+      continue;
+    }
     const bracketRecordId = continuationBracketDelegateRecordId(child.childSessionKey, child.runId);
     const existingRecords = await listContinuationRecords({
       ownerSessionKey: child.childSessionKey,
@@ -304,10 +360,11 @@ async function scanCompletedRunsForPersistedLateBracketsDetailed(
       | undefined;
     try {
       const raw = await readSubagentRunAnnounceResult(child, () => child);
-      if (raw.authoritativeSourceUnavailable) {
+      // Mirror-only display evidence has no raw continuationParts and must NEVER stamp resolved.
+      if (raw.authoritativeSourceUnavailable || !raw.continuationParts?.length) {
         sourceUnavailable = true;
       } else {
-        const match = (raw.continuationParts ?? [])
+        const match = raw.continuationParts
           .map((part) => stripContinuationSignal(part).signal)
           .find((signal) => signal?.kind === "delegate");
         if (match?.kind === "delegate") {
@@ -320,13 +377,13 @@ async function scanCompletedRunsForPersistedLateBracketsDetailed(
     if (sourceUnavailable) {
       hadUnavailable = true;
       if (isPastRetention) {
-        // Past custody retention with an unreadable transcript: do NOT clear cleanupCompletedAt
-        // or set ordinary pending (which would re-elect once readable despite unknowable history).
+        // Past custody retention with an unreadable or mirror-only transcript: do NOT clear
+        // cleanupCompletedAt, do NOT stamp resolved, and do NOT set ordinary pending.
         continue;
       }
     } else if (!detectedSignal) {
-      // Authoritative raw transcript is readable and proven bracket-free: tombstone so future
-      // cold restarts do not rescan this settled run.
+      // Authoritative raw transcript is readable with genuine raw parts and proven bracket-free:
+      // tombstone so future cold restarts do not rescan this settled run.
       const resolvedAt = child.cleanupCompletedAt;
       const backfilled = await mutateSubagentRuns([child.runId], (rows) => {
         const current = rows.get(child.runId);
@@ -390,6 +447,11 @@ async function scanCompletedRunsForPersistedLateBracketsDetailed(
       subagentRuns.set(updated.runId, updated);
       reopened.push(updated);
     }
+  }
+  if (hitCap && lastInspectedRunId !== undefined) {
+    persistedLateBracketScanCursors.set(cursorKey, lastInspectedRunId);
+  } else {
+    persistedLateBracketScanCursors.delete(cursorKey);
   }
   return { reopened, hadUnavailable, hitCap };
 }
