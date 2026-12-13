@@ -323,6 +323,76 @@ describe("tool terminal outcome observer", () => {
   });
 
   it.each([
+    { name: "recovers through a direct exec", recovered: true },
+    { name: "never recovers", recovered: false },
+  ])(
+    "clears a dispatch_action that names no catalog tool once the model $name",
+    async ({ recovered }) => {
+      const catalogRef = createToolSearchCatalogRef();
+      const target = {
+        name: "sessions_spawn",
+        label: "sessions_spawn",
+        description: "Runs sessions_spawn.",
+        parameters: Type.Object({ task: Type.Optional(Type.String()) }),
+        execute: async () => jsonResult({ status: "ok" }),
+      };
+      registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+      const dispatch = createToolSearchTools({ catalogRef }).find(
+        (tool) => tool.name === "dispatch_action",
+      );
+      const execute = vi.fn(async () => ({
+        content: [{ type: "text" as const, text: "51" }],
+        details: {},
+      }));
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId: "dispatch-missing-target",
+      });
+      const turns = [
+        // Hallucinated catalog id: dispatch_action cannot resolve a target and throws
+        // `Unknown tool id`, so no catalog tool ever ran.
+        [makeToolCall("call-dispatch-missing", "dispatch_action", { id: "openclaw", args: {} })],
+        ...(recovered ? [[makeToolCall("call-exec", "exec", { command: "cat state.json" })]] : []),
+        [{ type: "text" as const, text: "NO_REPLY" }],
+      ];
+      const agent = new Agent({
+        initialState: {
+          model: steeringModel,
+          tools: [
+            ...(dispatch ? [dispatch] : []),
+            {
+              name: "exec",
+              label: "exec",
+              description: "Runs a command.",
+              parameters: Type.Object({ command: Type.String() }),
+              execute,
+            },
+          ],
+        },
+        streamFn: () => responseStream(turns.shift() ?? []),
+      });
+      const unsubscribe = agent.subscribe(emit);
+      try {
+        await agent.prompt("Run the scheduled scan.");
+        await subscription.waitForPendingEvents();
+        expect(execute).toHaveBeenCalledTimes(recovered ? 1 : 0);
+        const payloads = buildPayloads({
+          isCronTrigger: true,
+          assistantTexts: subscription.assistantTexts,
+          lastAssistant: subscription.getCurrentAttemptAssistant(),
+          lastToolError: subscription.getLastToolError(),
+        });
+        expect(payloads.map((payload) => payload.text)).toEqual(
+          recovered ? [] : ["⚠️ OpenClaw failed"],
+        );
+        expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(!recovered);
+      } finally {
+        unsubscribe();
+        subscription.unsubscribe();
+      }
+    },
+  );
+
+  it.each([
     { name: "recovers", recovered: true },
     { name: "never recovers", recovered: false },
   ])("keeps a scheduled run whose model calls a missing tool and $name", async ({ recovered }) => {

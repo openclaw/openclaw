@@ -155,8 +155,13 @@ export function createToolTerminalObserver(
       (lastToolError.unknownTool
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
-          ? isDispatch &&
-            (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
+          ? // A dispatch that never resolved a catalog target ran nothing and has no target
+            // a retry could reuse, so any later successful executed call recovers it (like an
+            // unknown top-level tool). A dispatch that did resolve a target recovers only when
+            // that same target runs again.
+            failedDispatchTarget === undefined
+            ? executionStarted
+            : isDispatch && dispatchedToolId === failedDispatchTarget
           : lastToolError.executionStarted &&
               !lastToolError.mutatingAction &&
               isReplaySafeToolCall(lastToolError.toolName, {})
