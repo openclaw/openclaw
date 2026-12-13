@@ -5,6 +5,7 @@ import { assertOutboundHandoffCurrent } from "../../infra/outbound/deliver-hando
 import { validateExplicitMessageAccountSelection } from "../../infra/outbound/message-account-selection.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { stampAgentControls } from "../../interactive/agent-control.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-normalize.js";
@@ -303,6 +304,10 @@ function prepareMessageActionReadContext(
     return undefined;
   }
   const action = ctx.action as ChannelMessageActionName;
+  const capturedRequestScope =
+    ctx.messageActionAuthorization?.scheduled && isScheduledMessageWriteAction(action)
+      ? getPluginRuntimeGatewayRequestScope()
+      : undefined;
   const authority = registration.captureReadAuthority?.();
   const hasRegistrationAuthority = authority?.() === true;
   const enforcement = resolveMessageActionReadEnforcement({
@@ -378,7 +383,11 @@ function prepareMessageActionReadContext(
       const current =
         registration.captureReadAuthority && !authority?.()
           ? undefined
-          : resolveChannelPluginRegistration(ctx.channel, { loadedOnly: true });
+          : resolveChannelPluginRegistration(
+              ctx.channel,
+              { loadedOnly: true },
+              capturedRequestScope,
+            );
       if (current?.plugin !== registration.plugin || current.origin !== registration.origin) {
         throw new Error(
           `Plugin ${ctx.channel} was reloaded during alias resolution. Retry the action.`,

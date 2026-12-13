@@ -401,6 +401,177 @@ describe("createTelegramIngressMonitor", () => {
     });
   });
 
+  it.each([
+    { name: "private chat", chat: { id: 1234, type: "private" }, topic: {}, lane: "telegram:1234" },
+    {
+      name: "group with normalized legacy text",
+      chat: { id: -1234, type: "group" },
+      topic: {},
+      lane: "telegram:-1234",
+      legacyText: "  PlEaSe \n STOP!!!  ",
+    },
+    {
+      name: "forum topic",
+      chat: { id: -1234, type: "supergroup", is_forum: true },
+      topic: { message_thread_id: 42, is_topic_message: true },
+      lane: "telegram:-1234:topic:42",
+      legacyText: "停止。",
+    },
+    {
+      name: "private topic",
+      chat: { id: 1234, type: "private" },
+      topic: { message_thread_id: 42 },
+      lane: "telegram:1234:topic:42",
+    },
+    {
+      name: "private topic with bot topics disabled",
+      chat: { id: 1234, type: "private" },
+      topic: { message_thread_id: 42 },
+      lane: "telegram:1234",
+      topicsDisabled: true,
+    },
+  ])("replays demoted controls after restart in FIFO order: $name", async (testCase) => {
+    await withTempState(async ({ stateDir, queue }) => {
+      const updates = [130, 131, 132].map((updateId) => ({
+        update_id: updateId,
+        message: {
+          message_id: updateId,
+          date: 1,
+          from: { id: 111, is_bot: false, first_name: "User" },
+          chat: testCase.chat,
+          ...testCase.topic,
+          text: updateId === 131 ? (testCase.legacyText ?? "stop") : "hello",
+        },
+      }));
+      for (const update of updates) {
+        await queue.enqueue(
+          String(update.update_id).padStart(16, "0"),
+          {
+            ...updatePayload(update.update_id),
+            update,
+          },
+          {
+            laneKey:
+              update.update_id === 131 ? `telegram:${testCase.chat.id}:control` : testCase.lane,
+          },
+        );
+      }
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+      const restarted = createFixture(stateDir);
+      const dispatch = vi.fn<MonitorOptions["dispatch"]>(async (raw, lifecycle) => {
+        expect(await restarted.queue.listClaims()).toMatchObject([{ laneKey: testCase.lane }]);
+        if ((raw as { update_id: number }).update_id === 130) {
+          expect((await lifecycle.readLaneBacklog?.())?.map((row) => row.id)).toEqual([
+            String(131).padStart(16, "0"),
+            String(132).padStart(16, "0"),
+          ]);
+        }
+        return { kind: "completed" };
+      });
+      const monitor = restarted.monitor({
+        botInfo: { ...telegramBotInfoForTest, has_topics_enabled: !testCase.topicsDisabled },
+        dispatch,
+      });
+      try {
+        monitor.start();
+        await monitor.waitForIdle();
+        expect(dispatch.mock.calls.map(([update]) => update)).toEqual(updates);
+        expect(await restarted.queue.listFailed?.({ limit: "all" })).toEqual([]);
+        expect(await restarted.queue.listPending()).toEqual([]);
+        expect(
+          (
+            await restarted.queue.enqueue(String(131).padStart(16, "0"), {
+              ...updatePayload(131),
+              update: updates[1],
+            })
+          ).kind,
+        ).toBe("completed");
+      } finally {
+        await monitor.stop();
+      }
+    });
+  });
+
+  it("replays a demoted control only after an operator resubmits its retained failure", async () => {
+    await withTempState(async ({ queue, monitor: makeMonitor }) => {
+      const id = String(131).padStart(16, "0");
+      const payload = updatePayload(131);
+      payload.update.message.text = "stop";
+      await queue.enqueue(id, payload, { laneKey: "telegram:111:control" });
+      await queue.fail(id, { reason: "invalid-event", message: "changed update identity" });
+      const dispatch = vi.fn(async () => ({ kind: "completed" as const }));
+      const monitor = makeMonitor({ botInfo: telegramBotInfoForTest, dispatch });
+      try {
+        monitor.start();
+        await monitor.waitForIdle();
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(await queue.resubmit?.(id)).toMatchObject({ kind: "resubmitted" });
+        monitor.requestDrain();
+        await monitor.waitForIdle();
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload.update, expect.any(Object));
+        expect(await queue.listFailed?.()).toEqual([]);
+        expect((await queue.enqueue(id, payload)).kind).toBe("completed");
+      } finally {
+        await monitor.stop();
+      }
+    });
+  });
+
+  it.each([
+    { name: "explicit stop", text: "/stop", lane: "telegram:111:control", reject: false },
+    { name: "fresh plain text", text: "stop", lane: "telegram:111", reject: false },
+    {
+      name: "pre-identity addressed control",
+      text: "/stop@some_other_bot",
+      lane: "telegram:111:control",
+      reject: false,
+    },
+    {
+      name: "arbitrary forged control text",
+      text: "hello",
+      lane: "telegram:111:control",
+      reject: true,
+    },
+    { name: "foreign chat control lane", text: "stop", lane: "telegram:222:control", reject: true },
+    { name: "approval lane", text: "stop", lane: "telegram:111:approval", reject: true },
+    {
+      name: "changed event ID",
+      text: "stop",
+      lane: "telegram:111:control",
+      reject: true,
+      changedId: true,
+    },
+  ])("preserves identity checks when replaying controls: $name", async (testCase) => {
+    await withTempState(async ({ queue, monitor: makeMonitor }) => {
+      const payload = updatePayload(131);
+      payload.update.message.text = testCase.text;
+      const id = String("changedId" in testCase ? 132 : 131).padStart(16, "0");
+      await queue.enqueue(id, payload, { laneKey: testCase.lane });
+      const observedClaimLanes: Array<string | undefined> = [];
+      const dispatch = vi.fn(async () => {
+        observedClaimLanes.push(...(await queue.listClaims()).map((claim) => claim.laneKey));
+        return { kind: "completed" as const };
+      });
+      const monitor = makeMonitor({ botInfo: telegramBotInfoForTest, dispatch });
+      try {
+        monitor.start();
+        await monitor.waitForIdle();
+        expect(dispatch).toHaveBeenCalledTimes(testCase.reject ? 0 : 1);
+        expect(observedClaimLanes).toEqual(testCase.reject ? [] : [testCase.lane]);
+        expect(await queue.listPending()).toEqual([]);
+        expect(await queue.listFailed?.()).toMatchObject(
+          testCase.reject ? [{ reason: "invalid-event" }] : [],
+        );
+        if (!testCase.reject) {
+          expect((await queue.enqueue(id, payload)).kind).toBe("completed");
+        }
+      } finally {
+        await monitor.stop();
+      }
+    });
+  });
+
   const dmTopicChat = { id: 1001, type: "private" };
   const dmTopicUser = { id: 1001, is_bot: false, first_name: "User" };
   const dmTopicCreatedUpdate = () => ({

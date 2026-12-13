@@ -1,5 +1,6 @@
 import { flush } from "solid-js";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { mountSolid as mountView } from "../../../test-helpers/mount-solid.ts";
@@ -13,14 +14,7 @@ import { RawOutputToggle } from "./chat-tool-content.solid.tsx";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 
-const browserMode = "__vitest_browser__" in globalThis;
-let userEvent: (typeof import("vitest/browser"))["userEvent"];
 let container: HTMLDivElement;
-beforeAll(async () => {
-  if (browserMode) {
-    ({ userEvent } = await import("vitest/browser"));
-  }
-});
 afterEach(() => {
   window.getSelection()?.removeAllRanges();
   if (container) {
@@ -44,7 +38,7 @@ function group(
   };
 }
 
-describe.runIf(browserMode)("chat disclosure activation", () => {
+describe("chat disclosure activation", () => {
   it.each(["work", "activity", "tool", "tool-output", "raw"] as const)(
     "toggles on rapid clicks without selecting labels and retains keyboard access (%s)",
     async (kind) => {

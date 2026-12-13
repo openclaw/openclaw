@@ -431,15 +431,20 @@ const cronPage = (...jobs: { id: string; name: string; displayName?: string }[])
   nextOffset: null,
 });
 
+function automationFixture() {
+  const modal = createModalDialogTestFixture();
+  onTestFinished(() => modal.cleanup());
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  onTestFinished(() => info.mockRestore());
+  const harness = createHarness();
+  return { modal, harness, info };
+}
+
 describe("archive confirmation for bound automations", () => {
   it.each(["cancel", "confirm"] as const)(
     "names bound automations before archiving and records the %s",
     async (decision) => {
-      const modal = createModalDialogTestFixture();
-      onTestFinished(() => modal.cleanup());
-      const info = vi.spyOn(console, "info").mockImplementation(() => {});
-      onTestFinished(() => info.mockRestore());
-      const harness = createHarness();
+      const { modal, harness, info } = automationFixture();
       const cronList = withCronList(harness, async () =>
         cronPage({ id: "job-1", name: "Nightly digest" }),
       );
@@ -487,11 +492,7 @@ describe("archive confirmation for bound automations", () => {
   });
 
   it("still warns when automation names cannot be read", async () => {
-    const modal = createModalDialogTestFixture();
-    onTestFinished(() => modal.cleanup());
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    onTestFinished(() => info.mockRestore());
-    const harness = createHarness();
+    const { modal, harness } = automationFixture();
     withCronList(harness, async () => {
       throw new Error("cron unavailable");
     });
@@ -510,11 +511,7 @@ describe("archive confirmation for bound automations", () => {
   });
 
   it("adds bound automations to the nested archive choice", async () => {
-    const modal = createModalDialogTestFixture();
-    onTestFinished(() => modal.cleanup());
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    onTestFinished(() => info.mockRestore());
-    const harness = createHarness();
+    const { modal, harness } = automationFixture();
     const root = gatewayRow(0);
     const child = gatewayRow(1, { parentSessionKey: root.key, hasAutomation: true });
     prepareArchiveTree(harness, [root, child]);
