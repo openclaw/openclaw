@@ -255,9 +255,10 @@ function resolveSessionFileCandidates(params: {
   fileRoot: string | undefined;
   filePath: string;
 }): string[] {
+  const homeReference = (path.sep === "\\" ? /^~(?:$|[\\/])/ : /^~(?:$|\/)/).test(params.filePath);
   return [
     resolveTouchedFilePath(params),
-    resolveWorkspacePath(params.root, params.filePath),
+    homeReference ? undefined : resolveWorkspacePath(params.root, params.filePath),
   ].filter((candidate, index, all): candidate is string => {
     return candidate !== undefined && all.indexOf(candidate) === index;
   });

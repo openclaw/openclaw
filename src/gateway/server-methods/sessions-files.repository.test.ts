@@ -882,6 +882,41 @@ it("opens home-relative files in a device folder below an @ directory", async ()
   );
 });
 
+it("opens a home reference that leaves home for the device folder", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-home-parent";
+  placementDir = "/srv/project";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: placementDir },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  writeFile("@report.txt", "literal at\n");
+  writeFile("report.txt", "sibling\n");
+  const home = "~/../../srv/project/";
+  const currentReader = run.getMockImplementation()!;
+  run.mockImplementation(async (command) => {
+    const input = JSON.parse(command.input!);
+    return currentReader(
+      typeof input.path === "string" && input.path.startsWith(home)
+        ? {
+            ...command,
+            input: JSON.stringify({ ...input, path: `./${input.path.slice(home.length)}` }),
+          }
+        : command,
+    );
+  });
+  expect((await files.ok("get", `${home}@report.txt`)).file.content).toBe("literal at\n");
+  const download = await files.ok("download", `${home}@report.txt`, undefined, connection);
+  expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
+    "literal at\n",
+  );
+});
+
 it("cancels a pending device-folder download window when the browser cancels", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-cancel";
@@ -1231,33 +1266,36 @@ it("opens a folder literally named ~ from browse and search, then downloads what
   expect(homeRefused).toContain("rename the folder named ~");
 });
 
-it("keeps an encoded backslash in a POSIX device asset reference", async () => {
-  sessionKey = "agent:main:dashboard:device-folder-encoded-asset";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
-  fs.mkdirSync(workspaceFile("docs\\archive"));
-  fs.mkdirSync(workspaceFile("docs/archive"), { recursive: true });
-  writeFile("index.html", '<link rel="stylesheet" href="docs%5Carchive/style.css">');
-  writeFile("docs\\archive/style.css", "body { color: teal; }\n");
-  writeFile("docs/archive/style.css", "body { color: red; }\n");
-  const { assets } = await files.ok("assets", {
-    path: "index.html",
-    refs: ["docs%5Carchive/style.css"],
-  });
-  expect(assets).toEqual([
-    expect.objectContaining({
-      ref: "docs%5Carchive/style.css",
-      content: Buffer.from("body { color: teal; }\n").toString("base64"),
-    }),
-  ]);
-});
+it.skipIf(process.platform === "win32")(
+  "keeps an encoded backslash in a POSIX device asset reference",
+  async () => {
+    sessionKey = "agent:main:dashboard:device-folder-encoded-asset";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      {
+        sessionId,
+        deviceFolder: { deviceId: "paired-device", path: workspace },
+        lifecycleRevision,
+        updatedAt: Date.now(),
+      },
+    );
+    fs.mkdirSync(workspaceFile("docs\\archive"));
+    fs.mkdirSync(workspaceFile("docs/archive"), { recursive: true });
+    writeFile("index.html", '<link rel="stylesheet" href="docs%5Carchive/style.css">');
+    writeFile("docs\\archive/style.css", "body { color: teal; }\n");
+    writeFile("docs/archive/style.css", "body { color: red; }\n");
+    const { assets } = await files.ok("assets", {
+      path: "index.html",
+      refs: ["docs%5Carchive/style.css"],
+    });
+    expect(assets).toEqual([
+      expect.objectContaining({
+        ref: "docs%5Carchive/style.css",
+        content: Buffer.from("body { color: teal; }\n").toString("base64"),
+      }),
+    ]);
+  },
+);
 
 it("joins preview assets beside a Windows device document path", async () => {
   sessionKey = "agent:main:dashboard:device-folder-windows-assets";

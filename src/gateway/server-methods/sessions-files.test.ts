@@ -656,6 +656,20 @@ describe("sessions.files RPC handlers", () => {
     expect(bytes.toString("utf8")).toBe(next);
   });
 
+  it("keeps a missing home reference missing when a literal ~ folder has the same path", async () => {
+    const project = path.basename(workspaceRoot);
+    writeWorkspaceFile(workspaceRoot, `~/${project}/report.txt`, "literal\n");
+    await withEnvAsync(
+      { HOME: path.dirname(workspaceRoot), OPENCLAW_HOME: path.dirname(workspaceRoot) },
+      async () => {
+        expect(await errorType("get", `~/${project}/report.txt`)).toBe("session_file_not_found");
+        expect((await files.ok("get", `./~/${project}/report.txt`)).file.content).toBe("literal\n");
+        writeWorkspaceFile(workspaceRoot, "report.txt", "home\n");
+        expect((await files.ok("get", `~/${project}/report.txt`)).file.content).toBe("home\n");
+      },
+    );
+  });
+
   it("saves a literal ~ folder file without writing its home sibling", async () => {
     writeWorkspaceFile(workspaceRoot, "report.txt", "same\n");
     writeWorkspaceFile(workspaceRoot, "~/report.txt", "same\n");

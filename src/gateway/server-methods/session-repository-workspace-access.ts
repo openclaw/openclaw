@@ -273,7 +273,10 @@ export async function resolveDeviceFolderWorkspaceAccess(
     };
     const expectedPath = selected?.relative
       ? literalPath
-      : path.posix.normalize(literalPath).replace(/^~\/?/, "");
+      : path.posix
+          .normalize(literalPath)
+          .replace(/^~\/?/, "")
+          .replace(/^(?:\.\.\/)+/, "");
     const marker = selected && "marker" in selected ? selected.marker : "@";
     const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
       const opened = (
