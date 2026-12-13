@@ -42,6 +42,8 @@ concurrency:
   group: >-
     ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.action != 'converted_to_draft'
       && format('{0}-passive-draft-{1}', github.workflow, github.run_id)
+      || github.event_name == 'workflow_dispatch' && inputs.windows_only
+      && format('linux-app-{0}-{1}-windows-only', github.workflow, github.sha)
       || github.event_name == 'workflow_dispatch' && inputs.linux_arch == 'arm64'
       && format('linux-app-{0}-{1}-arm64', github.workflow, github.sha)
       || format('linux-app-{0}-{1}', github.workflow, github.event.pull_request.number || github.sha) }}
