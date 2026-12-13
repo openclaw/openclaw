@@ -477,7 +477,11 @@ export async function recoverEmbeddedRunAttempt(input: {
       },
     };
     emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
-    await params.onAgentEvent?.(event);
+    try {
+      await params.onAgentEvent?.(event);
+    } catch {
+      log.warn("Retry status callback failed. Continuing recovery.");
+    }
   };
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
     if (attempt.engineCompactionRequested) {
