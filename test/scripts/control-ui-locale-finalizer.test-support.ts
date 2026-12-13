@@ -4,7 +4,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect } from "vitest";
 import { packControlUiLocaleArtifact } from "../../scripts/control-ui-locale-artifacts.ts";
+import {
+  CONTROL_UI_TRANSLATION_MEMORY_FILE,
+  parseControlUiTranslationMemoryRows,
+  prepareControlUiTranslationMemoryWrite,
+} from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-config.ts";
+import type { TranslationMemoryEntry } from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 import {
@@ -49,9 +55,13 @@ function put(root: string, file: string, text: string) {
 }
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const lines = (text: string) => text.trim().split("\n");
-const memoryPath = (locale: string) => path.join(assets, locale + ".tm.jsonl");
-type Memory = { segment_id: string; translated: string; text: string };
-const parseMemory = (text: string): Memory[] => lines(text).map((line) => JSON.parse(line));
+const memoryPath = path.join(assets, CONTROL_UI_TRANSLATION_MEMORY_FILE);
+const parseMemory = (text: string, locale: string): TranslationMemoryEntry[] =>
+  parseControlUiTranslationMemoryRows(text).flatMap((row) =>
+    row.t[locale] === undefined
+      ? []
+      : [{ segment_id: row.key, text_hash: row.hash, translated: row.t[locale] }],
+  );
 function mapValues<T, V>(values: Record<string, T>, map: (value: T) => V) {
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, map(value)]));
 }
@@ -357,17 +367,18 @@ export const readControlUiSourceCatalog = () =>
           : [],
         publication: fixture.inspect(""),
         publishedMemory(locale: string) {
-          const ref = `refs/heads/${fixture.env.HEAD_BRANCH}:${memoryPath(locale)}`;
+          const ref = `refs/heads/${fixture.env.HEAD_BRANCH}:${memoryPath}`;
           return parseMemory(
             execFileSync("git", ["--git-dir", fixture.env.FAKE_ORIGIN, "show", ref], {
               cwd: root,
               encoding: "utf8",
               maxBuffer: 16 * 1024 * 1024,
             }),
+            locale,
           );
         },
         memory(locale: string) {
-          return parseMemory(read(at(memoryPath(locale))));
+          return parseMemory(read(at(memoryPath)), locale);
         },
       });
       if (!gate("resolve-base")) {
@@ -378,12 +389,13 @@ export const readControlUiSourceCatalog = () =>
         mode: fs.constants.COPYFILE_FICLONE,
         verbatimSymlinks: true,
       });
-      const svFile = at(memoryPath("sv"));
-      const canonicalSv = lines(read(svFile)).filter(
-        (line) =>
-          scenario.fullRefresh || !JSON.parse(line).segment_id.startsWith("localeWorkflowProof."),
+      const writeSv = (entries: TranslationMemoryEntry[]) =>
+        prepareControlUiTranslationMemoryWrite(at(assets), "sv", entries).write();
+      writeSv(
+        parseMemory(read(at(memoryPath)), "sv").filter(
+          (entry) => scenario.fullRefresh || !entry.segment_id.startsWith("localeWorkflowProof."),
+        ),
       );
-      fs.writeFileSync(svFile, canonicalSv.join("\n") + "\n");
       commit(root, "canonical source before workers");
       runGit(root, ["push", "--quiet", "origin", "main"]);
       const resolved = execute(workflow.jobs["resolve-base"].steps[0]);
@@ -439,13 +451,12 @@ export const readControlUiSourceCatalog = () =>
       }
       if (scenario.change === "canonical") {
         const packed = JSON.parse(read(path.join(artifacts, "sv.json")));
-        const kept = parseMemory(packed.memories[0].content).find(
-          (entry) => entry.segment_id === "localeWorkflowProof.keep",
-        );
-        fs.appendFileSync(
-          svFile,
-          JSON.stringify({ ...kept, translated: "Canonical correction" }) + "\n",
-        );
+        const packedSv: TranslationMemoryEntry[] = packed.memories[0].entries;
+        const kept = packedSv.find((entry) => entry.segment_id === "localeWorkflowProof.keep")!;
+        writeSv([
+          ...parseMemory(read(at(memoryPath)), "sv"),
+          { ...kept, translated: "Canonical correction" },
+        ]);
       }
       fresh = commit(root, "main advances while workers finish");
       runGit(root, ["push", "--quiet", "origin", "main"]);
@@ -457,7 +468,7 @@ export const readControlUiSourceCatalog = () =>
           artifact.runId = "999";
         }
         if (scenario.artifactFault === "path") {
-          artifact.memories[0].path = "../../outside.ts";
+          artifact.memories[0].assets = "../../outside";
         }
         if (scenario.artifactFault === "fallback") {
           artifact.memories[0].metadata.fallbackKeys = ["missing"];

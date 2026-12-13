@@ -1,9 +1,10 @@
-import fs from "node:fs";
 import path from "node:path";
 import type { TsdownPlugin } from "tsdown";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "../../src/shared/control-ui-locale.ts";
 import { PUBLIC_SESSION_COPY } from "../../src/shared/public-session-copy.ts";
 import {
+  controlUiTranslationMemoryFiles,
+  controlUiTranslationMemoryPath,
   loadControlUiTranslationMemory,
   materializePreparedControlUiLocaleCatalog,
   prepareControlUiCatalogSource,
@@ -28,19 +29,20 @@ export function loadPublicSessionLocales(
     if (locale === DEFAULT_LOCALE) {
       continue;
     }
-    const memoryPath = path.join(rootDir, "ui/src/i18n/.i18n", locale + ".tm.jsonl");
-    const exists = fs.existsSync(memoryPath);
-    if (exists) {
-      recordInput?.(memoryPath);
+    const assetsDir = path.join(rootDir, "ui/src/i18n/.i18n");
+    for (const file of controlUiTranslationMemoryFiles(assetsDir, locale)) {
+      recordInput?.(file);
     }
-    const memory = loadControlUiTranslationMemory(memoryPath);
-    if (exists && memory.size === 0) {
+    const memory = loadControlUiTranslationMemory(assetsDir, locale);
+    if (memory?.size === 0) {
       throw new Error("Control UI " + locale + " translation memory is empty");
     }
     locales[locale] = Object.fromEntries(
-      [...flattenTranslations(materializePreparedControlUiLocaleCatalog(source, memory))].map(
-        ([key, value]) => [key.slice(namespace.length), value],
-      ),
+      [
+        ...flattenTranslations(
+          materializePreparedControlUiLocaleCatalog(source, memory ?? new Map()),
+        ),
+      ].map(([key, value]) => [key.slice(namespace.length), value]),
     );
   }
   return locales;
@@ -48,9 +50,7 @@ export function loadPublicSessionLocales(
 
 /** Share a complete projection within one preparation, preserving each build's input tracking. */
 export function createPublicSessionLocalesLoader(rootDir = process.cwd()) {
-  const memoryPaths = SUPPORTED_LOCALES.filter((locale) => locale !== DEFAULT_LOCALE).map(
-    (locale) => path.join(rootDir, "ui/src/i18n/.i18n", locale + ".tm.jsonl"),
-  );
+  const memoryPath = controlUiTranslationMemoryPath(path.join(rootDir, "ui/src/i18n/.i18n"));
   let cached:
     | { locales: ReturnType<typeof loadPublicSessionLocales>; inputs: string[] }
     | undefined;
@@ -63,8 +63,8 @@ export function createPublicSessionLocalesLoader(rootDir = process.cwd()) {
         recordInput?.(file);
       });
       projection = { locales, inputs };
-      // Missing memories can appear before a later build; keep discovering them.
-      if (memoryPaths.every((file) => inputs.includes(file))) {
+      // Missing memory can appear before a later build; keep discovering it.
+      if (inputs.includes(memoryPath)) {
         cached = projection;
       }
       return locales;

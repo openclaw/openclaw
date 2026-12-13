@@ -15,6 +15,7 @@ import {
   hashControlUiTranslationText,
   loadControlUiTranslationMemory,
   materializeControlUiLocaleCatalog,
+  prepareControlUiTranslationMemoryWrite,
 } from "./lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES, controlUiLanguageLabel } from "./lib/control-ui-i18n-config.ts";
 import {
@@ -190,24 +191,8 @@ function sha256(input: string | Uint8Array): string {
   return createHash("sha256").update(input).digest("hex");
 }
 
-function cacheKey(segmentId: string, textHash: string, targetLocale: string): string {
-  return sha256(
-    [
-      `wf=${CONTROL_UI_I18N_WORKFLOW}|engine=openclaw-llm`,
-      SOURCE_LOCALE,
-      targetLocale,
-      segmentId,
-      textHash,
-    ].join("|"),
-  );
-}
-
 function metaPath(entry: LocaleEntry, assetsDir: string): string {
   return path.join(assetsDir, `${entry.locale}.meta.json`);
-}
-
-function tmPath(entry: LocaleEntry, assetsDir: string): string {
-  return path.join(assetsDir, `${entry.locale}.tm.jsonl`);
 }
 
 type PlaceholderMismatch = {
@@ -696,7 +681,6 @@ export async function translateNativeEntries(
     throw new Error("native app translation requires OPENAI_API_KEY or ANTHROPIC_API_KEY");
   }
   const pending = entries.map((entry) => ({
-    cacheKey: cacheKey(entry.id, hashControlUiTranslationText(entry.source), targetLocale),
     key: entry.id,
     text: entry.source,
     textHash: hashControlUiTranslationText(entry.source),
@@ -751,7 +735,6 @@ type LocaleCatalog = {
   sourceFlat: ReadonlyMap<string, string>;
   sourceHash: string;
   assetsDir: string;
-  sourcePath: string;
   authored?: Record<string, TranslationMap>;
 };
 
@@ -770,7 +753,7 @@ async function syncLocale(
   const localeLabel = `${catalog.id}:${formatLocaleLabel(entry.locale, context)}`;
   const localeStartedAt = Date.now();
   const { sourceFlat, sourceHash, assetsDir } = catalog;
-  const tm = loadControlUiTranslationMemory(tmPath(entry, assetsDir));
+  const tm = loadControlUiTranslationMemory(assetsDir, entry.locale) ?? new Map();
   const existingMap = materializeControlUiLocaleCatalog(sourceFlat, tm);
   const existingFlat = flattenTranslations(existingMap);
   // Placeholder changes invalidate the old translation even when the key stays
@@ -780,11 +763,9 @@ async function syncLocale(
   const allowTranslate = options.allowTranslate;
   const plan = createControlUiLocaleSyncPlan({
     allowTranslate,
-    cacheKeyFor: (key, textHash) => cacheKey(key, textHash, entry.locale),
     entry,
     existingFlat: reusableExistingFlat,
     authoredFlat: catalog.authored && flattenTranslations(catalog.authored[entry.locale] ?? {}),
-    sourcePath: catalog.authored ? catalog.sourcePath : `ui/src/i18n/locales/${entry.fileName}`,
     force: options.force,
     refreshKeys: options.refreshKeys,
     hashText: hashControlUiTranslationText,
@@ -828,10 +809,7 @@ async function syncLocale(
           batchIndex: batchIndex + 1,
           locale: entry.locale,
         });
-        plan.recordTranslations(batch, translated, {
-          sourceLocale: SOURCE_LOCALE,
-          updatedAt: () => new Date().toISOString(),
-        });
+        plan.recordTranslations(batch, translated);
       }
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
@@ -870,25 +848,20 @@ async function syncLocale(
   assertPlaceholderParity(sourceFlat, artifacts.nextFlat, entry.locale);
 
   const expectedMeta = artifacts.meta;
-  const expectedTm = artifacts.translationMemory;
-
   const currentMeta = existsSync(metaPath(entry, assetsDir))
     ? await readFile(metaPath(entry, assetsDir), "utf8")
     : "";
-  const currentTm = existsSync(tmPath(entry, assetsDir))
-    ? await readFile(tmPath(entry, assetsDir), "utf8")
-    : "";
+  const memoryWrite = prepareControlUiTranslationMemoryWrite(
+    assetsDir,
+    entry.locale,
+    artifacts.translationMemory,
+  );
+  const changed = currentMeta !== expectedMeta || memoryWrite.changed;
 
-  const changed = currentMeta !== expectedMeta || currentTm !== expectedTm;
-
-  if (changed && !options.checkOnly && options.write) {
+  if ((changed || memoryWrite.converts) && !options.checkOnly && options.write) {
     await mkdir(assetsDir, { recursive: true });
     await writeFile(metaPath(entry, assetsDir), expectedMeta, "utf8");
-    if (expectedTm) {
-      await writeFile(tmPath(entry, assetsDir), expectedTm, "utf8");
-    } else if (existsSync(tmPath(entry, assetsDir))) {
-      await writeFile(tmPath(entry, assetsDir), "", "utf8");
-    }
+    memoryWrite.write();
   }
 
   logProgress(
@@ -942,13 +915,11 @@ async function main() {
       sourceFlat: flattenTranslations(loadControlUiSourceCatalog()),
       sourceHash: sha256(await readControlUiSourceCatalog()),
       assetsDir: I18N_ASSETS_DIR,
-      sourcePath: "ui/src/i18n/locales/en.ts",
     },
     ...plugins.map((plugin) => ({
       id: plugin.id,
       sourceFlat: flattenControlUiCatalog(plugin.source, `${plugin.id}:en`),
       sourceHash: sha256(JSON.stringify(plugin.source)),
-      sourcePath: `${plugin.browserRoot}/i18n/locales/en.ts`,
       assetsDir: path.join(ROOT, plugin.browserRoot, "i18n/.i18n"),
       // Shape, supported locales, shared keys and placeholders were verified above.
       authored: plugin.translations as Record<string, TranslationMap>,
@@ -996,7 +967,7 @@ async function main() {
       new Map(
         entries.map((entry) => [
           entry.locale,
-          loadControlUiTranslationMemory(tmPath(entry, catalog.assetsDir)),
+          loadControlUiTranslationMemory(catalog.assetsDir, entry.locale) ?? new Map(),
         ]),
       ),
     );
