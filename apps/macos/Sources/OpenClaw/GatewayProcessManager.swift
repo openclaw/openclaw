@@ -1836,33 +1836,72 @@ extension GatewayProcessManager {
         return server
     }
 
-    /// Record a decoded reply immediately, on the main actor, before looking up a lease, PID or service owner.
-    /// A timeout or retirement during those later checks cannot turn this into permission to launch.
-    private func retainExternalResponder(
-        _ data: Data, origin: ExternalGatewayOrigin, context: GatewayReadinessContext) throws
-    {
-        guard let reply = GatewayHealthReadiness.externalResponse(data) else { throw GatewayHealthStartupPending() }
-        guard self.genericReadinessIsEligible(context, auditedServer: nil),
-              self.isLocalExternalConnection(origin.connection),
+    // A joining hello owns publication, not the decision to record an observation from the in-flight request.
+    private func externalProbeIsCurrent(_ origin: ExternalGatewayOrigin, context: GatewayReadinessContext) -> Bool {
+        guard self.isCurrentGatewayReadiness(context), self.isLocalExternalConnection(origin.connection),
               origin.route.url.port == context.port, self.allowsExternalGatewayAttachment(on: context.port),
               !context.launchAgentInstalled, self.launchAgentInstallGeneration != context.generation,
               self.installation(for: context.port, whenMissing: .external) == .external
-        else { throw CancellationError() }
-        if let retained = self.externalRecovery?.origin {
-            guard retained == origin else { throw CancellationError() }
-        } else {
-            self.externalRecovery = ExternalGatewayRecovery(port: context.port, origin: origin, server: nil)
-            if let receipt = self.pendingExternalSnapshot?.receipt, receipt.generation == context.generation,
-               origin.connection.serverLeaseMatchesCurrentState(receipt.lease, on: origin.route)
-            {
-                // Rendezvous with a hello delivered during preflight. No second hello or generic recovery required.
-                self.reconcileExternalGateway(receipt, connection: origin.connection, health: nil)
-            } else {
-                // A provisional hello on another route cannot own attachment; the responder still prevents launch.
-                self.pendingExternalSnapshot = nil
+        else { return false }
+        guard let recovery = self.externalRecovery else { return true }
+        return recovery.port == context.port && (recovery.origin == nil || recovery.origin == origin)
+    }
+
+    /// Discover the responder independently of socket retirement. Neither a route reply nor a health RPC rejection
+    /// identifies a physical socket, but both forbid launching a competitor on this port.
+    private func discoverExternalResponder(
+        _ origin: ExternalGatewayOrigin, context: GatewayReadinessContext) async throws
+    {
+        let connection = origin.connection
+        let method = GatewayConnection.Method.health.rawValue
+        guard self.externalProbeIsCurrent(origin, context: context) else { throw CancellationError() }
+        guard self.externalRecovery?.origin == nil else { return }
+        let response: Result<GatewayHealthReadiness, GatewayResponseError>
+        do {
+            let data: Data
+            do {
+                data = try await connection.request(
+                    method: method, params: nil, timeoutMs: 0, ifCurrentRoute: origin.route)
+            } catch is GatewayTLSValidationError {
+                guard self.externalProbeIsCurrent(origin, context: context) else { throw CancellationError() }
+                guard self.externalRecovery?.origin == nil else { return }
+                // Only a typed pre-dispatch TLS failure may use learned-pin renewal. Unlike the route-bound
+                // request, this overload needs its original route revalidated for errors as well as payloads.
+                let renewed: Result<Data, Error>
+                do {
+                    renewed = try await .success(connection.request(
+                        method: method, params: nil, timeoutMs: 0,
+                        retryTransportFailures: false, preflightRoute: origin.route))
+                } catch {
+                    renewed = .failure(error)
+                }
+                guard await connection.isCurrentRoute(origin.route) else { throw CancellationError() }
+                data = try renewed.get()
             }
+            guard let reply = GatewayHealthReadiness.externalResponse(data) else { throw GatewayHealthStartupPending() }
+            response = .success(reply)
+        } catch let error as GatewayResponseError where error.method == method {
+            response = .failure(error)
         }
-        guard reply.isReady else { throw GatewayHealthStartupPending() }
+        guard self.externalProbeIsCurrent(origin, context: context) else { throw CancellationError() }
+        if self.externalRecovery?.origin == nil {
+            self.externalRecovery = ExternalGatewayRecovery(port: context.port, origin: origin, server: nil)
+        }
+        if let pending = self.pendingExternalSnapshot {
+            if self.externalSnapshotIsCurrent(pending.receipt, connection: connection, port: context.port) {
+                // A route-only witness cannot confirm an earlier buffered ready on this hello's socket.
+                if pending.reconciling {
+                    // Do not suppress a still-unobserved hello's own probe, or restart the join in progress.
+                    if pending.health?.readyData != nil { self.pendingExternalSnapshot?.observeHealth(nil) }
+                } else {
+                    self.pendingExternalSnapshot?.health = nil
+                    self.reconcileExternalGateway(pending.receipt, connection: connection, health: nil)
+                }
+                throw GatewayHealthStartupPending()
+            }
+            self.pendingExternalSnapshot = nil
+        }
+        guard try response.get().isReady else { throw GatewayHealthStartupPending() }
     }
 
     private func probeExternalGatewayHealth(
@@ -1896,43 +1935,40 @@ extension GatewayProcessManager {
         } else {
             let route = try await connection.captureRequiredRoute()
             origin = ExternalGatewayOrigin(connection: connection, route: route)
+            try await self.discoverExternalResponder(origin, context: context)
         }
-        let isEligible = {
-            self.genericReadinessIsEligible(context, auditedServer: nil) && self.isLocalExternalConnection(connection) &&
-                self.allowsExternalGatewayAttachment(on: context.port)
+        let mayProbe = {
+            self.externalProbeIsCurrent(origin, context: context) && self.externalRecovery?.origin == origin &&
+                !self.pendingSnapshotOwnsAttachment(port: context.port, generation: context.generation)
         }
-        guard isEligible(), origin.route.url.port == context.port else { throw CancellationError() }
-        let lease: GatewayConnection.ServerLease
-        if let connected = await connection.captureServerLease() {
-            lease = connected
-        } else {
-            guard isEligible() else { throw CancellationError() }
-            let preflight: Data
-            do {
-                preflight = try await connection.request(
-                    method: method, params: nil, timeoutMs: 0, ifCurrentRoute: origin.route)
-            } catch is GatewayTLSValidationError {
-                guard isEligible() else { throw CancellationError() }
-                // Only native learned-pin renewal may retry this typed pre-dispatch failure. Do not adopt
-                // its result if renewal replaced the original route; the next startup probe captures it afresh.
-                preflight = try await connection.request(
-                    method: method, params: nil, timeoutMs: 0, retryTransportFailures: false, preflightRoute: origin.route)
-                guard await connection.isCurrentRoute(origin.route) else { throw CancellationError() }
-            }
-            try self.retainExternalResponder(preflight, origin: origin, context: context)
-            guard isEligible(), let connected = await connection.captureServerLease() else { throw CancellationError() }
-            lease = connected
-        }
-        guard isEligible(), connection.serverLeaseMatchesCurrentState(lease, on: origin.route) else {
-            throw CancellationError()
-        }
+        guard mayProbe(), let lease = await connection.captureServerLease(), mayProbe(),
+              connection.serverLeaseMatchesCurrentState(lease, on: origin.route)
+        else { throw CancellationError() }
+        let result: Result<Data, Error>
         do {
-            let data = try await connection.request(
-                method: method, params: nil, timeoutMs: 0, ifCurrentServerLease: lease)
-            try self.retainExternalResponder(data, origin: origin, context: context)
-            return (data, ExternalGatewayServer(connection: connection, lease: lease))
+            result = try await .success(connection.request(
+                method: method, params: nil, timeoutMs: 0, ifCurrentServerLease: lease))
         } catch OpenClawChatTransportSendError.notDispatched {
             throw CancellationError()
+        } catch {
+            if self.probeFailureIsCancellation(error) { throw error }
+            result = .failure(error)
+        }
+        guard self.externalProbeIsCurrent(origin, context: context), self.externalRecovery?.origin == origin,
+              connection.serverLeaseMatchesCurrentState(lease, on: origin.route)
+        else { throw CancellationError() }
+        // The lease-bound request postvalidated either outcome. Deliver it to any joining hello in this turn,
+        // even when generic attachment can no longer publish. Cancellation is not a health observation.
+        switch result {
+        case let .success(data):
+            self.reconcileExternalGatewayHealth(data, lease: lease, connection: connection)
+            guard GatewayHealthReadiness.externalResponse(data)?.isReady == true else {
+                throw GatewayHealthStartupPending()
+            }
+            return (data, ExternalGatewayServer(connection: connection, lease: lease))
+        case let .failure(error):
+            self.invalidateExternalGatewayHealth(lease, connection: connection)
+            throw error
         }
     }
 
