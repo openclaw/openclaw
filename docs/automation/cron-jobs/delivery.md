@@ -112,7 +112,7 @@ A cron job can use the `message` tool with its agent’s own Telegram bots, shar
 This applies to every cron session target, implicit bot selection, and each destination in a broadcast. Event-triggered runs follow the same rule in isolation or in a session without a saved external chat destination. Configured announcements use the job’s delivery settings.
 
 For text-only Claude CLI announcements, a new answer after a tool call omits
-earlier progress text when the final message matches Claude's nonempty result.
+earlier progress text when the final message is visible and matches Claude's result.
 Channels that prefer final text announce only the final message. Other channels
 keep earlier completed answers in order. If the new answer exactly matches the
 last completed answer, they send that answer once, even when the match appears

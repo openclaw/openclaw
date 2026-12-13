@@ -549,6 +549,9 @@ export function buildCliRunResult(params: {
     output.preservedToolSplit &&
     !output.toolMediaUrls?.length &&
     preparedReply.finalMessageText &&
+    filterAgentRunTerminalPayloadsForPresentation({
+      payloads: [{ text: preparedReply.finalMessageText }],
+    })?.length &&
     !hasDeliveryDirectives(parts.at(-1) ?? "")
       ? appendCliResultPart(parts.slice(0, -1), preparedReply.finalMessageText).textParts
       : parts;

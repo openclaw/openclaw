@@ -214,6 +214,8 @@ it("keeps a partial snapshot once when the CLI process is killed by Stop", async
 });
 
 const answer = "Three orders are due today.";
+const ack = "HEARTBEAT_OK";
+const repeatedAck = "HEARTBEAT_OK HEARTBEAT_OK";
 const note = "Reading back.";
 const attachment = "MEDIA:https://example.test/report.png";
 const detail = "Two are already packed.";
@@ -229,6 +231,16 @@ it.each([
   ["continuation", note, answer, true, [detail, answer], detail],
   ["empty continuation", note, "", true, [detail, note + "\n\n" + answer], detail],
   ["interactive continuation", note, answer, false, [detail, note + "\n\n" + answer], detail],
+  ["hidden acknowledgement", answer, ack, true, [answer + "\n\n" + ack]],
+  [
+    "hidden continuation",
+    answer,
+    repeatedAck,
+    true,
+    [detail, answer + "\n\n" + repeatedAck],
+    detail,
+  ],
+  ["mixed acknowledgement", note, ack + " " + answer, true, [ack + " " + answer]],
   ["announcement", note, answer, true, [answer]],
   ["authored attachment", attachment, answer, true, [attachment + "\n\n" + answer]],
   ["missing native passage", note, answer, true, [answer]],
