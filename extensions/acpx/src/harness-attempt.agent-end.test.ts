@@ -2260,6 +2260,117 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     expect(result.assistantTexts).toEqual([]);
     expect(result.replayMetadata).toMatchObject({ replaySafe: true });
   });
+  it.each([
+    [["⚠ ", "NOT_FOUND (code 404): Requested entity was not found."], "provider_unavailable", 502],
+    [
+      ["⚠ UNAVAILABLE\n(code 503): Service Unavailable " + "x".repeat(520)],
+      "provider_unavailable",
+      502,
+    ],
+    [["⚠ UNAUTHENTICATED (code 401): Missing credentials"], "refresh_rejected", 401],
+    [["⚠ INVALID_ARGUMENT (code 400): Malformed tool schema"], "provider_unavailable", 400],
+    [["⚠ transport error (unexpected EOF)"], "provider_unavailable", 502],
+    [["⚠ Your AI credits balance is too low to continue."], "rate_limited", 429],
+  ])("fails pre-tool %j (%s)", async (chunks, reason, status) => {
+    streamMock.consume.mockImplementation(async (p: any) => {
+      p.onPromptStarted?.();
+      for (const text of chunks) {
+        await p.onOutputEvent?.({ type: "text_delta", stream: "assistant", text });
+      }
+      await p.onOutputEvent?.({ type: "text_delta", stream: "thought", text: "tail" });
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    const onPartialReply = vi.fn();
+    const res = await runAttempt(
+      makeInput({ onPartialReply }),
+      makeRuntime(),
+      ["agy", "acp"],
+      "antigravity",
+    );
+    expect(res.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    const err = (res.terminal as { error: Error & { status?: number } }).error;
+    expect(err.status).toBe(status);
+    expect(err.cause).toMatchObject({ reason });
+    if (status === 401) {
+      expect((err.cause as ProviderAuthFailure).recovery).toBe("restart");
+      expect((err.cause as ProviderAuthFailure).message).toContain("Antigravity CLI");
+    }
+    if (chunks[1]?.includes("404")) {
+      expect(err.message).not.toMatch(/\b404\b|NOT_FOUND/);
+    }
+    expect(onPartialReply).not.toHaveBeenCalled();
+    expect(res.replayMetadata).toMatchObject({ replaySafe: true });
+  });
+  it("persists mid-turn progress, preserves denied approvals, and allows prose/oversize warnings", async () => {
+    streamMock.consume.mockImplementation(async (p: any) => {
+      p.onPromptStarted?.();
+      await p.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "Checking." });
+      await p.onOutputEvent?.({
+        type: "tool_call",
+        toolCallId: "t1",
+        kind: "read",
+        title: "f",
+        status: "completed",
+        text: "ok",
+      });
+      await p.onOutputEvent?.({
+        type: "text_delta",
+        stream: "assistant",
+        text: "⚠ NOT_FOUND (code 404): Requested entity was not found.",
+      });
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    const onPartialReply = vi.fn();
+    const mid = await runAttempt(
+      makeInput({ onPartialReply }),
+      makeRuntime(),
+      ["agy", "acp"],
+      "antigravity",
+    );
+    expect(mid.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    expect(onPartialReply.mock.calls.map(([c]) => c.text)).toEqual(["Checking."]);
+    expect(mid.assistantTexts).toEqual(["Checking."]);
+    expect(mid.replayMetadata).toMatchObject({ hadPotentialSideEffects: true, replaySafe: false });
+    expect(transcriptMock.appendStrict.mock.calls.map(([c]) => c.message.role)).toEqual([
+      "assistant",
+      "toolResult",
+      "assistant",
+    ]);
+    const req = {
+      raw: {
+        toolCall: { title: "bash" },
+        options: [{ optionId: "deny", kind: "reject_once" }],
+      },
+    };
+    streamMock.consume.mockImplementation(async (p: any) => {
+      await p.turn.onPermissionRequest(req, { signal: new AbortController().signal });
+      await p.onOutputEvent?.({
+        type: "text_delta",
+        stream: "assistant",
+        text: "⚠ PERMISSION_DENIED (code 403)",
+      });
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    const deniedRes = await runAttempt(makeInput(), makeRuntime(), ["agy", "acp"], "antigravity");
+    expect(deniedRes.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    expect((deniedRes.terminal as { error: { userMessage?: string } }).error.userMessage).toContain(
+      "permission was not granted",
+    );
+    expect(deniedRes.replayMetadata).toMatchObject({ replaySafe: false });
+    for (const allowed of [
+      "⚠ If the server returns NOT_FOUND, check the resource name.",
+      "⚠ UNAVAILABLE (code 503): " + "x".repeat(4200),
+    ]) {
+      streamMock.consume.mockImplementation(async (p: any) => {
+        p.onPromptStarted?.();
+        await p.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: allowed });
+        return { sawOutput: true, terminalStatus: "completed" };
+      });
+      expect(
+        (await runAttempt(makeInput(), makeRuntime(), ["agy", "acp"], "antigravity")).terminal,
+      ).toEqual({ kind: "ok" });
+    }
+  });
 });
 
 it("shows native tool calls live and records each call and result before the reply", async () => {

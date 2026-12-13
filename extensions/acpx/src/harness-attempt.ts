@@ -93,7 +93,90 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
-const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
+const ANTIGRAVITY_WARNING_MAX_CHARS = 4096;
+const ANTIGRAVITY_QUOTA_RE =
+  /^(?:Your AI credits balance is too low\b|Out of AI credits\b|RESOURCE_EXHAUSTED(?=$|\s*[:(-])|HTTP 429(?=$|\s*[:(-]))/;
+const ANTIGRAVITY_BACKEND_RE =
+  /^(?:(?:UNAUTHENTICATED|PERMISSION_DENIED|INVALID_ARGUMENT|FAILED_PRECONDITION|OUT_OF_RANGE|NOT_FOUND|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|ABORTED)(?=$|\s*[:(-])|HTTP (?:40[0134]|50[0234])(?=$|\s*[:(-])|(?:Bad Gateway|Service Unavailable|Gateway Timeout|transport error|connection reset|unexpected EOF|ECONNRESET|ETIMEDOUT|broken pipe)(?=$|\s*[:(-])|Agent execution terminated due to error\b)/;
+const ANTIGRAVITY_STATUS_RULES: ReadonlyArray<readonly [RegExp, number]> = [
+  [/^(?:PERMISSION_DENIED(?=$|\s*[:(-])|HTTP 403\b)/, 403],
+  [/^(?:UNAUTHENTICATED(?=$|\s*[:(-])|HTTP 401\b)/, 401],
+  [/^(?:(?:INVALID_ARGUMENT|FAILED_PRECONDITION|OUT_OF_RANGE)(?=$|\s*[:(-])|HTTP 400\b)/, 400],
+];
+
+function canHoldAntigravityWarning(segmentText: string): boolean {
+  const trimmed = segmentText.trimStart();
+  return trimmed.length <= ANTIGRAVITY_WARNING_MAX_CHARS && trimmed.startsWith("⚠");
+}
+
+function buildAntigravityNoticeError(params: {
+  label: string;
+  segmentText: string;
+  hadSideEffects: boolean;
+  geminiDir?: string;
+}): (Error & { status?: number }) | undefined {
+  if (!canHoldAntigravityWarning(params.segmentText)) {
+    return undefined;
+  }
+  const raw = /^⚠\s+([\s\S]+)$/.exec(params.segmentText.trim())?.[1]?.replace(/\s+/g, " ").trim();
+  if (!raw) {
+    return undefined;
+  }
+  const isVerification = /^Verification Required(?=$|\s*[:(-])/i.test(raw);
+  const isQuota = !isVerification && ANTIGRAVITY_QUOTA_RE.test(raw);
+  if (!isVerification && !isQuota && !ANTIGRAVITY_BACKEND_RE.test(raw)) {
+    return undefined;
+  }
+  const detail = raw.length > 180 ? `${raw.slice(0, 177)}...` : raw;
+  const status = isQuota
+    ? 429
+    : isVerification
+      ? 403
+      : (ANTIGRAVITY_STATUS_RULES.find(([re]) => re.test(raw))?.[1] ?? 502);
+  if (isVerification && !params.hadSideEffects) {
+    return Object.assign(
+      new Error(
+        `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ${params.geminiDir ?? "~/.gemini"}/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
+        {
+          cause: new ProviderAuthFailure("provider_unavailable", {
+            providerDetail:
+              "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
+          }),
+        },
+      ),
+      { status },
+    );
+  }
+  if (status === 401 && !params.hadSideEffects) {
+    return Object.assign(
+      new Error(`${params.label} authentication failed (HTTP 401): ${detail}`, {
+        cause: new ProviderAuthFailure("refresh_rejected", {
+          providerDetail:
+            "Antigravity is not signed in. Sign in with the Antigravity CLI on the OpenClaw computer, or choose another model under Models in the OpenClaw app.",
+        }),
+      }),
+      { status },
+    );
+  }
+  const isTransientNotFound =
+    !isVerification && !isQuota && /^(?:NOT_FOUND(?=$|\s*[:(-])|HTTP 404\b)/.test(raw);
+  const outerMessage = isTransientNotFound
+    ? `${params.label} temporary backend lookup error (upstream entity lookup failed)`
+    : `${params.label} ${isQuota ? "quota/credit" : "backend"} error: ${detail}`;
+  const providerDetail = params.hadSideEffects
+    ? `Antigravity stopped mid-turn (${detail}). Completed steps and files are preserved — send a short follow-up to continue.`
+    : isQuota
+      ? `Antigravity hit a quota or credit limit (${detail}).`
+      : `Antigravity returned a backend error (${detail}).`;
+  return Object.assign(
+    new Error(outerMessage, {
+      cause: new ProviderAuthFailure(isQuota ? "rate_limited" : "provider_unavailable", {
+        providerDetail,
+      }),
+    }),
+    { status },
+  );
+}
 
 const PART_SEPARATOR = "\n\n";
 const CONTEXT_HEADER = "Conversation context before this turn:\n";
@@ -479,6 +562,7 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
   let fallbackBoundary = false;
+  let segmentHeldForAntigravity = false;
   const joinedText = () => (text ? `${text}\n\n${segmentText}` : segmentText);
   const finishSegment = () => {
     if (isSilentReplyText(segmentText)) {
@@ -489,6 +573,7 @@ export async function runAcpHarnessAttempt(params: {
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
+    segmentHeldForAntigravity = false;
   };
   let assistantStarted = false;
   let reasoning = "";
@@ -519,7 +604,6 @@ export async function runAcpHarnessAttempt(params: {
   let contextUsed: number | undefined;
   let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
   const toolUpdates = new Map<string | symbol, EmbeddedRunAttemptResult["toolMetas"][number]>();
-  const mayBeAccountCheck = () => params.agent === "antigravity" && toolUpdates.size === 0;
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
   const closeLoopback = () => {
@@ -1299,24 +1383,35 @@ export async function runAcpHarnessAttempt(params: {
                 ? event.messageId !== segmentMessageId
                 : fallbackBoundary)
             ) {
+              const wasHeld = segmentHeldForAntigravity;
               finishSegment();
+              if (wasHeld && text) {
+                await publishText(text);
+              }
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
+            segmentHeldForAntigravity =
+              params.agent === "antigravity" && canHoldAntigravityWarning(segmentText);
             if (segmentMayBeSilent) {
               const candidate = segmentText.trimStart();
               segmentMayBeSilent =
                 (candidate.length <= SILENT_REPLY_TOKEN.length &&
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
-                isSilentReplyText(segmentText) ||
-                (mayBeAccountCheck() && ACCOUNT_CHECK_REPLY.startsWith(candidate.trimEnd()));
+                isSilentReplyText(segmentText);
             }
-            if (!segmentMayBeSilent) {
+            if (!segmentHeldForAntigravity && !segmentMayBeSilent) {
               await publishText(joinedText());
             }
           }
         } else {
+          if (segmentHeldForAntigravity) {
+            finishSegment();
+            if (text) {
+              await publishText(text);
+            }
+          }
           fallbackBoundary = true;
           if (event.toolCallId) {
             if (event.status === "completed" || event.status === "failed") {
@@ -1340,26 +1435,7 @@ export async function runAcpHarnessAttempt(params: {
       turn.handle = (await prepareSession(contained, prepared)).handle;
     });
     assertActive();
-    finishSegment();
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
-    if (mayBeAccountCheck() && text.trim() === ACCOUNT_CHECK_REPLY) {
-      text = "";
-      accountCheckFailed = true;
-      throw new Error(
-        `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ${contained?.geminiDir ?? "~/.gemini"}/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
-        {
-          cause: new ProviderAuthFailure("provider_unavailable", {
-            providerDetail:
-              "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
-          }),
-        },
-      );
-    }
-    if (!text && sawSilentSegment) {
-      text = SILENT_REPLY_TOKEN;
-    } else {
-      await publishText(text);
-    }
     if (approvalFailure) {
       throw approvalFailure;
     }
@@ -1367,12 +1443,55 @@ export async function runAcpHarnessAttempt(params: {
     toolFacts = await closeLoopback();
     assertActive();
     await toolCalls.settle();
+    const hadPriorProgress =
+      toolUpdates.size > 0 ||
+      (toolFacts?.toolCallCount ?? 0) > 0 ||
+      text.trim().length > 0 ||
+      publishedLength > 0;
+    const antigravityNotice =
+      segmentHeldForAntigravity && !signal.aborted && !cancelled && params.agent === "antigravity"
+        ? buildAntigravityNoticeError({
+            label: params.label,
+            segmentText,
+            hadSideEffects: hadPriorProgress,
+            geminiDir: contained?.geminiDir,
+          })
+        : undefined;
+    let antigravityMidTurnError: Error | undefined;
+    if (antigravityNotice) {
+      segmentText = "";
+      segmentMessageId = undefined;
+      segmentMayBeSilent = true;
+      segmentHeldForAntigravity = false;
+      if (denied) {
+        if (hadPriorProgress) {
+          const message = `${params.label} could not complete this turn because permission was not granted.`;
+          antigravityMidTurnError =
+            antigravityNotice.status === 403
+              ? new AgentHarnessPreflightError(message, { userMessage: message })
+              : antigravityNotice;
+        }
+      } else if (!hadPriorProgress) {
+        accountCheckFailed = true;
+        throw antigravityNotice;
+      } else {
+        antigravityMidTurnError = antigravityNotice;
+      }
+    } else {
+      finishSegment();
+      if (!text && sawSilentSegment) {
+        text = SILENT_REPLY_TOKEN;
+      } else {
+        await publishText(text);
+      }
+    }
     const emptyReply = !text.trim();
-    if (emptyReply && denied) {
+    if (!antigravityMidTurnError && emptyReply && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (
+      !antigravityMidTurnError &&
       (emptyReply ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
@@ -1482,22 +1601,34 @@ export async function runAcpHarnessAttempt(params: {
       }
       return written.result;
     };
+    let lastCommittedAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
     for (const { message, idempotencyKey } of toolCalls.transcript(
       { api: input.model.api, provider: input.provider, modelId: input.modelId },
       requestId,
     )) {
-      await append(message, idempotencyKey, "tool");
+      lastCommittedAnchor = (await append(message, idempotencyKey, "tool")).anchor;
     }
-    const written = await append(assistant, assistantItemId, "assistant");
-    assistant = written.message;
-    assistantIdempotencyKey = assistantItemId;
-    terminalAnchor = written.anchor;
-    messages = (
-      await SessionManager.openModelContextAsync(transcript, {
-        cwd: input.workspaceDir,
-        through: terminalAnchor,
-      })
-    ).buildSessionContext().messages;
+    const writeAssistant = !antigravityMidTurnError || Boolean(text || reasoning);
+    if (writeAssistant) {
+      const written = await append(assistant, assistantItemId, "assistant");
+      assistant = written.message;
+      assistantIdempotencyKey = assistantItemId;
+      terminalAnchor = written.anchor;
+      lastCommittedAnchor = terminalAnchor;
+    } else {
+      assistant = undefined;
+    }
+    if (lastCommittedAnchor) {
+      messages = (
+        await SessionManager.openModelContextAsync(transcript, {
+          cwd: input.workspaceDir,
+          through: lastCommittedAnchor,
+        })
+      ).buildSessionContext().messages;
+    }
+    if (antigravityMidTurnError) {
+      throw antigravityMidTurnError;
+    }
   } catch (error) {
     failure = error;
     finishSegment();
