@@ -83,6 +83,7 @@ public struct OpenClawChatView: View {
     private let userAccent: Color?
     private let displayOptions: OpenClawChatDisplayOptions
     private let assistantName: String?
+    private let assistantRecoveryName: String?
     private let assistantAvatarText: String?
     private let assistantAvatarTint: Color?
     private let showsAssistantAvatars: Bool
@@ -124,6 +125,7 @@ public struct OpenClawChatView: View {
         displayOptions: OpenClawChatDisplayOptions? = nil,
         showsAssistantTrace: Bool = false,
         assistantName: String? = nil,
+        assistantRecoveryName: String? = nil,
         assistantAvatarText: String? = nil,
         assistantAvatarTint: Color? = nil,
         showsAssistantAvatars: Bool = true,
@@ -154,6 +156,7 @@ public struct OpenClawChatView: View {
         self.userAccent = userAccent
         self.displayOptions = displayOptions ?? .assistantTrace(showsAssistantTrace)
         self.assistantName = assistantName
+        self.assistantRecoveryName = assistantRecoveryName
         self.assistantAvatarText = assistantAvatarText
         self.assistantAvatarTint = assistantAvatarTint
         self.showsAssistantAvatars = showsAssistantAvatars
@@ -307,6 +310,7 @@ extension OpenClawChatView {
         .environment(\.openClawChatUserAccent, self.userAccent)
         .environment(\.openClawAssistantIdentity, ChatAssistantIdentity(
             name: self.assistantName,
+            recoveryName: self.assistantRecoveryName,
             avatarText: self.assistantAvatarText,
             avatarTint: self.assistantAvatarTint))
         .environment(

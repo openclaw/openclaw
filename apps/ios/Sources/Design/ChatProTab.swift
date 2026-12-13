@@ -457,6 +457,8 @@ struct ChatProTab: View {
                 userAccent: self.chatUserAccent,
                 displayOptions: self.chatTraceDisplayOptions,
                 assistantName: self.agentDisplayName,
+                assistantRecoveryName: self.appModel.chatAgentKnownName(for: self.isAttachmentOwnerPinned
+                    ? self.appModel.chatPresentation.presentationAgentID : self.currentAgentID),
                 assistantAvatarText: self.agentBadge,
                 assistantAvatarTint: OpenClawBrand.accent,
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
