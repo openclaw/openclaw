@@ -132,20 +132,18 @@ enum WideAreaGatewayDiscovery {
         var fields: [String: String] = [:]
         for line in output.split(whereSeparator: \.isNewline) {
             for match in line.matches(of: /"((?:\\.|[^"\\])*)"/) {
-                let raw = match.1.utf8
-                guard let separator = raw.firstIndex(of: 0x3D) else { continue }
-                // Split the wire fields before decoding: a combining mark can join the "=" grapheme.
-                let key = self.decodeDigTxtField(String(decoding: raw[..<separator], as: UTF8.self))
+                let raw = match.1.unicodeScalars
+                guard let separator = raw.firstIndex(of: "=") else { continue }
+                let key = self.decodeDigTxtField(raw[..<separator])
                 guard !key.isEmpty else { continue }
-                let value = raw[raw.index(after: separator)...]
-                fields[key] = self.decodeDigTxtField(String(decoding: value, as: UTF8.self))
+                fields[key] = self.decodeDigTxtField(raw[raw.index(after: separator)...])
             }
         }
         return fields
     }
 
-    private static func decodeDigTxtField(_ field: String) -> String {
-        let scalars = Array(field.unicodeScalars)
+    private static func decodeDigTxtField(_ field: Substring.UnicodeScalarView) -> String {
+        let scalars = Array(field)
         var decoded: [UInt8] = []
         var contentEnd = 0
         var index = 0
@@ -172,7 +170,16 @@ enum WideAreaGatewayDiscovery {
             }
             contentEnd = decoded.count
         }
-        return String(decoding: decoded.prefix(contentEnd), as: UTF8.self)
+        var result = ""
+        var octets = decoded.prefix(contentEnd).makeIterator()
+        var utf8 = UTF8()
+        while true {
+            switch utf8.decode(&octets) {
+            case let .scalarValue(scalar): result.unicodeScalars.append(scalar)
+            case .error: result.unicodeScalars.append("\u{FFFD}")
+            case .emptyInput: return result
+            }
+        }
     }
 
     private static func parseInt(_ value: String?) -> Int? {

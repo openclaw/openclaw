@@ -100,14 +100,14 @@ struct WideAreaGatewayDiscoveryTests {
                 case "PTR":
                     args.contains("@100.100.100.100") ? "lab._openclaw-gw._tcp.openclaw.internal.\n" : ""
                 case "SRV": "0 0 18789 lab.openclaw.internal."
-                case "TXT": #""displayName=\204\129Lab" "cliPath=  /tmp/open=claw\194\160  ""#
+                case "TXT": #""displayName=\204\129Lab\226\130!" "cliPath=  /tmp/open=claw\194\160  ""#
                 default: ""
                 }
             })
         let beacons = await TestIsolation.withEnvValues(["OPENCLAW_WIDE_AREA_DOMAIN": "openclaw.internal"]) {
             await WideAreaGatewayDiscovery.discover(timeoutSeconds: 2.0, context: context)
         }
-        #expect(beacons.first?.displayName == "\u{0301}Lab")
+        #expect(beacons.first?.displayName == "\u{0301}Lab\u{FFFD}!")
         #expect(beacons.first?.cliPath == "/tmp/open=claw\u{00A0}")
     }
 
