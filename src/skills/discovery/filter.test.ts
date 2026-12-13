@@ -1,4 +1,3 @@
-// Skill filter tests cover allowlist and agent-scoped skill selection behavior.
 import { describe, expect, it } from "vitest";
 import { isSessionSkillEnabled } from "./agent-filter.js";
 import { matchesSkillFilter, normalizeSkillFilter } from "./filter.js";

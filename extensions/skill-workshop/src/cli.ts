@@ -1,5 +1,3 @@
-// `openclaw skills workshop ...`: inspect, archive and restore learned skills. Requests go to
-// the running Gateway; the CLI reads or writes locally only when no Gateway owns the state.
 import type {
   SkillsWorkshopChangeResult,
   SkillsWorkshopChangesResult,
@@ -48,7 +46,6 @@ function resolveAgentOption(command: Command | undefined): string | undefined {
 function parseChangesLimit(value: string): number {
   const parsed = parseStrictPositiveInteger(value);
   if (parsed === undefined) {
-    // Commander recognizes parser failures by code; keep its import type-only.
     throw Object.assign(new Error("--limit must be a positive integer."), {
       name: "InvalidArgumentError",
       code: "commander.invalidArgument",
@@ -117,9 +114,7 @@ function callSkillsWorkshop<T>(
   });
 }
 
-/** Builds `skills workshop` under the core `skills` command. */
 function registerSkillsWorkshopCommands(skills: Command): void {
-  // `openclaw skills --json workshop ...` keeps working like the core skills subcommands.
   const hasJsonOutput = (opts?: { json?: boolean }): boolean =>
     Boolean(opts?.json || skills.opts<{ json?: boolean }>().json);
   const workshop = skills

@@ -92,7 +92,6 @@ it.each(["async", "async-pending", "update"] as const)(
   },
 );
 
-// Windows cannot replace a database while its native owner has it open.
 it.skipIf(process.platform === "win32").each(["adopted", "existing"] as const)(
   "rejects replacement of a known file (%s)",
   async (state) => {

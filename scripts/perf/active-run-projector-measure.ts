@@ -1,22 +1,3 @@
-/**
- * Owner microbenchmark: registered active sessions, 65 interleaved callers, 50–2,000 rows.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/active-run-projector-measure.ts
- *   --state-dir .local/active-run-measure --workload page|event|publication --iterations 3000
- *   [--allocation] [--event-lookup scan|indexed] [--rows 50] [--runs 34] [--mixed]
- * Use separate timing/allocation passes, alternating base/candidate order.
- * --owner-dir <dir> loads saved session-active-runs.ts and session-controller.rpc-sources.ts
- * at their original module URLs, preserving the same dependency graph. Save both with
- * git show <base>:<source-path> before editing; use --event-lookup scan for the old
- * subscription lookup contract and indexed for the replacement owner operation.
- * "event" measures only scoped source lookup, not event dispatch or WebSocket latency.
- * "page" includes projector construction and every row (default: 34 active + 16 idle).
- * "publication" repeats filter/display active reads across three audience presenters;
- * use --rows 68 --runs 68 and --presentation-owner <saved source> for the baseline.
- * --audiences 1 --reads 1 measures the no-reuse presentation case.
- * --mixed adds terminal persistence, direct subagents and capacity waits. Output digests
- * cover indexed/direct projection, terminal history and foreign agent/store selections.
- * Preparation, work-count instrumentation, warmup, and cleanup are outside measurement.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

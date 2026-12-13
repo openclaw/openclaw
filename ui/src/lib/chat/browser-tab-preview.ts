@@ -10,13 +10,10 @@ function browserTabCardRevision(card: ToolCard): string | undefined {
   return card.callId ?? card.messageId ?? card.previewRevision;
 }
 
-// History and live tool arrays are replaced, never mutated; scan each pair once
-// instead of on every scroll-driven render.
 const latestTabsByHistory = new WeakMap<
   readonly unknown[],
   { toolMessages: readonly unknown[]; latest: ReadonlyMap<string, BrowserTabSelection> }
 >();
-// Reuse the empty selection when a session has no browser results.
 const emptyBrowserTabs: ReadonlyMap<string, BrowserTabSelection> = new Map();
 
 export function latestBrowserTabCards(
@@ -28,8 +25,6 @@ export function latestBrowserTabCards(
     return cached.latest;
   }
   let latest: Map<string, BrowserTabSelection> | undefined;
-  // History precedes the current live stream. Select before search/virtualization
-  // so filtering or expanding old work cannot change the current panel target.
   for (const source of [messages, toolMessages]) {
     for (const message of source) {
       if (!isRecord(message)) {

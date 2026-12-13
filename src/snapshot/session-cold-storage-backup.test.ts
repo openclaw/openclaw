@@ -89,7 +89,6 @@ async function captureFixture(
   const { root, stateDir, sourcePath } = fixture;
   const targetPath = path.join(root, "restored.sqlite");
   if (kind === "full archive capture") {
-    // Isolate the database so extracted cold files cannot hide missing embedded bytes.
     await fs.copyFile(await captureFullState(fixture), targetPath);
   } else if (kind === "SQLite snapshot") {
     const provider = createLocalSqliteSnapshotProvider({

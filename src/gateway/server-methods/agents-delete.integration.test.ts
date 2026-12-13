@@ -1,4 +1,3 @@
-// Prepare Gateway workers during collection, outside test deadlines.
 import "../server-start.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -79,7 +78,6 @@ const nativeApi = await loadBundledPluginFacade<NativeBindingTestApi & NativeBin
 
 let scenarioWork: Promise<void> | undefined;
 afterEach(async () => {
-  // Vitest deadlines do not join the timed-out body before the next fixture changes process.env.
   await scenarioWork;
   scenarioWork = undefined;
 });
@@ -130,7 +128,6 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
   const databasePath = path.join(state.agentDir(agentId), "openclaw-agent.sqlite");
   const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
   let session = await client.session("late-write-0");
-  // Two cycles cover every held phase before and after same-agent recreation.
   for (let iteration = 0; iteration < 2; iteration += 1) {
     signal.throwIfAborted();
     const aborted = createDeferred();
@@ -155,7 +152,6 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
         }
         return result;
       });
-    // Refuse one ownership read after the real roster write, without replaying that write.
     const prepare = deletionDatabases.prepareAgentDeleteDatabases;
     const removeEntry = agentConfig.deleteAgentConfigEntry;
     using rosterWrite = vi.spyOn(agentConfig, "deleteAgentConfigEntry");
@@ -205,7 +201,6 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
     withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
       setActiveEmbeddedRun(session.sessionId, handle, session.key, undefined, agentId),
     );
-    // The test owns the deadline while deliberately holding all three deletion phases.
     const deleting = client.delete({ signal, timeoutMs: null });
     const reach = (gate: Promise<void>, message: string) =>
       withinTest(awaitGateBeforeSettlement(gate, deleting, message), signal);
@@ -294,7 +289,6 @@ it.for(["active", "restart-draining"] as const)(
             : {}),
         };
         writeEntry(sessionKey, session);
-        // Restart recovery must drain idle history larger than the pool's pending-task budget.
         if (scenario === "restart-draining") {
           for (let index = 0; index < 3 * DEFAULT_WORKER_PENDING_TASKS; index++) {
             writeEntry(`agent:${agentId}:subagent:idle-${index}`, {
@@ -336,7 +330,6 @@ it.for(["active", "restart-draining"] as const)(
             });
             try {
               await server.startupSettled;
-              // Recovery starts after sidecar readiness; join it before creating a pending journal.
               const { resolveGatewayContext } = await withinTest(startupRecovery.promise, signal);
               if (!resolveGatewayContext) {
                 throw new Error("Gateway did not publish its runtime context resolver");
@@ -461,7 +454,6 @@ it.for(["active", "restart-draining"] as const)(
                   "pending deletion",
                   "deletion cleanup is still pending",
                 );
-                // Deleting agents leave the discovery roster while their owners settle.
                 await expect(rpc("chat.history", { sessionKey })).rejects.toThrow(
                   `Session "${sessionKey}" was not found.`,
                 );
@@ -500,7 +492,6 @@ it.for(["active", "restart-draining"] as const)(
                   await expect(fs.stat(relocatedWorkspace)).rejects.toMatchObject({
                     code: "ENOENT",
                   });
-                  // Cancellation checkpoints remain writable until the retained run settles.
                   await withinTest(
                     withConfigMutationExclusive(async () => {
                       writeEntry(
@@ -617,7 +608,6 @@ it.for(["active", "restart-draining"] as const)(
                     ),
                     signal,
                   );
-                  // Accepted transcript discovery still owns its database until it settles.
                   expect(readAgentDeletionJournal(agentId)?.phase).toBe("draining");
                   expect(readMemoryLeases()).toEqual(memoryLeases);
                   releaseScan.resolve();

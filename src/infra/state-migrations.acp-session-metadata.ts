@@ -73,7 +73,6 @@ type LegacyAcpMetadataInput = Omit<
   readVerifiedCoreImport: ReturnType<typeof prepareDeferredPluginSessionImportReader>;
 };
 
-/** Retained JSON is input history, not authority to reopen a completed ACP import. */
 function importLegacyAcpSessionMetadata(params: LegacyAcpMetadataInput): boolean {
   const sessionKey = params.sessionKey.trim();
   if (!sessionKey) {
@@ -88,7 +87,6 @@ function importLegacyAcpSessionMetadata(params: LegacyAcpMetadataInput): boolean
         return false;
       }
       const coreTarget = params.readVerifiedCoreImport(database.db, params.agentId);
-      // Declined file metadata stays consumed after the live database gets its own import receipt.
       let imported = coreTarget.kind !== "stale";
       if (coreTarget.kind === "canonical") {
         const { entry: canonical, sources } = readLegacyAcpMigrationContext({
@@ -121,8 +119,6 @@ function importLegacyAcpSessionMetadata(params: LegacyAcpMetadataInput): boolean
       }
       const current = imported ? selectAcpSessionRow(database.db, databaseKey) : undefined;
       if (current) {
-        // Without a verified superseding session, only the same lifecycle binding
-        // can consume this source. Conflicts must retain both owners' metadata.
         const sourceBinding = source.lifecycleRevision ?? source.sessionId;
         if (!sourceBinding || current.session_id !== sourceBinding) {
           throw new Error(
@@ -157,11 +153,6 @@ type LegacyAcpSessionMetadataParams = {
   legacySessionSurfaces: PreparedLegacySessionSurfaces;
 };
 
-/**
- * Whether legacy ACP metadata remains to import, by the migration's own pass without its import
- * or store rewrite. A source whose rows were already imported counts as work. Anything the pass
- * would only warn about is undecidable.
- */
 export async function checkLegacyAcpSessionMetadataPending(
   params: LegacyAcpSessionMetadataParams,
 ): Promise<"work" | "none" | "undecidable"> {
@@ -233,8 +224,6 @@ async function migrateLegacyAcpSessionMetadataPass(
         },
       }
     : params.cfg;
-  // Reuse the validated resolver for every declared owner. Owner multiplicity
-  // is restored below as metadata without re-adding rejected raw paths.
   const targets = resolveLegacyAcpMetadataSessionStoreTargets(discoveryCfg, env);
   const mainKey = normalizeMainKey(params.cfg.session?.mainKey);
   const scope: SessionScope | undefined = params.cfg.session?.scope;
@@ -246,7 +235,6 @@ async function migrateLegacyAcpSessionMetadataPass(
   }> = [];
 
   for (const target of targets) {
-    // Core import may archive the index while its ACP metadata still awaits the plugin.
     const sourcePath = safeStatSync(target.storePath)?.isFile()
       ? target.storePath
       : resolveDeferredPluginSessionStoreSource({ target, env });
@@ -271,14 +259,12 @@ async function migrateLegacyAcpSessionMetadataPass(
     }
   }
 
-  // Read first: the deferred plugin migrations are read only once a source exists.
   const pending = storeGroups.length > 0 ? await readPendingPluginSessionMigrations(env) : [];
   for (const { target, sourcePath, agentIds, aliasCandidates } of storeGroups) {
     const storePath = target.storePath;
     if (deferredPluginSessionStoreIds({ target, pending }).some(isPluginDoctorMigrationDeferred)) {
       continue;
     }
-    // An archived index is read-only evidence; consumption is recorded, never rewritten.
     const preserveSource =
       sourcePath !== storePath ||
       preserveDeferredPluginSessionSource({ cfg: params.cfg, env, target, pending });
@@ -309,7 +295,6 @@ async function migrateLegacyAcpSessionMetadataPass(
       continue;
     }
     if (hasLegacyAcpMetadata && storeAliases.hasDistinctAliases) {
-      // Removing ACP metadata rewrites the store and would split its aliases.
       warnings.push(
         ambiguousKeyCount > 0
           ? aliasedSessionStoreMigrationWarning({

@@ -4,7 +4,6 @@ import { createInstalledPluginIndexScopeLookup } from "../../../plugins/installe
 import { loadManifestMetadataSnapshot } from "../../../plugins/manifest-contract-eligibility.js";
 import { collectConfiguredRuntimeIds } from "./configured-runtime-plugin-installs.js";
 
-/** Resolve runtime selections to their manifest owners before checking plugin installation. */
 export function collectConfiguredRuntimePluginIds(
   cfg: OpenClawConfig,
   options: ConfiguredAgentHarnessRuntimeOptions & { env?: NodeJS.ProcessEnv } = {},

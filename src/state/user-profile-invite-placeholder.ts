@@ -4,10 +4,6 @@ import { openClawIdInvitePlaceholderProvider } from "./user-profile-openclaw-id.
 import { userProfilesDb } from "./user-profiles-internal.js";
 import { UserProfileMergeError } from "./user-profiles-schema.js";
 
-/**
- * An invite placeholder holds its invitation's role. Only approval may attach a sign-in to it,
- * so manual email, channel or merge links cannot activate that role first.
- */
 export function assertProfilesAreNotInvitePlaceholders(
   db: EngineConnection,
   profileIds: string[],

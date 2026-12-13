@@ -242,7 +242,6 @@ test("explicit Archive Undo preserves a retired checkout while ordinary Restore 
   const transcript = await f.transcript();
   await f.write("draft.txt", "preserved work\n");
   await expect(sharedPin(731)).resolves.toMatchObject({ pinnedAt: 731 });
-  // A live checkout still supports the ordinary one-click Undo and its shared-pin postimage.
   expect(await undo(await archive())).toMatchObject({ ok: true });
   expect(f.entry()?.archivedAt).toBeUndefined();
   expect(f.entry()?.pinnedAt).toBeGreaterThan(731);
@@ -270,8 +269,6 @@ test("explicit Archive Undo preserves a retired checkout while ordinary Restore 
   expect(f.registry()).toEqual(retired);
   await expect(fs.stat(f.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
 
-  // A supported SDK writer commits after this receipt's detached snapshot, before checkout preparation.
-  // Only order the two operations; the checkout service and both storage owners remain real.
   const transition = archiveTransitions.prepareTargetArchiveTransition;
   let acceptedClear = false;
   using _ = vi
@@ -293,7 +290,6 @@ test("explicit Archive Undo preserves a retired checkout while ordinary Restore 
   expect(f.registry()).toEqual(retired);
   await expect(fs.stat(f.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(f.transcript()).resolves.toEqual(transcript);
-  // The newer intent remains authoritative, and explicit refusal did not discard the snapshot.
   expect(await undo(token)).toMatchObject({
     ok: false,
     error: { message: expect.stringContaining("no longer current") },
@@ -482,7 +478,6 @@ test.each(["identity", "label-owner", "participants", "removed"] as const)(
       .spyOn(ManagedWorktreeService.prototype, "restore")
       .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
         const restored = await originalRestore(this, params);
-        // Another supported owner can act after allocation/Git completes, before metadata commits.
         if (change === "identity") {
           await patchSessionEntryCore(scope, () => ({ sessionId: "replacement-session" }), {
             skipMaintenance: true,
@@ -530,7 +525,6 @@ test.each(["identity", "label-owner", "participants", "removed"] as const)(
       expect(fixture.entry(peer.key)?.label).toBe("Requested label");
     }
     if (change === "removed") {
-      // Manual checkout removal deliberately leaves conversation metadata and binding intact.
       expect(entry?.worktree?.id).toBe(worktree.id);
       expect(fixture.registry()).toMatchObject({
         removedAt: expect.any(Number),
@@ -588,7 +582,6 @@ test.each(["accepted", "revoked", "replacement"] as const)(
       { archived: false, permissionMode: "read-only" },
       [earlier.target, fixture.target],
       {
-        // Exercise the handler's supplied live-authority contract independently of row equality.
         sessionMutationAuthorization: {
           assertCurrent() {},
           assertTargetCurrent({ sessionKey }) {
@@ -705,7 +698,6 @@ test.each(["ready", "cleared-selection"] as const)(
     await expect(fixture.transcript()).resolves.toEqual(transcript);
 
     if (catalogMode === "cleared-selection") {
-      // Model changes preserve thinking; a stored context window still needs catalog validation.
       await patchSessionEntryCore(fixture.scope, () => ({
         thinkingLevel: "off",
         contextWindow: "128k",

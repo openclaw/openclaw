@@ -86,7 +86,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   readonly mobilePresentation: {
     session: string;
     open: boolean | undefined;
-    /** Closed, but the sheet is still sliding out with its last content presented. */
     exiting: boolean;
     suspended: boolean;
     mode: "dock" | "expanded";
@@ -162,7 +161,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     });
   }
 
-  /** Mobile presentation memory is scoped to one session; entering another starts fresh. */
   private syncMobilePresentationSession(): void {
     const state = this.state;
     if (!state) {
@@ -186,12 +184,10 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     }
   }
 
-  /** A parked pane forgets its mobile sheet, so returning to its session starts closed. */
   protected forgetMobilePresentation(): void {
     this.mobilePresentation.session = "";
   }
 
-  /** Presentation memory belongs to this pane, never to a leaf or the saved desktop layout. */
   protected mobileHost(layout: SidebarLayout): ChatMobileHost | undefined {
     if (!this.usesMobileHost) {
       return undefined;
@@ -199,8 +195,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.syncMobilePresentationSession();
     const open =
       this.mobilePresentation.open ??
-      // Mobile enters each session on its conversation: the saved layout's open
-      // panels belong to desktop. Only a dashboard route reveals its saved board.
       ((this.routeFace === "dashboard" || this.dashboardExpanded) &&
         (layout.open === true ||
           (sidebarMainPanel(layout)?.slot ?? "conversation") !== "conversation"));
@@ -221,13 +215,10 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       navigate: (destination, source) => this.navigateMobileHost(destination, source),
       reveal: (source) => this.navigateMobileHost(this.mobilePresentation.destination, source),
       close: () => {
-        // Host objects outlive renders: read the current state, not this render's snapshot.
         const visible =
           (this.mobilePresentation.open ?? open) && !this.mobilePresentation.suspended;
         const exitMs = visible ? this.readMobileExitMs() : 0;
         this.cancelMobileExit();
-        // Hidden, inert and the conversation's space change at once; the sheet keeps its
-        // last content while it slides out, and the rest of the close settles after.
         this.mobilePresentation.open = false;
         this.mobilePresentation.reservedHeight = 0;
         const source = this.mobilePresentation.source;
@@ -288,13 +279,11 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
 
   private mobileExitTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** The sheet exit duration, including a gesture release's own spring; 0 skips the exit. */
   private readMobileExitMs(): number {
     const region = this.sidebarRegionElement;
     if (!region || matchMedia("(prefers-reduced-motion: reduce)").matches) {
       return 0;
     }
-    // Minified builds may serialize the token in seconds (".441s").
     const duration = getComputedStyle(region).getPropertyValue("--motion-sheet-duration").trim();
     const value = Number.parseFloat(duration) || 0;
     return duration.endsWith("ms") ? value : value * 1000;
@@ -315,7 +304,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.syncMobileObserverVisibility();
   };
 
-  // The renderer keys attachment cleanup by this pane's stable callback.
   private readonly setMobileDetailsMount = (element: HTMLElement | null): void => {
     if (element !== this.mobilePresentation.detailsMount) {
       this.mobilePresentation.detailsMount = element;
@@ -354,8 +342,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     const recovery = this.mobilePresentation.viewportRecovery;
     const previousSuspended = this.mobilePresentation.suspended;
     if (viewport && recovery && this.mobilePresentation.suspended && viewport.nativeScale) {
-      // Blur clears the detector's keyboard flag before the viewport necessarily
-      // recovers. Compare the observed geometry with this edit's starting height.
       if (viewport.width !== recovery.width) {
         this.mobilePresentation.viewportRecovery = viewport.keyboardVisible
           ? {
@@ -393,8 +379,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (!this.usesMobileHost) {
       return;
     }
-    // An explicit open can arrive before this session's first render; scope it
-    // first so the session reset cannot discard it.
     this.syncMobilePresentationSession();
     if (destination.page?.key !== this.mobilePresentation.destination.page?.key) {
       this.mobilePresentation.sheetHeight = undefined;
@@ -406,7 +390,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.cancelMobileExit();
     this.mobilePresentation.open = true;
     this.mobilePresentation.suspended = false;
-    // Explicit reveal wins until a new editing transition, not a repeated fact.
     this.mobilePresentation.viewportRecovery = undefined;
     if (source) {
       this.mobilePresentation.source = source;
@@ -433,10 +416,8 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   private sessionCompanionPresented = false;
   readonly companionIntents: {
     focusRequest?: () => boolean;
-    /** The process instance or subagent requested by the panel, or null for its list; taken once. */
     processesShowRequest?: () => ChatProcessShowRequest | undefined;
     subagentsShowRequest?: () => string | null | undefined;
-    /** The narrow pane control to restore focus to; taken once by the region. */
     sideFocusOrigin?: () => HTMLElement | null;
   } = { focusRequest: undefined, subagentsShowRequest: undefined, sideFocusOrigin: undefined };
   readonly sessionCompanionThreads = new ChatSessionCompanionThreads({
@@ -471,8 +452,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     ) {
       return layout;
     }
-    // Home and native mobile chat start with the conversation visible, without
-    // changing the saved full-page task layout or explicit dashboard navigation.
     const conversation = layout.columns[0]?.panels.find((panel) => panel.slot === "conversation");
     const restored = conversation ? promoteSidebarPanel(layout, conversation.id) : layout;
     return { ...restored, open: false, expanded: false };
@@ -535,11 +514,8 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.setSessionObserverVisibility(!closing);
   }
 
-  /** Opens the Subagents panel on one subagent, or on its list. */
   protected showSubagents(subagentKey: string | null, focus = false): void {
     const sessionKey = this.state?.sessionKey;
-    // The pane owns the intent across the panel's lazy mount; the panel takes
-    // it once, and only for the session that asked.
     const take = () => {
       if (this.companionIntents.subagentsShowRequest === take) {
         this.companionIntents.subagentsShowRequest = undefined;
@@ -580,7 +556,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     }
   }
 
-  /** The layout as this pane shows it, which a narrow pane decides for the background panels. */
   protected presentSidebarLayout(savedLayout: SidebarLayout): SidebarLayout {
     const layout =
       !savedLayout.columns[0]?.panels.some((panel) => panel.slot === "companion") ||
@@ -637,8 +612,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     }
     let origin: HTMLElement | null = null;
     if (!closing && this.paneWidth < SIDEBAR_NARROW_BREAKPOINT_PX) {
-      // Desktop moves focus with the narrow region; the mobile dock retains
-      // this same opener for its native Close action.
       const active = this.element.ownerDocument.activeElement;
       origin = active instanceof HTMLElement && this.element.contains(active) ? active : null;
       const take = () => {
@@ -709,7 +682,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
 
   protected async openSessionCompanion(pageState: ChatPageHost, question: string): Promise<void> {
     const { ownsFocus, requestFocus } = this.captureSessionCompanionFocus(pageState);
-    // The first lazy mount and the completed answer share the same input intent.
     this.companionIntents.focusRequest = requestFocus;
     await this.submitSessionCompanionQuestion(question);
     if (ownsFocus()) {
@@ -746,7 +718,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       showToast({ severity: "error", message: uploadsDisabledMessage() });
       return;
     }
-    // The question carries the model controls shown when it was asked.
     const ask = createSessionCompanionAsk(
       client,
       agentId,

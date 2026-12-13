@@ -17,7 +17,6 @@ const discoveryRequests = new WeakMap<
   Map<string, Promise<McpAppDiscoverResult>>
 >();
 
-/** Presentation cache only. The Gateway remains the discovery and authorization owner. */
 export function createMcpAppCatalog(
   context: ApplicationContext,
   readTarget: () => McpAppExtensionTarget,
@@ -27,10 +26,8 @@ export function createMcpAppCatalog(
   const selection = projectAgentSelection(context.agentSelection);
   const target = () => {
     const value = readTarget();
-    // A qualified session owns its agent, independently of the current selection.
     return { ...value, agentId: parseAgentSessionKey(value.sessionKey)?.agentId ?? value.agentId };
   };
-  // Retain accepted rows independently so a failed read does not replace focused controls.
   const [state, setState] = createStore<{
     servers: McpAppDiscoveredServer[];
     onboarding: NonNullable<McpAppDiscoverResult["onboarding"]>;
@@ -95,7 +92,6 @@ export function createMcpAppCatalog(
   function refresh() {
     const promise = discover();
     setRequest({ promise });
-    // Event-driven callers may outlive their status boundary. The read keeps the rejection.
     return promise.catch(() => undefined);
   }
 
@@ -120,7 +116,6 @@ export function createMcpAppCatalog(
       pending = new Map();
       discoveryRequests.set(client, pending);
     }
-    // A config change during discovery may show the older catalog until the next refresh.
     const requestKey = JSON.stringify([
       scope,
       connectionGeneration,
@@ -154,7 +149,6 @@ export function createMcpAppCatalog(
           if (!session) {
             throw new Error(context.sessions.state.error ?? t("mcpApp.errors.sessionUnavailable"));
           }
-          // A sibling's discovery may have observed the session before it existed.
           pending.delete(requestKey);
         }
         preparedSessionIdentity = identity;
@@ -186,7 +180,6 @@ export function createMcpAppCatalog(
   const snapshot = () => {
     const servers = state.servers;
     const onboarding = state.onboarding;
-    // Consumers can retain a launch during render, before the refresh effect clears old results.
     return discoveryIdentity() === identity && gateway.read().snapshot.client === identityClient
       ? { servers, onboarding }
       : { servers: [], onboarding: [] };

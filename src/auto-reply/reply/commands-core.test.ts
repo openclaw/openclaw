@@ -1,4 +1,3 @@
-// Tests core command dispatch, reset hooks, authorization, and send policy.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HookRunner } from "../../plugins/hooks.js";
 import type {
@@ -6,8 +5,6 @@ import type {
   CommandHandler,
   HandleCommandsParams,
 } from "./commands-types.js";
-
-// Tests core command dispatch, aliases, authorization, and handler outcomes.
 
 const hookRunnerMocks = vi.hoisted(() => ({
   hasHooks: vi.fn<HookRunner["hasHooks"]>(),
@@ -206,8 +203,6 @@ describe("emitResetCommandHooks", () => {
   });
 });
 
-// Tests command send policy behavior for visible replies and message-tool routing.
-
 const loadCommandHandlersMock = vi.hoisted((): ReturnType<typeof vi.fn<() => CommandHandler[]>> =>
   vi.fn<() => CommandHandler[]>(),
 );
@@ -295,9 +290,6 @@ describe("handleCommands send policy", () => {
 
   it("allows processing to continue even when send policy is deny (#53328)", async () => {
     const { handleCommands } = await import("./commands-core.js");
-    // sendPolicy deny now only suppresses outbound delivery, not inbound processing.
-    // The deny gate moved to dispatch-from-config.ts where it suppresses delivery
-    // after the agent has processed the message.
     const result = await handleCommands(makeParams());
 
     expect(result).toEqual({ shouldContinue: true });

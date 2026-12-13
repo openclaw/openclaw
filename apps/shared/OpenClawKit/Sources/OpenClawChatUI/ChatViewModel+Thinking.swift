@@ -342,26 +342,31 @@ extension OpenClawChatViewModel {
     }
 
     func sessionModelChoice(
-        for currentSession: OpenClawChatSessionEntry?) -> OpenClawChatModelChoice?
+        for currentSession: OpenClawChatSessionEntry?,
+        choicesByID: [String: OpenClawChatModelChoice]? = nil) -> OpenClawChatModelChoice?
     {
-        if ChatPayloadDecoding.trimmedNonEmptyString(currentSession?.model) != nil {
-            return self.modelChoice(modelID: currentSession?.model, provider: currentSession?.modelProvider)
-        }
-        return self.modelChoice(modelID: sessionDefaults?.model, provider: sessionDefaults?.modelProvider)
+        let useDefaults = ChatPayloadDecoding.trimmedNonEmptyString(currentSession?.model) == nil
+        return self.modelChoice(
+            modelID: useDefaults ? self.sessionDefaults?.model : currentSession?.model,
+            provider: useDefaults ? self.sessionDefaults?.modelProvider : currentSession?.modelProvider,
+            choicesByID: choicesByID)
     }
 
-    func modelChoice(modelID: String?, provider: String?) -> OpenClawChatModelChoice? {
+    func modelChoice(
+        modelID: String?,
+        provider: String?,
+        choicesByID: [String: OpenClawChatModelChoice]? = nil) -> OpenClawChatModelChoice?
+    {
         guard let modelID = ChatPayloadDecoding.trimmedNonEmptyString(modelID) else { return nil }
-        if let provider = ChatPayloadDecoding.trimmedNonEmptyString(provider) {
-            let selectionID = Self.providerQualifiedModelSelectionID(modelID: modelID, provider: provider)
-            return modelChoices.first(where: {
-                $0.selectionID == selectionID ||
-                    ($0.modelID == modelID && $0.provider == provider)
-            })
+        let provider = ChatPayloadDecoding.trimmedNonEmptyString(provider)
+        let selectionID = provider.map { Self.providerQualifiedModelSelectionID(modelID: modelID, provider: $0) } ??
+            modelID
+        if let choicesByID {
+            if let exact = choicesByID[selectionID] { return exact }
+        } else if let exact = self.modelChoices.first(where: { $0.selectionID == selectionID }) {
+            return exact
         }
-
-        // A route's model ID can be another provider's full selection ID. The exact pick wins.
-        if let exact = self.modelChoices.first(where: { $0.selectionID == modelID }) { return exact }
+        guard provider == nil else { return nil }
         let matches = self.modelChoices.filter { $0.modelID == modelID }
         return matches.count == 1 ? matches[0] : nil
     }

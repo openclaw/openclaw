@@ -247,7 +247,6 @@ describe("gateway plugin HTTP auth boundary", () => {
       [
         "/googlechat",
         async (req, res) => {
-          // The plugin passes no proxy list of its own: only the Gateway's attribution applies.
           seen.push(resolveRequestClientIp(req), getPluginRuntimeGatewayRequestScope()?.client);
           return respond(res, "ok");
         },
@@ -349,7 +348,6 @@ describe("gateway plugin HTTP auth boundary", () => {
         resolvedAuth = { ...AUTH_TOKEN, token: "rotated-token" };
         release.resolve();
         expectResponse(await pending, 200, "finished");
-        // Rotation applies to the next request.
         expectUnauthorizedResponse(
           await request("/secure-hook", { authorization: "Bearer test-token" }),
         );

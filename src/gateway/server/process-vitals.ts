@@ -25,7 +25,6 @@ export async function collectGatewayWorkerPoolMetrics(): Promise<Array<readonly 
   );
 }
 
-/** Read process counters without projecting sessions, tasks, or channel state. */
 export function readGatewayProcessVitals(
   getEventLoopHealth: (() => GatewayEventLoopHealth | undefined) | undefined,
 ): Pick<SystemInfoResult, "eventLoop" | "processMemory"> {

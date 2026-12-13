@@ -93,7 +93,6 @@ describe("session suggestion store", () => {
   });
 
   it("does not recreate a missing canonical suggestions table", async () => {
-    // Keep deliberate schema damage isolated from automatic maintenance admission.
     setRuntimeConfigSnapshot({ session: { maintenance: { mode: "warn" } } });
     const { scope, list } = await createSession();
     const database = openOpenClawAgentDatabase(scope);

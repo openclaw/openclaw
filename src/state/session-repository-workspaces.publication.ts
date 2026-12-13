@@ -87,7 +87,6 @@ function copy(workspace: SessionRepositoryWorkspaceRecord | undefined) {
   return workspace ? freezeJsonSnapshot(structuredClone(workspace)) : undefined;
 }
 
-/** Fence current-fact consumers before COMMIT and reopen them only after native settlement. */
 export function stageRepositoryWorkspacePublication(
   admission: OpenClawStateDatabaseReadAdmission,
   result: RepositoryWorkspaceMutationResult,
@@ -122,9 +121,7 @@ export function stageRepositoryWorkspacePublication(
 
 export type PreparedRepositoryWorkspace = {
   readonly workspace: Readonly<SessionRepositoryWorkspaceRecord> | undefined;
-  /** Physical custody remains checkable while an owned checkpoint is settling. */
   assertSourceCurrent: () => void;
-  /** Callers compare their own identity/revision requirements against current committed facts. */
   current: () => Readonly<SessionRepositoryWorkspaceRecord> | undefined;
 };
 

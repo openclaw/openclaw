@@ -349,7 +349,6 @@ describe("AppSidebar catalog session rows", () => {
     expect(active[0]?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
     expect(active[0]?.querySelector("a")?.hasAttribute("aria-describedby")).toBe(false);
     expect(active[0]?.querySelector(".session-row-trail")).toBeNull();
-    // Catalogs nest inside Coding; classify rows by their closest section.
     const chatRows = [...dom.all(".sidebar-recent-sessions__group [data-session-key]")]
       .filter((row) => !row.closest('[data-session-section^="catalog:"]'))
       .map((row) => row.getAttribute("data-session-key"));
