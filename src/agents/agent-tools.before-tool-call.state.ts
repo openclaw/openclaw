@@ -9,6 +9,10 @@ const trackedToolCallIds = new Map<string, boolean>();
 // distinct from a dispatch whose target resolved and then threw — both surface the same empty
 // tool result, so the observer cannot tell them apart from the result alone.
 const unresolvedDispatchTargetToolCallIds = new Set<string>();
+// Catalog id resolved by a dispatch_action call. When the resolved target throws, the thrown
+// result carries no details.tool.id, so the observer reads this to match a later retry of the
+// same catalog target without letting an unrelated dispatch clear the failure.
+const resolvedDispatchTargetByToolCallId = new Map<string, string>();
 
 export function buildAdjustedParamsKey(params: { runId?: string; toolCallId: string }): string {
   if (params.runId && params.runId.trim()) {
@@ -108,10 +112,38 @@ export function consumeUnresolvedDispatchTarget(toolCallId: string, runId?: stri
   return unresolvedDispatchTargetToolCallIds.delete(buildAdjustedParamsKey({ toolCallId }));
 }
 
+/** Records the catalog id resolved by a dispatch_action call before its target executes. */
+export function recordResolvedDispatchTarget(
+  toolCallId: string,
+  targetId: string,
+  runId?: string,
+): void {
+  resolvedDispatchTargetByToolCallId.set(buildAdjustedParamsKey({ runId, toolCallId }), targetId);
+  pruneMapToMaxSize(resolvedDispatchTargetByToolCallId, 1024);
+}
+
+/** Consumes the resolved catalog id for one dispatcher call (one-shot). */
+export function consumeResolvedDispatchTarget(
+  toolCallId: string,
+  runId?: string,
+): string | undefined {
+  const key = buildAdjustedParamsKey({ runId, toolCallId });
+  const targetId = resolvedDispatchTargetByToolCallId.get(key);
+  resolvedDispatchTargetByToolCallId.delete(key);
+  if (targetId !== undefined) {
+    return targetId;
+  }
+  const fallbackKey = buildAdjustedParamsKey({ toolCallId });
+  const fallback = resolvedDispatchTargetByToolCallId.get(fallbackKey);
+  resolvedDispatchTargetByToolCallId.delete(fallbackKey);
+  return fallback;
+}
+
 export function resetAdjustedParamsByToolCallIdForTests(): void {
   adjustedParamsByToolCallId.clear();
   preExecutionBlockedToolCallIds.clear();
   trackedToolCallIds.clear();
   structuredReplaySafeToolCallIds.clear();
   unresolvedDispatchTargetToolCallIds.clear();
+  resolvedDispatchTargetByToolCallId.clear();
 }

@@ -2,6 +2,7 @@ import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/recor
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { buildPluginToolMetadataKey } from "../plugins/tool-metadata.js";
 import {
+  consumeResolvedDispatchTarget,
   consumeTrackedToolExecutionStarted,
   consumeUnresolvedDispatchTarget,
   peekAdjustedParamsForToolCall,
@@ -10,7 +11,11 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
-import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
+import {
+  isToolCallDispatcherName,
+  stripOpenClawMcpToolPrefix,
+  unwrapToolCallForDisplay,
+} from "./tool-display-call.js";
 import {
   buildToolEffectReceipt,
   consumeToolReadReceipt,
@@ -20,8 +25,16 @@ import type { ToolErrorSummary } from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
+import { TOOL_DESCRIBE_RAW_TOOL_NAME, TOOL_SEARCH_RAW_TOOL_NAME } from "./tool-search-protocol.js";
 
 const knowledgeRememberOwner = buildPluginToolMetadataKey("knowledge", "knowledge_remember");
+
+function isToolDiscoveryOnlyName(name: string | undefined): boolean {
+  const normalized = stripOpenClawMcpToolPrefix(name ?? "")
+    .trim()
+    .toLowerCase();
+  return normalized === TOOL_SEARCH_RAW_TOOL_NAME || normalized === TOOL_DESCRIBE_RAW_TOOL_NAME;
+}
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
   const details = readToolResultDetails(result);
@@ -59,6 +72,9 @@ export function createToolTerminalObserver(
     const dispatchTargetUnresolved = observation.toolCallId
       ? consumeUnresolvedDispatchTarget(observation.toolCallId, runId)
       : false;
+    const resolvedDispatchTarget = observation.toolCallId
+      ? consumeResolvedDispatchTarget(observation.toolCallId, runId)
+      : undefined;
     const trackedExecutionStarted = observation.toolCallId
       ? consumeTrackedToolExecutionStarted(observation.toolCallId, runId)
       : undefined;
@@ -153,9 +169,17 @@ export function createToolTerminalObserver(
       };
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
+      } else if (isDispatch && dispatchTargetUnresolved && lastToolError) {
+        // A catalog miss ran nothing and must not replace an earlier real failure (for example
+        // a sessions_spawn throw) that has not recovered yet.
       } else {
         lastToolError = failure;
-        failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
+        failedDispatchTarget =
+          typeof dispatchedToolId === "string"
+            ? dispatchedToolId
+            : isDispatch
+              ? resolvedDispatchTarget
+              : undefined;
         failedDispatchUnresolved = isDispatch && dispatchTargetUnresolved;
       }
     } else if (
@@ -165,12 +189,11 @@ export function createToolTerminalObserver(
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
           ? // A dispatch whose catalog id named no tool ran nothing and has no target a retry
-            // could reuse, so any later successful executed call recovers it (like an unknown
-            // top-level tool). This is the positive miss signal, not absent target metadata: a
-            // dispatch that resolved a target but threw also lacks target metadata, yet it must
-            // stay pending. A resolved target recovers only when that same target runs again.
+            // could reuse, so a later successful executed call recovers it — except discovery
+            // alone (tool_search/tool_describe), which performs no fallback work. A resolved
+            // target recovers only when that same target runs again.
             failedDispatchUnresolved
-            ? executionStarted
+            ? executionStarted && !isToolDiscoveryOnlyName(observation.toolName)
             : isDispatch && dispatchedToolId === failedDispatchTarget
           : lastToolError.executionStarted &&
               !lastToolError.mutatingAction &&

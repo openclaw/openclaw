@@ -14,6 +14,7 @@ import {
   finalizeToolTerminalPresentation,
   getBeforeToolCallFailureDisposition,
 } from "./agent-tools.before-tool-call.js";
+import { recordResolvedDispatchTarget } from "./agent-tools.before-tool-call.state.js";
 import {
   coerceToolExecutionArguments,
   runWithToolExecutionValidation,
@@ -446,6 +447,11 @@ export class ToolSearchRuntime {
       { ...options, codeModeSkills: this.ctx.codeModeSkills },
       match,
     );
+    if (delivery === "dispatch" && options?.parentToolCallId) {
+      // Carry the resolved catalog identity even when the target throws, so a successful
+      // retry of the same target can clear the failure while an unrelated dispatch cannot.
+      recordResolvedDispatchTarget(options.parentToolCallId, entry.id, this.ctx.runId);
+    }
     return runScheduledToolSearchCall({
       ctx: this.ctx,
       entry,

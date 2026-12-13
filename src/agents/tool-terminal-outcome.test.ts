@@ -457,6 +457,178 @@ describe("tool terminal outcome observer", () => {
     }
   });
 
+  it("keeps an earlier target failure pending when a later dispatch misses the catalog", async () => {
+    const catalogRef = createToolSearchCatalogRef();
+    const target = {
+      name: "sessions_spawn",
+      label: "sessions_spawn",
+      description: "Runs sessions_spawn.",
+      parameters: Type.Object({ task: Type.Optional(Type.String()) }),
+      execute: async (): Promise<never> => {
+        throw new Error("spawn failed");
+      },
+    };
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+    const tools = createToolSearchTools({ catalogRef });
+    const exec = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "51" }],
+      details: {},
+    }));
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "dispatch-miss-after-throw",
+    });
+    const turns = [
+      [makeToolCall("call-spawn", "dispatch_action", { id: "sessions_spawn", args: {} })],
+      [makeToolCall("call-miss", "dispatch_action", { id: "openclaw", args: {} })],
+      [makeToolCall("call-exec", "exec", { command: "cat state.json" })],
+      [{ type: "text" as const, text: "NO_REPLY" }],
+    ];
+    const agent = new Agent({
+      initialState: {
+        model: steeringModel,
+        tools: [
+          ...tools,
+          {
+            name: "exec",
+            label: "exec",
+            description: "Runs a command.",
+            parameters: Type.Object({ command: Type.String() }),
+            execute: exec,
+          },
+        ],
+      },
+      streamFn: () => responseStream(turns.shift() ?? []),
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Run the scheduled scan.");
+      await subscription.waitForPendingEvents();
+      expect(exec).toHaveBeenCalledTimes(1);
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Sub-agent failed"]);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+    }
+  });
+
+  it.each(["tool_search", "tool_describe"])(
+    "does not clear a catalog miss after %s discovery alone",
+    async (discoveryTool) => {
+      const catalogRef = createToolSearchCatalogRef();
+      const target = {
+        name: "sessions_spawn",
+        label: "sessions_spawn",
+        description: "Runs sessions_spawn.",
+        parameters: Type.Object({ task: Type.Optional(Type.String()) }),
+        execute: async () => jsonResult({ status: "ok" }),
+      };
+      registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+      const tools = createToolSearchTools({ catalogRef });
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId: `dispatch-miss-${discoveryTool}`,
+      });
+      const turns = [
+        [makeToolCall("call-miss", "dispatch_action", { id: "openclaw", args: {} })],
+        [
+          makeToolCall(
+            "call-discovery",
+            discoveryTool,
+            discoveryTool === "tool_search" ? { query: "nonexistent" } : { id: "sessions_spawn" },
+          ),
+        ],
+        [{ type: "text" as const, text: "NO_REPLY" }],
+      ];
+      const agent = new Agent({
+        initialState: { model: steeringModel, tools },
+        streamFn: () => responseStream(turns.shift() ?? []),
+      });
+      const unsubscribe = agent.subscribe(emit);
+      try {
+        await agent.prompt("Run the scheduled scan.");
+        await subscription.waitForPendingEvents();
+        const payloads = buildPayloads({
+          isCronTrigger: true,
+          assistantTexts: subscription.assistantTexts,
+          lastAssistant: subscription.getCurrentAttemptAssistant(),
+          lastToolError: subscription.getLastToolError(),
+        });
+        expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ OpenClaw failed"]);
+        expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+      } finally {
+        unsubscribe();
+        subscription.unsubscribe();
+      }
+    },
+  );
+
+  it("clears a resolved dispatch target's failure when the same target retries successfully", async () => {
+    const catalogRef = createToolSearchCatalogRef();
+    const execute = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("target failed"))
+      .mockResolvedValueOnce(jsonResult({ status: "ok" }));
+    const target = {
+      name: "sessions_spawn",
+      label: "sessions_spawn",
+      description: "Runs sessions_spawn.",
+      parameters: Type.Object({ task: Type.Optional(Type.String()) }),
+      execute,
+    };
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+    const dispatch = createToolSearchTools({ catalogRef }).find(
+      (tool) => tool.name === "dispatch_action",
+    );
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "dispatch-retry-same-target",
+    });
+    const turns = [
+      [
+        makeToolCall("call-spawn-1", "dispatch_action", {
+          id: "sessions_spawn",
+          args: { task: "first" },
+        }),
+      ],
+      [
+        makeToolCall("call-spawn-2", "dispatch_action", {
+          id: "sessions_spawn",
+          args: { task: "second" },
+        }),
+      ],
+      [{ type: "text" as const, text: "NO_REPLY" }],
+    ];
+    const agent = new Agent({
+      initialState: {
+        model: steeringModel,
+        tools: dispatch ? [dispatch] : [],
+      },
+      streamFn: () => responseStream(turns.shift() ?? []),
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Run the scheduled scan.");
+      await subscription.waitForPendingEvents();
+      expect(execute).toHaveBeenCalledTimes(2);
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      expect(payloads.map((payload) => payload.text)).toEqual([]);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+    }
+  });
+
   it.each([
     { name: "recovers", recovered: true },
     { name: "never recovers", recovered: false },
