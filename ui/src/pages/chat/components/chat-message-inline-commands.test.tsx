@@ -55,6 +55,7 @@ it("offers the same workflow action for disclosed and inline commands", async ()
   const move = vi.fn();
   for (const inlineCommands of [undefined, await inlineCommandPresentation()]) {
     view.render(groups, {
+      showReasoning: false,
       runActive: true,
       activityRunId: "inline-run",
       inlineCommands,

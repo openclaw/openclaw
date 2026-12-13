@@ -12,7 +12,6 @@ import { focusComposerInput } from "../../lib/composer-input.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
-import { readSubagentStop } from "./chat-abort-request.ts";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import { ChatPaneHeaderLayout, type PaneDetailsActions } from "./chat-pane-header-layout.ts";
@@ -264,7 +263,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       onOpenSubagent: ownsSubagentsPanel ? (key) => this.showSubagents(key) : undefined,
       onOpenSubagents: ownsSubagentsPanel ? (focus) => this.showSubagents(null, focus) : undefined,
       stopForSubagent: ownsSubagentsPanel
-        ? (key) => {
+        ? (key, readSubagentStop) => {
             const roster = this.swarm.hydrator;
             const gateway = this.context.gateway.snapshot;
             if (

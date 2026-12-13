@@ -12,6 +12,7 @@ import {
   type DetailsSubagent as Subagent,
   type DetailsSubagents,
 } from "../chat-details-snapshot.ts";
+import { readSubagentStop } from "../chat-subagent-stop.ts";
 import "./chat-details-processes.css";
 import "./chat-details-subagents.css";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
@@ -67,7 +68,8 @@ function SubagentAvatar(props: { row: Subagent; summary?: boolean }) {
 function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
   const nameOverflow = useScrollState(true, false);
   const [stopping, setStopping] = createSignal(false);
-  const stop = () => (isWorking(props.row) ? props.stopForSubagent?.(props.row.key) : undefined);
+  const stop = () =>
+    isWorking(props.row) ? props.stopForSubagent?.(props.row.key, readSubagentStop) : undefined;
   return (
     <div
       role="listitem"

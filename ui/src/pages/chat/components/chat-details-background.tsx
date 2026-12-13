@@ -240,7 +240,8 @@ export function ChatDetailsBackground(
           openCollection();
         }
       },
-      stopForSubagent: (key) => (current() ? snapshot.stopForSubagent?.(key) : undefined),
+      stopForSubagent: (key, readStop) =>
+        current() ? snapshot.stopForSubagent?.(key, readStop) : undefined,
     };
   });
   const subagentTally = createMemo(() => {

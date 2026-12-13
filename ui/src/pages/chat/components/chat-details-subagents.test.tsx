@@ -6,7 +6,6 @@ import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts
 import { sessionMutationGatewayHello } from "../../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
-import { readSubagentStop } from "../chat-abort-request.ts";
 import { ChatDetailsSubagents, type ChatDetailsSubagentsProps } from "./chat-details-subagents.tsx";
 
 type Row = ChatDetailsSubagentsProps["rows"][number];
@@ -112,7 +111,7 @@ it.each([false, true])("releases pending Stop after the Gateway answers (ok=%s)"
       workingLabel="Working"
       onOpenSubagent={vi.fn()}
       onOpenSubagents={vi.fn()}
-      stopForSubagent={(key) => {
+      stopForSubagent={(key, readSubagentStop) => {
         const { stop } = readSubagentStop(gateway, {
           key,
           kind: "direct",
