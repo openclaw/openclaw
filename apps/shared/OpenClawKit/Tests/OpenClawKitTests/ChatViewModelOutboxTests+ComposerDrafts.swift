@@ -121,6 +121,28 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadComposerDraft(key: "agent:main:main") == .empty)
     }
 
+    @Test @MainActor func `queuing a recalled message returns to the working draft`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vm = await composerDraftModel(store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        await vm.restoreOutboxMessages(session: vm.currentSessionSnapshot())?.value
+        let key = try #require(vm.composerDraftKey)
+        vm.recordSuccessfulInput("previous", sessionKey: key)
+        vm.input = "working"
+        try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+
+        let send = try #require(vm.send())
+        await send.value
+        await settleComposerDraft(vm)
+
+        #expect(await store.loadCommands().map(\.text) == ["previous"])
+        #expect(vm.input == "working")
+        #expect(!vm.recallNextInput())
+        #expect(await store.loadComposerDraft(key: key)?.text == "working")
+    }
+
     @Test @MainActor func `a live send preserves a newer identical draft typed during reconnect`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -223,10 +223,6 @@ function readWorkflowSanityWorkflow() {
   return readWorkflow(".github/workflows/workflow-sanity.yml");
 }
 
-function readRealBehaviorProofWorkflow() {
-  return readWorkflow(".github/workflows/real-behavior-proof.yml");
-}
-
 function readAndroidCompileSdk(relativePath: string): number {
   const match = readTrackedText(relativePath).match(/^\s*compileSdk\s*=\s*(\d+)\s*$/mu);
   if (!match) {
@@ -1857,13 +1853,54 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     }
   });
 
-  it("runs real behavior proof from the trusted workflow revision", () => {
-    const workflow = readRealBehaviorProofWorkflow();
-    const checkout = workflow.jobs["real-behavior-proof"].steps.find(
-      (step: WorkflowStep) => step.uses === CHECKOUT_V6,
-    );
-
-    expect(checkout.with.ref).toBe("${{ github.workflow_sha }}");
+  it.each([
+    [
+      "auto-response",
+      "auto-response",
+      "scripts/github/barnacle-auto-response.mjs",
+      "${{ github.sha }}",
+      6,
+    ],
+    [
+      "real-behavior-proof",
+      "real-behavior-proof",
+      "scripts/github/real-behavior-proof-check.mjs",
+      "${{ github.workflow_sha }}",
+      5,
+    ],
+    ["pr-ci-sweeper", "sweep", "scripts/github/pr-ci-sweeper.mjs", "${{ github.sha }}", 1],
+    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.py", undefined, 1],
+  ] as const)("loads %s / %s from its sparse trusted checkout", (name, job, entry, ref, count) => {
+    const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${name}.yml`).jobs[job].steps;
+    const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
+    expect(inputs?.ref).toBe(ref);
+    expect(inputs).toMatchObject({
+      "fetch-depth": 1,
+      "persist-credentials": false,
+      "sparse-checkout-cone-mode": false,
+      filter: "blob:none",
+    });
+    const root = tempDirs.make("openclaw-pr-helper-");
+    const paths = String(inputs?.["sparse-checkout"]).trim().split("\n");
+    expect(paths).toHaveLength(count);
+    for (const pattern of paths) {
+      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.(?:mjs|py)$/u);
+      const file = pattern.slice(1);
+      const target = path.join(root, file);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, readTrackedText(file));
+    }
+    if (entry.endsWith(".py")) {
+      execFileSync(
+        "python3",
+        ["-IB", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])", entry],
+        { cwd: root },
+      );
+    } else {
+      execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
+        cwd: root,
+      });
+    }
   });
 
   it("keeps docs-change detection fail-safe and fixture-aware", () => {
@@ -4629,6 +4666,44 @@ server.listen(0, "127.0.0.1", () => {
         ),
         workflowPath,
       ).toBe(true);
+    }
+  });
+
+  it("keeps full ancestry but only checks out the files Mantis and QA ref validation need", () => {
+    const validator = ".github/actions/mantis-validate-trusted-ref/action.yml";
+    const cases = [
+      ["mantis-discord-smoke", "validate_selected_ref", []],
+      ["mantis-discord-status-reactions", "validate_refs", [validator]],
+      ["mantis-discord-thread-attachment", "validate_candidate", [validator]],
+      ["mantis-slack-desktop-smoke", "validate_ref", [validator]],
+      [
+        "mantis-telegram-bot-e2e-proof",
+        "admit_request",
+        [validator, "scripts/mantis/request-workflow-admission.mjs"],
+      ],
+      ["mantis-web-ui-chat-proof", "validate_candidate", [validator]],
+      ["qa-live-transports-convex", "validate_selected_ref", []],
+      ["qa-profile-evidence", "validate_selected_ref", []],
+    ] as const;
+    for (const [name, job, files] of cases) {
+      const workflow = readWorkflow(`.github/workflows/${name}.yml`);
+      const steps: WorkflowStep[] = workflow.jobs[job].steps;
+      const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
+      expect(inputs, name).toMatchObject({
+        "fetch-depth": 0,
+        "persist-credentials": false,
+        "sparse-checkout": expect.stringMatching(/\S/u),
+        "sparse-checkout-cone-mode": false,
+        filter: "blob:none",
+      });
+      const patterns = String(inputs?.["sparse-checkout"]).trim().split("\n");
+      const matches = runGit(process.cwd(), [
+        "ls-files",
+        "--cached",
+        "--ignored",
+        ...patterns.map((pattern) => `--exclude=${pattern}`),
+      ]);
+      expect(matches, name).toBe(files.join("\n"));
     }
   });
 

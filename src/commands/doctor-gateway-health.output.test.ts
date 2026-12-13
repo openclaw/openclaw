@@ -132,7 +132,6 @@ describe("Doctor Gateway close note output", { concurrent: false }, () => {
     }));
     let releaseCaptureListeners = () => {};
     try {
-      // Use Node's real error sink; Vitest's console interception is outside this capture.
       restoreConsoleSnapshot(realConsole);
       Object.assign(loggingState, {
         consolePatched: false,
@@ -211,7 +210,6 @@ describe("Doctor Gateway close note output", { concurrent: false }, () => {
         }),
       );
     }
-    // NUL is not an ANSI escape. Normalize controls as well to assess visible text.
     const displayed = sanitizeTerminalText(stripAnsi(output.stderr));
     expectText(displayed, ["remote", "visible", "***"], ["proofSecr9X"]);
   });

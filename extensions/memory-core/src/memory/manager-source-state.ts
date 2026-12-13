@@ -32,7 +32,6 @@ type MemorySourceInspection = {
   issues: string[];
 };
 
-/** Resolve exactly the entries eligible for indexing, including validated multimodal files. */
 export async function resolveMemorySourceFileEntries(params: {
   workspaceDir: string;
   settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {

@@ -44,7 +44,6 @@ vi.mock("./commands-compact.runtime.js", async (importOriginal) => ({
   compactEmbeddedAgentSession: compactEmbeddedAgentSessionMock,
 }));
 
-// Cold runtime imports are setup work, not part of the compaction deadline.
 await import("./commands-compact.runtime.js");
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-plugin-compact-");
@@ -187,7 +186,6 @@ async function withDeclaredCommandPlugin(run: (cfg: OpenClawConfig) => Promise<v
     );
   } finally {
     resetPluginRuntimeStateForTest();
-    // Loaded instances and failed registrations both retain capture ownership.
     await expect(disposePluginRegistryInstances(registry)).resolves.toMatchObject({ failures: [] });
     await expect(waitForPluginCacheRetirement()).resolves.toMatchObject({ failures: [] });
     await fs.rm(tempDir, { recursive: true, force: true });

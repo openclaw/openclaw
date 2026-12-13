@@ -72,8 +72,6 @@ beforeEach(async ({ onTestFinished }) => {
   onTestFinished(() => {
     rollbackStagedPluginRegistry(previousRegistry);
   });
-  // A real Gateway already loaded its ingress channel before executing a tool.
-  // Keep this node-policy fixture from cold-loading the whole A2A plugin graph.
   stageActivePluginRegistry(
     createTestRegistry([
       { pluginId: "a2a", source: "test", plugin: createChannelTestPluginBase({ id: "a2a" }) },
@@ -751,7 +749,6 @@ it.each([
 );
 
 it("keeps ordinary node timeouts when background is requested", async () => {
-  // host=node ignores background and runs synchronously, so it is not a service.
   const tool = createExecTool({
     host: "node",
     node: "node-1",

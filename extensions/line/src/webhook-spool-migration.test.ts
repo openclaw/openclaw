@@ -1,4 +1,3 @@
-// Line tests cover the pre-drain spool upgrade migration.
 import type { ChannelIngressQueue } from "openclaw/plugin-sdk/channel-outbound";
 import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -57,14 +56,12 @@ describe("LINE webhook spool upgrade migration", () => {
         const event = createEvent({ webhookEventId: id });
         await seedLegacy(legacySeed, id, event);
         if (state === "partial") {
-          // Crash after canonical enqueue but before retiring the legacy row.
           await queue.enqueue(`message:message-${id}`, payloadFor(event), {
             laneKey: "user:user-1",
           });
         } else if (state === "claimed") {
           expect(await legacySeed.claim(id, { ownerId: "retired-worker" })).toBeTruthy();
         } else {
-          // Exact signature left by the canonical decoder before migration existed.
           await queue.fail(id, {
             reason: "invalid-event",
             message: "LINE webhook spool payload is invalid.",
@@ -77,8 +74,6 @@ describe("LINE webhook spool upgrade migration", () => {
   );
   it("reports no delivery when the canonical id already dead-lettered", async () => {
     await withQueue(async (queue, legacySeed) => {
-      // A redelivered message id can reach the migration after an earlier copy
-      // already exhausted its retries under the canonical id.
       const event = createEvent({ webhookEventId: "legacy-buried-canonical" });
       await queue.enqueue("message:message-legacy-buried-canonical", payloadFor(event));
       expect(
@@ -90,8 +85,6 @@ describe("LINE webhook spool upgrade migration", () => {
       await seedLegacy(legacySeed, "legacy-buried-canonical", event);
       const result = await migrateLineLegacySpoolRows(queue);
       expect(result).toMatchObject({ migrated: 0, reconciled: 1 });
-      // The legacy row is retired, and the message stays inspectable under the
-      // canonical dead-letter rather than being resurrected by the migration.
       await waitForVerdict(queue, "legacy-buried-canonical", "completed");
       await waitForVerdict(queue, "message:message-legacy-buried-canonical", "failed");
     });
@@ -101,7 +94,6 @@ describe("LINE webhook spool upgrade migration", () => {
       const event = createEvent({ webhookEventId: "legacy-other-id" });
       await seedLegacy(legacySeed, "legacy-fenced", event);
       await migrateLineLegacySpoolRows(queue);
-      // The fence dead-lettered the row; a rerun must not resurrect it.
       const rerun = await migrateLineLegacySpoolRows(queue);
       expect(rerun).toEqual(unchanged);
       await expect(queue.enqueue("legacy-fenced", payloadFor(event))).resolves.toMatchObject({

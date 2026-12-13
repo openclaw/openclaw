@@ -36,7 +36,6 @@ async function attemptGatewayLockInChild(env: NodeJS.ProcessEnv): Promise<string
       report("blocked");
     }
   `;
-  // The lock-only probe must not recreate state with diagnostic log files during cleanup.
   const childEnv: NodeJS.ProcessEnv = { ...env, OPENCLAW_LOG_LEVEL: "silent" };
   delete childEnv.NODE_ENV;
   delete childEnv.VITEST;
@@ -280,7 +279,6 @@ describe("cleanup path removals", () => {
     "retains current and published Gateway exclusion through linked-path cleanup (%s lock directory)",
     async (layout) => {
       const { tmpRoot, stateDir, configPath, env, remove } = await cleanupFixture(true);
-      // The real startup probe must not recreate the state tree just to write a refusal log.
       await fs.writeFile(
         configPath,
         JSON.stringify({ logging: { file: path.join(tmpRoot, "gateway-probe.log") } }),
@@ -311,7 +309,6 @@ describe("cleanup path removals", () => {
         let legacyBlocked = false;
         let legacyDescriptor: number | undefined;
         try {
-          // Published 2026.9.4 startup must exclusively create this same marker.
           fsSync.mkdirSync(path.dirname(stateLockPath), { recursive: true });
           legacyDescriptor = fsSync.openSync(stateLockPath, "wx", 0o600);
         } catch (error) {
@@ -522,7 +519,6 @@ describe("cleanup path removals", () => {
   it.runIf(process.platform !== "win32")(
     "preserves a workspace spelled through a state-dir alias",
     async () => {
-      // Config names ~/.openclaw/workspace while OPENCLAW_STATE_DIR is the real directory.
       const { tmpRoot, stateDir, remove } = await cleanupFixture();
       const alias = path.join(tmpRoot, "state-alias");
       await fs.symlink(stateDir, alias);

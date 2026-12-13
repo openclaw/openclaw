@@ -74,7 +74,6 @@ async function withCronStore(
       runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     });
     try {
-      // Listing loads the real store without starting the scheduler.
       await withLocalGatewayRequestScope(
         { deps: {}, getRuntimeConfig: () => options.config ?? {} },
         async () => {
@@ -419,7 +418,6 @@ describe("cron.list scoped SQLite snapshots", () => {
         "job-0200",
       ]);
       expect((await listScoped(context, 0, "agent:ops:missing")).total).toBe(0);
-      // A user with inventory access also sees jobs run by another agent but bound here.
       expect((await listScoped(context, 0, sessionKey, null)).total).toBe(3);
       expect((await listScoped(context, 1, sessionKey, null)).jobs.map((job) => job.id)).toEqual([
         "job-0001",

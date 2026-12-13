@@ -117,7 +117,6 @@ describe("progress card refresh control", () => {
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     summary.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(false);
-    // Settle native toggle delivery and deferred scroll geometry before counting activity timers.
     vi.advanceTimersToNextFrame();
     flush();
     expect(vi.getTimerCount()).toBe(1);
@@ -129,7 +128,6 @@ describe("progress card refresh control", () => {
     expect(container.querySelector("details")?.open).toBe(true);
     vi.advanceTimersToNextFrame();
     flush();
-    // Details without refresh controls has no timestamp; the board activity timer retires.
     expect(container.querySelector("time")).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });

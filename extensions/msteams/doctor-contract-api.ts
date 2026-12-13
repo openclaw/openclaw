@@ -24,7 +24,6 @@ export * from "./config-doctor-api.js";
 const MSTEAMS_PLUGIN_ID = "Microsoft Teams";
 
 function listAgentIds(config: unknown): string[] {
-  // State migration receives the preserved config from before core roster migration.
   const ids = new Set<string>(["main"]);
   const agents = isRecord(config) && isRecord(config.agents) ? config.agents : undefined;
   if (isRecord(agents?.entries)) {

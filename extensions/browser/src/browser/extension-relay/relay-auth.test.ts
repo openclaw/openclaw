@@ -58,7 +58,6 @@ it.each([
   try {
     const before = fd === undefined ? undefined : fs.fstatSync(fd);
     const tokens = Promise.all([ensureToken(), ensureToken()]);
-    // Hold the first writer's empty file until both callers have started.
     if (fd !== undefined) {
       fs.writeFileSync(fd, `${writerToken}\n`);
     }
@@ -130,7 +129,6 @@ describe.runIf(process.platform !== "win32")("rejected secret files", () => {
     fs.mkdirSync(credentials, { mode: 0o700 });
     setup();
     const before = fs.lstatSync(secretPath);
-    // A retry loop would stall on fake timers; persistent states must fail on the first read.
     vi.useFakeTimers();
     try {
       const error = await ensureToken().catch((err: unknown) => err);
@@ -173,7 +171,6 @@ describe.runIf(process.platform !== "win32")("POSIX secret protection", () => {
     fs.chmodSync(secretPath, 0o644);
     const replacement = path.join(stateDir, "replacement");
     fs.writeFileSync(replacement, "b2".repeat(32), { mode: 0o644 });
-    // Creation modes are masked by umask; the replacement must start broad.
     fs.chmodSync(replacement, 0o644);
     const inspected = fs.lstatSync(secretPath);
     vi.spyOn(fs, "lstatSync").mockImplementationOnce(() => {

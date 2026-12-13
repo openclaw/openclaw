@@ -18,7 +18,6 @@ function failDaemonStatus(opts: DaemonStatusOptions, message: string): void {
   defaultRuntime.exit(1);
 }
 
-/** Run Gateway status diagnostics and apply --require-rpc exit behavior. */
 export async function runDaemonStatus(opts: DaemonStatusOptions) {
   if (opts.runtimeIntentOnly && opts.requireRpc) {
     failDaemonStatus(

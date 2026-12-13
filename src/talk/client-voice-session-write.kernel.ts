@@ -35,7 +35,6 @@ export type VoiceSessionMutation = ClientVoiceRunBinding & { now: number } & (
     | { kind: "delivered"; deliveredAt: number }
   );
 
-/** The caller owns the transaction; all predicates use its current canonical row. */
 export function mutateVoiceSessionInDatabase(
   database: OpenClawAgentDatabase,
   input: VoiceSessionMutation,
@@ -70,7 +69,6 @@ export function mutateVoiceSessionInDatabase(
   assertVoiceSessionOwnership(record, input);
   switch (input.kind) {
     case "consult":
-      // A close can race the ACK: the accepted run still owns its effects.
       if (record.consultRunIds.includes(input.runId)) {
         return record;
       }

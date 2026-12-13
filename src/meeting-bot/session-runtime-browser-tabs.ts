@@ -40,7 +40,6 @@ export async function leaveTrackedMeetingBrowserTab<
   if (!tab) {
     return { left: false, note: messages.noTrackedTab };
   }
-  // Target IDs belong to one browser route. Another active session on that route keeps the tab.
   for (const other of sessions) {
     if (
       other.id === session.id ||
@@ -125,8 +124,6 @@ export async function settleMeetingRetainedBrowserTabs<
       index += 1;
       continue;
     }
-    // Consume only after settlement succeeds. A rejection leaves this entry and the
-    // remaining tail available to the failed-join rollback path for another attempt.
     retained.splice(index, 1);
   }
   return settled;
@@ -139,8 +136,6 @@ export async function settleMeetingRetainedBrowserTabsAfterFailure<
   options: BrowserTabOptions<TSession, TTab>,
   retained: Array<{ session: TSession; tab: TTab }>,
 ): Promise<void> {
-  // Failed reassignment has no future owner for retained tabs. Try twice while
-  // preserving entries between attempts, but never replace the original join error.
   for (let attempt = 0; attempt < 2 && retained.length > 0; attempt += 1) {
     try {
       if (await settleMeetingRetainedBrowserTabs(options, retained)) {

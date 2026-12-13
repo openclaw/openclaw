@@ -1,4 +1,3 @@
-// Session lists project snooze metadata without changing server-side membership.
 import "./session-utils-provider.test-support.js";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "vitest";
 import {

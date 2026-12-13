@@ -20,7 +20,6 @@ async function fixture() {
   const saved = await lib.save({ slug: "guide", content, expectedRevision: null });
   const { skillId, revision, name, ownerProfileId } = saved.entry;
   const pin = { skillId, revision, name, ownerProfileId };
-  // Workspace filtering must not remove already-authorized library pins.
   const snapshot: SkillSnapshot = {
     prompt: "cached prompt",
     skills: [],
@@ -97,7 +96,6 @@ it.each(["root", "pins", "admission", "warm"] as const)("captures %s context", a
   if (invalidated) {
     expect(await outcome).toMatchObject({ code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED" });
   }
-  // Invalidated reads cannot fill the cache, but a fresh invocation may retry.
   const entries = invalidated ? await result.loadSkillEntries() : await pending;
   f.check(entries);
   expect(entries[0]?.skill.filePath.startsWith(`${f.root}${path.sep}`)).toBe(true);

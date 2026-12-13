@@ -15,7 +15,6 @@ import {
   collectConfiguredModelProviderSelectionIds,
 } from "./configured-provider-selection-ids.js";
 
-/** Lists official external provider plugins without loading installed plugin registries. */
 export function collectConfiguredOfficialProviderPluginIds(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -46,7 +45,6 @@ export function collectConfiguredWebSearchPluginIds(
   if (search?.enabled === false) {
     return [];
   }
-  // Release backfill preserves raw selections and also discovers environment providers.
   const providerId =
     mode === "backfill"
       ? typeof search?.provider === "string"

@@ -2,7 +2,6 @@ import { resolveGatewayPublicOrigin } from "./gateway-public-origin.js";
 import { DEFAULT_GATEWAY_PORT } from "./paths.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-/** An authored list overrides the advertised origin, including an empty list. */
 export function resolveControlUiAllowedOrigins(
   config: Pick<OpenClawConfig, "gateway"> | undefined,
 ): string[] {
@@ -14,14 +13,12 @@ export function resolveControlUiAllowedOrigins(
   return origin ? [origin] : [];
 }
 
-/** Non-loopback gateway bind modes that require explicit Control UI allowed origins. */
 export type GatewayNonLoopbackBindMode = "lan" | "tailnet" | "custom" | "auto";
 
 export function isGatewayNonLoopbackBindMode(bind: unknown): bind is GatewayNonLoopbackBindMode {
   return bind === "lan" || bind === "tailnet" || bind === "custom" || bind === "auto";
 }
 
-/** Returns whether Control UI origin config is already explicit enough for non-loopback binds. */
 export function hasConfiguredControlUiAllowedOrigins(params: {
   allowedOrigins: unknown;
   dangerouslyAllowHostHeaderOriginFallback: unknown;
@@ -44,7 +41,6 @@ export function resolveGatewayPortWithDefault(port: unknown): number {
   return typeof port === "number" && port > 0 ? port : DEFAULT_GATEWAY_PORT;
 }
 
-/** Builds loopback plus custom-bind Control UI origins for a resolved gateway port. */
 export function buildDefaultControlUiAllowedOrigins(params: {
   port: number;
   bind: unknown;
@@ -61,22 +57,12 @@ export function buildDefaultControlUiAllowedOrigins(params: {
   return [...origins];
 }
 
-/** Seeds safe default Control UI origins before non-loopback gateway startup validation. */
 export function ensureControlUiAllowedOriginsForNonLoopbackBind(
   config: OpenClawConfig,
   opts?: {
     requireControlUiEnabled?: boolean;
-    /** Resolved runtime bind override. Mirrors Gateway runtime precedence:
-     *  explicit CLI/runtime bind wins over gateway.bind. */
     runtimeBind?: unknown;
-    /** Resolved runtime port override. Mirrors Gateway runtime precedence:
-     *  explicit CLI/runtime port wins over gateway.port. */
     runtimePort?: unknown;
-    /** Optional container-detection callback.  When provided and `gateway.bind`
-     *  is unset, the function is called to determine whether the runtime will
-     *  default to `"auto"` (container) so that origins can be seeded
-     *  proactively.  Keeping this as an injected callback avoids a hard
-     *  dependency from the config layer on the gateway runtime layer. */
     isContainerEnvironment?: () => boolean;
   },
 ): {
@@ -85,10 +71,6 @@ export function ensureControlUiAllowedOriginsForNonLoopbackBind(
   bind: GatewayNonLoopbackBindMode | null;
 } {
   const bind = opts?.runtimeBind ?? config.gateway?.bind;
-  // When bind is unset (undefined) and we are inside a container, the runtime
-  // will default to "auto" → 0.0.0.0 via defaultGatewayBindMode().  We must
-  // seed origins *before* resolveGatewayRuntimeConfig runs, otherwise the
-  // non-loopback Control UI origin check will hard-fail on startup.
   const effectiveBind: typeof bind =
     bind ?? (opts?.isContainerEnvironment?.() ? "auto" : undefined);
   if (!isGatewayNonLoopbackBindMode(effectiveBind)) {

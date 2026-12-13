@@ -206,7 +206,6 @@ describe("inspection decision cursor rejection matrix", () => {
       expect(second.decisions[0]?.source.owner).toBe(owner);
       expect(second.decisions[0]?.receiptId).not.toBe(first.decisions[0]?.receiptId);
 
-      // Syntax is parsed before dispatch to any owner.
       if (prefix === "a") {
         for (const suffix of [
           "-1:1",
@@ -234,8 +233,6 @@ describe("inspection decision cursor rejection matrix", () => {
       }
       await expectUnretained(cursor, "execution-foreign");
       if (prefix === "a") {
-        // Approvals page the run correlation and expose a mismatched execution
-        // only as unknown evidence; the other owners scope their cursor itself.
         const sibling = await inspect(cursor, "execution-sibling");
         expect(sibling.decisions).toHaveLength(1);
         expect(sibling.decisions[0]).toMatchObject({

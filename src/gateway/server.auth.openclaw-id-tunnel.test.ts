@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-// End-to-end mapping of admitted OpenClaw ID tunnel devices onto Gateway auth
-// (OCF-225), against a token-mode Gateway. Relayed requests are marked the way
-// the private ingress listener marks them; a test-only header selects the peer.
 import { EventEmitter } from "node:events";
 import http, { type IncomingMessage } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -68,7 +65,6 @@ import {
 
 installGatewayTestHooks({ scope: "suite" });
 
-// Records SSH verification probes instead of running them; a tunnel address names no host.
 const sshProbe = vi.hoisted(() => vi.fn(async () => ({ status: "timeout" as const })));
 vi.mock("./node-pairing-ssh-verify.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./node-pairing-ssh-verify.runtime.js")>()),
@@ -107,8 +103,6 @@ const PRINCIPALS: Record<string, OpenClawIdTunnelPrincipal> = {
 let started: Awaited<ReturnType<typeof createGatewaySuiteHarness>> | undefined;
 let failNextBindingWrite = false;
 
-// Stands in for the ingress listener: marks the request relayed from the peer
-// named by the test header before the Gateway's listener sees it.
 function markTunnelRequests(this: http.Server, event: string | symbol, ...args: unknown[]) {
   if (event === "upgrade" || event === "request") {
     const req = args[0] as IncomingMessage;
@@ -144,7 +138,6 @@ beforeAll(async () => {
       (principal) => principal.kind === "member" && principal.accountId === id,
     ),
   );
-  // The service publishes its binding writer before the tunnel admits a device.
   const bindings = new Map<string, string>();
   setDeviceTokenBindingOwner({
     lookup: (deviceId, role) => bindings.get(`${deviceId}:${role}`),
@@ -175,7 +168,6 @@ afterAll(async () => {
 
 beforeEach(async () => {
   failNextBindingWrite = false;
-  // The simulated admission owner grants the same canonical assignments as real invitation approval.
   for (const principal of Object.values(PRINCIPALS)) {
     if (principal.kind === "member") {
       const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({
@@ -309,7 +301,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
       const { ws, res } = await connectTunnel(OWNER_KEY);
       try {
         expect(res.ok).toBe(true);
-        // Owner authority comes from the certificate: no role ceiling either way.
         expect(grantedScopes(res)).toContain("operator.admin");
         expect(helloAuth(res)?.roleAllowsAdmin).toBe(true);
         expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
@@ -607,14 +598,11 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     },
   );
 
-  // fsn1 2026-11-19: a browser kept asking for the scopes it saved as a viewer, so a
-  // promotion never reached it. Its saved token and scopes are what the Control UI sends.
   test.each([
     { from: "viewer", to: "operator", revoked: true },
     { from: "viewer", to: "operator", revoked: false },
     { from: "operator", to: "viewer", revoked: true },
     { from: "operator", to: "viewer", revoked: false },
-    // An earlier build stored a grant the new role does not contain.
     { from: "viewer", to: "operator", revoked: false, extra: ["operator.pairing"] },
     { from: "viewer", to: "operator", revoked: true, extra: ["operator.pairing"] },
   ] as const)(
@@ -624,7 +612,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         accountId: "acct_view",
       });
       await profileWrites.setCanonicalUserProfileRole(profile.id, from);
-      // The grant an earlier build approved: the scopes of the earlier role, plus any extra.
       const identityPath = makeIdentityPath(`openclaw-tunnel-role-${randomUUID()}.sqlite`);
       const identity = loadOrCreateDeviceIdentity({ path: identityPath });
       const deviceId = identity.deviceId;
@@ -639,7 +626,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         platform: CONTROL_UI_CLIENT.platform,
       });
       await approveDevicePairing(request.request.requestId, { callerScopes: ["operator.admin"] });
-      // Another device's pairing is untouched by the member's grant update.
       const other = await requestDevicePairing({
         deviceId: "other-device",
         publicKey: "other-key",
@@ -668,7 +654,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         expect(grantedScopes(again.res)).toEqual(PRESETS[to].scopes.toSorted());
       }
       expect((await listDevicePairing()).pending).toEqual([]);
-      // The stored grant is exactly the new role: never operator.admin, and narrowed on demotion.
       const stored = await getPairedDevice(deviceId);
       const roleGrant = to === "viewer" ? ["operator.sessions.read"] : PRESETS.operator.scopes;
       expect(stored?.approvedScopes?.toSorted()).toEqual(roleGrant.toSorted());
@@ -723,7 +708,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     }
   });
 
-  // OCF-495: remote sign-out revokes the browser's tokens but keeps its device approved.
   async function pairThenSignOut(peerKey: string, scopes = CONTROL_UI_SCOPES) {
     const identityPath = makeIdentityPath(`openclaw-tunnel-signout-${randomUUID()}.sqlite`);
     const first = await connectTunnel(peerKey, { identityPath, scopes });
@@ -842,7 +826,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     }
   });
 
-  // Josh (2026-11-08): OpenClaw ID browsers are managed on the Access page, not as devices.
   test("an OpenClaw ID browser is listed as managed by Access and refuses device removal", async () => {
     const gateway = {
       auth: { mode: "token" as const, token: TOKEN },
@@ -879,20 +862,15 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         );
       }
       expect((await getPairedDevice(deviceId))?.tokens?.operator?.revokedAtMs).toBeUndefined();
-      // Sign-out revokes the token and keeps its binding: still an OpenClaw ID browser.
       await revokeDeviceToken({ deviceId, role: "operator" });
       const signedOut = await rpcReq(admin.ws, "device.pair.remove", { deviceId });
       expect(signedOut.error?.message).toMatch(/^This browser connects through OpenClaw ID/);
-      // Any other device keeps main's behavior.
       const otherId = list.payload!.paired.find(
         (d) => !d.managedBy && before.has(d.deviceId),
       )!.deviceId;
       expect((await rpcReq(admin.ws, "device.pair.remove", { deviceId: otherId })).ok).toBe(true);
-      // With OpenClaw ID off there is no Access page, so the browser is an ordinary device again.
       await writeConfigFile({ gateway: { ...gateway, openclawId: { enabled: false } } });
       expect((await rpcReq(admin.ws, "device.pair.remove", { deviceId })).ok).toBe(true);
-      // The deleted pairing's binding goes with it: the same identity, paired again on
-      // ordinary ingress, starts as an ordinary device.
       const reused = await connectTunnel(undefined, {
         token: TOKEN,
         identityPath: browserIdentity,
@@ -912,7 +890,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     }
   });
 
-  // The synthetic tunnel address is in fd00::/8 and in SSH verification's private default scope.
   test.each([
     { path: "trusted CIDR", pairing: { autoApproveCidrs: ["fd00::/8"], sshVerify: false } },
     { path: "SSH verification", pairing: {} },

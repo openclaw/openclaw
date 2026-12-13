@@ -1,4 +1,3 @@
-// Verifies the small lifecycle callback adapter used during agent attempts.
 import { describe, expect, it } from "vitest";
 import {
   createAgentAttemptLifecycleCallbacks,
