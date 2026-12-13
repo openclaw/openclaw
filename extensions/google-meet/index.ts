@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import { registerMeetingPluginRuntime } from "openclaw/plugin-sdk/meeting-plugin-entry";
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
@@ -47,13 +48,18 @@ export default definePluginEntry({
   configSchema: googleMeetConfigSchema,
   register(api: OpenClawPluginApi) {
     const config = googleMeetConfigSchema.parse(api.pluginConfig);
-    const ensureRuntime = registerMeetingPluginRuntime(api, config, {
+    const baseEnsureRuntime = registerMeetingPluginRuntime(api, config, {
       id: "google-meet",
       name: "Google Meet",
       disabledMessage: "Google Meet plugin disabled in plugin config",
       createRuntime: createGoogleMeetRuntime,
       transcriptSource: { id: "google-meet", aliases: ["googlemeet", "meet"], name: "Google Meet" },
     });
+    let initializedRuntime: ReturnType<typeof baseEnsureRuntime> | undefined;
+    const ensureRuntime = async () => {
+      initializedRuntime = baseEnsureRuntime();
+      return await initializedRuntime;
+    };
     const registerGatewayMethod = (
       method: string,
       handler: (options: GatewayRequestHandlerOptions) => Promise<unknown>,
@@ -376,6 +382,35 @@ export default definePluginEntry({
       },
     });
     api.registerNodeInvokePolicy(createLazyGoogleMeetNodeInvokePolicy(config));
+
+    api.registerService({
+      id: "google-meet",
+      start: () => {},
+      stop: async () => {
+        const pendingRuntime = initializedRuntime;
+        if (!pendingRuntime) {
+          return;
+        }
+        let runtime: Awaited<typeof pendingRuntime>;
+        try {
+          runtime = await pendingRuntime;
+        } catch {
+          return;
+        }
+        for (const session of runtime.list()) {
+          if (session.state !== "active") {
+            continue;
+          }
+          try {
+            await runtime.leave(session.id);
+          } catch (err) {
+            api.logger.warn(
+              `[google-meet] gateway shutdown failed to leave session ${session.id}: ${formatErrorMessage(err)}`,
+            );
+          }
+        }
+      },
+    });
 
     api.registerCli(
       async ({ program }) => {
