@@ -13,6 +13,29 @@ export function createIMessageGroupHistory() {
   const histories = new Map<string, IMessageHistoryEntry[]>();
   const retained = new Set<{ key: string; rows: IMessageHistoryEntry[] }>();
   const owner = Symbol("imessage-group-history");
+  const buffered = new Map<string, { original: IMessagePayload; text?: string }>();
+
+  function buffer(message: IMessagePayload) {
+    if (message.guid) {
+      buffered.set(message.guid, { original: message });
+    }
+  }
+
+  function release(entries: readonly { message: IMessagePayload }[], flushed = false) {
+    for (const { message } of entries) {
+      if (!message.guid) {
+        continue;
+      }
+      const item = buffered.get(message.guid);
+      if (item?.original !== message) {
+        continue;
+      }
+      buffered.delete(message.guid);
+      if (flushed && item.text !== undefined) {
+        edit({ ...message, text: item.text });
+      }
+    }
+  }
 
   function edit(message: IMessagePayload) {
     if (
@@ -27,6 +50,15 @@ export function createIMessageGroupHistory() {
     }
     const key = String(message.chat_id);
     const sender = normalizeIMessageHandle(message.sender);
+    const item = buffered.get(message.guid);
+    if (
+      item &&
+      item.original.id === message.id &&
+      item.original.chat_id === message.chat_id &&
+      normalizeIMessageHandle(item.original.sender ?? "") === sender
+    ) {
+      item.text = message.text;
+    }
     const rows = new Set(histories.get(key));
     for (const window of retained) {
       if (window.key === key) {
@@ -73,5 +105,5 @@ export function createIMessageGroupHistory() {
       },
     };
   }
-  return { histories, edit, pending };
+  return { histories, edit, pending, buffer, release };
 }

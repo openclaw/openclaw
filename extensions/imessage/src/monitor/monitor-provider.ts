@@ -380,13 +380,17 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         return false;
       }
 
-      return shouldDebounceTextInbound({
+      const debounce = shouldDebounceTextInbound({
         text: msg.text,
         cfg,
         hasMedia: Boolean(
           msg.attachments?.some((attachment) => !isIMessagePluginPayloadAttachment(attachment)),
         ),
       });
+      if (debounce) {
+        groupHistory.buffer(msg);
+      }
+      return debounce;
     },
     onFlush: (entries, createFlush) => {
       const { lifecycle, settle, abandon } = fanInChannelIngressLifecycles(
@@ -400,6 +404,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           }
           try {
             if (admissionLifecycle.abortSignal.aborted) {
+              groupHistory.release(entries);
               await abandon();
               return;
             }
@@ -408,15 +413,19 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
                 ? expectDefined(entries[0], "single iMessage dispatch entry").message
                 : combineIMessagePayloads(entries.map((entry) => entry.message));
             await handleMessageNow(combined, admissionLifecycle);
+            groupHistory.release(entries, true);
             await settle();
           } catch (err) {
+            groupHistory.release(entries);
             await abandon();
             runtime.error?.(`imessage: inbound dispatch failed: ${String(err)}`);
           }
         },
       });
     },
-    onError: (err) => {
+    onCancel: groupHistory.release,
+    onError: (err, entries) => {
+      groupHistory.release(entries);
       runtime.error?.(`imessage debounce flush failed: ${String(err)}`);
     },
   });
