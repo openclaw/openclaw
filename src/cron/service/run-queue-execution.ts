@@ -93,13 +93,7 @@ async function takeRunSlot(
   try {
     while (!ended()) {
       next = awaitCronRunQueueTurn(state, signal);
-      const answer = await settle().catch((error: unknown) => {
-        state.deps.log.warn(
-          { jobId: run.job.id, err: String(error) },
-          "cron: run slot request failed; still waiting",
-        );
-        return false as const;
-      });
+      const answer = await settle();
       if (answer === true) {
         return "taken";
       }
