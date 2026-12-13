@@ -72,6 +72,10 @@ const deliveryBookkeepingFault = vi.hoisted(() => ({
   runId: undefined as string | undefined,
   armed: false,
 }));
+const markerCommitFault = vi.hoisted(() => ({
+  runId: undefined as string | undefined,
+  armed: false,
+}));
 const RECEIPT_TAG = vi.hoisted(() => "[continuation:bracket-election-quarantined]");
 const bracketElectionLog = vi.hoisted(() => ({ lines: [] as string[] }));
 
@@ -196,6 +200,29 @@ vi.mock("./subagents/registry/subagent-registry-lifecycle-delivery.js", async (i
     },
   };
 });
+// Passes the real lifecycle persistence through; an armed fault fails one continuationElectionPending commit.
+vi.mock(
+  "./subagents/registry/subagent-registry-lifecycle-persistence.js",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("./subagents/registry/subagent-registry-lifecycle-persistence.js")
+      >();
+    return {
+      ...actual,
+      commitSubagentLifecycleMutation: async (
+        ...args: Parameters<typeof actual.commitSubagentLifecycleMutation>
+      ) => {
+        const [, opts] = args;
+        if (markerCommitFault.armed && opts.entry.runId === markerCommitFault.runId) {
+          markerCommitFault.armed = false;
+          throw new Error("simulated marker commit failure");
+        }
+        return await actual.commitSubagentLifecycleMutation(...args);
+      },
+    };
+  },
+);
 // Passes the real subsystem loggers through; records what the bracket election logs.
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
@@ -648,6 +675,8 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     coordinatorTracker.callsByRunId.clear();
     deliveryBookkeepingFault.runId = undefined;
     deliveryBookkeepingFault.armed = false;
+    markerCommitFault.runId = undefined;
+    markerCommitFault.armed = false;
     bracketElectionLog.lines = [];
     callGatewayMock.mockClear();
     stateDir = mkdtempSync(join(tmpdir(), "openclaw-bracket-quarantine-"));
@@ -1427,6 +1456,76 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       const restored = getSubagentRunByRunId(run.runId)!;
       expect(restored.continuationElectionPending).toBe(true);
       expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+
+      const callsBeforeResume = coordinatorTracker.callsByRunId.get(run.runId) ?? 0;
+      subagentRuns.bindCompletionAuthority(restored, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(run.runId);
+      await waitFor(
+        async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
+        10_000,
+      );
+      await settle(200);
+
+      expect(coordinatorTracker.callsByRunId.get(run.runId)).toBe(callsBeforeResume + 1);
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
+    "stops post-election work when the unresolved-election marker write fails, recovers pending across restart, and resolves once",
+    { timeout: 35_000 },
+    async () => {
+      const run = await spawnRun();
+      const task = "QR-MARKER-WRITE-FAIL";
+      const toolTask = "QR-MARKER-FAIL-TOOL";
+      await queueToolDelegate(run, toolTask);
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
+      markerCommitFault.runId = run.runId;
+      custodyFault.onTrigger = () => {
+        markerCommitFault.armed = true;
+      };
+
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await waitFor(() => markerCommitFault.armed === false, 10_000);
+      await settle(200);
+
+      // Fail-closed: because the marker write threw, post-election claimed-tool work
+      // must NOT have dispatched on attempt 1.
+      expect(dispatchesOf(toolTask)).toBe(0);
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+
+      // Restart: pending obligation is recovered from disk and real registry resume resolves once.
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
+      const restored = getSubagentRunByRunId(run.runId)!;
+      expect(restored.continuationElectionPending).toBe(true);
 
       const callsBeforeResume = coordinatorTracker.callsByRunId.get(run.runId) ?? 0;
       subagentRuns.bindCompletionAuthority(restored, {
