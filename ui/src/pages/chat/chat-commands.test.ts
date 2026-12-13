@@ -103,7 +103,6 @@ describe("refreshSlashCommands", () => {
     request
       .mockResolvedValueOnce(commandResult("alpha_skill"))
       .mockResolvedValueOnce(commandResult("beta_skill"));
-    // Agent-scoped startup metadata must not stand in for a project's catalog.
     beginChatMetadataPublication(client, { agentId: "main" }).publish(commandResult("agent_only"));
     const refreshProject = (projectId?: string) =>
       refreshSlashCommands({ client, agentId: "main", projectId });
@@ -136,9 +135,7 @@ describe("refreshSlashCommands", () => {
     beginChatMetadataPublication(client, { agentId: "main", sessionKey }).publish(
       commandResult("agent_only"),
     );
-    // An existing session owns its project, so a stray projectId never selects a catalog.
     const projectId = "project-alpha";
-    // Sessions without an execution root keep the startup metadata catalog.
     await refreshSlashCommands({ client, agentId: "main", sessionKey, projectId });
     expect(commandByName("agent_only")).toBeDefined();
     expect(request).not.toHaveBeenCalled();
@@ -153,7 +150,6 @@ describe("refreshSlashCommands", () => {
       includeArgs: true,
       scope: "text",
     });
-    // A changed execution root is a different catalog, never the cached one.
     await refreshScoped('["wt",null]');
     expect(commandByName("rebound_session_skill")).toBeDefined();
     expect(request).toHaveBeenCalledTimes(2);

@@ -131,26 +131,20 @@ describe("fetchParentMessageCached", () => {
       body: { content: `v-${parentId}`, contentType: "text" },
     }));
 
-    // Fill cache with 100 distinct parents.
     for (let i = 0; i < 100; i += 1) {
       await parentContext.fetchParentMessageCached("tok", "g1", "c1", `p${i}`);
     }
     expect(fetcher).toHaveBeenCalledTimes(100);
 
-    // First entry should still be cached (no evictions yet).
     await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p0");
     expect(fetcher).toHaveBeenCalledTimes(100);
 
-    // Push one more distinct parent to trigger an eviction.
-    // The just-touched p0 is now the newest; the next-oldest (p1) should be evicted.
     await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p100");
     expect(fetcher).toHaveBeenCalledTimes(101);
 
-    // Fetching p1 again should miss the cache.
     await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p1");
     expect(fetcher).toHaveBeenCalledTimes(102);
 
-    // p0 is still cached because we refreshed it.
     await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p0");
     expect(fetcher).toHaveBeenCalledTimes(102);
   });

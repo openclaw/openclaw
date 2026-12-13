@@ -152,8 +152,6 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
             }),
           ),
         },
-        // The shared emoji parameter keeps react valid across channels; this
-        // contribution only adds Telegram-specific guidance for that parameter.
         actions: [],
       });
     }
@@ -275,8 +273,6 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     } = params;
     return await handleTelegramRuntimeAction(
       {
-        // Authority stays in the host-owned options object below. Model tool
-        // arguments with these names must never reach the runtime as context.
         ...runtimeParams,
         action: telegramAction,
         accountId: accountId ?? undefined,

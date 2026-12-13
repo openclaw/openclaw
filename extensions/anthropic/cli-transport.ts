@@ -8,9 +8,7 @@ import {
   type ClaudeCliSecretInput,
 } from "./cli-process.js";
 
-// Match the host's per-record JSONL budget, including large image/tool records.
 const MAX_LINE_CHARS = 8 * 1024 * 1024;
-// Leave room for process exit and Windows taskkill completion inside the host's 5s close budget.
 const CLOSE_GRACE_MS = 500;
 const KILL_GRACE_MS = 1_000;
 const REPLY_USAGE_GRACE_MS = 2_000;
@@ -23,7 +21,6 @@ export type ClaudeCliTransport = {
   initialize(): Promise<Record<string, unknown>>;
 };
 
-/** One Claude Code subprocess and its bidirectional stream-json control channel. */
 export async function createClaudeCliTransport({
   context: launchContext,
   args,
@@ -66,7 +63,6 @@ export async function createClaudeCliTransport({
     resolve: resolveReady,
     reject: rejectReady,
   } = createDeferred<Record<string, unknown>>();
-  // A child can fail before its caller reaches initialize().
   void ready.catch(() => {});
   let closed = false;
   let afterReply: ((message: Record<string, unknown>) => Promise<void>) | undefined;
@@ -101,8 +97,6 @@ export async function createClaudeCliTransport({
     shutdownStarted = true;
     abortRequests();
     if (process.platform === "win32" && !hasExited) {
-      // /T without /F can fail, and EOF would then erase the root before escalation.
-      // Force the owned tree while its root exists and await taskkill's completion.
       forcedExit = true;
       child.kill("SIGKILL");
       void child.waitForExtinction?.().then(
@@ -110,7 +104,6 @@ export async function createClaudeCliTransport({
         () => {},
       );
     } else {
-      // On POSIX the private process group survives root exit. Let native flush on EOF first.
       child.stdin?.end();
     }
     if (process.platform !== "win32" && !hasExited) {
@@ -132,17 +125,13 @@ export async function createClaudeCliTransport({
     exitError ??
     new Error("Claude CLI live session exited unexpectedly without a terminal result.");
   const settleInputError = (error: unknown): Promise<unknown> | undefined => {
-    // Windows must terminate the tree immediately while its root is still present.
     if (process.platform === "win32" || !isRecord(error) || error.code !== "EPIPE") {
       return undefined;
     }
     const context = currentContext();
-    // Pipe failure can precede the exit event. Share settlement across both stdin
-    // notifications, retaining diagnostics until the existing shutdown owner joins.
     inputFailure ??= Promise.resolve()
       .then(async () => {
         beginShutdown();
-        // Owner loss rejects cleanup without emitting an exit event.
         await Promise.race([exited, child.waitForExtinction?.() ?? child.wait()]);
         const failure = context?.abortSignal?.aborted
           ? context.abortSignal.reason
@@ -173,7 +162,6 @@ export async function createClaudeCliTransport({
     hasExited = true;
     clearTimeout(terminateTimer);
     clearTimeout(killTimer);
-    // Descendants can hold pipes and process-owned resources after the root exits.
     if (process.platform !== "win32" || !closed) {
       child.kill("SIGKILL");
     }
@@ -215,7 +203,6 @@ export async function createClaudeCliTransport({
     });
   };
   const dispatch = async (id: string, request: Record<string, unknown>) => {
-    // Redelivered in-flight requests must not open a second operator approval.
     if (requests.has(id)) {
       return;
     }
@@ -254,7 +241,6 @@ export async function createClaudeCliTransport({
     try {
       message = JSON.parse(line);
     } catch {
-      // CLI launchers can emit plain diagnostics. Never echo native stdout in errors.
       return;
     }
     if (!isRecord(message)) {
@@ -277,7 +263,6 @@ export async function createClaudeCliTransport({
       if (typeof message.request_id !== "string" || !isRecord(message.request)) {
         throw new Error("Claude CLI sent a malformed control request.");
       }
-      // Permission callbacks can await the operator; keep reading cancellation and output.
       void dispatch(message.request_id, message.request).catch(fail);
     } else if (message.type === "control_cancel_request") {
       if (typeof message.request_id === "string") {
@@ -359,8 +344,6 @@ export async function createClaudeCliTransport({
         }
       };
       abortRequests();
-      // EOF flushes the active query without submitting more input. On Windows retain
-      // the root for tree termination in close(), even when native has no result.
       if (process.platform !== "win32") {
         child.stdin?.end();
       }
@@ -388,8 +371,6 @@ export async function createClaudeCliTransport({
           );
         },
       );
-      // A lost process owner reports an error and never an exit event, so `exited` alone would
-      // wait forever. Its extinction outcome still settles; a rejection means closure is unconfirmed.
       await Promise.race([exited, extinct]);
       await extinct;
       child.dispose();

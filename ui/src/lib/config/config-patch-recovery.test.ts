@@ -254,7 +254,6 @@ describe("config patch recovery", () => {
       expect(state.configSnapshot?.hash).toBe("hash-2");
       expect(state.configNeedsApply).toBe(true);
       if (mode === "raw") {
-        // Whole-file raw text still omits the independently committed field.
         expect(state).toMatchObject({
           configRaw: '{ "count": 7 }\n',
           configAutoSaveStatus: "conflict",

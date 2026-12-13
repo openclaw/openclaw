@@ -1,11 +1,3 @@
-/**
- * Synthetic verification/revocation/clean-close cycle at the database owner.
- * Seed with derived-index-admission-measure.ts --mode seed (10k sessions).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-db-verification-restart.mjs --root <seed>
- * Run serial A/A then AB/BA samples. Acceptance: completed proof after revocation,
- * a clean-close seal, and zero successor full checks. Unverified closes stay unsealed.
- * Warm APFS measurements are not btrfs or complete Gateway readiness measurements.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -111,14 +103,12 @@ try {
       await inspector.post("HeapProfiler.stopSampling");
       inspector.disconnect();
     }
-    // Reuse the seed's real completed proof; only an unsealed seed needs an initial check.
     const start = performance.now();
     await prepare().verify();
     const initialVerificationMs = performance.now() - start;
     assert(admission.readSqliteDatabaseIntegrityVerification(options.path));
     await owner.closeOpenClawAgentDatabasesAsync(root);
     assert(fs.existsSync(`${options.path}.seal`));
-    // The public revocation boundary models an uncertified worker retirement.
     admission.revokeSqliteDatabaseAdmissionsForPath(options.path);
     validation.invalidateOpenClawAgentDatabaseValidation(options.path);
     assert(!admission.readSqliteDatabaseIntegrityVerification(options.path));

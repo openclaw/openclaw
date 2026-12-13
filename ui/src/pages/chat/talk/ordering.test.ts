@@ -347,7 +347,6 @@ describe("browser Talk provider item ordering", () => {
           ? { id: "middle", type: "message", role: "user", content: [{ type: "input_audio" }] }
           : { id: "middle", type: "function_call_output" },
       );
-      // Metadata alone must move a previously streamed row into its known order.
       expect(call.texts()).toEqual(["first question", "first answer", "second answer"]);
       if (predecessor === "speech") {
         expect(call.writes()).toHaveLength(2);

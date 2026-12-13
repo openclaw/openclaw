@@ -8,7 +8,6 @@ const skillsLogger = createSubsystemLogger("skills");
 const reportedSkillCollisions = new Map<string, string>();
 const reportedGroupsBySource = new Map<string, Set<string>>();
 
-// Source refresh supplies current hashes; retain only the last aggregate digest per root pair.
 export function reportSkillPrecedenceCollisions(
   collisions: SkillCollision[],
   sourceKey: string,
@@ -124,7 +123,6 @@ export function mergeSkillRecords<T extends { skill: Skill }>(
   return [...merged.values()].sort((a, b) => a.skill.name.localeCompare(b.skill.name, "en"));
 }
 
-/** Append lower-precedence names without changing the order of either tier. */
 export function appendLowerPrecedenceSkillRecords<T extends { skill: Skill }>(
   entries: T[],
   lower: readonly T[],

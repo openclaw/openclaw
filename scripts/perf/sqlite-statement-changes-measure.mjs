@@ -1,9 +1,3 @@
-// Synthetic owner benchmark, not a Gateway or btrfs commit benchmark.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sqlite-statement-changes-measure.mjs \
-//   --root /task-owned/fixture --prepare --gib 35
-// Repeat with --owner /path/to/baseline-observation.ts and candidate, interleaved.
-// Acceptance: correct counts, no extra SQL, timing/CPU/allocation within A/A spread;
-// investigate any >20% increase. Setup, explicit GC and allocation profiling are untimed.
 import assert from "node:assert/strict";
 import { mkdirSync, statSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -31,7 +25,6 @@ const filename = path.join(root, "synthetic.sqlite");
 const db = new DatabaseSync(filename);
 try {
   if (values.prepare) {
-    // Setup is synthetic and outside measurement; this file must be new.
     db.exec(`PRAGMA journal_mode = OFF;
       CREATE TABLE transcript (id INTEGER PRIMARY KEY, session INTEGER, payload BLOB);
       CREATE TABLE audit (id INTEGER PRIMARY KEY, session INTEGER, payload TEXT);
@@ -56,7 +49,7 @@ try {
     const { observeConnection, startSqliteStatementTiming } = await import(owner.href);
     observeConnection(db);
     const remove = db.prepare("DELETE FROM audit WHERE id >= ? AND id < ?");
-    remove.setReadBigInts(true); // Kysely's write-result mode.
+    remove.setReadBigInts(true);
     const read = db.prepare("SELECT id FROM audit WHERE id = ?");
     let observedChanges = 0;
     let observedRows = 0;
@@ -84,7 +77,7 @@ try {
       assert.equal(observedRows, 0);
       assert([0, 100_000].includes(observedChanges));
     }
-    run(); // Warm the same pages, SQL and collector before each trial.
+    run();
     globalThis.gc();
     const inspector = values.mode === "allocation" ? new Session() : undefined;
     if (inspector) {

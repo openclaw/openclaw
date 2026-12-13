@@ -21,7 +21,6 @@ import type { createSessionRowProvenance } from "../../lib/sessions/session-row-
 import type { CurrentWorkChange } from "./current-work.ts";
 
 export const ACTIVITY_TIME_FILTERS = ["24h", "7d", "30d", "all"] as const;
-/** Phone layouts rearrange controls and rows; matches the settings control sizing breakpoint. */
 export const ACTIVITY_PHONE_QUERY = "(max-width: 640px)";
 export type ActivityTimeFilter = (typeof ACTIVITY_TIME_FILTERS)[number];
 
@@ -84,7 +83,6 @@ export function canonicalSessionActivityLocation(
     personId.replaceAll("-", "").startsWith(compactReference)
       ? compactReference.length
       : 32;
-  // Empty filtered pages carry no profile metadata; retain the readable incoming link.
   const pathname =
     pathReference && !label
       ? location.pathname
@@ -104,7 +102,6 @@ function compareSessionActivity(a: GatewaySessionRow, b: GatewaySessionRow): num
 
 type ActivityRowProvenance = ReturnType<typeof createSessionRowProvenance>;
 
-/** List reads own membership; events update the held window until the next read. */
 export function reconcileSessionActivityRead(
   incoming: SessionsListResult,
   previous: SessionsListResult | undefined,
@@ -132,7 +129,6 @@ export function reconcileSessionActivityRead(
   };
 }
 
-/** Unfiltered Activity holds its admitted window; aggregate facets refresh separately. */
 export function reconcileSessionActivity(
   result: SessionsListResult,
   changes: Iterable<CurrentWorkChange>,
