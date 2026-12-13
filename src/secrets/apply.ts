@@ -824,8 +824,19 @@ export async function runSecretsApply(params: {
             baseHash = prepared.persistedHash;
             ({ snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite());
           }
+          const sourceConfig = projected.providerPreparation
+            ? structuredClone(snapshot.sourceConfig)
+            : undefined;
+          if (sourceConfig) {
+            for (const target of params.plan.targets) {
+              const resolved = resolveTarget(target);
+              if (resolved.entry.configFile !== "auth-profile-store") {
+                applySecretRefTargetMutation(sourceConfig, target, resolved, new Set());
+              }
+            }
+          }
           return await replaceConfigFile({
-            nextConfig: projected.nextConfig,
+            ...(sourceConfig ? { sourceConfig } : { nextConfig: projected.nextConfig }),
             snapshot,
             writeOptions,
             io,

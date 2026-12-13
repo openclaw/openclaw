@@ -34,6 +34,7 @@ import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { normalizeCompatibilityConfigValues } from "../commands/doctor/shared/legacy-config-core-migrate.js";
 import { migrateLegacyConfigForTest } from "../commands/doctor/shared/legacy-config-migrate.apply.test-support.js";
 import { createConfigIO } from "../config/io.js";
+import { setRuntimeConfigSnapshotRefreshHandler } from "../config/runtime-snapshot.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { resolveDatabaseEngineInput } from "../infra/database-engine/config.js";
@@ -593,6 +594,51 @@ describe("secrets apply", () => {
       resolveSecretRefValue(ref, { config: restored.config, env: fixture.env }),
     ).resolves.toBe(fixture.env.OPENAI_API_KEY);
   });
+
+  it.each([false, true])(
+    "keeps additive provider recovery usable after a later include failure (concurrent edit: %s)",
+    async (concurrent) => {
+      const include = path.join(fixture.stateDir, "providers.json");
+      const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery" };
+      const provider = { source: "env" as const, allowlist: [ref.id] };
+      const original = providerConfig("synthetic-first-provider-key").models;
+      const concurrentValue = providerConfig("synthetic-concurrent-key").models;
+      await writeConfig({ models: { $include: "providers.json" } });
+      await writeJsonFile(include, original);
+      const plan = {
+        ...targetPlan(createOpenAiProviderTarget({ ref })),
+        providerUpserts: { recovery: provider },
+      };
+      setRuntimeConfigSnapshotRefreshHandler({
+        preflight: () => true,
+        refresh: async ({ sourceConfig }) => {
+          if (
+            JSON.stringify(sourceConfig.models?.providers?.openai?.apiKey) === JSON.stringify(ref)
+          ) {
+            if (concurrent) {
+              await writeJsonFile(include, concurrentValue);
+            }
+            throw new Error("injected include publication failure");
+          }
+          return true;
+        },
+      });
+      try {
+        await expect(apply(plan)).rejects.toThrow("injected include publication failure");
+      } finally {
+        setRuntimeConfigSnapshotRefreshHandler(null);
+      }
+      expect(await readJsonFile(include)).toEqual(concurrent ? concurrentValue : original);
+      const current = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
+      expect(current.valid).toBe(true);
+      expect(current.config.secrets?.providers?.recovery).toEqual(provider);
+      await expect(
+        resolveSecretRefValue(ref, { config: current.config, env: fixture.env }),
+      ).resolves.toBe(fixture.env.OPENAI_API_KEY);
+      await apply(plan);
+      expect(await readJsonFile(include)).toHaveProperty("providers.openai.apiKey", ref);
+    },
+  );
 
   it("ignores an unrelated deleted historical include during credential migration", async () => {
     const backup = fixture.configPath + ".bak.1";
