@@ -182,8 +182,21 @@ func chatErrorPresentation(
     return ("Something went wrong", error, "exclamationmark.triangle.fill", .orange)
 }
 
+/// What an empty iPhone chat says when it couldn't load: the title names what failed, and the line under it
+/// is a reason the app recognizes, in words. An unrecognized error has no line; its raw text never shows.
+func chatLoadFailurePresentation(for error: String) -> (title: String, message: String?, systemImage: String) {
+    let title = String(localized: "Couldn’t load this chat")
+    if chatErrorIsDisconnected(error) {
+        return (title, String(localized: "Reconnect to your gateway to continue."), "wifi.slash")
+    }
+    if error.lowercased().contains("timed out") {
+        return (title, String(localized: "The gateway took too long to respond."), "exclamationmark.bubble")
+    }
+    return (title, nil, "exclamationmark.bubble")
+}
+
 /// What a toast says for the chat's failure text, or nil when it belongs somewhere else: an empty
-/// transcript shows it in place with Refresh, a lost connection has its own notice, and an outdated
+/// transcript shows it in place with its own action, a lost connection has its own notice, and an outdated
 /// Gateway's missing plans are not something the person just did.
 func chatErrorToastText(_ errorText: String?, transcriptHasContent: Bool) -> String? {
     guard transcriptHasContent,

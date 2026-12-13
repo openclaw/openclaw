@@ -77,17 +77,36 @@ struct ChatDelayedLoadingIndicator: View {
 struct ChatNoticeCard: View {
     let systemImage: String
     let title: String
-    let message: String
+    let message: String?
     let actionTitle: String?
     let action: (() -> Void)?
 
     var body: some View {
         ContentUnavailableView {
+            #if os(iOS)
+            // Like the app's other empty pages: a 22 pt title over a 15 pt line, and the system's symbol size.
+            Label {
+                Text(self.title)
+                    .font(OpenClawChatTypography.display(size: 22, weight: .semibold, relativeTo: .title2))
+            } icon: {
+                Image(systemName: self.systemImage)
+            }
+            #else
             Label(self.title, systemImage: self.systemImage)
                 .font(OpenClawChatTypography.headline)
+            #endif
         } description: {
-            Text(self.message)
-                .font(OpenClawChatTypography.body)
+            if let message {
+                Text(message)
+                    #if os(iOS)
+                        .font(OpenClawChatTypography.body(
+                            size: OpenClawChatTypography.transcriptBodySize,
+                            weight: .regular,
+                            relativeTo: .subheadline))
+                    #else
+                        .font(OpenClawChatTypography.body)
+                    #endif
+            }
         } actions: {
             if let actionTitle, let action {
                 Button(action: action) {
