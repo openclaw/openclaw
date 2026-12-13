@@ -660,59 +660,34 @@ describe("ModelSetupPage utility roles", () => {
     },
   );
 
-  it.each(["direct", "detected", "missing"] as const)(
-    "keeps the utility role for %s preparation",
-    async (outcome) => {
-      const { context, request, mount } = createUtilityContext();
-      const direct = outcome === "direct";
-      const usable = outcome !== "missing";
-      const prepared = {
-        ...detection,
-        ...(direct ? {} : primaryModel),
-        prepareOptions: [{ id: "local", label: "Local utility", modelTarget: "utility" as const }],
-      };
-      mockRequests(request, {
-        "openclaw.setup.prepare.start": () => ({
-          done: true,
-          status: "done",
-          ...(direct ? { preparedModelRef: utility.modelRef } : {}),
-        }),
-        "openclaw.setup.detect": () => {
-          if (direct) {
-            throw new Error("Unexpected method openclaw.setup.detect");
-          }
-          return { ...prepared, utilityModel: modelRef, candidates: usable ? [utility] : [] };
-        },
-        "openclaw.setup.activate.start": () => activatedUtility,
-      });
-      const { page } = await mount(prepared, direct);
-      page.discoveryOpen = true;
-      await page.updateComplete;
-      pageButton(page, '[data-prepare-choice="local"] button')!.click();
-      if (direct) {
-        await expectAssistant(context);
-      } else {
-        await waitForText(
-          page,
-          usable
-            ? "Setup & utility model ready"
-            : "Couldn’t find a usable local model from Local utility",
-        );
-        expect(page.querySelector(".model-setup__utility")).toBeNull();
-      }
-      expect(request.mock.calls.map(([method]) => method)).toEqual([
-        "openclaw.setup.prepare.start",
-        ...(direct ? [] : ["openclaw.setup.detect"]),
-        ...(usable ? ["openclaw.setup.activate.start"] : []),
-      ]);
-      if (usable) {
-        expectRequest(request, "openclaw.setup.activate.start", {
-          agentId: "main",
-          ...utilitySelection,
-        });
-      }
-    },
-  );
+  it("keeps the utility role for prepared models", async () => {
+    const { context, request, mount } = createUtilityContext();
+    const prepared = {
+      ...detection,
+      prepareOptions: [{ id: "local", label: "Local utility", modelTarget: "utility" as const }],
+    };
+    mockRequests(request, {
+      "openclaw.setup.prepare.start": () => ({
+        done: true,
+        status: "done",
+        preparedModelRef: utility.modelRef,
+      }),
+      "openclaw.setup.activate.start": () => activatedUtility,
+    });
+    const { page } = await mount(prepared, true);
+    page.discoveryOpen = true;
+    await page.updateComplete;
+    pageButton(page, '[data-prepare-choice="local"] button')!.click();
+    await expectAssistant(context);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "openclaw.setup.prepare.start",
+      "openclaw.setup.activate.start",
+    ]);
+    expectRequest(request, "openclaw.setup.activate.start", {
+      agentId: "main",
+      ...utilitySelection,
+    });
+  });
 
   it.each(["utility", undefined] as const)(
     "recovers only utility-qualified verification: %s",

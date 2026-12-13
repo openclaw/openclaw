@@ -25,7 +25,7 @@ import {
   isTransientWebSearchRestriction,
   shouldRecheckRecoverablePluginBinding,
   shouldRotateCodexAppServerBindingForRuntime,
-  shouldRotateCodexGpt56MultiAgentBinding,
+  shouldRotateCodexMultiAgentBinding,
 } from "./thread-binding-policy.js";
 import { isContextEngineBindingCompatible } from "./thread-context-engine.js";
 import {
@@ -363,22 +363,23 @@ export async function startOrResumeThread(
           connectionClass: params.appServer.connectionClass,
         });
       } else if (
-        shouldRotateCodexGpt56MultiAgentBinding({
-          bindingModel: binding.model,
+        await shouldRotateCodexMultiAgentBinding({
+          client: params.client,
+          signal: params.signal,
+          binding,
           requestedModel: params.params.modelId,
         })
       ) {
         // Codex locks the model-selected multi-agent version on the first turn.
-        // Sol/Terra (V2) and Luna (V1) therefore cannot share one resumed thread.
         embeddedAgentLog.debug(
-          "codex app-server GPT-5.6 multi-agent version changed; starting a new thread",
+          "codex app-server multi-agent version changed; starting a new thread",
           {
             threadId: binding.threadId,
             bindingModel: binding.model,
             requestedModel: params.params.modelId,
           },
         );
-        stageBindingReplacement("rotating a GPT-5.6 multi-agent thread binding");
+        stageBindingReplacement("rotating a multi-agent version thread binding");
       }
     }
     selectionBinding = binding;

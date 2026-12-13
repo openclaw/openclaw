@@ -167,7 +167,7 @@ it("keeps the date-selection statement under SQLite's CTE expansion cursor limit
             selected: [],
             days: [new Date(now - 60_000).toISOString().slice(0, 10)],
           },
-          viewer: { visibleKeys: ["agent:main:main"], creatorIds: [], shared: false },
+          viewer: { creatorIds: [], sessionCap: "view" },
         },
         agentId: "main",
         listFiles: async () => [],

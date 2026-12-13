@@ -115,8 +115,13 @@ export function applyModelOverrideToSessionEntry(params: {
   const shouldClearModelDerivedState = selectionUpdated || (runtimePresent && !runtimeAligned);
   if (shouldClearModelDerivedState) {
     updated =
-      clearDefinedFields(entry, "contextTokens", "contextTokensSource", "contextBudgetStatus") ||
-      updated;
+      clearDefinedFields(
+        entry,
+        "contextTokens",
+        "contextTokensSource",
+        "contextBudgetStatus",
+        "promptCacheExpiresAt",
+      ) || updated;
   }
 
   if (profileOverride) {

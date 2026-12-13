@@ -98,6 +98,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     );
   }
   preparingResources.use(preflight.pluginCache);
+  await import("../templates/tool-policy-runtime.js");
   if (!snapshot.exists || snapshot.valid) {
     await setAppliedRuntimeConfigSnapshot(snapshot.runtimeConfig, snapshot.sourceConfig);
   }

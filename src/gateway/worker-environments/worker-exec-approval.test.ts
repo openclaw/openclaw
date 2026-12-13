@@ -340,13 +340,12 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     expect(completion.completeWithPreparedSimpleCompletionModel).toHaveBeenCalledOnce();
     const prompt = vi.mocked(completion.completeWithPreparedSimpleCompletionModel).mock
       .calls[0]?.[0].context.messages[0]?.content;
-    expect(prompt).toContain('"command": "worker-marker"');
-    expect(prompt).toContain(JSON.stringify(path.resolve(support.testState.root)));
     assert(typeof prompt === "string");
-    const packet = prompt
-      .split("UNTRUSTED_EXEC_REQUEST_JSON_BEGIN\n")[1]
-      ?.split("\nUNTRUSTED_EXEC_REQUEST_JSON_END")[0];
-    expect(JSON.parse(packet ?? "null")).toMatchObject({
+    const packet = /^\{[\s\S]*?^\}$/mu.exec(prompt)?.[0];
+    assert(packet);
+    expect(JSON.parse(packet)).toMatchObject({
+      command: "worker-marker",
+      cwd: path.resolve(support.testState.root),
       envKeys: ["CALLER_KEY"],
       hostAddedEnvKeys: ["GH_TOKEN"],
     });

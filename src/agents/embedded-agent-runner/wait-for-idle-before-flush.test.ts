@@ -12,9 +12,17 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../run-termination.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
+import { convertToLlm } from "../sessions/messages.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
+import { transformTransportMessages } from "../transport-message-transform.js";
+import { cleanupEmbeddedAttemptResources } from "./run/attempt-subscription-cleanup.js";
 import { flushPendingToolResultsAfterIdle } from "./wait-for-idle-before-flush.js";
 
 const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-tool-flush-admission-");
@@ -119,5 +127,56 @@ it.each(["retargeted", "empty", "cancel-during-idle", "cancel-during-write"] as 
       release.resolve();
       await Promise.allSettled([heldWriter, flush]);
     }
+  },
+);
+
+it.each([
+  ["subagent-kill", "The requester session stopped this run on purpose."],
+  ["user-stop", "The user stopped this run on purpose."],
+  ["restart", "its outcome is unknown"],
+] as const)(
+  "tells the model why a stopped run left its tool call unanswered (%s)",
+  async (cause, said) => {
+    const dir = tempDirs.make();
+    vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+    const target = await createTarget(dir, `stopped-${cause}`);
+    const manager = guardSessionManager(await SessionManager.openAsync(target, dir));
+    await manager.appendMessageAsync(
+      makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id: "sleep-call", name: "exec", arguments: {} }],
+        stopReason: "toolUse",
+      }),
+    );
+    const run = new AbortController();
+    run.abort(
+      cause === "restart"
+        ? createAgentRunRestartAbortError()
+        : createAgentRunDirectAbortError(cause),
+    );
+
+    await cleanupEmbeddedAttemptResources({
+      flushPendingToolResultsAfterIdle,
+      sessionManager: manager,
+      aborted: true,
+      abortSignal: run.signal,
+    });
+
+    const sent = transformTransportMessages(
+      convertToLlm((await SessionManager.openAsync(target, dir)).buildSessionContext().messages),
+      makeProviderModelFixture({
+        api: "anthropic-messages",
+        provider: "anthropic",
+        id: "fixture-model",
+        baseUrl: "https://example.test",
+      }),
+    );
+    expect(loadTranscriptEventsSync(target).at(-1)).toMatchObject({
+      message: { role: "toolResult", details: { openclawSyntheticMissingToolResult: true } },
+    });
+    const result = sent.find((message) => message.role === "toolResult");
+    expect(result).toMatchObject({ toolCallId: "sleep-call", isError: true });
+    const text = JSON.stringify(result?.content);
+    expect(text).toContain(said);
+    expect(text.includes("Do not resume the stopped work")).toBe(cause !== "restart");
   },
 );

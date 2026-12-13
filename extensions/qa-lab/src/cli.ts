@@ -446,6 +446,18 @@ export function registerQaLabCli(program: Command) {
       qaCliAction(async (opts) => (await loadQaLabCliRuntime()).runQaJsonlReplayCommand(opts)),
     );
 
+  qa.command("knowledge-eval")
+    .description("Compare saved corrections and fresh-chat answers on two OpenClaw builds")
+    .requiredOption("--baseline <checkout>", "Built baseline checkout")
+    .requiredOption("--candidate <checkout>", "Built candidate checkout")
+    .option("--output-dir <path>", "Repository-relative directory for trial results")
+    .action(
+      qaCliAction(async (opts: { baseline: string; candidate: string; outputDir?: string }) => {
+        const { runKnowledgeEval } = await import("./knowledge-eval.js");
+        await runKnowledgeEval(opts);
+      }),
+    );
+
   qa.command("character-eval")
     .description("Run the character QA scenario across live models and write a judged report")
     .option("--repo-root <path>", "Repository root to target when running from a neutral cwd")

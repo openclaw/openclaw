@@ -496,7 +496,7 @@ export function getSubagentSessionListRunByChildSessionKey(
 export async function countPendingDescendantRuns(
   rootSessionKey: string,
   assertCurrent: () => void,
-  options?: { excludeSettledDelivery?: boolean },
+  options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
 ): Promise<number> {
   assertCurrent();
   await prepareSubagentSessionListReadCache();

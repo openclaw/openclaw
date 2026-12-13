@@ -74,7 +74,7 @@ export function buildCreatedSessionGoal(
     throw new SessionGoalTransitionError("objective required");
   }
   // A completed objective no longer blocks the next explicitly requested goal.
-  // Unfinished goals retain their status, budget, and operator-owned controls.
+  // Creating a goal must not implicitly discard an unfinished goal or its budget.
   if (entry.goal && entry.goal.status !== "complete") {
     throw new SessionGoalTransitionError("goal already exists");
   }

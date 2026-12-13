@@ -504,13 +504,14 @@ final class ChatSendHydrationTests: XCTestCase {
                 let other = "agent:main:other"
                 await gateway.armHistory()
                 appModel.openChat(sessionKey: other)
-                // No SwiftUI refresh between the selection and the read: the owner has already switched.
+                await replacement.pendingCachedSelection?.task.value
                 XCTAssertEqual(replacement.sessionKey, other)
                 guard replacement.sessionKey == other else { throw CancellationError() }
                 XCTAssertTrue(replacement.messages.isEmpty)
                 let otherBootstrap = replacement.bootstrapTask
                 await gateway.waitForHeldHistory()
                 appModel.openChat(sessionKey: home)
+                await replacement.pendingCachedSelection?.task.value
                 XCTAssertEqual(replacement.sessionKey, home)
                 guard replacement.sessionKey == home else { throw CancellationError() }
                 await replacement.bootstrapTask?.value

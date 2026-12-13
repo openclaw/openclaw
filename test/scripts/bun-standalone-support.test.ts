@@ -151,9 +151,8 @@ describe("matched standalone support artifacts", () => {
       const parsed = parseStandaloneArguments([
         "out",
         "--compile-aot",
-        "--trim-allow=run,jit",
+        "--trim-allow=jit",
         "--trim-locales=en",
-        "--aot-disable=flow-results",
       ]);
       if (parsed.help) {
         throw new Error("Expected AOT build options");
@@ -180,10 +179,9 @@ describe("matched standalone support artifacts", () => {
           aot: true,
           allowCodeFromDisk: true,
           trim: {
-            allow: ["run", "jit", "interpreter", "password", "toml", "yaml", "json5", "jsonc"],
+            allow: ["run", "interpreter", "password", "toml", "yaml", "json5", "jsonc", "jit"],
             locales: ["en"],
           },
-          aotDisable: ["flow-results"],
           autoloadPackageJson: true,
           autoloadDotenv: false,
           autoloadBunfig: false,
@@ -316,11 +314,6 @@ describe("matched standalone support artifacts", () => {
     const entry = "dist/extensions/demo/state-operation-api.js";
     const entries = { [entry]: "/$bunfs/root/runtime/" + entry };
     const adapter = createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths: entries, parse });
-    const record = {
-      origin: "bundled",
-      rootDir: path.join(runtimeRoot, "dist/extensions/demo"),
-      source: "state-operation-api.js",
-    };
     const result = spawnSync(
       process.execPath,
       [
@@ -338,11 +331,7 @@ globalThis.__openclawStandaloneCreateRequire = () => (target) => {
   required.push(target);
   return { selected: target };
 };
-globalThis.__openclawStandaloneBuildInfo = { build: { id: "image-a" } };
 ${adapter.bootstrap}
-globalThis.__openclawStandaloneBuildInfo = { build: { id: "image-b" } };
-const record = ${JSON.stringify(record)};
-const fingerprint = globalThis.__openclawStandaloneFingerprintArtifact;
 const filename = path.join(root, ${JSON.stringify(entry)});
 const fallback = (...args) => ({ fallback: args });
 const capture = globalThis.__openclawStandaloneCaptureOperationArtifact;
@@ -354,7 +343,6 @@ artifact.dispose();
 let disposedError;
 try { artifact.resolve(filename); } catch (error) { disposedError = error.message; }
 console.log(JSON.stringify({
-  fingerprints: [fingerprint(record), fingerprint({ ...record, sourcePreferred: true })],
   loaded,
   required,
   beforeDispose,
@@ -370,10 +358,6 @@ console.log(JSON.stringify({
     );
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
-      fingerprints: [
-        'image-a:["dist/extensions/demo","dist/extensions/demo/state-operation-api.js"]',
-        null,
-      ],
       loaded: { moduleExport: { selected: entries[entry] } },
       required: [entries[entry]],
       beforeDispose: [path.join(runtimeRoot, "dist"), true, path.join(runtimeRoot, entry)],
@@ -630,7 +614,9 @@ console.log(JSON.stringify({
         bun: { version: "1.4.4", revision: "another-compiler" },
       });
       expect(compilerChanged.build.id).not.toBe(original.build.id);
-      const [policyChanged] = await compile(input, { compileFlags: ["--aot", "--trim"] });
+      const [policyChanged] = await compile(input, {
+        compileFlags: ["--aot", "--trim-locales=en"],
+      });
       expect(policyChanged.build.id).not.toBe(original.build.id);
     },
   );

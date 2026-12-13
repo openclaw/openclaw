@@ -1,3 +1,4 @@
+import type { ChatSteerResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionPermissionMode } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type {
   AdmittedRunOperatorAuthority,
@@ -586,6 +587,19 @@ export type SessionControllerInput = {
     settled: Promise<boolean>;
     settle(accepted: boolean): void;
     admitted?: boolean;
+    accepted?: boolean;
+  };
+  steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
+  steer?: {
+    retry: (
+      target: ReplyMessageInjectionTarget,
+      assertCurrent: () => void,
+    ) => Promise<
+      | ReplyMessageInjectionAttempt
+      | { status: "rejected"; reason: Extract<ChatSteerResult, { status: "queued" }>["reason"] }
+      | undefined
+    >;
+    result?: Promise<ChatSteerResult>;
   };
   /** The accepted steer's captured run survives withdrawal into followup custody. */
   steerNow?: {

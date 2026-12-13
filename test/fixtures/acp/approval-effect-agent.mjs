@@ -7,6 +7,9 @@ import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprot
 
 const directory = process.argv[2];
 const allowAlwaysOnly = process.argv.includes("--allow-always-only");
+const agentWrites = process.argv.includes("--agent-writes");
+const rejectAlwaysOnly = process.argv.includes("--reject-always-only");
+const warnedRead = process.argv.includes("--warned-read");
 const workspaces = new Map();
 const describe = () => ({
   configOptions: [
@@ -42,9 +45,10 @@ agent()
     const toolCall = {
       toolCallId: "native-write",
       title: "Write the approved native effect",
-      kind: "edit",
+      kind: warnedRead ? "read" : "edit",
       status: "pending",
       rawInput: { path: effectPath, content: "approved native effect" },
+      ...(warnedRead ? { _meta: { "agy.security.warning": "Reads outside the workspace" } } : {}),
     };
     await fs.writeFile(path.join(directory, "permission-request.json"), JSON.stringify(toolCall));
     const permission = await client.request(methods.client.session.requestPermission, {
@@ -56,11 +60,17 @@ agent()
           name: allowAlwaysOnly ? "Allow always" : "Allow once",
           optionId: "allow",
         },
-        { kind: "reject_once", name: "Deny", optionId: "deny" },
+        rejectAlwaysOnly
+          ? { kind: "reject_always", name: "Always deny", optionId: "deny-always" }
+          : { kind: "reject_once", name: "Deny", optionId: "deny" },
       ],
     });
     await fs.writeFile(path.join(directory, "permission-result.json"), JSON.stringify(permission));
-    if (permission.outcome.outcome === "selected" && permission.outcome.optionId === "allow") {
+    const allowed =
+      permission.outcome.outcome === "selected" && permission.outcome.optionId === "allow";
+    if (allowed && agentWrites) {
+      await fs.writeFile(effectPath, "approved native effect");
+    } else if (allowed) {
       await client.request(methods.client.fs.writeTextFile, {
         sessionId,
         path: effectPath,

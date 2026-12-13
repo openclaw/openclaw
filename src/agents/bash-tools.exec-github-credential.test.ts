@@ -1,16 +1,26 @@
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import {
+  clearGatewayAgentCliShim,
+  prepareGatewayAgentCliShim,
+} from "../infra/openclaw-cli-shim.js";
+import { runExec } from "../process/exec.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { SpawnInput } from "../process/supervisor/types.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { runExecProcess } from "./bash-tools.exec-runtime.js";
 import { prepareGitHubToolEnvironment } from "./github-tool-identity.js";
+import { refreshManagedGitHubProfileFiles } from "./github-tool-profile-files.js";
 
 const boundary = vi.hoisted(() => ({ spawn: vi.fn(), prepare: vi.fn() }));
 vi.mock("../process/supervisor/index.js", () => ({
@@ -93,6 +103,169 @@ afterEach(async () => {
 });
 
 describe.skipIf(process.platform === "win32")("local GitHub credential launch boundary", () => {
+  it.each([
+    { change: "rotate", after: "200\n200\n200\n401" },
+    { change: "override", after: "200" },
+    { change: "remove", after: "200" },
+    { change: "wrapper", after: "200" },
+  ])(
+    "uses the managed GitHub credential in a running command after $change",
+    async ({ change, after }) => {
+      vi.useRealTimers();
+      const launchToken = "synthetic-launch-token";
+      const rotatedToken = "synthetic-rotated-token";
+      const overrideToken = "synthetic-override-token";
+      let acceptedToken = launchToken;
+      const server = await reserveTestPortListener({
+        offsets: [0],
+        createListener: () =>
+          createServer((request, response) => {
+            const expected = request.url === "/override" ? overrideToken : acceptedToken;
+            response.writeHead(request.headers.authorization === `Bearer ${expected}` ? 200 : 401);
+            response.end();
+          }),
+      });
+      const gate = path.join(root, "rotate");
+      let release: Awaited<ReturnType<typeof fs.open>> | undefined;
+      try {
+        await withEnvAsync(
+          { OPENCLAW_STATE_DIR: path.join(root, "state"), SHELL: "/bin/sh" },
+          async () => {
+            await prepareGatewayAgentCliShim();
+            const bin = path.join(root, "tools");
+            const wrapper = path.join(root, "wrapper");
+            await Promise.all([
+              fs.mkdir(bin),
+              fs.mkdir(wrapper),
+              runExec("/usr/bin/mkfifo", [gate]),
+            ]);
+            release = await fs.open(gate, constants.O_RDWR | constants.O_NONBLOCK);
+            const probe = path.join(bin, "gh");
+            await fs.writeFile(
+              probe,
+              `#!/bin/sh\nexec ${[process.execPath, path.join(root, "request.cjs")].map(quoteCliArg).join(" ")} "$@"\n`,
+              { mode: 0o700 },
+            );
+            await fs.link(probe, path.join(bin, "git"));
+            await fs.writeFile(
+              path.join(root, "request.cjs"),
+              `
+          const [route = "", ...args] = process.argv.slice(2);
+          if (route === "args") {
+            console.log(JSON.stringify({ args, stdin: require("node:fs").readFileSync(0, "utf8"), path: process.env.PATH }));
+            process.exitCode = 23;
+          }
+          require("node:http").get("http://127.0.0.1:${server.claim.port}/" + route, {
+            headers: { authorization: "Bearer " + (process.env.GH_TOKEN || process.env.GH_ENTERPRISE_TOKEN) },
+          }, (response) => { response.resume(); console.log(response.statusCode); });
+        `,
+            );
+            await fs.writeFile(
+              path.join(wrapper, "gh"),
+              `#!/bin/sh
+[ -z "\${TEST_WRAPPER_SEEN-}" ] || exit 99
+export TEST_WRAPPER_SEEN=1
+export PATH="\${PATH#*:}"
+exec "$(command -v gh)" "$@"
+`,
+              { mode: 0o700 },
+            );
+            await fs.writeFile(path.join(root, ".profile"), 'PATH="$TEST_BIN:$PATH"\n');
+            const expectedPath = `${bin}::/usr/bin:/bin:`;
+            const afterRotation = {
+              rotate: `gh; git; bash -lc gh; "$TEST_BIN/gh"`,
+              override: 'GH_TOKEN="$TEST_OVERRIDE" gh override',
+              remove: "gh",
+              wrapper: `first=$(command -v gh); first=\${first%/*}
+export PATH="$first:$TEST_WRAPPER:$first:${expectedPath}:$first"
+printf 'stream input\\n' | gh args 'two words' 'two\nlines'`,
+            }[change];
+            const ready = Promise.withResolvers<void>();
+            let stdout = "";
+            let stderr = "";
+            boundary.spawn.mockImplementationOnce((input: SpawnInput) =>
+              supervisor.spawn({
+                ...input,
+                onStdout: (data) => {
+                  stdout += data;
+                  input.onStdout?.(data);
+                },
+                onStderr: (data) => {
+                  stderr += data;
+                  input.onStderr?.(data);
+                },
+              }),
+            );
+            const run = await launch({
+              command: `gh; git; printf 'ready\\n'; read -r go < "$TEST_GATE"; ${afterRotation}`,
+              pathPrepend: [bin],
+              env: {
+                HOME: root,
+                PATH: "/usr/bin:/bin",
+                GH_CONFIG_DIR: profileDir,
+                TEST_GATE: gate,
+                TEST_BIN: bin,
+                TEST_WRAPPER: wrapper,
+                TEST_OVERRIDE: overrideToken,
+              },
+              onUpdate: ({ details }) => {
+                if (details?.status === "running" && details.tail?.includes("ready")) {
+                  ready.resolve();
+                }
+              },
+            });
+            await Promise.race([
+              ready.promise,
+              run.promise.then(() => {
+                throw new Error("Command exited before rotation");
+              }),
+            ]);
+            if (change === "remove") {
+              await fs.rm(profileDir, { recursive: true });
+            } else {
+              await refreshManagedGitHubProfileFiles(
+                profileDir,
+                { login: "synthetic-user", token: rotatedToken },
+                { assertCurrent: () => {} },
+              );
+              acceptedToken = rotatedToken;
+            }
+            await release.write("go\n");
+            const outcome = await run.promise;
+            expect(outcome.exitCode).toBe(change === "wrapper" ? 23 : 0);
+            const expectedArgs = JSON.stringify({
+              args: ["two words", "two\nlines"],
+              stdin: "stream input\n",
+              path: expectedPath,
+            });
+            expect(stdout.trimEnd()).toBe(
+              `200\n200\nready\n${change === "wrapper" ? `${expectedArgs}\n` : ""}${after}`,
+            );
+            if (change === "remove") {
+              expect(stderr.trim().split("\n")).toEqual([
+                expect.stringMatching(
+                  /reconnect GitHub Identity in Settings, then start this command again/i,
+                ),
+              ]);
+            } else {
+              expect(stderr).toBe("");
+            }
+            const argv = JSON.stringify(boundary.spawn.mock.calls.map(([input]) => input.argv));
+            for (const token of [launchToken, rotatedToken, overrideToken]) {
+              expect(argv).not.toContain(token);
+              expect(stderr).not.toContain(token);
+            }
+          },
+        );
+      } finally {
+        clearGatewayAgentCliShim();
+        await release?.close();
+        await server.releaseListener();
+        await server.claim.release();
+      }
+    },
+  );
+
   it.each(["github.com", "ghe.example.test", "tenant.ghe.com"])(
     "uses only the selected %s profile at the actual child boundary",
     async (host) => {

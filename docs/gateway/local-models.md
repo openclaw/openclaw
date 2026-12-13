@@ -408,8 +408,8 @@ windows), because a context window is not an output limit. Set
 explicit request output cap still wins.
 
 OpenClaw's built-in agent loop checks long text and reasoning blocks it receives
-for repetition. Model size does not turn this check on or off. There is no
-separate setting.
+for repetition. Model size does not turn this check on or off. The default
+`standard` mode preserves the existing detector.
 
 The first check starts around 16,000 characters, with increasing intervals and a
 bounded recent tail. A single repeated line, repeated windows, or a repeated period
@@ -418,6 +418,46 @@ boilerplate lines in distinct multi-line records are not added together to trigg
 the line check. This heuristic can miss loops and can stop legitimate output with
 sufficiently dominant repetition. Output limits still bound requests that the
 detector misses.
+
+A block that keeps growing only whitespace (newlines, spaces or tabs) stops
+sooner: when its trailing whitespace run reaches 4,096 characters, it is stopped
+the same way.
+
+To stop irregular mixtures of repeated lines earlier, opt in for the affected
+model:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "local/my-local-model": {
+          params: { repetitionGuard: "aggressive" },
+        },
+      },
+    },
+  },
+}
+```
+
+Replace `local/my-local-model` with the exact provider/model ref. The setting
+follows the usual [model parameter precedence](/gateway/config-agents/models):
+an agent-specific model entry or agent-wide params can override it. Set
+`repetitionGuard: "standard"` to restore the default. Invalid values are ignored
+with a warning and use the standard detector.
+
+Aggressive mode also adds up complete lines repeated at least five times.
+It stops when these lines cover at least 85% of the recent tail's characters
+and 95% of its distinct complete lines. Checkpoint fragments and whitespace
+padding do not add to repeated coverage. It uses the same bounded tail and
+check intervals as standard mode.
+
+**Tradeoff:** intentional repeated records, categorical CSV, or repeated prose
+can also trigger aggressive mode and lose the affected unfinished block.
+Enable it only when stopping runaway output matters more than preserving such
+output. It remains a heuristic, not a guarantee that every loop will be caught.
+This setting applies only to OpenClaw's built-in agent loop; native Codex, Claude,
+and other external harnesses keep their own output handling.
 
 When it triggers, OpenClaw stops the model request and reports a repetition
 failure. The affected unfinished block is replaced with

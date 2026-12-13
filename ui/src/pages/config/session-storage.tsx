@@ -281,6 +281,16 @@ export function SessionStorageSettings(props: SettingsProps) {
       externalizedTranscripts(inventoryProps.status.maintenance.externalizedTranscripts);
     return (
       <>
+        <For each={inventoryProps.status.sessionMaintenanceWarnings ?? []}>
+          {(warning) => (
+            <SettingsRow
+              info
+              role="status"
+              title={t("configView.sessionStorage.limits")}
+              description={warning}
+            />
+          )}
+        </For>
         <SettingsRow
           info
           title={t("configView.sessionStorage.transcripts")}

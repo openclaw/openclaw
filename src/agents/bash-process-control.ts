@@ -75,15 +75,18 @@ export function registerOneShotExecScopeCleanup(
   });
 }
 
-export async function waitForInFlightExec(scopeKey: string): Promise<void> {
-  await Promise.all(
-    listExecSessionsForCancellation()
-      .filter(
-        (session) =>
-          session.scopeKey === scopeKey && !session.independentService && !session.adopted,
-      )
-      .map(waitForExecSession),
+export function listInFlightExec(scopeKey: string): ProcessSession[] {
+  return listExecSessionsForCancellation().filter(
+    (session) =>
+      session.scopeKey === scopeKey &&
+      !session.independentService &&
+      !session.adopted &&
+      (!session.exited || session.finalizing),
   );
+}
+
+export async function waitForInFlightExec(scopeKey: string): Promise<void> {
+  await Promise.all(listInFlightExec(scopeKey).map(waitForExecSession));
 }
 
 async function releaseIndependentExecServices(scopeKey: string): Promise<ReleasedProcess[]> {
@@ -231,9 +234,12 @@ export function captureExecRequestCancellation(
     ...(options?.includeIndependentServices ? (session.accessLossOwners ?? []) : []),
   ];
   const residualOwners = [
-    ...initialSessions.flatMap((session) =>
-      !session.exited || session.finalizing ? sessionOwners(session) : [],
-    ),
+    ...initialSessions.flatMap((session) => {
+      if (session.adopted && !session.requestCancelled && !options?.includeIndependentServices) {
+        return [];
+      }
+      return !session.exited || session.finalizing ? sessionOwners(session) : [];
+    }),
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
     ),
@@ -283,12 +289,17 @@ export function captureExecRequestCancellation(
       }
       // Accepted Stop may reach the owner through another cancellation path. Keep
       // captured records even if output eviction precedes this cleanup verdict.
+      const belongsToStop = (session: ProcessSession) =>
+        sessionOwners(session).some((owner) => stoppedOwners.has(owner));
       const sessions = [
         ...new Set([...capturedSessions, ...listExecSessionsForCancellation()]),
-      ].filter((session) => sessionOwners(session).some((owner) => stoppedOwners.has(owner)));
-      const pending = sessions.map((session) =>
-        session.adopted ? session.adopted.stop().then(() => {}) : waitForExecSession(session),
+      ].filter(belongsToStop);
+      await Promise.all(
+        sessions.map((session) =>
+          session.adopted ? session.adopted.stop() : waitForExecSession(session),
+        ),
       );
+      const pending: Promise<void>[] = [];
       for (const owner of stoppedOwners) {
         for (const settlement of owner.pendingProcesses.keys()) {
           pending.push(settlement);
@@ -297,7 +308,10 @@ export function captureExecRequestCancellation(
       await Promise.all(pending);
       if (
         [...stoppedOwners].some((owner) => owner.cleanupUncertain) ||
-        sessions.some((session) => session.finalizationFailed || session.cleanupUncertain)
+        sessions.some((session) => session.finalizationFailed || session.cleanupUncertain) ||
+        listExecSessionsForCancellation().some(
+          (session) => session.adopted && session.cleanupUncertain && belongsToStop(session),
+        )
       ) {
         throw new Error(
           "Request stopped, but command cleanup could not be confirmed. Inspect its retained process output before retrying.",

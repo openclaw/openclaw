@@ -205,12 +205,12 @@ export function ComposerDictationSendAction(props: {
 }
 
 export function renderChatAbortActionSolid(
-  props: Pick<ChatRunControlsProps, "canAbort" | "onAbort">,
+  props: Pick<ChatRunControlsProps, "canStop" | "onAbort">,
 ) {
   const label = () => t("chat.runControls.stop");
   return (
     <>
-      {props.canAbort ? (
+      {props.canStop ? (
         <openclaw-tooltip>
           <span slot="content">
             <ShortcutHint label={label()} combo={KEYBOARD_SHORTCUT_COMBOS.escape} />
@@ -358,7 +358,7 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
     props.onToggleVoice &&
     canStartTalk(props) &&
     !props.isBusy &&
-    !props.canAbort &&
+    !props.canStop &&
     !props.submissionLabel &&
     !props.preparingAttachments &&
     !props.draft &&
@@ -401,7 +401,7 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
         ) : (
           <SendAction />
         )
-      ) : props.canAbort && !hasSendableContent() ? (
+      ) : props.canStop && !hasSendableContent() ? (
         <AbortAction {...props} />
       ) : showIdleTalk() ? (
         <ComposerTalkStartButton onStart={() => props.onToggleVoice?.()} />

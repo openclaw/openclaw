@@ -533,6 +533,58 @@ describe("Gateway automation policy", () => {
   );
 });
 
+it("finishes an admitted cron retarget after role access changes and refuses the next retarget", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const cfg = rolePolicyConfig();
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const client = roleClient("write", "retarget-writer");
+      const profileId = expectDefined(client.authenticatedUserProfile, "writer").profileId;
+      const { cron, invoke, readJobs, scheduler } = createPolicyFixture(
+        state.path("cron", "jobs.json"),
+      );
+      try {
+        const job = await cron.add(jobInput, {
+          createdActor: { type: "human", source: "profile", id: profileId },
+        });
+        const update = cron.updateWithPrecondition.bind(cron);
+        vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
+          setRuntimeConfigSnapshot(rolePolicyConfig(["other"]));
+          return update(...args);
+        });
+        const first = await invoke(
+          "cron.update",
+          { id: job.id, patch: { sessionKey: "agent:main:admitted-target" } },
+          undefined,
+          undefined,
+          client,
+        );
+        expect(first[0], first[2]?.message).toBe(true);
+        expect((await readJobs()).jobs.find((entry) => entry.id === job.id)?.sessionKey).toBe(
+          "agent:main:admitted-target",
+        );
+        const next = await invoke(
+          "cron.update",
+          { id: job.id, patch: { sessionKey: "agent:main:next-target" } },
+          undefined,
+          undefined,
+          client,
+        );
+        expect(next[0]).toBe(false);
+        expect((await readJobs()).jobs.find((entry) => entry.id === job.id)?.sessionKey).toBe(
+          "agent:main:admitted-target",
+        );
+      } finally {
+        cron.stop();
+        await scheduler.stop();
+      }
+    },
+  );
+});
+
 it.each([true, false])("transfers an automation without changing enabled=%s", async (enabled) => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },

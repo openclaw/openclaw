@@ -484,6 +484,29 @@ describe("loadOpenClawPlugins", () => {
     ]);
   });
 
+  it("keeps security audit collectors in validate-mode metadata snapshots", () => {
+    useNoBundledPlugins();
+    const plugin = writePlugin({
+      id: "audit-collector",
+      filename: "audit-collector.cjs",
+      body: `module.exports = {
+        id: "audit-collector",
+        securityAuditCollectors: [async () => []],
+        register() {},
+      };`,
+    });
+
+    const registry = loadRegistryFromSinglePlugin({
+      plugin,
+      pluginConfig: { allow: ["audit-collector"] },
+      options: { activate: false, mode: "validate" },
+    });
+
+    expect(registry.securityAuditCollectors.map((entry) => entry.pluginId)).toStrictEqual([
+      "audit-collector",
+    ]);
+  });
+
   it("handles single-plugin channel, context engine, and cli validation", () => {
     useNoBundledPlugins();
     const scenarios = [

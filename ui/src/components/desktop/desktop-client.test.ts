@@ -95,6 +95,36 @@ describe("DesktopClient", () => {
     expect(handle.clipboardText).toBeUndefined();
   });
 
+  it("hands noVNC the remote-access loader's socket and sends only each view's bytes", async () => {
+    const root = document.documentElement;
+    root.setAttribute("data-openclaw-id-enabled", "true");
+    root.setAttribute("data-openclaw-control-ui-base-path", "");
+    const send = vi.fn();
+    const carried = Object.assign(new FakeSocket("ws://claw.example.test/desktop/observe"), {
+      send,
+    });
+    const createWebSocket = vi.fn(() => carried);
+    try {
+      const { connect, instances } = setupClient();
+      vi.stubGlobal("__openclawTransport", { createWebSocket });
+      await connect({ wsUrl: "ws://claw.example.test/desktop/observe" });
+      expect(createWebSocket).toHaveBeenCalledExactlyOnceWith(
+        "ws://claw.example.test/desktop/observe",
+      );
+      expect(instances[0]?.channel).toBe(carried);
+      const queue = new Uint8Array([9, 1, 2, 9, 9, 9, 9, 9]);
+      (instances[0]!.channel as WebSocket).send(new Uint8Array(queue.buffer, 1, 2));
+      expect(send).toHaveBeenCalledExactlyOnceWith(new Uint8Array([1, 2]));
+      expect(send.mock.calls[0]).toEqual([
+        expect.objectContaining({ byteOffset: 0, byteLength: 2 }),
+      ]);
+      expect((send.mock.calls[0] as [Uint8Array])[0].buffer.byteLength).toBe(2);
+    } finally {
+      root.removeAttribute("data-openclaw-id-enabled");
+      root.removeAttribute("data-openclaw-control-ui-base-path");
+    }
+  });
+
   it("retires noVNC callbacks after its permanent disconnect", async () => {
     const { instances, connect } = setupClient();
     const onConnect = vi.fn();

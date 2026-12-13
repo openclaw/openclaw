@@ -5,6 +5,7 @@ import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
   bindReplyInputChannel,
   isSharedGatewayOwnerRunAuthority,
@@ -17,6 +18,8 @@ import {
   resolveRequesterPrincipalKey,
 } from "../../agents/requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
+import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
@@ -326,6 +329,11 @@ function applyReplyToolAuthorityOverlay(
     ...projected,
     run: {
       ...projected.run,
+      requesterOrigin: captureRequesterOrigin({
+        ...overlay,
+        operatorProfileId: overlay.operatorAuthority?.profileId,
+        sessionKey: snapshot.run.sessionKey,
+      }),
       conversationToolPolicy: overlay.conversationToolPolicy,
       inputProvenance: overlay.inputProvenance,
       trustedInternalHandoff: overlay.trustedInternalHandoff,
@@ -441,24 +449,59 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
   return overlay;
 }
 
+export function captureInboundRequesterOrigin(
+  ctx: RuntimeMsgContext,
+  sessionKey?: string,
+  commandSenderId?: string,
+) {
+  const overlay = resolveInboundReplyToolAuthorityOverlay({
+    ctx,
+    senderIsOwner: false,
+    disableTools: false,
+  });
+  return captureRequesterOrigin({
+    ...overlay,
+    senderId: normalizeOptionalString(ctx.SenderId) ?? commandSenderId ?? overlay.senderId,
+    sessionKey: sessionKey ?? ctx.SessionKey,
+  });
+}
+
 /** Resolve configured conversation policy from the same trusted ingress facts as steering. */
 export function resolveInboundConversationToolPolicy(params: {
   ctx: RuntimeMsgContext;
   config: OpenClawConfig;
   sessionKey?: string;
 }) {
-  const facts = resolveInboundReplyToolAuthorityOverlay({
-    ctx: params.ctx,
-    senderIsOwner: false,
-    disableTools: false,
-  });
   return resolveRequesterConversationToolPolicy({
-    ...facts,
+    requesterOrigin: captureInboundRequesterOrigin(params.ctx, params.sessionKey),
     config: params.config,
     sessionKey: params.sessionKey ?? params.ctx.SessionKey,
-    accountId: facts.agentAccountId,
-    conversationPolicy: facts.conversationToolPolicy,
+    conversationPolicy: params.ctx.ConversationToolPolicy,
   });
+}
+
+export function inboundRequesterRestrictsTools(params: {
+  ctx: RuntimeMsgContext;
+  config: OpenClawConfig;
+  sessionKey?: string;
+}): boolean {
+  const origin = captureInboundRequesterOrigin(params.ctx, params.sessionKey);
+  return (
+    toolPolicyRestrictsTools(resolveInboundConversationToolPolicy(params)) ||
+    (origin?.senderId
+      ? toolPolicyRestrictsTools(
+          resolveSenderToolPolicy({
+            ...origin,
+            config: params.config,
+            agentId: resolveSessionAgentId({
+              config: params.config,
+              sessionKey: origin.sessionKey,
+              fallbackAgentId: params.ctx.AgentId,
+            }),
+          }),
+        )
+      : false)
+  );
 }
 
 function isSubagentCompletionTurn(snapshot: ReplyToolAuthorityInput): boolean {

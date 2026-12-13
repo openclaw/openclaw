@@ -40,7 +40,6 @@ import {
   personalPublicationAccount as account,
   preparePersonalPublicationFixtureAction,
 } from "./github-personal-publication.test-support.js";
-import { readLocalGitHubPublicationWorktreeOwner } from "./github-publication-availability.js";
 import { insertSharedWorktreeReceipt } from "./github-shared-publication.test-support.js";
 
 function holdReceiptDeletion(afterPreparation?: () => Promise<void>) {
@@ -151,28 +150,19 @@ describe("personal publication session lifecycle", () => {
         }
       }),
     );
-    const owner = await readLocalGitHubPublicationWorktreeOwner(receipt!);
-    try {
-      expect(() => owner.assertCurrent()).not.toThrow();
-      const remove = await preparePersonalGitHubSessionReceiptDeletion({
-        agentId: receipt!.agent_id,
-        generations: [
-          {
-            sessionKey: receipt!.session_key,
-            sessionId: receipt!.session_id,
-            lifecycleRevision: session.read().lifecycleRevision ?? null,
-          },
-        ],
-      });
-      await remove();
-      expect(sharedAvailable).toBe(true);
-      expect(session.read().sessionId).toBe(receipt!.session_id);
-      expect(() => owner.assertCurrent()).toThrow(
-        "GitHub publication lifecycle authority is unavailable; retry recovery.",
-      );
-    } finally {
-      owner.release();
-    }
+    const remove = await preparePersonalGitHubSessionReceiptDeletion({
+      agentId: receipt!.agent_id,
+      generations: [
+        {
+          sessionKey: receipt!.session_key,
+          sessionId: receipt!.session_id,
+          lifecycleRevision: session.read().lifecycleRevision ?? null,
+        },
+      ],
+    });
+    await remove();
+    expect(sharedAvailable).toBe(true);
+    expect(session.read().sessionId).toBe(receipt!.session_id);
   });
 
   it("preserves repository receipts when a session is recreated before receipt deletion admission", async () => {

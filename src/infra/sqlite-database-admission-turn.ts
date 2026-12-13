@@ -129,7 +129,7 @@ export function acquireSqliteDatabaseAdmissionTurn(
   if (
     current.getStore()?.active ||
     !canShareSqliteDatabaseAdmissions() ||
-    (!turns.discovering && !prepared && !families.length && paths.every(hasPublishedSchema))
+    (!prepared && !families.length && paths.every(hasPublishedSchema))
   ) {
     return undefined;
   }

@@ -7,6 +7,7 @@ import {
 import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveSessionPinnedHarnessId } from "./agent-harness-session-key.js";
 
 type ExecutionSelectionEntry = Pick<
   SessionEntry,
@@ -22,6 +23,7 @@ type ExecutionSelectionEntry = Pick<
   | "sessionRoot"
   | "agentRuntimeOverride"
   | "agentHarnessId"
+  | "pluginOwnerId"
   | "modelSelectionLocked"
   | "providerOverride"
   | "modelOverride"
@@ -61,7 +63,7 @@ export function captureReplySessionExecutionSelection(params: {
       spawnedCwd: sessionEntry?.spawnedCwd,
       sessionRoot: sessionEntry?.sessionRoot,
       agentRuntimeOverride: sessionEntry?.agentRuntimeOverride,
-      agentHarnessId: sessionEntry?.agentHarnessId,
+      agentHarnessId: resolveSessionPinnedHarnessId(sessionEntry),
       modelSelectionLocked: sessionEntry?.modelSelectionLocked,
       model:
         sessionEntry?.modelOverrideSource !== "auto" &&

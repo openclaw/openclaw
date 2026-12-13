@@ -1440,7 +1440,7 @@ jobs:
               fi
             fi
 
-            if [[ "${CHILD_EVIDENCE_REUSE:-false}" == true && "$CHILD_WORKFLOW_KIND" != artifact-* ]]; then
+            if [[ "${CHILD_EVIDENCE_REUSE:-false}" == true && "$CHILD_WORKFLOW_KIND" =~ ^(ci|stable-client|plugin-prerelease|release-checks|npm-telegram|performance)$ ]]; then
               if TARGET_VERSION="${{ needs.resolve_target.outputs.target_version }}" \
                 OPENCLAW_RELEASE_WAIVERS_PATH="$GITHUB_WORKSPACE/workflow/scripts/lib/release-validation-waivers.json" \
                 CHILD_WORKFLOW_DIRECTORY="$GITHUB_WORKSPACE/workflow/.github/workflows" \
