@@ -34,7 +34,11 @@ import {
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import { isTimingItem, recordResponsesInputReplay } from "./openai-responses-input-replay.js";
+import {
+  isTimingItem,
+  readCompletedAssistantReplyFingerprints,
+  recordResponsesInputReplay,
+} from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   buildOpenAIResponsesParams,
@@ -196,6 +200,11 @@ function createResponsesTransportExecutor(config: {
           options?.asyncToolExecution === true &&
           !responsesOptions?.openclawCodeModeToolSurface;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
+          if (persistent) {
+            persistent.recordCompletedReplies(
+              readCompletedAssistantReplyFingerprints(request.input) ?? new Set(),
+            );
+          }
           let params = request;
           const nextParams = await awaitProviderLifecycleCallback(
             options?.onPayload ? () => options.onPayload?.(params, model) : undefined,

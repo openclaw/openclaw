@@ -12,7 +12,7 @@ import {
   type SessionResourceOwner,
 } from "../session-resources.js";
 import type { OpenAIResponsesRequestParams } from "./openai-responses-contracts.js";
-import { isTimingItem } from "./openai-responses-input-replay.js";
+import { isTimingItem, responsesInputFingerprint } from "./openai-responses-input-replay.js";
 import {
   hasSameResponsesInputPrefix,
   jsonValuesEqual,
@@ -714,12 +714,33 @@ function compactedToolBaseline(
   };
 }
 
+function assertNoOrphanedReminder(input: readonly unknown[]) {
+  let hasDeadline = false;
+  for (const item of input) {
+    if (!isTimingItem(item)) {
+      continue;
+    }
+    if (item.type === "reasoning_deadline") {
+      hasDeadline = true;
+    } else if (item.type === "current_time_reminder" && !hasDeadline) {
+      throw new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      );
+    }
+  }
+}
+
 export class PersistentResponsesTurn {
   #compacted = false;
   #transitionIndex?: number;
+  #completedReplyFingerprints?: ReadonlySet<string>;
   readonly reasoning: { effort?: never; experimental: { persistent: { deadline: "24h" } } } = {
     experimental: { persistent: { deadline: "24h" } },
   };
+
+  recordCompletedReplies(fingerprints: ReadonlySet<string>) {
+    this.#completedReplyFingerprints = fingerprints;
+  }
 
   wireRequest(request: OpenAIResponsesRequestParams): OpenAIResponsesRequestParams {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
@@ -736,11 +757,19 @@ export class PersistentResponsesTurn {
         } else if (isTimingItem(item)) {
           timed = true;
         } else if (("role" in item && item.role === "assistant") || item.type === "function_call") {
-          replied = true;
+          if (
+            !this.#completedReplyFingerprints ||
+            this.#completedReplyFingerprints.has(responsesInputFingerprint(item))
+          ) {
+            replied = true;
+          }
         }
       }
     }
     if (this.#transitionIndex === undefined) {
+      if (!request.previous_response_id) {
+        assertNoOrphanedReminder(input);
+      }
       return request;
     }
     const base = {
@@ -757,7 +786,9 @@ export class PersistentResponsesTurn {
     };
     const start = this.#transitionIndex;
     const history = input.slice(0, start).filter((item) => !isTimingItem(item));
-    return { ...base, input: [...history, update, ...input.slice(start)] };
+    const finalInput = [...history, update, ...input.slice(start)];
+    assertNoOrphanedReminder(finalInput);
+    return { ...base, input: finalInput };
   }
 
   recordCompaction(messages: readonly Message[]) {

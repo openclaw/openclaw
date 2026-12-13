@@ -1,4 +1,10 @@
-import type { AssistantHistoryMessage, AssistantMessage, Model, Context } from "@openclaw/llm-core";
+import {
+  isRuntimeContextMessage,
+  type AssistantHistoryMessage,
+  type AssistantMessage,
+  type Context,
+  type Model,
+} from "@openclaw/llm-core";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
@@ -102,17 +108,67 @@ function deadlineOf(items: unknown[]) {
   );
 }
 
+const completedAssistantReplyFingerprints = new WeakMap<ResponseInput, Set<string>>();
+
+export function readCompletedAssistantReplyFingerprints(
+  input: unknown,
+): ReadonlySet<string> | undefined {
+  return Array.isArray(input)
+    ? completedAssistantReplyFingerprints.get(input as ResponseInput)
+    : undefined;
+}
+
+function emitsResponsesReplyItem(message: AssistantHistoryMessage): boolean {
+  return message.content.some((block) => block.type === "text" || block.type === "toolCall");
+}
+
+function activePersistentRunStart(
+  messages: Context["messages"],
+  route: ProviderReplayContext,
+): number {
+  let start = 0;
+  let timed = false;
+  let completedFixedReply = false;
+  for (const [index, message] of messages.entries()) {
+    if (isRuntimeContextMessage(message)) {
+      continue;
+    }
+    if (message.role === "user") {
+      if (completedFixedReply && !timed) {
+        start = index;
+      }
+      timed = false;
+      completedFixedReply = false;
+    } else if (message.role === "assistant") {
+      const items = replayTimingItems(readResponsesInputReplayState(message)?.timing, route);
+      if (items?.some((entry) => isRecord(entry) && isTimingItem(entry.item))) {
+        timed = true;
+        completedFixedReply = false;
+      } else {
+        completedFixedReply = message.stopReason === "stop" && emitsResponsesReplyItem(message);
+      }
+    } else if (message.role === "toolResult") {
+      completedFixedReply = false;
+    }
+  }
+  return start;
+}
+
 export function restoreCompactedResponsesDeadline(
   context: Context,
   model: Model,
   sessionId: string,
   readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
 ): Context {
-  const first = context.messages.find((message) => message.role === "assistant");
-  if (!first?.responseId) {
+  const route = buildProviderReplayContext(model, { sessionId });
+  const start = activePersistentRunStart(context.messages, route);
+  const firstIndex = context.messages.findIndex(
+    (message, index) => index >= start && message.role === "assistant",
+  );
+  const first = firstIndex >= 0 ? context.messages[firstIndex] : undefined;
+  if (!first || first.role !== "assistant" || !first.responseId) {
     return context;
   }
-  const route = buildProviderReplayContext(model, { sessionId });
   const replay = readResponsesInputReplayState(first);
   const items = replayTimingItems(replay?.timing, route);
   if (
@@ -159,7 +215,7 @@ export function restoreCompactedResponsesDeadline(
     };
     const messages = context.messages.slice();
     const restored = { ...first, openclawResponsesInputReplay: { ...replay, timing } };
-    messages[messages.indexOf(first)] = restored;
+    messages[firstIndex] = restored;
     return { ...context, messages };
   }
   throw new Error(
@@ -211,6 +267,18 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
     const key = message.turnId || message.responseId;
     const offset = input.length;
     input.push(...output);
+    if (message.stopReason === "stop") {
+      let completed = completedAssistantReplyFingerprints.get(input);
+      for (const item of output) {
+        if (("role" in item && item.role === "assistant") || item.type === "function_call") {
+          if (!completed) {
+            completed = new Set<string>();
+            completedAssistantReplyFingerprints.set(input, completed);
+          }
+          completed.add(fingerprint(item));
+        }
+      }
+    }
     const timing = readResponsesInputReplayState(message)?.timing;
     if (timing) {
       restoreTiming(input, offset, timing, context);

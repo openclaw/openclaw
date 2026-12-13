@@ -578,6 +578,253 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(JSON.stringify(input)).not.toContain("call_original");
   });
 
+  it.each([
+    "completed fixed-effort reply",
+    "completed fixed-effort reply with runtime-context carrier",
+    "onPayload strips fixed-effort reply",
+    "onPayload strips completed reply after truncated reply",
+    "onPayload strips final text after fixed-effort tool call",
+    "thinking-only reply",
+    "partial length reply",
+    "aborted reply",
+    "failed error reply",
+    "unresolved tool continuation",
+  ])("scopes compacted Persistent deadline recovery to the active run: %s", async (scenario) => {
+    const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
+    const usage = {
+      input: 10,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 11,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+    const retained = {
+      role: "assistant" as const,
+      responseId: "resp_compacted",
+      provider: requestModel.provider,
+      api: requestModel.api,
+      model: requestModel.id,
+      stopReason: "toolUse" as const,
+      timestamp: 1,
+      usage,
+      content: [{ type: "toolCall" as const, id: "call_compacted", name: "lookup", arguments: {} }],
+      openclawResponsesInputReplay: {
+        timing: {
+          ...buildProviderReplayContext(requestModel, { sessionId: "session-1" }),
+          items: [
+            {
+              index: 0,
+              item: {
+                type: "current_time_reminder",
+                id: "ctr_old",
+                current_time: "2026-12-07T14:01:00Z",
+              },
+            },
+          ],
+        },
+      },
+    };
+    const timestamp = "2026-12-07T14:01:00Z";
+    const branch: SessionEntry[] = [
+      { type: "message", id: "0", parentId: null, timestamp, message: userMessage("old start") },
+      { type: "message", id: "1", parentId: "0", timestamp, message: retained },
+      {
+        type: "compaction",
+        id: "checkpoint",
+        parentId: "1",
+        timestamp,
+        firstKeptEntryId: "1",
+        summary: "summary",
+        tokensBefore: 100,
+      },
+    ];
+    const messages: Context["messages"] = [
+      ...(scenario === "completed fixed-effort reply with runtime-context carrier"
+        ? [
+            {
+              role: "user" as const,
+              content: [{ type: "text" as const, text: "Runtime context carrier." }],
+              timestamp: 0,
+              runtimeContext: true as const,
+            },
+          ]
+        : []),
+      userMessage("summary"),
+      retained,
+      {
+        role: "toolResult",
+        toolName: "lookup",
+        toolCallId: "call_compacted",
+        content: [{ type: "text", text: "done" }],
+        timestamp: 2,
+        isError: false,
+      },
+    ];
+    if (scenario === "onPayload strips completed reply after truncated reply") {
+      messages.push(userMessage("truncated fixed effort", 2.5), {
+        role: "assistant",
+        responseId: "resp_truncated",
+        provider: requestModel.provider,
+        api: requestModel.api,
+        model: requestModel.id,
+        stopReason: "length",
+        timestamp: 2.6,
+        usage,
+        content: [{ type: "text", text: "Truncated reply." }],
+      });
+    }
+    if (scenario !== "unresolved tool continuation") {
+      const stopReason =
+        scenario === "completed fixed-effort reply" ||
+        scenario === "completed fixed-effort reply with runtime-context carrier" ||
+        scenario === "onPayload strips fixed-effort reply" ||
+        scenario === "onPayload strips completed reply after truncated reply" ||
+        scenario === "onPayload strips final text after fixed-effort tool call" ||
+        scenario === "thinking-only reply"
+          ? ("stop" as const)
+          : scenario === "partial length reply"
+            ? ("length" as const)
+            : scenario === "aborted reply"
+              ? ("aborted" as const)
+              : ("error" as const);
+      const content =
+        scenario === "thinking-only reply"
+          ? [
+              {
+                type: "thinking" as const,
+                thinking: "",
+                thinkingSignature: JSON.stringify({
+                  type: "reasoning",
+                  id: "rs_fixed_only",
+                  summary: [],
+                  encrypted_content: "enc_fixed_only",
+                }),
+              },
+            ]
+          : stopReason === "error"
+            ? []
+            : [{ type: "text" as const, text: "Fixed reply." }];
+      messages.push(userMessage("answer at fixed effort", 3));
+      if (scenario === "onPayload strips final text after fixed-effort tool call") {
+        messages.push(
+          {
+            role: "assistant",
+            responseId: "resp_fixed_tool",
+            provider: requestModel.provider,
+            api: requestModel.api,
+            model: requestModel.id,
+            stopReason: "toolUse",
+            timestamp: 3.5,
+            usage,
+            content: [{ type: "toolCall", id: "call_fixed_tool", name: "lookup", arguments: {} }],
+          },
+          {
+            role: "toolResult",
+            toolName: "lookup",
+            toolCallId: "call_fixed_tool",
+            content: [{ type: "text", text: "tool done" }],
+            timestamp: 3.6,
+            isError: false,
+          },
+        );
+      }
+      messages.push(
+        {
+          role: "assistant",
+          responseId: "resp_fixed",
+          provider: requestModel.provider,
+          api: requestModel.api,
+          model: requestModel.id,
+          stopReason,
+          timestamp: 4,
+          usage,
+          content,
+        },
+        userMessage("switch back to persistent", 5),
+      );
+    }
+    sseState.outcomes.push(sdkUncitedCompletion("resp_fresh", "fresh persistent answer"));
+    const stream = wrapStreamFnWithProviderPromptState({
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      state: {},
+      persistent: true,
+      readBranch: () => branch,
+      effectiveContextTokenBudget: 272_000,
+    });
+    const stripsFixedReply =
+      scenario === "onPayload strips fixed-effort reply" ||
+      scenario === "onPayload strips completed reply after truncated reply" ||
+      scenario === "onPayload strips final text after fixed-effort tool call";
+    const options = {
+      apiKey: "synthetic-key",
+      sessionId: "session-1",
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState("session-1"),
+      ...(stripsFixedReply
+        ? {
+            onPayload: (payload: unknown) => {
+              if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                return payload;
+              }
+              const input = (payload as { input?: unknown }).input;
+              if (!Array.isArray(input)) {
+                return payload;
+              }
+              return {
+                ...payload,
+                input: input.filter(
+                  (item) =>
+                    !(
+                      item &&
+                      typeof item === "object" &&
+                      "role" in item &&
+                      item.role === "assistant" &&
+                      JSON.stringify(item).includes("Fixed reply.")
+                    ),
+                ),
+              };
+            },
+          }
+        : {}),
+    };
+    const send = async () =>
+      (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
+    if (stripsFixedReply) {
+      const answer = await send();
+      expect(answer.stopReason).toBe("error");
+      expect(answer.errorMessage).toContain("Persistent lost the response chain");
+      expect(sseState.requests).toHaveLength(0);
+      return;
+    }
+    if (
+      scenario !== "completed fixed-effort reply" &&
+      scenario !== "completed fixed-effort reply with runtime-context carrier"
+    ) {
+      await expect(send()).rejects.toThrow("Persistent lost the response chain");
+      expect(sseState.requests).toHaveLength(0);
+      return;
+    }
+    const answer = await send();
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(sseState.requests).toHaveLength(1);
+    const input = sseState.requests[0]?.input;
+    if (!Array.isArray(input)) {
+      throw new Error("Expected full history");
+    }
+    expect(input.slice(-2)).toMatchObject([
+      {
+        type: "configuration_update",
+        reasoning: { experimental: { persistent: { deadline: "24h" } } },
+      },
+      { role: "user" },
+    ]);
+    expect(
+      input.filter(
+        (item) => item.type === "reasoning_deadline" || item.type === "current_time_reminder",
+      ),
+    ).toEqual([]);
+  });
+
   it.each([true, false])("links settled Persistent turns only when stored: %s", async (stored) => {
     const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const first = completedEvent("resp_done", "finished");
