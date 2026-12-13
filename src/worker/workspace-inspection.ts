@@ -1,10 +1,12 @@
-import { resolveLocalPathToCwd } from "../agents/sessions/tools/path-utils.js";
+import { access } from "node:fs/promises";
+import { resolveLocalPathToCwd, selectReadPath } from "../agents/sessions/tools/path-utils.js";
 import { readSessionFileDownloadWindow } from "../gateway/server-methods/session-file-download.js";
 import {
   getSessionWorkspaceFile,
   listSessionWorkspaceFiles,
   setSessionWorkspaceFile,
 } from "../gateway/server-methods/workspace-files.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { loadCheckoutDiff } from "../sessions/session-diff.js";
 import {
   parseWorkspaceInspectionInput,
@@ -26,10 +28,26 @@ export async function inspectSessionWorkspace(
       result = await readSessionFileDownloadWindow({ ...workspace, ...request, assertCurrent });
       break;
     case "list": {
+      const readPaths = new Map<string, string>();
+      for (const file of request.files) {
+        if (file.kind !== "read" || readPaths.has(file.path)) {
+          continue;
+        }
+        const candidate = resolveLocalPathToCwd(file.path, root);
+        if (!isPathInside(root, candidate)) {
+          continue;
+        }
+        const selected = await selectReadPath(candidate, (path) => access(path));
+        if (selected.kind === "exact" || selected.kind === "variant") {
+          readPaths.set(file.path, selected.absolutePath);
+        }
+      }
+      assertCurrent();
       const listed = await listSessionWorkspaceFiles({
         ...workspace,
         ...request,
-        resolveActivity: resolveLocalPathToCwd,
+        resolveActivity: (filePath, cwd) =>
+          readPaths.get(filePath) ?? resolveLocalPathToCwd(filePath, cwd),
       });
       // Session activity is best effort: rows past the inspection byte limit are omitted
       // without an indicator, while the requested folder page (browser) stays exact.

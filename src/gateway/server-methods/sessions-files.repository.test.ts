@@ -5,7 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createNoisyPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import { resolveLocalPathToCwd } from "../../agents/sessions/tools/path-utils.js";
+import { resolveLocalPathToCwd, selectReadPath } from "../../agents/sessions/tools/path-utils.js";
 import * as worktreeGit from "../../agents/worktrees/git.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -948,11 +948,41 @@ it("lists device-folder write and read activity resolved on the device", async (
   }
 });
 
-it.each(["both siblings", "plain only"] as const)(
-  "opens and downloads the file the read tool selected for device activity (%s)",
-  async (variant) => {
+it.each([
+  ["current", "both siblings"],
+  ["current", "plain only"],
+  ["older", "both siblings"],
+  ["older", "plain only"],
+] as const)(
+  "opens and downloads the file the read tool selected for device activity (%s reader, %s)",
+  async (reader, variant) => {
     using connection = createSessionFileDownloadClient();
-    sessionKey = `agent:main:dashboard:device-folder-activity-${variant === "plain only" ? "plain" : "both"}`;
+    sessionKey = `agent:main:dashboard:device-folder-activity-${reader}-${variant === "plain only" ? "plain" : "both"}`;
+    if (reader === "older") {
+      // An older device inspector resolves activity by stripping a leading @.
+      const currentReader = run.getMockImplementation()!;
+      run.mockImplementation(async (command) => {
+        const input = JSON.parse(command.input!);
+        if (input.operation !== "list") {
+          return currentReader(command);
+        }
+        const requested = new Map<string, string>();
+        const files = (input.files as { path: string; kind: string }[]).map((file) => {
+          const stripped = file.path.startsWith("@") ? file.path.slice(1) : file.path;
+          requested.set(stripped, file.path);
+          return { ...file, path: stripped };
+        });
+        const result = await currentReader({
+          ...command,
+          input: JSON.stringify({ ...input, files }),
+        });
+        const output = JSON.parse(result.stdout);
+        for (const file of output.files ?? []) {
+          file.path = requested.get(file.path) ?? file.path;
+        }
+        return { ...result, stdout: JSON.stringify(output) };
+      });
+    }
     writeFile("report.txt", "plain report\n");
     if (variant === "both siblings") {
       writeFile("@report.txt", "literal at\n");
@@ -987,10 +1017,17 @@ it.each(["both siblings", "plain only"] as const)(
       const listed = await files.ok("list");
       const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
         path: string;
+        missing?: boolean;
+        workspacePath?: string;
       };
       expect(read).toBeDefined();
-      expect((await files.ok("get", read.path)).file.content).toBe(toolSelected);
-      expect(await bytes(read.path)).toBe(toolSelected);
+      if (reader === "older" && variant === "both siblings") {
+        expect(read).toMatchObject({ path: "@report.txt", missing: true });
+        expect(read.workspacePath).toBeUndefined();
+      } else {
+        expect((await files.ok("get", read.path)).file.content).toBe(toolSelected);
+        expect(await bytes(read.path)).toBe(toolSelected);
+      }
       expect(listed.files.find((file: { kind: string }) => file.kind === "modified")?.path).toBe(
         "notes.txt",
       );
@@ -1014,6 +1051,55 @@ it.each(["both siblings", "plain only"] as const)(
     }
   },
 );
+
+it("resolves device Read activity through the read tool's unique filename match", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-activity-variants";
+  writeFile("d\u2019accord.txt", "curly unique\n");
+  writeFile("e'clair.txt", "straight sibling\n");
+  writeFile("e\u2019clair.txt", "curly sibling\n");
+  const tool = async (requested: string) =>
+    selectReadPath(resolveLocalPathToCwd(requested, workspace), (candidate) =>
+      fs.promises.access(candidate),
+    );
+  expect(await tool("d'accord.txt")).toMatchObject({ kind: "variant" });
+  expect(await tool("e\u2018clair.txt")).toMatchObject({ kind: "ambiguous" });
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      spawnedCwd: gatewayRoot,
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  mocks.visibleMessages = [
+    assistantToolCall("read", { path: "d'accord.txt" }),
+    assistantToolCall("read", { path: "e\u2018clair.txt" }),
+  ];
+  try {
+    const listed = await files.ok("list");
+    const unique = listed.files.find(
+      (file: { path: string }) => file.path === "d\u2019accord.txt",
+    ) as { path: string; missing?: boolean };
+    expect(unique).toMatchObject({ missing: false });
+    expect((await files.ok("get", unique.path)).file.content).toBe("curly unique\n");
+    const download = await files.ok("download", unique.path, undefined, connection);
+    expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
+      "curly unique\n",
+    );
+    expect(listed.files).toContainEqual(
+      expect.objectContaining({ path: "e\u2018clair.txt", missing: true }),
+    );
+    expect((await files.ok("get", "e'clair.txt")).file.content).toBe("straight sibling\n");
+    expect(await files.error("get", "d'accord.txt")).toMatchObject({
+      details: { type: "session_file_not_found" },
+    });
+  } finally {
+    mocks.visibleMessages = [];
+  }
+});
 
 it("keeps the device folder page when expanded activity exceeds the inspection bound", async () => {
   sessionKey = "agent:main:dashboard:device-folder-activity-bound";

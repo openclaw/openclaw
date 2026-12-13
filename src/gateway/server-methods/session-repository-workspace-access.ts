@@ -1,5 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { literalAtPathCandidate } from "../../agents/path-policy.js";
 import { retainPreparedSessionSharingFacts } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { projectSessionSharingEntry } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
@@ -258,6 +259,8 @@ export async function resolveDeviceFolderWorkspaceAccess(
         throw new DeviceFolderLiteralNameError(requestedRelative, "~");
       }
     };
+    const comparable = (value: string) =>
+      devicePaths === path.win32 ? value.replaceAll("\\", "/").toLowerCase() : value;
     const literalName = (value: string) =>
       devicePaths.isAbsolute(value)
         ? value
@@ -275,14 +278,54 @@ export async function resolveDeviceFolderWorkspaceAccess(
         browserEntry.path = literalName(browserEntry.path);
       }
     };
-    const reusableActivity = (
-      files: { path: string; workspacePath?: string; missing?: boolean }[],
+    const droppedLiteralAt = async (requested: string, resolved: string) => {
+      const literal = literalAtPathCandidate(requested)?.slice(2);
+      if (!literal) {
+        return false;
+      }
+      const opened = comparable(resolved).replace(/^\.\//, "");
+      const named = comparable(literal);
+      const plain = named.slice(1);
+      if (
+        opened === named ||
+        opened.endsWith(`/${named}`) ||
+        !(opened === plain || opened.endsWith(`/${plain}`))
+      ) {
+        return false;
+      }
+      const prefix = resolved.slice(0, resolved.length - plain.length);
+      const atPath = `${prefix}@${resolved.slice(prefix.length)}`;
+      const found = (
+        await run("get", {
+          path: devicePaths.isAbsolute(atPath) ? atPath : `./${atPath}`,
+          files: [],
+        })
+      ).file;
+      return Boolean(found && !found.missing);
+    };
+    const reusableActivity = async (
+      files: {
+        path: string;
+        workspacePath?: string;
+        missing?: boolean;
+        size?: number;
+        updatedAtMs?: number;
+      }[],
     ) => {
       for (const file of files) {
-        if (file.workspacePath && !file.missing) {
-          file.workspacePath = literalName(file.workspacePath);
-          file.path = file.workspacePath;
+        if (!file.workspacePath || file.missing) {
+          continue;
         }
+        const resolved = literalName(file.workspacePath);
+        if (await droppedLiteralAt(file.path, resolved)) {
+          file.missing = true;
+          delete file.workspacePath;
+          delete file.size;
+          delete file.updatedAtMs;
+          continue;
+        }
+        file.workspacePath = resolved;
+        file.path = resolved;
       }
     };
     if (!literalPath) {
@@ -295,7 +338,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
         reusableEntries(result.browser.entries);
       }
       if (operation === "list" && "files" in result && Array.isArray(result.files)) {
-        reusableActivity(result.files);
+        await reusableActivity(result.files);
       }
       return result;
     }
@@ -307,8 +350,6 @@ export async function resolveDeviceFolderWorkspaceAccess(
       ? literalPath
       : path.posix.normalize(literalPath.replace(/^~\/*/, "")).replace(/^(?:\.\.\/)+/, "");
     const marker = selected && "marker" in selected ? selected.marker : "@";
-    const comparable = (value: string) =>
-      devicePaths === path.win32 ? value.replaceAll("\\", "/").toLowerCase() : value;
     const expected = comparable(expectedPath);
     const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
       const opened =
@@ -359,7 +400,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
       reusableEntries(result.browser.entries);
     }
     if (operation === "list" && "files" in result && Array.isArray(result.files)) {
-      reusableActivity(result.files);
+      await reusableActivity(result.files);
     }
     return result;
   };
