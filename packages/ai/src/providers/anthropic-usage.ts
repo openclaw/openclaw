@@ -144,8 +144,12 @@ function lastIteration(usage: AnthropicUsagePayload) {
     : null;
 }
 
-function iterationSnapshot(iteration: AnthropicBilledUsage): AnthropicIterationUsageSnapshot {
-  const contextPromptTokens = iteration.input + iteration.cacheRead + iteration.cacheWrite;
+function iterationSnapshot(
+  iteration: AnthropicBilledUsage,
+  inclusive = false,
+): AnthropicIterationUsageSnapshot {
+  const input = inclusive ? Math.max(0, iteration.input - iteration.cacheRead) : iteration.input;
+  const contextPromptTokens = input + iteration.cacheRead + iteration.cacheWrite;
   return { contextPromptTokens, totalTokens: contextPromptTokens + iteration.output };
 }
 
@@ -159,8 +163,34 @@ export function readLastAnthropicIterationUsage(
   return iteration ? { state: "valid", usage: iterationSnapshot(iteration) } : { state: "invalid" };
 }
 
-type AnthropicStreamUsage = { read: boolean; context: "absent" | "snapshot" | "single" };
-const reportedCacheUsage = new WeakMap<Usage, AnthropicStreamUsage>();
+const STREAM_COUNTERS = [
+  ["input", "input_tokens"],
+  ["output", "output_tokens"],
+  ["cacheRead", "cache_read_input_tokens"],
+  ["cacheWrite", "cache_creation_input_tokens"],
+] as const;
+
+type StreamCounters = Pick<AnthropicBilledUsage, (typeof STREAM_COUNTERS)[number][0]>;
+type AnthropicStreamUsage = {
+  measured: Partial<Record<keyof StreamCounters, number | null>>;
+  read: boolean;
+  context: "absent" | "snapshot" | "single" | StreamCounters;
+};
+const streamUsage = new WeakMap<Usage, AnthropicStreamUsage>();
+
+function recordStreamCounters(stream: AnthropicStreamUsage, usage: AnthropicUsagePayload) {
+  for (const [key, field] of STREAM_COUNTERS) {
+    if (usage[field] === undefined) {
+      continue;
+    }
+    const value = readAnthropicUsageTokenCount(usage[field]);
+    if (stream.context === "single" && key !== "output" && stream.measured[key] !== value) {
+      stream.context = "snapshot";
+    }
+    stream.measured[key] = value ?? null;
+  }
+  stream.read ||= stream.measured.cacheRead != null;
+}
 
 function settleAnthropicStreamUsage(
   target: Usage,
@@ -168,43 +198,46 @@ function settleAnthropicStreamUsage(
   reported: Partial<AnthropicBilledUsage>,
   inclusive: boolean,
 ): boolean {
-  const stream = reportedCacheUsage.get(target) ?? { read: false, context: "absent" };
-  stream.read ||= readAnthropicUsageTokenCount(usage.cache_read_input_tokens) !== undefined;
+  const stream: AnthropicStreamUsage = streamUsage.get(target) ?? {
+    measured: {},
+    read: false,
+    context: "absent",
+  };
+  recordStreamCounters(stream, usage);
   const iteration = lastIteration(usage);
   if (iteration) {
-    if (inclusive) {
-      iteration.input = Math.max(0, iteration.input - iteration.cacheRead);
-    }
-    const { contextPromptTokens, totalTokens } = iterationSnapshot(iteration);
+    const { contextPromptTokens, totalTokens } = iterationSnapshot(iteration, inclusive);
     target.contextUsage = { state: "available", promptTokens: contextPromptTokens, totalTokens };
-    const matches =
-      Array.isArray(usage.iterations) &&
-      usage.iterations.length === 1 &&
-      reported.input === iteration.input &&
-      reported.output === iteration.output &&
-      readAnthropicUsageTokenCount(usage.cache_read_input_tokens) === iteration.cacheRead &&
-      readAnthropicUsageTokenCount(usage.cache_creation_input_tokens) === iteration.cacheWrite;
-    stream.context = matches ? "single" : "snapshot";
+    stream.context =
+      Array.isArray(usage.iterations) && usage.iterations.length === 1 ? iteration : "snapshot";
   } else if (iteration === null) {
     target.contextUsage = { state: "unavailable" };
     stream.context = "snapshot";
-  } else if (stream.context === "single" && target.contextUsage?.state === "available") {
+  }
+  if (typeof stream.context === "object") {
+    const single = stream.context;
+    const { measured } = stream;
     if (
-      (reported.input !== undefined && reported.input !== target.input) ||
-      (reported.cacheRead !== undefined && reported.cacheRead !== target.cacheRead) ||
-      (reported.cacheWrite !== undefined && reported.cacheWrite !== target.cacheWrite)
+      STREAM_COUNTERS.some(([key]) => measured[key] !== undefined && measured[key] !== single[key])
     ) {
       stream.context = "snapshot";
-    } else if (reported.output !== undefined) {
-      const { promptTokens, totalTokens } = target.contextUsage;
-      const nextTotal = promptTokens + reported.output;
-      if (nextTotal > totalTokens) {
-        target.contextUsage = { state: "available", promptTokens, totalTokens: nextTotal };
-      }
+    } else if (STREAM_COUNTERS.every(([key]) => measured[key] === single[key])) {
+      stream.context = "single";
+    }
+  }
+  if (
+    stream.context === "single" &&
+    target.contextUsage?.state === "available" &&
+    reported.output !== undefined
+  ) {
+    const { promptTokens, totalTokens } = target.contextUsage;
+    const nextTotal = promptTokens + reported.output;
+    if (nextTotal > totalTokens) {
+      target.contextUsage = { state: "available", promptTokens, totalTokens: nextTotal };
     }
   }
   applyAnthropicBilledUsage(target, reported);
-  reportedCacheUsage.set(target, stream);
+  streamUsage.set(target, stream);
   if (!stream.read) {
     target.cacheTelemetry = { state: "unavailable" };
   } else if (stream.context === "absent") {
@@ -239,7 +272,7 @@ export function applyAnthropicMessageStartUsage(
     ? promptUsage.input + promptUsage.cacheRead + promptUsage.cacheWrite
     : 0;
   const resolved = readAnthropicBilledUsage(payload, 0);
-  const hasIterations = settleAnthropicStreamUsage(target, payload, resolved, inclusive);
+  const hasIterations = settleAnthropicStreamUsage(target, reportedPayload, resolved, inclusive);
   if (!hasIterations && promptTokens > 0 && resolved.output !== undefined) {
     target.contextUsage = {
       state: "available",
@@ -262,7 +295,7 @@ export function applyAnthropicMessageDeltaUsage(
   const inclusive = model?.compat?.inputTokensIncludeCacheRead === true;
   const usage = inclusive ? excludeCacheReadFromInput(target, reportedUsage) : reportedUsage;
   const reported = readAnthropicBilledUsage(usage);
-  if (settleAnthropicStreamUsage(target, usage, reported, inclusive)) {
+  if (settleAnthropicStreamUsage(target, reportedUsage, reported, inclusive)) {
     return;
   }
   if (

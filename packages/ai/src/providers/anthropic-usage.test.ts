@@ -247,6 +247,70 @@ describe("Anthropic usage", () => {
       },
     );
 
+    it.each([
+      ["measured zero", 0, 70],
+      ["omitted", undefined, 58],
+      ["invalid", -1, 58],
+    ] as const)(
+      "distinguishes %s from a defaulted zero in a split iteration",
+      (_, read, expected) => {
+        const usage = zeroUsage();
+        const single = { ...iteration, cache_read_input_tokens: 0 };
+        const prompt = applyAnthropicMessageStartUsage(usage, {
+          input_tokens: 50,
+          cache_creation_input_tokens: 0,
+          ...(read === undefined ? {} : { cache_read_input_tokens: read }),
+        });
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8, iterations: [single] }, prompt);
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 20 }, prompt);
+        expect(usage.contextUsage).toEqual({
+          state: "available",
+          promptTokens: 50,
+          totalTokens: expected,
+        });
+        expect(usage.totalTokens).toBe(70);
+      },
+    );
+
+    it.each([
+      { input_tokens: 51 },
+      { cache_read_input_tokens: 0 },
+      { cache_creation_input_tokens: 1 },
+      { input_tokens: -1 },
+    ])("rejects stale split iteration evidence after %j until a fresh replacement", (change) => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, iteration);
+      const delta = (report: Parameters<typeof applyAnthropicMessageDeltaUsage>[1]) =>
+        applyAnthropicMessageDeltaUsage(usage, report, prompt);
+      delta(change);
+      delta({ iterations: [iteration] });
+      delta({ output_tokens: 20 });
+      expect(usage.contextUsage).toMatchObject({ totalTokens: 6058 });
+      delta(iteration);
+      delta({ iterations: [iteration] });
+      delta({ output_tokens: 20 });
+      expect(usage.contextUsage).toMatchObject({ totalTokens: 6070 });
+    });
+
+    it("waits for missing prompt evidence and freezes attribution on a conflicting update", () => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, {
+        input_tokens: 50,
+        output_tokens: 8,
+        iterations: [iteration],
+      });
+      const delta = (report: Parameters<typeof applyAnthropicMessageDeltaUsage>[1]) =>
+        applyAnthropicMessageDeltaUsage(usage, report, prompt);
+      delta({ cache_read_input_tokens: 6000 });
+      delta({ cache_creation_input_tokens: 0 });
+      delta({ output_tokens: 20 });
+      expect(usage.contextUsage).toMatchObject({ totalTokens: 6070 });
+      delta({ cache_read_input_tokens: "invalid" });
+      delta({ cache_read_input_tokens: 6000, output_tokens: 30 });
+      expect(usage.contextUsage).toMatchObject({ totalTokens: 6070 });
+      expect(usage).toMatchObject({ totalTokens: 6080, cacheRead: 6000 });
+    });
+
     it("replaces output attribution whenever explicit iterations change", () => {
       const usage = zeroUsage();
       const prompt = applyAnthropicMessageStartUsage(usage, {

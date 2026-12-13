@@ -344,6 +344,27 @@ describe("Anthropic provider", () => {
     expect(result.usage.cost).not.toHaveProperty("totalOrigin");
   });
 
+  it("uses measured start counters for a split Anthropic iteration", async () => {
+    const client = createAnthropicSseClient([
+      messageStart(wireUsage(50, 0, 6000, 0), "claude-fable-5"),
+      messageDelta({}, { output_tokens: 8, iterations: [wireUsage(50, 8, 6000, 0)] }),
+      messageDelta({}, { output_tokens: 20 }),
+      ...messageEnd({ output_tokens: 20 }),
+    ]);
+    const result = await startStream(client, {
+      id: "claude-fable-5",
+      name: "Claude Fable 5",
+    }).result();
+    expect(result.usage).toMatchObject({
+      input: 50,
+      output: 20,
+      cacheRead: 6000,
+      cacheWrite: 0,
+      totalTokens: 6070,
+      contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6070 },
+    });
+  });
+
   it.each([
     {
       name: "advances matching single-iteration context with terminal output",

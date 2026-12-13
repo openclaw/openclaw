@@ -282,25 +282,41 @@ describe("prompt cache request observer", () => {
     expect(observer.getObservation()).toMatchObject({ broke: true, previousReusable: 6_000 });
   });
 
-  it("advances normalized session occupancy once per cumulative Anthropic output", () => {
-    const usage = createZeroUsageFixture();
-    const iteration = {
-      input_tokens: 50,
-      cache_read_input_tokens: 6000,
-      cache_creation_input_tokens: 0,
-      output_tokens: 8,
-    };
-    const prompt = applyAnthropicMessageStartUsage(usage, {
-      ...iteration,
-      iterations: [iteration],
-    });
-    const total = () => deriveSessionTotalTokens({ lastCallUsage: normalizeUsage(usage) });
-    expect(total()).toBe(6058);
-    for (const output of [20, 20, 25]) {
-      applyAnthropicMessageDeltaUsage(usage, { output_tokens: output }, prompt);
-      expect(total()).toBe(6050 + output);
-    }
-  });
+  it.each([false, true])(
+    "derives the same session total across Anthropic counter partitions (inclusive: %s)",
+    (inclusive) => {
+      const model = { compat: { inputTokensIncludeCacheRead: inclusive } };
+      const iteration = {
+        input_tokens: inclusive ? 6050 : 50,
+        cache_read_input_tokens: 6000,
+        cache_creation_input_tokens: 0,
+        output_tokens: 8,
+      };
+      const counters = Object.entries(iteration);
+      for (let mask = 0; mask < 2 ** counters.length; mask++) {
+        const usage = createZeroUsageFixture();
+        const start = Object.fromEntries(counters.filter((_, i) => mask & (1 << i)));
+        const delta = Object.fromEntries(counters.filter((_, i) => !(mask & (1 << i))));
+        const prompt = applyAnthropicMessageStartUsage(
+          usage,
+          { output_tokens: 0, ...start },
+          model,
+        );
+        applyAnthropicMessageDeltaUsage(
+          usage,
+          { ...delta, iterations: [iteration] },
+          prompt,
+          model,
+        );
+        const total = () => deriveSessionTotalTokens({ lastCallUsage: normalizeUsage(usage) });
+        expect(total(), `partition ${mask}`).toBe(6058);
+        for (const output of [20, 20, 25]) {
+          applyAnthropicMessageDeltaUsage(usage, { output_tokens: output }, prompt, model);
+          expect(total(), `partition ${mask}`).toBe(6050 + output);
+        }
+      }
+    },
+  );
 
   it.each<[string, unknown]>([
     ["invalid", []],
