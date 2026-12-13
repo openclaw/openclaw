@@ -28,7 +28,11 @@ import {
   getChatItemsGeneration,
   setExpansionState,
 } from "../chat-thread.ts";
-import { isInterSessionMessage, isSessionActivityGroup } from "../chat-turn-boundary.ts";
+import {
+  isInterSessionMessage,
+  isSessionReplyGroup,
+  isSessionActivityGroup,
+} from "../chat-turn-boundary.ts";
 import {
   coalesceActivityRuns,
   coalesceStreamRuns,
@@ -690,7 +694,7 @@ export function expandReplyTargetWork(
   for (const item of transcriptItems) {
     const parts = item.kind === "agent-run-frame" ? item.parts : [item];
     for (const part of parts) {
-      if (part.kind === "group" && isSessionActivityGroup(part)) {
+      if (part.kind === "group" && (isSessionActivityGroup(part) || isSessionReplyGroup(part))) {
         for (const source of part.messages) {
           if (matches(source)) {
             setExpansionState(

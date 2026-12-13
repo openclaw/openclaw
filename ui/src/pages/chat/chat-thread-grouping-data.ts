@@ -26,6 +26,7 @@ import {
   isInterSessionMessage,
   messageStartsProjectedTurnBoundary,
   readAutomationRun,
+  readSourceReplyRun,
 } from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
@@ -208,6 +209,8 @@ export function groupPreparedChatMessages(
   // user-turn run identity resolves it; an ambiguous owner stays unresolved.
   const runPrompts = new Map<string, MessageGroup["messages"][number] | null>();
   const promptCounts = new Map<string, number>();
+  // Runs that answer another session's request, keyed to that session.
+  const sourceReplyRuns = new Map<string, string>();
   const stateBefore = new Map<string, ReplyState>();
   let state: ReplyState = {};
   for (const item of context) {
@@ -224,6 +227,10 @@ export function groupPreparedChatMessages(
     }
     for (const source of item.messages) {
       stateBefore.set(source.key, { ...state });
+      const sourceReply = readSourceReplyRun(source.message);
+      if (sourceReply) {
+        sourceReplyRuns.set(sourceReply.runId, sourceReply.sessionKey);
+      }
     }
     if (item.role === "user") {
       for (const source of item.messages) {
@@ -313,6 +320,24 @@ export function groupPreparedChatMessages(
       // Every strip follows the thread: an unattributed source is "You" only in 1:1.
       if (shared) {
         item.replyShared = true;
+      }
+      // Only the run's settled reply goes back; commentary, activity and failures stay here.
+      const recipientSessionKey =
+        item.role === "assistant" &&
+        item.runId &&
+        item.visibleContent === "text" &&
+        !hasForwardedSource(item) &&
+        preparation.assistantMessageKind(item.messages[0]?.message, item.visibleContent) ===
+          "reply" &&
+        item.messages.every(
+          (source) =>
+            asRecord(source.message)?.stopReason !== "error" &&
+            !preparation.assistantMessageIsInterrupted(source.message),
+        )
+          ? sourceReplyRuns.get(item.runId)
+          : undefined;
+      if (recipientSessionKey) {
+        item.recipientSession = { sessionKey: recipientSessionKey };
       }
       if (
         item.role !== "assistant" ||

@@ -364,8 +364,15 @@ export async function prepareAgentRunUserTurn(params: {
         sessionId: params.admittedSessionId,
         agentId: params.activeSessionAgentId,
       });
+      // Only the host-held receipt of an accepted peer request means this run's
+      // final reply answers the requesting session, not this chat's readers.
+      // Self-sends and inputs without a receipt keep the default presentation.
+      const repliesToSource =
+        peerDelivery !== undefined &&
+        peerDelivery.delivery.source.sessionKey !== peerDelivery.delivery.target.sessionKey;
       const input: UserTurnInput = {
         subagentCompletions: params.subagentCompletions,
+        ...(repliesToSource ? { repliesToSource: true as const } : {}),
         ...(params.privateCompletion ||
         isCompletionReportInputProvenance(params.inputProvenance) ||
         isSubagentCoordinationInputProvenance(params.inputProvenance)

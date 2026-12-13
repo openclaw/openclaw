@@ -83,16 +83,15 @@ function AutomationSessionActivity(props: SessionActivityProps) {
   const expanded = () =>
     Boolean(props.options.searchResult) ||
     (props.options.isToolMessageExpanded?.(disclosureId()) ?? false);
+  // A reply returned to its requester names that recipient; incoming updates name their sender.
+  const peerStyle = () => {
+    const id = props.group.recipientSession?.sessionKey ?? props.group.senderSession?.sessionKey;
+    return id ? participantPalette.read()?.style(resolveIdentityHue({ id })) : undefined;
+  };
   return (
     <div
       class="chat-group tool chat-group--turn-block"
-      style={
-        props.group.senderSession?.sessionKey
-          ? participantPalette
-              .read()
-              ?.style(resolveIdentityHue({ id: props.group.senderSession.sessionKey }))
-          : undefined
-      }
+      style={peerStyle()}
       data-chat-row-key={props.group.key}
       data-file-session-key={props.group.senderSession?.sessionKey}
     >
@@ -128,13 +127,25 @@ function AutomationSessionActivity(props: SessionActivityProps) {
             {/* One summary for both states, so only the chevron moves on toggle. The
                 source link's click is canceled by the transcript's navigation
                 handler, which also cancels the summary's toggle activation. */}
-            <ForwardedAttribution
-              group={props.group}
-              options={{
-                ...props.options,
-                updateCount: props.group.messages.length,
-              }}
-            />
+            <Show
+              when={props.group.recipientSession}
+              fallback={
+                <ForwardedAttribution
+                  group={props.group}
+                  options={{
+                    ...props.options,
+                    updateCount: props.group.messages.length,
+                  }}
+                />
+              }
+            >
+              {(recipient) => (
+                <ForwardedAttribution
+                  group={{ senderSession: recipient() }}
+                  options={{ ...props.options, reply: true }}
+                />
+              )}
+            </Show>
             <Show when={!props.options.searchResult}>
               <span class="chat-session-activity__chevron" aria-hidden="true">
                 <Icon name="chevronRight" />
