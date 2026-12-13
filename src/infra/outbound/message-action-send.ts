@@ -454,6 +454,14 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   if (outboundRoute) {
     params["__sessionKey"] = outboundRoute.sessionKey;
   }
+  const sessionRoute = outboundRoute
+    ? {
+        sessionKey: outboundRoute.sessionKey,
+        ...(outboundRoute.threadId !== undefined
+          ? { threadId: String(outboundRoute.threadId) }
+          : {}),
+      }
+    : undefined;
   if (agentId) {
     params["__agentId"] = agentId;
   }
@@ -593,6 +601,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           accountId: accountId ?? undefined,
           handledBy: "plugin",
           payload,
+          ...(sessionRoute ? { sessionRoute } : {}),
           dryRun,
         }),
       });
@@ -669,6 +678,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     ...(send.deliveredText ? { deliveredText: send.deliveredText } : {}),
     toolResult: send.toolResult,
     sendResult: send.sendResult,
+    ...(sessionRoute ? { sessionRoute } : {}),
     dryRun,
   };
   const delivery = projectPluginMessageDeliveryFact(send.payload);

@@ -198,7 +198,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
             mediaLocalRoots: context.mediaLocalRoots,
             mediaReadFile: context.mediaReadFile,
           });
-          return jsonResult({ messageId: sent.messageId, mediaUrls });
+          return jsonResult({ ok: true, messageId: sent.messageId, mediaUrls });
         }
         const { message } = await sendQaBusMessage({
           baseUrl,
@@ -213,7 +213,16 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           threadId: resolved.threadId,
           replyToId,
         });
-        return jsonResult({ message });
+        return jsonResult({
+          ok: true,
+          messageId: message.id,
+          message,
+          receipt: createMessageReceiptFromOutboundResults({
+            results: [{ channel: QA_CHANNEL_ID, messageId: message.id }],
+            ...(resolved.threadId ? { threadId: resolved.threadId } : {}),
+            kind: "text",
+          }),
+        });
       }
       case "thread-create": {
         const target = readQaMessageTarget(params, action);

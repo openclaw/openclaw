@@ -1,10 +1,13 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
-import type { ChannelId } from "../../channels/plugins/types.public.js";
+import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
+import {
+  resolveMessageActionOutcome,
+  type MessageActionResult,
+} from "../../infra/outbound/message-action-contracts.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
 import { readToolResultDetails } from "../tool-result-error.js";
@@ -26,7 +29,6 @@ const RUN_SEND_KEYS = new Set([
 export type MessageSendRun = {
   sessionKey: string;
   message: string;
-  threadId?: string;
   options: SessionsSendToolOptions;
 };
 
@@ -60,19 +62,20 @@ export async function prepareMessageSendRun(params: {
   const target = normalizeOptionalString(args.target);
   const message = normalizeOptionalString(args.message);
   const threadId = normalizeOptionalString(args.threadId);
-  if (!params.channel || !target || !message || !params.agentId) {
+  const channel = normalizeAnyChannelId(params.channel);
+  if (!channel || !target || !message || !params.agentId) {
     refuse("channel, target and message are required.");
   }
   const route = await resolveOutboundSessionRoute({
     cfg,
-    channel: params.channel as ChannelId,
+    channel,
     agentId: params.agentId,
     accountId: params.accountId,
     target,
     ...(threadId ? { threadId } : {}),
   });
   if (!route) {
-    refuse(`${params.channel} cannot resolve a session for this target.`);
+    refuse(`${channel} cannot resolve a session for this target.`);
   }
   if (params.ownSessionKeys.includes(route.sessionKey)) {
     refuse("the target is this conversation; reply directly instead.");
@@ -97,7 +100,6 @@ export async function prepareMessageSendRun(params: {
   return {
     sessionKey: route.sessionKey,
     message,
-    ...(threadId ? { threadId } : {}),
     options: params.sessionsSend,
   };
 }
@@ -108,11 +110,35 @@ export async function startMessageSendRun(
   toolCallId: string,
   signal?: AbortSignal,
 ): Promise<MessageSendRunOutcome> {
-  if (result.kind !== "send" || !hasAcceptedMessageActionResult(result)) {
+  if (result.kind !== "send") {
     return {
       status: "not_started",
       posted: false,
       reason: "The post was not confirmed, so the destination session was not started.",
+    };
+  }
+  const accepted = hasAcceptedMessageActionResult(result);
+  const outcome = resolveMessageActionOutcome(result);
+  if (!accepted || !outcome.ok) {
+    return accepted || (!outcome.ok && outcome.sentBeforeError)
+      ? {
+          status: "not_started",
+          posted: true,
+          reason:
+            "Only part of the message was posted, so the destination session was not started. Do not resend the message.",
+        }
+      : {
+          status: "not_started",
+          posted: false,
+          reason: "The post was not confirmed, so the destination session was not started.",
+        };
+  }
+  if (result.sessionRoute?.sessionKey !== run.sessionKey) {
+    return {
+      status: "not_started",
+      posted: true,
+      reason:
+        "The message was posted, but not to the conversation that was checked, so no session was started. Do not resend the message.",
     };
   }
   const tool = createSessionsSendTool({
@@ -121,7 +147,7 @@ export async function startMessageSendRun(
       channel: result.channel,
       to: result.to,
       ...(result.accountId ? { accountId: result.accountId } : {}),
-      ...(run.threadId ? { threadId: run.threadId } : {}),
+      ...(result.sessionRoute.threadId ? { threadId: result.sessionRoute.threadId } : {}),
     },
   });
   try {

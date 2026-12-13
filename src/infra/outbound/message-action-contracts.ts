@@ -160,6 +160,7 @@ export type MessageActionResult =
       deliveredText?: string;
       toolResult?: AgentToolResult<unknown>;
       sendResult?: MessageSendResult;
+      sessionRoute?: { sessionKey: string; threadId?: string };
       dryRun: boolean;
     }
   | {

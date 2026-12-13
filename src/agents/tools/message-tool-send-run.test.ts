@@ -11,8 +11,27 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
+import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
-import { prepareMessageSendRun, startMessageSendRun } from "./message-tool-send-run.js";
+import { createMessageTool } from "./message-tool-execution.js";
+import { prepareMessageSendRun } from "./message-tool-send-run.js";
+
+const mocks = vi.hoisted(() => ({ dispatch: vi.fn() }));
+
+vi.mock("../../infra/outbound/message-action-runner.js", async () => ({
+  ...(await vi.importActual<typeof import("../../infra/outbound/message-action-runner.js")>(
+    "../../infra/outbound/message-action-runner.js",
+  )),
+  runMessageAction: mocks.dispatch,
+}));
+
+// mock-isolation: secret resolution would otherwise contact an operator Gateway.
+vi.mock("../../cli/command-secret-gateway.js", () => ({
+  resolveCommandSecretRefsViaGateway: async ({ config }: { config: unknown }) => ({
+    resolvedConfig: config,
+    diagnostics: [],
+  }),
+}));
 
 const requesterSessionKey = "agent:main:main";
 const config = {
@@ -23,7 +42,11 @@ const config = {
 
 type GatewayRequest = Parameters<AgentToolGatewayRequestCaller>[0];
 
-function postedResult(deliveryStatus: "sent" | "failed"): MessageActionResult {
+function postedResult(
+  deliveryStatus: "sent" | "failed" | "partial_failed",
+  routeKey: string,
+  threadId?: string,
+): MessageActionResult {
   return {
     kind: "send",
     channel: "slack",
@@ -37,7 +60,10 @@ function postedResult(deliveryStatus: "sent" | "failed"): MessageActionResult {
       via: "direct",
       mediaUrl: null,
       deliveryStatus,
+      result: { channel: "slack", messageId: "1700.2" },
+      ...(deliveryStatus === "partial_failed" ? { sentBeforeError: true } : {}),
     },
+    sessionRoute: { sessionKey: routeKey, ...(threadId ? { threadId } : {}) },
     dryRun: false,
   };
 }
@@ -45,7 +71,7 @@ function postedResult(deliveryStatus: "sent" | "failed"): MessageActionResult {
 describe("message send with run", () => {
   let state: OpenClawTestState;
   let targetSessionKey: string;
-  const callGateway = vi.fn(async (request: GatewayRequest) => {
+  const callGateway = vi.fn().mockImplementation(async (request: GatewayRequest) => {
     if (request.method === "sessions.resolve") {
       return { key: targetSessionKey, agentId: "main" };
     }
@@ -72,7 +98,35 @@ describe("message send with run", () => {
       ...overrides,
     });
 
+  const agentCalls = () =>
+    callGateway.mock.calls.flatMap((call: unknown[]) => {
+      const request = call[0];
+      return isRecord(request) && request.method === "agent" && isRecord(request.params)
+        ? [request.params]
+        : [];
+    });
+  const executeRun = async (
+    opts: { sessionsSendCallable?: boolean; sessionsSendConfig?: OpenClawConfig } = {},
+  ) => {
+    const tool = createMessageTool({
+      config,
+      agentSessionKey: requesterSessionKey,
+      sessionsSend: { ...sessionsSend, config: opts.sessionsSendConfig ?? config },
+    });
+    const peer = { name: "sessions_send", description: "", parameters: {} };
+    finalizeAgentToolAvailability(opts.sessionsSendCallable === false ? [tool] : [tool, peer]);
+    const result = await tool.execute("call-1", {
+      action: "send",
+      channel: "slack",
+      target: "channel:C42",
+      message: "Summarize",
+      run: true,
+    });
+    return isRecord(result.details) ? result.details : {};
+  };
+
   beforeEach(async () => {
+    mocks.dispatch.mockReset();
     state = await createOpenClawTestState({ scenario: "minimal" });
     setRuntimeConfigSnapshot(config);
     setActivePluginRegistry(createSessionConversationTestRegistry());
@@ -83,10 +137,13 @@ describe("message send with run", () => {
       agentId: "main",
       target: "channel:C42",
     });
-    targetSessionKey = route!.sessionKey;
-    for (const [sessionKey, sessionId] of [
-      [requesterSessionKey, "requester-session"],
-      [targetSessionKey, "target-session"],
+    if (!route) {
+      throw new Error("expected a Slack session route");
+    }
+    targetSessionKey = route.sessionKey;
+    for (const { sessionKey, sessionId } of [
+      { sessionKey: requesterSessionKey, sessionId: "requester-session" },
+      { sessionKey: targetSessionKey, sessionId: "target-session" },
     ]) {
       await replaceSessionEntry(
         { agentId: "main", sessionKey },
@@ -112,27 +169,51 @@ describe("message send with run", () => {
     });
   });
 
-  it("starts the destination session only after a confirmed post and answers there", async () => {
-    const run = await prepare({});
-    await expect(startMessageSendRun(run, postedResult("failed"), "call-1")).resolves.toEqual(
-      expect.objectContaining({ status: "not_started", posted: false }),
+  it.each([
+    { name: "failed post", deliveryStatus: "failed" as const, posted: false },
+    { name: "partial post", deliveryStatus: "partial_failed" as const, posted: true },
+    {
+      name: "post to another conversation",
+      routeKey: "agent:main:slack:channel:c99",
+      posted: true,
+    },
+  ])("does not start the destination session after a $name", async (scenario) => {
+    mocks.dispatch.mockResolvedValue(
+      postedResult(scenario.deliveryStatus ?? "sent", scenario.routeKey ?? targetSessionKey),
     );
-    expect(callGateway).not.toHaveBeenCalled();
+    const details = await executeRun();
+    expect(details.run).toMatchObject({ status: "not_started", posted: scenario.posted });
+    expect(agentCalls()).toHaveLength(0);
+  });
 
-    await expect(startMessageSendRun(run, postedResult("sent"), "call-2")).resolves.toEqual({
-      status: "started",
-      runId: "destination-run",
+  it("refuses before posting when sessions_send is not callable", async () => {
+    await expect(executeRun({ sessionsSendCallable: false })).rejects.toThrow(/sessions_send/);
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("reports a confirmed post whose destination turn is denied", async () => {
+    mocks.dispatch.mockResolvedValue(postedResult("sent", targetSessionKey));
+    const details = await executeRun({
+      sessionsSendConfig: { ...config, tools: { sessions: { visibility: "self" } } },
     });
-    const agent = callGateway.mock.calls
-      .filter(([request]) => request.method === "agent")
-      .map(([request]) => request.params);
+    expect(details.run).toMatchObject({ status: "not_started", posted: true });
+    expect(agentCalls()).toHaveLength(0);
+  });
+
+  it("starts one destination turn after a confirmed post and answers in that conversation", async () => {
+    mocks.dispatch.mockResolvedValue(postedResult("sent", targetSessionKey, "1700.1"));
+    const details = await executeRun();
+    expect(mocks.dispatch).toHaveBeenCalledTimes(1);
+    expect(details.run).toEqual({ status: "started", runId: "destination-run" });
+    const agent = agentCalls();
     expect(agent).toHaveLength(1);
-    expect(isRecord(agent[0]) && agent[0]).toMatchObject({
+    expect(agent[0]).toMatchObject({
       sessionKey: targetSessionKey,
       message: expect.stringContaining("Summarize"),
       deliver: true,
       channel: "slack",
       to: "channel:C42",
+      threadId: "1700.1",
       inputProvenance: { kind: "inter_session", sourceSessionKey: requesterSessionKey },
     });
   });
