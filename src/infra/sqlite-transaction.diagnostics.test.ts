@@ -1,6 +1,7 @@
 import { isMainThread, threadId } from "node:worker_threads";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { observeConnection } from "./database-engine/observation.js";
+import { createMainThreadStallMonitor } from "./main-thread-stall.js";
 import {
   expectSettledEntries,
   readEntryIds as readEntries,
@@ -56,6 +57,23 @@ function asWorker(
 }
 
 const thread = { isMainThread, pid: process.pid, threadId };
+
+it.each([
+  ["BEGIN IMMEDIATE", "sync-wait:sqlite-begin"],
+  ["COMMIT", "sync-wait:sqlite-commit"],
+])("attributes a slow %s to its synchronous boundary", (sql, task) => {
+  const { db, advance, run } = fixture();
+  const monitor = createMainThreadStallMonitor(() => Date.now());
+  onTestFinished(monitor.stop);
+  spySqliteExec(db, (statement) => {
+    if (statement === sql) {
+      advance(400);
+    }
+  });
+  run(() => db.exec("INSERT INTO entries VALUES ('fixture', 'value')"));
+  expect(readEntries(db)).toEqual(["fixture"]);
+  expect(monitor.drain().stalls).toEqual([expect.objectContaining({ task, elapsedMs: 400 })]);
+});
 
 it.each([false, true])("reports affected rows in write holds (bigints=%s)", (bigints) => {
   const { db, advance, run, logger } = fixture();

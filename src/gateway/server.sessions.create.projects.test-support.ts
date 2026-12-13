@@ -142,10 +142,9 @@ export async function waitForCreatedSessionRun(
   abort = false,
 ) {
   const targets = [...rpcSourceTesting].map(([runId, entry]) => ({ runId, entry }));
-  const released = captureSessionControllerSettlement({
-    scope: storePath,
-    identities: [sessionKey],
-  });
+  const released = sessionKey
+    ? captureSessionControllerSettlement({ scope: storePath, identities: [sessionKey] })
+    : undefined;
   if (abort) {
     for (const { entry } of targets) {
       requestRpcSourceCancellation(entry, undefined);

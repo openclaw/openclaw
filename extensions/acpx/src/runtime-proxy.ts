@@ -19,9 +19,15 @@ export type CompleteAcpRuntimeTurn = AcpRuntimeTurn &
  */
 export type CompleteAcpRuntime = Omit<
   AcpRuntime,
-  "startTurn" | "getStatus" | "setConfigOption" | "prepareFreshSession"
+  "ensureSession" | "startTurn" | "getStatus" | "setConfigOption" | "prepareFreshSession"
 > &
   Required<Pick<AcpRuntime, "getCapabilities" | "setMode" | "doctor">> & {
+    ensureSession(
+      input: Parameters<AcpRuntime["ensureSession"]>[0] & {
+        /** Receives private-worker cleanup only for an exclusively owned native admission. */
+        onPreflightRelease?: (release: () => Promise<void>) => void;
+      },
+    ): ReturnType<AcpRuntime["ensureSession"]>;
     startTurn(input: AcpRuntimeTurnInput): CompleteAcpRuntimeTurn;
     getStatus: UpstreamRuntime["getStatus"];
     setModel: UpstreamRuntime["setModel"];

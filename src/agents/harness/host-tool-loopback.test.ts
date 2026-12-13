@@ -14,46 +14,118 @@ const state = vi.hoisted(() => ({
   idle: true,
   cleared: 0,
   grantToolsAllow: undefined as string[] | undefined,
+  grantContext: undefined as Record<string, unknown> | undefined,
   contextRun: undefined as Record<string, unknown> | undefined,
+  bundleMcpTools: [] as Array<{
+    name: string;
+    description: string;
+    parameters: { type: string; properties: Record<string, unknown> };
+  }>,
+  bundleMcpParams: undefined as Record<string, unknown> | undefined,
+  bundleMcpDisposed: 0,
+  bundleMcpTaken: 0,
+  nativePolicyOptions: undefined as Record<string, unknown> | undefined,
+  projectionBundledTools: undefined as readonly unknown[] | undefined,
+  projectionRuntimeToolsAllow: undefined as readonly string[] | undefined,
+  projectionThrows: false,
+  grantDisabled: false,
 }));
 
 // mock-isolation: the real module starts a Gateway MCP loopback server.
 vi.mock("../cli-runner/prepare-mcp.js", () => ({
   startCliMcpLoopbackRuntime: async () => ({ port: 4321, ownerToken: "owner" }),
+  resolveCliNativeMcpPolicy: async (_run: unknown, options: Record<string, unknown>) => {
+    state.nativePolicyOptions = options;
+    return { policy: {} };
+  },
   prepareCliMcpToolProjection: async (
     params: object,
-    { context }: { context: { excludedToolNames?: string[] } },
-  ) => ({
-    params: { ...params, admittedRunContext: state.admittedRunContext },
-    tools: [
-      { name: "message", description: "send", parameters: { type: "object", properties: {} } },
-      { name: "exec", description: "shell", parameters: { type: "object", properties: {} } },
-      {
-        name: "web_fetch",
-        description: "fetch",
-        parameters: { type: "object", properties: {} },
-        resultContentSource: "network",
-      },
-      {
-        name: "sessions_yield",
-        description: "yield",
-        parameters: { type: "object", properties: {} },
-      },
-    ]
-      .filter((tool) => !context.excludedToolNames?.includes(tool.name))
-      .map((tool) =>
-        state.runPolicyDenied.includes(tool.name)
-          ? markAgentToolExecutionUnavailable(tool, true)
-          : tool,
-      ),
-    grantAudience: {},
-  }),
-  prepareCliMcpGrant: (_run: unknown, options: { tools: { name: string }[] }) => {
+    {
+      context,
+      scope,
+      runtimeToolsAllowPolicy,
+    }: {
+      context: { excludedToolNames?: string[] };
+      scope: { bundledTools?: Array<{ name: string; description: string; parameters: object }> };
+      runtimeToolsAllowPolicy?: string[];
+    },
+  ) => {
+    state.projectionBundledTools = scope.bundledTools;
+    state.projectionRuntimeToolsAllow = runtimeToolsAllowPolicy;
+    if (state.projectionThrows) {
+      throw new Error("projection failed");
+    }
+    return {
+      params: { ...params, admittedRunContext: state.admittedRunContext },
+      tools: [
+        { name: "message", description: "send", parameters: { type: "object", properties: {} } },
+        { name: "exec", description: "shell", parameters: { type: "object", properties: {} } },
+        {
+          name: "web_fetch",
+          description: "fetch",
+          parameters: { type: "object", properties: {} },
+          resultContentSource: "network",
+        },
+        {
+          name: "sessions_yield",
+          description: "yield",
+          parameters: { type: "object", properties: {} },
+        },
+        ...(scope.bundledTools ?? []),
+      ]
+        .filter((tool) => !context.excludedToolNames?.includes(tool.name))
+        .map((tool) =>
+          state.runPolicyDenied.includes(tool.name)
+            ? markAgentToolExecutionUnavailable(tool, true)
+            : tool,
+        ),
+      grantAudience: {},
+    };
+  },
+  prepareCliMcpGrant: (
+    _run: unknown,
+    options: { tools: { name: string }[]; context: Record<string, unknown> },
+  ) => {
+    if (state.grantDisabled) {
+      return { mcpGrant: undefined };
+    }
     state.grantToolsAllow = options.tools.map((tool) => tool.name);
+    state.grantContext = options.context;
     return {
       mcpGrant: {
         context: { sessionKey: "agent:main:main", senderIsOwner: true },
         toolPolicyConfig: {},
+      },
+    };
+  },
+}));
+// mock-isolation: the real module spawns configured stdio MCP servers.
+vi.mock("../cli-runner/loopback-bundle-mcp.js", () => ({
+  prepareCliLoopbackBundleMcp: async (params: {
+    resolveCapabilityProfile: () => Promise<unknown>;
+    [key: string]: unknown;
+  }) => {
+    state.bundleMcpParams = params;
+    if (state.bundleMcpTools.length === 0) {
+      return undefined;
+    }
+    await params.resolveCapabilityProfile();
+    let owned = true;
+    const dispose = async () => {
+      state.bundleMcpDisposed += 1;
+    };
+    return {
+      tools: state.bundleMcpTools,
+      takeCleanup: () => {
+        owned = false;
+        state.bundleMcpTaken += 1;
+        return dispose;
+      },
+      [Symbol.asyncDispose]: async () => {
+        if (owned) {
+          owned = false;
+          await dispose();
+        }
       },
     };
   },
@@ -103,7 +175,12 @@ const grantOf = ({ headers }: Loopback) => ({
 });
 const resolveGrant = (loopback: Loopback) => resolveMcpLoopbackClientGrant(grantOf(loopback));
 
-async function open(options = {}, attemptOverrides = {}, signal?: AbortSignal) {
+async function open(
+  options = {},
+  attemptOverrides = {},
+  signal?: AbortSignal,
+  nativeTools?: readonly string[],
+) {
   const loopback = await openHarnessToolLoopback({
     attempt: {
       agentId: "main",
@@ -118,6 +195,7 @@ async function open(options = {}, attemptOverrides = {}, signal?: AbortSignal) {
     assertActive: () => {},
     signal,
     questionAnswerAuthority: QUESTION_AUTHORITY as never,
+    nativeTools,
     options,
   });
   if (!loopback || !state.capture) {
@@ -133,6 +211,15 @@ describe("openHarnessToolLoopback", () => {
     state.runPolicyDenied = [];
     state.idle = true;
     state.cleared = 0;
+    state.bundleMcpTools = [];
+    state.bundleMcpParams = undefined;
+    state.bundleMcpDisposed = 0;
+    state.bundleMcpTaken = 0;
+    state.nativePolicyOptions = undefined;
+    state.projectionBundledTools = undefined;
+    state.projectionRuntimeToolsAllow = undefined;
+    state.projectionThrows = false;
+    state.grantDisabled = false;
     admission = prepareAgentRunAdmission({
       cfg: {},
       operationalRunInstance: createOperationalRunInstanceRef("run-1"),
@@ -202,6 +289,17 @@ describe("openHarnessToolLoopback", () => {
     });
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
     expect(loopback.toolNames).toEqual(["message", "web_fetch"]);
+  });
+
+  it.each([
+    ["an uncontained turn", {}, {}, ["ls", "read", "edit", "exec"]],
+    ["a narrower turn grant", {}, { toolsAllow: ["read", "message"] }, ["read"]],
+    ["an execution-limited turn", {}, { toolExecutionAllow: ["ls", "read"] }, ["ls", "read"]],
+    ["a contained turn", { hostOwnedTools: [] }, {}, undefined],
+  ])("offers children native coding tools for %s", async (_label, options, attempt, native) => {
+    await open(options, attempt, undefined, ["ls", "read", "edit", "exec", "web_search"]);
+    expect(state.grantContext?.nativeSpawnToolAllowlist).toEqual(native);
+    expect(state.grantContext?.nativeCronCreatorToolAllowlist).toBeUndefined();
   });
 
   it("opens no loopback for a settle-batch completion turn", async () => {
@@ -290,6 +388,18 @@ describe("openHarnessToolLoopback", () => {
     );
     capture.onToolCallResult({
       toolName: "message",
+      args: { action: "send", message: "Elsewhere", target: "other-chat", final: true },
+      outcome: "completed",
+      result: {
+        details: {
+          messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+        },
+      },
+    });
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
+    const admitted = resolveGrant(loopback);
+    capture.onToolCallResult({
+      toolName: "message",
       args: { action: "send", message: "MSG-OK" },
       outcome: "completed",
       result: {
@@ -298,9 +408,12 @@ describe("openHarnessToolLoopback", () => {
         },
       },
     });
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(true);
+    expect(resolveGrant(loopback)).toBeUndefined();
+    expect(admitted?.isCurrent()).toBe(true);
     expect(await loopback.close()).toMatchObject({
       didDeliverSourceReplyViaMessageTool: true,
-      messagingToolSentTexts: ["MSG-OK"],
+      messagingToolSentTexts: ["Elsewhere", "MSG-OK"],
     });
   });
 
@@ -330,6 +443,7 @@ describe("openHarnessToolLoopback", () => {
       },
     });
     const facts = await loopback.close();
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
     expect(facts.didSendViaMessagingTool).toBe(true);
     expect(facts.didDeliverSourceReplyViaMessageTool).toBeUndefined();
     expect(facts.messagingToolSentTexts).toEqual([]);
@@ -442,5 +556,84 @@ describe("openHarnessToolLoopback", () => {
       },
     });
     expect((await loopback.close()).didSendViaMessagingTool).toBe(false);
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
+  });
+
+  it("bridges configured MCP tools through projection, the minted grant, and close cleanup", async () => {
+    const mcpTool = {
+      name: "demo__echo_marker",
+      description: "Echo marker",
+      parameters: { type: "object", properties: {} },
+    };
+    const deniedMcpTool = {
+      name: "demo__denied_tool",
+      description: "Denied marker",
+      parameters: { type: "object", properties: {} },
+    };
+    state.bundleMcpTools = [mcpTool, deniedMcpTool];
+    state.runPolicyDenied = ["demo__denied_tool"];
+    const { loopback } = await open(
+      {},
+      {
+        sessionId: "sess-1",
+        admittedRunContext: state.admittedRunContext,
+        toolsAllow: ["demo__echo_marker", "message"],
+        sandboxSessionKey: "agent:ops:telegram:direct:1001",
+      },
+    );
+    expect(loopback.toolNames).toContain("demo__echo_marker");
+    expect(loopback.toolNames).not.toContain("demo__denied_tool");
+    expect(state.grantToolsAllow).toContain("demo__echo_marker");
+    expect(state.grantToolsAllow).not.toContain("demo__denied_tool");
+    expect(state.projectionBundledTools).toEqual([mcpTool, deniedMcpTool]);
+    expect(state.projectionRuntimeToolsAllow).toEqual(["demo__echo_marker", "message"]);
+    expect(resolveGrant(loopback)?.bundledTools).toEqual([mcpTool, deniedMcpTool]);
+    expect(state.bundleMcpParams).toMatchObject({
+      storeAdmission: (state.admittedRunContext as { operationalRunInstance: object })
+        .operationalRunInstance,
+      runtimeToolsAllow: ["demo__echo_marker", "message"],
+      agentId: "main",
+    });
+    expect(state.nativePolicyOptions).toMatchObject({
+      policySessionKey: "agent:ops:telegram:direct:1001",
+      policyAgentId: "ops",
+      runtimeToolsAllowPolicy: ["demo__echo_marker", "message"],
+    });
+    expect(state.bundleMcpTaken).toBe(1);
+    expect(state.bundleMcpDisposed).toBe(0);
+    await loopback.close();
+    expect(state.bundleMcpDisposed).toBe(1);
+  });
+
+  it("disposes configured MCP tools when loopback setup fails before returning", async () => {
+    state.bundleMcpTools = [
+      {
+        name: "demo__echo_marker",
+        description: "Echo marker",
+        parameters: { type: "object", properties: {} },
+      },
+    ];
+    state.projectionThrows = true;
+    await expect(open({}, { sessionId: "sess-fail" })).rejects.toThrow("projection failed");
+    expect(state.bundleMcpTaken).toBe(0);
+    expect(state.bundleMcpDisposed).toBe(1);
+
+    state.projectionThrows = false;
+    state.grantDisabled = true;
+    const result = await openHarnessToolLoopback({
+      attempt: {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        sessionId: "sess-nogrant",
+        provider: "p",
+        modelId: "m",
+      } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
+      config: {},
+      assertActive: () => {},
+      signal: undefined,
+    });
+    expect(result).toBeUndefined();
+    expect(state.bundleMcpTaken).toBe(0);
+    expect(state.bundleMcpDisposed).toBe(2);
   });
 });

@@ -555,16 +555,20 @@ it("compresses small route boot modules while leaving deferred modules lazy", as
   await missingOutput(`${lazy.fileName}.br`);
 });
 
-it.each(["login", "attachment"] as const)(
+it.each(["login", "saved transcript", "attachment"] as const)(
   "prepares %s assets offline without preloading the wrong modules",
   async (kind) => {
     const attachment = kind === "attachment";
     const entry = uiPath(
-      attachment ? "components/app-sidebar.tsx" : "components/login-gate-solid.tsx",
+      {
+        attachment: "components/app-sidebar.tsx",
+        login: "components/login-gate-solid.tsx",
+        "saved transcript": "lib/protocol-validators.generated/history-state.js",
+      }[kind],
     );
     const dependency = attachment
       ? path.join(root, "resize.js")
-      : uiPath("components/login-offline-fixture.ts");
+      : uiPath("components/offline-fixture.ts");
     const modules = new Map<string, string>();
     if (attachment) {
       await fs.writeFile(dependency, 'self.onmessage = () => self.postMessage("resized");');

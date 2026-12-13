@@ -1,7 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatInputDraft, HumanMention } from "../../lib/chat/chat-types.ts";
 import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
-import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { readHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 
 const CHAT_INPUT_HISTORY_LIMIT = 100;
@@ -11,10 +11,12 @@ type ChatLocalInputHistoryEntry = {
   ts: number;
 };
 
-type ChatInputDraft = {
-  chatMessage: string;
-  chatMentions?: readonly HumanMention[];
-};
+export function captureChatInputDraft(
+  chatMessage: string,
+  chatMentions?: readonly HumanMention[],
+): ChatInputDraft {
+  return { chatMessage, chatMentions: readHumanMentions(chatMessage, chatMentions) };
+}
 
 type ChatInputRecall = {
   sessionKey: string;
@@ -163,7 +165,7 @@ export function handleChatInputHistoryKey(
     sessionId: state.currentSessionId,
     items: collectChatInputHistory(state),
     index: -1,
-    draft: { chatMessage: state.chatMessage, chatMentions: state.chatMentions },
+    draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
   };
   let index = round.index + (up ? 1 : -1);
   while (!state.connected && typeof round.items[index] === "object") {

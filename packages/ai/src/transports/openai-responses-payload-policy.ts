@@ -196,6 +196,16 @@ function resolveOpenAIRequestedServiceTier(
           : undefined;
 }
 
+/** The service tier a request asks for on this route, before model tier restrictions apply. */
+export function resolveOpenAIResponsesRequestServiceTier(
+  model: OpenAIResponsesPayloadModel,
+  extraParams?: Record<string, unknown>,
+): OpenAIServiceTier | undefined {
+  return resolveOpenAIResponsesPayloadCapabilities(model).allowsOpenAIServiceTier
+    ? resolveOpenAIRequestedServiceTier(extraParams)
+    : undefined;
+}
+
 /** Resolve the same speed-override-before-default-tier precedence used at request egress. */
 export function resolveOpenAIResponsesRequestContextTokens(
   model: OpenAIResponsesPayloadModel,

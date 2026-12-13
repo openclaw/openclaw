@@ -164,6 +164,7 @@ extension OpenClawChatViewModel {
         let updated = canonical + remaining
         if updated != self.messages {
             if !finishing { self.olderHistoryWillPrepend?() }
+            if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
             self.replaceMessages(updated)
         }
         return true
