@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createSubsystemLogger, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
 import { isPidAlive, prepareOomScoreAdjustedSpawn } from "openclaw/plugin-sdk/process-runtime";
@@ -538,8 +539,8 @@ export async function launchOpenClawChrome(
   if (!profile.cdpIsLoopback) {
     throw new Error(`Profile "${profile.name}" is remote; cannot launch local Chrome.`);
   }
-  return await withChromeProfileLifecycleLock(profile.name, async () =>
-    launchOpenClawChromeLocked(resolved, profile, launchOptions),
+  return await withChromeProfileLifecycleLock(profile.name, () =>
+    runInDetachedAsyncContext(() => launchOpenClawChromeLocked(resolved, profile, launchOptions)),
   );
 }
 
