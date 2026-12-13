@@ -5,21 +5,25 @@ import { compactToolSearchCatalogEntry } from "./tool-search-catalog.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
-function codeModeWaitRunUnavailableMessage(ctx: ToolSearchToolContext): string {
+export function nativeProcessToolCallableName(ctx: ToolSearchToolContext): string | undefined {
+  if (ctx.toolExecutionAllow && !isToolExecutionAllowed(ctx.toolExecutionAllow, "process")) {
+    return undefined;
+  }
   const entries = ctx.catalogRef?.current?.entries ?? [];
-  const processTool =
-    !ctx.toolExecutionAllow || isToolExecutionAllowed(ctx.toolExecutionAllow, "process")
-      ? createCodeModeCatalogBindings(
-          entries
-            .filter((entry) => entry.source !== "mcp")
-            .map((entry) => compactToolSearchCatalogEntry(entry)),
-        ).find((entry) => entry.id === "openclaw:core:process")
-      : undefined;
+  return createCodeModeCatalogBindings(
+    entries
+      .filter((entry) => entry.source !== "mcp")
+      .map((entry) => compactToolSearchCatalogEntry(entry)),
+  ).find((entry) => entry.id === "openclaw:core:process")?.callableName;
+}
+
+function codeModeWaitRunUnavailableMessage(ctx: ToolSearchToolContext): string {
+  const processTool = nativeProcessToolCallableName(ctx);
   return (
     'code mode run is unavailable or expired. Only the top-level runId from a Code Mode result with status: "waiting" can be resumed. This ID is unknown or no longer resumable; review earlier exec/wait results before continuing. This error does not mean earlier actions had no effect.' +
     (processTool
       ? " If this is a background shell sessionId, poll that same session with " +
-        processTool.callableName +
+        processTool +
         ' using action: "poll" in a new exec.'
       : "")
   );

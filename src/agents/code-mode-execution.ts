@@ -59,7 +59,7 @@ import {
   type CodeModeBridgeDispatchState,
   type CodeModeRunOwner,
 } from "./code-mode-state.js";
-import { resolveCodeModeWaitRun } from "./code-mode-wait-errors.js";
+import { nativeProcessToolCallableName, resolveCodeModeWaitRun } from "./code-mode-wait-errors.js";
 import { isErrorFromAgentRunStop } from "./run-termination.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
@@ -395,17 +395,25 @@ async function resumeCodeModeExecution(
 
 const RUNNING_SHELL_SESSIONS_NAMED = 3;
 
-function runningShellSessionWarning(bridgeDispatch: CodeModeBridgeDispatchState) {
+function runningShellSessionWarning(
+  bridgeDispatch: CodeModeBridgeDispatchState,
+  ctx: ToolSearchToolContext,
+) {
   const running = [...(bridgeDispatch.yieldedShellSessionIds ?? [])].filter(
     (sessionId) => getSession(sessionId)?.exited === false,
   );
   if (running.length === 0) {
     return undefined;
   }
+  const processTool = nativeProcessToolCallableName(ctx);
   const named = running.slice(0, RUNNING_SHELL_SESSIONS_NAMED).join(", ");
   const more = running.length - RUNNING_SHELL_SESSIONS_NAMED;
-  const rest = more > 0 ? `, and ${more} more (process list shows all)` : "";
-  return `The cell completed, but ${running.length} shell session(s) it started are still running: ${named}${rest}. Their commands may still be producing effects; collect them with process poll/log by sessionId instead of rerunning them.`;
+  const rest =
+    more > 0 ? `, and ${more} more${processTool ? ` (${processTool} list shows all)` : ""}` : "";
+  const recovery = processTool
+    ? `collect them with ${processTool} poll/log by sessionId instead of rerunning them.`
+    : "do not rerun them.";
+  return `The cell completed, but ${running.length} shell session(s) it started are still running: ${named}${rest}. Their commands may still be producing effects; ${recovery}`;
 }
 
 async function settleCodeModeResult(params: CodeModeSettlementContext) {
@@ -567,7 +575,9 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
       ? await commitCodeModeSessionStore(params.owner.sessionStore)
       : undefined;
   const shellWarning =
-    result.status === "completed" ? runningShellSessionWarning(params.bridgeDispatch) : undefined;
+    result.status === "completed"
+      ? runningShellSessionWarning(params.bridgeDispatch, params.ctx)
+      : undefined;
   const warnings = [storeWarning, shellWarning].filter((warning) => warning !== undefined);
   const channels = {
     ...(result.status === "completed" ? { value: result.value } : {}),

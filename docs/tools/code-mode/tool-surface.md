@@ -138,8 +138,9 @@ If nested shell `exec` calls without `background: true` backgrounded during the
 cell and their processes are still running when the cell completes, the completed
 result adds one `warnings` entry with the count of those shell sessions and the
 first three `sessionId` values, so a completion with empty output is not mistaken
-for a finished command. `process list` shows the rest. Poll those sessions
-instead of rerunning the commands.
+for a finished command. When the native `process` tool is callable in the
+cell, the warning names it for `poll`/`log` and `list`; otherwise it only says
+not to rerun the commands. Poll those sessions instead of rerunning them.
 
 New `exec` and `wait` result text uses compact JSON to leave more of the context
 budget for tool data. Status, continuation, replay safety, telemetry, and
