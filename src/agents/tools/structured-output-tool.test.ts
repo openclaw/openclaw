@@ -414,26 +414,41 @@ describe("structured_output", () => {
     expect((retry.details as { schemaError?: string }).schemaError).toContain(expected);
   });
 
-  it("keeps original ordering for direct required union submissions", async () => {
-    const { submit } = makeTool({
-      schema: {
-        type: "object",
-        properties: {
-          status: { anyOf: [{ type: "boolean" }, { type: "number" }] },
-          a: { type: "number" },
-          b: { type: "number" },
-          c: { type: "number" },
-        },
-        required: ["status", "a", "b", "c"],
+  it("keeps original ordering for direct and actionable aggregate for encoded required unions", async () => {
+    const schema = {
+      type: "object",
+      properties: {
+        status: { anyOf: [{ type: "boolean" }, { type: "number" }] },
+        a: { type: "number" },
+        b: { type: "number" },
+        c: { type: "number" },
       },
-    });
+      required: ["status", "a", "b", "c"],
+    };
     const invalid = { status: "retry", a: "x", b: "x", c: "x" };
+    const { submit } = makeTool({ schema });
     await expect(submit(invalid)).rejects.toThrow("status: must be boolean");
     const retry = await submit(invalid);
     expectRejected(retry);
     const schemaError = (retry.details as { schemaError: string }).schemaError;
     expect(schemaError).toContain("status: must be boolean");
     expect(schemaError).toContain("status: must be number");
+
+    const encodedTool = createStructuredOutputTool({
+      runId: `${runId}-encoded-required-union`,
+      schema,
+    });
+    await expect(encodedTool.execute("first", { result: JSON.stringify(invalid) })).rejects.toThrow(
+      "status: must match a schema in anyOf",
+    );
+    const encodedRetry = await encodedTool.execute("retry", {
+      result: JSON.stringify(invalid),
+    });
+    expectRejected(encodedRetry);
+    expect((encodedRetry.details as { schemaError: string }).schemaError).toContain(
+      "status: must match a schema in anyOf",
+    );
+    consume(`${runId}-encoded-required-union`);
   });
 
   it("demotes allOf-wrapped union alternatives before the field limit", async () => {

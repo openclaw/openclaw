@@ -134,45 +134,37 @@ function isUnderRejectedTypeBranch(
 
 const UNION_ALTERNATIVE_PATH = /\/(?:anyOf|oneOf)\/\d+(?:\/allOf\/\d+)*(?:\/(?:const|enum))?$/u;
 
-function isNonMatchingUnionBranchEntry(
-  entry: DetailedJsonSchemaValidationError,
+function isRejectedUnionAlternative(
+  raw: TypeBoxValidationError,
   rejectedBranchPaths: readonly RejectedTypeBranch[],
 ): boolean {
-  const raw = entry.rawError;
-  if (!raw) {
-    return false;
-  }
   if (isUnderRejectedTypeBranch(raw.schemaPath, raw.instancePath ?? "", rejectedBranchPaths)) {
     return true;
   }
-  if (raw.keyword === "boolean" || raw.keyword === "anyOf") {
+  return (
+    raw.keyword === "boolean" ||
+    ((raw.keyword === "const" || raw.keyword === "enum") &&
+      typeof raw.schemaPath === "string" &&
+      UNION_ALTERNATIVE_PATH.test(raw.schemaPath))
+  );
+}
+
+function isZeroMatchUnionAggregate(raw: TypeBoxValidationError): boolean {
+  if (raw.keyword === "anyOf") {
     return true;
   }
-  if (
+  return (
     raw.keyword === "oneOf" &&
     Array.isArray(raw.params?.passingSchemas) &&
     raw.params.passingSchemas.length === 0
-  ) {
-    return true;
+  );
+}
+
+function unionAggregateKey(raw: TypeBoxValidationError): string | undefined {
+  if (!isZeroMatchUnionAggregate(raw) || typeof raw.schemaPath !== "string") {
+    return undefined;
   }
-  if (
-    raw.keyword === "const" &&
-    raw.params !== undefined &&
-    Object.hasOwn(raw.params, "allowedValue") &&
-    typeof raw.schemaPath === "string" &&
-    UNION_ALTERNATIVE_PATH.test(raw.schemaPath)
-  ) {
-    return true;
-  }
-  if (
-    raw.keyword === "enum" &&
-    Array.isArray(raw.params?.allowedValues) &&
-    typeof raw.schemaPath === "string" &&
-    UNION_ALTERNATIVE_PATH.test(raw.schemaPath)
-  ) {
-    return true;
-  }
-  return false;
+  return `${raw.instancePath ?? ""}:${raw.schemaPath}`;
 }
 
 const DIRECT_UNION_TYPE_PATH = /\/(?:anyOf|oneOf)\/\d+(?:\/allOf\/\d+)*$/u;
@@ -199,14 +191,43 @@ function prioritizeValidationErrors(
       });
     }
   }
+  // Demote a union aggregate only when one of its alternatives matched the
+  // value's shape and produced a more specific descendant diagnostic.
+  const resolvedUnionAggregates = new Set<string>();
+  for (const entry of errorEntries) {
+    const raw = entry.rawError;
+    const aggregateKey = raw && unionAggregateKey(raw);
+    if (!raw || !aggregateKey) {
+      continue;
+    }
+    const alternativePrefix = `${raw.schemaPath}/${raw.keyword}/`;
+    const hasMatchedAlternative = errorEntries.some((candidate) => {
+      const candidateRaw = candidate.rawError;
+      return (
+        candidateRaw?.schemaPath?.startsWith(alternativePrefix) === true &&
+        !isRejectedUnionAlternative(candidateRaw, rejectedBranchPaths)
+      );
+    });
+    if (hasMatchedAlternative) {
+      resolvedUnionAggregates.add(aggregateKey);
+    }
+  }
+  const isSecondaryEntry = (entry: DetailedJsonSchemaValidationError): boolean => {
+    const raw = entry.rawError;
+    if (!raw) {
+      return false;
+    }
+    if (isRejectedUnionAlternative(raw, rejectedBranchPaths)) {
+      return true;
+    }
+    const aggregateKey = unionAggregateKey(raw);
+    return aggregateKey !== undefined && resolvedUnionAggregates.has(aggregateKey);
+  };
   const primary: JsonSchemaValidationError[] = [];
   const secondary: JsonSchemaValidationError[] = [];
   const seenPrimaryTexts = new Set<string>();
   for (const entry of errorEntries) {
-    if (
-      !isNonMatchingUnionBranchEntry(entry, rejectedBranchPaths) &&
-      !seenPrimaryTexts.has(entry.error.text)
-    ) {
+    if (!isSecondaryEntry(entry) && !seenPrimaryTexts.has(entry.error.text)) {
       seenPrimaryTexts.add(entry.error.text);
       primary.push(entry.error);
     } else {
