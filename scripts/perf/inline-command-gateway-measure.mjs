@@ -29,6 +29,12 @@ import { summarizeInteractionTrace } from "../lib/control-ui-interaction-trace.t
 import { readGatewayMemory, readProcessTreeCpuMs } from "../lib/gateway-bench-probes.ts";
 import { readProcessCgroupV2Snapshot, readProcessMemoryCapacity } from "../lib/process-memory.mts";
 import { verifyInlineCommandBuilds } from "./inline-command-build-verification.mjs";
+import {
+  importRecoveryTranscript,
+  measureHistoryRecovery,
+  readRecoveryTranscript,
+  summarizeHistoryRecovery,
+} from "./inline-command-history-recovery.mjs";
 import { createNativeCommandProvider } from "./inline-command-native-provider.mjs";
 import { installInlineCommandOptInProbe } from "./inline-command-opt-in-probe.mjs";
 import { installInlineCommandRenderCounters } from "./inline-command-render-counters.mjs";
@@ -45,11 +51,19 @@ const { values } = parseArgs({
     "startup-trace": { type: "boolean", default: false },
     "gateway-profile": { type: "boolean", default: false },
     "comparison-plan": { type: "string" },
+    transcript: { type: "string" },
   },
 });
 assert(values["comparison-plan"], "--comparison-plan must declare the pinned comparison");
 const comparisonBytes = await readFile(values["comparison-plan"]);
 const comparisonPlan = JSON.parse(comparisonBytes.toString());
+const historyRecovery = comparisonPlan.mode === "history-recovery";
+assert.equal(
+  Boolean(values.transcript),
+  historyRecovery,
+  "history-recovery requires its sanitized transcript input",
+);
+const recoveryTranscript = historyRecovery ? await readRecoveryTranscript(values.transcript) : null;
 assert.equal(process.platform, "linux", "Use the approved isolated Linux proof host");
 const pairs = Number(values.pairs);
 const workCounters = values["work-counters"];
@@ -88,6 +102,9 @@ const cells = (await import("./inline-command-opt-in-analysis.mjs")).comparisonP
   },
 );
 await verifyInlineCommandBuilds(cells, comparisonPlan, values["candidate-tree"]);
+if (recoveryTranscript) {
+  await json("transcript-provenance.json", recoveryTranscript.receipt);
+}
 
 // The source-loaded driver needs the built kernel owner, shared across all cells.
 // Loading the owner through tsx would invalidate its exclusive child-wait contract.
@@ -523,6 +540,9 @@ try {
                 model: `${providerId}/${modelId}`,
               });
               await client.request("sessions.patch", { key, verboseLevel: "off" });
+              if (recoveryTranscript) {
+                await importRecoveryTranscript(cell, instance, client, key, recoveryTranscript);
+              }
               context = await browser.newContext({
                 viewport: { width: 1440, height: 1000 },
                 locale: "en-US",
@@ -531,7 +551,7 @@ try {
 
               await page.addInitScript(installInlineCommandOptInProbe);
 
-              if (workCounters) {
+              if (workCounters || historyRecovery) {
                 await page.addInitScript(installInlineCommandRenderCounters);
               }
               page.setDefaultTimeout(30000);
@@ -548,6 +568,9 @@ try {
                     recoveryActive: false,
                     recoveryRequests: [],
                     recoveryResponses: [],
+                    holdHistoryFor: null,
+                    historyHeldAt: null,
+                    releaseHistory: undefined,
                     stdoutOptIn: true,
                     requests: [],
                     active: false,
@@ -563,6 +586,28 @@ try {
                     #requestMethods = new Map();
                     constructor(...args) {
                       super(...args);
+                      window.inlineCommandOptInProbe.listenObserver(this, (event) => {
+                        if (!state.holdHistoryFor || typeof event.data !== "string") {
+                          return;
+                        }
+                        const envelope = JSON.parse(event.data);
+                        const request = state.recoveryRequests.find(
+                          (entry) =>
+                            entry.id === envelope.id &&
+                            entry.key === state.holdHistoryFor &&
+                            entry.method === "chat.history",
+                        );
+                        if (envelope.type !== "res" || !request || state.historyHeldAt !== null) {
+                          return;
+                        }
+                        event.stopImmediatePropagation();
+                        state.historyHeldAt = performance.now();
+                        state.releaseHistory = () => {
+                          state.holdHistoryFor = null;
+                          state.releaseHistory = undefined;
+                          this.dispatchEvent(new MessageEvent("message", { data: event.data }));
+                        };
+                      });
                       const observeMessage = (event) => {
                         if (typeof event.data !== "string") {
                           return;
@@ -766,7 +811,10 @@ try {
               await prewarm("running-control-wait", () => stop.waitFor({ state: "visible" }));
               if (cell.inline) {
                 await prewarm("inline-command-mount-wait", () =>
-                  pane.locator(".chat-tool-row__cmd").waitFor({ state: "attached" }),
+                  pane
+                    .locator(".chat-tool-row--running .chat-tool-row__cmd")
+                    .last()
+                    .waitFor({ state: "attached" }),
                 );
               }
 
@@ -1005,9 +1053,9 @@ try {
               }
               if (cell.inline) {
                 await page.waitForFunction(() =>
-                  document
-                    .querySelector(".chat-command-trail__preview pre")
-                    ?.textContent.includes("output-000511:"),
+                  [...document.querySelectorAll(".chat-command-trail__preview pre")].some(
+                    (element) => element.textContent.includes("output-000511:"),
+                  ),
                 );
 
                 await page.waitForFunction(() => window.inlineNativeProbe.previewFinalAt !== null);
@@ -1194,6 +1242,16 @@ try {
                 await stop.isVisible(),
                 "turn must remain active before releasing producer-finish",
               );
+              if (historyRecovery) {
+                sample.historyRecovery = await measureHistoryRecovery({
+                  page,
+                  pane,
+                  key,
+                  metric: () => metric(cdp),
+                  workCounters,
+                  candidate: cell.role === "candidate",
+                });
+              }
               // Attribution turn only, after every measurement window. This pane
               // declined stdout throughout the writes, so a retained inline row
               // cannot make quiet-history recovery pass accidentally.
@@ -1333,7 +1391,9 @@ try {
                 }
                 await delay(100);
               }
-              await writeFile(path.join(cellDir, "history.json"), JSON.stringify(history));
+              if (!historyRecovery) {
+                await writeFile(path.join(cellDir, "history.json"), JSON.stringify(history));
+              }
               await writeFile(
                 path.join(cellDir, "history-completion.json"),
                 JSON.stringify(historyObservations),
@@ -1485,6 +1545,9 @@ try {
     cells: samples.length,
     finalResources: resources(),
   });
+  if (historyRecovery) {
+    await json("recovery-summary.json", summarizeHistoryRecovery(samples));
+  }
 } finally {
   await json("resource-final.json", { initial: afterIdle, final: resources() });
   try {

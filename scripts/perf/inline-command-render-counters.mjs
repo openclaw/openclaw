@@ -31,6 +31,8 @@ export function installInlineCommandRenderCounters() {
   let observer;
   let priorHook;
   let outputOnly;
+  let recovery;
+  let stopRecovery;
   const originals = new Map();
   const runOriginals = new Map();
   const counts = {
@@ -77,10 +79,74 @@ export function installInlineCommandRenderCounters() {
     }
   };
   window.inlineCommandRenderCounters = {
+    isSettled(sessionKey) {
+      return (
+        [...owners.values()].find((pane) => pane.state?.sessionKey === sessionKey)?.transcript
+          .isPositionSettled === true
+      );
+    },
+    async afterCommit(sessionKey) {
+      const owner = [...owners.values()].find((pane) => pane.state?.sessionKey === sessionKey);
+      if (!owner) {
+        throw new Error("Expected captured transcript owner");
+      }
+      await owner.awaitDomCommit();
+      await new Promise((resolve) => {
+        owner.transcript.renderSession(sessionKey, (session) =>
+          session.renderer.queueAfterCommit(resolve),
+        );
+      });
+      await owner.awaitDomCommit();
+    },
+    beginRecovery(sessionKey) {
+      stopRecovery?.();
+      const owner = [...owners.values()].find((pane) => pane.state?.sessionKey === sessionKey);
+      if (!owner || !owner.transcript.isPositionSettled) {
+        throw new Error("Expected a settled retained transcript before recovery");
+      }
+      recovery = {
+        startAt: performance.now(),
+        published: true,
+        changes: [],
+        repeatedTrue: 0,
+        repeatedFalse: 0,
+      };
+      stopRecovery = owner.transcript.subscribe(() => {
+        const settled = owner.transcript.isPositionSettled;
+        if (settled === recovery.published) {
+          recovery[settled ? "repeatedTrue" : "repeatedFalse"]++;
+        } else {
+          recovery.changes.push({ at: performance.now(), settled });
+          recovery.published = settled;
+        }
+      });
+      recovery.readActual = () => owner.transcript.isPositionSettled;
+    },
+    recovery() {
+      if (!recovery) {
+        return null;
+      }
+      const { readActual, ...receipt } = recovery;
+      return { ...receipt, actual: readActual() };
+    },
+    finishRecovery() {
+      const receipt = this.recovery();
+      stopRecovery?.();
+      stopRecovery = undefined;
+      recovery = undefined;
+      return receipt && { ...receipt, endAt: performance.now() };
+    },
     start() {
       if (active || owners.size === 0) {
         throw new Error("Expected captured pane owner before counters start");
       }
+      for (const key of Object.keys(counts)) {
+        counts[key] = 0;
+      }
+      rows.clear();
+      originals.clear();
+      runOriginals.clear();
+      outputOnly = undefined;
       // Existing registration maps must stop capturing before the measured work.
       window.WeakMap = NativeWeakMap;
       Object.defineProperty(

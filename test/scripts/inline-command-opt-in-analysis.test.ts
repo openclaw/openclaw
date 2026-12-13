@@ -1,8 +1,62 @@
 import assert from "node:assert/strict";
 import { describe, expect, it } from "vitest";
+import { summarizeHistoryRecovery } from "../../scripts/perf/inline-command-history-recovery.mjs";
 import { comparisonPlanCells } from "../../scripts/perf/inline-command-opt-in-analysis.mjs";
 
 describe("inline command benchmark facts", () => {
+  it("keeps missing readiness publications out of latency samples", () => {
+    const metrics = {
+      ScriptDuration: 0,
+      TaskDuration: 0,
+      LayoutDuration: 0,
+      RecalcStyleDuration: 0,
+    };
+    const summary = summarizeHistoryRecovery([
+      {
+        label: "upstream-inline",
+        status: "complete",
+        before: metrics,
+        after: metrics,
+        resources: { load: [1, 2, 3] },
+        browserReceipt: { startup: { ready: { at: 4 }, sendAt: 1 } },
+        historyRecovery: [
+          {
+            phase: "cold",
+            visibleMs: 2,
+            publishedMs: null,
+            before: metrics,
+            after: metrics,
+            receipt: { published: false, changes: [], repeatedTrue: 0 },
+          },
+        ],
+      },
+    ]);
+    expect(summary["upstream-inline"].phases.cold).toMatchObject({
+      publishedMs: null,
+      missingPublications: 1,
+    });
+  });
+  it("binds identical inline settings for history-recovery comparisons", () => {
+    const candidate = { cwd: "/proof/candidate", source: "1".repeat(40), tree: "2".repeat(40) };
+    const plan = {
+      contractId: "history-recovery-v1",
+      mode: "history-recovery",
+      cells: [
+        {
+          cwd: "/proof/main",
+          source: "3".repeat(40),
+          tree: "4".repeat(40),
+          label: "upstream-inline",
+          role: "upstream",
+          inline: true,
+        },
+        { ...candidate, label: "candidate-inline", role: "candidate", inline: true },
+      ],
+    };
+    expect(comparisonPlanCells(plan, candidate).map(({ inline }) => inline)).toEqual([true, true]);
+    plan.cells[0]!.inline = false;
+    expect(() => comparisonPlanCells(plan, candidate)).toThrow();
+  });
   it("binds explicit contemporary comparisons without replacing the original control or candidate", () => {
     const candidate = { cwd: "/proof/candidate", source: "1".repeat(40), tree: "2".repeat(40) };
     type Cell = typeof candidate & { label: string; role: string; inline: boolean };

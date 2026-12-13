@@ -250,9 +250,9 @@ export function installInlineCommandOptInProbe() {
       state.active &&
       state.observePreview &&
       state.previewFinalAt === null &&
-      document
-        .querySelector(".chat-command-trail__preview pre")
-        ?.textContent.includes("output-000511:")
+      [...document.querySelectorAll(".chat-command-trail__preview pre")].some((element) =>
+        element.textContent.includes("output-000511:"),
+      )
     ) {
       state.previewFinalAt = performance.now();
     }

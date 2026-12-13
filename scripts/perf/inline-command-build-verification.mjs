@@ -50,7 +50,16 @@ export async function verifyInlineCommandBuilds(cells, comparisonPlan, candidate
     const require = createRequire(path.join(cell.cwd, "extensions/codex/package.json"));
     const codexPackage = require.resolve("@openai/codex/package.json");
     cell.codexVersion = JSON.parse(await readFile(codexPackage, "utf8")).version;
-    assert.equal(cell.codexVersion, "0.164.0", "all revisions must use the pinned native binary");
+    const expectedCodex =
+      comparisonPlan.mode === "history-recovery"
+        ? JSON.parse(await readFile(path.join(cell.cwd, "extensions/codex/package.json"), "utf8"))
+            .dependencies["@openai/codex"]
+        : "0.164.0";
+    assert.equal(
+      cell.codexVersion,
+      expectedCodex,
+      "all revisions must use the pinned native binary",
+    );
     cell.launcher = path.join(path.dirname(codexPackage), "bin/codex.js");
     cell.launcherSha256 = sha(await readFile(cell.launcher));
     assert.equal(process.arch, "x64", "This workload pins the Linux x64 native package");
@@ -64,6 +73,7 @@ export async function verifyInlineCommandBuilds(cells, comparisonPlan, candidate
     assert(cell.nativeVersion.includes(cell.codexVersion));
   }
   for (const cell of cells) {
+    assert.equal(cell.codexVersion, cells[0].codexVersion);
     assert.equal(cell.launcherSha256, cells[0].launcherSha256);
     assert.equal(cell.binarySha256, cells[0].binarySha256);
   }
