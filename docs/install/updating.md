@@ -2163,8 +2163,8 @@ current authorization checks; they don’t choose a host-specific procedure.
 
 The new version is checked while the old Gateway serves. An already-current
 update restarts a running Gateway when plugins change or its service points at a
-different installation. Update runs can send these notices in that chat as the
-Gateway observes the recorded milestones:
+different installation. In chats that receive update notices, the Gateway can
+send a message at each milestone:
 
 1. An acknowledgement when the update is accepted.
 2. `⏳ Preparing to restart OpenClaw… The update is not complete yet.` before the managed Gateway stops.
@@ -2190,11 +2190,11 @@ Managed systemd or launchd updates can stop the Gateway before an intermediate
 notice is delivered. The complete four-message sequence is not guaranteed for
 those installations; the durable run report remains available after reconnect.
 
-For updates requested from a Control UI or desktop conversation, the app shows
-progress and the result in a persistent top-right notification instead of
-appending update messages to the conversation. The notification reconnects to the
-existing run after a Gateway restart. Dismiss the result or open Settings → Updates
-for the full report. Native mobile and other chat clients keep their current delivery.
+Updates started from the Control UI or the desktop and mobile apps do not add
+progress or result messages to the conversation. This includes `/update`, agent
+requests, and updates started from Settings. Open Settings → Updates for the
+full report, including failures. The Control UI and desktop apps also show a
+notification that reconnects to the same run after a Gateway restart.
 
 Other runs with an internal origin session receive these notices in that session’s
 transcript. Passing only `sessionKey` is enough; the caller does not need to

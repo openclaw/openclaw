@@ -21,6 +21,7 @@ import { captureFullEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { routedUpdateHandlers } from "./update-run.js";
 
@@ -148,6 +149,29 @@ async function withManager(
     env.restore();
   }
 }
+
+it("announces an app handoff through Updates without a chat acknowledgement", async () => {
+  await withManager(async ({ job }) => {
+    const broadcast = vi.fn();
+    const respond = vi.fn();
+    await invokeUpdateRun(
+      { requester: { channel: "webchat" } },
+      respond,
+      {},
+      { broadcast },
+      { client: { connect: gatewayConnect(["operator.admin"]) } },
+    );
+    const runId = `ocm:${job.id}`;
+    expect(respond).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({ runId, noticeInApp: true }),
+    );
+    expect(broadcast).toHaveBeenCalledWith(
+      "update.run.changed",
+      expect.objectContaining({ runId, status: "running" }),
+    );
+  });
+});
 
 it.each([
   { binding: "runtime", outcome: "up-to-date", status: "skipped" },

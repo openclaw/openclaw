@@ -121,9 +121,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     : isBrowserOperatorUiClient(client?.connect.client) || params.sessionKey
       ? "control-ui"
       : "api";
-  const publishAppUpdate = fromChat
-    ? undefined
-    : appUpdateNoticePublisher(request, requester?.channel);
+  const publishAppUpdate = fromChat ? undefined : appUpdateNoticePublisher(request);
   const run = await createUpdateRunAsync({
     trigger: campaign ? "campaign" : trigger,
     origin: {

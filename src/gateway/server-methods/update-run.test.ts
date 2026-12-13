@@ -8,6 +8,7 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { validateUpdateRunResult } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createGatewayTool } from "../../agents/tools/gateway-tool.js";
@@ -271,22 +272,54 @@ it("refuses before preparing a release when the Gateway may not replace its proc
   expect(prepareUpdate).not.toHaveBeenCalled();
 });
 
-it("shows a Control UI update in the app instead of the conversation", async () => {
-  const { payload, broadcast } = await invoke(
-    { requester: { channel: INTERNAL_MESSAGE_CHANNEL } },
-    {
+it.each([
+  [GATEWAY_CLIENT_IDS.CONTROL_UI, { requester: { channel: INTERNAL_MESSAGE_CHANNEL } }],
+  [GATEWAY_CLIENT_IDS.CONTROL_UI, {}],
+  [GATEWAY_CLIENT_IDS.IOS_APP, { requester: { channel: INTERNAL_MESSAGE_CHANNEL } }],
+  [GATEWAY_CLIENT_IDS.ANDROID_APP, { requester: { channel: INTERNAL_MESSAGE_CHANNEL } }],
+  [GATEWAY_CLIENT_IDS.MACOS_APP, {}],
+  [GATEWAY_CLIENT_IDS.LINUX_APP, {}],
+] as const)(
+  "shows the %s update in the app instead of the conversation: %j",
+  async (id, params) => {
+    const { payload, broadcast } = await invoke(params, {
       connect: {
-        client: { id: GATEWAY_CLIENT_IDS.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
+        client: {
+          id,
+          mode:
+            id === GATEWAY_CLIENT_IDS.CONTROL_UI
+              ? GATEWAY_CLIENT_MODES.WEBCHAT
+              : GATEWAY_CLIENT_MODES.UI,
+        },
       },
+    });
+    expect(payload).toMatchObject({ ok: true, noticeInApp: true });
+    expect(payload.acknowledgement).toBeUndefined();
+    expect((await getUpdateRunAsync(payload.runId))?.origin.noticeSurface).toBe("app");
+    expect(broadcast).toHaveBeenCalledWith(
+      "update.run.changed",
+      expect.objectContaining({ runId: payload.runId, status: "running" }),
+    );
+  },
+);
+
+it("keeps an agent-initiated mobile update out of the conversation", async () => {
+  const notifier = await preparePolicyCase({});
+  notifier.mockRestore();
+  const result = await withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      turnSourceChannel: INTERNAL_MESSAGE_CHANNEL,
+      operatorAuthority: createTestOperatorAuthority({
+        profileId: "owner",
+        clientId: GATEWAY_CLIENT_IDS.IOS_APP,
+        scopes: ["operator.admin"],
+      }),
     },
+    () => createGatewayTool({ senderIsOwner: true }).execute("update", { action: "update.run" }),
   );
-  expect(payload).toMatchObject({ ok: true, noticeInApp: true });
-  expect(payload.acknowledgement).toBeUndefined();
-  expect((await getUpdateRunAsync(payload.runId))?.origin.noticeSurface).toBe("app");
-  expect(broadcast).toHaveBeenCalledWith(
-    "update.run.changed",
-    expect.objectContaining({ runId: payload.runId, status: "running" }),
-  );
+  expect(result.details).toMatchObject({ ok: true, noticeInApp: true, acknowledgement: undefined });
 });
 
 it.each(["git", "package"] as const)(

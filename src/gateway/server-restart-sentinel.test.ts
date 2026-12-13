@@ -1293,6 +1293,30 @@ describe("scheduleRestartSentinelWake", () => {
     expect(getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(true);
   });
 
+  it("consumes an app update after restart without posting the result to its session", async () => {
+    const sessionKey = "agent:main:dashboard:update";
+    const run = createUpdateRun({
+      trigger: "control-ui",
+      origin: { sessionKey, noticeSurface: "app" },
+    });
+    finishUpdateRun(run.runId, { status: "succeeded" });
+    mocks.readRestartSentinel.mockResolvedValue(
+      sentinelFixture({
+        kind: "update",
+        status: "ok",
+        ts: 123,
+        sessionKey,
+        stats: { runId: run.runId },
+      }),
+    );
+
+    await wakeRestartSentinel();
+
+    expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+    expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+    expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
+  });
+
   it("keeps a targetless Control UI update out of the ambient chat", async () => {
     const run = createUpdateRun({ trigger: "control-ui" });
     finishUpdateRun(run.runId, { status: "succeeded" });
