@@ -58,6 +58,7 @@ const OPENAI_CODEX_REASONING_EFFORTS_BY_MODEL = new Map<
 /** First-party models with Platform and ChatGPT routes and image input. */
 export const OPENAI_DUAL_ROUTE_MODEL_IDS = [
   ...OPENAI_GPT_6_MODEL_IDS,
+  "gpt-6.3-astra",
   ...OPENAI_GPT_56_VARIANT_MODEL_IDS,
   OPENAI_GPT_55_MODEL_ID,
   OPENAI_GPT_55_PRO_MODEL_ID,
