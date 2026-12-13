@@ -232,7 +232,6 @@ it("keeps sidebar baselines when fixed query partitions advance through many rev
     const initialBytes = queries.map((opts) => read(opts).bytes);
     const partitions = state.selection.read().partitions!.filter((part) => part.entries.size);
     const keys = partitions.map((partition) => partition.entries.keys().next().value!);
-    // Keep old revision tokens live: pruning must follow the owner, never collection.
     const oldRevisions: object[] = [];
     for (let round = 0; round < 32; round++) {
       for (const [index, key] of keys.entries()) {
@@ -276,7 +275,6 @@ it("keeps concurrent audience baselines under a daytime roster's selection press
     });
   }
   const queries = new Map<string, SessionsListParams>();
-  // Seventy connections share 22 audiences; equal audience/query keys share a view.
   for (let connection = 0; connection < 70; connection++) {
     for (const sortBy of ["updatedAt", "lastInteractionAt", "activity"] as const) {
       queries.set(`${connection % 22}:${sortBy}`, { sortBy, archived: "all", limit: 200 });

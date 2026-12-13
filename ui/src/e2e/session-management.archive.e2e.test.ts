@@ -98,7 +98,6 @@ suite.define(() => {
         await row.waitFor({ state: "visible" });
         await pane.getByText("Work completed.", { exact: true }).waitFor();
 
-        // Committed agent patch bypasses the menu's optimistic mutation.
         const archived = { ...target, archived: true, archivedAt: 3, updatedAt: 3 };
         await gateway.setSessionsListResponse(sessionsListResponse([main, archived]));
         await emitChange(gateway, archived, {
@@ -337,8 +336,6 @@ suite.define(() => {
       await row.hover();
       await activateSelfRemovingControl(row.locator("[data-sidebar-session-archive]"));
 
-      // The archive is held behind Undo: the row hides and the open conversation looks
-      // archived at once, while nothing is sent.
       await row.waitFor({ state: "detached" });
       const held = page.locator(".app-toast", { hasText: "Session archived" });
       await held.getByRole("button", { name: "Undo", exact: true }).waitFor();
@@ -348,14 +345,12 @@ suite.define(() => {
       await page.getByText("Research thread content").waitFor({ state: "visible" });
       expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
 
-      // Undo cancels locally, so the row and the unsent draft return without the Gateway.
       await held.getByRole("button", { name: "Undo", exact: true }).click();
       await row.waitFor({ state: "visible" });
       await archivedBanner.waitFor({ state: "detached" });
       await expect.poll(() => composer.inputValue()).toBe("Keep this unsent draft");
       expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
 
-      // The conversation's own Unarchive cancels the held archive and retires the notice.
       await row.hover();
       await activateSelfRemovingControl(row.locator("[data-sidebar-session-archive]"));
       await archivedBanner.waitFor({ state: "visible" });
@@ -365,13 +360,11 @@ suite.define(() => {
       await expect.poll(() => composer.inputValue()).toBe("Keep this unsent draft");
       expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
 
-      // Closing the window sends the archive; the row stays hidden while it runs.
       await row.hover();
       await activateSelfRemovingControl(row.locator("[data-sidebar-session-archive]"));
       await row.waitFor({ state: "detached" });
       await closeArchiveUndoToast(page);
       await gateway.waitForRequest("sessions.patch");
-      // Once sending, the archive can no longer be cancelled; Unarchive waits for it.
       await expect
         .poll(() =>
           archivedBanner
@@ -501,9 +494,7 @@ suite.define(() => {
         await assertSelectedRoute();
         const composer = activePane.locator(".agent-chat__input textarea");
         await composer.waitFor({ state: "visible" });
-        // Archiving discards the draft instead of restoring it on unarchive.
         await composer.fill("Draft typed before archiving");
-        // An unresolved reply_to_current keeps its answer without a reply strip.
         const retainedReply = activePane
           .locator(".chat-group")
           .filter({ hasText: "Reply retained in the transcript." });

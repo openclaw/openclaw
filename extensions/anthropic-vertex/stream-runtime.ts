@@ -22,8 +22,6 @@ import { resolveAnthropicVertexAdcCredentials, resolveAnthropicVertexProjectId }
 
 const GOOGLE_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 
-// Proxy settings are process-stable. Reuse one dispatcher so auth requests do
-// not leak sockets while avoiding gaxios's broken node-fetch dynamic import.
 let googleAuthDispatcher: EnvHttpProxyAgent | undefined;
 
 const googleAuthFetch: typeof globalThis.fetch = (input, init) => {
@@ -47,7 +45,6 @@ type AnthropicVertexClientOptions = {
   region: string;
 };
 
-/** Injectable dependencies for Anthropic Vertex stream tests. */
 export type AnthropicVertexStreamDeps = {
   AnthropicVertex: new (options: AnthropicVertexClientOptions) => unknown;
   GoogleAuth: new (options?: GoogleAuthOptions) => GoogleAuth;
@@ -60,12 +57,6 @@ const defaultAnthropicVertexStreamDeps: AnthropicVertexStreamDeps = {
   streamAnthropic: streamDefault,
 };
 
-/**
- * Create a StreamFn that routes through OpenClaw's generic model stream with an
- * injected `AnthropicVertex` client.  All streaming, message conversion, and
- * event handling is handled by the shared model runtime - we only supply the GCP-authenticated
- * client and provider transport options.
- */
 export function createAnthropicVertexStreamFn(
   projectId: string | undefined,
   region: string,
@@ -73,8 +64,6 @@ export function createAnthropicVertexStreamFn(
   deps: AnthropicVertexStreamDeps = defaultAnthropicVertexStreamDeps,
   env: NodeJS.ProcessEnv = process.env,
 ): StreamFn {
-  // GoogleAuth carries clientOptions into file-backed ADC clients. Keep the
-  // proxy-aware transport provider-local; a window shim changes detection globally.
   const adcConfig = resolveAnthropicVertexAdcCredentials(env);
   const googleAuth = new deps.GoogleAuth({
     scopes: [GOOGLE_CLOUD_PLATFORM_SCOPE],
@@ -91,16 +80,12 @@ export function createAnthropicVertexStreamFn(
   });
 
   return (model, context, options) => {
-    // Simple completions use a synthetic registry API to select this plugin.
-    // The shared Anthropic transport must receive its canonical API or it recurses.
     const transportModel = (
       model.api === "anthropic-messages" ? model : { ...model, api: "anthropic-messages" as const }
     ) as Model<"anthropic-messages">;
-    // Sonnet 5 and Opus 5 default thinking on when the caller omits reasoning.
     const adaptiveDefaultClaude5 =
       resolveClaudeSonnet5ModelIdentity(transportModel) !== undefined ||
       resolveClaudeOpus5ModelIdentity(transportModel) !== undefined;
-    // Vertex does not inherit the direct API's optional defaults for other models.
     const reasoning =
       options?.reasoning ??
       (adaptiveDefaultClaude5
@@ -118,9 +103,6 @@ export function createAnthropicVertexStreamFn(
       cacheRetention: options?.cacheRetention,
       sessionId: options?.sessionId,
       headers: options?.headers,
-      // The shared anthropic-messages transport already splits the system prompt
-      // cache boundary and budgets all cache_control markers; re-applying the
-      // payload policy here marked the uncached suffix and breached the 4-marker cap.
       onPayload: options?.onPayload,
       onResponse: options?.onResponse,
       maxRetryDelayMs: options?.maxRetryDelayMs,

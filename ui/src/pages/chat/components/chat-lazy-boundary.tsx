@@ -6,7 +6,6 @@ import {
 } from "../../../app/stale-chunk-reload.ts";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
 
-/** A failed optional chat region must not retire the pane or its composer. */
 export function ChatLazyBoundary(props: {
   children: Element;
   fallback?: Element;

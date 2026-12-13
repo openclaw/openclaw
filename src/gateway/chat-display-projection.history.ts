@@ -59,7 +59,6 @@ export function isSubagentCoordinationHistoryInput(
   );
 }
 
-/** Keep coordination in the model transcript while projecting only human-facing outcomes. */
 export function createSubagentCoordinationHistoryProjection(
   resolver?: SubagentCoordinationDisplayResolver,
   state: {
@@ -83,7 +82,6 @@ export function createSubagentCoordinationHistoryProjection(
       const metadata = readRecord(record["__openclaw"]);
       if (isSubagentCoordinationHistoryInput(record, resolver?.isSubagentSession)) {
         const inputKey = record.idempotencyKey ?? metadata?.idempotencyKey;
-        // Steering belongs to an already-running turn, not the sender's requested run.
         if (typeof inputKey === "string" && !metadata?.steerTargetRunId) {
           hiddenInputKeys.add(inputKey);
         }
@@ -101,8 +99,6 @@ export function createSubagentCoordinationHistoryProjection(
         }
         return projectCompletionReportInput(record, projectedHistoryTurnBoundary(record));
       }
-      // A delivery mirror records a reply the run sent to the human, such as a
-      // message(action=send) from a private coordination turn; it is the outcome.
       if (record.display === false || isOpenClawDeliveryMirrorAssistantMessage(record)) {
         return message;
       }
@@ -167,7 +163,6 @@ function readAssistantTtsSupplementMarker(
   return hasSupplementBlock ? marker : undefined;
 }
 
-/** Recognize stored supplements using the same display content as full history. */
 export function isAssistantTtsSupplementMessage(message: unknown): boolean {
   const record = readRecord(message);
   return (
@@ -244,8 +239,6 @@ export function mergeTtsSupplementMessages(
           expectDefined(merged[targetIndex], "merged entry at target index"),
           message,
         );
-        // Appended media can carry text. Only this replaced position loses its
-        // prepared facts; other positions still refer to their original messages.
         targetTexts[targetIndex] = targetHashes[targetIndex] = undefined;
         changed = true;
         continue;
@@ -297,7 +290,6 @@ export function createPreSessionStartAnnouncePairFilter(sessionStartedAt: number
       ) {
         const ts = readChatHistoryRecordTimestampMs(current);
         if (typeof ts === "number" && ts < sessionStartedAt) {
-          // The adjacent assistant may arrive in the next appended chunk.
           precedingAnnounce = true;
           changed = true;
           continue;
@@ -328,7 +320,6 @@ export function readPluginSteeringId(message: unknown): string | undefined {
     : undefined;
 }
 
-/** Plugin input stays canonical and hidden; only the Control UI requests this display copy. */
 export function projectPluginSteeringMessage(message: Record<string, unknown>) {
   const pluginId = readPluginSteeringId(message);
   if (!pluginId) {
@@ -345,7 +336,6 @@ export function projectPluginSteeringMessage(message: Record<string, unknown>) {
       : { content: [{ type: "text", text: displayText }], text: displayText }),
     __openclaw: {
       ...metadata,
-      // The body belongs in capped content, not duplicated in uncapped metadata.
       pluginSteering: {
         pluginId,
         ...(typeof steering?.pluginName === "string" ? { pluginName: steering.pluginName } : {}),
@@ -354,7 +344,6 @@ export function projectPluginSteeringMessage(message: Record<string, unknown>) {
   };
 }
 
-/** Identifies the hidden native input that starts a heartbeat-driven turn. */
 function isHeartbeatHistoryTurnBoundaryMessage(message: unknown): boolean {
   const record = readRecord(message);
   if (!record || isForwardedUserMessage(record)) {
@@ -496,7 +485,6 @@ export function filterVisibleProjectedHistoryMessages(
     }
     if (isHiddenChatMessage(current, currentRoleContent, heartbeatUser)) {
       changed = true;
-      // The latest wake decides: a heartbeat after a resumed command starts its own turn.
       pendingTurnBoundary = projectedHistoryTurnBoundary(current) || pendingTurnBoundary;
       continue;
     }
@@ -512,8 +500,6 @@ export function filterVisibleProjectedHistoryMessages(
       currentRoleContent?.role === "user" &&
       userMessageStartsDisplayTurn(current)
     ) {
-      // Plain user text already starts the next turn. Drop the boundary so
-      // this turn's assistant stays with that user.
       pendingTurnBoundary = false;
       visible.push(current);
     } else if (pendingTurnBoundary && canCarryProjectedTurnBoundary(currentRoleContent)) {
@@ -555,7 +541,6 @@ function stripPromptPrefixFromContent(content: unknown, strip: (text: string) =>
 }
 
 function readForwardedSender(message: Record<string, unknown>) {
-  // Only structured provenance identifies the sender; prompt headers are display text.
   const provenance = normalizeInputProvenance(message.provenance);
   const sourceSessionKey = provenance?.sourceSessionKey;
   const parsed = parseAgentSessionKey(sourceSessionKey);

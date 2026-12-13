@@ -23,10 +23,8 @@ suite.define(() => {
         async ({ page }) => {
           const profileId = "synthetic-pending-viewer";
           const config = { ui: { prefs: { sidebarEntries: ["route:cron"] } } };
-          // Operator config read after hello; it must apply whether or not identity resolves.
           const liveConfig = { ui: { prefs: { ...config.ui.prefs, locale: "de" } } };
           const entries = { "ui.theme": "phosphor", "ui.themeMode": "dark" };
-          // Presence omits the viewer, so its identity arrives only through users.self.
           const scenario = {
             authMethod: "trusted-proxy" as const,
             authMode: "trusted-proxy" as const,
@@ -53,7 +51,6 @@ suite.define(() => {
           );
           await installControlUiMockBootstrapDocument(page, bootstrap);
           await page.addInitScript(() => {
-            // A returning browser already mirrors the profile theme for first paint.
             const gatewayUrl = `ws://${location.host}`;
             localStorage.setItem(
               `openclaw.control.settings.v1:${gatewayUrl}`,
@@ -73,7 +70,6 @@ suite.define(() => {
           await page.goto(`${suite.server.baseUrl}chat/main/dashboard/synthetic-pending-viewer`);
           await page.getByText("Pending viewer ready.", { exact: true }).waitFor();
           await gateway.waitForRequest("users.self");
-          // Leave the connected shell time to reconcile before the viewer is confirmed.
           await gateway.waitForRequest("config.get");
           await page.waitForTimeout(300);
           if (outcome === "confirmed") {

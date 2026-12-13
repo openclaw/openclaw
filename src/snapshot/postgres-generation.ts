@@ -10,7 +10,6 @@ import { quoteSqliteIdentifier as quote } from "../infra/sqlite-schema-sql.js";
 type Anchor = { namespace: string; storeId: string };
 
 const GENERATION_ROW_PREFIX = 256;
-/** Tests lower these so oversized tie runs and both table paths stay small to cover. */
 type PostgresGenerationLimits = { runRows: number; wholeSortBytes?: number };
 const GENERATION_LIMITS: PostgresGenerationLimits = { runRows: 10_000 };
 type GenerationRun = { prefix: string; rows: number; keys: string[]; tids: string[] };
@@ -22,7 +21,6 @@ type PostgresGeneration = {
   allocations: Record<string, { value: string; called: boolean }>;
 };
 
-/** Hold native writers out until the caller's migration transaction settles. */
 export async function lockPostgresGeneration(client: Client, namespace: string): Promise<void> {
   const relations = await client.query<{ name: string; kind: string; owner: string }>(
     `SELECT c.relname AS name, c.relkind AS kind, pg_get_userbyid(c.relowner) AS owner
@@ -38,7 +36,6 @@ export async function lockPostgresGeneration(client: Client, namespace: string):
   }
   for (const { name, kind, owner } of relations.rows) {
     if (kind === "S" || kind === "m") {
-      // Same-owner ALTER takes AccessExclusiveLock without changing catalog or sequence state.
       await client.query(
         `ALTER ${kind === "S" ? "SEQUENCE" : "MATERIALIZED VIEW"} ${quote(namespace)}.${quote(name)} OWNER TO ${quote(owner)}`,
       );
@@ -46,8 +43,6 @@ export async function lockPostgresGeneration(client: Client, namespace: string):
   }
 }
 
-/** Observe the caller's snapshot without interpreting it through this build's schema. */
-// Rows are read by several statements, so callers must hold REPEATABLE READ or write-blocking locks.
 export async function inspectPostgresGeneration(
   client: Client,
   anchor: Anchor,
@@ -76,7 +71,6 @@ export async function inspectPostgresGeneration(
     throw new Error("PostgreSQL anchor does not match its owned generation metadata");
   }
   await client.query("SELECT set_config('search_path',$1,true)", [quote(anchor.namespace)]);
-  // Force text on both ordinary pg clients and the runtime's raw-JSON bridge.
   const catalog = readPostgresCatalog(
     JSON.parse(
       (
@@ -96,8 +90,6 @@ export async function inspectPostgresGeneration(
     catalog.push({ table: name, kind: "functionDefinition", value: definition });
   }
   const tables: PostgresGeneration["tables"] = {};
-  // Below a quarter of work_mem the whole-row sort stays in memory and beats a second read by TID.
-  // TOAST counts toward the sort's size; partitioned parents add up every leaf.
   const relations = await client.query<{ name: string; whole: boolean }>(
     `SELECT c.relname AS name, coalesce(p.remote, false) OR coalesce(p.bytes, pg_table_size(c.oid))
        < coalesce($2::bigint, pg_size_bytes(current_setting('work_mem')) / 4) AS whole
@@ -131,7 +123,6 @@ export async function inspectPostgresGeneration(
       rows += read;
       return read;
     };
-    // Server serialization preserves integers beyond 2^53 and duplicate JSON keys.
     if (whole) {
       await stream(
         "openclaw_generation_rows",
@@ -143,7 +134,6 @@ export async function inspectPostgresGeneration(
     let keys: string[] = [];
     let tids: string[] = [];
     let run: GenerationRun | undefined;
-    // The cursor fixes each run's place in the full order; only the run itself is sorted whole.
     const hashRuns = async () => {
       if (!keys.length) {
         return;
@@ -173,7 +163,6 @@ export async function inspectPostgresGeneration(
         }
         return;
       }
-      // An oversized run streams on its own cursor, bounding client memory and parameters.
       await hashRuns();
       const read = await stream(
         "openclaw_generation_run",
@@ -186,7 +175,6 @@ export async function inspectPostgresGeneration(
         throw new Error("PostgreSQL generation changed during inspection");
       }
     };
-    // Sorting whole rows spills large tables to temp files; a bounded "C" prefix orders the same.
     await client.query(
       `DECLARE openclaw_generation_rows NO SCROLL CURSOR FOR SELECT t.tableoid::int8::text || ':' || t.ctid::text AS key,
        t.ctid::text AS tid, left(row_to_json(t)::text, ${GENERATION_ROW_PREFIX}) COLLATE "C" AS prefix FROM ${table} t ORDER BY prefix`,
@@ -197,7 +185,6 @@ export async function inspectPostgresGeneration(
           "FETCH FORWARD 128 FROM openclaw_generation_rows",
         );
         for (const record of batch.rows) {
-          // Equal prefixes can still differ later, so a run is never split across reads.
           if (run?.prefix !== record.prefix) {
             if (run) {
               await closeRun(run);

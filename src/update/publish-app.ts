@@ -21,10 +21,8 @@ import {
   resolvePrefix,
 } from "./store.js";
 
-// Publication writes no update ledger: a newer build must not write schema or repair rows in a store an older Gateway has open.
 export async function publishAppRelease(
   env: NodeJS.ProcessEnv = process.env,
-  /** The app's stable service executable, which replaces an older per-build one. */
   serviceRuntime?: string,
 ) {
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
@@ -59,7 +57,6 @@ export async function publishAppRelease(
     if (inFlight?.phase === "trial" || inFlight?.phase === "restoring") {
       throw new Error(`Update ${inFlight.runId} is already running.`);
     }
-    // Before conversion the service names its release; afterwards the launcher slot does.
     const serving =
       (await fs.realpath(slot).catch(() => null)) ??
       (await summarizeGatewayServiceLayout(await resolveGatewayService().readCommand(env)))
@@ -67,7 +64,6 @@ export async function publishAppRelease(
     if (!serving) {
       throw new Error("The serving Gateway release could not be found.");
     }
-    // A retry reuses the identical build it already published.
     if (!(await fs.stat(release).catch(() => null))) {
       const staging = await allocateStaging({ id: buildId }, prefix);
       const mode = fsConstants.COPYFILE_FICLONE;

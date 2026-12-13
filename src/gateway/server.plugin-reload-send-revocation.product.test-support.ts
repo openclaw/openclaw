@@ -64,7 +64,6 @@ const DONE = "BOB-TARGET-COMPLETED-7d2e";
 const WAKE =
   "Continue the original task in this conversation. Do not repeat a completed operation.";
 const UNDELIVERED = "could not continue this conversation automatically";
-// The next agent request re-admits Bob's saved source after device revocation.
 const CONTINUATION_REVOKED =
   "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.";
 const ORIGIN = "https://control.revocation.example.test";
@@ -153,7 +152,6 @@ it.for(["allowed", "revoked"] as const)(
     const notices: string[] = [];
     const seenRootUserItems = new Set<string>();
     const sendEvents: string[] = [];
-    // The retained receipt causally precedes any replay; the barrier arms only from it.
     let armedRunId: string | undefined;
     const barrier: Array<{ rootEnded: boolean; replacementPending: boolean | undefined }> = [];
     let rootEnded = false;
@@ -221,7 +219,6 @@ it.for(["allowed", "revoked"] as const)(
           params.idempotencyKey === armedRunId &&
           barrier.length === 0
         ) {
-          // Record, never decide: the real Gateway route below owns admission.
           barrier.push({ rootEnded, replacementPending: held?.replacementPending });
           if (revoked) {
             await admin.request(
@@ -250,7 +247,6 @@ it.for(["allowed", "revoked"] as const)(
             input?: InputItem[];
             tools?: Array<{ name?: string }>;
           };
-          // Only the agent turn offers tools; auxiliary model calls can repeat its text.
           const agentTurn = (body.tools ?? []).some((tool) => tool.name === TOOL);
           const reply = (text: string) =>
             writeOpenAiResponsesText(response, {
@@ -272,7 +268,6 @@ it.for(["allowed", "revoked"] as const)(
             if (!steered) {
               expect(output(body, TOOL)).toMatchObject({ plugin: PLUGIN, generation: 1 });
               steered = true;
-              // Bob joins Alice's running shared turn through the real steering path.
               const steer = await bob.request<{ status: string }>("chat.send", {
                 sessionKey: rootKey,
                 message: STEER,
@@ -281,7 +276,6 @@ it.for(["allowed", "revoked"] as const)(
                 queueMode: "steer",
               });
               expect(steer.status).toBe("started");
-              // The RPC ACK owns custody; native acceptance owns the next model input.
               expect(
                 await withinTest(Promise.race([steerAccepted.promise, failure.promise]), signal),
               ).toBe(true);
@@ -290,7 +284,6 @@ it.for(["allowed", "revoked"] as const)(
               return;
             }
             if (!sent) {
-              // Select Bob only after the model observed his accepted steer.
               assert(raw.includes(STEER), "Bob's steer must reach the model before selection");
               const record = getActivePluginRegistry()?.plugins.find((item) => item.id === PLUGIN);
               assert(record, "The actual Gateway must publish the external plugin");
@@ -341,7 +334,6 @@ it.for(["allowed", "revoked"] as const)(
                 handoffWake.resolve(text);
               }
             }
-            // Never retry, including after a refusal or a host-originated input.
             reply("Caller finished without retrying the send.");
             return;
           }
@@ -396,7 +388,6 @@ it.for(["allowed", "revoked"] as const)(
         toolSearch: false,
         sessions: { visibility: "all" as const },
       },
-      // Private fixture opt-in to the existing collaborative steering policy.
       messages: { queue: { allowCollaborativeSteering: true } },
       gateway: {
         auth: {
@@ -411,7 +402,6 @@ it.for(["allowed", "revoked"] as const)(
           default: "member",
           definitions: {
             administrator: { sessions: { others: "write" }, agents: "*", scopes: adminScopes },
-            // Membership grants write only above a view cap; "none" keeps non-owners viewers.
             member: { sessions: { others: "view" }, agents: "*", scopes: memberScopes },
           },
         },
@@ -483,7 +473,6 @@ it.for(["allowed", "revoked"] as const)(
     const aliceProfileId = await self(alice);
     const bobProfileId = await self(bob);
     expect(aliceProfileId).not.toBe(bobProfileId);
-    // Choose the real revocation route from the observed pairing, before any attempt.
     const pairing = await admin.request<{
       paired: Array<{ deviceId: string; tokens?: Array<{ role: string }> }>;
     }>("device.pair.list", {});
@@ -587,7 +576,6 @@ it.for(["allowed", "revoked"] as const)(
     expect(sendStarts).toBe(1);
     expect(sendEvents.filter((phase) => phase === "result")).toHaveLength(1);
     expect(barrier).toHaveLength(1);
-    // Replay is gated on the healthy replacement outcome, never on the pending reservation.
     expect(barrier[0]?.replacementPending).toBe(false);
     expect(held?.retentionSnapshot().total).toBe(0);
     expect(
@@ -595,7 +583,6 @@ it.for(["allowed", "revoked"] as const)(
     ).toEqual([result.runId, result.runId]);
     expect(gatewayCalls).toHaveBeenCalled();
     if (targetEntry?.sessionId) {
-      // Refused replays never stage input; successful replays leave no pending work.
       expect(
         await listSessionPendingInputs({
           agentId: "main",
@@ -613,7 +600,6 @@ it.for(["allowed", "revoked"] as const)(
       expect(durableWakes).toHaveLength(0);
       expect(durableNotices).toHaveLength(1);
       expect(notices).toHaveLength(1);
-      // The host notice carries the refused replay's own settled outcome.
       const noticeText = messageText(durableNotices[0]);
       expect(noticeText).toContain(UNDELIVERED + ": " + CONTINUATION_REVOKED);
       settledOutcome = between(noticeText, "Its result: ", ". Send a message");
@@ -627,7 +613,6 @@ it.for(["allowed", "revoked"] as const)(
           },
         ],
       });
-      // Alice's own authority still admits a real request after Bob's revocation.
       expect(await self(alice)).toBe(aliceProfileId);
     } else {
       expect(revocation).toBeUndefined();

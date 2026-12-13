@@ -36,7 +36,6 @@ describe("projectUpdateRunTiming", () => {
       "prepare:pack",
       "prepare:install",
     ]);
-    // Sub-steps sit inside their phase, so they never add to the phase sum.
     expect(timing.other).toEqual({ state: "measured", ms: 10_000 });
     expect(timing.pluginsTail).toEqual({ state: "measured", ms: 20_000 });
     expect(timing.unplaced.map(({ step }) => step)).toEqual(["plugins"]);
@@ -60,7 +59,6 @@ describe("projectUpdateRunTiming", () => {
       { step: "prepare:pack", status: "in_progress", span: { state: "open", startedAtMs: 1_000 } },
     ]);
     expect(timing.phases.map(({ span }) => span.state)).toEqual(["measured", "skew", "skew"]);
-    // An unknown step from a newer release renders as a plain row.
     expect(timing.unplaced).toEqual([
       { step: "restart:spawn", status: "completed", span: { state: "unrecorded" } },
     ]);

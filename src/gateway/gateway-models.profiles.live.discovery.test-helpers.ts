@@ -58,8 +58,6 @@ export async function enterIsolatedGatewayLiveDiscoveryState(params: {
     await fs.rm(tempStateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   };
   try {
-    // Discovery may materialize env credentials; copy selected portable profiles
-    // first so it never writes the ambient store or duplicates native OAuth owners.
     saveAuthProfileStore(portable.store, resolveDefaultAgentDir({}), { syncExternalCli: false });
   } catch (error) {
     await cleanup();

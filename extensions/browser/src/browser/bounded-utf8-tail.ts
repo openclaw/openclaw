@@ -1,4 +1,3 @@
-/** Byte-bounded UTF-8 tail storage for browser subprocess diagnostics. */
 import { StringDecoder } from "node:string_decoder";
 
 function decodeUtf8Tail(buffer: Buffer): string {

@@ -390,7 +390,6 @@ describe("mutable file operand binding", () => {
       const command = { kind: "shell" as const, text: "sh first.sh && python3 second.py" };
       const binding = await bind(command, cwd);
 
-      // Writable interpreter prefixes also bind executables; assert scripts by path.
       expect(scriptPaths(binding)).toEqual([first, second]);
       await expectRevalidation(binding, cwd);
 

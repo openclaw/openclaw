@@ -189,7 +189,6 @@ describe("chat.send quoted model profiles", () => {
       getReplyFromConfig(ctx, options, withFullRuntimeReplyConfig(config ?? getRuntimeConfig())),
     );
     dispatchInboundMessageMock.mockReset();
-    // Directive parsing, profile resolution, and session writes stay on the real chat path.
     runPreparedReply.mockResolvedValue({ text: "Model received the message." });
   });
 

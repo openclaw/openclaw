@@ -6,7 +6,6 @@ import { registerPreferencesEnglish } from "./en-preferences.ts";
 import { registerSettingsSidebarEnglish } from "./en-settings-sidebar.ts";
 import { en } from "./en.ts";
 
-// Settings copy loads with its lazy page or search, not the startup shell.
 const enSettings = {
   languages: {
     en: "English",
@@ -2611,7 +2610,6 @@ export const registerSettingsEnglish = Object.assign(
     en.memoryPage = enSettings.memoryPage;
     en.modelProviders = enSettings.modelProviders;
     en.searchPage = enSettings.searchPage;
-    // Extend the shared objects: eager save/update copy and existing readers survive.
     en.cloudWorkersPage = enSettings.cloudWorkersPage;
     Object.assign(en.connection, enSettings.connection);
     Object.assign(en.configPage, enSettings.configPage);

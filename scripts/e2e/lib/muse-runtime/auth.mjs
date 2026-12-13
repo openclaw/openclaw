@@ -43,7 +43,6 @@ async function login() {
       if (announced) {
         return;
       }
-      // Muse 1.3 prints "Open this page to sign in: https://auth.meta.com/oauth/device/?code=XXXX-XXXX".
       const match = /(https:\/\/\S+[?&]code=([A-Z0-9]+(?:-[A-Z0-9]+)*))/.exec(
         stripVTControlCharacters(`${output.stdout}\n${output.stderr}`),
       );
@@ -51,7 +50,6 @@ async function login() {
         return;
       }
       announced = true;
-      // The one intentional auth disclosure lets the operator approve this disposable container.
       console.log(`MUSE_DEVICE_CODE=${match[2]} MUSE_DEVICE_URL=${match[1]}`);
     };
     child.stdout.on("data", (chunk) => observe("stdout", chunk));

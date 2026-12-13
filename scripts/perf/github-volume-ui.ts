@@ -1,4 +1,3 @@
-// Real UI subscription owner over a benchmark WebSocket client, without rendering a browser.
 import type {
   GatewayBrowserClient,
   GatewayEventListener,
@@ -20,7 +19,6 @@ export function attachGitHubVolumeUi(
     refresh: boolean;
     ok: boolean;
   }> = [];
-  // The UI only consumes request(); all calls still traverse the real Gateway transport.
   const client = {
     async request(method: string, params: unknown) {
       const startedAtEpochMs = Date.now();

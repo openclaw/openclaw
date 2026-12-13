@@ -36,12 +36,6 @@ const SESSION_SCOPED_WELCOME_SUGGESTION_KEYS = [
 
 export type WelcomeSuggestionAuth = { role?: string; scopes?: readonly string[] } | null;
 
-/**
- * Starter prompts the connected principal can act on. Session-scoped grants
- * (the visitor guest policy) lack `operator.write`, so they cannot configure
- * channels or read Gateway health; offer work their own sandboxed sessions can
- * do instead. Missing auth keeps the operator set, matching operator-access.
- */
 export function resolveWelcomeSuggestionKeys(auth: WelcomeSuggestionAuth | undefined) {
   return hasOperatorWriteAccess(auth ?? null)
     ? OPERATOR_WELCOME_SUGGESTION_KEYS
@@ -84,12 +78,6 @@ export function resolveAssistantDisplayAvatar(
 
 export type WelcomeRecentSession = ReturnType<typeof prepareWelcomeRecentSessions>[number];
 
-/**
- * Recent user-created chats for the welcome screen: the sidebar's visible-row
- * rules (no archived/cron/subagent/spawned rows, scoped to the active agent)
- * minus channel-originated sessions — those live in their channel sections and
- * are not something the user "starts" from here.
- */
 export function prepareWelcomeRecentSessions(
   sessions: SessionsListResult | null | undefined,
   sessionKey: string | undefined,
@@ -99,26 +87,22 @@ export function prepareWelcomeRecentSessions(
     return [];
   }
   const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? defaultAgentId;
-  return (
-    filterVisibleSessionRows(sessions.sessions, {
-      agentId,
-      defaultAgentId,
-      filterByAgent: true,
-    })
-      .filter(
-        (row) =>
-          !areUiSessionKeysEquivalent(row.key, sessionKey) &&
-          !resolveChannelSessionInfo(row.key, row.channel).channelSession,
-      )
-      // Pure recency, unlike the sidebar's pin-aware sort: a "Recent chats"
-      // list capped at five must not let stale pinned rows hide newer chats.
-      .toSorted((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.key.localeCompare(b.key))
-      .slice(0, WELCOME_RECENT_SESSION_LIMIT)
-      .map((row) => ({
-        key: row.key,
-        name: resolveSessionDisplayName(row.key, row),
-        subtitle: resolveSessionWorkSubtitle(row),
-        updatedAt: row.updatedAt,
-      }))
-  );
+  return filterVisibleSessionRows(sessions.sessions, {
+    agentId,
+    defaultAgentId,
+    filterByAgent: true,
+  })
+    .filter(
+      (row) =>
+        !areUiSessionKeysEquivalent(row.key, sessionKey) &&
+        !resolveChannelSessionInfo(row.key, row.channel).channelSession,
+    )
+    .toSorted((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.key.localeCompare(b.key))
+    .slice(0, WELCOME_RECENT_SESSION_LIMIT)
+    .map((row) => ({
+      key: row.key,
+      name: resolveSessionDisplayName(row.key, row),
+      subtitle: resolveSessionWorkSubtitle(row),
+      updatedAt: row.updatedAt,
+    }));
 }

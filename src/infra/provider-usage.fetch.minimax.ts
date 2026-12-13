@@ -47,9 +47,6 @@ const PERCENT_KEYS = [
   "usageRatio",
 ] as const;
 
-// Legacy usage_percent / usagePercent fields report remaining quota, not consumption.
-// Generic payloads keep count priority; canonical model rows opt into the provider's
-// dedicated remaining-percent fields as their authoritative values.
 const REMAINING_PERCENT_KEYS = ["usage_percent", "usagePercent"] as const;
 
 function modelWindowFields(period: "interval" | "weekly", reset: string, label?: string) {
@@ -127,8 +124,6 @@ const REMAINING_KEYS = [
     "prompts_left",
   ),
   "left",
-  // MiniMax usage endpoints misname these: values are remaining quota, not consumed.
-  // See https://github.com/MiniMax-AI/MiniMax-M2/issues/99
   ...INTERVAL_WINDOW.remaining,
   ...WEEKLY_WINDOW.remaining,
 ] as const;
@@ -199,7 +194,6 @@ function pickUsageRecord(root: Record<string, unknown>) {
   for (const { value, depth } of queue) {
     if (isRecord(value)) {
       const score = scoreUsageRecord(value);
-      // Breadth-first order already favors shallower records and the first tied record.
       if (score > bestScore) {
         const usedPercent = deriveUsedPercent(value);
         if (usedPercent !== null) {
@@ -256,7 +250,6 @@ function deriveUsedPercent(payload: Record<string, unknown>): number | null {
     used = total - remaining;
   }
 
-  // Count-derived usage is more stable across provider percent field variations.
   if (total && total > 0 && used !== undefined && Number.isFinite(used)) {
     return clampPercent((used / total) * 100);
   }
@@ -266,16 +259,12 @@ function deriveUsedPercent(payload: Record<string, unknown>): number | null {
     return clampPercent(percentRaw <= 1 ? percentRaw * 100 : percentRaw);
   }
 
-  // usage_percent / usagePercent in MiniMax's API represents remaining quota,
-  // not consumed quota. Invert to get usedPercent.
   const remainingPercent = pickNumber(payload, REMAINING_PERCENT_KEYS);
   return remainingPercent === undefined
     ? null
     : 100 - clampPercent(remainingPercent <= 1 ? remainingPercent * 100 : remainingPercent);
 }
 
-// MiniMax's current API uses `general` for the chat quota and can report zero counts
-// with authoritative percentage fields. Prefer that owner before status-based fallbacks.
 function pickChatModelRemains(modelRemains: unknown[]): Record<string, unknown> | undefined {
   const records = modelRemains
     .filter(isRecord)
@@ -318,7 +307,6 @@ function deriveMinimaxModelWindows(record: Record<string, unknown>) {
       continue;
     }
     recognized = true;
-    // Status 3 is unlimited: recognize the model without exposing a bounded bar.
     if (pickNumber(record, window.status) === 3) {
       continue;
     }
@@ -342,9 +330,7 @@ function resolveMinimaxUsageUrl(baseUrl?: string): string {
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
       return `${parsed.origin}${MINIMAX_USAGE_PATH}`;
     }
-  } catch {
-    // Fall through to the stable CN default for malformed config values.
-  }
+  } catch {}
 
   return `${DEFAULT_MINIMAX_USAGE_ORIGIN}${MINIMAX_USAGE_PATH}`;
 }
@@ -387,9 +373,6 @@ export async function fetchMinimaxUsage(
 
   const payload = isRecord(data.data) ? data.data : data;
 
-  // Handle the model_remains array structure returned by the coding-plan
-  // endpoint.  Pick the chat-model entry so that speech/video/image quotas
-  // (which often have total_count === 0) don't shadow the relevant budget.
   const modelRemains = Array.isArray(payload.model_remains) ? payload.model_remains : null;
   const chatRemains = modelRemains ? pickChatModelRemains(modelRemains) : undefined;
 

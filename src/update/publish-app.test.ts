@@ -92,7 +92,6 @@ it("restores an empty launcher when resuming a pending app trial", async () => {
   const release = path.join(prefix, "releases/new-build/openclaw");
   await Promise.all([serving, release].map((dir) => fs.mkdir(dir, { recursive: true })));
   await fs.symlink(path.relative(prefix, serving), path.join(prefix, "openclaw"));
-  // Publication succeeded, then the restart failed or the app quit before dispatch.
   const pending: Trial = {
     v: 2,
     runId: "f3b0dfd0-263f-4ed5-b809-fab5661ad036",
@@ -175,7 +174,6 @@ it("serializes racing app publications and preserves the first trial", async () 
   const pending = await first;
   expect(await readUpdateLock(prefix)).toBeNull();
   expect(await readTrial(prefix)).toEqual(pending);
-  // No Gateway started that trial; the next launch's build replaces it instead of blocking.
   const replacement = await publishAppRelease(env);
   expect(replacement).toMatchObject({ phase: "pending", buildId: "other-build" });
   expect(replacement.runId).not.toBe(pending.runId);

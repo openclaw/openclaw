@@ -211,7 +211,6 @@ it("selects advertised classes for the draft OS and retains custom values across
     });
     await waitText(() => page, "Profile saved");
     click(profileRow(page, "worker"), "Edit");
-    // The saved revision is not applied yet, so the old catalog cannot describe it.
     await waitForSolid(() =>
       expect(page.querySelector('input[aria-label="Max lifetime"]')).not.toBeNull(),
     );
@@ -297,7 +296,6 @@ it("keeps profile inputs through catalog registration, refresh failure and retry
       ),
     );
     change(lifetime, "9h");
-    // Another lazy catalog can publish without changing this field's translations.
     registerEnglishCatalog(() => {});
     await waitForSolid(() =>
       expect(page.querySelector('input[aria-label="Max lifetime"]')).toBe(lifetime),

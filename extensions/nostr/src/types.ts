@@ -45,9 +45,7 @@ export function resolveNostrAccount(opts: {
   if (account.privateKey) {
     try {
       publicKey = getPublicKeyFromPrivate(account.privateKey);
-    } catch {
-      // Invalid key - leave publicKey empty, configured will indicate issues
-    }
+    } catch {}
   }
 
   return {
