@@ -55,8 +55,6 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
   } else {
     delete root.dataset.themeAvatarHat;
   }
-  // Plugin semantic styles select on [data-theme-resolved]; keep it in lockstep
-  // with data-theme-mode before their lazy stylesheet loads.
   root.dataset.themeResolved = root.dataset.themeMode;
   root.style.colorScheme = root.dataset.themeMode;
   root.style.setProperty("--control-ui-text-scale", `${(settings.textScale ?? 100) / 100}`);
@@ -65,13 +63,10 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
   applyTypefaceOverrides(settings.fontUi, settings.fontChat);
   syncCustomThemeStyleTag(catalogTheme?.palette ?? settings.customTheme);
   applyControlUiAccent(settings.accent);
-  // Custom palette CSS can change while the theme ID and inline styles stay the same.
   syncControlUiSystemChrome(true);
 }
 
 function livePreferencesKey(settings: UiPreferences): string {
-  // Persisted navigation bindings are boot/resume state. Live selection is
-  // published by the Gateway and agent-selection owners, not theme subscribers.
   const {
     sessionKey: _sessionKey,
     lastActiveSessionKey: _lastActiveSessionKey,
@@ -100,8 +95,6 @@ export function createApplicationTheme(
 ): ApplicationTheme & { dispose: () => void } {
   const { token: _token, ...initialPreferences } = initialSettings;
   let settings: UiPreferences = initialPreferences;
-  // Embedded iOS pages belong to the native app. Keep the saved web appearance
-  // intact while presenting the device color scheme and a native sans-serif UI.
   const nativeIOS = typeof window !== "undefined" && nativeEmbedHost()?.platform === "ios";
   const presentationPreferences = (): UiPreferences =>
     nativeIOS
@@ -134,7 +127,6 @@ export function createApplicationTheme(
     const branding = themeBranding(presentation, catalogTheme);
     setCurrentThemeBranding(branding);
     syncThemePaletteStylesheet(presentation.theme, () => {
-      // A slower palette cannot overwrite a newer selection or a disposed app.
       if (generation !== presentationGeneration) {
         return;
       }
@@ -145,8 +137,6 @@ export function createApplicationTheme(
         theme: presentation.theme,
         resolvedMode: resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark",
       };
-      // Computed-style consumers need the applied palette, not just the new
-      // preference. Synchronous application shares the publication below.
       if (preferencesPublished) {
         listeners.publish();
       }
@@ -156,8 +146,6 @@ export function createApplicationTheme(
       ) {
         void import("./control-ui-environment-presentation.runtime.ts").then(
           ({ invalidateControlUiFaviconPalette, syncControlUiFavicon }) => {
-            // Before the shell connects, the theme still owns palette readiness.
-            // Read the latest presentation when this lazy runtime becomes available.
             if (!disposed) {
               invalidateControlUiFaviconPalette();
               syncControlUiFavicon();
@@ -166,8 +154,6 @@ export function createApplicationTheme(
         );
       }
     });
-    // Live preferences cannot wait for a palette download. Presentation keeps
-    // its own generation fence; subscribers consume the new snapshot now.
     preferencesPublished = true;
     listeners.publish();
   };
@@ -189,7 +175,6 @@ export function createApplicationTheme(
         catalog = createThemeCatalog(
           gateway,
           () => {
-            // Built-in and locally imported palettes do not depend on the server catalog.
             if (settings.theme.includes("/")) {
               publish();
             } else {
@@ -247,7 +232,6 @@ export function createApplicationTheme(
       publish();
       syncSystemThemeListener();
     } else if (changed || options?.notify) {
-      // Navigation and profile readiness do not reapply or retire the palette.
       listeners.publish();
     }
   };
@@ -268,7 +252,6 @@ export function createApplicationTheme(
     typeof globalThis.addEventListener === "function"
       ? listen(globalThis, "storage", onStorage)
       : undefined;
-  // Connection changes refresh scoped preferences and the document's theme owner.
   const stopGateway = gateway.subscribe(() => {
     void loadCatalog();
     if (settings.gatewayUrl !== gateway.connection.gatewayUrl) {
