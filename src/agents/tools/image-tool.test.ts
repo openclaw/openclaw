@@ -1665,6 +1665,7 @@ describe("image compression policy", () => {
   it.each([
     { route: "override", supplied: "captured", expected: "captured", maxSidePx: 96 },
     { route: "fallback", supplied: "captured", expected: "captured", maxSidePx: 96 },
+    { route: "override fallback", supplied: "captured", expected: "captured", maxSidePx: 96 },
     { route: "primary", supplied: "none", expected: "ambient", maxSidePx: 192 },
   ])(
     "uses $supplied metadata for $route image selection and compression",
@@ -1672,13 +1673,14 @@ describe("image compression policy", () => {
       const state = await createOpenClawTestState({ label: "image-captured-planning" });
       try {
         const provider = "image-planning";
+        const usesFallback = route === "fallback" || route === "override fallback";
         const cfg = {
           agents: {
             defaults: {
               imageQuality: "high",
               imageModel: {
                 primary: `${provider}/${route === "fallback" ? "unavailable" : "entry"}`,
-                ...(route === "fallback" ? { fallbacks: [`${provider}/entry`] } : {}),
+                ...(usesFallback ? { fallbacks: [`${provider}/entry`] } : {}),
               },
             },
           },
@@ -1770,6 +1772,7 @@ describe("image compression policy", () => {
           tool.execute("image", {
             path: `data:image/png;base64,${source.toString("base64")}`,
             ...(route === "override" ? { model: `${provider}/entry` } : {}),
+            ...(route === "override fallback" ? { model: `${provider}/unavailable` } : {}),
           }),
         );
         expect(result.content).toContainEqual({
@@ -1779,7 +1782,7 @@ describe("image compression policy", () => {
         expect.soft(result.details).toMatchObject({ model: `${provider}/${expected}` });
         expect
           .soft(observed.map(({ model }) => model))
-          .toEqual(route === "fallback" ? ["unavailable", expected] : [expected]);
+          .toEqual(usesFallback ? ["unavailable", expected] : [expected]);
         expect.soft(observed.at(-1)).toMatchObject({ width: maxSidePx, height: maxSidePx });
       } finally {
         resetModelGenerationFixtureState();
@@ -1799,6 +1802,68 @@ describe("image compression policy", () => {
     ).resolves.toMatchObject({
       models: [{ maxSidePx: 6000, preferredSidePx: 2048, tokenMode: "detail" }],
     });
+  });
+
+  it("keeps configured primary provider for bare fallbacks under cross-provider overrides", async () => {
+    const attempts: string[] = [];
+    const describeImage = async (req: { provider: string; model: string }) => {
+      attempts.push(`${req.provider}/${req.model}`);
+      return req.provider === "openai"
+        ? Promise.reject(new Error("unavailable"))
+        : { text: "ok", model: req.model };
+    };
+    installImageUnderstandingProviderDeps(
+      (["openai", "anthropic"] as const).map((id) => ({
+        id,
+        capabilities: ["image"],
+        describeImage,
+      })),
+      { useDefaultResolveModelAsync: true },
+    );
+    const imageModel = { primary: "anthropic/claude-opus-4-8", fallbacks: ["claude-haiku-4-5"] };
+    const cfg = {
+      ...cfgWithImageModelMetadata,
+      agents: { defaults: { ...cfgWithImageModelMetadata.agents.defaults, imageModel } },
+    };
+    const policy = await testing.resolveImageCompressionPolicy({
+      cfg,
+      imageModelConfig: imageModel,
+      modelOverride: "gpt-5.5",
+      imageCount: 1,
+    });
+    expect(policy.models?.map((m) => m.maxSidePx)).toEqual([6000, 1568]);
+    const imgPath = `data:image/png;base64,${createLargeColorBlockPng(16).toString("base64")}`;
+    await createRequiredImageTool({ config: cfg, agentDir: os.tmpdir() }).execute("image", {
+      path: imgPath,
+      model: "gpt-5.5",
+    });
+    expect(attempts).toEqual(["openai/gpt-5.5", "anthropic/claude-haiku-4-5"]);
+
+    attempts.length = 0;
+    const aliasedCfg = {
+      ...cfg,
+      agents: {
+        defaults: {
+          ...cfg.agents.defaults,
+          models: { "anthropic/claude-haiku-4-5": { alias: "gpt-5.5" } },
+        },
+      },
+    };
+    expect(
+      (
+        await testing.resolveImageCompressionPolicy({
+          cfg: aliasedCfg,
+          imageModelConfig: imageModel,
+          modelOverride: "gpt-5.5",
+          imageCount: 1,
+        })
+      ).models?.map((m) => m.maxSidePx),
+    ).toEqual([1568]);
+    await createRequiredImageTool({ config: aliasedCfg, agentDir: os.tmpdir() }).execute("image", {
+      path: imgPath,
+      model: "gpt-5.5",
+    });
+    expect(attempts).toEqual(["anthropic/claude-haiku-4-5"]);
   });
 
   it("uses bundled Anthropic media limits and handles unknown fallback models", async () => {

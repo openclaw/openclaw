@@ -26,11 +26,13 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { DEFAULT_PROVIDER } from "../defaults.js";
 import { resolveImageCompressionModelPolicy } from "../image-compression-policy.js";
 import {
   resolveAllowedImageFallbackCandidates,
   runWithImageModelFallback,
 } from "../model-fallback-image.js";
+import { buildModelAliasIndex } from "../model-selection-resolve.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { resolveConfiguredImageModelRefs, type ImageModelConfig } from "./image-tool.helpers.js";
 import { applyAgentDefaultModelConfig } from "./model-config.helpers.js";
@@ -42,6 +44,14 @@ export function resolveImageModelConfigForOverride(params: {
   const model = params.modelOverride?.trim();
   if (!model) {
     return null;
+  }
+  if (
+    !model.includes("/") &&
+    buildModelAliasIndex({ cfg: params.cfg ?? {}, defaultProvider: DEFAULT_PROVIDER }).byAlias.has(
+      model.toLowerCase(),
+    )
+  ) {
+    return { primary: model };
   }
   return resolveConfiguredImageModelRefs({
     cfg: params.cfg,
@@ -61,13 +71,13 @@ export async function prepareImageCompressionPolicy(params: {
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ImageCompressionPolicy> {
   const overrideConfig = resolveImageModelConfigForOverride(params);
-  const effectiveImageModelConfig = overrideConfig ?? params.imageModelConfig;
+  const effectiveImageModelConfig = params.imageModelConfig ?? overrideConfig;
   const effectiveCfg = effectiveImageModelConfig
     ? applyAgentDefaultModelConfig(params.cfg, "imageModel", effectiveImageModelConfig)
     : params.cfg;
   const modelCandidates = resolveAllowedImageFallbackCandidates({
     cfg: effectiveCfg,
-    modelOverride: params.modelOverride,
+    modelOverride: overrideConfig?.primary ?? params.modelOverride,
     operatorAuthority: params.operatorAuthority,
     manifestPlugins: params.preparedModelRuntime?.metadataSnapshot,
   });
@@ -145,7 +155,7 @@ export async function runImagePrompt(params: {
   const result = await runWithImageModelFallback({
     cfg: effectiveCfg,
     manifestPlugins: params.preparedModelRuntime?.metadataSnapshot,
-    modelOverride: params.modelOverride,
+    modelOverride: resolveImageModelConfigForOverride(params)?.primary ?? params.modelOverride,
     operatorAuthority: params.operatorAuthority,
     abortSignal: params.signal,
     run: (provider, modelId, configuredDefault) =>
