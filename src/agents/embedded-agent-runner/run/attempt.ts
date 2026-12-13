@@ -27,6 +27,10 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import { resolveAgentDir } from "../../agent-scope.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
+import {
+  isPreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeSupersededBeforeRequestError,
+} from "../../prepared-model-runtime.errors.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
 import {
@@ -206,6 +210,7 @@ async function runEmbeddedAttemptOwned(
     params.admittedRunContext,
     params.abortSignal,
   );
+  let executionPhaseStarted = false;
   try {
     if (retainToolUsageCleanup) {
       const recorder = createRunToolUsageRecorder({
@@ -532,6 +537,7 @@ async function runEmbeddedAttemptOwned(
           ...(params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : []),
         ],
       });
+      executionPhaseStarted = true;
       const executionResult = await runEmbeddedAttemptExecutionPhase({
         attempt: params,
         ...(activeContextEngine ? { activeContextEngine } : {}),
@@ -661,6 +667,9 @@ async function runEmbeddedAttemptOwned(
     });
     if (terminalOutcome.status === "timeout") {
       throw new AgentRunTerminalOutcomeError(error, terminalOutcome);
+    }
+    if (!executionPhaseStarted && isPreparedModelRuntimePublicationSupersededError(error)) {
+      throw new PreparedModelRuntimeSupersededBeforeRequestError(error);
     }
     throw error;
   } finally {

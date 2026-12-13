@@ -87,6 +87,7 @@ Before streaming, an admitted run records its durable `activeWriterRunId` claim.
 - Embedded global, plugin, and project settings are prepared once per session and reused across turns. Config or plugin changes, workspace or agent-directory changes, and session reset refresh that snapshot. Direct edits to `settings.json` take effect in a new or reset session. Authentication and model runtimes remain outside this settings cache; model-specific compaction limits and attempt-local settings remain fresh for each turn.
 - Bootstrap/context files are resolved and injected into the system prompt.
 - The session transcript target and writer claim are prepared before streaming starts. Later rewrites, compaction, and truncation use the same in-transaction writer-claim fence.
+- If a config, plugin, or account change publishes a new model runtime while a turn's first attempt is still preparing, before any model request, the turn prepares again against the published runtime and sends the same turn. This includes subagent completion turns. The same bound of two refreshes per turn applies as for a runtime replaced mid-turn; after that the turn fails with the publication error. A retry later in the turn, or a turn that continues an earlier one, keeps its existing handling.
 
 ## Prompt assembly
 

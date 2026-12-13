@@ -106,6 +106,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner.memory-flush-prefix.test.ts",
   "src/agents/embedded-agent-runner.responses-cold-prefix.test.ts",
   "src/agents/embedded-agent-runner.settled-recovery-prefix.test.ts",
+  "src/agents/embedded-agent-runner.superseded-preparation.test.ts",
   "src/agents/embedded-agent-subscribe.tool-lifecycle.committed.test.ts",
   "src/agents/workspace-sandbox.test.ts",
   "src/agents/workspace-sandbox.restore.test.ts",

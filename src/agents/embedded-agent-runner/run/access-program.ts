@@ -17,6 +17,10 @@ import {
   resolveOperatorCompatibleCyberAccessProgram,
 } from "../../model-catalog-access-programs.js";
 import { getPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-auth.js";
+import {
+  isPreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeSupersededBeforeRequestError,
+} from "../../prepared-model-runtime.errors.js";
 import type { AgentRuntimeAuthPlan } from "../../runtime-plan/types.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -235,7 +239,11 @@ export async function readDispatchAccessPrograms(
       runtimeId,
     },
     program === "standard" ? undefined : program,
-  );
+  ).catch((error: unknown) => {
+    throw isPreparedModelRuntimePublicationSupersededError(error)
+      ? new PreparedModelRuntimeSupersededBeforeRequestError(error)
+      : error;
+  });
   return read();
 }
 
