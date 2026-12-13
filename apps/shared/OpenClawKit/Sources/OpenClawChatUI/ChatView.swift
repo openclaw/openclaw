@@ -930,7 +930,7 @@ extension OpenClawChatView {
                         .layoutPriority(1)
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityHint(Text(verbatim: item.summary))
+                .accessibilityValue(Text(verbatim: item.summary))
             }
         case let .completedWork(work) where work.isActivityRun:
             let live = Set(work.messages.compactMap(\.workRunID)).flatMap { inputs.liveToolCalls[$0] ?? [] }
