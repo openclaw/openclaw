@@ -14,6 +14,7 @@ The Google plugin provides access to Gemini models through Google AI Studio, plu
 - Default model: `google/gemini-4-argon`
 - Managed-cloud provider: `google-vertex` with Google Cloud Application Default Credentials
 - Optional runtime: `agentRuntime.id: "google-gemini-cli"` runs an explicitly configured model through the local Gemini CLI
+- Default utility model: `google/gemini-3.5-flash-lite` for both plan sign-in and API keys, unless you set [`utilityModel`](/concepts/models).
 
 ## Getting started
 
@@ -165,6 +166,11 @@ Run `openclaw models auth login --provider google` to sign in.
 OpenClaw prefers the plan when both methods are configured.
 It doesn't silently switch a plan turn to API-key billing.
 To allow crossing billing routes, configure an explicit auth order that includes both accounts.
+Image, video, and music generation are not part of the plan: they need a Gemini API key and are billed to it.
+Memory embeddings, audio transcription, and video understanding also need a Gemini API key.
+OpenClaw selects a compatible key for these operations instead of the plan sign-in.
+Image understanding works with a plan model.
+Gemini web search and text-to-speech use configured or environment API keys, not saved plan sign-ins.
 
 Monthly allowance exhaustion stops burst retries. Per-minute request limits keep their normal short backoff.
 Switching plan models doesn't give you another allowance.

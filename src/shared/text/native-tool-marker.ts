@@ -7,7 +7,6 @@ import {
 import { findCodeRegions, isInsideCode } from "./code-regions.js";
 import { toolCallXmlTextFilter } from "./tool-call-xml.js";
 
-/** Display-only text groups; the source message and native calls remain unchanged. */
 export function findNativeToolMarkerTextBlocks(message: unknown): ReadonlySet<number> {
   const hidden = new Set<number>();
   const entry = asOptionalRecord(message);
@@ -45,7 +44,6 @@ export function findNativeToolMarkerTextBlocks(message: unknown): ReadonlySet<nu
         hidden.add(textIndex);
       }
     }
-    // Markdown context crosses native blocks, but explicit phases own separate text.
     markdownPrefix = phased ? "" : `${markdownPrefix}${text}\n`;
     start = index + 1;
     text = "";

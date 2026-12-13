@@ -31,7 +31,6 @@ vi.mock("./runtime-process-url.js", () => ({
 const directories = useAutoCleanupTempDirTracker(afterEach);
 const originalVersions = process.versions;
 beforeEach(() => {
-  // These gates exercise admitted-worker custody; resource refusal has a separate suite.
   Object.defineProperty(process, "versions", { value: { ...originalVersions, bun: undefined } });
   vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
     limitBytes: 0,

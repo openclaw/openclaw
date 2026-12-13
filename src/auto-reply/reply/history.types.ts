@@ -1,11 +1,19 @@
 import type { MediaFact } from "../../media/media-facts.js";
 
+export type HistoryStructuredContextEntry = {
+  label: string;
+  source?: string;
+  type?: string;
+  payload: unknown;
+};
+
 export type HistoryEntry = {
   sender: string;
   body: string;
   timestamp?: number;
   messageId?: string;
   media?: HistoryMediaEntry[];
+  structuredContext?: HistoryStructuredContextEntry[];
 };
 
 export type HistoryMediaEntry = Pick<

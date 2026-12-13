@@ -20,7 +20,10 @@ import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.types.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
 import { claimInboundDedupe, resetInboundDedupe } from "./inbound-dedupe.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -35,6 +38,30 @@ async function cancel(...recorders: (Recorder | undefined)[]) {
     await recorder?.waitForPendingInputSettlement?.();
   }
 }
+async function configureRestart(state: OpenClawTestState) {
+  const cfg = {
+    agents: {
+      ownership: "explicit" as const,
+      entries: { main: {} },
+      defaults: { workspace: state.workspaceDir },
+    },
+    plugins: { enabled: false },
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  onTestFinished(() => clearRuntimeConfigSnapshot());
+  return cfg;
+}
+
+function dispatchRetriedInput(
+  recorder: Recorder,
+  params: Parameters<typeof dispatchReplyFromConfig>[0],
+) {
+  return recorder.withPendingInput?.(() =>
+    dispatchReplyFromConfig({ ...params, replyOptions: { userTurnTranscriptRecorder: recorder } }),
+  );
+}
+
 async function seedSource(
   target: Omit<UserTurnTranscriptTarget, "sessionEntry">,
   runId: string,
@@ -53,17 +80,7 @@ async function seedSource(
 
 it("dispatches an explicitly retried input despite its prior inbound dedupe receipt", async () => {
   await withOpenClawTestState({ label: "pending-input-live-retry" }, async (state) => {
-    const cfg = {
-      agents: {
-        ownership: "explicit" as const,
-        entries: { main: {} },
-        defaults: { workspace: state.workspaceDir },
-      },
-      plugins: { enabled: false },
-    };
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
-    onTestFinished(() => clearRuntimeConfigSnapshot());
+    const cfg = await configureRestart(state);
     const sessionKey = "agent:main:pending-restart";
     const sessionId = "pending-restart-session";
     const runId = "pending-restart-input";
@@ -108,15 +125,7 @@ it("dispatches an explicitly retried input despite its prior inbound dedupe rece
         await recorder.persistApproved();
         return { text: "Input delivered" };
       });
-      await recorder.withPendingInput?.(() =>
-        dispatchReplyFromConfig({
-          ctx,
-          cfg,
-          dispatcher,
-          replyOptions: { userTurnTranscriptRecorder: recorder },
-          replyResolver,
-        }),
-      );
+      await dispatchRetriedInput(recorder, { ctx, cfg, dispatcher, replyResolver });
       expect(replyResolver).toHaveBeenCalledOnce();
       expect((await listSessionPendingInputs(target)).items).toEqual([]);
       const transcript = await loadTranscriptEvents(target);
@@ -245,7 +254,6 @@ it.each([
           control === "cache-miss" ? result : await recorder.withPendingInput?.(() => claim());
         assert(recovered?.status === "claimed", "Retried input did not acquire inbound dedupe");
         recovered.commit();
-        // Old finalizers cannot erase or recommit the replacement's receipt.
         first.release();
         first.commit();
         expect((await recorder.withPendingInput?.(() => claim()))?.status).toBe("duplicate");
@@ -261,17 +269,7 @@ it.each([
 
 it("answers a queued channel message that Gateway restart replay could not restore (#203464)", async () => {
   await withOpenClawTestState({ label: "pending-input-channel-restart" }, async (state) => {
-    const cfg = {
-      agents: {
-        ownership: "explicit" as const,
-        entries: { main: {} },
-        defaults: { workspace: state.workspaceDir },
-      },
-      plugins: { enabled: false },
-    };
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
-    onTestFinished(() => clearRuntimeConfigSnapshot());
+    const cfg = await configureRestart(state);
     const sessionKey = "agent:main:discord:channel:restart";
     const target = {
       agentId: "main",
@@ -294,8 +292,6 @@ it("answers a queued channel message that Gateway restart replay could not resto
       CommandBody: message,
       CommandAuthorized: true,
     });
-    // Same shape as the native recorder in get-reply-run-execute.ts: a channel
-    // observation sender, the channel source turn as key, and no operator source.
     const createNativeRecorder = () =>
       createUserTurnTranscriptRecorder({
         target: { ...target, sessionEntry },
@@ -317,14 +313,12 @@ it("answers a queued channel message that Gateway restart replay could not resto
       const [staged] = (await listSessionPendingInputs(target)).items;
       expect(staged).toMatchObject({ state: "queued" });
 
-      // Gateway restart: shutdown keeps the row queued and the old process's owner ends.
-      (await captureSessionQueuedInputsForRestart(target)).preserve();
+      (await captureSessionQueuedInputsForRestart(target, [target])).preserve();
       await cancel(queued);
       rotateAgentEventLifecycleGeneration();
       expect((await listSessionPendingInputs(target)).items).toMatchObject([
         { id: staged!.id, state: "queued" },
       ]);
-      // Startup replay cannot restore the source-less channel row.
       const physical = await prepareSqliteScope(target);
       assert(physical.path, "Expected the session's physical database");
       const warn = vi.fn();
@@ -338,8 +332,6 @@ it("answers a queued channel message that Gateway restart replay could not resto
       ]);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("was not sent after restart"));
 
-      // Durable ingress redelivers the same channel message under a fresh run id;
-      // it reclaims the row and starts through normal reply admission.
       resetInboundDedupe();
       redelivered = createNativeRecorder();
       expect(
@@ -353,15 +345,7 @@ it("answers a queued channel message that Gateway restart replay could not resto
         await recorder.persistApproved();
         return { text: "Answered after restart" };
       });
-      await recorder.withPendingInput?.(() =>
-        dispatchReplyFromConfig({
-          ctx,
-          cfg,
-          dispatcher,
-          replyOptions: { userTurnTranscriptRecorder: recorder },
-          replyResolver,
-        }),
-      );
+      await dispatchRetriedInput(recorder, { ctx, cfg, dispatcher, replyResolver });
       expect(replyResolver).toHaveBeenCalledOnce();
       expect((await listSessionPendingInputs(target)).items).toEqual([]);
       const userMessages = (await loadTranscriptEvents(target)).filter((event) => {

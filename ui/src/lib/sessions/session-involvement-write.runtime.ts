@@ -35,7 +35,6 @@ export async function setSessionInvolvement(
     writes = new Map();
     involvementWritesByHost.set(host, writes);
   }
-  // Show and Hide may come from different menus. Preserve click order on the wire.
   const key = JSON.stringify([scope.epoch, target.identity, target.sessionId]);
   const previous = writes.get(key);
   const dispatch = async () => {

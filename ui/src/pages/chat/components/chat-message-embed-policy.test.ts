@@ -232,8 +232,6 @@ describe("assistant message embed policy", () => {
               message,
             ]
           : [message];
-        // Use production keys and grouping: recreated messages retain source identity
-        // even when their timestamps change or earlier replies are inserted.
         const [group] = groupMessages(buildMessageItems(messages));
         if (group?.kind !== "group") {
           throw new Error("expected a prepared assistant message group");

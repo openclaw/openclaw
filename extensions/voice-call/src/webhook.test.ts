@@ -699,7 +699,6 @@ it.each([
   ["starts when streaming.provider names it", "openai", true],
   ["stays off under automatic selection", undefined, false],
 ])("media streaming with a provider that is ready only when named %s", async (_name, named, on) => {
-  // Ready only once named, like a provider whose one key is a saved key.
   mocks.stt.isConfiguredAsync = async (ctx) => ctx.selectedExplicitly === true;
   onTestFinished(() => {
     delete mocks.stt.isConfiguredAsync;
@@ -711,7 +710,6 @@ it.each([
 });
 
 it("answers caller speech while a reply plays after the greeting failed", async () => {
-  // A failed greeting keeps its text for a retry; a later reply puts the call back in "speaking".
   const call = callRecord({
     state: "speaking",
     metadata: { mode: "conversation", initialMessage: "Greeting" },

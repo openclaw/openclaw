@@ -259,6 +259,38 @@ struct ChatMediaImageBoxTests {
         #expect(viewer.chrome.strip[3] == nil)
     }
 
+    @Test(.testWaitLimit) func `restored local photo skips fallback after display declines`() async throws {
+        let items = (0..<3).map {
+            ChatImageViewerItem(artifactId: "sent:photo-\($0).jpg:100", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let counter = Counter()
+        let revisit = AsyncStream<Void>.makeStream()
+        defer { revisit.continuation.finish() }
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            display: { id, rendition, _ in
+                if case .original = rendition, id == items[0].artifactId,
+                   counter.loads > 0 { revisit.continuation.yield() }
+                return false
+            },
+            load: { id in
+                if id == items[0].artifactId { counter.loads += 1 }
+                return .data(.init(data: Self.png, mimeType: "image/png"))
+            })
+        viewer.loadViewIfNeeded()
+        let original = try await Self.loadedImage(in: viewer)
+        viewer.showPage(2)
+        _ = try await Self.loadedImage(in: viewer)
+        viewer.showPage(0)
+        var visits = revisit.stream.makeAsyncIterator()
+        _ = await visits.next()
+        #expect(viewer.chrome.shareImage === original)
+        #expect(counter.loads == 1)
+    }
+
     @Test func `returning to a discarded page reuses its completed image`() async throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -511,6 +543,70 @@ struct ChatMediaImageBoxTests {
 
 @MainActor
 final class TranscriptImageShareTests: XCTestCase {
+    func testReadingLineStaysStillWhenClippedPhotoGrows() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let position = ChatReadingPosition()
+        position.setMode(nil)
+        let release = AsyncStream<Void>.makeStream()
+        defer {
+            release.continuation.finish()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let id = UUID().uuidString
+        let ids = (0..<24).map { _ in UUID() }
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 150, height: 450)).pngData { _ in }
+        let photo = ChatMediaImageAttachment(
+            artifactId: id,
+            label: "Portrait",
+            width: nil,
+            height: nil,
+            resolverReady: true,
+            load: { _ in
+                var iterator = release.stream.makeAsyncIterator()
+                _ = await iterator.next()
+                return .data(.init(data: bytes, mimeType: "image/png"))
+            })
+        let host = UIHostingController(rootView: List(0..<ids.count, id: \.self) { index in
+            Group {
+                if index == 2 {
+                    photo
+                } else {
+                    Color.clear.frame(height: 74)
+                }
+            }
+            .background(ChatReadingRowMarker(key: .cell(.row(ids[index])), owner: position))
+        }.listStyle(.plain).environment(\.openClawReadingPosition, position))
+        host.safeAreaRegions = []
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        func collection(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView { return list }
+            return view.subviews.lazy.compactMap { collection(in: $0) }.first
+        }
+        let list = try XCTUnwrap(collection(in: host.view))
+        func row(_ index: Int) throws -> CGRect {
+            try XCTUnwrap(list.layoutAttributesForItem(at: IndexPath(item: index, section: 0))).frame
+        }
+        let placeholder = try row(2)
+        list.setContentOffset(CGPoint(x: 0, y: placeholder.midY), animated: false)
+        list.layoutIfNeeded()
+        position.readerSettled()
+        let before = try row(3).minY - list.contentOffset.y
+        XCTAssertGreaterThan(before, 0)
+        release.continuation.yield()
+        for _ in 0..<100 where try row(2).height <= placeholder.height + 20 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(try row(2).height, placeholder.height + 20)
+        list.layoutIfNeeded()
+        XCTAssertEqual(try row(3).minY - list.contentOffset.y, before, accuracy: 1)
+    }
+
     func testManagedPortraitKeepsItsDimensionsOnRemountBeforeBytesArrive() async throws {
         let id = "portrait-\(UUID().uuidString)"
         let size = CGSize(width: 120, height: 240)

@@ -50,8 +50,6 @@ const settle = async () => {
 beforeEach(async () => {
   storage.read.mockReset().mockResolvedValue({ status: "not-found" });
   storage.write.mockReset().mockResolvedValue({ status: "persisted" });
-  // Preload the mocked owner so one event-loop turn drains only queued Promise
-  // work, rather than racing asynchronous module I/O or polling a wall clock.
   await import("../../lib/chat/composer-draft-store.runtime.ts");
 });
 const owners = new Set<ChatSessionCompanionThreads>();

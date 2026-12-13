@@ -11,7 +11,6 @@ export type LaunchctlPrintInfo = {
   lastExitReason?: string;
 };
 
-/** Parse only the selected job's root fields; nested jobs and environments are not its identity. */
 export function parseLaunchctlJob(output: string, serviceTarget: string) {
   if (!output.startsWith(`${serviceTarget} = {\n`)) {
     throw new Error(`Cannot parse launchd job ${serviceTarget}`);
@@ -28,8 +27,6 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
   const headers = /^\t(arguments|(?:inherited |default )?environment) = \{$/gm;
   for (const header of output.matchAll(headers)) {
     const rest = output.slice(header.index + header[0].length);
-    // launchctl prints values verbatim. A tab-indented brace inside a value can
-    // end a line, but the block's brace precedes a root field or the end of the job.
     const end = rest.search(/\n\t\}\n+(?:\t[^\t\n=]+ = |\}\s*$)/);
     if (end === -1) {
       continue;

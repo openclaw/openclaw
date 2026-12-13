@@ -3,7 +3,6 @@ type ConfiguredRuntimePluginInstallCandidate = {
   label: string;
   npmSpec: string;
   trustedSourceLinkedOfficialInstall: true;
-  /** Keep this official runtime package on the same release cohort as OpenClaw. */
   versionBoundToOpenClaw?: boolean;
   minimumCompatibleVersion?: string;
 };
@@ -16,14 +15,12 @@ export const CONFIGURED_RUNTIME_PLUGIN_INSTALL_CANDIDATES: readonly ConfiguredRu
       npmSpec: "@openclaw/acpx",
       trustedSourceLinkedOfficialInstall: true,
     },
-    // Runtime-only configs do not have a provider/channel integration catalog entry.
     {
       pluginId: "codex",
       label: "Codex",
       npmSpec: "@openclaw/codex",
       trustedSourceLinkedOfficialInstall: true,
       versionBoundToOpenClaw: true,
-      // Bump this floor when a Plugin SDK subpath used by this runtime is removed.
       minimumCompatibleVersion: "2026.11.5-beta.1",
     },
   ];
@@ -40,7 +37,6 @@ export const VERSION_BOUND_RUNTIME_PLUGIN_POLICY_IDS_BY_SURFACE = {
   entries: VERSION_BOUND_RUNTIME_PLUGIN_IDS,
 } as const;
 
-/** Resolve the official install candidate for a configured runtime id. */
 export function resolveConfiguredRuntimePluginInstallCandidate(
   runtimeId: string,
 ): ConfiguredRuntimePluginInstallCandidate | undefined {

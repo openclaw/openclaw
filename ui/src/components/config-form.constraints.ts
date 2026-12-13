@@ -216,8 +216,6 @@ export function canApplyObjectCandidate(
   current: Record<string, unknown>,
   candidate: Record<string, unknown>,
 ): boolean {
-  // Repairing an unrelated invalid value must not authorize a newly invalid
-  // key. Existing keys remain editable so operators can repair their values.
   if (
     Object.keys(candidate).some(
       (key) => !Object.hasOwn(current, key) && !isObjectPropertyNameValid(schema, key),

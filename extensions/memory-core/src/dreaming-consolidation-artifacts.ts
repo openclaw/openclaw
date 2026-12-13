@@ -1,4 +1,3 @@
-// Memory Core plugin module owns consolidation preimages and operator summaries.
 import { createHash } from "node:crypto";
 import { updateDreamsFile } from "./dreaming-dreams-file.js";
 import {
@@ -57,8 +56,6 @@ export async function storeMemoryPreimage(params: {
     entries,
   });
   const retainedKeys = new Set(entries.flatMap(({ value }) => extractPromotionKeys(value.content)));
-  // Rotation releases only expired backup references. The current preimage and
-  // staged keys still protect live content if the following MEMORY write fails.
   await pruneMemoryEntryOrigins({
     workspaceDir: params.workspaceDir,
     agentIds: params.agentIds,

@@ -10,7 +10,6 @@ import type {
 } from "./state-migrations.audit-logs.types.js";
 
 export type LegacyAuditFileCheckpoint = {
-  // Numbers mark legacy, possibly rounded IDs; strings preserve every bit as decimal text.
   dev: number | string;
   ino: number | string;
   mtimeMs: number;
@@ -31,8 +30,6 @@ const LEGACY_AUDIT_RAW_CHECKPOINT_SCOPE = "migration.legacy-audit-raw";
 const LEGACY_AUDIT_RAW_CHECKPOINT_MAX_ENTRIES = 10_000;
 
 export function legacyAuditSourceGenerationKey(rawArchiveRelativePath: string): string {
-  // The numbered raw archive path is the durable generation identity. Unlike
-  // device/inode metadata, it survives backup restore and cross-device moves.
   return createHash("sha256")
     .update(rawArchiveRelativePath.replace(/\\/gu, "/"))
     .digest("hex")
@@ -78,8 +75,6 @@ function statLegacyAuditRawCheckpoint(sourcePath: string): LegacyAuditFileCheckp
 
 function auditIdentityMatches(left: number | string, right: number | string): boolean {
   if (typeof left === "number" || typeof right === "number") {
-    // Released numeric receipts cannot distinguish IDs rounded to the same double.
-    // Their Stats IDs were unsigned; Node's BigInt Stats can expose signed int64 IDs.
     const legacy = typeof left === "number" ? left : right;
     const other = typeof left === "number" ? right : left;
     if (!Number.isInteger(legacy)) {
@@ -179,8 +174,6 @@ export function detectLegacyAuditLogs(params: {
       sourcePath: path.join(params.stateDir, "audit", "crestodian.jsonl"),
     },
   ];
-  // Startup migrates every detected source. Retired audit imports belong only
-  // to explicit `doctor --fix` repair.
   if (params.doctorOnlyStateMigrations !== true) {
     return { sources: [], hasLegacy: false };
   }
@@ -203,9 +196,7 @@ export function detectLegacyAuditLogs(params: {
     let directoryEntries: string[] = [];
     try {
       directoryEntries = fs.readdirSync(path.dirname(logical.sourcePath));
-    } catch {
-      // The active-path check below still preserves the ordinary detection result.
-    }
+    } catch {}
     const baseName = path.basename(logical.sourcePath).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
     const rawArchivePattern = new RegExp(
       `^${baseName}\\.migrated(?:\\.([2-9]|[1-9][0-9]+))?\\.raw$`,
@@ -258,8 +249,6 @@ export function detectLegacyAuditLogs(params: {
         sanitizedArchivePath: rawPath.slice(0, -".raw".length),
       });
     }
-    // Claims reserve their archive generation across a crash. An older
-    // sanitized-only generation cannot be reused by a later claim.
     for (const { entry, generation } of generations(claimPattern)) {
       const generationSuffix = generation === 1n ? "" : `.${generation}`;
       const sanitizedArchivePath = `${logical.sourcePath}.migrated${generationSuffix}`;

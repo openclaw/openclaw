@@ -638,7 +638,6 @@ it.each([false, true])(
     const write = updateExecApprovals({
       update: { kind: "replace", file: readExecApprovalsSnapshot().file },
     });
-    // Each queued read retains its expiry check while the approvals writer settles.
     const verifications = Array.from({ length: count }, () => api.verify(token));
     if (expires) {
       nowSpy.mockReturnValue(5000);

@@ -380,8 +380,6 @@ export const presenceHandlers: GatewayRequestHandlers = {
         )
       : undefined;
     readGatewayRequestMutationAuthority(options).assertCurrent();
-    // Optional enrichment yields. Re-read live observations so disconnects and
-    // identity changes during a database lookup cannot survive in the response.
     respond(true, summarize(params, locations), undefined);
   },
 };

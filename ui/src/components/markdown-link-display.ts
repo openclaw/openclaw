@@ -7,13 +7,13 @@ import {
   sessionTitleRegistrar,
 } from "./session-progress-hovercard-target.ts";
 
-/** An absent title prepares the link while leaving its producer-owned label intact. */
 export function stampSessionTitleLabel(
   element: HTMLElement,
   label: HTMLElement,
   title?: string,
 ): HTMLElement {
   let anchor = element;
+  const storedLabel = element.classList.contains("markdown-session-link--stored");
   if (
     !(element instanceof HTMLAnchorElement) &&
     !element.hasAttribute("data-session-title-only") &&
@@ -29,11 +29,25 @@ export function stampSessionTitleLabel(
     }
     anchor.setAttribute("href", element.getAttribute("href") ?? element.dataset.sessionHref ?? "");
     anchor.className = "markdown-session-link";
+    if (storedLabel) {
+      anchor.classList.add("markdown-session-link--stored");
+    }
     element.classList.remove("markdown-session-link");
     element.removeAttribute("href");
     element.removeAttribute("data-session-href");
     element.replaceWith(anchor);
     anchor.append(element);
+  }
+  if (storedLabel && anchor.classList.contains("markdown-session-link")) {
+    if (!anchor.firstElementChild?.classList.contains("session-label")) {
+      label.className = "session-label";
+      label.replaceChildren(...anchor.childNodes);
+      anchor.replaceChildren(label);
+    }
+    if (!anchor.classList.contains("markdown-session-link--titled")) {
+      anchor.classList.add("markdown-session-link--titled");
+    }
+    return anchor;
   }
   if (title) {
     if (!anchor.classList.contains("markdown-session-link--titled")) {
@@ -76,7 +90,6 @@ function linkDisplayIdentity(target: HTMLElement): { key: string; replaces?: str
     return undefined;
   }
   const key = `${reader ? "pr" : "session"}:${url.origin}${url.pathname}`;
-  // Only the session selector identifies a title. Never persist the rest of the query.
   const session =
     url.search &&
     releasedSessionQuery(url, resolveControlUiPaths(location.pathname)[0])?.sessionKey;
@@ -127,18 +140,21 @@ export function registerSessionTitleTarget(
     }
     return () => linkReaderDisplays.delete(target);
   }
-  const title = read()?.title;
-  const registeredTarget = title ? stampSessionTitleLabel(target, label, title) : target;
+  const storedLabel = target.classList.contains("markdown-session-link--stored");
+  const title = storedLabel ? undefined : read()?.title;
+  const registeredTarget =
+    storedLabel || title ? stampSessionTitleLabel(target, label, title) : target;
   let active = true;
   let release: (() => void) | undefined;
   void sessionTitleRegistrar.then((register) => {
     if (active) {
-      release = display
-        ? register(registeredTarget, label, {
-            title,
-            onTitle: (nextTitle) => write({ ...read(), title: nextTitle }),
-          })
-        : register(registeredTarget, label);
+      release =
+        display && !storedLabel
+          ? register(registeredTarget, label, {
+              title,
+              onTitle: (nextTitle) => write({ ...read(), title: nextTitle }),
+            })
+          : register(registeredTarget, label);
     }
   });
   return () => {
@@ -147,7 +163,6 @@ export function registerSessionTitleTarget(
   };
 }
 
-/** The existing reader owns fresh metadata; this binding records only its inline display. */
 export function updateLinkReaderDisplay(
   anchor: HTMLElement,
   preview?: ControlUiLinkReaderPreview,

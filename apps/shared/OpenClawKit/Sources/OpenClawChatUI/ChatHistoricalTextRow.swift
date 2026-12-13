@@ -17,7 +17,6 @@ struct ChatHistoricalTextRowInputs: Equatable {
     let footerState: Bool?
     let speech: ObjectIdentifier?
     let onboarding: Bool
-    let showsActions: Bool
     let showsComposer: Bool
     let assistantName: String?
 

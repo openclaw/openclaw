@@ -41,7 +41,6 @@ function* iterateArtifact(
   if (head === 0) {
     return;
   }
-  // One cursor retains the fixed head without one SELECT per 64 exported rows.
   for (const row of iterateSqliteQuerySync(
     database,
     meetingTranscriptUtteranceQuery(database, session)
@@ -53,7 +52,6 @@ function* iterateArtifact(
   }
 }
 
-/** One read-only snapshot spans every bounded chunk and the final notes. */
 export async function streamTranscriptExportInWorker(
   input: OpenClawStateReadRequest,
   command: TranscriptExportCommand,

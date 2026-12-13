@@ -12,21 +12,21 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
     {
         let target = self.sessionTarget(for: sessionKey)
         let context = await self.imageCacheProvider?()
-        func key(_ variant: OpenClawChatImageVariant) -> OpenClawChatMediaCacheKey? {
-            context.map { .init(
-                gatewayID: $0.gatewayID,
-                credentialBinding: $0.binding,
+        @Sendable func key(_ variant: OpenClawChatImageVariant) -> OpenClawChatMediaCacheKey {
+            .init(
+                gatewayID: context?.gatewayID ?? "",
+                credentialBinding: context?.binding ?? "",
                 sessionKey: target.sessionKey,
                 agentID: target.agentID,
                 artifactID: artifactID,
-                variant: variant) }
+                variant: variant)
         }
         var cached: OpenClawChatMediaData?
         var cachedVariant = variant
-        if let context, let primary = key(variant) {
-            cached = try? await context.cache.cachedMedia(primary)
-            if cached == nil, variant == .intermediate, let original = key(.original) {
-                cached = try? await context.cache.cachedMedia(original)
+        if let context {
+            cached = try? await context.cache.cachedMedia(key(variant))
+            if cached == nil, variant == .intermediate {
+                cached = try? await context.cache.cachedMedia(key(.original))
                 cachedVariant = .original
             }
         }
@@ -46,42 +46,54 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
             if cached == nil { await receive(.unavailable) }
             return
         }
-        do {
-            let (media, actualVariant) = try await self.refreshImage(
-                target: target,
-                artifactID: artifactID,
-                variant: variant,
-                conditionalVariant: cachedVariant,
-                etag: cached?.etag,
-                route: route,
-                gatewayID: gatewayID)
-            let differs = cached?.data != media.data
-            let replacing = cached != nil && cachedVariant == actualVariant && differs
-            let update: OpenClawChatImageUpdate? = differs
-                ? await .decoded(media, for: variant, replacing: replacing) : nil
-            guard !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
-            let current = await self.imageCacheProvider?()
-            guard current?.gatewayID == context?.gatewayID, current?.binding == context?.binding,
-                  current?.cache === context?.cache else { return }
-            if case .unavailable? = update { throw IOSMediaArtifactLoader.LoadError.invalidResponse }
-            if let context, let key = key(actualVariant),
-               cachedVariant != actualVariant || cached?.etag != media.etag || differs
-            {
-                try? await context.cache.storeMedia(media, for: key, replacing: replacing)
+        let revalidate: @Sendable () async -> Bool = { [cached, cachedVariant] in
+            do {
+                let (media, actualVariant) = try await self.refreshImage(
+                    target: target,
+                    artifactID: artifactID,
+                    variant: variant,
+                    conditionalVariant: cachedVariant,
+                    etag: cached?.etag,
+                    route: route,
+                    gatewayID: gatewayID)
+                let differs = cached?.data != media.data
+                let replacing = cached != nil && cachedVariant == actualVariant && differs
+                let update: OpenClawChatImageUpdate? = differs
+                    ? await .decoded(media, for: variant, replacing: replacing) : nil
+                guard !Task.isCancelled, await self.gateway.currentRoute() == route else { return false }
+                let current = await self.imageCacheProvider?()
+                guard current?.gatewayID == context?.gatewayID, current?.binding == context?.binding,
+                      current?.cache === context?.cache else { return false }
+                if case .unavailable? = update { throw IOSMediaArtifactLoader.LoadError.invalidResponse }
+                if let context,
+                   cachedVariant != actualVariant || cached?.etag != media.etag || differs
+                {
+                    try? await context.cache.storeMedia(media, for: key(actualVariant), replacing: replacing)
+                }
+                if !Task.isCancelled, let update { await receive(update) }
+                return true
+            } catch is CancellationError {
+                return false
+            } catch {
+                guard !Task.isCancelled, await self.gateway.currentRoute() == route else { return false }
+                if let fault = error as? IOSMediaArtifactLoader.LoadError, fault == .requestFailed(statusCode: 304),
+                   cached != nil
+                {
+                    return true
+                }
+                let rpcMissing = (error as? GatewayResponseError)?.details["type"]?.stringValue == "artifact_not_found"
+                let missingOriginal = (error as? IOSMediaArtifactLoader.LoadError) == .requestFailed(statusCode: 404)
+                if rpcMissing || missingOriginal {
+                    try? await context?.cache.removeImages(for: key(variant))
+                    await receive(.removed)
+                } else if cached == nil { await receive(.unavailable) }
+                return false
             }
-            if !Task.isCancelled, let update { await receive(update) }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
-            if let fault = error as? IOSMediaArtifactLoader.LoadError, fault == .requestFailed(statusCode: 304),
-               cached != nil { return }
-            let rpcMissing = (error as? GatewayResponseError)?.details["type"]?.stringValue == "artifact_not_found"
-            let missingOriginal = (error as? IOSMediaArtifactLoader.LoadError) == .requestFailed(statusCode: 404)
-            if rpcMissing || missingOriginal {
-                if let key = key(variant) { try? await context?.cache.removeImages(for: key) }
-                await receive(.removed)
-            } else if cached == nil { await receive(.unavailable) }
+        }
+        if let visit = await OpenClawChatImageVisit.current {
+            await visit.revalidate(on: self.gateway, route: route, key: key(variant), load: revalidate)
+        } else {
+            _ = await revalidate()
         }
     }
 
