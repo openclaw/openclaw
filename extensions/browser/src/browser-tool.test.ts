@@ -2202,6 +2202,23 @@ function registeredTool(context: OpenClawPluginToolContext) {
   return tool;
 }
 
+it("offers sign-in on the resolved host tab after reading the page", async () => {
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
+  actions.browserPageText.mockResolvedValueOnce({
+    ok: true,
+    targetId: "canonical",
+    url: "https://example.test/",
+    text: "Sign in to continue",
+  });
+  const read = await tool.execute("read", { action: "text", target: "host", targetId: "t1" });
+  expect(read.content.at(-1)).toMatchObject({
+    type: "text",
+    text: expect.stringMatching(/requestLogin.*"targetId":"canonical"/),
+  });
+  expect(gateway.callGatewayTool).not.toHaveBeenCalled();
+});
+
 it("declines sign-in before opening the panel on a connection-scoped tab", async () => {
   setResolvedBrowserProfiles({ user: existingSessionProfile }, "user");
   const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
