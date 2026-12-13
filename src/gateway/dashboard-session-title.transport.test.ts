@@ -531,6 +531,9 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       "Release planning\n\nThis names the topic.",
       "Release planning",
     ],
+    ["fullwidth introduction before the title", "建议的会话标题：\n\n修复订单导出", "修复订单导出"],
+    ["fullwidth introduction without a title", "建议的会话标题：", null],
+    ["fullwidth colon inside a title", "订单：修复导出", "订单：修复导出"],
   ] as const;
 
   it("keeps a saved fallback for native chat clients that do not display derived titles", async () => {
@@ -547,27 +550,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
         });
         expect(loadSessionEntry(scope)?.displayName).toMatch(/^[a-z]+-[a-z]+$/);
       }
-    });
-  });
-
-  it.each([
-    ["建议的会话标题：\n\n修复订单导出", "修复订单导出"],
-    ["建议的会话标题：", undefined],
-    ["订单：修复导出", "订单：修复导出"],
-  ] as const)("handles fullwidth colons in %j", async (raw, expected) => {
-    await withTitleProvider(raw, async ({ cfg, storePath }) => {
-      const scope = { agentId: "main", sessionKey: "agent:main:dashboard:orders", storePath };
-      const sessionId = "orders";
-      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
-      const userMessage = "请修复订单导出功能";
-      const saved = await maybeGenerateDashboardSessionTitle({
-        ...scope,
-        cfg,
-        sessionId,
-        userMessage,
-      });
-      expect(saved).toBe(expected !== undefined);
-      expect(loadSessionEntry(scope)?.displayName).toBe(expected);
     });
   });
 
@@ -615,8 +597,11 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           }
           expect(deriveSessionTitle(persisted), name).toBe(title);
           const branchName = slugifyWorktreeTitle(title);
-          expect(branchName, name).toBeDefined();
-          expect(validateName(branchName!), name).toBe(branchName);
+          if (branchName !== undefined) {
+            expect(validateName(branchName), name).toBe(branchName);
+          } else {
+            expect(title, name).not.toMatch(/[a-z0-9]/i);
+          }
         }
       },
     );
