@@ -207,12 +207,8 @@ export class A2aTaskStore {
       return existing;
     }
     const finishedAt = Date.now();
-    // The keyed owner breaks same-millisecond eviction ties by key. Keep those
-    // keys in finish order without changing the original completion time.
     this.#lastFinishKey = Math.max(finishedAt, this.#lastFinishKey + 1);
     const key = `${String(this.#lastFinishKey).padStart(16, "0")}:${task.id}`;
-    // Unknown acknowledgements may have committed; retain their rejection so
-    // dispatch/shutdown cannot overwrite a possibly durable answer.
     const write = (async () => {
       try {
         await this.terminalStore.register(
@@ -234,8 +230,6 @@ export class A2aTaskStore {
         ) {
           throw error;
         }
-        // These errors prove the write was refused, not ambiguously committed.
-        // Even an oversized deduplication key must leave an observable outcome.
         terminal.status = {
           state: "TASK_STATE_FAILED",
           timestamp: new Date().toISOString(),

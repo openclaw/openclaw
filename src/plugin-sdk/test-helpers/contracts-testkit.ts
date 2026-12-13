@@ -1,6 +1,3 @@
-/**
- * Core plugin SDK contract-test fixture builders and registration helpers.
- */
 import type { OpenClawConfig } from "../../config/config.js";
 import type { PluginRegistryParams } from "../../plugins/registry-types.js";
 import { createPluginRegistry, type PluginRecord } from "../../plugins/registry.js";
@@ -9,7 +6,6 @@ import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import type { OpenClawPluginApi } from "../plugin-entry.js";
 export { assertNoImportTimeSideEffects } from "./import-side-effects.js";
 
-/** Creates a minimal plugin registry fixture with quiet logger defaults. */
 export function createPluginRegistryFixture(
   config = {} as OpenClawConfig,
   params: {
@@ -33,7 +29,6 @@ export function createPluginRegistryFixture(
   };
 }
 
-/** Registers one plugin record against a registry fixture and invokes its register hook. */
 export function registerTestPlugin(params: {
   registry: ReturnType<typeof createPluginRegistry>;
   config: OpenClawConfig;
@@ -49,7 +44,6 @@ export function registerTestPlugin(params: {
   );
 }
 
-/** Registers a virtual plugin record for tests that do not need a real package path. */
 export function registerVirtualTestPlugin(params: {
   registry: ReturnType<typeof createPluginRegistry>;
   config: OpenClawConfig;

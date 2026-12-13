@@ -1,4 +1,3 @@
-/** Appends normalized, unique environment-variable candidates to a keyed bucket. */
 export function appendUniqueEnvVarCandidates(
   target: Record<string, string[]>,
   ownerId: string,

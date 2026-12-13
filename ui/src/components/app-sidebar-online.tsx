@@ -52,7 +52,7 @@ export function AppSidebarOnline(props: { host: AppSidebarRenderHost }) {
           {t("presence.directoryFailed")}
         </button>
       )}
-      {/* The Users section opens on Activity, its overview, above the people. */}
+      {}
       <div class="sidebar-online__overview">
         {host.sidebarMenus.renderRoute("activity", host)}
         <Show when={openclawIdEnabled()}>
@@ -61,7 +61,7 @@ export function AppSidebarOnline(props: { host: AppSidebarRenderHost }) {
           </Loading>
         </Show>
       </div>
-      {/* The people below follow the filter: who is online, or every user. */}
+      {}
       <div class="sidebar-section-heading">
         <span class="sidebar-recent-sessions__label-text">
           {host.people.presenceFilter === "online"

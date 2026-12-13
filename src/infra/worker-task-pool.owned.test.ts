@@ -552,7 +552,6 @@ it.each(["receipts", "exit"] as const)(
     });
     expect(worker.listenerCount("exit")).toBe(listeners + 1);
     if (settlement === "exit") {
-      // Native exit still proves cleanup when the remaining receipts never arrive.
       await pool.close();
     } else {
       for (const receipt of receipts.slice(16)) {
@@ -688,7 +687,6 @@ it.each(["message", "error", "exit"] as const)(
     reply(worker, "failed", "invalid");
     await rejected;
     await retirementFailed.promise;
-    // Both the cached owner failure and the slot retirement rejection must have settled.
     await nextTurn();
     const emitLateEvent = {
       message: () => reply(worker, "failed", "late reply from the same task"),
@@ -700,7 +698,6 @@ it.each(["message", "error", "exit"] as const)(
     expectRetained();
     await expect(failed.result).rejects.toBe(primary);
     await expect(failed.close()).rejects.toBe(cleanup);
-    // Observing the failure permits an explicit retry, never a retry from a late event.
     emitLateEvent();
     await nextTurn();
     expectRetained();
@@ -747,7 +744,6 @@ it("observes each failed stop once before a global close retries an owned task",
     },
     onRetirementFailure(error) {
       if (error === firstStop) {
-        // Let automatic retirement finish caching its rejection before close observes it.
         setImmediate(() => automaticFailure.resolve());
       }
     },
@@ -828,7 +824,6 @@ it("joins native exit when global close reenters healthy task completion", async
   const closingTask = task.close();
   try {
     await closingTask;
-    // A healthy task is detached before its completion observer reenters pool.close().
     await nextTurn();
     expect(completions).toBe(1);
     expect(worker.terminate).toHaveBeenCalledOnce();

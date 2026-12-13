@@ -12,14 +12,11 @@ type PermissionMode = NonNullable<RunEmbeddedAgentParams["permissionMode"]> | nu
 type PermissionChangeAuthority = {
   authorized?: { mode: PermissionMode; fullAccessConsentSessionId?: string };
 };
-// Gateway dispatch and harness setup can load separate runtime chunks. Their
-// private authority registry must still recognize the exact same run owner.
 const permissionChangeAuthorities = resolveGlobalSingleton(
   Symbol.for("openclaw.embeddedRunPermissionChangeAuthorities"),
   () => new WeakMap<object, PermissionChangeAuthority>(),
 );
 
-/** Core dispatcher alone authorizes the synchronous handoff after its operator/owner checks. */
 export function withAuthorizedPermissionChange<T>(
   owner: object,
   mode: PermissionMode,
@@ -35,12 +32,10 @@ export function withAuthorizedPermissionChange<T>(
   try {
     return apply();
   } finally {
-    // Async work may retain an accepted request, never this authorization scope.
     authority.authorized = previous;
   }
 }
 
-/** Owns apply acknowledgements across replacement attempts within one admitted run. */
 export function createEmbeddedRunPermissionChanges(
   params: Pick<RunEmbeddedAgentParams, "execOverrides" | "permissionMode">,
 ) {
@@ -64,8 +59,6 @@ export function createEmbeddedRunPermissionChanges(
   const updatePermissionMode = (mode: PermissionMode, consentSessionId?: string) => {
     fullAccessConsentSessionId = consentSessionId;
     params.permissionMode = mode ?? undefined;
-    // Keep the existing shared exec object: plugin requirement clamps are
-    // observed by the outer run. Clearing a mode restores the pre-run policy.
     params.execOverrides ??= {};
     params.execOverrides.mode = mode
       ? resolveSessionPermissionExecMode({ mode })

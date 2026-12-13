@@ -23,7 +23,6 @@ describe("Responses stream observation", () => {
       },
       model,
     );
-    // Initialize diagnostics outside the per-update accounting window.
     await observed.next();
     let promises = 0;
     const hook = createHook({
@@ -43,7 +42,6 @@ describe("Responses stream observation", () => {
       }
       await pending;
     }
-    // One source promise plus one observation continuation for each read.
     expect(promises).toBe(20);
     await observed.return?.();
   });

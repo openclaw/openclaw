@@ -99,7 +99,16 @@ function configureDelegatedBrowserProvider(
   });
   return fixture;
 }
-async function invokeCreate(options: GatewayRequestHandlerOptions, retainRequestAuthority = false) {
+async function invokeCreate(
+  input: Omit<GatewayRequestHandlerOptions, "req" | "isWebchatConnect"> &
+    Partial<Pick<GatewayRequestHandlerOptions, "req" | "isWebchatConnect">>,
+  retainRequestAuthority = false,
+) {
+  const options: GatewayRequestHandlerOptions = {
+    req: { type: "req", id: "voice-create", method: "talk.client.create", params: input.params },
+    isWebchatConnect: () => false,
+    ...input,
+  };
   setRuntimeConfigSnapshot(options.context.getRuntimeConfig());
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const admission = await resolveSessionMutationAuthorizationAsync({

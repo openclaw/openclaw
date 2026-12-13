@@ -322,8 +322,6 @@ function resolveApprovalRouteNotice(params: {
   };
   const originAccountId = normalizeOptionalString(target.accountId);
   const deliveredAnyTarget = params.reports.some((report) => report.deliveredTargets.length > 0);
-  // Missing confirmation is not proof of non-delivery. Do not replay the prompt
-  // as a manual fallback, or claim an uncertain origin send went elsewhere.
   if (!deliveredAnyTarget && params.reports.some((report) => report.uncertainTargets?.length)) {
     return null;
   }
@@ -342,7 +340,6 @@ function resolveApprovalRouteNotice(params: {
           params.approvalKind === "plugin" ? "Control UI or terminal UI" : "Control UI";
         return `Approval required, but multiple channel accounts can handle this request. Open the ${surface} to approve it.`;
       }
-      // Only exec ids are long command ids; plugin ids can be short semantic ids.
       const commandId =
         params.approvalKind === "exec" && params.request.id.length > 8
           ? params.request.id.slice(0, 8)
@@ -359,8 +356,6 @@ function resolveApprovalRouteNotice(params: {
     }, true);
   }
 
-  // If any same-channel runtime already delivered into the origin chat, every
-  // other fallback delivery becomes supplemental and should not trigger a notice.
   const originDelivered = params.reports.some((report) => {
     if (originChannel && normalizeLowercaseStringOrEmpty(report.channel) !== originChannel) {
       return false;
@@ -413,7 +408,6 @@ function resolveApprovalRouteNotice(params: {
   );
 }
 
-/** Returns whether a native approval runtime is active for the requested channel/account scope. */
 export function hasActiveApprovalNativeRouteRuntime(params: {
   approvalKind: ChannelApprovalKind;
   channel?: string | null;
@@ -494,15 +488,12 @@ async function maybeFinalizeApprovalRouteNotice(
       idempotencyKey: `approval-route-notice:${approvalId}`,
     });
   } catch (error) {
-    // Best effort, but recorded: when native delivery reached no one, this notice
-    // carried the only /approve instructions.
     log.warn(
       `Approval route notice not delivered (approval ${approvalId}, channel ${notice.target.channel}): ${formatErrorMessage(error)}`,
     );
   }
 }
 
-/** Tracks native approval deliveries and sends origin-chat notices after all observed runtimes report. */
 export function createApprovalNativeRouteReporter(
   params: Omit<ApprovalRouteRuntimeRecord, "runtimeId">,
 ) {
@@ -653,7 +644,6 @@ export type ApprovalNativeRouteCoordinator = {
   close: () => void;
 };
 
-/** Reads native route activity from the owning Gateway coordinator, else the process default. */
 export function hasActiveNativeApprovalRoute(
   coordinator: ApprovalNativeRouteCoordinator | undefined,
   params: Parameters<typeof hasActiveApprovalNativeRouteRuntime>[0],
@@ -661,15 +651,12 @@ export function hasActiveNativeApprovalRoute(
   return coordinator?.hasActiveRuntime(params) ?? hasActiveApprovalNativeRouteRuntime(params);
 }
 
-/** Creates an instance-local route coordinator so Gateway runtimes cannot share account state. */
 export function createApprovalNativeRouteCoordinator(): ApprovalNativeRouteCoordinator {
   const state = createApprovalNativeRouteCoordinatorState();
   return {
     createReporter: (params) => createApprovalNativeRouteReporterForState(state, params),
     hasActiveRuntime: (params) => hasActiveApprovalNativeRouteRuntimeForState(state, params),
     close: () => {
-      // Closing retires this Gateway-owned coordinator permanently. Delayed channel
-      // startup must not repopulate routes belonging to the retired instance.
       state.closed = true;
       for (const approvalId of Array.from(state.pendingNotices.keys())) {
         clearApprovalRouteEntry(state.pendingNotices, approvalId);

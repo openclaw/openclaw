@@ -11,7 +11,6 @@ if (!stateDir) {
 }
 const control = path.join(path.dirname(path.resolve(stateDir)), "gateway-fixture-control");
 fs.mkdirSync(control, { recursive: true, mode: 0o700 });
-// HOME/state selectors do not isolate default custody stores outside the state family.
 registerSealedRuntime({ json5, resolveSecureTempRoot: () => control });
 const port = Number.parseInt(process.env.OPENCLAW_GATEWAY_PORT ?? "0", 10);
 const token = process.env.OPENCLAW_TEST_GATEWAY_TOKEN ?? "";
@@ -69,7 +68,6 @@ startup = (async () => {
       }
       const original = coreGatewayHandlers[method]!;
       coreGatewayHandlers[method] = async (options) => {
-        // Test evidence only: persist before the real response, without cross-pipe ordering guesses.
         fs.appendFileSync(requestLog, JSON.stringify({ method, params: options.params }) + "\n");
         return await original(options);
       };

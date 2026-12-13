@@ -39,6 +39,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            /scripts/github/barnacle-auto-response.mjs
+            /scripts/github/barnacle-state.mjs
+            /scripts/github/real-behavior-proof-policy.mjs
+            /scripts/lib/bounded-response.mjs
+            /scripts/lib/regexp.mjs
+            /scripts/lib/timeout-error.mjs
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
         id: app-token

@@ -109,7 +109,6 @@ suite.define(() => {
           await rename.waitFor();
         };
         const closeMenu = async () => {
-          // Roster updates can move keyboard focus; an outside click dismisses the whole menu.
           await page.locator("#control-ui-main").click({ position: { x: 40, y: 20 } });
           await expect.poll(() => page.getByRole("menu").count()).toBe(0);
         };
@@ -143,7 +142,6 @@ suite.define(() => {
           await reopen();
           await support.openSessionMenuSubmenu(page, "Advanced");
           await support.openSessionMenuSubmenu(page, "Icon & color");
-          // Reopening reads the acknowledged session metadata, not picker-local state.
           await expect.poll(() => red.getAttribute("aria-pressed")).toBe("true");
           await expect.poll(() => rocket.getAttribute("aria-pressed")).toBe("true");
           await support.captureUiProof(suite, page, `${surface}-after.png`);
@@ -302,7 +300,6 @@ suite.define(() => {
           await archivedRow.waitFor({ state: "detached" });
           await navigate(own.key);
           await ui.expectText(ownRow, "Organized workspace");
-          // The committed archive cleared the personal pin; Unarchive does not restore it.
           await ui.expectCount(
             page.locator(`[data-session-section="pinned"] [data-session-key="${own.key}"]`),
             0,
@@ -316,7 +313,6 @@ suite.define(() => {
           await page.keyboard.press("Escape");
           await ownRow.hover();
           const pin = ui.button(ownRow, "Pin session");
-          // Personal navigation remains available without shared-session mutation authority.
           expect(await pin.isDisabled()).toBe(false);
           await pin.click();
           await ui.button(ownRow, "Unpin session").waitFor();
@@ -348,7 +344,6 @@ suite.define(() => {
           "sessions.groups.create",
           "sessions.groups.put",
           "sessions.assignOwner",
-          // Narrow session scopes retain pins locally, without broader profile/config writes.
           "users.prefs.set",
           "config.patch",
           ...(!canOrganize ? ["chat.send"] : []),

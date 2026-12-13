@@ -24,7 +24,6 @@ import {
 
 const log = createSubsystemLogger("node/worker");
 
-/** Forward messages without changing their opcode or reading ahead of a blocked peer. */
 function forward(from: WebSocket, to: WebSocket) {
   let pending = 0;
   from.on("message", (data, binary) => {
@@ -104,14 +103,12 @@ function connectNodeWorkerGatewayUpstream(
     });
     previous = now;
   };
-  // ws supplies a direct dialer by default. Select the host agent, not a worker-side proxy policy.
   const request = {
     ...options,
     autoPong: false,
     maxPayload: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
     agent: url.startsWith("wss:") ? https.globalAgent : http.globalAgent,
     signal: AbortSignal.timeout(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS),
-    // Node omits the peer certificate on resumed TLS sessions; pins need the certificate.
     ...(endpoint.tlsFingerprint ? { session: Buffer.alloc(0) } : {}),
     finishRequest: (req: http.ClientRequest, websocket: WebSocket) => {
       req.once("socket", (socket) => {
@@ -137,7 +134,6 @@ function connectNodeWorkerGatewayUpstream(
     });
     remote.once("open", () => {
       recordPhase("upstream-open");
-      // Preserve any first frame until the worker's local handshake has an owner.
       remote.pause();
       resolve();
     });
@@ -148,7 +144,6 @@ function connectNodeWorkerGatewayUpstream(
 
 type NodeWorkerGatewayUpstream = ReturnType<typeof connectNodeWorkerGatewayUpstream>;
 
-/** Owns unauthenticated dials until a launch takes them or workspace retention releases them. */
 export class NodeWorkerGatewayUpstreams {
   private readonly pending = new Map<
     string,
@@ -249,7 +244,6 @@ export async function openNodeWorkerGatewayProxy(
     });
     return next;
   };
-  // The upgrade carries no worker identity. Authentication stays in the worker's hello frame.
   let prepared: NodeWorkerGatewayUpstream | undefined;
   server.on("connection", (socket) => {
     peers.add(socket);
@@ -270,7 +264,6 @@ export async function openNodeWorkerGatewayProxy(
       }
       if (error instanceof GatewayWebSocketTlsPinError) {
         pinError = error;
-        // Released workers recognize this as terminal. The node retains the certificate diagnosis.
         wss.handleUpgrade(req, socket, head, (local) => {
           local.on("error", () => local.terminate());
           local.close(1008, "invalid-handshake");
@@ -293,7 +286,6 @@ export async function openNodeWorkerGatewayProxy(
           phase: "upstream-adopted",
           atMs: Date.now(),
         });
-        // ws now owns both handshakes, including the parser's buffered first frame.
         socket.off("end", cancel);
         socket.off("close", cancel);
         forward(local, remote);

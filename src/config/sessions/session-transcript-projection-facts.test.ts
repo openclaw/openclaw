@@ -341,7 +341,6 @@ it("rejects stale hot and cold receipts after archive-marker writes and restore"
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const f = fixture();
     const hot = f.receipt();
-    // The cold-storage writer owns this scoped marker effect; codec/file custody is tested there.
     const writeMarker = (write: () => void) =>
       f.write(() =>
         withSqliteDatabaseWriteScope(
@@ -439,7 +438,6 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
   "loads only the settled accounting suffix through native SQLite (%s)",
   async (storage) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      // An escaped surrogate is supported identity storage, not a compressed payload.
       const { events, trailing } = accountingEvents(
         512,
         storage === "escaped Unicode" ? "\ud800" : "",
@@ -482,7 +480,6 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
             );
             expect(result).toEqual(expected);
             expect(decompressions).toHaveBeenCalledTimes(expectedDecompressions);
-            // Only required bodies cross the JSON hydration boundary, including identity rows.
             expect(parses.mock.calls.filter(([text]) => text.includes('"content":'))).toHaveLength(
               3,
             );
@@ -492,7 +489,6 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
             expect(navigationQueries).toHaveLength(1);
             const navigation = db.prepare(navigationQueries[0]!.sql).all();
             expect(navigation).toHaveLength(512);
-            // The native result itself must stay compact, not just discard bodies after parsing.
             if (storage !== "escaped Unicode") {
               expect(
                 navigation.every((row) => Buffer.byteLength(String(row.navigation)) < 256),
@@ -513,7 +509,6 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
               );
               expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
             }
-            // Observe native payload expression evaluation, including work hidden by a sorter.
             db.exec(`CREATE TEMP VIEW transcript_events AS
             SELECT event.session_id, event.seq, event.event_json, event.navigation_json,
               event.event_utf8_bytes,
@@ -614,7 +609,6 @@ it.each([
       const f = fixture([events[0]!]);
       const db = requireNativeSqliteDatabase(f.database.db);
       f.write(() => {
-        // Import writes preserve raw duplicate ids instead of applying append idempotency.
         const insert = createTranscriptEventInserter(db, f.scope.sessionId);
         for (let seq = 1; seq < events.length; seq += 1) {
           insert({ seq, eventJson: JSON.stringify(events[seq]), createdAt: 1 });
@@ -624,7 +618,6 @@ it.each([
       });
       expect(
         readProjection(f.database, f.scope, (projection) => {
-          // Older flat projections retain raw controls; accounting must select before stopping.
           db.exec(`CREATE TEMP VIEW session_transcript_active_events AS
           SELECT session_id, seq AS active_position, seq AS event_seq,
             NULL AS message_position, 1 AS context_eligible
@@ -664,7 +657,6 @@ it.each(["older-body", "required-body", "navigation", "older-nul", "required-nul
       const corruptIdentity = JSON.stringify(events[corruptSeq]).replaceAll("'", "''");
       expect(
         readProjection(f.database, f.scope, (projection) => {
-          // Connection-local corruption leaves the canonical writer and navigation facts intact.
           db.exec(`CREATE TEMP VIEW transcript_events AS
             SELECT event.session_id, event.seq,
               CASE WHEN event.seq = ${corruptSeq} AND ${literalNul ? 1 : 0}
@@ -810,7 +802,6 @@ it("matches compact accounting to the native snapshot while a writer advances", 
         expect(current.contextStatsVersion?.updatedAt).not.toBe(
           actor.hot.transcript.version.updatedAt,
         );
-        // A live token cannot certify a newer receipt against this already-pinned snapshot.
         expect(read(receipt)).toMatchObject({ kind: "value", value: { byteSize: beforeBytes } });
       });
       const observed = trackSqliteStatementExecutions(f.database.db, ["aggregate"], (sql) =>
@@ -875,7 +866,6 @@ it("keeps stored header bytes, event limits and admitted-turn fences in the cove
 
 it("charges conversation, not the saved system-prompt checkpoint, as active transcript bytes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    // A large tool surface made the checkpoint most of the measured size.
     const checkpoint = {
       type: "custom",
       id: "sp",
@@ -894,11 +884,8 @@ it("charges conversation, not the saved system-prompt checkpoint, as active tran
       readProjection(f.database, f.scope, (projection) =>
         readSessionTranscriptAccountingFromProjection(projection, options),
       );
-    // SQLite counter.
     expect(accounting()).toEqual(expected);
-    // Actor counter seeded at hydration.
     expect(withReceipt(f.receipt(), accounting)).toEqual(expected);
-    // Actor counter advanced by an append: a new checkpoint after compaction adds nothing.
     const state = f.hydrate();
     f.write(() =>
       withActorTransaction(f.database, state, () =>
@@ -937,7 +924,6 @@ it("omits the same superseded prompt checkpoints with and without actor facts", 
       withActorTransaction(f.database, actor, () => readBoundedContext(f.scope, limits)),
     );
 
-    // Restart markers stay: they retire earlier prompt overrides.
     expect(withFacts.events).toEqual([user, restart, answer, newest]);
     expect(readBoundedContext(f.scope, limits).events).toEqual(withFacts.events);
   });

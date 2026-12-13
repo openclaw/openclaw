@@ -124,7 +124,6 @@ export async function runQaFlowSuiteStandard(
               return params?.mutateConfig ? params.mutateConfig(patchedConfig) : patchedConfig;
             }
           : undefined,
-      // The gateway owns forced runtime, sandbox args, staged mock models, and provider keys.
       runtimeEnvPatch: mergeQaRuntimeEnvPatches(
         transport.createRuntimeEnvPatch?.(),
         buildQaGatewayHeapCheckpointRuntimeEnvPatch(),
@@ -151,8 +150,6 @@ export async function runQaFlowSuiteStandard(
         (activeGateway.runtimeEnv?.OPENCLAW_QA_FORCE_RUNTIME === "codex" ? "codex" : "openclaw"),
       runtimeSelection: params?.runtimeSelection,
       outputDir,
-      // YAML scenarios should see the full staged gateway config, not just
-      // the transport fragment. Routing/session/plugin assertions depend on it.
       cfg: activeGateway.cfg,
       transport,
       repoRoot,
@@ -163,15 +160,10 @@ export async function runQaFlowSuiteStandard(
     };
     env = activeEnv;
 
-    // Lifecycle scenarios deliberately start a blocked channel. Waiting for
-    // connected-channel readiness here would prevent those scenarios from running.
     if (!gatewayRuntimeOptions?.allowUnhealthyStartup) {
       const transportReadyTimeoutMs = resolveQaSuiteTransportReadyTimeoutMs(
         params?.transportReadyTimeoutMs,
       );
-      // The gateway child already waits for /readyz before returning, but the
-      // selected transport can still be finishing account startup. Pay that
-      // readiness cost once here so the first scenario does not race bootstrap.
       await waitForTransportReady(activeEnv, transportReadyTimeoutMs).catch(async () => {
         await waitForGatewayHealthy(activeEnv, transportReadyTimeoutMs);
         await waitForTransportReady(activeEnv, transportReadyTimeoutMs);
@@ -239,8 +231,6 @@ export async function runQaFlowSuiteStandard(
           { diagnostic: true, env: activeEnv, selectedId },
         );
       const runObservedScenario = async () => {
-        // Retry backoff and unsuccessful attempts are not part of the final
-        // runtime turn, and they must not be relabeled as gateway bootstrap.
         scenarioExecutionStartedAt = new Date();
         const id = recording.invocation.begin(index, previousAttempt);
         if (params?.roundTripProbe?.scenarioId === scenario.id) {
@@ -283,8 +273,6 @@ export async function runQaFlowSuiteStandard(
           selectedId: previousAttempt !== null && result.status !== "pass" ? previousAttempt : id,
         });
         previousAttempt = id;
-        // Flake retry follows this attempt, not a retained failure from an
-        // earlier invocation. Reporting still uses the owner's selected result.
         return { ...result, evidenceOccurrenceId: id };
       };
       const scenarioRetryCount =
@@ -293,8 +281,6 @@ export async function runQaFlowSuiteStandard(
         params?.captureRuntimeParityCell || scenarioRetryCount === 0
           ? await runObservedScenario()
           : await runQaScenarioWithFlakeRetry(runObservedScenario, () => {
-              // Both attempts share append-only Gateway logs. Retain the failed
-              // attempt through final cleanup even when its retry passes.
               preserveGatewayRuntimeDir = path.join(outputDir, "artifacts", "gateway-runtime");
               writeQaSuiteProgress(
                 progressEnabled,

@@ -196,7 +196,6 @@ function expectCollectAdvertised(tool: { parameters: unknown }, advertised: bool
 }
 
 describe("Code Mode Access", () => {
-  // Positive Access proof lives in subagent-spawn.production-boundary.test.ts, through final I/O.
   it("rejects invalid Access before creating a child", async () => {
     const harness = createSwarmHarness();
     const result = await runSwarmCode(
@@ -422,8 +421,6 @@ describe("Code Mode swarm host bridge", () => {
         };
         applyCodeModeCatalog(catalogParams);
         const baselineEntries = harness.catalogRef.current!.entries;
-        // The collector definition follows the offered reader, so an execution-denied
-        // reader keeps it stable; raw collection is refused by the spawn guard below.
         const assertCollectorOffered = (offered = true) =>
           expectCollectAdvertised(harness.spawnTool, offered);
         assertCollectorOffered();
@@ -448,7 +445,6 @@ describe("Code Mode swarm host bridge", () => {
         ...restoredCollector,
         structured: { answer: "restored" },
       });
-      // Only a missing reader hides the fields; an offered reader keeps them stable.
       const advertised = reader === "execution-denied";
       expectCollectAdvertised(harness.spawnTool, advertised);
       const result = await runSwarmCode(

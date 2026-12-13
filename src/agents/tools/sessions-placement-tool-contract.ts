@@ -1,10 +1,18 @@
+import { Type, type Static } from "typebox";
+import { PlacedSessionsSendSchema as WorkerSendFields } from "../../../packages/gateway-protocol/src/schema/worker-session-tools.js";
 import { SESSIONS_SEND_RESULT_GUIDANCE } from "../tool-description-presets.js";
+import { SessionsSendToolSchema } from "./sessions-send-tool.schema.js";
+
 export {
   PlacedSessionsSpawnSchema,
-  PlacedSessionsSendSchema,
   type PlacedSessionsSpawnArguments,
-  type PlacedSessionsSendArguments,
 } from "../../../packages/gateway-protocol/src/schema/worker-session-tools.js";
+
+export const PlacedSessionsSendSchema = Type.Object(
+  { ...WorkerSendFields.properties, description: SessionsSendToolSchema.properties.description },
+  { additionalProperties: false },
+);
+export type PlacedSessionsSendArguments = Static<typeof PlacedSessionsSendSchema>;
 
 export const PLACED_SESSIONS_SPAWN_DESCRIPTION =
   "Spawn a visible cloud child session in a fresh managed worktree. The child inherits the current cloud placement profile and attenuated tool policy. The whole brief (objective, output, write scope, verification) goes in task; label is for UI. Use for delegated child work, not independent session creation. Follow the receipt's accepted completion mode and synthesize child outputs. Never loop-poll subagents list or sessions_list; check status only on demand, debug, or intervention.";

@@ -35,18 +35,15 @@ export type UpdateDoctorInput = Omit<UpdatePostCoreInput, "opts"> & {
   postCoreSchemaRepair?: true;
   databaseGenerations?: UpdateDatabaseGenerations;
   databasePluginOwners?: import("../../infra/database-engine/port-descriptor.js").DatabasePortPluginOwners;
-  /** Parent Doctor phase deadline for nested managed-service inspection. */
   serviceInspectionDeadlineAtMs?: number;
 };
 
-/** Rollback bookkeeping only; the delegated executor remains the authority. */
 export type UpdatePluginCohortSettlementInput = {
   executor: UpdateCommandChildGrant;
   runId: string;
   transactionId: string;
 };
 
-/** Correlation only; the post-ready worker acquires its own native executor. */
 export type UpdatePluginCohortCommitInput = {
   runId: string;
   transactionId: string;
@@ -87,7 +84,6 @@ export type MigratedUpdateFinalizationInput = Partial<UpdateTimeoutHandoff> & {
 export type MigratedUpdateFinalizationResult = {
   result: UpdateRunResult;
   exitCode: number;
-  /** Missing on older workers; only explicit false permits pre-start database restoration. */
   candidateStartAttempted?: boolean;
   executorDelegation?: "pid-start-v1";
 } & (
