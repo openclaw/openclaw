@@ -393,6 +393,9 @@ try {
                   CODEX_ACCESS_TOKEN: undefined,
                 },
                 config: {
+                  ...(process.env.HTTPS_PROXY
+                    ? { proxy: { proxyUrl: process.env.HTTPS_PROXY } }
+                    : {}),
                   gateway: { controlUi: { enabled: true } },
                   cron: { enabled: false },
                   browser: { enabled: false },
