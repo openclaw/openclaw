@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { openPrivateNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
   normalizeLegacyOpenAICodexTranscriptMetadata,
@@ -30,7 +30,7 @@ export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImport
   try {
     const filename = path.join(directory, "transcripts.sqlite");
     fs.closeSync(fs.openSync(filename, "wx", 0o600));
-    database = openNodeSqliteDatabase(filename);
+    database = openPrivateNodeSqliteDatabase(filename);
     // The spool is discarded even on failure. Keep SQLite's page cache and temporary
     // work on disk; transcript bytes must not move from a JS array to a native heap.
     database.exec(`

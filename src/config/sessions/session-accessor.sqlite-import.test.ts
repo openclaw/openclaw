@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createTranscriptEventReader } from "../../infra/session-sqlite-migration-readers.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "../../infra/sqlite-database-admission.js";
 import * as sqliteDirectories from "../../infra/sqlite-private-directory.js";
 import {
   openOpenClawAgentDatabase,
@@ -123,6 +124,7 @@ it("leaves canonical rows unchanged and removes private staging after append fai
     const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
     const tables = ["transcript_events", "session_nodes"];
     const before = snapshot(database.db, ...tables);
+    const descriptors = new Set(captureSqliteDatabaseDescriptorCustodyLocations());
     const stages = observeStages();
     database.db.exec(`
           CREATE TRIGGER fail_second_import BEFORE INSERT ON transcript_events
@@ -155,6 +157,7 @@ it("leaves canonical rows unchanged and removes private staging after append fai
     expect(database.db.isTransaction).toBe(false);
     expect(snapshot(database.db, ...tables)).toEqual(before);
     expect(stages().every((dir) => !fs.existsSync(dir))).toBe(true);
+    expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
   });
 });
 
@@ -241,6 +244,7 @@ it("deduplicates existing and incoming bytes and identities, preserves aliases, 
     const stages = observeStages();
     await importEvents(params, [first]);
     const db = openOpenClawAgentDatabase({ agentId: "main", env: state.env }).db;
+    const descriptors = new Set(captureSqliteDatabaseDescriptorCustodyLocations());
     db.prepare("UPDATE session_windows SET created_at = 7 WHERE session_id = ?").run(
       params.entry.sessionId,
     );
@@ -275,6 +279,7 @@ it("deduplicates existing and incoming bytes and identities, preserves aliases, 
       generation,
     );
     expect(stages().map((dir) => fs.existsSync(dir))).toEqual([false, false, false]);
+    expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
   });
 });
 
