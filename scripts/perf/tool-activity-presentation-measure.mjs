@@ -1,11 +1,3 @@
-/**
- * node --expose-gc scripts/perf/tool-activity-presentation-measure.mjs BASE_ROOT HEAD_ROOT
- * Exact source owners, synthetic live lifecycle bookkeeping and event sink. No SQL,
- * filesystem or Gateway claim: session/workspace scale is outside this owner.
- * Five counterbalanced A/A and A/B pairs; timing and collected-inclusive allocation
- * passes are separate. Acceptance: unchanged deltas, zero unrelated reads, linear
- * turn work, lower CPU/allocation at 100/500/1000 calls without a worse max segment.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -113,7 +105,6 @@ function turn(owner, count) {
         owner.finalizeToolActivity(ctx);
       }
     });
-  // Multiple completed wrappers with late parallel children, as with yielded Code Mode.
   for (let index = 0; index < count; index++) {
     start(`call-${index}`, index % 20 ? `call-${index - (index % 20)}` : undefined);
   }

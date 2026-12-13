@@ -1,20 +1,3 @@
-/**
- * Lifecycle finish request/reply encoding at the existing owner boundary.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-finish-measure.ts
- * Repeat with --allocation for a separate sampled-allocation pass.
- *
- * A temporary SQLite planning backend and the production upsert builder prepare a
- * compound removal/upsert replacing a ~48 KiB saved prompt with 40 skills. Baseline echoes
- * the builder result through finish; candidate retains that array on the host.
- * Five counterbalanced passes perform 5,000 operations per arm. Request encoding
- * and reply decoding/reconstruction measure main-thread work; request decoding and
- * reply encoding measure worker work separately. Allocation is sampled JS heap;
- * native V8 serializer buffers are reported separately as wire bytes. SQL, queueing, admission, commits,
- * and Gateway latency are excluded. No full-Gateway performance claim is implied.
- * Acceptance: identical result values, fewer request/reply bytes, lower main-thread
- * CPU/allocation without moving encoding cost to the worker. Preserve every CAS
- * preimage in the subsequent commit, which is outside this planning-only change.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

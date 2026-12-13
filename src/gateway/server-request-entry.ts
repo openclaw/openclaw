@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_RESTART_UNAVAILABLE_REASON } from "../../packages/gateway-protocol/src/restart-unavailable.js";
+import { isInsideGatewayShutdownCleanupChain } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 
@@ -42,7 +43,13 @@ export class GatewayRequestEntryLifetime {
   enter(options: RequestEntryOptions): GatewayRequestEntry {
     let released = false;
     const assertOpen = () => {
-      if (released || this.sealed || (this.signal.aborted && !isPendingNodeCompletion(options))) {
+      if (
+        released ||
+        this.sealed ||
+        (this.signal.aborted &&
+          !isPendingNodeCompletion(options) &&
+          !isInsideGatewayShutdownCleanupChain())
+      ) {
         throw new GatewayClientRequestError({
           code: ErrorCodes.UNAVAILABLE,
           message: "Gateway request entry is closed",

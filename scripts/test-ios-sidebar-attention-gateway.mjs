@@ -1,8 +1,3 @@
-// Synthetic loopback Gateway for SidebarAttentionUITests. No provider or command execution.
-// Run: node scripts/test-ios-sidebar-attention-gateway.mjs
-// Forward these settings through xcodebuild's TEST_RUNNER_ environment prefix:
-// OPENCLAW_IOS_ATTENTION_FIXTURE_URL=http://127.0.0.1:19877
-// OPENCLAW_IOS_LIVE_SETUP_CODE={"url":"ws://127.0.0.1:19877","token":"synthetic-attention-token"}
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
@@ -234,13 +229,12 @@ function settleApprovals(status, id) {
     });
   }
 }
-// A separate WebSocket client decides the same item through the RPC used by the phone.
 async function denyFromPeer(id) {
   const peer = new WebSocket(`ws://127.0.0.1:${port}`);
   try {
     const frame = async () =>
       JSON.parse(String((await once(peer, "message", { signal: AbortSignal.timeout(5000) }))[0]));
-    await frame(); // connect.challenge
+    await frame();
     for (const { method, params } of [
       { method: "connect", params: { role: "operator" } },
       { method: "approval.resolve", params: { id, kind: "system-agent", decision: "deny" } },
@@ -294,7 +288,6 @@ async function handleRequest(req, res) {
       for (const ws of wss.clients) {
         ws.close(1001, "Test account changed");
       }
-      // Do not let the UI test pass during the disconnected interval.
       try {
         await rediscovered;
       } catch {

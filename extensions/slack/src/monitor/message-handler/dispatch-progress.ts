@@ -359,7 +359,7 @@ export function createSlackProgressRuntime(runtimeParams: {
       return false;
     }
     const { sent } = await nativeStream.send();
-    if (delivery.streamSession && useStreamRollover && !livenessTick) {
+    if (delivery.streamSession && !nativeUpdatesStopped && !livenessTick) {
       livenessTick = setInterval(() => {
         const session = delivery.streamSession;
         if (session && !session.stopped && !nativeStreamOrder.inTask) {
