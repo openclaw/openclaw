@@ -13,6 +13,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import { publishGitRelease } from "../infra/git-release.js";
 import { packageReleaseLinkTarget } from "../infra/package-release-slot.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
@@ -734,6 +735,26 @@ describe("preparing the selected Git release", () => {
     ).toContain("openclaw-launcher");
   });
 
+  it("cancels a historical deferred Git update on the canonical link", async () => {
+    const { prefix, git, updater, serving, servingSha, slot, checkout } = await selectedRelease();
+    const releaseRoot = path.join(prefix, "releases/deferred/openclaw");
+    await fs.mkdir(path.dirname(releaseRoot));
+    await git("worktree", "move", updater, releaseRoot);
+    await publishGitRelease({ prefix, releaseRoot, trial: true, pending: true });
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const result = await prepareUpdate({
+      runId,
+      runningRoot: checkout,
+      runningVersion: targetVersion,
+      channel: "dev",
+      sha: servingSha,
+      node,
+    });
+    expect(result).toMatchObject({ status: "current" });
+    expect(await readTrial()).toBeNull();
+    expect(await fs.realpath(slot)).toBe(serving);
+  });
+
   const servingScenarios = [
     "serving",
     "updater",
@@ -908,6 +929,9 @@ describe("preparing the selected Git release", () => {
         expect((await exec(node, [entry, "update", "status"])).stdout.trim()).toBe(
           "rebuilt-release",
         );
+        expect(
+          (await exec(node, [entry, "update", "--sha", fixture.targetSha])).stdout.trim(),
+        ).toBe("source-checkout");
         return;
       }
       if (scenario === "keep") {
