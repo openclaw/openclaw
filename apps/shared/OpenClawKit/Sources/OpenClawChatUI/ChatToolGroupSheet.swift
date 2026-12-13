@@ -207,7 +207,11 @@ struct ChatToolGroupSheet: View {
     private var steps: [Step] {
         func tool(_ item: ChatToolActivityItem, id: String) -> Step {
             let chat = item.addressedSessionKey.flatMap { self.chatModel?.addressedChatName(for: $0) }
-            return .tool(id, ToolSheetStep(item: item, chatName: chat))
+            let childStatus = item.sessionLaunch?.childKey.flatMap { self.chatModel?.activityChildren.rows[$0] }
+                .map { ChatActivityChildFacts.stateName(ChatActivityChild.state(of: $0)) }
+            let startedAt = item.isPending ? self.liveTools.first { $0.id == item.id && !$0.isComplete }?
+                .startedAt : nil
+            return .tool(id, ToolSheetStep(item: item, chatName: chat, childStatus: childStatus, startedAt: startedAt))
         }
         guard case let .work(work) = self.selection else {
             let items: [ChatToolActivityItem] = switch self.selection {
@@ -255,11 +259,16 @@ struct ChatToolGroupSheet: View {
                     ScrollViewReader { proxy in
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0) {
-                                ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-                                    self.row(step, first: index == 0, last: index == steps.count - 1).id(step.id)
+                                ForEach(steps) { step in
+                                    self.row(step)
+                                        .overlay(alignment: .bottom) {
+                                            if step.id != steps.last?.id { Divider().padding(.leading, 56) }
+                                        }
+                                        .id(step.id)
                                 }
                             }
-                            .padding(.horizontal, 20)
+                            .chatSectionSurface()
+                            .padding(.horizontal, 16)
                             .padding(.vertical, 8)
                         }
                         .onScrollPhaseChange { previous, current, context in
@@ -288,8 +297,7 @@ struct ChatToolGroupSheet: View {
                             }
                         }
                     }
-                    .navigationTitle(Text(verbatim: self.title))
-                    .navigationBarTitleDisplayMode(.inline)
+                    .toolSheetHeader(String(localized: "Activity")) { Text(verbatim: self.summary(count: steps.count)) }
                     .toolbar { OpenClawSheetCloseItem(identifier: "chat-tool-sheet-close") { self.dismiss() } }
                     .navigationDestination(for: String.self) { id in
                         if let step = steps.first(where: { $0.id == id }), case let .tool(_, tool) = step {
@@ -308,93 +316,83 @@ struct ChatToolGroupSheet: View {
         .accessibilityIdentifier("chat-tool-sheet")
     }
 
-    private var title: String {
-        switch self.selection {
-        case let .work(work): ChatCompletedWorkSummary.label(work: work, liveTools: self.liveTools)
-        case .run, .calls: String(localized: "Tool details")
-        }
+    private func summary(count: Int) -> String {
+        let countLabel = count == 1 ? String(localized: "1 step") :
+            String(format: String(localized: "%lld steps"), Int64(count))
+        guard case let .work(work) = self.selection,
+              let duration = work.durationMilliseconds.flatMap(ChatWorkingDurationFormatter.completed(milliseconds:))
+        else { return countLabel }
+        return "\(countLabel) · \(duration)"
     }
 
     @ViewBuilder
-    private func row(_ step: Step, first: Bool, last: Bool) -> some View {
+    private func row(_ step: Step) -> some View {
         switch step {
         case let .tool(id, tool):
-            if tool.hasDetail {
-                NavigationLink(value: id) { self.toolRow(tool, first: first, last: last) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat-tool-step-\(tool.item.id)")
-            } else {
-                self.toolRow(tool, first: first, last: last)
-                    .accessibilityElement(children: .combine)
+            Group {
+                if let key = tool.childKey {
+                    Button { self.openChat(key) } label: { self.toolRow(tool) }
+                        .accessibilityHint("Opens the child’s chat")
+                } else {
+                    NavigationLink(value: id) { self.toolRow(tool) }
+                }
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat-tool-step-\(tool.item.id)")
         case let .note(_, text):
-            HStack(alignment: .center, spacing: 12) {
-                self.marker(symbol: "text.bubble", first: first, last: last)
+            HStack(spacing: 12) {
+                self.marker(symbol: "text.bubble")
                 Text(verbatim: text)
-                    .font(OpenClawChatTypography.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(OpenClawChatTypography.settingsBody)
                     .textSelection(.enabled)
-                    .padding(.vertical, 12)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minHeight: 52)
         }
     }
 
-    private func toolRow(_ step: ToolSheetStep, first: Bool, last: Bool) -> some View {
+    private func toolRow(_ step: ToolSheetStep) -> some View {
         HStack(spacing: 12) {
-            self.marker(symbol: step.symbol, first: first, last: last)
-            VStack(alignment: .leading, spacing: 3) {
+            self.marker(symbol: step.symbol)
+            VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: step.title)
-                    .font(OpenClawChatTypography.settingsBody)
+                    .font(step.item.commandPreview == nil ? OpenClawChatTypography.settingsBody :
+                        OpenClawChatTypography.mono(size: 16, relativeTo: .body))
+                    .accessibilityLabel(Text(verbatim: step.item.stepTitle(chatName: step.chatName)))
                     .lineLimit(1)
-                    .truncationMode(.tail)
-                if let subtitle = step.subtitle {
-                    Text(verbatim: subtitle)
-                        .font(OpenClawChatTypography.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-            Spacer(minLength: 0)
-            if step.item.isError {
-                Text(step.item.statusTitle)
-                    .font(OpenClawChatTypography.caption)
+                    .chatTextShimmer(step.item.isPending)
+                ToolSheetStatus(step: step, tintsFailure: true)
+                    .font(OpenClawChatTypography.settingsSubhead)
                     .foregroundStyle(.secondary)
-                    .fixedSize()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.forward")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
-        .frame(minHeight: 54)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 52)
         .contentShape(Rectangle())
     }
 
-    private func marker(symbol: String, first: Bool, last: Bool) -> some View {
-        ZStack {
-            GeometryReader { geometry in
-                let mid = geometry.size.height / 2
-                Path { line in
-                    if !first {
-                        line.move(to: CGPoint(x: 12, y: 0))
-                        line.addLine(to: CGPoint(x: 12, y: max(0, mid - 14)))
-                    }
-                    if !last {
-                        line.move(to: CGPoint(x: 12, y: mid + 14))
-                        line.addLine(to: CGPoint(x: 12, y: geometry.size.height))
-                    }
-                }
-                .stroke(.quaternary, lineWidth: 1)
-            }
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(.secondary)
-        }
-        .frame(width: 24)
-        .accessibilityHidden(true)
+    private func marker(symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 20))
+            .foregroundStyle(.secondary)
+            .frame(width: 28)
+            .accessibilityHidden(true)
     }
 }
 
 private struct ToolSheetStep {
     let item: ChatToolActivityItem
     let chatName: String?
+    let childStatus: String?
+    let startedAt: Double?
+
     private var call: (name: String?, args: AnyCodable?) {
         ToolDisplayRegistry.displayCall(name: self.item.name, args: self.item.arguments)
     }
@@ -412,22 +410,42 @@ private struct ToolSheetStep {
     }
 
     var title: String {
-        self.item.stepTitle(chatName: self.chatName)
+        self.item.commandPreview ?? self.item.sessionLaunch?.label ?? self.item.stepTitle(chatName: self.chatName)
     }
 
     var toolName: String {
         self.isCommand ? String(localized: "Command") : self.display.title
     }
 
-    var subtitle: String? {
-        if self.item.commandPreview != nil { return nil }
-        if self.item.addressedSessionKey != nil {
-            return self.item.namesChatInTitle ? nil : self.chatName ?? self.item.callLabel
+    var childKey: String? {
+        guard let launch = self.item.sessionLaunch, launch.phase == .succeeded else { return nil }
+        return launch.childKey
+    }
+
+    private var recordedDetails: [String: AnyCodable]? {
+        (self.item.details ?? self.item.outcomeDetails)?.dictionaryValue
+    }
+
+    var status: String {
+        if let launch = self.item.sessionLaunch {
+            let kind = launch.kind == .subagent ? String(localized: "Subagent") : String(localized: "Child chat")
+            return "\(kind) · \(self.childStatus ?? launch.verb)"
         }
-        // The title already says the action. Bridge selectors belong in Input, not the timeline.
-        let display = self.display
-        if display.name.lowercased() == "toolsearch", display.detail?.hasPrefix("select:") == true { return nil }
-        return display.detail
+        if self.recordedDetails?["timedOut"]?.boolValue == true { return String(localized: "Timed out") }
+        if self.item.isError, let code = self.item.exitCode, code != 0 {
+            return String(format: String(localized: "Exit %lld"), Int64(code))
+        }
+        return switch self.item.displayState {
+        case .running: String(localized: "Running")
+        case .finished: String(localized: "Done")
+        default: String(localized: self.item.statusTitle)
+        }
+    }
+
+    func duration(now: Date) -> String? {
+        let milliseconds = self.startedAt.map { now.timeIntervalSince1970 * 1000 - $0 }
+            ?? self.recordedDetails?["durationMs"]?.doubleValue
+        return milliseconds.flatMap(ChatWorkingDurationFormatter.completed(milliseconds:))
     }
 
     var input: String? {
@@ -445,11 +463,47 @@ private struct ToolSheetStep {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(details)).flatMap { String(data: $0, encoding: .utf8) }
     }
+}
 
-    var hasDetail: Bool {
-        self.call.args != nil || self.item.resultText?.isEmpty == false || self.item.outcomeText?.isEmpty == false ||
-            self.item.details != nil || self.item.outcomeDetails != nil || self.item.sessionLaunch?
-            .childKey != nil || self.item.isError
+/// "Exit 1 · 4s": the outcome, then the duration when one is known. In the list only a failed
+/// outcome takes color; the words already say it, so color is never the only signal.
+private struct ToolSheetStatus: View {
+    let step: ToolSheetStep
+    var tintsFailure = false
+
+    var body: some View {
+        if self.step.startedAt != nil {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                self.line(now: context.date).monospacedDigit()
+            }
+        } else {
+            self.line(now: .now)
+        }
+    }
+
+    private func line(now: Date) -> Text {
+        let status = Text(verbatim: self.step.status)
+        let duration = Text(verbatim: self.step.duration(now: now).map { " · \($0)" } ?? "")
+        return (self.tintsFailure && self.step.item.isError
+            ? status.foregroundStyle(Color(uiColor: .systemRed)) : status) + duration
+    }
+}
+
+extension View {
+    fileprivate func toolSheetHeader(_ title: String, @ViewBuilder subtitle: () -> some View) -> some View {
+        let detail = subtitle()
+        return self.navigationTitle(Text(verbatim: title))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 0) {
+                        Text(verbatim: title).font(OpenClawChatTypography.settingsBody.weight(.semibold))
+                        detail.font(OpenClawChatTypography.caption).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                }
+            }
     }
 }
 
@@ -460,15 +514,11 @@ private struct ChatToolStepDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text(verbatim: self.step.title)
-                    .font(OpenClawChatTypography.body)
+                if !self.step.isCommand || self.step.input == nil {
+                    Text(verbatim: self.step.title).font(OpenClawChatTypography.settingsBody)
+                }
                 if let purpose = self.step.item.commandPurpose, purpose != self.step.title {
                     Text(verbatim: purpose).font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
-                }
-                if self.step.item.isError {
-                    Label { Text(self.step.item.statusTitle) } icon: { Image(systemName: "exclamationmark.circle") }
-                        .font(OpenClawChatTypography.footnote)
-                        .foregroundStyle(.secondary)
                 }
                 if let input = self.step.input {
                     self.block(
@@ -477,15 +527,15 @@ private struct ChatToolStepDetail: View {
                         text: input)
                 }
                 if let output = self.step.output { self.block(title: "Output", copyLabel: "Copy output", text: output) }
-                if let launch = self.step.item.sessionLaunch, launch.phase == .succeeded, let key = launch.childKey {
+                if let key = self.step.childKey {
                     Button { self.openChat(key) } label: { Text("Open chat").font(OpenClawChatTypography.body) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
-        .navigationTitle(Text(verbatim: self.step.toolName))
-        .navigationBarTitleDisplayMode(.inline)
+        .toolSheetHeader(self.step.toolName) { ToolSheetStatus(step: self.step) }
     }
 
     private func block(title: LocalizedStringKey, copyLabel: LocalizedStringKey, text: String) -> some View {
