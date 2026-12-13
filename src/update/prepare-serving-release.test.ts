@@ -898,6 +898,10 @@ describe("preparing the selected Git release", () => {
           ).status,
         ).toBe("current");
         expect(await readTrial()).toBeNull();
+        expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+          status: "failed",
+          reason: "interrupted",
+        });
         expect((await exec(node, [entry, "update", "status"])).stdout.trim()).toBe(
           "rebuilt-release",
         );

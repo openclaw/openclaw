@@ -172,6 +172,15 @@ async function output(child: ChildProcessWithoutNullStreams, text: string, curre
   }
 }
 
+async function linkLegacyRelease(prefix: string) {
+  const legacy = path.join(prefix, "lib/node_modules/openclaw");
+  const nested = path.join(prefix, "releases/legacy/lib/node_modules/openclaw");
+  await fs.mkdir(path.dirname(legacy), { recursive: true });
+  await fs.mkdir(nested, { recursive: true });
+  await fs.symlink(nested, legacy, "junction");
+  return legacy;
+}
+
 async function pending(prefix: string) {
   const trial: Trial = {
     v: 2,
@@ -224,11 +233,7 @@ describe("resident update launcher", () => {
 
   it.each([true, false])("migrates the old link on start (pending: %s)", async (switching) => {
     const { prefix, launcher } = await fixture("ready();");
-    const legacy = path.join(prefix, "lib/node_modules/openclaw");
-    const nested = path.join(prefix, "releases/legacy/lib/node_modules/openclaw");
-    await fs.mkdir(path.dirname(legacy), { recursive: true });
-    await fs.mkdir(nested, { recursive: true });
-    await fs.symlink(nested, legacy, "junction");
+    const legacy = await linkLegacyRelease(prefix);
     if (switching) {
       await pending(prefix);
     }
@@ -307,9 +312,11 @@ describe("resident update launcher", () => {
       path.join(state, ".upgraded-new-build.json"),
       JSON.stringify({ ops: [{ kind: "add", live: added }] }),
     );
+    const legacy = await linkLegacyRelease(prefix);
     await pending(prefix);
     const run = start(launcher);
     await output(run.child, "OLD", run.stdout);
+    expect(await fs.realpath(legacy)).toBe(path.join(prefix, "releases/old/openclaw"));
     expect(await fs.readFile(database, "utf8")).toBe("old state");
     await expect(fs.stat(database + "-wal")).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.stat(added)).rejects.toMatchObject({ code: "ENOENT" });
