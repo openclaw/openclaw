@@ -9,6 +9,7 @@ import {
 import * as projects from "../projects/project-registry.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import * as ttsSettings from "../tts/tts-settings.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
 import * as preparedModelCatalog from "./prepared-model-catalog.js";
 import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configured-completion.js";
@@ -598,4 +599,40 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
     expect(prompt.includes("## Delegation")).toBe(expected);
   });
+
+  it.each([
+    [
+      "external explicit account",
+      normalizeSessionDeliveryState({
+        context: { channel: "feishu", to: "user:ou_1", accountId: "voice" },
+      }),
+      "quiet",
+      { channelId: "feishu", accountId: "voice" },
+    ],
+    [
+      "external default account",
+      normalizeSessionDeliveryState({ context: { channel: "feishu", to: "user:ou_1" } }),
+      "quiet",
+      { channelId: "feishu", accountId: undefined },
+    ],
+    ["internal session", { kind: "internal" as const }, "voice", { channelId: undefined, accountId: undefined }],
+    ["none session", { kind: "none" as const }, "voice", { channelId: undefined, accountId: undefined }],
+    ["unbound session", undefined, "voice", { channelId: "feishu", accountId: "voice" }],
+  ])(
+    "scopes TTS prompt hints for %s",
+    async (_name, sessionPromptDelivery, runtimeAccountId, expected) => {
+      const hint = vi
+        .spyOn(ttsSettings, "buildTtsSystemPromptHintAsync")
+        .mockResolvedValue(undefined);
+      await buildPrompt({
+        config: {},
+        agentId: "main",
+        runtimeInfo: { channel: "feishu" },
+        sessionPromptDelivery,
+        runtimeAccountId,
+      });
+      const options = hint.mock.calls.at(-1)?.[2];
+      expect({ channelId: options?.channelId, accountId: options?.accountId }).toEqual(expected);
+    },
+  );
 });

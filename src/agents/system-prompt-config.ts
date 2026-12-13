@@ -80,7 +80,6 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
     return buildAgentSystemPrompt(renderParams);
   }
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
-  // Bound prompts follow the conversation even when a different account wakes the run.
   const voiceScope =
     sessionPromptDelivery?.kind === "external"
       ? {
