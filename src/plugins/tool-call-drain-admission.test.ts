@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { createOwnedInstance } from "./plugin-instance.test-support.js";
@@ -93,6 +93,78 @@ it("does not treat a refused invocation as prior tool admission", async () => {
     expect(fixture.instance.retainedWorkCount).toBe(0);
   } finally {
     await fixture.release();
+  }
+});
+
+it("delegates retained-tool admission to the owning instance", async () => {
+  const fixture = createToolFixture("tool-drain-owner", { activated: true });
+  try {
+    await expect(fixture.turn(() => fixture.tool.execute("call-1", {}))).resolves.toMatchObject({
+      content: [{ type: "text", text: "served" }],
+    });
+    fixture.instance.quiesce();
+
+    // The registry guard must not restate the closed-admission rule: when the
+    // managed instance denies the retained call, the held tool call must fail.
+    const admission = vi.spyOn(fixture.instance, "allowsAdmittedRuntimeCall");
+    admission.mockReturnValue(false);
+    await expect(fixture.turn(() => fixture.tool.execute("call-2", {}))).rejects.toThrow(
+      "no longer active",
+    );
+    expect(admission).toHaveBeenCalled();
+
+    admission.mockRestore();
+    await expect(fixture.turn(() => fixture.tool.execute("call-3", {}))).resolves.toMatchObject({
+      content: [{ type: "text", text: "served" }],
+    });
+  } finally {
+    await fixture.release();
+  }
+});
+
+it("scopes one tool's retained admission to its exact owning instance", async () => {
+  const owner = createOwnedInstance("tool-drain-owner-first");
+  const other = createOwnedInstance("tool-drain-owner-second");
+  const work = createRuntimePluginWork("prepared-generation-lease");
+  work.retain(owner.instance);
+  work.retain(other.instance);
+  const scope = new PluginInvocationScope(owner.registry, [owner.instance, other.instance], {
+    work,
+  });
+  const raw: AnyAgentTool = {
+    name: "probe",
+    description: "probe",
+    parameters: { type: "object", properties: {} },
+    execute: async () => {
+      // Another retained plugin is still fenced by its own admission owner.
+      other.instance.quiesce();
+      let outcome = "served";
+      try {
+        other.instance.run(() => undefined);
+      } catch (error) {
+        outcome = error instanceof Error ? error.message : String(error);
+      }
+      return { content: [{ type: "text", text: outcome }] };
+    },
+  };
+  const entry: PluginToolRegistration = {
+    pluginId: owner.record.id,
+    source: owner.record.source,
+    names: ["probe"],
+    optional: false,
+    factory: () => raw,
+  };
+  const tool = bindPluginToolCallbacks(entry, owner.registry, raw);
+  const turn = scope.run(() => AsyncLocalStorage.snapshot());
+  try {
+    await expect(turn(() => tool.execute("call-1", {}))).resolves.toMatchObject({
+      content: [{ type: "text", text: expect.stringContaining("was reloaded or disabled") }],
+    });
+  } finally {
+    scope.release();
+    work.release();
+    await owner.instance.dispose();
+    await other.instance.dispose();
   }
 });
 

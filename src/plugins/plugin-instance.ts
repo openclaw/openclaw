@@ -214,12 +214,20 @@ export class PluginInstance {
 
   private allowsClosedAdmissionCall(): boolean {
     return (
-      isAdmittedPluginToolCall() &&
+      isAdmittedPluginToolCall(this) &&
       !this.owner?.revoked &&
       !this.disposing &&
       !this.controller.signal.aborted &&
       pluginInvocationContext.getStore()?.retainedInstances?.includes(this) === true
     );
+  }
+
+  /**
+   * Single admission decision for work an active turn already holds.
+   * Registry guards delegate retained-call admission here instead of restating it.
+   */
+  allowsAdmittedRuntimeCall(): boolean {
+    return this.hasActiveCall || this.allowsClosedAdmissionCall();
   }
 
   adopt<T>(value: T): T {
