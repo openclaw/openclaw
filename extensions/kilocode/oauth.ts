@@ -1024,7 +1024,6 @@ export function assertCompatibleKilocodeOAuthConfig(
   const primaryRef =
     typeof configuredModel === "string" ? configuredModel : configuredModel?.primary;
   const starterModelId = resolveKilocodeOAuthDefaultModelId(config, provider);
-  let selectedModelId = starterModelId;
   let primaryModelId: string | undefined;
   if (primaryRef?.trim()) {
     const resolved = resolveModelRefFromString({
@@ -1034,15 +1033,16 @@ export function assertCompatibleKilocodeOAuthConfig(
       aliasIndex: buildModelAliasIndex({ cfg: config, defaultProvider: "kilocode" }),
     });
     if (resolved && resolved.ref.provider.toLowerCase() === "kilocode") {
-      selectedModelId = resolved.ref.model;
       primaryModelId = resolved.ref.model;
     }
   }
   const modelsToValidate = new Map<string, string>();
-  if (!(options.credentialOnly && primaryModelId !== undefined)) {
+  if (!options.credentialOnly) {
     modelsToValidate.set(starterModelId, "default Kilo model");
   }
-  modelsToValidate.set(selectedModelId, "selected model");
+  if (primaryModelId !== undefined) {
+    modelsToValidate.set(primaryModelId, "selected model");
+  }
   for (const [modelId, label] of modelsToValidate) {
     const model = provider.models?.find((candidate) => candidate.id === modelId);
     if (!model) {

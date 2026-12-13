@@ -1295,7 +1295,7 @@ describe("plugin wiring", () => {
     expect(error).toBeInstanceOf(ProviderAuthFailure);
     expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
     expect((error as ProviderAuthFailure).providerDetail).toMatch(
-      /selected model.*OrganizationId.*open Models/u,
+      /default Kilo model.*OrganizationId.*open Models/u,
     );
     expect(guardedFetch).not.toHaveBeenCalled();
   });
@@ -1458,7 +1458,7 @@ describe("plugin wiring", () => {
     expect(error).toBeInstanceOf(ProviderAuthFailure);
     expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
     expect((error as ProviderAuthFailure).providerDetail).toMatch(
-      /selected model.*OrganizationId.*open Models/u,
+      /default Kilo model.*OrganizationId.*open Models/u,
     );
     expect(guardedFetch).not.toHaveBeenCalled();
   });
