@@ -705,10 +705,15 @@ const reviewClaim = (offset: number) => ({
   id: String(offset),
   kind: "claim",
 });
-const scheduledReply = () => [
-  { ...userText("Scheduled run of the Knowledge scribe"), timestamp: reviewAt + 10 },
-  { ...statusLine("on", "Filed"), timestamp: reviewAt + 50 },
-];
+const scheduledReply = () => ({
+  ...statusLine("on", "Filed"),
+  timestamp: reviewAt + 75,
+  openclawAutomation: {
+    kind: "cron",
+    jobId: reviewJob.id,
+    turn: { startedAtMs: reviewAt + 10, endedAtMs: reviewAt + 50 },
+  },
+});
 
 it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
   "keeps the completed run's confirmed saves after %s",
@@ -722,7 +727,7 @@ it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
     };
     const { render, invoke } = reviewHistory([run], {
       [scenario === "in-place upgrade" ? "s-review" : run.runId]: [
-        ...scheduledReply(),
+        scheduledReply(),
         ...(failed ? [] : [{ ...statusLine("failed", "Another run"), timestamp: nextReview }]),
       ],
     });
@@ -738,25 +743,30 @@ it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
 
 it("counts only the scheduled turn in a shared chat even with a complete summary", async () => {
   const run = { ...childRun(), sessionKey: "s-review" };
-  const messages = scheduledReply();
+  const messages: unknown[] = [scheduledReply()];
   const { render, invoke } = reviewHistory([run], { "s-review": messages });
   invoke.mockResolvedValue({ items: [5, 60].map(reviewClaim), nextBefore: null });
   const view = await render();
   expect(statusText(view)).toContain("No saves found for this run");
   expect(view.textContent).toContain("Scribe reported: 9 claims written");
+  messages[0] = { ...scheduledReply(), openclawAutomation: { kind: "cron", jobId: reviewJob.id } };
+  expect(statusText(await render())).toContain("Couldn’t check what was saved");
   messages.length = 0;
   expect(statusText(await render())).toContain("Couldn’t check what was saved");
   expect(invoke).toHaveBeenCalledTimes(1);
 });
 
-it("ignores an ordinary reply while a run in the former conversation waited to start", async () => {
+it("ignores manual and unrelated automation replies in a former conversation", async () => {
   const run = { ...childRun(), sessionKey: "s-old", summary: "Checked" };
   const { render } = reviewHistory([run], {
     [run.runId]: [
       { ...userText("Check manually"), timestamp: reviewAt - 10 },
       { ...statusLine("failed", "Manual check"), timestamp: reviewAt + 5 },
-      scheduledReply()[0],
-      { role: "assistant", content: "Checked", timestamp: reviewAt + 50 },
+      {
+        ...scheduledReply(),
+        openclawAutomation: { ...scheduledReply().openclawAutomation, jobId: "other" },
+      },
+      { ...scheduledReply(), content: "Checked" },
     ],
   });
   expect(statusText(await render())).toMatch(/^On.*all succeeded/);
@@ -1032,7 +1042,7 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
     jobs: [job],
     history: {
       "s-review": [
-        ...scheduledReply(),
+        scheduledReply(),
         { ...statusLine("failed", "Another run"), timestamp: nextReview },
       ],
     },

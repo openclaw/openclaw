@@ -194,44 +194,48 @@ function statusFromText(text: string): ScribeResult | undefined {
 
 function parseScribeResult(
   messages: readonly unknown[],
-  run?: { start: number; end?: number; shared: boolean },
+  run?: { start: number; end: number; sharedJobId?: string },
 ) {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    const result =
-      isRecord(message) && message.role === "assistant"
-        ? statusFromText(messageText(message))
-        : undefined;
-    if (!result) {
+    if (!isRecord(message) || message.role !== "assistant") {
       continue;
     }
-    const sent = messages[lastSent(messages.slice(0, index))];
-    const since = messageTime(sent);
     const until = messageTime(message);
-    if (run && until !== undefined && (until < run.start || until > (run.end ?? Infinity))) {
+    if (run && until !== undefined && (until < run.start || until > run.end)) {
       continue;
     }
-    if (run?.shared) {
+    const result = statusFromText(messageText(message));
+    const source = message.openclawAutomation;
+    if (run?.sharedJobId) {
       if (
-        !isRunMessage(messageText(sent)) ||
-        since === undefined ||
-        until === undefined ||
-        since > until
+        !isRecord(source) ||
+        source.kind !== "cron" ||
+        source.jobId !== run.sharedJobId ||
+        until === undefined
       ) {
         continue;
       }
-      if (run.end === undefined ? since !== run.start : since < run.start) {
-        continue;
+      const turn = source.turn;
+      if (
+        isRecord(turn) &&
+        typeof turn.startedAtMs === "number" &&
+        typeof turn.endedAtMs === "number" &&
+        run.start <= turn.startedAtMs &&
+        turn.startedAtMs <= turn.endedAtMs &&
+        turn.endedAtMs <= until
+      ) {
+        return { result, index, since: turn.startedAtMs, until: turn.endedAtMs };
       }
+      return { result, index };
     }
-    return { result, index, since, until };
+    if (result && (run || !source)) {
+      const sent = messages[lastSent(messages.slice(0, index))];
+      return { result, index, since: messageTime(sent), until };
+    }
   }
   return { result: undefined, index: -1 };
 }
-
-// A run's message, as an automation sends it into the conversation it targets (cron may tag it).
-const isRunMessage = (sent: string) =>
-  /^(?:\[cron:[^\]]*\]\s*)?Scheduled run of the Knowledge scribe/.test(sent.trimStart());
 
 // Position of the newest message sent to the scribe: a start, an earlier setup or a run.
 const lastSent = (messages: readonly unknown[]) =>
@@ -464,22 +468,18 @@ export async function loadScribes(
       const skipped = (latest?.status ?? job?.state.lastRunStatus) === "skipped";
       const duration = job?.state.lastDurationMs;
       const fallback =
-        !latest && !skipped && settledAt !== undefined
+        job && !latest && !skipped && settledAt !== undefined && duration !== undefined
           ? parseScribeResult(messages, {
               start: settledAt,
-              end: duration === undefined ? undefined : settledAt + duration,
-              shared: true,
+              end: settledAt + duration,
+              sharedJobId: job.id,
             })
           : undefined;
       const reply = job ? fallback : answer;
       const result = latest?.report ?? reply?.result;
       if (settledAt !== undefined && (skipped || latest || fallback?.result)) {
-        const sent = messages[sentIndex];
-        const sentAt = messageTime(sent);
-        const through = isRunMessage(messageText(sent))
-          ? (latest?.ts ?? fallback?.until)
-          : undefined;
-        if (sentAt === undefined || sentAt <= (through ?? settledAt)) {
+        const sentAt = messageTime(messages[sentIndex]);
+        if (sentAt === undefined || sentAt <= settledAt) {
           current = result;
         }
       }
@@ -542,18 +542,18 @@ async function loadRuns(
       const execution = {
         start: run.runAtMs,
         end: run.ts,
-        shared: !isCronRunSessionKey(run.sessionKey),
+        sharedJobId: isCronRunSessionKey(run.sessionKey) ? undefined : job.id,
       };
-      if (run === latest && !execution.shared) {
+      if (run === latest && !execution.sharedJobId) {
         bounds = { since: execution.start, until: execution.end };
       }
-      const needsTurn = run === latest && execution.shared && Boolean(run.sessionId);
+      const needsTurn = run === latest && execution.sharedJobId && Boolean(run.sessionId);
       if (run.report && (!needsTurn || !reportsCompletion(run.report))) {
         return;
       }
       let turn =
         run.sessionKey === session?.key ? parseScribeResult(messages, execution) : undefined;
-      if (!turn?.result) {
+      if (!turn || turn.index < 0) {
         const history = await host
           .request<{ messages?: unknown[] }>("cron.history", {
             id: job.id,

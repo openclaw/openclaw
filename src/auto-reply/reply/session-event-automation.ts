@@ -13,6 +13,7 @@ import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.aut
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
+import type { BackgroundSessionTurn } from "../../sessions/background-session-result.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
 import { runWithSessionControllerCleanup } from "../../sessions/session-controller.cleanup-context.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
@@ -158,6 +159,7 @@ export async function settleSessionEventTurn(params: {
   sessionKey: string;
   binding?: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision">;
   runStartedAt: number;
+  turn?: BackgroundSessionTurn;
   signal: AbortSignal;
   assertCurrent: () => void;
   /** `generic` marks the placeholder for a failed turn that carried no detail. */
@@ -287,6 +289,7 @@ export async function settleSessionEventTurn(params: {
       agentId: params.agentId,
       jobId: automation.job.id,
       runStartedAt: automation.job.state.runningAtMs ?? params.runStartedAt,
+      turn: params.turn,
       conversation: { sessionKey: params.sessionKey },
       // This turn's own reply already carries the result in model context.
       displayOnly: true,

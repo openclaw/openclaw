@@ -113,7 +113,7 @@ export function enqueueSessionEventForHost(
   const { promise: settled, resolve } = createDeferredCore<SessionEventOutcome>();
   const acceptance = createDeferredCore<Awaited<SessionEventReceipt["accepted"]>>();
   let accepted = false;
-  let started = false;
+  let startedAtMs: number | undefined;
   let admissionStarted = false;
   let deferred = false;
   let waitingProvider: string | undefined;
@@ -248,18 +248,18 @@ export function enqueueSessionEventForHost(
   };
   const start = () => {
     assertCurrent();
-    if (started) {
+    if (startedAtMs !== undefined) {
       return;
     }
     options.scheduledAutomation?.onStarted?.();
     input.claim.ownership.start();
     input.configPolicy.start();
-    started = true;
+    startedAtMs = Date.now();
     accept();
   };
   const prepareStart = async (runId?: string) => {
     await prepareCurrent();
-    if (started) {
+    if (startedAtMs !== undefined) {
       return;
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
@@ -320,7 +320,7 @@ export function enqueueSessionEventForHost(
           inputSettled,
           accepted,
           adopted,
-          started,
+          started: startedAtMs !== undefined,
           conversationResultCommitted,
           previouslyCommitted,
           delivery,
@@ -364,7 +364,7 @@ export function enqueueSessionEventForHost(
       const { status } = terminal;
       resolve({
         status,
-        executionStarted: started,
+        executionStarted: startedAtMs !== undefined,
         previouslyCommitted,
         terminalOutcome,
         errorReason: status === "failed" ? errorReason : undefined,
@@ -375,9 +375,10 @@ export function enqueueSessionEventForHost(
         deliveryAmbiguous: delivery.deliveryAmbiguous,
         deliveryError: delivery.deliveryError,
         deliverySuppressionReason,
-        admissionDeferredReason: !started ? automationAdmission.admissionDeferredReason : undefined,
+        admissionDeferredReason:
+          startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
-          !started &&
+          startedAtMs === undefined &&
           (automationAdmission.admissionDeferred ||
             (operation?.result?.kind === "aborted" &&
               operation.result.code === "aborted_for_supersession")),
@@ -387,7 +388,7 @@ export function enqueueSessionEventForHost(
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
         ...(failure instanceof SessionWorkStartError ? { retryable: failure.retryable } : {}),
-        ...(!started && !signal.aborted && isOperatorAuthorityUnavailable(failure)
+        ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
       });
@@ -670,6 +671,7 @@ export function enqueueSessionEventForHost(
               sessionKey,
               binding: preparedBinding ?? target,
               runStartedAt: input.claim.occurrence.ts,
+              turn: startedAtMs === undefined ? undefined : { startedAtMs, endedAtMs: Date.now() },
               signal,
               assertCurrent: assertEffectCurrent,
               onFailure: (error, generic) => {
@@ -697,7 +699,7 @@ export function enqueueSessionEventForHost(
               options.scheduledAutomation?.onReplyCommitted?.({
                 ...automationResult,
                 status: "ok",
-                executionStarted: started,
+                executionStarted: startedAtMs !== undefined,
                 sessionId: preparedBinding?.sessionId ?? target?.sessionId,
                 sessionKey,
                 summary: delivery.summary,
@@ -774,7 +776,7 @@ export function enqueueSessionEventForHost(
       // onDeferred precedes queue insertion; only the dispatch result proves acceptance.
       accept();
     } else {
-      if (!started && waitingProvider === undefined) {
+      if (startedAtMs === undefined && waitingProvider === undefined) {
         genericFailure ??= "Session event was not admitted; retry against the current session";
       }
       finish();
@@ -808,7 +810,7 @@ export function enqueueSessionEventForHost(
       if (readmittedReceipt) {
         return readmittedReceipt.cancel();
       }
-      if (options.preserveOccurrenceOnRejection && !adopted && !started) {
+      if (options.preserveOccurrenceOnRejection && !adopted && startedAtMs === undefined) {
         if (settlement === "finished" || signal.aborted) {
           return false;
         }

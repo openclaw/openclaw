@@ -27,9 +27,11 @@ import { captureSessionTarget, runSessionMutation } from "./session-controller.l
 
 type BackgroundSessionResultCommit = { ok: true } | { ok: false; reason: string };
 
+export type BackgroundSessionTurn = { startedAtMs: number; endedAtMs: number };
+
 /** Identifies which background producer wrote a result row. */
 export type BackgroundSessionResultProvenance =
-  | { kind: "cron"; jobId: string; runId: string }
+  | { kind: "cron"; jobId: string; runId: string; turn?: BackgroundSessionTurn }
   | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND }
   /** A confirmed send made by another conversation's turn, such as a message-tool send. */
   | { kind: "session"; sessionKey: string };
