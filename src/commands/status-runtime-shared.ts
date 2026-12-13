@@ -179,6 +179,7 @@ async function buildDaemonStatusSummary(
           moduleUrl: import.meta.url,
           argv1: process.argv[1],
           signal: checkDeadline ? resolveCommandProcessSignal() : undefined,
+          checkDeadline,
         })
       : null;
   let summary: ServiceStatusSummary;
