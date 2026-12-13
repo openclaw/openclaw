@@ -4073,7 +4073,7 @@ prepare_stopped_git_gateway() {
             const command = read(status)?.service?.command;
             const script = command?.programArguments?.find(arg => path.basename(arg) === "openclaw-launcher.mjs");
             const entry = script && path.resolve("/", command.workingDirectory || ".", script);
-            if (!entry || entry !== path.join(prefix, "openclaw-launcher.mjs")) {
+            if (!entry || fs.realpathSync(entry) !== fs.realpathSync(path.join(prefix, "openclaw-launcher.mjs"))) {
                 console.log("pinned");
                 process.exit(0);
             }
