@@ -1,7 +1,3 @@
-// Tools that poll by design stay deferred under Tool Search: dispatch_action carries their
-// `repeatable` declarations, so the repeat guard exempts a poll through it as it would a
-// direct call. Their catalog family is deferred with them: a split family reads as the
-// whole capability and hides the deferred member.
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
 import { captureAgent, makeCall } from "../../packages/agent-core/src/agent-loop.test-support.js";
@@ -34,7 +30,6 @@ const turns = (count: number, name: string, args: Record<string, unknown>) =>
     { ...makeCall(name, `${name}-${index}`), arguments: args },
   ]);
 
-// Real declarations and schemas; only the run lifecycle is replaced.
 const familyFactories: Record<string, () => AnyAgentTool> = {
   agents_wait: () => createAgentsWaitTool({}),
   sessions_spawn: () => createSessionsSpawnTool({ config: {} }),
@@ -72,7 +67,6 @@ function surface(
     tools: [
       ...createToolSearchTools(ctx),
       createReadTool("/tmp/repeatable"),
-      // The family test asserts every member has a factory.
       ...members.flatMap((name) => {
         const create = familyFactories[name];
         return create ? [{ ...create(), execute: record(name) }] : [];
@@ -96,8 +90,6 @@ it.each(["tools", "directory"] as const)(
 it.each(["tools", "directory"] as const)(
   "%s: the delegation family always has one visibility",
   (mode) => {
-    // Every non-empty subset a tool policy can leave enabled, with and without a selector
-    // that keeps the other members outside the catalog.
     const subsets = Array.from({ length: 2 ** delegationFamily.length - 1 }, (_, index) =>
       delegationFamily.filter((_name, bit) => ((index + 1) >> bit) & 1),
     );
@@ -116,7 +108,6 @@ it.each([
   ["agents_wait", "agents_wait", { ids: ["child-1"], timeoutSeconds: 30 }, undefined],
   ["agents_wait", "openclaw:core:agents_wait", { ids: ["child-1"], timeoutSeconds: 30 }, undefined],
   ["subagents", "subagents", { action: "list" }, undefined],
-  // A direct-visible catalog tool is still dispatchable, with the same exemption.
   ["subagents", "subagents", { action: "list" }, ["subagents"]],
 ] as const)(
   "lets 25 identical %s polls through dispatch_action (id %s, direct %s) run with no note and no stop",

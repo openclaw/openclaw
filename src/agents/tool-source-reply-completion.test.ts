@@ -66,7 +66,6 @@ it("preserves delivered authority through private transforms and guest failure",
   cell.observe(copyInternalToolResultState(deliveredResult(), {}));
   const result = cell.attach({}, "failed", inputA);
   owner.observe(result);
-  // The actual after-tool hook can fail after observing the committed control.
   expectCompletion(true, [{ isError: true }]);
   expectCompletion(false, [copyInternalToolResultState(result, {})]);
 });
@@ -110,7 +109,6 @@ it.each([false, true])(
   (newInput) => {
     const cell = deliveredCell();
     owner.observe(settled(cell));
-    // Result publication failed before complete() could enroll the observation.
     expectCompletion(!newInput, [], false, newInput ? {} : inputA);
     expect(cell.finalDelivered).toBe(true);
   },
