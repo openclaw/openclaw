@@ -60,7 +60,7 @@ export default definePluginEntry({
     // initialized runtime instead of instantiating one just to find no sessions.
     let initializedRuntime: ReturnType<typeof baseEnsureRuntime> | undefined;
     const ensureRuntime = async () => {
-      initializedRuntime ??= baseEnsureRuntime();
+      initializedRuntime = baseEnsureRuntime();
       return await initializedRuntime;
     };
     const registerGatewayMethod = (

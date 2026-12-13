@@ -6,6 +6,7 @@ import {
   createServiceRegistration,
   startPluginServices,
 } from "../plugins/services.test-support.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import type { OpenClawPluginService } from "../plugins/types.js";
 import {
   markGatewayRestartDraining,
@@ -43,7 +44,10 @@ it("keeps plugin service cleanup admitted after restart draining fences ordinary
       client: null,
       context: { trackExecution: trackAsyncWork } as GatewayRequestContext,
     });
-  const instance = new PluginInstance("shutdown-admission-probe");
+  const registry = createEmptyPluginRegistry();
+  const record = createPluginRecord({ id: "shutdown-admission-probe", origin: "bundled" });
+  registry.plugins.push(record);
+  const instance = new PluginInstance(record.id, { record, registry });
   const service = instance.wrap<OpenClawPluginService>({
     id: "shutdown-admission-probe",
     start: async () => {},
@@ -58,7 +62,6 @@ it("keeps plugin service cleanup admitted after restart draining fences ordinary
       nested?.release();
     },
   });
-  const registry = createEmptyPluginRegistry();
   registry.services.push(
     createServiceRegistration(service, {
       pluginId: "shutdown-admission-probe",

@@ -2,6 +2,7 @@ import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-runtime";
 // Google Meet tests cover the registered shutdown service drain behavior.
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
+import * as pluginRegistration from "./src/plugin-registration.js";
 import { MEET_URL } from "./src/test-support/fixtures.test-helpers.js";
 import {
   createGoogleMeetToolGatewayForTest,
@@ -178,5 +179,31 @@ describe("google-meet shutdown service", () => {
     await service?.stop?.({} as never);
 
     expect(voiceCallMocks.endMeetingVoiceCallGatewayCall).not.toHaveBeenCalled();
+  });
+
+  it("retries failed runtime initialization and drains the recovered runtime", async () => {
+    const createRuntime = vi.spyOn(pluginRegistration, "createGoogleMeetRuntime");
+    createRuntime.mockRejectedValueOnce(new Error("transient runtime initialization failure"));
+    try {
+      const harness = setup({ defaultTransport: "twilio" });
+      await expect(
+        invokeGoogleMeetGatewayMethodForTest(harness.methods, "googlemeet.status", {}),
+      ).rejects.toThrow("transient runtime initialization failure");
+      await getMeetTool(harness).execute("id", {
+        action: "join",
+        url: MEET_URL,
+        dialInNumber: "+15551234567",
+        pin: "123456",
+      });
+      expect(createRuntime).toHaveBeenCalledTimes(2);
+
+      await harness.services.find((service) => service.id === "google-meet")?.stop?.({} as never);
+
+      expect(voiceCallMocks.endMeetingVoiceCallGatewayCall).toHaveBeenCalledWith(
+        expect.objectContaining({ callId: "call-1" }),
+      );
+    } finally {
+      createRuntime.mockRestore();
+    }
   });
 });
