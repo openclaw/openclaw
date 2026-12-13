@@ -220,11 +220,19 @@ function boundReplayContext(
     return size > 0 ? clipMessage(message, size) : "";
   };
   const newest = replay.turns.at(-1);
-  const newestWhole = newest !== undefined && fits(join(HISTORY_OMITTED, newest.text));
+  const latest = replay.summaries.at(-1);
+  const summaryFloor =
+    latest && Buffer.byteLength(latest.summary) > MIN_EXCERPT_BYTES
+      ? clipSummary(latest, MIN_EXCERPT_BYTES)
+      : replay.summary;
+  const newestWhole =
+    newest !== undefined &&
+    fits(join(HISTORY_OMITTED, newest.text)) &&
+    (Buffer.byteLength(newest.text) <= MIN_EXCERPT_BYTES ||
+      fits(join(summaryFloor, HISTORY_OMITTED, newest.text)));
   const reserved = newestWhole
     ? newest.text
     : clipTurn(newest, HISTORY_OMITTED, "", MIN_EXCERPT_BYTES);
-  const latest = replay.summaries.at(-1);
   const summaryFits = (size: number) =>
     latest !== undefined && fits(join(clipSummary(latest, size), HISTORY_OMITTED, reserved));
   const summary = fits(join(replay.summary, HISTORY_OMITTED, reserved))
@@ -760,8 +768,9 @@ export async function runAcpHarnessAttempt(params: {
       Boolean(lastRequestId) && lastRequestId === prepared.status.lastRequestId;
     const occupiedTokens = measured?.state === "available" ? measured.promptTokens : 0;
     const replayTokens = historyTokens(occupiedTokens);
-    const replay = previous.length
-      ? boundReplayContext(serializeReplay(previous), historyBytes, replayTokens)
+    const serializedReplay = previous.length ? serializeReplay(previous) : undefined;
+    const replay = serializedReplay
+      ? boundReplayContext(serializedReplay, historyBytes, replayTokens)
       : undefined;
     const promptParts = [
       instructions,
@@ -840,6 +849,24 @@ export async function runAcpHarnessAttempt(params: {
         remainingTokens + reservedTokens >= noticeTokens
       ) {
         promptParts.splice(historyIndex, 0, mediaOmittedNotice);
+      }
+      const reclaimed =
+        serializedReplay &&
+        !mediaOmitted &&
+        images.length === inputImages.length &&
+        promptParts.length === historyIndex + 1
+          ? boundReplayContext(
+              serializedReplay,
+              Math.max(0, textAllowanceBytes),
+              Math.max(0, textAllowanceTokens(occupiedTokens)),
+            )
+          : replay;
+      if (reclaimed !== replay && reclaimed !== undefined) {
+        promptParts.splice(
+          replay === undefined ? historyIndex : historyIndex - 1,
+          replay === undefined ? 0 : 1,
+          `${CONTEXT_HEADER}${reclaimed}`,
+        );
       }
     }
     assertActive();

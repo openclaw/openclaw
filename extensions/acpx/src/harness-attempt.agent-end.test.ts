@@ -2413,6 +2413,47 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     }
   });
 
+  it.each([15_800, 15_900, 16_100])(
+    "keeps a short summary beside a %i-byte newest message on either side of the limit",
+    async (size) => {
+      const fixed = await fixedPromptBytes();
+      const runtime = missed([
+        {
+          type: "compaction",
+          id: "missed-0",
+          firstKeptEntryId: "missed-1",
+          summary: "SHORT-SUMMARY of earlier work",
+          tokensBefore: 100,
+          timestamp: new Date(2).toISOString(),
+        },
+        { role: "user", content: "OLDER-TURN", timestamp: 3 },
+        { role: "user", content: `${"n".repeat(size - 9)} NEW-TAIL`, timestamp: 4 },
+      ]);
+      await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + 16_000);
+      const text = sent();
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 16_000);
+      expect(text).toContain("SHORT-SUMMARY of earlier work");
+      expect(replayParts(text).at(-1)).toMatch(/^\[User\]: [\s\S]*NEW-TAIL$/u);
+    },
+  );
+
+  it("reclaims the attachment notice space when restored history has no attachments", async () => {
+    const fixed = await fixedPromptBytes();
+    const runtime = missed([
+      { role: "user", content: `OLDER ${"x".repeat(5_000)}`, timestamp: 10 },
+      { role: "user", content: "Use parser B", timestamp: 11 },
+    ]);
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({ images: [] }),
+    };
+    await runAttempt(input, runtime, ["fixture"], "fixture", fixed + 100);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 100);
+    expect(replayParts(text)).toEqual([omitted, "[User]: Use parser B"]);
+  });
+
   const toolMessage = (text: string) => ({
     role: "toolResult",
     toolCallId: "call-1",
