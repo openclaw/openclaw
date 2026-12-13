@@ -1,4 +1,3 @@
-/** Trusted owner columns only; shared by generated DDL and the PostgreSQL reader. */
 export function memoryPathPostgresExpressions(column: "path" | "s.path") {
   const normalized = `pg_catalog.lower(pg_catalog.normalize(pg_catalog.regexp_replace(pg_catalog.replace(pg_catalog.btrim(${column}), E'\\\\', '/'), '^\\./', ''), 'NFC'))`;
   const basename = `pg_catalog.regexp_replace(${normalized}, '^.*/', '')`;

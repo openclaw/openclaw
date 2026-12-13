@@ -188,10 +188,6 @@ export function matchesExtraMemoryPathEntry(
   }
 }
 
-/**
- * Workspace paths kept out of memory search: dreaming's generated phase reports, then configured
- * exclusions. Matches workspace-relative paths only; outside extra roots are not governed here.
- */
 export function shouldSkipMemorySearchPath(params: {
   workspaceDir: string;
   absPath: string;
