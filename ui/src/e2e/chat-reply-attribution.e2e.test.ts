@@ -91,20 +91,19 @@ suite.define(() => {
         await preparePage(page, sessionKey, messages, "light");
         const thread = page.locator(".chat-thread").first();
         const bubble = thread.locator('[data-entry-id="follow-up"]');
-        await bubble.waitFor();
+        const row = bubble.locator(".chat-reply-attribution");
+        await row.waitFor({ state: "visible" });
         if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
           await thread.screenshot({
             path: path.join(suite.artifactDir, "telegram-quote.png"),
             animations: "disabled",
           });
         }
-        const row = bubble.locator(".chat-reply-attribution");
         expect(await row.locator(".chat-reply-attribution__excerpt").allTextContents()).toEqual([
           "dropped to 5%",
         ]);
         expect(await row.textContent()).toContain("Morgan");
         expect(await row.locator("button").count()).toBe(0);
-        expect(await row.isVisible()).toBe(true);
       },
     );
   });
