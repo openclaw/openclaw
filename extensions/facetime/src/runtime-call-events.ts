@@ -167,8 +167,10 @@ export function createFaceTimeCallEventHandler(params: {
           )
         : true;
       if (!providerReady && call.talk?.mediaUnavailable()) {
-        await call.talk.providerConnected();
-      } else if (!providerReady) {
+        await params.callControl.attemptCarrierHangup(call, "provider-failed-before-answer");
+        return;
+      }
+      if (!providerReady) {
         params.logger.info(
           "[facetime] answering muted while the realtime provider is still connecting",
         );

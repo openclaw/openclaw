@@ -185,19 +185,17 @@ describe("FaceTime runtime call sequencing", () => {
     }
   });
 
-  it("does not answer when the provider fails while its teardown outlasts the pickup grace", async () => {
+  it("starts carrier cleanup when the provider failed but its teardown outlasts the pickup grace", async () => {
     let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+    const teardown = Promise.withResolvers<void>();
     try {
       const providerError = new Error("provider connect failed");
       let reportFailure: ((error: Error) => Promise<boolean>) | undefined;
-      let finishTeardown = () => {};
       const talk = createTalkDriver({
         providerConnected: async () => {
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           await talk.suspendMedia();
-          await new Promise<void>((resolve) => {
-            finishTeardown = resolve;
-          });
+          await teardown.promise;
           await reportFailure?.(providerError);
           throw providerError;
         },
@@ -224,18 +222,20 @@ describe("FaceTime runtime call sequencing", () => {
       }
       await vi.advanceTimersByTimeAsync(4_000);
       vi.useRealTimers();
-      expect(mocks.helper.answerCall).not.toHaveBeenCalled();
-
-      finishTeardown();
       await ringing;
+
+      expect(talk.providerConnected).toHaveBeenCalledOnce();
       expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+      expect(mocks.helper.safetyMute).toHaveBeenCalledOnce();
       expect(mocks.helper.leaveCall).toHaveBeenCalledOnce();
+      expect(talk.close).not.toHaveBeenCalled();
       expect((await runtime.status()).calls).toMatchObject([
         { callUUID: "call-1", carrierHangupPending: true },
       ]);
     } finally {
       vi.useRealTimers();
       mocks.helper.inspectCall.mockResolvedValue(completeAbsence());
+      teardown.resolve();
       await runtime?.stop();
     }
   });
