@@ -5,7 +5,6 @@ import {
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
-  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   pollProviderOperationJson,
@@ -41,7 +40,7 @@ type BytePlusTaskResponse = {
   resolution?: unknown;
 };
 
-function isBytePlusTaskComplete(payload: BytePlusTaskResponse, headers: Headers): boolean {
+function isBytePlusTaskComplete(payload: BytePlusTaskResponse): boolean {
   const status = normalizeOptionalString(payload.status);
   switch (status) {
     case "running":
@@ -52,20 +51,12 @@ function isBytePlusTaskComplete(payload: BytePlusTaskResponse, headers: Headers)
     case "failed":
     case "cancelled":
       throw new Error(
-        redactProviderResponseErrorText(
-          readBytePlusErrorMessage(payload.error) || "BytePlus video generation failed",
-          headers,
-        ),
+        readBytePlusErrorMessage(payload.error) || "BytePlus video generation failed",
       );
     case undefined:
       throw new Error("BytePlus video status response missing task status");
     default:
-      throw new Error(
-        redactProviderResponseErrorText(
-          `BytePlus video status response returned unknown task status: ${status}`,
-          headers,
-        ),
-      );
+      throw new Error(`BytePlus video status response returned unknown task status: ${status}`);
   }
 }
 
@@ -224,7 +215,7 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         pollIntervalMs: POLL_INTERVAL_MS,
         requestFailedMessage: "BytePlus video status request failed",
         timeoutMessage: `BytePlus video generation task ${taskId} did not finish in time`,
-        isComplete: (payload) => isBytePlusTaskComplete(payload, headers),
+        isComplete: isBytePlusTaskComplete,
       });
       const completedContent = completed.content;
       if (completedContent !== undefined && !isRecord(completedContent)) {

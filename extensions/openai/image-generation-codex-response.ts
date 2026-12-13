@@ -3,7 +3,6 @@ import {
   sniffImageMimeType,
   type ImageGenerationResult,
 } from "openclaw/plugin-sdk/image-generation";
-import { redactProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -98,7 +97,6 @@ function decodeCodexImagePayload(payload: string): Buffer {
 function extractCodexImageDiagnostic(
   completed: OpenAICodexImageGenerationItem[] | null | undefined,
   streamed: OpenAICodexImageGenerationItem[],
-  redact: (text: string) => string,
 ): string | undefined {
   // Final diagnostic content wins; done events recover text omitted at completion.
   for (const output of [completed ?? [], streamed]) {
@@ -115,9 +113,7 @@ function extractCodexImageDiagnostic(
         if (typeof raw !== "string") {
           continue;
         }
-        const cleaned = sanitizeTerminalText(
-          redact(raw).replace(/safety_violations=\[[^\]]*\]/gi, " "),
-        )
+        const cleaned = sanitizeTerminalText(raw.replace(/safety_violations=\[[^\]]*\]/gi, " "))
           .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/gi, "")
           .replace(/\s+/g, " ")
           .trim();
@@ -143,13 +139,11 @@ function extractCodexImageDiagnostic(
 
 export async function readCodexImageGenerationResponse(
   response: Response,
-  params: { model: string; mimeType: string; headers: Headers },
+  params: { model: string; mimeType: string },
 ): Promise<ImageGenerationResult> {
   const body = await readResponseWithLimit(response, MAX_CODEX_IMAGE_SSE_BYTES, {
     onOverflow: () => new Error("OpenAI Codex image generation response exceeded size limit"),
   });
-  const redact = (text: string) =>
-    redactProviderResponseErrorText(text, params.headers, { streamed: true });
   const events = parseCodexImageGenerationEvents(new TextDecoder().decode(body));
   const outputItems: OpenAICodexImageGenerationItem[] = [];
   let completedResponse: OpenAICodexImageGenerationEvent["response"];
@@ -160,11 +154,11 @@ export async function readCodexImageGenerationResponse(
         error?.message ??
         event.message ??
         (error?.code ? `OpenAI Codex image generation failed (${error.code})` : "");
-      throw new Error(redact(message || "OpenAI Codex image generation failed"));
+      throw new Error(message || "OpenAI Codex image generation failed");
     }
     if (event.type === "response.incomplete") {
       const reason = event.response?.incomplete_details?.reason ?? "unknown";
-      throw new Error(`OpenAI Codex image generation response incomplete: ${redact(reason)}`);
+      throw new Error(`OpenAI Codex image generation response incomplete: ${reason}`);
     }
     if (event.type === "response.completed") {
       completedResponse = event.response;
@@ -190,10 +184,11 @@ export async function readCodexImageGenerationResponse(
   const images: ImageGenerationResult["images"] = [];
   for (const [index, item] of selectedOutputItems.entries()) {
     if (item.status && item.status !== "completed") {
-      const diagnostic = extractCodexImageDiagnostic(completedResponse.output, outputItems, redact);
-      const failure = `image call did not complete (${redact(item.status)})`;
+      const diagnostic = extractCodexImageDiagnostic(completedResponse.output, outputItems);
       throw new Error(
-        diagnostic ? `${diagnostic} (${failure})` : `OpenAI Codex image generation ${failure}`,
+        diagnostic
+          ? `${diagnostic} (image call did not complete (${item.status}))`
+          : `OpenAI Codex image generation image call did not complete (${item.status})`,
       );
     }
     if (typeof item.result !== "string" || item.result.length === 0) {
@@ -211,7 +206,7 @@ export async function readCodexImageGenerationResponse(
   }
   if (images.length === 0) {
     throw new Error(
-      extractCodexImageDiagnostic(completedResponse.output, outputItems, redact) ??
+      extractCodexImageDiagnostic(completedResponse.output, outputItems) ??
         "OpenAI Codex image generation completed but did not produce an image",
     );
   }

@@ -37,14 +37,14 @@ it.each([
   ['["job-1"]', 200, false, undefined, ["job-1"]],
   ["[]", 200, true, "response: malformed JSON response", undefined],
   ["{", 200, false, "response: malformed JSON response", undefined],
-  ["bad tenant studio", 400, false, "submission (HTTP 400): bad tenant ***", undefined],
+  ['{"error":"bad request"}', 400, false, "submission", undefined],
 ] as const)(
   "releases the response for %s (%i, object=%s)",
   async (body, status, objectResponse, error, expected) => {
     const release = queueGuardedResponse(new Response(body, { status }));
     const params = {
       url: "https://provider.example/jobs",
-      headers: new Headers({ "Content-Type": "application/json", "X-Tenant": "studio" }),
+      headers: new Headers({ "Content-Type": "application/json" }),
       body: { prompt: "Synthetic submission" },
       fetchFn: fetch,
       errorLabel: "submission",
@@ -438,6 +438,33 @@ describe("fetchWithTimeoutGuarded", () => {
     expect(call.auditContext).toBe(prefix);
     expect(call.auditContext).not.toContain(String.fromCharCode(0xd83d));
   });
+
+  it.each([false, true])(
+    "limits configured headers on redirects without changing transcription (scoped=%s)",
+    async (scoped) => {
+      const { fetchWithSsrFGuard } = await vi.importActual<
+        typeof import("../infra/net/fetch-guard.js")
+      >("../infra/net/fetch-guard.js");
+      guardedFetch.mockImplementationOnce(fetchWithSsrFGuard);
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.redirect("https://cdn.example/out", 303))
+        .mockResolvedValueOnce(new Response());
+      const params = {
+        url: "https://provider.example/start",
+        headers: new Headers({ "User-Agent": "tenant-relay" }),
+        fetchFn,
+      };
+      const result = scoped
+        ? await postJsonRequest({ ...params, headerOrigin: "https://provider.example", body: {} })
+        : await postTranscriptionRequest({ ...params, body: "audio" });
+      await result.release();
+      const agent = (n: number) =>
+        new Headers(fetchFn.mock.calls[n]?.[1]?.headers).get("user-agent");
+      expect(agent(0)).toBe("tenant-relay");
+      expect(agent(1)).toBe(scoped ? null : "tenant-relay");
+    },
+  );
 
   it("merges full SSRF policy into JSON request guards", async () => {
     await postJsonRequest({

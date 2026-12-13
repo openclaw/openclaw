@@ -220,6 +220,12 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
           transport: "http",
         });
 
+      const transport = {
+        fetchFn,
+        allowPrivateNetwork,
+        dispatcherPolicy,
+        headerOrigin: providerConfig?.headers ? URL.parse(baseUrl)?.origin : undefined,
+      };
       const image = req.inputImages?.[0];
       let imageId: number | undefined;
       if (image) {
@@ -246,9 +252,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
             deadline,
             defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
           }),
-          fetchFn,
-          allowPrivateNetwork,
-          dispatcherPolicy,
+          ...transport,
         });
         try {
           const label = "PixVerse image upload failed";
@@ -324,23 +328,24 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
       }
 
       const endpoint = imageId === undefined ? "/video/text/generate" : "/video/img/generate";
+      const submitHeaders = buildPixVerseHeaders(headers, "application/json");
       const submittedEnvelope = await postJsonResponse<PixVerseEnvelope<{ video_id?: unknown }>>({
         url: `${baseUrl}${endpoint}`,
         errorLabel: "PixVerse video generation failed",
-        headers: buildPixVerseHeaders(headers, "application/json"),
+        headers: submitHeaders,
+        errorOptions: { requestHeaders: submitHeaders },
+        readOptions: { requestHeaders: submitHeaders },
         body,
         timeoutMs: resolveProviderOperationTimeoutMs({
           deadline,
           defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
         }),
-        fetchFn,
-        allowPrivateNetwork,
-        dispatcherPolicy,
+        ...transport,
       });
       const submitted = readPixVerseSuccess(
         submittedEnvelope,
         "PixVerse video generation failed",
-        headers,
+        submitHeaders,
       );
       const videoId = readPixVerseInteger(
         submitted.video_id,
@@ -355,14 +360,12 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         headers: () => buildPixVerseHeaders(headers),
         deadline,
         defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-        fetchFn,
+        ...transport,
         maxAttempts: MAX_POLL_ATTEMPTS,
         pollIntervalMs: POLL_INTERVAL_MS,
         requestFailedMessage: "PixVerse video status request failed",
         timeoutMessage: `PixVerse video generation task ${videoId} did not finish in time`,
         isComplete: (candidate) => readPixVerseStatus(readResult(candidate)) === 1,
-        allowPrivateNetwork,
-        dispatcherPolicy,
       });
       const completed = readResult(completedEnvelope);
       const url = normalizeOptionalString(completed.url);

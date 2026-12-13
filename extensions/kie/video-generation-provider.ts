@@ -5,7 +5,6 @@ import {
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
-  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   pollProviderOperationJson,
@@ -171,13 +170,10 @@ const UPLOAD_BASE_URL = "https://kieai.redpandaai.co";
 const DEFAULT_TIMEOUT_MS = 600_000;
 const POLL_INTERVAL_MS = 5_000;
 
-function readKieData(payload: Record<string, unknown>, headers: Headers): Record<string, unknown> {
+function readKieData(payload: Record<string, unknown>): Record<string, unknown> {
   if (payload.code !== 200 || payload.success === false) {
     throw new Error(
-      redactProviderResponseErrorText(
-        `Kie AI request failed: ${normalizeOptionalString(payload.msg) ?? `code ${String(payload.code)}`}`,
-        headers,
-      ),
+      `Kie AI request failed: ${normalizeOptionalString(payload.msg) ?? `code ${String(payload.code)}`}`,
     );
   }
   if (!isRecord(payload.data)) {
@@ -186,8 +182,8 @@ function readKieData(payload: Record<string, unknown>, headers: Headers): Record
   return payload.data;
 }
 
-function readTask(payload: Record<string, unknown>, headers: Headers) {
-  const data = readKieData(payload, headers);
+function readTask(payload: Record<string, unknown>) {
+  const data = readKieData(payload);
   switch (data.state) {
     case "waiting":
     case "queuing":
@@ -200,20 +196,10 @@ function readTask(payload: Record<string, unknown>, headers: Headers) {
         typeof data.failCode === "string" || typeof data.failCode === "number"
           ? ` (${data.failCode})`
           : "";
-      throw new Error(
-        redactProviderResponseErrorText(
-          `Kie AI video generation failed${code}: ${message}`,
-          headers,
-        ),
-      );
+      throw new Error(`Kie AI video generation failed${code}: ${message}`);
     }
     default:
-      throw new Error(
-        redactProviderResponseErrorText(
-          `Kie AI video status response has unknown state: ${String(data.state)}`,
-          headers,
-        ),
-      );
+      throw new Error(`Kie AI video status response has unknown state: ${String(data.state)}`);
   }
 }
 
@@ -355,7 +341,6 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
       const http = resolveProviderHttpRequestConfig({
         baseUrl: normalizeOptionalString(configured?.baseUrl) ?? BASE_URL,
         defaultBaseUrl: BASE_URL,
-        providerHeaders: configured?.headers,
         defaultHeaders,
         request,
         provider: "kie",
@@ -377,7 +362,6 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
             readOptions: { timeoutMs },
             objectResponse: true,
           }),
-          policy.headers,
         );
       };
       if (image && imageField) {
@@ -429,15 +413,15 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
         pollIntervalMs: POLL_INTERVAL_MS,
         requestFailedMessage: "Kie AI video status request failed",
         timeoutMessage: `Kie AI video generation task ${taskId} did not finish in time`,
-        isComplete: (payload) => readTask(payload, http.headers).state === "success",
+        isComplete: (payload) => readTask(payload).state === "success",
       });
-      const data = readKieData(completed, http.headers);
+      const data = readKieData(completed);
       let result: unknown = data.response;
       if (typeof data.resultJson === "string") {
         try {
           result = JSON.parse(data.resultJson);
-        } catch {
-          throw new Error("Kie AI video generation returned malformed resultJson.");
+        } catch (cause) {
+          throw new Error("Kie AI video generation returned malformed resultJson.", { cause });
         }
       }
       if (!isRecord(result) || !Array.isArray(result.resultUrls) || !result.resultUrls.length) {

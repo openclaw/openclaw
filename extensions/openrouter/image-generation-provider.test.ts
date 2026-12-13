@@ -22,14 +22,10 @@ function requireHeaders(value: unknown): Headers {
   return value;
 }
 
-function customConfig(
-  request?: ModelProviderConfig["request"],
-  headers?: ModelProviderConfig["headers"],
-) {
+function customConfig(request?: ModelProviderConfig["request"]) {
   const openrouter = {
     baseUrl: "https://custom.openrouter.test/api/v1",
     models: [],
-    headers,
     ...(request ? { request } : {}),
   };
   return { models: { providers: { openrouter } } };
@@ -143,14 +139,11 @@ describe("openrouter image generation provider", () => {
       images: [{ image_url: { url: "data:image/png;base64,cG5n" } }],
     });
 
-    const result = await generateImage({
-      cfg: customConfig(requestPolicy, { "X-Tenant": "studio", "x-openrouter-trace": "default" }),
-    });
+    const result = await generateImage({ cfg: customConfig(requestPolicy) });
 
     const request = postRequest();
     const headers = requireHeaders(request.headers);
     expect(headers.get("authorization")).toBe("Bearer override-image-token");
-    expect(headers.get("x-tenant")).toBe("studio");
     expect(headers.get("x-openrouter-trace")).toBe("image-trace");
     expect(request).toMatchObject({
       url: "https://custom.openrouter.test/api/v1/chat/completions",

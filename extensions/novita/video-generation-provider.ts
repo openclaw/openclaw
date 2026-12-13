@@ -5,7 +5,6 @@ import {
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
-  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   pollProviderOperationJson,
@@ -220,7 +219,7 @@ function buildBody(req: VideoGenerationRequest, model: string): Record<string, u
   };
 }
 
-function isTaskComplete(payload: Record<string, unknown>, headers: Headers): boolean {
+function isTaskComplete(payload: Record<string, unknown>): boolean {
   if (!isRecord(payload.task)) {
     throw new Error("Novita video status response missing task.");
   }
@@ -232,10 +231,7 @@ function isTaskComplete(payload: Record<string, unknown>, headers: Headers): boo
       return true;
     case "TASK_STATUS_FAILED":
       throw new Error(
-        redactProviderResponseErrorText(
-          `Novita video generation failed: ${normalizeOptionalString(payload.task.reason) ?? "task failed"}`,
-          headers,
-        ),
+        `Novita video generation failed: ${normalizeOptionalString(payload.task.reason) ?? "task failed"}`,
       );
     default:
       throw new Error("Novita video status response returned an unknown task status.");
@@ -314,7 +310,7 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
         pollIntervalMs: 5_000,
         requestFailedMessage: "Novita video status request failed",
         timeoutMessage: `Novita video generation task ${taskId} did not finish in time`,
-        isComplete: (payload) => isTaskComplete(payload, headers),
+        isComplete: isTaskComplete,
       });
       const output = Array.isArray(completed.videos) ? completed.videos[0] : undefined;
       const videoUrl = isRecord(output) ? normalizeOptionalString(output.video_url) : undefined;

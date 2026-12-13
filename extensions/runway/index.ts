@@ -8,7 +8,6 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import {
-  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   pollProviderOperationJson,
@@ -83,7 +82,7 @@ const GEN4_CAPABILITIES = {
   imageToVideo: { ...VEO_CAPABILITIES.imageToVideo, aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS },
 };
 
-function isRunwayTaskComplete(payload: RunwayTaskDetailResponse, headers: Headers): boolean {
+function isRunwayTaskComplete(payload: RunwayTaskDetailResponse): boolean {
   const status = normalizeOptionalString(payload.status);
   switch (status) {
     case "PENDING":
@@ -95,21 +94,13 @@ function isRunwayTaskComplete(payload: RunwayTaskDetailResponse, headers: Header
     case "FAILED":
     case "CANCELLED":
       throw new Error(
-        redactProviderResponseErrorText(
-          readRunwayFailureMessage(payload.failure) ||
-            `Runway video generation ${normalizeLowercaseStringOrEmpty(status)}`,
-          headers,
-        ),
+        readRunwayFailureMessage(payload.failure) ||
+          `Runway video generation ${normalizeLowercaseStringOrEmpty(status)}`,
       );
     case undefined:
       throw new Error("Runway video status response missing task status");
     default:
-      throw new Error(
-        redactProviderResponseErrorText(
-          `Runway video status response returned unknown task status: ${status}`,
-          headers,
-        ),
-      );
+      throw new Error(`Runway video status response returned unknown task status: ${status}`);
   }
 }
 
@@ -405,7 +396,7 @@ export default definePluginEntry({
           pollIntervalMs: POLL_INTERVAL_MS,
           requestFailedMessage: "Runway video status request failed",
           timeoutMessage: `Runway video generation task ${taskId} did not finish in time`,
-          isComplete: (payload) => isRunwayTaskComplete(payload, headers),
+          isComplete: isRunwayTaskComplete,
         });
         if (!Array.isArray(completed.output)) {
           throw new Error("Runway video generation completed with malformed output URLs");

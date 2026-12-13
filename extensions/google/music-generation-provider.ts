@@ -5,7 +5,6 @@ import type {
   MusicGenerationProvider,
 } from "openclaw/plugin-sdk/music-generation";
 import {
-  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   resolveProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
@@ -21,7 +20,7 @@ import {
   resolveGoogleMusicSupportedFormats,
 } from "./generation-provider-metadata.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
-import { redactGoogleSdkError, resolveGoogleGenerationHttpConfig } from "./http-request.js";
+import { resolveGoogleGenerativeAiSdkHttpOptions } from "./src/google-api-base-url.js";
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 
@@ -59,11 +58,8 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
       }
     }
 
-    const { httpOptions, headers } = resolveGoogleGenerationHttpConfig(
-      req.cfg?.models?.providers?.google,
-      "audio",
-      apiKey,
-    );
+    const configured = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
+    const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configured);
     const operationTimeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const deadline = createProviderOperationDeadline({
       timeoutMs: operationTimeoutMs,
@@ -90,25 +86,21 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
       if (promptLyrics) {
         parts.push(`Lyrics:\n${promptLyrics}`);
       }
-      const response = (await client.models
-        .generateContent({
-          model,
-          contents: [
-            { text: parts.join("\n\n") },
-            ...(req.inputImages ?? []).map((image) => ({
-              inlineData: {
-                mimeType: normalizeOptionalString(image.mimeType) || "image/png",
-                data: image.buffer?.toString("base64") ?? "",
-              },
-            })),
-          ],
-          config: {
-            responseModalities: ["AUDIO", "TEXT"],
-          },
-        })
-        .catch((error: unknown) => {
-          throw redactGoogleSdkError(error, headers);
-        })) as GoogleGenerateContentResponse;
+      const response = (await client.models.generateContent({
+        model,
+        contents: [
+          { text: parts.join("\n\n") },
+          ...(req.inputImages ?? []).map((image) => ({
+            inlineData: {
+              mimeType: normalizeOptionalString(image.mimeType) || "image/png",
+              data: image.buffer?.toString("base64") ?? "",
+            },
+          })),
+        ],
+        config: {
+          responseModalities: ["AUDIO", "TEXT"],
+        },
+      })) as GoogleGenerateContentResponse;
       const lyrics: string[] = [];
       const tracks: GeneratedMusicAsset[] = [];
       for (const candidate of response.candidates ?? []) {
@@ -158,9 +150,7 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
       }
       const terminalReason = resolveTerminalNoAudioReason(response);
       if (terminalReason) {
-        throw new Error(
-          `Google music generation returned no audio: ${redactProviderResponseErrorText(terminalReason, headers)}`,
-        );
+        throw new Error(`Google music generation returned no audio: ${terminalReason}`);
       }
     }
     throw new Error("Google music generation response missing audio data");

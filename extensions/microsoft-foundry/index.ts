@@ -208,7 +208,6 @@ export default definePluginEntry({
             defaultBaseUrl: resolvedBaseUrl,
             allowPrivateNetwork: false,
             defaultHeaders: auth.headers,
-            providerHeaders: providerConfig?.headers,
             request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
             provider: PROVIDER_ID,
             capability: "image",
@@ -275,14 +274,11 @@ export default definePluginEntry({
 
         const { response, release } = await request;
         try {
-          await assertOkOrThrowHttpError(response, `${label} failed`, {
-            requestHeaders: requestOptions.headers,
-          });
+          await assertOkOrThrowHttpError(response, `${label} failed`);
           const payload = await readProviderJsonResponse(
             response,
             "microsoft-foundry.image-generation",
             {
-              requestHeaders: requestOptions.headers,
               maxBytes: resolveInlineImageJsonResponseMaxBytes(
                 MAI_IMAGE_MAX_RESULTS,
                 resolveGeneratedImageDownloadMaxBytes(req.cfg),

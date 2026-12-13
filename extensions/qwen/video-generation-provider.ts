@@ -11,13 +11,16 @@ function isQwenVideoEndpointSupported(baseUrl: string | undefined): boolean {
   return !/^token-plan\..+\.maas\.aliyuncs\.com\.?$/iu.test(hostname ?? "");
 }
 
-function resolveDashscopeAigcApiBaseUrl(baseUrl: string): string {
-  const url = URL.parse(baseUrl);
-  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
-    throw new Error(
-      "Invalid Qwen video URL. Enter a complete URL starting with https:// or http://.",
-    );
+function resolveQwenVideoBaseUrl(configuredBaseUrl: string | undefined): string {
+  const direct = configuredBaseUrl?.trim();
+  if (!direct) {
+    return DEFAULT_QWEN_VIDEO_BASE_URL;
   }
+  return URL.parse(direct)?.toString() ?? DEFAULT_QWEN_VIDEO_BASE_URL;
+}
+
+function resolveDashscopeAigcApiBaseUrl(baseUrl: string): string {
+  const url = new URL(baseUrl);
   const hostname = url.hostname.toLowerCase().replace(/\.+$/u, "");
   if (
     /(?:^|\.)dashscope(?:-[^.]+)?\.aliyuncs\.com$/u.test(hostname) ||
@@ -25,7 +28,7 @@ function resolveDashscopeAigcApiBaseUrl(baseUrl: string): string {
   ) {
     return url.origin;
   }
-  return url.toString().replace(/\/+$/u, "");
+  return baseUrl.replace(/\/+$/u, "");
 }
 
 export const qwenVideoGenerationProvider = buildDashscopeVideoGenerationProvider({
@@ -34,6 +37,7 @@ export const qwenVideoGenerationProvider = buildDashscopeVideoGenerationProvider
   taskLabel: "Qwen",
   apiKeyLabel: "Qwen",
   defaultBaseUrl: DEFAULT_QWEN_VIDEO_BASE_URL,
+  resolveRequestBaseUrl: resolveQwenVideoBaseUrl,
   resolveAigcBaseUrl: resolveDashscopeAigcApiBaseUrl,
   credentialPolicy: {
     // Coding/Token Plan subscriptions use the same provider id but do not include Wan models.

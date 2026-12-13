@@ -1070,12 +1070,10 @@ describe("openai image generation provider", () => {
           done(imageItem("invalid base64")),
           {
             type: "response.failed",
-            response: {
-              error: { code: "rate_limit_exceeded", message: "quota was exhausted for codex-key" },
-            },
+            response: { error: { code: "rate_limit_exceeded", message: "quota was exhausted" } },
           },
         ],
-        /quota was exhausted for \*\*\*/,
+        /quota was exhausted/,
       ],
       [
         "incomplete turn",

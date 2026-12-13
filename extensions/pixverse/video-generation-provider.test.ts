@@ -69,15 +69,28 @@ describe("pixverse video generation provider", () => {
     expectExplicitVideoGenerationCapabilities(buildPixVerseVideoGenerationProvider());
   });
 
-  it("submits text-to-video, releases before polling, and returns the output URL", async () => {
-    const release = mockTask({ seed: 42, outputWidth: 960, outputHeight: 540 });
+  function mockTenantConfig() {
     getProviderHttpMocks().resolveProviderHttpRequestConfigMock.mockImplementationOnce((params) => {
       const result = resolveProviderHttpRequestConfigWithOriginTrust(params);
       return { ...result, dispatcherPolicy: result.dispatcherPolicy };
     });
     const pixverse = { baseUrl, models: [], headers: { "X-Tenant": "studio" } };
+    return { models: { providers: { pixverse } } };
+  }
+
+  it("redacts the configured tenant from a rejected submission", async () => {
+    post.mockResolvedValueOnce(
+      releasedResponse(new Response("bad tenant studio", { status: 400 })),
+    );
+    await expect(generateVideo({ cfg: mockTenantConfig() })).rejects.toThrow(
+      "PixVerse video generation failed (HTTP 400): bad tenant ***",
+    );
+  });
+
+  it("submits text-to-video, releases before polling, and returns the output URL", async () => {
+    const release = mockTask({ seed: 42, outputWidth: 960, outputHeight: 540 });
     const result = await generateVideo({
-      cfg: { models: { providers: { pixverse } } },
+      cfg: mockTenantConfig(),
       durationSeconds: 4,
       aspectRatio: "21:9",
       resolution: "720P",

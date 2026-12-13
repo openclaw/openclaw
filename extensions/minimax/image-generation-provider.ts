@@ -9,15 +9,8 @@ import {
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import {
-  redactProviderResponseErrorText,
-  postJsonResponse,
-} from "openclaw/plugin-sdk/provider-http";
-import {
-  assertMinimaxBaseResp,
-  resolveMinimaxMediaRequestConfig,
-  type MinimaxBaseResp,
-} from "./media-provider-runtime.js";
+import { postJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import { resolveMinimaxMediaRequestConfig } from "./media-provider-runtime.js";
 
 const DEFAULT_MINIMAX_IMAGE_BASE_URL = "https://api.minimax.io";
 const CN_MINIMAX_IMAGE_BASE_URL = "https://api.minimaxi.com";
@@ -340,7 +333,10 @@ export function buildMinimaxImageGenerationProvider(
           failed_count?: number;
         };
         id?: string;
-        base_resp?: MinimaxBaseResp;
+        base_resp?: {
+          status_code?: number;
+          status_msg?: string;
+        };
       }>({
         url: `${resolvedBaseUrl}${path}`,
         headers,
@@ -361,7 +357,11 @@ export function buildMinimaxImageGenerationProvider(
         },
       });
 
-      assertMinimaxBaseResp(data.base_resp, "MiniMax image generation API error", headers);
+      const baseResp = data.base_resp;
+      if (baseResp && typeof baseResp.status_code === "number" && baseResp.status_code !== 0) {
+        const msg = baseResp.status_msg ?? "";
+        throw new Error(`MiniMax image generation API error (${baseResp.status_code}): ${msg}`);
+      }
 
       // H3 returns one entry per requested image; failed entries carry only `error`.
       const entries = Array.isArray(data.data)
@@ -390,9 +390,7 @@ export function buildMinimaxImageGenerationProvider(
         const reason =
           errors.join("; ") ||
           (failedCount > 0 ? `${failedCount} image(s) failed to generate` : "no images returned");
-        throw new Error(
-          `MiniMax image generation returned no images: ${redactProviderResponseErrorText(reason, headers)}`,
-        );
+        throw new Error(`MiniMax image generation returned no images: ${reason}`);
       }
 
       return {

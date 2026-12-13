@@ -151,9 +151,7 @@ export function buildMinimaxMusicGenerationProvider(
       });
 
       try {
-        await assertOkOrThrowHttpError(res, "MiniMax music generation failed", {
-          requestHeaders: jsonHeaders,
-        });
+        await assertOkOrThrowHttpError(res, "MiniMax music generation failed");
         const responseContentType = normalizeOptionalString(res.headers.get("content-type")) ?? "";
         const lowerContentType = responseContentType.toLowerCase();
         const maxGeneratedMusicBytes = resolveGeneratedMediaMaxBytes(req.cfg, "audio");
@@ -208,7 +206,7 @@ export function buildMinimaxMusicGenerationProvider(
               };
               base_resp?: MinimaxBaseResp;
             };
-            assertMinimaxBaseResp(frame.base_resp, "MiniMax music generation failed", jsonHeaders);
+            assertMinimaxBaseResp(frame.base_resp, "MiniMax music generation failed");
             if (String(frame.data?.status ?? "") === "2") {
               completed = true;
               if (chunks.length > 0) {
@@ -260,7 +258,7 @@ export function buildMinimaxMusicGenerationProvider(
               base_resp?: MinimaxBaseResp;
             });
         if (payload) {
-          assertMinimaxBaseResp(payload.base_resp, "MiniMax music generation failed", jsonHeaders);
+          assertMinimaxBaseResp(payload.base_resp, "MiniMax music generation failed");
         }
 
         const audioCandidate =

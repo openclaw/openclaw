@@ -123,6 +123,7 @@ function resolveProviderOperationClocks() {
 export type ProviderOperationTimeoutMs = number | (() => number);
 
 type GuardedProviderRequestParams = {
+  headerOrigin?: string;
   beforeRequest?: () => void;
   pinDns?: boolean;
   allowPrivateNetwork?: boolean;
@@ -489,6 +490,7 @@ export async function fetchWithTimeoutGuarded(
   timeoutMs: number | undefined,
   fetchFn: typeof fetch,
   options?: {
+    headerOrigin?: string;
     beforeRequest?: () => void;
     ssrfPolicy?: SsrFPolicy;
     lookupFn?: LookupFn;
@@ -510,7 +512,7 @@ export async function fetchWithTimeoutGuarded(
   return await fetchWithSsrFGuard({
     outboundHttpFamily: "media",
     url,
-    headerOrigin: init.headers ? URL.parse(url)?.origin : undefined,
+    headerOrigin: options?.headerOrigin,
     fetchImpl: fetchFn,
     beforeRequest: options?.beforeRequest,
     init,
@@ -534,6 +536,7 @@ function resolveGuardedRequestOptions(
     ? { ...params.ssrfPolicy, allowPrivateNetwork: true }
     : params.ssrfPolicy;
   const options = {
+    ...(params.headerOrigin ? { headerOrigin: params.headerOrigin } : {}),
     ...(params.beforeRequest ? { beforeRequest: params.beforeRequest } : {}),
     ...(ssrfPolicy ? { ssrfPolicy } : {}),
     ...(params.pinDns !== undefined ? { pinDns: params.pinDns } : {}),
@@ -632,7 +635,6 @@ async function postGuardedRequest(params: GuardedPostRequestParams<BodyInit | un
     if (params.retryStage && isTransientProviderHttpStatus(result.response.status)) {
       try {
         throw await createProviderHttpError(result.response, "provider POST request failed", {
-          requestHeaders: params.headers,
           statusPrefix: "HTTP ",
         });
       } finally {

@@ -8,7 +8,6 @@ import {
 import { canonicalizeBase64, estimateBase64DecodedBytes } from "openclaw/plugin-sdk/media-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
-  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   pollProviderOperationJson,
   postJsonResponse,
@@ -48,14 +47,9 @@ type DeepInfraVideoJob = {
   error?: string | null;
 };
 
-function isDeepInfraVideoJobComplete(payload: DeepInfraVideoJob, headers: Headers): boolean {
+function isDeepInfraVideoJobComplete(payload: DeepInfraVideoJob): boolean {
   if (payload.status === "failed") {
-    throw new Error(
-      redactProviderResponseErrorText(
-        normalizeOptionalString(payload.error) ?? "DeepInfra video generation failed",
-        headers,
-      ),
-    );
+    throw new Error(normalizeOptionalString(payload.error) ?? "DeepInfra video generation failed");
   }
   return payload.status === "succeeded";
 }
@@ -212,7 +206,7 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
       if (!jobId) {
         throw new Error("DeepInfra video generation response missing job id");
       }
-      const completed = isDeepInfraVideoJobComplete(submitted, headers)
+      const completed = isDeepInfraVideoJobComplete(submitted)
         ? submitted
         : await pollProviderOperationJson<DeepInfraVideoJob>({
             url: `${baseUrl}/videos/${encodeURIComponent(jobId)}`,
@@ -227,7 +221,7 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
             allowPrivateNetwork,
             dispatcherPolicy,
             auditContext: "deepinfra-video-status",
-            isComplete: (payload) => isDeepInfraVideoJobComplete(payload, headers),
+            isComplete: isDeepInfraVideoJobComplete,
           });
 
       let videoUrl: string | undefined;

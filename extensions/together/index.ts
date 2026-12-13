@@ -6,7 +6,6 @@ import {
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import {
-  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   normalizeBaseUrl,
@@ -91,15 +90,9 @@ function extractTogetherVideoUrl(payload: TogetherVideoResponse): string | undef
   return undefined;
 }
 
-function readTogetherVideoFailureMessage(
-  payload: TogetherVideoResponse,
-  headers: Headers,
-): string | undefined {
+function readTogetherVideoFailureMessage(payload: TogetherVideoResponse): string | undefined {
   return payload.status === "failed"
-    ? redactProviderResponseErrorText(
-        normalizeOptionalString(payload.error?.message) ?? "Together video generation failed",
-        headers,
-      )
+    ? (normalizeOptionalString(payload.error?.message) ?? "Together video generation failed")
     : undefined;
 }
 
@@ -237,7 +230,7 @@ export default defineSingleProviderPluginEntry({
           dispatcherPolicy,
           errorLabel: "Together video generation failed",
         });
-        const failureMessage = readTogetherVideoFailureMessage(submitted, headers);
+        const failureMessage = readTogetherVideoFailureMessage(submitted);
         if (failureMessage) {
           throw new Error(failureMessage);
         }
@@ -267,7 +260,7 @@ export default defineSingleProviderPluginEntry({
                 requestFailedMessage: "Together video status request failed",
                 timeoutMessage: `Together video generation task ${videoId} did not finish in time`,
                 isComplete: (payload) => payload.status === "completed",
-                getFailureMessage: (payload) => readTogetherVideoFailureMessage(payload, headers),
+                getFailureMessage: readTogetherVideoFailureMessage,
               });
         const videoUrl = extractTogetherVideoUrl(completed);
         if (!videoUrl) {
