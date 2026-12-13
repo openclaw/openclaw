@@ -215,6 +215,8 @@ export class OutboundDeliveryError extends Error {
   }
 }
 
+export class OutboundDeliveryQueueStartError extends Error {}
+
 /** Internal control flow for lifecycle closure before recipient-visible dispatch. */
 export class OutboundDeliveryAdmissionClosedError extends Error {}
 

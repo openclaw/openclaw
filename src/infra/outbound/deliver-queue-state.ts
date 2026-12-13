@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../errors.js";
 import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
 import {
   OutboundDeliveryError,
+  OutboundDeliveryQueueStartError,
   type OutboundDeliveryQueuePolicy,
   type OutboundPayloadDeliveryOutcome,
   type PlatformMessageNotDispatchedError,
@@ -288,7 +289,7 @@ export async function persistQueuedPreSendState(
     return "marked";
   } catch (markErr: unknown) {
     if (params.queuePolicy === "required") {
-      throw markErr;
+      throw new OutboundDeliveryQueueStartError(formatErrorMessage(markErr), { cause: markErr });
     }
     log.warn(
       `failed to mark queued delivery ${owner.queueId} as platform-send-attempt-started; removing replay intent before best-effort send: ${formatErrorMessage(markErr)}`,
