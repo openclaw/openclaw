@@ -78,13 +78,19 @@ export function hasUnresolvedContinuationElection(
 }
 
 export function needsContinuationElectionCheck(
-  entry: Pick<SubagentRunRecord, "continuationElectionPending" | "cleanupCompletedAt">,
+  entry: Pick<
+    SubagentRunRecord,
+    "continuationElectionPending" | "continuationBracketPresence" | "cleanupCompletedAt"
+  >,
   continuationEnabled = false,
 ): boolean {
-  return (
-    entry.continuationElectionPending === true ||
-    (continuationEnabled && entry.cleanupCompletedAt === undefined)
-  );
+  if (entry.continuationElectionPending === true) {
+    return true;
+  }
+  if (!continuationEnabled || entry.cleanupCompletedAt !== undefined) {
+    return false;
+  }
+  return entry.continuationBracketPresence !== "absent";
 }
 
 function clearUnresolvedContinuationElection(draft: SubagentRunRecord): void {
