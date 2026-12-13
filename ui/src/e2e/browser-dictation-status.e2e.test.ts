@@ -189,16 +189,16 @@ async function exercisePhoneRecording(
     await stop.tap();
     await close();
     await mic.waitFor();
-    await gateway.deferNext("chat.abort");
+    await gateway.deferNext("sessions.abort");
     await abort.tap();
-    await gateway.waitForRequest("chat.abort");
-    expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
+    await gateway.waitForRequest("sessions.abort");
+    expect(await gateway.getRequests("sessions.abort")).toHaveLength(1);
     expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
     expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await mic.focus();
     const micNode = (await mic.elementHandle())!;
-    await gateway.resolveDeferred("chat.abort");
+    await gateway.resolveDeferred("sessions.abort");
     await gateway.emitGatewayEvent("chat", {
       runId: "review-run",
       sessionKey: "agent:main:main",
@@ -300,7 +300,7 @@ async function exercisePhoneRecording(
   });
   await expectDraft(textarea, "");
   expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-  expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+  expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
 }
 
 suite.define(() => {
