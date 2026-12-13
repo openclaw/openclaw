@@ -138,6 +138,7 @@ function buildOpenAICodexModelFromLiveRow(
     fallback?.contextWindow ??
     observedContextTokens ??
     DEFAULT_CONTEXT_TOKENS;
+  const activeWindow = contextTokens ?? fallback?.contextTokens;
   const maxTokens =
     readLiveModelCatalogPositiveSafeIntegerField(row, [
       "max_output_tokens",
@@ -151,6 +152,9 @@ function buildOpenAICodexModelFromLiveRow(
     reasoningLevels !== undefined
       ? {
           ...fallback?.compat,
+          ...(fallback?.compat?.thinkingLevels
+            ? { thinkingLevels: reasoningLevels.map((level) => (level === "none" ? "off" : level)) }
+            : {}),
           supportsReasoningEffort: true,
           supportedReasoningEfforts: [...reasoningLevels],
         }
@@ -174,9 +178,7 @@ function buildOpenAICodexModelFromLiveRow(
     cost: fallback?.cost ?? OPENAI_UNKNOWN_MODEL_COST,
     contextWindow,
     maxTokens,
-    ...((contextTokens ?? fallback?.contextTokens)
-      ? { contextTokens: contextTokens ?? fallback?.contextTokens }
-      : {}),
+    ...(activeWindow ? { contextTokens: Math.min(activeWindow, contextWindow) } : {}),
     ...(fallback?.mediaInput ? { mediaInput: fallback.mediaInput } : {}),
     ...(compat ? { compat } : {}),
     ...(Object.keys(thinkingLevelMap).length > 0 ? { thinkingLevelMap } : {}),

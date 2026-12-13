@@ -10,6 +10,7 @@ import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
+import { buildCreatedSessionGoal } from "./goals-transitions.js";
 import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
 import { patchSessionEntryCore, replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
@@ -599,22 +600,19 @@ it.each(["worker", "native"] as const)(
         storePath: state.statePath("goal-source.sqlite"),
       };
       const failure = new Error("synthetic postcommit failure");
+      const entry = { sessionId: scope.sessionId, updatedAt: Date.now() };
       const sourceCommitted = vi.fn<Parameters<typeof withSessionTranscriptSourcePublication>[1]>();
       const persistence = expect(
         withSessionTranscriptSourcePublication(scope, sourceCommitted, () =>
           persistSessionTranscriptTurn(scope, {
             expectedSessionId: scope.sessionId,
-            initialSessionEntry: { sessionId: scope.sessionId, updatedAt: Date.now() },
-            sessionTurnMutation: {
-              kind: "goal",
-              runId: "goal-source-run",
-              operation: {
-                action: "start",
-                objective: "Retain this committed Goal.",
-                operationId: "goal-source-operation",
-                requestFingerprint: "goal-source-fingerprint",
-                issuedAtMs: Date.now(),
-              },
+            initialSessionEntry: {
+              ...entry,
+              goal: buildCreatedSessionGoal(
+                entry,
+                { objective: "Retain this committed Goal." },
+                Date.now(),
+              ),
             },
             messages: [
               {

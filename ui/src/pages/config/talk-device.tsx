@@ -176,11 +176,12 @@ function VoiceWakeReady(props: {
 export function VoiceWakeEditor(props: {
   readState: () => VoiceWakeEditorState;
   scope?: object | null;
+  readPending: boolean;
   saving: boolean;
   canRetry: boolean;
   onRetry: () => void;
   onInput: (text: string) => void;
-  onRefresh: () => void;
+  onRefresh: () => boolean;
 }) {
   // Only an admitted read re-arms loading; reconnecting a retained draft keeps the editor.
   const scope = createMemo(() => props.scope);
@@ -195,12 +196,22 @@ export function VoiceWakeEditor(props: {
                 <button
                   class="btn btn--sm"
                   type="button"
+                  aria-busy={props.readPending ? "true" : undefined}
+                  aria-disabled={props.readPending ? "true" : undefined}
                   onClick={() => {
-                    props.onRefresh();
-                    reset();
+                    if (props.onRefresh()) {
+                      reset();
+                    }
                   }}
                 >
                   {t("common.retry")}
+                  <span
+                    class="btn__spinner"
+                    aria-hidden="true"
+                    style={
+                      props.readPending ? undefined : { visibility: "hidden", animation: "none" }
+                    }
+                  />
                 </button>
               }
             >

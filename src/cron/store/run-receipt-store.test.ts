@@ -15,6 +15,7 @@ import {
   bindCronSelfRemovalCommitGuard,
   resetCronActiveJobs,
 } from "../active-jobs.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { createCronExecutionId } from "../run-id.js";
@@ -32,6 +33,7 @@ import { loadCronStore, saveCronStore } from "../store.js";
 import type { CronJob, CronJobPatch, CronStoredJob, CronToolsAllowProvenance } from "../types.js";
 import { cronStoreKey } from "./key.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
+import { settleCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import {
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
@@ -764,4 +766,54 @@ it("keeps the pending terminal receipt within 64 rows until reconciliation relea
     editor.stop();
     reconciler.stop();
   }
+});
+
+it("corrects only matching runtime delivery while preserving definition and unrelated state", async () => {
+  const { storePath, job } = await storeJob(
+    makeCronJob({
+      state: {
+        lastRunAtMs: 1000,
+        lastRunStatus: "ok",
+        lastDurationMs: 10,
+        nextRunAtMs: 4000,
+        lastDelivered: false,
+        lastDeliveryStatus: "unknown",
+        lastDeliveryError: "Reply lost",
+      },
+    }),
+  );
+  const storeKey = cronStoreKey(storePath);
+  const db = openOpenClawStateDatabase().db;
+  const row = () =>
+    db.prepare("SELECT * FROM cron_jobs WHERE store_key = ? AND job_id = ?").get(storeKey, job.id);
+  const before = row();
+  const state = JSON.parse(String(before?.state_json));
+  const settle = () =>
+    runOpenClawStateWriteTransaction(({ db: writer }) =>
+      settleCronDeliveryInDatabase(writer, {
+        storeKey,
+        jobId: job.id,
+        startedAtMs: 1000,
+        receiptId: "delivery-receipt",
+        configRevision: resolveCronJobConfigRevision(job),
+      }),
+    );
+  expect(settle()).toBe(storeKey);
+  const { lastDeliveryError: _previousDeliveryError, ...retained } = state;
+  expect(row()).toEqual({
+    ...before,
+    state_json: JSON.stringify({
+      ...retained,
+      lastDelivered: true,
+      lastDeliveryStatus: "delivered",
+    }),
+  });
+  db.prepare("UPDATE cron_jobs SET state_json = ? WHERE store_key = ? AND job_id = ?").run(
+    "invalid runtime",
+    storeKey,
+    job.id,
+  );
+  const invalid = row();
+  expect(settle()).toBeUndefined();
+  expect(row()).toEqual(invalid);
 });

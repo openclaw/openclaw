@@ -189,7 +189,10 @@ export const ModelCompatSchema = z
      * or Anthropic-style `cache_control.ttl: "1h"`, depending on format). Default: true.
      */
     supportsLongCacheRetention: z.boolean().optional(),
-  } satisfies Record<keyof ModelCatalogCompatConfig, z.ZodType>)
+  } satisfies Record<
+    Exclude<keyof ModelCatalogCompatConfig, "supportedServiceTiers" | "supportsTopP">,
+    z.ZodType
+  >)
   .optional();
 
 /** Provider/model compatibility switches consumed by request builders and tool schema adapters. */

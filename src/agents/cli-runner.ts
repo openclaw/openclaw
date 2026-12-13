@@ -400,9 +400,7 @@ async function runPreparedCliAgentOwned(
       options?.forkCliSessionOnResume ?? context.params.forkCliSessionOnResume;
     const cliSessionResumeAt =
       cliSessionIdToUse && forkCliSessionOnResume
-        ? (options?.resumeAt ??
-          context.params.cliSessionResumeAt ??
-          context.params.cliSessionBinding?.resumeCheckpointId)
+        ? (options?.resumeAt ?? context.params.cliSessionResumeAt)
         : undefined;
     const persistCliSessionForkSuccessor =
       options?.onForkSuccessorPersisted && context.params.persistCliSessionForkSuccessor

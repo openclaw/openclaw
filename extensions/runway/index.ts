@@ -113,7 +113,7 @@ function readRunwayFailureMessage(failure: unknown): string | undefined {
 async function resolveSourceUri(
   asset: VideoGenerationSourceAsset | undefined,
   fallbackMimeType: string,
-  upload?: RunwayUploadContext,
+  upload: RunwayUploadContext,
 ): Promise<string | undefined> {
   if (!asset) {
     return undefined;
@@ -127,10 +127,14 @@ async function resolveSourceUri(
   }
   const mimeType = normalizeOptionalString(asset.mimeType) ?? fallbackMimeType;
   const prefix = `data:${mimeType};base64,`;
-  if (!upload || prefix.length + 4 * Math.ceil(asset.buffer.length / 3) <= MAX_DATA_URI_CHARS) {
+  if (prefix.length + 4 * Math.ceil(asset.buffer.length / 3) <= MAX_DATA_URI_CHARS) {
     return prefix + asset.buffer.toString("base64");
   }
-  const filename = `input${extensionForMime(mimeType) ?? getFileExtension(asset.fileName) ?? ".mp4"}`;
+  const extension =
+    extensionForMime(mimeType) ??
+    getFileExtension(asset.fileName) ??
+    extensionForMime(fallbackMimeType);
+  const filename = `input${extension}`;
   const { baseUrl, headers, allowPrivateNetwork, dispatcherPolicy } = upload.http;
   const { uploadUrl, fields, runwayUri } = await postJsonResponse({
     url: `${baseUrl}/v1/uploads`,
@@ -241,7 +245,7 @@ async function buildCreateBody(
     throw new Error(`Runway ${model} image-to-video supports only 16:9 or 9:16 output ratios.`);
   }
   const promptImage = imageToVideo
-    ? await resolveSourceUri(req.inputImages?.[0], "image/png")
+    ? await resolveSourceUri(req.inputImages?.[0], "image/png", upload)
     : undefined;
   if (imageToVideo && !promptImage) {
     throw new Error("Runway image-to-video input is missing image data.");

@@ -15,6 +15,7 @@ import { commitNativeExecAuthorization } from "../../infra/exec-approvals-native
 import { readExecApprovalsSocket } from "../../infra/exec-approvals-socket.js";
 import {
   ensureExecApprovalsSnapshot,
+  getLegacyExecApprovalsAgentError,
   normalizeExecApprovals,
   readExecApprovalsSnapshotAsync,
   redactExecApprovals,
@@ -114,7 +115,9 @@ function isMacAppNode(session: NodeSession | undefined): boolean {
   );
 }
 
-function execApprovalsNodeHandler<TParams extends { nodeId: string }>(definition: {
+function execApprovalsNodeHandler<
+  TParams extends { nodeId: string; file?: { agents?: unknown } },
+>(definition: {
   method: string;
   validate: Validator<TParams>;
   command: "system.execApprovals.get" | "system.execApprovals.set";
@@ -132,6 +135,13 @@ function execApprovalsNodeHandler<TParams extends { nodeId: string }>(definition
       if (!nodeId) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, "nodeId required");
         return;
+      }
+      if (params.file) {
+        const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+        if (legacyAgentError) {
+          respondError(respond, ErrorCodes.INVALID_REQUEST, legacyAgentError);
+          return;
+        }
       }
       const nodeSession = context.nodeRegistry.get(nodeId);
       if (nodeSession) {
@@ -265,6 +275,11 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
   "exec.approvals.set": async (options) => {
     const { params, respond } = options;
     if (!assertValidParams(params, validateExecApprovalsSetParams, "exec.approvals.set", respond)) {
+      return;
+    }
+    const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+    if (legacyAgentError) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, legacyAgentError);
       return;
     }
     const guard = captureExecApprovalsOwnerGuard(params.expectedOwnerId, options);

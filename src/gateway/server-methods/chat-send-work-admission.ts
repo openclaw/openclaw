@@ -1,6 +1,5 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createMessageInjectionAuthority } from "../../auto-reply/reply/message-injection-authority.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
@@ -49,7 +48,6 @@ import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import type { ChatSendRetryComparison } from "./chat-send-retry-comparison.js";
 import { withCurrentChatSendSession, type PreparedChatSendSession } from "./chat-send-session.js";
-import { respondError } from "./response.js";
 import type {
   GatewayRequestContext,
   GatewayRequestHandlerOptions,
@@ -95,21 +93,7 @@ export function consumeChatSendAdmissionRetry(
     if (prepared && "error" in prepared) {
       throw prepared.error;
     }
-    const pending = readPreRegisteredRun({
-      key: params.session.pendingChatSendKey,
-      entry: params.context.dedupe.get(params.session.pendingChatSendKey),
-    });
-    if (pending?.payload.goalFingerprint) {
-      respondError(
-        params.respond,
-        ErrorCodes.INVALID_REQUEST,
-        "Run ID is reserved by a Goal request; use a new ID.",
-      );
-      return false;
-    }
-    return !params.request.goalOperation && respondChatSendRetry(params, prepared)
-      ? false
-      : prepared;
+    return respondChatSendRetry(params, prepared) ? false : prepared;
   } catch (error) {
     if (error instanceof SessionMutationAuthorizationChangedError) {
       throw error;
@@ -592,7 +576,7 @@ export function assertChatSendExclusiveAdmission(
   request: NormalizedChatSendRequest,
   session: PreparedChatSendSession,
 ): void {
-  if (!request.goalOperation && !request.providerReviewAcknowledgment) {
+  if (!request.goalContinuation && !request.providerReviewAcknowledgment) {
     return;
   }
   const { storePath, sessionKey, backingSessionId, activeRunScopeKey } = session;

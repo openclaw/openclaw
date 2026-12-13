@@ -77,6 +77,18 @@ it.each(["omitted", "disabled-task", "disabled-trigger", "native-defaults", "mis
   },
 );
 
+it("recognizes task autostart suspended for maintenance", async () => {
+  const f = await fixture("win32");
+  f.setTask(taskXml(f).replace(/(<Settings>[\s\S]*?<Enabled>)true/u, "$1false"));
+  expectOnlyDrift(
+    await auditGatewayServiceConfig({
+      ...f,
+      platform: "win32",
+      windowsTaskAutoStartSuspended: true,
+    }),
+  );
+});
+
 it.each(["omitted by Windows", "omitted in backup"])(
   "verifies task defaults %s",
   async (direction) => {

@@ -131,10 +131,11 @@ function transformAssistant<TApi extends Api>(
       return sameModel ? block : { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
-      if (!sameModel) {
-        return { type: "text" as const, text: block.text };
-      }
-      return replayMode === "drop" ? withoutAnthropicProgressUpdateSignature(block) : block;
+      return !sameModel
+        ? { type: "text" as const, text: block.text }
+        : replayMode === "drop"
+          ? withoutAnthropicProgressUpdateSignature(block)
+          : block;
     }
     // Pairing uses these IDs as shared keys, before model-specific normalization runs.
     const trimmedId = block.id.trim();
@@ -148,6 +149,19 @@ function transformAssistant<TApi extends Api>(
     }
     return id === block.id ? unsigned : Object.assign({}, unsigned, { id });
   });
+  let hasFollowingText = false;
+  for (let i = content.length - 1; i >= 0; i--) {
+    const block = content[i];
+    if (block?.type !== "text") {
+      hasFollowingText = false;
+    } else if (!hasFollowingText) {
+      const text = block.text.trimEnd();
+      hasFollowingText = text.length > 0;
+      if (hasFollowingText && !block.textSignature && text !== block.text) {
+        content[i] = Object.assign({}, block, { text });
+      }
+    }
+  }
   return Array.isArray(message.content) &&
     Object.isFrozen(message) &&
     Object.isFrozen(message.content) &&

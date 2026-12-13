@@ -7,6 +7,7 @@ import {
   extractAssistantTranscriptSourceText,
 } from "../../../shared/chat-message-content.js";
 import { findCodeRegions, isInsideCode } from "../../../shared/text/code-regions.js";
+import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
@@ -82,6 +83,7 @@ export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
 function resolveSettledTurnFinalizationContext(params: {
   assistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   assistantTexts: readonly string[];
+  answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
   terminal: EmbeddedRunAttemptResult["terminal"];
 }): EmbeddedRunAttemptResult["settledTurnFinalizationContext"] {
@@ -273,6 +275,7 @@ export function completeEmbeddedAttemptResult(
   const settledTurnFinalizationContext = resolveSettledTurnFinalizationContext({
     assistant: state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant,
     assistantTexts,
+    answerSegments: subscription.answerSegments,
     messagesSnapshot: state.messagesSnapshot,
     terminal: state.terminal,
   });
@@ -343,6 +346,9 @@ export function completeEmbeddedAttemptResult(
     sessionRuntime.transport.effectiveExtraParams.accessPrograms,
   )?.cyber;
   const result: EmbeddedRunAttemptWithReceiptEvidence = {
+    cyberAccessProgramFallback: readAccessProgramFallback(
+      sessionRuntime.transport.effectiveExtraParams,
+    ),
     ...(accessProgram === "standard" ||
     accessProgram === "daybreak_blue" ||
     accessProgram === "daybreak_red"

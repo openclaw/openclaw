@@ -29,6 +29,7 @@ import {
   seedRow,
 } from "./session-row-projection.read-fixture.test-support.js";
 import { prepareSessionRowPublicationView } from "./session-row-publication.js";
+import { sessionRowEncodingBytes } from "./session-row-serialization.js";
 import { rolePolicyConfig } from "./session-sharing.test-utils.js";
 import * as childDisplay from "./session-utils-display.js";
 import { replaceSessionRowFacts } from "./session-utils-row.js";
@@ -114,6 +115,72 @@ it("prepares one display clock per event and reuses unchanged rows across stream
           ).toEqual([keys[1], keys[0]]);
         }
       }
+    } finally {
+      detach();
+      await connection.mentionInbox.dispose();
+    }
+  });
+});
+
+it("releases event-only row JSON after reconnects while keeping the resident row", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const cfg = rolePolicyConfig();
+    const profile = ensureProfileForEmail("event-retention@publication.test");
+    const query = { agentId: "main", key: "agent:main:event-retention" };
+    const label = "Synthetic publication label";
+    seedRow(query.key, {
+      sessionId: query.key,
+      label,
+      updatedAt: Date.now(),
+      visibility: "shared",
+    });
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    const connection = createGatewayConnectionState({
+      scheduler: createTestGatewayScheduler(),
+      bootId: "event-retention",
+      cfg,
+    });
+    const detach = connection.attachSessionRowProjection(projection);
+    const latest = prepareSessionRowPublicationView(projection);
+    try {
+      for (let cycle = 0; cycle < 6; cycle++) {
+        const peer = createSessionRowEventPeer(profile, `event-retention-${cycle}`, Date.now());
+        peer.client.connect.caps = ["session-row-deltas"];
+        connection.clients.add(peer.client);
+        connection.sessionMessageSubscribers.subscribe(peer.client.connId, query.key);
+        await withPreparedEventRow(projection, query, (read, ancestors) => {
+          connection.broadcast(
+            "session.message",
+            {
+              sessionKey: query.key,
+              agentId: query.agentId,
+              session: { key: query.key, sessionId: query.key },
+              message: { role: "assistant", content: `Synthetic update ${cycle}` },
+            },
+            {
+              prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+                ancestors,
+                encodeMessage: true,
+                reuseEnvelope: true,
+              }),
+            },
+          );
+        });
+        expect(JSON.parse(peer.send.mock.lastCall![0]).payload).toMatchObject({
+          message: { content: `Synthetic update ${cycle}` },
+          session: { full: { key: query.key, label } },
+        });
+        connection.clients.delete(peer.client);
+        connection.sessionMessageSubscribers.unsubscribeAll(peer.client.connId);
+      }
+      await collectForRetentionCheck("session-event-row-json");
+      const resident = projection.describe(query)!;
+      const retained = latest().rows.get(resident.materialized)!;
+      const rows = [...retained.views.values()].flat().map(({ row }) => row);
+      expect(rows).toEqual(
+        expect.arrayContaining([expect.objectContaining({ key: query.key, label })]),
+      );
+      expect(rows.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0)).toBe(0);
     } finally {
       detach();
       await connection.mentionInbox.dispose();

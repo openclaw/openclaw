@@ -19,6 +19,8 @@ const SESSION_READ_METHODS: ReadonlySet<string> = new Set([
   "mentions.list",
   "models.list",
   "openclawId.status",
+  "plugins.controlUi.list",
+  "plugins.controlUi.report",
   "progressCard.get",
   "projects.list",
   "projects.checkoutOptions",
@@ -119,8 +121,19 @@ export function resolveSessionMethodScope(
         typeof params.sessionKey === "string" &&
         params.sessionKey.trim().length > 0 &&
         Object.keys(params).every((key) =>
-          ["sessionKey", "mode", "transport", "brain"].includes(key),
+          ["sessionKey", "mode", "transport", "brain", "recoverDraft"].includes(key),
         ))
+      ? "operator.sessions.write"
+      : undefined;
+  }
+  if (method === "talk.dictation.recovery") {
+    return params === undefined ||
+      (isRecord(params) &&
+        typeof params.sessionKey === "string" &&
+        params.sessionKey.trim().length > 0 &&
+        typeof params.recordingId === "string" &&
+        params.recordingId.trim().length > 0 &&
+        Object.keys(params).every((key) => key === "sessionKey" || key === "recordingId"))
       ? "operator.sessions.write"
       : undefined;
   }

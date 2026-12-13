@@ -106,11 +106,15 @@ suite.define(() => {
         .waitFor();
       const tabs = page.getByRole("tablist", { name: "Session sections" }).getByRole("tab");
       expect(await tabs.allTextContents()).toEqual(["Sessions", "Projects", "Worktrees"]);
-      // The hub header names the page; the table section adds no second heading.
+      // The hub header names the page; the list adds no second heading.
       expect(await page.locator(".settings-section__heading").count()).toBe(0);
-      const site = page.locator("tbody tr", { hasText: "openclaw/site" });
+      expect(await page.locator(".session-list__heading").allTextContents()).toEqual([
+        "Repositories2",
+        "Agent workspaces1",
+      ]);
+      const site = page.locator(".session-row", { hasText: "openclaw/site" });
       await expect.poll(() => site.textContent()).toContain("contractor");
-      await capture(page, "projects-table.png");
+      await capture(page, "projects-list.png");
 
       await page.getByRole("button", { name: "Register project" }).click();
       await page.getByRole("menuitem", { name: "Browse folders on this computer" }).waitFor();
@@ -127,7 +131,7 @@ suite.define(() => {
         .toEqual([{ path: "/srv/projects" }]);
       await browser.waitFor({ state: "detached" });
 
-      await page.getByRole("row", { name: /^docs openclaw\/docs/ }).press("Enter");
+      await page.getByRole("button", { name: "docs", exact: true }).press("Enter");
       const dialog = page.locator(".projects-detail");
       await dialog.waitFor();
       const contractor = dialog.getByRole("switch", { name: "contractor" });

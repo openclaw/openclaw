@@ -60,7 +60,7 @@ class TemplatesCatalogModel {
   } | null = null;
   pluginPresentations: ReadonlyMap<string, TemplatePluginPresentation | null> = new Map();
   /** Why the last Add of a Template left nothing behind; shown with that Template. */
-  addFailure: Pick<TemplateAddFailure, "entry" | "message"> | null = null;
+  addFailure: TemplatesCatalogViewProps["addFailure"] = null;
   applying = false;
   /** ClawHub's audit of the selected release, awaiting the user's decision. */
   consentWarning: string | null = null;
@@ -239,12 +239,12 @@ class TemplatesCatalogModel {
     this.loadDetail();
   }
 
-  async addEntry(entry: TemplateCatalogEntry) {
+  async addEntry(entry: TemplateCatalogEntry, catalogShelf: string) {
     if (this.applying || !entry.latestVersion || !this.canAdd()) {
       return;
     }
     this.resetSelection(entry);
-    await this.add();
+    await this.add(catalogShelf);
   }
 
   /** The Gateway undid an Add and returned the user here; false when another Template is shown. */
@@ -293,7 +293,7 @@ class TemplatesCatalogModel {
     }
   }
 
-  private async add() {
+  private async add(catalogShelf?: string) {
     const entry = this.selected;
     const scope = this.gateway.capture();
     if (!entry || !scope || !this.canAdd() || this.applying) {
@@ -318,17 +318,18 @@ class TemplatesCatalogModel {
         {
           entry,
           source,
+          catalogShelf,
           agentId: detail?.agentId ?? entry.packageName.split("/").at(-1) ?? "template",
           ...(detail?.agentName ? { agentName: detail.agentName } : {}),
           ...(!detail ? { resolveAgent: () => readTemplateDetail(scope.client, source) } : {}),
         },
         this.riskAcknowledged,
       ).catch((error: unknown) => {
-        showToast({ severity: "error", message: formatUiError(error), durationMs: 12_000 });
+        showToast({ severity: "error", message: formatUiError(error) });
       });
     } catch (error) {
       if (isCurrent()) {
-        this.addFailure = { entry, message: formatUiError(error) };
+        this.addFailure = { entry, message: formatUiError(error), catalogShelf };
       }
     } finally {
       if (isCurrent()) {
@@ -519,7 +520,7 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
           props.explore && (
             <TemplatesExplore
               onSelect={(entry) => model.openDetails(entry)}
-              onAdd={(entry) => void model.addEntry(entry)}
+              onAdd={(entry, shelf) => void model.addEntry(entry, shelf)}
               addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
               addDisabled={!view().canAdd || view().applying}
               addFailure={view().addFailure}

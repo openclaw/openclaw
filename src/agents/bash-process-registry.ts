@@ -776,6 +776,16 @@ export function listFinishedSessions() {
   return Array.from(finishedSessions.values());
 }
 
+const adoptedExitNotices = new WeakSet<ProcessSession>();
+
+export function markExitNoticeAdopted(session: ProcessSession): void {
+  adoptedExitNotices.add(session);
+}
+
+export function hasDeliveredExit(session: ProcessSession): boolean {
+  return session.terminalPollObserved === true || adoptedExitNotices.has(session);
+}
+
 /** Test-only reset for in-memory registry state and retention timers. */
 function resetProcessRegistryForTests() {
   clearTimeout(changeTimer);

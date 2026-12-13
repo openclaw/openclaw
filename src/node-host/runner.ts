@@ -365,7 +365,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   let consecutivePermanentGatewayRejections = 0;
   const autoUpdateAbort = new AbortController();
   let autoUpdateStart: Promise<void> | undefined;
-  let autoUpdater: { stop: () => Promise<void> } | undefined;
+  let autoUpdater: { stop: () => Promise<void>; wake: () => void } | undefined;
   const persistWinningGateway = (winningGateway: NodeHostGatewayConfig) => {
     if (resumeConfig || gateway.kind === "openclaw-id") {
       return;
@@ -632,6 +632,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       }
     });
     await autoUpdateStart;
+    autoUpdater?.wake();
   }
 
   let stopping = false;

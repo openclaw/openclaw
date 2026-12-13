@@ -471,6 +471,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       descendantsUnsettled: !pauseNotice && currentDescendants.unsettled,
       children: completionRows,
       pendingMembers,
+      requesterIsSubagent: requesterDepth >= 1,
       completionChannel: directOrigin?.channel,
       requesterOrigin: directOrigin,
     });
@@ -489,7 +490,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       batchKey,
       directIdempotencyKey,
       continuationCaller,
-      { requester },
+      { requester, signal: params.signal },
     );
     if (!reservedInput) {
       return false;

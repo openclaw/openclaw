@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { git } from "../../agents/worktrees/git-fixture.test-support.js";
 import type * as ServiceModule from "../../daemon/service.js";
 import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
@@ -8,8 +9,12 @@ import type * as RetainedRuntimeModule from "../../infra/update-retained-runtime
 import type * as RecoveryAdmissionModule from "../../infra/update-run-recovery-admission.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import type * as ReleaseCliModule from "../../update/cli.js";
-import { checkUpdateInstallationSlot } from "../../update/installation-identity.js";
+import {
+  checkUpdateInstallationSlot,
+  readGitPinInstallation,
+} from "../../update/installation-identity.js";
 import { readTrial, resolvePrefix } from "../../update/store.js";
+import * as gatewayProbe from "../daemon-cli/restart-health-probe.js";
 import type * as SharedModule from "./shared.js";
 import type * as AdmissionModule from "./update-command-admission-report.js";
 import type * as AdmittedModule from "./update-command-admitted.js";
@@ -269,6 +274,37 @@ it("does not redirect an implicit Git update because a package channel was saved
   expect(legacy).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["v2026.12.7", "v2026.12.7"],
+  ["latest", undefined],
+  ["openclaw@latest", undefined],
+  ["_next", undefined],
+  ["2026.12.7.tgz", undefined],
+])("passes only exact release pins to the Git updater (%s)", async (tag, expected) => {
+  facts.kind = "git";
+  await updateCommand({ ...options(), tag });
+  expect(release).toHaveBeenCalledWith(expect.objectContaining({ gitTag: expected }));
+});
+
+it.each([
+  "v2026.13.7",
+  "v2026x12.7",
+  "v2026.12.7#",
+  "v206.12.7",
+  "vv2026.12.7",
+  "^2026.12.7",
+  "~2026.12.7",
+  "refs/tags/v2026.12.7",
+  "abcdef0123456789abcdef0123456789abcdef01",
+  "b63f2a870855",
+  "HEAD~1",
+  "main..stable",
+])("rejects malformed Git release %s before updating the channel", async (tag) => {
+  facts.kind = "git";
+  await expect(updateCommand({ ...options(), tag })).rejects.toThrow(tag);
+  expect(release).not.toHaveBeenCalled();
+});
+
 it.each(["service", "foreground"])(
   "refuses a second root before first conversion (%s)",
   async (owner) => {
@@ -286,6 +322,22 @@ it.each(["service", "foreground"])(
     await expect(fs.stat(resolvePrefix())).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
+
+it("reads the live Git worktree's version only for pins and preserves an unreadable result", async () => {
+  await git(facts.root, "init", "--quiet");
+  facts.gateway = false;
+  facts.liveRoot = facts.root;
+  await fs.writeFile(
+    path.join(facts.root, "dist/build-info.json"),
+    JSON.stringify({ version: "2026.12.10" }),
+  );
+  const probe = vi
+    .spyOn(gatewayProbe, "confirmGatewayReachable")
+    .mockRejectedValue(new Error("Gateway unavailable"));
+  await checkUpdateInstallationSlot(facts.root);
+  expect(probe).not.toHaveBeenCalled();
+  await expect(readGitPinInstallation(facts.root)).resolves.toMatchObject({ version: null });
+});
 
 it.each(["missing", "existing"])(
   "ignores a service unit that serves another state directory (%s)",

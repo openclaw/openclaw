@@ -2,7 +2,6 @@ import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
 import {
   retireProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
@@ -70,12 +69,11 @@ export async function handleProviderReviewContinuationChat(
   }
 }
 
-/** Operator Resume admits one hidden internal continuation with the Goal transition. */
-export async function handleSessionGoalResumeChat(
+/** An explicit Resume starts one hidden continuation turn on an idle session. */
+export async function handleSessionGoalContinuationChat(
   options: GatewayRequestHandlerOptions,
-  operation: SessionGoalOperation & { action: "resume" },
 ): Promise<void> {
-  await handleChatSendWithOptions(options, undefined, undefined, { goalResume: operation });
+  await handleChatSendWithOptions(options, undefined, undefined, { goalContinuation: true });
 }
 
 /** Dispatches Gateway-authored system input without widening the public chat-send contract. */

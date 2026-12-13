@@ -459,6 +459,7 @@ describe("sessions tool", () => {
       authProfileOverride: "good-profile",
       authProfileOverrideSource: "user" as const,
       thinkingLevel: "high",
+      fastMode: "ultrafast" as const,
     };
     const session = await modelSession(initialModel, {
       agents: { defaults: { model: { primary: "openai/good" } } },
@@ -615,12 +616,14 @@ describe("sessions tool", () => {
     const runB = await session.guard();
     await session.patch({
       model: "c",
+      fastMode: undefined,
       modelOverride: "c",
       modelFallback: makeAgentPatchFallback("a", 20),
     });
     const runC = await session.guard();
     await session.patch({
       model: "d",
+      fastMode: true,
       modelOverride: "d",
       modelFallback: makeAgentPatchFallback("a", 30),
     });
@@ -637,6 +640,7 @@ describe("sessions tool", () => {
 
     await runD.fail({ status: 404, message: "No endpoints found for openai/d." });
     expect(session.read()).toMatchObject(modelSelection("c"));
+    expect(session.read()?.fastMode).toBeUndefined();
   });
 
   it("keeps resolved model and thinking metadata when self-archive is deferred", async () => {

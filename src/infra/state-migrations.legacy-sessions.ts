@@ -6,8 +6,6 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { readExistingAgentSchemaMeta } from "../state/openclaw-agent-db-schema-helpers.js";
-import { readDeferredPluginMigrations } from "./deferred-plugin-migrations.js";
-import { preserveDeferredPluginSessionSource } from "./deferred-plugin-session-sources.js";
 import { isErrno } from "./errors.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { isPathInside, safeStatSync } from "./path-guards.js";
@@ -21,20 +19,7 @@ import {
   recordCompletedLegacyAgentDirMigration,
 } from "./state-migrations.agent-dir-receipt.js";
 import { readSessionStoreJson5 } from "./state-migrations.fs.js";
-import {
-  aliasedSessionStoreMigrationWarning,
-  canonicalizeSessionStore,
-  distinctSessionStoreAliasWarning,
-  normalizeSessionEntry,
-  removeDirIfEmpty,
-  saveSessionStoreStrict,
-  unresolvedSessionStoreIdentityWarning,
-} from "./state-migrations.session-store.js";
-import {
-  isAmbiguousSharedStoreKey,
-  isLegacyDefaultMainAliasKey,
-  type PreparedLegacySessionSurfaces,
-} from "./state-migrations.session-surfaces.js";
+import type { PreparedLegacySessionSurfaces } from "./state-migrations.session-surfaces.js";
 import type { LegacyStateDetection, MigrationMessages } from "./state-migrations.types.js";
 
 const LEGACY_AGENT_DATABASE_BASENAME = "openclaw-agent.sqlite";
@@ -151,6 +136,24 @@ export async function migrateLegacySessions(
   if (options.legacySessionSurfaces.failures.length > 0) {
     return { changes, warnings: [...options.legacySessionSurfaces.failures] };
   }
+  const [
+    { readDeferredPluginMigrations },
+    { preserveDeferredPluginSessionSource },
+    {
+      aliasedSessionStoreMigrationWarning,
+      canonicalizeSessionStore,
+      distinctSessionStoreAliasWarning,
+      normalizeSessionEntry,
+      saveSessionStoreStrict,
+      unresolvedSessionStoreIdentityWarning,
+    },
+    { isAmbiguousSharedStoreKey, isLegacyDefaultMainAliasKey },
+  ] = await Promise.all([
+    import("./deferred-plugin-migrations.js"),
+    import("./deferred-plugin-session-sources.js"),
+    import("./state-migrations.session-store.js"),
+    import("./state-migrations.session-surfaces.js"),
+  ]);
   const env = { ...options.env, OPENCLAW_STATE_DIR: detected.stateDir };
   if (
     preserveDeferredPluginSessionSource({
@@ -504,8 +507,11 @@ export async function migrateLegacyAgentDir(
       for (const relative of duplicates) {
         fs.unlinkSync(path.join(backupDir, relative));
       }
-      for (const relative of directories) {
-        removeDirIfEmpty(path.join(backupDir, relative));
+      if (directories.length > 0) {
+        const { removeDirIfEmpty } = await import("./state-migrations.session-store.js");
+        for (const relative of directories) {
+          removeDirIfEmpty(path.join(backupDir, relative));
+        }
       }
       if (conflicts.length > 0) {
         changes.push(`Quarantined ${conflicts.length} conflicting agent path(s) → ${backupDir}`);

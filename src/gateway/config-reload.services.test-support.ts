@@ -305,6 +305,8 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         const instance = getPluginInstance(record);
         assert(instance);
         const releaseWork = instance.retainWork();
+        const stopBackground = createDeferredCore();
+        const polling = instance.lifecycle.runInBackgroundContext(() => stopBackground.promise);
         const cleanup = createDeferredCore();
         let cleanupCall: Promise<void> | undefined;
         const harness = createReloaderHarness(async () => snapshotOf(config, configHash), {
@@ -386,6 +388,10 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           cleanup.resolve();
           await cleanupCall;
           await flushReload(harness.reloader);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+          stopBackground.resolve();
+          await polling;
+          await flushReload(harness.reloader);
           expectApplied(harness, 3, config);
           expect(harness.onConfigRevisionApplied.mock.lastCall?.[0]).toBe(
             hashRuntimeConfigValue(config),
@@ -402,6 +408,8 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           await harness.reloader.stop();
           releaseWork();
           cleanup.resolve();
+          stopBackground.resolve();
+          await polling;
           await cleanupCall;
           await registryOwner.close();
         }

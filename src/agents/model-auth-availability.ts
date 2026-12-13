@@ -886,7 +886,9 @@ export function createModelAuthAvailabilityResolver(
         routeResolution: null,
         selectedAuthMode: "native-command",
         evidence: "runtime",
-        ...(available ? { runtimeAuth: { id: "codex", source: "native" } as const } : {}),
+        ...(available
+          ? { runtimeAuth: { id: commandAuth.runtimeId, source: "native" as const } }
+          : {}),
       };
     }
     const pluginAuth = isPluginAuthProvider(provider);
@@ -1054,8 +1056,15 @@ export function createModelAuthAvailabilityResolver(
         },
       ),
     });
-    const syntheticCodexOwnsAuth =
-      provider === OPENAI_PROVIDER_ID &&
+    const runtimeAuthOwnerId = [...synthetic].find((runtimeId) =>
+      routeResolution.routes.every((route) =>
+        route.runtimePolicy?.compatibleIds?.some(
+          (compatibleId) => compatibleId.trim().toLowerCase() === runtimeId,
+        ),
+      ),
+    );
+    const runtimeOwnsAuth =
+      runtimeAuthOwnerId !== undefined &&
       !modelLock &&
       !ref.preferredProfileId &&
       !ref.pinnedProfileId &&
@@ -1064,21 +1073,14 @@ export function createModelAuthAvailabilityResolver(
         (policy.binding.kind === "marker" && !policy.markerUsable)) &&
       sourcePlan.kind === "automatic" &&
       !sourcePlan.profiles.explicitOrder &&
-      (sourcePlan.profiles.kind === "empty" || sourcePlan.profiles.kind === "all-unavailable") &&
-      synthetic.has("codex") &&
-      routeResolution.routes.every((route) =>
-        route.runtimePolicy?.compatibleIds?.some(
-          (runtimeId) => runtimeId.trim().toLowerCase() === "codex",
-        ),
-      );
+      (sourcePlan.profiles.kind === "empty" || sourcePlan.profiles.kind === "all-unavailable");
     const routeAuthDecision = selectProviderModelRouteAuth({
       provider,
       resolution: routeResolution,
       sourcePlan,
       configuredAuthMode: automaticRouteAuthMode,
-      ...(syntheticCodexOwnsAuth ? { runtimeAuthOwner: { id: "codex" } } : {}),
-      ...(syntheticCodexOwnsAuth &&
-      resolveMergedModelProviderConfig(params.cfg, provider) === undefined
+      ...(runtimeOwnsAuth ? { runtimeAuthOwner: { id: runtimeAuthOwnerId } } : {}),
+      ...(runtimeOwnsAuth && resolveMergedModelProviderConfig(params.cfg, provider) === undefined
         ? { allowNativeAuthOnSingleRoute: true }
         : {}),
     });
@@ -1126,8 +1128,8 @@ export function createModelAuthAvailabilityResolver(
     }
     if (
       routeAuthDecision.kind === "deferred" &&
-      syntheticCodexOwnsAuth &&
-      ref.runtimeId === "codex" &&
+      runtimeOwnsAuth &&
+      ref.runtimeId === runtimeAuthOwnerId &&
       !hasAuthoredProviderRequestParams({
         config: params.cfg,
         provider,
@@ -1135,7 +1137,7 @@ export function createModelAuthAvailabilityResolver(
         agentId: params.agentId,
       })
     ) {
-      const native = params.preparedRuntimeAuthModes?.codex;
+      const native = params.preparedRuntimeAuthModes?.[runtimeAuthOwnerId];
       const mode =
         typeof native === "object" && native.source === "native" ? native.mode : undefined;
       const requirement = resolveProviderModelRouteAuthRequirement(mode);
@@ -1154,10 +1156,10 @@ export function createModelAuthAvailabilityResolver(
           ? { selectedRoute, selectedAuthMode: mode }
           : { unavailableReason: "missing-auth" }),
         evidence: "runtime",
-        runtimeAuth: { id: "codex", source: "native" },
+        runtimeAuth: { id: runtimeAuthOwnerId, source: "native" },
       };
     }
-    if (routeAuthDecision.kind === "deferred" && syntheticCodexOwnsAuth) {
+    if (routeAuthDecision.kind === "deferred" && runtimeOwnsAuth) {
       return {
         availability:
           ref.runtimeId === "openclaw" || params.preparedSyntheticAuthComplete ? false : undefined,
@@ -1172,7 +1174,7 @@ export function createModelAuthAvailabilityResolver(
       ref,
       directUnavailableReason: policy.evaluation.unavailableReason,
       hasDirectFallback: policy.hasDirectFallback,
-      syntheticCodexOwnsAuth,
+      runtimeOwnsAuth,
       evaluateSource: (selection, target) =>
         sourceEvaluation(selection, provider, target, policy.evaluation),
       evaluateRejectedSource: (reason, target) =>

@@ -15,7 +15,10 @@ import {
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
-import { cronJobMessageActionAuthorityInputsEqual } from "./jobs-tool-policy.js";
+import {
+  cronJobMessageActionAuthorityInputsEqual,
+  resolveCronJobRunRevision,
+} from "./jobs-tool-policy.js";
 import {
   discardCommittedJobNotices,
   emit,
@@ -104,8 +107,9 @@ export async function persistUpdatedJob(params: {
       }
       if (scheduleChanged || ownerChanged) {
         const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+        const committedJob = findJobOrThrow(state, nextJob.id);
         const oldSource = previousJob.operatorSource?.source;
-        const newSource = nextJob.operatorSource?.source;
+        const newSource = committedJob.operatorSource?.source;
         const intervalOnly =
           !ownerChanged &&
           previousJob.trigger?.once &&
@@ -124,17 +128,11 @@ export async function persistUpdatedJob(params: {
                 ? { ...newSource, sourceRunId: oldSource.sourceRunId }
                 : newSource,
             )) &&
-          resolveCronJobConfigRevision({
-            ...nextJob,
-            schedule: previousJob.schedule,
-            displayName: previousJob.displayName,
-            operatorSource: previousJob.operatorSource,
-          }) === previousRevision;
+          resolveCronJobRunRevision({ ...committedJob, schedule: previousJob.schedule }) ===
+            resolveCronJobRunRevision(previousJob);
         noteActiveCronJobScheduleMutation(
           nextJob.id,
-          intervalOnly
-            ? findJobOrThrow(state, nextJob.id).state.runningScheduleChangeId
-            : undefined,
+          intervalOnly ? committedJob.state.runningScheduleChangeId : undefined,
         );
       }
       try {

@@ -7,6 +7,7 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createProps } from "../chat-thread.test-support.ts";
 import { buildCachedChatItems } from "../chat-thread.ts";
 import { render } from "../test-helpers/chat-transcript-native.tsx";
+import * as activityProjection from "./chat-activity-projection.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { threadFixture } from "./chat-transcript-fixture.test-support.tsx";
 import {
@@ -36,6 +37,88 @@ function updatingThread(props: ReturnType<typeof threadProps>) {
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
 describe("receipt fanout", () => {
+  it("keeps unrelated tool rows idle and discards through the current owner", async () => {
+    const firstDiscard = vi.fn();
+    const currentDiscard = vi.fn();
+    const props = threadProps(
+      "retained-discard",
+      "agent:main:direct:retained-discard",
+      [
+        msg("user", "Pending submission", 1_000, {
+          __openclaw: { id: "pending-send", kind: "pending-send", state: "failed" },
+        }),
+        msg("user", "Inspect the workspace", 2_000, {
+          __openclaw: { id: "tool-request", idempotencyKey: "tools:user" },
+        }),
+      ],
+      {
+        onDiscardQueuedMessage: firstDiscard,
+        runId: "tools",
+        runActive: true,
+        runWorking: true,
+        showToolCalls: true,
+      },
+    );
+    const { transcript, container, rerender } = updatingThread(props);
+    onTestFinished(() => {
+      render(null, container);
+      transcript.dispose();
+    });
+    rerender();
+    transcript.start();
+    const discard = await waitForSolid(() => required(container, ".chat-send-status__discard"));
+
+    for (const index of [1, 2, 3]) {
+      const narration = `Checking file ${index}`;
+      props.onDiscardQueuedMessage = vi.fn();
+      props.messages = [
+        ...props.messages,
+        msg(
+          "assistant",
+          [
+            { type: "text", text: narration },
+            {
+              type: "toolCall",
+              id: `read-${index}`,
+              name: "read",
+              arguments: { path: `file-${index}.txt` },
+            },
+          ],
+          3_000 + index * 2,
+          { __openclaw: { id: `call-${index}`, runId: "tools" } },
+        ),
+        msg("toolResult", `File ${index} contents`, 3_001 + index * 2, {
+          toolCallId: `read-${index}`,
+          toolName: "read",
+          __openclaw: { id: `result-${index}`, runId: "tools" },
+        }),
+      ];
+      rerender();
+      await waitForSolid(() => expect(container.textContent).toContain(narration));
+      expect(required(container, ".chat-send-status__discard")).toBe(discard);
+    }
+
+    await settleToolBridges(container);
+    const segmentActivity = vi.spyOn(activityProjection, "segmentActivityGroup");
+    onTestFinished(() => segmentActivity.mockRestore());
+    props.onDiscardQueuedMessage = currentDiscard;
+    props.messages = [
+      ...props.messages.slice(0, -1),
+      msg("toolResult", "Updated third result", 3_007, {
+        toolCallId: "read-3",
+        toolName: "read",
+        __openclaw: { id: "result-3", runId: "tools" },
+      }),
+    ];
+    rerender();
+    await settleToolBridges(container);
+    expect(segmentActivity).toHaveBeenCalledOnce();
+
+    discard.click();
+    expect(currentDiscard).toHaveBeenCalledExactlyOnceWith("pending-send");
+    expect(firstDiscard).not.toHaveBeenCalled();
+  });
+
   it("keeps tool identity, focus and disclosure state while dispatching current file actions", async () => {
     const first = msg(
       "assistant",

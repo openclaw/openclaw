@@ -43,6 +43,7 @@ import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-me
 import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
+import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -285,14 +286,13 @@ export async function withSubagentKillScope<T>(
   const captureResidentDescendants = (pending: PendingKillTree[]) => {
     // Resident reservations can dispatch on the first await. Capture all known roots and
     // descendants first; persisted-only discovery below remains worker-owned.
-    const resident = new Map(subagentRuns);
     const hasRetainedWork = captureSubagentRetainedWork();
     for (const { tree } of pending) {
       const controller = controllerFor(tree);
       capture(
         pending,
         listRunsForControllerFromRuns(
-          resident,
+          subagentRuns,
           controller.controllerSessionKey,
           controller.controllerAgentId,
         ).filter(hasRetainedWork),
@@ -355,8 +355,7 @@ export async function withSubagentKillScope<T>(
             runIds: [...snapshot.values()]
               .filter(
                 (candidate) =>
-                  (candidate.controllerSessionKey?.trim() || candidate.requesterSessionKey) ===
-                  controller.controllerSessionKey,
+                  resolveControllerSessionKey(candidate) === controller.controllerSessionKey,
               )
               .map((candidate) => candidate.runId),
             sessionKeys: [controller.controllerSessionKey],

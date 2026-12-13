@@ -41,6 +41,7 @@ vi.mock("./session-transcript-title-reader.js", () => ({
   readSessionTitleFieldsFromTranscriptAsync: mocks.readTranscript,
 }));
 
+import { clearAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -195,6 +196,53 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         modelSelectionLocked: true,
       },
     );
+  });
+
+  it.each([
+    ["follows the default route for a runtime stored without a user choice", undefined, undefined],
+    ["keeps a runtime the user chose", "user", "codex"],
+  ] as const)("%s", async (_case, agentRuntimeOverrideSource, runtime) => {
+    await expectTitleRoute(
+      {},
+      {
+        ...baseEntry,
+        providerOverride: "openai",
+        modelOverride: "gpt-5.5",
+        agentRuntimeOverride: "codex",
+        ...(agentRuntimeOverrideSource ? { agentRuntimeOverrideSource } : {}),
+      },
+    );
+    expect(mocks.generate.mock.calls[0]?.[0]?.agentHarnessRuntimeOverride).toBe(runtime);
+  });
+
+  it.each([
+    ["a chat-only harness with the agent's model", {}, "openai/gpt-5.5", "openai"],
+    [
+      "a harness with one-off completions with its own model",
+      { runIsolatedCompletionV2: vi.fn() },
+      "acp-fixture/agent-model",
+      "acp-fixture",
+    ],
+  ])("names a chat on %s", async (_case, completion, regularModelRef, primaryProvider) => {
+    registerAgentHarness({
+      id: "acp-fixture",
+      label: "ACP fixture",
+      supports: ({ provider }) =>
+        provider === "acp-fixture"
+          ? { supported: true, priority: 100 }
+          : { supported: false, reason: "fixture route only" },
+      runAttempt: vi.fn(),
+      ...completion,
+    });
+    try {
+      await expectTitleRoute(
+        { regularModelRef },
+        { ...baseEntry, providerOverride: "acp-fixture", modelOverride: "agent-model" },
+      );
+      expect(mocks.utility).toHaveBeenCalledWith(expect.objectContaining({ primaryProvider }));
+    } finally {
+      clearAgentHarnesses();
+    }
   });
 
   it("preserves the native primary auth profile for utility models under ACP", async () => {

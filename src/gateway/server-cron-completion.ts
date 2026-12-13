@@ -165,8 +165,8 @@ export async function finalizeCronCompletionAnnouncement(params: {
               },
             }),
         onDeliveryReceipt: (receipt) => (delivery.receipts ??= []).push(receipt),
-        onDeliveryAttempt: (reachedRecipient) => {
-          mayHaveReachedRecipient ||= reachedRecipient;
+        onDeliveryState: (status) => {
+          mayHaveReachedRecipient = status !== "not-delivered";
         },
       });
       if (result.status !== "sent") {
@@ -190,6 +190,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         }
         return finish(true);
       }
+      diagnostics = mergeCronRunDiagnostics(diagnostics, result.diagnostics);
       deliveryState.status = "delivered";
       deliveryState.delivered = true;
       return finish(true);

@@ -4,11 +4,16 @@ import path from "node:path";
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStandaloneSourceParser } from "../../scripts/lib/bun-standalone-source-parser.mjs";
-import { createStandaloneSourceTransforms } from "../../scripts/lib/bun-standalone-source-transforms.mjs";
+import {
+  classifyStandaloneSourcePlugins,
+  createStandaloneSourceTransforms,
+} from "../../scripts/lib/bun-standalone-source-transforms.mjs";
 import { createFsSafeWindowsHelperAssetPlugin } from "../../scripts/lib/fs-safe-windows-helper-asset.mts";
 import { createPluginInventoryModuleRefsPlugin } from "../../scripts/lib/plugin-inventory-module-refs.mts";
 import { createPublicSessionCardAssetsPlugin } from "../../scripts/lib/public-session-card-assets.mts";
 import { createStateSchemaInlinePlugin } from "../../scripts/lib/state-schema-inline-plugin.mts";
+import aiBuildConfigs from "../../tsdown.ai.config.ts";
+import buildConfigs from "../../tsdown.config.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { typeCheckSources } from "../helpers/typescript.js";
 
@@ -28,6 +33,12 @@ function fixture() {
 }
 
 describe("standalone source transforms", () => {
+  it("classifies every hook in the real runtime build", async () => {
+    for (const config of [buildConfigs, aiBuildConfigs].flat()) {
+      await expect(classifyStandaloneSourcePlugins(config)).resolves.toBeDefined();
+    }
+  });
+
   it("retains typed conditional arrows and their lexical bindings during analysis fallback", async () => {
     const { sourceRoot, runtimeRoot } = fixture();
     const adapter = createStandaloneSourceTransforms({ sourceRoot, runtimeRoot, parse });

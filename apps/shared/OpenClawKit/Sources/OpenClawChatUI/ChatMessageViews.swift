@@ -389,11 +389,7 @@ private struct ChatUserBubbleSurface: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        if let peer {
-            OpenClawChatParticipantColors.bubble(hue: peer.hue, scheme: self.colorScheme)
-        } else {
-            OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.accent)
-        }
+        OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.accent, author: self.peer)
     }
 }
 

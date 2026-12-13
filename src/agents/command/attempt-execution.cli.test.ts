@@ -25,10 +25,7 @@ import { clearSessionStoreCacheForTest } from "../../config/sessions/store-write
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  McpLoopbackToolCache,
-  resolveMcpLoopbackScopedTools,
-} from "../../gateway/mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -2243,7 +2240,7 @@ describe("CLI attempt execution", () => {
     },
   );
 
-  it.each(["direct", "cached", "awaiting cache"])(
+  it.each(["direct", "awaiting"])(
     "preserves inherited denies and rechecks lineage for a %s lookup",
     async (mode) => {
       const { context, childSessionKey, childEntry } = await runTrustedClaudeCompletionForTest({
@@ -2254,19 +2251,15 @@ describe("CLI attempt execution", () => {
         runEmbeddedAgentMock,
       });
       const cfg = { session: { store: storePath } };
-      const cache = new McpLoopbackToolCache();
-      const resolve = () =>
-        mode === "direct"
-          ? resolveMcpLoopbackScopedTools({ cfg, context })
-          : cache.resolve({ cfg, context, grantToken: "completion-grant" });
+      const resolve = () => resolveMcpLoopbackScopedTools({ cfg, context });
       const first = await resolve();
       expect(first.tools.map((tool) => tool.name)).toEqual(["read"]);
       const replacement = {
         ...childEntry,
         spawnedBy: "agent:main:direct:another-requester",
       };
-      // The awaiting lookup must observe revocation after yielding, even on a cache hit.
-      const pending = mode === "awaiting cache" ? resolve() : undefined;
+      // The awaiting lookup must observe revocation after yielding.
+      const pending = mode === "awaiting" ? resolve() : undefined;
       if (pending) {
         replaceSessionEntrySync({ sessionKey: childSessionKey, storePath }, replacement);
       } else {

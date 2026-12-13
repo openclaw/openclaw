@@ -175,6 +175,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "transcriptByteCompactionLatch",
   "memoryFlush",
   "promptCacheKeepWarm",
+  "promptCacheExpiresAt",
   "cliHistoryBoundary",
   "cliSessionIds",
   "cliSessionBindings",

@@ -4,7 +4,10 @@ import {
   hasSessionRestartResume,
   isRestartRecoveryPending,
 } from "../../../config/sessions/session-restart-recovery.js";
-import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
+import {
+  resolvePhysicalSessionStorePath,
+  resolveSessionStorePathForScope,
+} from "../../../config/sessions/session-store-path.js";
 import { isTerminalSessionStatus } from "../../../config/sessions/types.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
@@ -206,7 +209,7 @@ async function hasStartupRecoveryCustody(entry: SubagentRunRecord): Promise<bool
     return false;
   }
   const sessionKey = entry.childSessionKey;
-  const storePath = resolvePhysicalSessionStorePath({ agentId, sessionKey }, getRuntimeConfig());
+  const storePath = resolveSessionStorePathForScope({ agentId, sessionKey }, getRuntimeConfig());
   if (
     isSessionControllerWorkActive(storePath, [sessionKey, sessionId], agentId) ||
     hasSessionControllerQueuedWork(storePath, [sessionKey, sessionId], agentId)

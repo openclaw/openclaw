@@ -466,6 +466,7 @@ describe("chat pane composer controls", () => {
   );
 
   it("patches a rootless session, clears to default, and locks full access", async () => {
+    await import("./components/chat-permission-picker-content.tsx");
     const container = document.createElement("div");
     document.body.append(container);
     const selectedSession: GatewaySessionRow = {

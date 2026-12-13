@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { runBtwSideQuestion } from "../../agents/btw.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
-import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
@@ -18,7 +17,7 @@ import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
-import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
+import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 
 const BTW_USAGE = "Type your side question after /btw.";
 
@@ -49,13 +48,11 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
     }
 
     if (
-      toolPolicyRestrictsTools(
-        resolveInboundConversationToolPolicy({
-          ctx: params.ctx,
-          config: params.cfg,
-          sessionKey: params.sessionKey,
-        }),
-      )
+      inboundRequesterRestrictsTools({
+        ctx: params.ctx,
+        config: params.cfg,
+        sessionKey: params.sessionKey,
+      })
     ) {
       return rejectQuestion(
         "Side questions can’t follow this chat’s tool restrictions. Ask your question in the chat without /btw.",

@@ -115,7 +115,7 @@ type ChatEffortPickerPanelProps = Pick<
     reasoningValueText: string;
     reasoningValueLabel: string;
     speedOptions: { value: ChatFastModeSelectValue; label: string; disabled?: boolean }[];
-    selectedSpeed: string;
+    selectedSpeed: string | undefined;
     onlyStop: ChatEffortPickerParams["thinking"]["options"][number] | undefined;
     onlyStopSelected: boolean;
   };

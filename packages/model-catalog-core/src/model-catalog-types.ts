@@ -53,6 +53,7 @@ export type ModelCatalogCompatConfig = {
   supportsReasoningEffort?: boolean;
   /** Whether the model accepts the temperature parameter (GPT-5.6 family rejects it). */
   supportsTemperature?: boolean;
+  supportsTopP?: boolean;
   /** Whether the provider honors top-level `instructions` on Responses requests. */
   supportsInstructions?: boolean;
   /** Whether the model caches top-level `instructions`; false sends the system prompt as input. */
@@ -94,6 +95,7 @@ export type ModelCatalogCompatConfig = {
   requiresOpenAiAnthropicToolPayload?: boolean;
   thinkingFormat?: ModelCatalogThinkingFormat;
   supportedReasoningEfforts?: string[];
+  supportedServiceTiers?: string[];
   reasoningEffortMap?: Record<string, string>;
   visibleReasoningDetailTypes?: string[];
   /** Thinking level a new session starts at. Its presence makes the row own the thinking profile. */

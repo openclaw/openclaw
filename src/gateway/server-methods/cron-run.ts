@@ -18,14 +18,7 @@ export const cronRunHandler = scopedCronJobHandler(
   "cron.run",
   validateCronRunParams,
   async (options, { jobId, callerScope, job }) => {
-    const {
-      params: p,
-      respond,
-      context,
-      client,
-      sessionMutationCommitGuard,
-      hasCurrentClientAuthority,
-    } = options;
+    const { params: p, respond, context, client } = options;
     if (
       p.expectedProcessInstanceId &&
       p.expectedProcessInstanceId !== getGatewayProcessInstanceId()
@@ -38,18 +31,13 @@ export const cronRunHandler = scopedCronJobHandler(
     try {
       assertCronModelJobAllowed(client, cfg, job);
       const commitGuard = resolveCronMutationCommitGuard(
-        client,
-        context,
+        options,
         { callerScope, jobId },
         {
-          sessionMutationCommitGuard,
-          hasCurrentClientAuthority,
           modelJobPolicy: { config: cfg, jobId },
         },
       );
-      result = commitGuard
-        ? await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard })
-        : await context.cron.enqueueRun(jobId, p.mode ?? "force");
+      result = await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard });
     } catch (error) {
       if (error instanceof TypeError) {
         respondInvalidCronParams(respond, "cron.run", formatErrorMessage(error));

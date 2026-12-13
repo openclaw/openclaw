@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
@@ -13,6 +14,7 @@ import {
   createComposerContainer,
   createComposerProps,
   disposeComposer,
+  findComposerButton,
   findPrimaryButton,
   renderComposerInto,
   resetComposerFixture,
@@ -20,6 +22,7 @@ import {
 import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { keepVolatileQueuedMessage } from "./chat-queue.ts";
 import { clearSubmittedComposerState, cancelChatDelivery } from "./chat-send-composer.ts";
+import { createPasteEvent } from "./chat-view.test-helpers.ts";
 import { appendChatAttachmentFiles } from "./components/chat-attachments.ts";
 import { ComposerDictationSendAction } from "./components/chat-composer-controls.tsx";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -73,11 +76,7 @@ function mountOwnedComposer(overrides: Partial<ChatComposerProps> = {}) {
     getDraft: () => state.chatMessage,
     getMentions: () => state.chatMentions ?? [],
     onDraftChange: state.handleChatDraftChange,
-    onGoalDraftModeChange: (mode) => {
-      state.chatGoalDraftMode = mode;
-      state.handleChatDraftChange(state.chatMessage);
-      overrides.onGoalDraftModeChange?.(mode);
-    },
+    onGoalDraftModeChange: owner.setGoalDraftMode,
   });
   const input = (value: string) => {
     const textarea = view.textarea();
@@ -241,6 +240,54 @@ it("publishes a restored persisted draft and queue after adopting their revision
   expect(view.textarea().value).toBe("Saved draft");
   expect(view.textarea()).toBe(textarea);
 });
+
+it.each(["mention", "recall", "reopen"])(
+  "restores the draft after a goal edit: %s",
+  async (scenario) => {
+    const goal = createSessionGoalFixture("goal", "Verify the deployment");
+    const { state, view } = mountOwnedComposer({
+      currentSessionId: "session",
+      selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+      onAttachmentsChange: vi.fn(),
+      onGoalAction: vi.fn(),
+      onGoalSubmit: vi.fn(async () => true),
+    });
+    const draft = "Ask @Alex tomorrow";
+    const mentions = [{ profileId: "alex", start: 4, end: 9 }];
+    state.handleChatDraftChange(draft, mentions);
+    const press = (key: "ArrowUp" | "ArrowDown") =>
+      state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
+    if (scenario === "recall") {
+      state.chatMessages = [{ role: "user", content: "Earlier prompt" }];
+      expect(await press("ArrowUp")).toBe(true);
+    }
+    const edit = () => findComposerButton(view.container, "Edit goal");
+    await waitForSolid(() => expect(edit().disabled).toBe(false));
+    edit().click();
+    await waitForSolid(() => expect(view.goal()?.textContent).toContain("Edit goal"));
+    const field = view.textarea();
+    expect(field.value).toBe(goal.objective);
+    const pasted = "x".repeat(1001);
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.dispatchEvent(createPasteEvent(pasted));
+    await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + pasted));
+    if (scenario === "reopen") {
+      edit().click();
+      expect(state.chatMessage).toBe(goal.objective + pasted);
+    }
+    findComposerButton(view.container, "Cancel goal entry").click();
+    flush();
+    expect(view.goal()).toBeNull();
+    if (scenario === "recall") {
+      expect(field.value).toBe("Earlier prompt");
+      expect(await press("ArrowDown")).toBe(true);
+      flush();
+    }
+    expect(field.value).toBe(draft);
+    expect(state.chatMentions).toEqual(mentions);
+  },
+);
 
 it("restores the conversation draft when a restored goal edit is cancelled", async () => {
   const { state, view } = mountOwnedComposer({
@@ -613,7 +660,7 @@ it("keeps a pending dictation send bound to the action that started it", async (
   });
   vi.spyOn(controller, "active", "get").mockReturnValue(true);
   const finish = createDeferred<boolean>();
-  vi.spyOn(controller, "finishActive").mockReturnValue(finish.promise);
+  vi.spyOn(controller, "finishForSend").mockReturnValue(finish.promise);
   const firstSend = vi.fn();
   const laterSend = vi.fn();
   const view = mountComponent(ComposerDictationSendAction, {

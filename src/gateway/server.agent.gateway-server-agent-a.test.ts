@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetPreparedModelCatalogStateForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
@@ -10,7 +12,10 @@ import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import * as mediaStore from "../media/store.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  captureGatewayRootWorkReleaseObserver,
+  getActiveGatewayRootWorkCount,
+} from "../process/gateway-work-admission.js";
 import * as sessionLifecycle from "../sessions/session-controller.lifecycle.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -239,9 +244,19 @@ describe("gateway server agent", () => {
     },
   );
 
-  test("discards sessionless offloaded media without a transcript owner", async () => {
+  test("discards sessionless offloaded media without a transcript owner", async ({
+    onTestFinished,
+    signal,
+  }) => {
     await setVisionModel();
-    vi.mocked(agentCommandMock).mockResolvedValueOnce(undefined);
+    const rootReleased = createDeferred<"settled" | "reset">();
+    vi.mocked(agentCommandMock).mockImplementationOnce(async () => {
+      const observeRelease = expectDefined(
+        captureGatewayRootWorkReleaseObserver(),
+        "sessionless agent root",
+      );
+      onTestFinished(observeRelease(rootReleased.resolve));
+    });
     const inboundBefore = await listInboundMedia();
     const runId = "sessionless-media-success";
     const attachments = [
@@ -262,7 +277,7 @@ describe("gateway server agent", () => {
     expect(call.sessionKey).toBeUndefined();
     expect(call.media).toHaveLength(2);
     expect(call.images).toHaveLength(1);
-    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    expect(await withinTest(rootReleased.promise, signal)).toBe("settled");
     await expectNoNewInboundMedia(inboundBefore);
   });
 

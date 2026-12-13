@@ -1,5 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { isModelsAuthProfileRenameParams } from "../../../../packages/gateway-protocol/src/compiled/protocol.generated/predicates.js";
 import {
   collectBaseArrayPaths,
   formatConfigPatchPath,
@@ -9,6 +10,7 @@ import type {
   ModelAuthOrderSetResult,
   ModelAuthProfileRenameResult,
 } from "../../../../src/gateway/server-methods/models-auth-status.types.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
@@ -21,6 +23,7 @@ import {
   modelProviderErrorMessage,
   modelProviderMutationWarnings,
 } from "./config-mutation.ts";
+import type { ModelProviderAuthReconciler } from "./core-load.ts";
 import type {
   ModelProviderLogoutTarget,
   ModelProviderPendingLogout,
@@ -40,6 +43,32 @@ type PendingProfileOrder = {
   optimisticOrder: string[];
 };
 
+function applyProfileName(
+  authStatus: NonNullable<ModelProvidersData["authStatus"]>,
+  { profileId, displayName }: ModelAuthProfileRenameResult,
+  previous?: string | null,
+): NonNullable<ModelProvidersData["authStatus"]> {
+  const providers = authStatus.providers.map((provider) => {
+    const profile = provider.profiles.find(
+      (candidate) =>
+        candidate.profileId === profileId &&
+        candidate.renameSupported &&
+        (previous === undefined || (candidate.displayName ?? null) === previous),
+    );
+    return profile
+      ? {
+          ...provider,
+          profiles: provider.profiles.map((candidate) =>
+            candidate === profile
+              ? { ...profile, displayName: displayName ?? undefined }
+              : candidate,
+          ),
+        }
+      : provider;
+  });
+  return { ...authStatus, providers };
+}
+
 export function createModelProviderProfileActions(options: {
   getAgentEpoch: () => number;
   getAgentId: () => string;
@@ -49,6 +78,7 @@ export function createModelProviderProfileActions(options: {
   getOrders: () => Record<string, string[]>;
   setData: (data: ModelProvidersData) => void;
   setOrders: (orders: Record<string, string[]>) => void;
+  setRenamePreview: (profileId: string, name: string | null) => void;
   canMutate: () => boolean;
   hasMutationAccess: () => boolean;
   isBusy: (key: string) => boolean;
@@ -56,7 +86,7 @@ export function createModelProviderProfileActions(options: {
   setProbeResult: (cardId: string, result: ModelsProbeResult | null) => void;
   clearMessage: (cardId: string) => void;
   cancelRefresh: () => void;
-  refresh: (force?: boolean) => Promise<void>;
+  refresh: (force?: boolean, reconcileAuth?: ModelProviderAuthReconciler) => Promise<void>;
   getConfig: () => RuntimeConfigCapability;
   isCurrentClient: (client: GatewayBrowserClient, epoch: number) => boolean;
   onLogoutStarted: (receipt: { cardId: string; completion: Promise<void> }) => void;
@@ -388,33 +418,68 @@ export function createModelProviderProfileActions(options: {
         return false;
       }
       const { agentId, isCurrent } = captureScope(client);
-      options.setBusy(key, true);
-      try {
-        const result = await client.request<ModelAuthProfileRenameResult>(
-          "models.authProfileRename",
-          {
-            agentId,
-            profileId,
-            displayName,
-          },
+      const params = { agentId, profileId, displayName };
+      const profile = options
+        .getData()
+        ?.authStatus?.providers.flatMap((provider) => provider.profiles)
+        .find(
+          (candidate) =>
+            candidate.profileId === profileId &&
+            candidate.renameSupported &&
+            candidate.type !== "api_key",
         );
+      const preview = profile && isModelsAuthProfileRenameParams(params);
+      options.setBusy(key, true);
+      if (preview) {
+        options.setRenamePreview(profileId, displayName.trim());
+      }
+      try {
+        let result: ModelAuthProfileRenameResult;
+        try {
+          result = await client.request<ModelAuthProfileRenameResult>(
+            "models.authProfileRename",
+            params,
+          );
+        } catch (error) {
+          if (isCurrent()) {
+            if (preview) {
+              options.setRenamePreview(profileId, null);
+            }
+            showProfileActionError(error);
+            invalidateModelAuthStatusRequests(client);
+            const reconciliation = options.refresh(false);
+            if (!(error instanceof GatewayRequestError && error.code === "INVALID_REQUEST")) {
+              await reconciliation;
+            }
+          }
+          return false;
+        }
         invalidateModelAuthStatusRequests(client);
         if (!isCurrent()) {
           return false;
         }
+        const data = options.getData();
+        if (profile && data?.authStatus && result.profileId === profileId) {
+          options.setData({ ...data, authStatus: applyProfileName(data.authStatus, result) });
+        }
+        if (preview) {
+          options.setRenamePreview(profileId, null);
+        }
         if (result.warning) {
           showProfileActionWarning(result.warning);
         }
-        await options.refresh(false);
+        await options.refresh(false, (refreshed) => {
+          if (!profile || !isCurrent() || result.profileId !== profileId) {
+            return refreshed;
+          }
+          if (!refreshed || refreshed.unavailable) {
+            return options.getData()?.authStatus ?? refreshed;
+          }
+          return result.warning
+            ? applyProfileName(refreshed, result, profile.displayName ?? null)
+            : refreshed;
+        });
         return isCurrent();
-      } catch (error) {
-        if (isCurrent()) {
-          showProfileActionError(error);
-          // A transport timeout can follow a commit. Reconcile the same account before retry.
-          invalidateModelAuthStatusRequests(client);
-          void options.refresh(false);
-        }
-        return false;
       } finally {
         if (isCurrent()) {
           options.setBusy(key, false);

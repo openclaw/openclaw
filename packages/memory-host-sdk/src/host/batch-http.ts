@@ -11,6 +11,7 @@ export async function postJsonWithRetry<T>(params: {
   fetchImpl?: typeof fetch;
   resolveRequestHeaders?: RemoteEmbeddingRequestAuth;
   retryImpl?: typeof retryAsync;
+  signal?: AbortSignal;
   body: unknown;
   errorPrefix: string;
 }): Promise<T> {

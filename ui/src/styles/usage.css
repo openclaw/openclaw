@@ -834,6 +834,10 @@
   margin-top: 4px;
 }
 
+.usage-spin {
+  animation: btn-spinner-spin 0.9s linear infinite;
+}
+
 .usage-empty-block {
   padding: 18px 14px;
   border: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);

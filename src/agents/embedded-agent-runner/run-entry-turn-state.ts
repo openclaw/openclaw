@@ -10,6 +10,7 @@ export function releaseRunEntryTurnState(runId: string): void {
   const finishedRunContext = getAgentRunContext(runId);
   if (finishedRunContext) {
     finishedRunContext.transcriptContinuation = undefined;
+    finishedRunContext.reactivelyRefreshedAccounts = undefined;
   }
   forgetPromptBuildDrainCacheForRun(runId);
 }

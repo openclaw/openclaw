@@ -214,16 +214,8 @@ struct ChatReactionPillLabel: View {
     /// Agent replies have no bubble, so their pill keeps the quiet card fill.
     private var fill: AnyShapeStyle {
         guard self.onUserBubble else { return OpenClawChatTheme.subtleCard }
-        let fill = Self.bubbleFill(peerHue: self.peer?.hue, scheme: self.colorScheme, accent: self.userAccent)
-        return AnyShapeStyle(fill)
-    }
-
-    /// On a bubble the pill takes that bubble's color: the writer's own, or yours.
-    static func bubbleFill(peerHue: Int?, scheme: ColorScheme, accent: Color?) -> Color {
-        if let peerHue {
-            return OpenClawChatParticipantColors.bubble(hue: peerHue, scheme: scheme)
-        }
-        return OpenClawChatTheme.userBubbleSurface(in: scheme, accent: accent)
+        return AnyShapeStyle(OpenClawChatTheme.userBubbleSurface(
+            in: self.colorScheme, accent: self.userAccent, author: self.peer))
     }
 }
 

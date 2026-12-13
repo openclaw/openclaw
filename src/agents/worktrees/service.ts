@@ -914,6 +914,7 @@ export class ManagedWorktreeService {
         records,
         expiresBefore: now - SNAPSHOT_RETENTION_MS,
         retryDeferred: params.retryDeferred,
+        beforeOrphanRemoval: params.beforeOrphanRemoval,
         progress,
         orphanFailures: this.orphanCleanupFailures,
         guard: params,

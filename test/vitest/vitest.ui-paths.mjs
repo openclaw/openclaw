@@ -168,6 +168,7 @@ export function isUiTestTarget(relative) {
 export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/theme-startup.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-owner-filter.real-gateway.e2e.test.ts",
+  "ui/src/e2e/browser-dictation-recovery.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-pair-code.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-talk-end-detach.real-gateway.e2e.test.ts",
   "ui/src/e2e/template-upload.real-gateway.e2e.test.ts",
@@ -234,6 +235,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/command-palette-catalog.real-gateway.e2e.test.ts",
   "ui/src/e2e/command-palette-search.real-gateway.e2e.test.ts",
   "ui/src/e2e/control-ui-auth-transports.e2e.test.ts",
+  "ui/src/e2e/control-ui-plugin-cookie.real-gateway.e2e.test.ts",
   "ui/src/e2e/config-form.real-gateway.e2e.test.ts",
   "ui/src/e2e/labs-graduation.real-gateway.e2e.test.ts",
   "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",

@@ -212,14 +212,6 @@ const SessionGitHubPublicationBaseSchema = {
   requestId: NonEmptyString,
   // Optional for responses from older shared workers; every current Gateway response includes it.
   publisher: Type.Optional(GitHubPublicationPublisherSchema),
-  effect: Type.Optional(
-    closedObject({
-      kind: stringLiteralUnion(["push", "pull_request"]),
-      status: stringLiteralUnion(["dispatched", "observed"]),
-      headCommit: Type.Optional(Type.String({ maxLength: 64 })),
-      url: Type.Optional(Type.String({ maxLength: 2048 })),
-    }),
-  ),
 };
 
 export const SessionGitHubPublicationRequestedSchema = closedObject({
@@ -431,7 +423,6 @@ export const SessionGitHubStatusResultSchema = closedObject({
       branch: Type.String({ maxLength: 256 }),
       baseBranch: Type.String({ maxLength: 256 }),
       sourceHeadCommit: Type.String({ maxLength: 64 }),
-      sourceIndexTree: Type.String({ maxLength: 64 }),
       workspaceTree: Type.String({ maxLength: 64 }),
     }),
   ]),

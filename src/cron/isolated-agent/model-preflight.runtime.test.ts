@@ -9,6 +9,21 @@ import {
 
 const connectMock = vi.spyOn(net, "connect");
 
+const providerLookupMock = vi.hoisted(() => ({
+  resolveProviderRuntimePlugin:
+    vi.fn<
+      (params: {
+        provider: string;
+      }) =>
+        | { id: string; createStreamFn?: () => unknown; transportIgnoresBaseUrl?: boolean }
+        | undefined
+    >(),
+}));
+vi.mock("../../plugins/provider-hook-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveProviderRuntimePlugin: providerLookupMock.resolveProviderRuntimePlugin,
+}));
+
 function makeLocalPreflightParams(provider: "ollama" | "vllm", baseUrl?: string) {
   return {
     cfg: {
@@ -46,6 +61,8 @@ function mockUnavailableEndpoint(error: Error) {
 describe("preflightCronModelProvider", () => {
   beforeEach(() => {
     connectMock.mockReset();
+    providerLookupMock.resolveProviderRuntimePlugin.mockReset();
+    providerLookupMock.resolveProviderRuntimePlugin.mockReturnValue(undefined);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.stubEnv("OPENCLAW_PROXY_ACTIVE", undefined);
     resetCronModelProviderPreflightCacheForTest();
@@ -96,6 +113,36 @@ describe("preflightCronModelProvider", () => {
       // Enabling on-demand startup must bypass the same endpoint's cached failure.
       expect(await preflightCronModelProvider(managedParams)).toEqual({ status: "available" });
       expect(connectMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["ollama", "vllm"] as const)(
+    "leaves a declared endpoint-less %s transport to inference without opening a socket",
+    async (provider) => {
+      mockUnavailableEndpoint(new Error("ECONNREFUSED"));
+      const params = makeLocalPreflightParams(provider);
+
+      expect(await preflightCronModelProvider(params)).toMatchObject({ status: "unavailable" });
+      expect(connectMock).toHaveBeenCalledOnce();
+
+      providerLookupMock.resolveProviderRuntimePlugin.mockReturnValue({
+        id: provider,
+        createStreamFn: () => undefined,
+        transportIgnoresBaseUrl: true,
+      });
+      expect(await preflightCronModelProvider(params)).toEqual({ status: "available" });
+      expect(connectMock).toHaveBeenCalledOnce();
+
+      providerLookupMock.resolveProviderRuntimePlugin.mockReturnValue({
+        id: provider,
+        createStreamFn: () => undefined,
+      });
+      expect(await preflightCronModelProvider(params)).toMatchObject({ status: "unavailable" });
+      expect(connectMock).toHaveBeenCalledOnce();
+      expect(
+        await preflightCronModelProvider({ ...params, nowMs: Date.now() + 300_001 }),
+      ).toMatchObject({ status: "unavailable" });
+      expect(connectMock).toHaveBeenCalledTimes(2);
     },
   );
 

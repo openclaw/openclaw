@@ -32,7 +32,11 @@ import {
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
-import { ModelProviderCoreLoader, type ModelProviderRefreshReason } from "./core-load.ts";
+import {
+  ModelProviderCoreLoader,
+  type ModelProviderAuthReconciler,
+  type ModelProviderRefreshReason,
+} from "./core-load.ts";
 import { buildModelProviderPresentation, type DefaultsDraft } from "./data.ts";
 import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 import { createInstalledAgents } from "./installed-agents.tsx";
@@ -64,6 +68,7 @@ export function createModelProviders(
     keyEditorProvider: null,
     keyDraft: "",
     profileOrders: {},
+    profileNamePreviews: {},
     addProviderId: "",
     addProviderKey: "",
     addStartChat: null,
@@ -212,11 +217,15 @@ export function createModelProviders(
     getOrders: () => state.profileOrders,
     setData: (data) => (state.data = data),
     setOrders: (orders) => (state.profileOrders = orders),
+    setRenamePreview: (profileId, name) => {
+      state.profileNamePreviews = updateRecordEntry(state.profileNamePreviews, profileId, name);
+    },
     clearMessage: (cardId) => setMessage(cardId, null),
     canMutate: () => canMutate(),
     hasMutationAccess: () => mutationBlockedReason() === null,
     cancelRefresh: () => core.invalidate(),
-    refresh: (force = true) => refresh(force ? "forced" : "replacement"),
+    refresh: (force, reconcileAuth) =>
+      refresh(force === false ? "replacement" : "forced", undefined, reconcileAuth),
     isCurrentClient: (client, epoch) => gateway.isCurrent({ client, epoch }),
     isBusy: (key) => Boolean(state.busy[key]),
     setBusy: (key, value) => setBusy(key, value),
@@ -452,6 +461,7 @@ export function createModelProviders(
 
   function invalidateRequests() {
     profileActions.cancelLogout();
+    state.profileNamePreviews = {};
     core.invalidate();
     supplemental.invalidate();
     login.invalidateInventory();
@@ -511,7 +521,11 @@ export function createModelProviders(
     ensureInitialData();
   }
 
-  function refresh(reason: ModelProviderRefreshReason, providerId?: string): Promise<void> {
+  function refresh(
+    reason: ModelProviderRefreshReason,
+    providerId?: string,
+    reconcileAuth?: ModelProviderAuthReconciler,
+  ): Promise<void> {
     if (!state.selectedAgentId) {
       return Promise.resolve();
     }
@@ -532,6 +546,7 @@ export function createModelProviders(
         providerId: crossClient ? undefined : providerId,
         data: target,
       },
+      reconcileAuth,
     );
   }
 
@@ -675,6 +690,7 @@ export function createModelProviders(
       keyEditorProvider: state.keyEditorProvider,
       keyDraft: state.keyDraft,
       profileOrders: state.profileOrders,
+      profileNamePreviews: state.profileNamePreviews,
       addProviderOpen: addProviderOpen(),
       addProviderId: state.addProviderId,
       addProviderKey: state.addProviderKey,

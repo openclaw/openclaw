@@ -529,9 +529,14 @@ it.each([
             admission.close();
           }
         }
-        // ChatGPT sign-in keys its cache by session. An Azure host is not a native OpenAI
+        // An Azure host is not a native OpenAI
         // endpoint, so it sends no prompt_cache_key unless compat.supportsPromptCacheKey is set.
-        const cacheKey = api === "azure-openai-responses" ? undefined : `${sessionId}:0`;
+        const [cacheKey] = requests.map((request) => request.prompt_cache_key);
+        if (api === "azure-openai-responses") {
+          expect(cacheKey).toBeUndefined();
+        } else {
+          expect(cacheKey).toMatch(/^openclaw-[0-9a-f]{32}$/);
+        }
         expect(requests.map((request) => request.prompt_cache_key)).toEqual([cacheKey, cacheKey]);
         assertStableProviderPrefix(prefixes[0]!, prefixes[1]!, { label: `${api} turn 2` });
       } finally {
@@ -544,3 +549,119 @@ it.each([
   },
   120_000,
 );
+
+it("gives two new sessions with the same config one cache key and one prefix", async () => {
+  await withOpenClawTestState({ label: "responses-shared-session-prefix" }, async (state) => {
+    await bindSessionMcpRuntimeTestScheduler();
+    const model = "gpt-5.5";
+    writeTempPlugin({
+      dir: state.path("plugins"),
+      id: "cache-proof",
+      filename: "index.cjs",
+      manifest: { activation: { onStartup: true } },
+      body: 'module.exports = { id: "cache-proof", register() {} };',
+    });
+    const config = cacheRunnerConfig({
+      api: "openai-responses",
+      provider: "openai",
+      model,
+      workspaceDir: state.workspaceDir,
+      pluginId: "cache-proof",
+      pluginDir: state.path("plugins", "cache-proof"),
+      apiKey: "synthetic-proof",
+      input: ["text"],
+      tools: [],
+      modelSettings: { params: { transport: "sse", cacheRetention: "short" } },
+      contextWindow: 131_072,
+    });
+    await state.writeConfig(config);
+    setRuntimeConfigSnapshot(config);
+    await loadAndActivateRootPluginRegistry({
+      config,
+      workspaceDir: state.workspaceDir,
+      throwOnLoadError: true,
+    });
+    const host = getAiTransportHost();
+    const requests: Array<Record<string, unknown>> = [];
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async (input, init) => {
+        const payload: unknown = await new Request(input, init).json();
+        assert(isRecord(payload) && Array.isArray(payload.input));
+        requests.push(payload);
+        return providerResponse({
+          api: "openai-responses",
+          model,
+          id: `response_${requests.length}`,
+          messageId: `msg_${requests.length}`,
+          text: "answer",
+          calls: [],
+        }).response;
+      },
+    });
+    const sessionIds = ["shared-prefix-a", "shared-prefix-b"];
+    try {
+      for (const sessionId of sessionIds) {
+        const target = {
+          agentId: "main",
+          sessionId,
+          sessionKey: `agent:main:${sessionId}`,
+          storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+        };
+        await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
+        const runId = `${sessionId}-1`;
+        const admission = prepareSystemAgentRunAdmission(config, runId, "main", "cache-proof");
+        try {
+          const result = await runEmbeddedAgent({
+            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+              target: { ...target, sessionEntry: undefined },
+              input: { text: `hello from ${sessionId}`, timestamp: 1, idempotencyKey: runId },
+            }),
+            preparedRunAdmission: admission,
+            agentId: "main",
+            sessionId,
+            sessionKey: target.sessionKey,
+            sessionTarget: target,
+            agentDir: state.agentDir(),
+            workspaceDir: state.workspaceDir,
+            config,
+            provider: "openai",
+            model,
+            agentHarnessRuntimeOverride: "openclaw",
+            modelSelectionLocked: true,
+            codeModeOverride: false,
+            thinkLevel: "off",
+            runId,
+            timeoutMs: 60_000,
+            prompt: `hello from ${sessionId}`,
+          });
+          expect(result.meta.error).toBeUndefined();
+        } finally {
+          admission.close();
+        }
+      }
+      const [first, second] = requests;
+      assert(first && second && Array.isArray(first.input) && Array.isArray(second.input));
+      expect(first.prompt_cache_key).toMatch(/^openclaw-[0-9a-f]{32}$/);
+      expect(second.prompt_cache_key).toBe(first.prompt_cache_key);
+      const userIndex = first.input.findIndex((item) => isRecord(item) && item.role === "user");
+      expect(userIndex).toBeGreaterThan(0);
+      const prefix = (request: Record<string, unknown>) =>
+        stableStringify({
+          instructions: request.instructions,
+          tools: request.tools,
+          input: (request.input as unknown[]).slice(0, userIndex),
+        });
+      expect(prefix(second)).toBe(prefix(first));
+      expect(prefix(first)).not.toContain(sessionIds[0]);
+      expect(JSON.stringify(first.input[userIndex])).toContain("Runtime:");
+    } finally {
+      configureAiTransportHost(host);
+      for (const sessionId of sessionIds) {
+        cleanupSessionResources(sessionId);
+      }
+      clearEmbeddedSessionPromptStates(sessionIds);
+      await clearActivePluginRegistry();
+    }
+  });
+}, 120_000);

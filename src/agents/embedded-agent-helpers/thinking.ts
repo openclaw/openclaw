@@ -1,5 +1,9 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { normalizeThinkLevel, type ThinkLevel } from "../../auto-reply/thinking.js";
+import {
+  isProviderThinkLevel,
+  normalizeThinkLevel,
+  type ThinkLevel,
+} from "../../auto-reply/thinking.shared.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { isUnsupportedReasoningEffortParameterError } from "../failover/message-patterns.js";
 
@@ -37,7 +41,7 @@ export function pickFallbackThinkingLevel(params: {
   }
   for (const entry of supported) {
     const normalized = normalizeThinkLevel(entry);
-    if (normalized && !params.attempted.has(normalized)) {
+    if (normalized && isProviderThinkLevel(normalized) && !params.attempted.has(normalized)) {
       return normalized;
     }
   }

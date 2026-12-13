@@ -18,8 +18,10 @@ import {
 } from "../state/github-publication-requester.js";
 import type { GitHubPublicationSourceSelector } from "../state/github-publication-source.types.js";
 import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
-import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
+import {
+  GitHubPublicationRecoveryPendingError,
+  GitHubPublicationRequesterUnavailableError,
+} from "./github-publication-failure.js";
 import {
   capturePublicationParticipation,
   prepareRequesterPolicy,

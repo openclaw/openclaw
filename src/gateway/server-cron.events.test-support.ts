@@ -49,6 +49,7 @@ export async function cleanupCronTestRun(params: {
 export function makeCronJob(name: string, overrides: Partial<CronJobCreate> = {}): CronJobCreate {
   return {
     name,
+    agentId: "main",
     enabled: true,
     schedule: { kind: "every", everyMs: 60_000 },
     sessionTarget: "main",

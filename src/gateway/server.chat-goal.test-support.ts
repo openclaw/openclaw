@@ -12,7 +12,6 @@ import {
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import * as sessionIdentity from "../config/sessions/session-accessor.sqlite-identity.js";
-import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { initializeGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { RespondFn } from "./server-methods/types.js";
@@ -123,33 +122,6 @@ export function registerGoalChatRestartSettlementCase(fixture: {
   });
 }
 
-export function createGoalChatRunGate(throws: boolean) {
-  const hook = vi.fn(async () => {
-    if (throws) {
-      throw new Error("Synthetic policy failure");
-    }
-    return { outcome: "block" as const, reason: "policy", message: "Request blocked." };
-  });
-  const registration = {
-    pluginId: "goal-worker-policy",
-    hookName: "before_agent_run" as const,
-    handler: hook,
-    source: "test",
-  };
-  const registry = getTestPluginRegistry();
-  return {
-    hook,
-    installHook: () => {
-      registry.typedHooks.push(registration);
-      initializeGlobalHookRunner(registry);
-    },
-    removeHook: () => {
-      registry.typedHooks = registry.typedHooks.filter((entry) => entry !== registration);
-      initializeGlobalHookRunner(registry);
-    },
-  };
-}
-
 export function installReplyDispatchHook(eligibleDispatchKinds?: readonly ["acp"]) {
   const handler = vi.fn(async () => ({
     handled: true,
@@ -179,46 +151,35 @@ export function registerGoalChatOperationCollisionCases(fixture: {
   userMessages: () => ReturnType<typeof readGoalChatUserMessages>;
   waitForModelRun: () => Promise<void>;
 }) {
-  it.each(["objective", "issuedAtMs"] as const)(
-    "rejects a concurrent operation ID collision on %s",
-    async (collision) => {
-      const firstRequest = fixture.goalStart(
-        "Finish the release checklist",
-        `goal-collision-${collision}`,
+  it("rejects a concurrent goal send that reuses its ID for another objective", async () => {
+    const firstRequest = fixture.goalStart("Finish the release checklist", "goal-collision");
+    const secondRequest = { ...firstRequest, message: "Review the migration plan" };
+    await fixture.withHeldModel(async () => {
+      const responses = await Promise.all([
+        fixture.rpc("chat.send", firstRequest),
+        fixture.rpc("chat.send", secondRequest),
+      ]);
+      const accepted = responses.flatMap((response, index) =>
+        response.mock.calls[0]?.[0] ? [index] : [],
       );
-      const secondRequest = {
-        ...firstRequest,
-        ...(collision === "objective"
-          ? { message: "Review the migration plan" }
-          : { intent: { ...firstRequest.intent, issuedAtMs: firstRequest.intent.issuedAtMs + 1 } }),
-      };
-      await fixture.withHeldModel(async () => {
-        const responses = await Promise.all([
-          fixture.rpc("chat.send", firstRequest),
-          fixture.rpc("chat.send", secondRequest),
-        ]);
-        const accepted = responses.flatMap((response, index) =>
-          response.mock.calls[0]?.[0] ? [index] : [],
-        );
-        expect(accepted).toHaveLength(1);
-        const rejected = responses[accepted[0] === 0 ? 1 : 0];
-        expect(rejected?.mock.calls[0]).toEqual([
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "INVALID_REQUEST",
-            details: expect.objectContaining({ reason: "goal-operation-conflict" }),
-          }),
-        ]);
-        const acceptedRequest = [firstRequest, secondRequest][accepted[0]!];
-        expect(loadSessionEntry(fixture.scope())?.goal?.objective).toBe(acceptedRequest?.message);
-        expect(fixture.userMessages()).toEqual([
-          expect.objectContaining({ content: acceptedRequest?.message }),
-        ]);
-        await fixture.waitForModelRun();
-      });
-    },
-  );
+      expect(accepted).toHaveLength(1);
+      const rejected = responses[accepted[0] === 0 ? 1 : 0];
+      expect(rejected?.mock.calls[0]).toEqual([
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          details: expect.objectContaining({ reason: "chat-request-conflict" }),
+        }),
+      ]);
+      const acceptedRequest = [firstRequest, secondRequest][accepted[0]!];
+      expect(loadSessionEntry(fixture.scope())?.goal?.objective).toBe(acceptedRequest?.message);
+      expect(fixture.userMessages()).toEqual([
+        expect.objectContaining({ content: acceptedRequest?.message }),
+      ]);
+      await fixture.waitForModelRun();
+    });
+  });
 }
 
 export function goalAgentResult(sessionId: string, text: string) {
@@ -292,6 +253,7 @@ export function registerGoalChatSpawnCases(fixture: {
       issuedAtMs: Date.now(),
     };
     runEmbeddedAgent.mockImplementationOnce(async (params) => {
+      await params.userTurnTranscriptRecorder?.persistApproved();
       expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "active" });
       await patchSessionEntryCore(scope(), (entry) => ({
         goal: entry.goal && { ...entry.goal, status: "complete", completedAt: Date.now() },
@@ -310,8 +272,8 @@ export function registerGoalChatSpawnCases(fixture: {
       ...lineage,
       goal: { id: goal?.id, createdAt: goal?.createdAt, objective, status: "complete" },
     });
-    const replay = await rpc("sessions.goal.update", request);
-    expect(replay.mock.calls[0]?.[1]).toMatchObject({ replayed: true, runId: request.operationId });
+    await rpc("sessions.goal.update", request);
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "complete" });
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
     expect(userMessages()).toHaveLength(2);
   });
@@ -346,51 +308,5 @@ export function registerGoalChatSpawnCases(fixture: {
     expect(loadSessionEntry(scope())?.goal).toBeUndefined();
     expect(userMessages()).toEqual([]);
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
-  });
-}
-
-export function registerGoalChatRejectedStartCases({
-  scope,
-  runEmbeddedAgent,
-  rpc,
-}: {
-  scope: () => GoalChatScope;
-  runEmbeddedAgent: MockInstance<typeof executeEmbeddedAgent>;
-  rpc: (method: "chat.send", params: Record<string, unknown>) => Promise<Mock<RespondFn>>;
-}) {
-  it.each([
-    { caseName: "the existing session is busy", busy: true, entry: {} },
-    {
-      caseName: "the session used the native Codex harness",
-      entry: { agentHarnessId: "codex" },
-    },
-  ])("leaves no Goal or turn when $caseName", async ({ entry, busy }) => {
-    const { sessionKey, sessionId } = scope();
-    await patchSessionEntryCore(scope(), () => entry);
-    const runId = "existing-goal-session-run";
-    if (busy) {
-      registerAgentRunContext(runId, {
-        sessionKey,
-        sessionId,
-        agentId: "main",
-        projectSessionActive: true,
-      });
-    }
-    try {
-      const result = await rpc(
-        "chat.send",
-        createGoalChatStartRequest(scope(), "Finish the release checklist", randomUUID()),
-      );
-      expect(result).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "INVALID_REQUEST" }),
-      );
-      expect(loadSessionEntry(scope())?.goal).toBeUndefined();
-      expect(readGoalChatUserMessages(scope())).toEqual([]);
-      expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    } finally {
-      clearAgentRunContext(runId);
-    }
   });
 }

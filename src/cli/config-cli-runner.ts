@@ -25,6 +25,7 @@ import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
 import { resolveGatewayReloadSettings } from "../gateway/config-reload-settings.js";
 import { danger, info } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { ExitError, writeRuntimeJson } from "../runtime.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
@@ -661,11 +662,13 @@ export function handleConfigMutationError(params: {
     writeRuntimeJson(params.runtime, formatCliJsonFailure(message));
   }
   if (isConfigValidationFailedError(params.err)) {
-    params.runtime.error("Config change declined. No settings were saved.");
-    params.runtime.error(terminalText`${message}`);
-    params.runtime.error(
-      `Correct the setting above and retry. Run ${formatCliCommand("openclaw config schema")} to inspect supported settings and values.`,
-    );
+    withoutFileLogging(() => {
+      params.runtime.error("Config change declined. No settings were saved.");
+      params.runtime.error(terminalText`${message}`);
+      params.runtime.error(
+        `Correct the setting above and retry. Run ${formatCliCommand("openclaw config schema")} to inspect supported settings and values.`,
+      );
+    });
   } else {
     params.runtime.error(
       danger(

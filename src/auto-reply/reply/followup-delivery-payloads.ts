@@ -68,9 +68,11 @@ export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
     currentMessageId,
     // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
     implicitReplyToId:
-      !turn.queued.originatingReplyToId && currentMessageId
-        ? resolveFollowupReplyAnchor(turn.queued)
-        : undefined,
+      turn.queued.prepareQueuedOriginReply && currentMessageId
+        ? currentMessageId
+        : !turn.queued.originatingReplyToId && currentMessageId
+          ? resolveFollowupReplyAnchor(turn.queued)
+          : undefined,
     messageProvider: turn.queued.run.messageProvider,
     originatingAccountId: turn.queued.originatingAccountId ?? turn.queued.run.agentAccountId,
     originatingChannel: turn.queued.originatingChannel,

@@ -1,10 +1,6 @@
 import { classifyUpdateOutcome } from "../shared/update-outcome-classification.js";
 import { VERSION } from "../version.js";
 import { extractErrorCode, formatErrorMessage } from "./errors.js";
-import {
-  EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
-  isGatewayExternallySupervised,
-} from "./gateway-supervision.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
 import {
   readRestartSentinelSnapshot,
@@ -66,12 +62,10 @@ export async function runAutoUpdateCommand(
     },
     message,
   });
-  if (isGatewayExternallySupervised()) {
-    return failure(
-      EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
-      "Use the external supervisor's update workflow to stop, update, and restart the Gateway.",
-      "skipped",
-    );
+  const { resolveGatewayUpdateRefusal } = await import("./process-respawn.js");
+  const refusal = resolveGatewayUpdateRefusal();
+  if (refusal) {
+    return failure(refusal.reason, refusal.message, "skipped");
   }
   params.signal?.throwIfAborted();
   if (!params.root) {

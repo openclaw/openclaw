@@ -170,7 +170,7 @@ it("explains an unresolved initial turn while offline without blocking the outbo
   try {
     const { input, send } = draw();
     expect(container.querySelector(".agent-chat__composer-status-band")?.textContent).toBe(
-      "The first message is unresolved. Reconnect if needed, then review it before sending another.",
+      "Follow-ups are on hold. Check the first message.",
     );
     expect(input.disabled).toBe(false);
     expect(send.disabled).toBe(false);

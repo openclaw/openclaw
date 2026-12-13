@@ -114,6 +114,26 @@ it.each(["wrong session", "revoked selection"] as const)(
   },
 );
 
+it.each([
+  { allow: [], modelId: "provider-catalog-only", approved: true },
+  {
+    allow: [`${request().modelRef.provider}/${logicalModel.id}`],
+    modelId: "known-but-unapproved",
+    approved: false,
+  },
+])("applies the agent model policy to $modelId", async ({ allow, modelId, approved }) => {
+  const policyConfig = {
+    ...requiredConfig(),
+    agents: { ...config.agents, defaults: { ...config.agents.defaults, modelPolicy: { allow } } },
+  };
+  await using fixture = await modelFixture({ config: policyConfig });
+  const result = await fixture.approve({
+    modelRef: { provider: request().modelRef.provider, model: modelId },
+  });
+  expect(result === undefined).toBe(!approved);
+  expect(fixture.runtime.prepareModel).toHaveBeenCalledTimes(approved ? 1 : 0);
+});
+
 it("approves a worker-local configured model without resolving Gateway credentials", async () => {
   await using fixture = await modelFixture(
     {

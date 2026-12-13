@@ -227,16 +227,6 @@ export type WorkspaceManifestComputationOperations = {
         buildCacheInputs: string[];
       }>;
     };
-    "workspace.manifest.equal": {
-      input: {
-        baseRaw: Uint8Array<ArrayBuffer>;
-        baseRef: string;
-        currentRaw: Uint8Array<ArrayBuffer>;
-        currentRef: string;
-        buildCacheInputs?: string[];
-      };
-      output: boolean;
-    };
     "workspace.manifest.remote-capture": {
       input: {
         argv: string[];

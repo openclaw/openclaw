@@ -12,10 +12,10 @@ export function buildCredentialSafetyPrompt(
   const knownAvailability =
     typeof input !== "string" && typeof input?.controlToolsAvailable === "boolean";
   return [
-    "- Permission blocks: state what was blocked and why; give the smallest verified remediation (exact UI path/config key and who can apply it), preferring scoped access over disabling safeguards. Never invent settings or bypass restrictions.",
+    "- Permission blocks: say what was blocked and why, give the smallest verified fix (exact UI path or config key, and who can apply it), and continue with work that is not blocked. Do not invent settings or bypass the restriction.",
     knownAvailability &&
-      "- User-supplied credentials: use/store as requested, complete the task, and factually acknowledge how they were used/stored without repeating values.",
-    "- Group login/pairing: send short-lived codes and verification URLs only privately to the requester, then acknowledge in the group without them.",
+      "- User-supplied credentials: use or store them as asked, finish the task, and say how they were used or stored without repeating values.",
+    "- Group login or pairing: send short-lived codes and verification URLs privately to the requester, then acknowledge in the group without them.",
     knownAvailability &&
       input.controlToolsAvailable === false &&
       "- Channel/provider/credential setup: terminal `openclaw channels add <channel>` or `openclaw configure` masks secrets.",

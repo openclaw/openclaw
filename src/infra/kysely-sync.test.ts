@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { registerNodeSqliteKyselyQueryErrorHandler } from "./kysely-sync-cache-state.js";
+import {
+  registerNodeSqliteKyselyQueryErrorHandler,
+  sampleMainThreadSqliteCachedStatements,
+} from "./kysely-sync-cache-state.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   compileSqliteQueryBindings,
@@ -102,6 +105,19 @@ describe("kysely sync helpers", () => {
     vi.restoreAllMocks();
     clearNodeSqliteKyselyCacheForDatabase(database);
     database.close();
+  });
+
+  it("counts only retained SQLite statements and drops their charge on close", () => {
+    const baseline = sampleMainThreadSqliteCachedStatements()!;
+    using cached = new DatabaseSync(":memory:");
+    enableNodeSqliteKyselyStatementCache(cached);
+    const query = getNodeSqliteKysely(cached).selectNoFrom((eb) => eb.val(42).as("value"));
+    expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline);
+    expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline + 1);
+    cached.close();
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline);
   });
 
   it("stops first-row selects without evaluating later rows and releases the reader", () => {

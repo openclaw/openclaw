@@ -119,12 +119,33 @@ describe("managed removal custody", () => {
     }
   });
 
+  it("preserves a detached checkout whose recorded branch is checked out elsewhere", async () => {
+    const created = await materialize("occupied");
+    await git(created.path, "checkout", "--detach");
+    const other = path.join(path.dirname(created.path), "occupied-elsewhere");
+    await git(repo, "worktree", "add", other, created.branch);
+    await expect(remove(created.id)).rejects.toThrow("is checked out at");
+    await expect(fs.stat(created.path)).resolves.toBeDefined();
+    expect(registry(created.id)?.removedAt).toBeUndefined();
+  });
+
+  it("preserves a renamed checkout whose recorded branch cannot be re-created", async () => {
+    const created = await materialize("descendant");
+    await git(created.path, "branch", "-m", `${created.branch}/continued`);
+    await expect(remove(created.id)).rejects.toThrow("cannot be re-created");
+    await expect(fs.stat(created.path)).resolves.toBeDefined();
+    expect(registry(created.id)?.removedAt).toBeUndefined();
+  });
+
   it("preserves retired files through a yielded pass while releasing the checkout name", async () => {
     const created = await materialize("background-delete");
+    const queued = await materialize("queued-delete");
     const run = commandRunner.runCommandWithTimeout;
     const pending = createDeferred();
     const started = createDeferred();
     const completed = createDeferred();
+    const finished = new Set<string>();
+    let expectedDeletions = 1;
     let retired = "";
     let passes = 0;
     const pause = timers.setTimeout;
@@ -159,12 +180,16 @@ describe("managed removal custody", () => {
       try {
         return await run(argv, options);
       } finally {
-        completed.resolve();
+        finished.add(target);
+        if (finished.size >= expectedDeletions) {
+          completed.resolve();
+        }
       }
     });
     try {
       const removed = await remove(created.id);
       await started.promise;
+      expect(path.basename(retired)).toContain(`.openclaw-removing-${created.id}.`);
       expect(await read(retired)).toBe("base\n");
       expect((await service.gc()).orphansDeleted).toBe(0);
       expect(await read(retired)).toBe("base\n");
@@ -173,6 +198,18 @@ describe("managed removal custody", () => {
       const restored = await service.restore({ id: created.id });
       expect(await read(restored.path)).toBe("base\n");
       expect(await git(repo, "show", `${removed.snapshotRef}:README.md`)).toBe("base");
+      await remove(queued.id);
+      expectedDeletions = 2;
+      const parent = path.dirname(queued.path);
+      const siblings = (await fs.readdir(parent)).filter(
+        (name) => name.startsWith(".openclaw-removing-") && name !== path.basename(retired),
+      );
+      expect(siblings).toHaveLength(1);
+      const queuedRetirement = path.join(parent, siblings[0]!);
+      expect(await read(queuedRetirement)).toBe("base\n");
+      await expect(fs.lstat(path.join(queuedRetirement, ".git"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     } finally {
       pending.resolve();
       await completed.promise;

@@ -3,6 +3,7 @@ import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outco
 /** Public option types for reply generation callbacks, streaming, and delivery policy. */
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import type { OutboundReplyFacts } from "../channels/message/types.js";
+import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { AgentPlanStep } from "../channels/streaming.js";
 import type { AgentRunTerminalOutcome as RecordedAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import type {
@@ -136,6 +137,7 @@ export type QueuedFollowupReplyDelivery = ((
   batch: QueuedFollowupReplyBatch,
 ) => Promise<void> | void) & {
   ownsCompletion?: (originatingChannel: string | undefined) => boolean;
+  onYielded?: (runId: string) => void;
   createSourceRetry?: () => QueuedFollowupReplyDelivery;
 };
 
@@ -211,6 +213,10 @@ export type GetReplyOptions = {
     key: string;
     limit: number;
     rowCount: number;
+    retainQueuedRows?: (
+      pending: () => readonly HistoryEntry[],
+      until: AbortSignal,
+    ) => (entry: HistoryEntry) => string;
     senders: WeakMap<HistoryEntry, readonly string[]>;
     includesSender: (senderIds: readonly string[]) => boolean;
   };
@@ -252,9 +258,8 @@ export type GetReplyOptions = {
     options?: ReplyDispatchRun,
     transcriptStart?: PreparedReplyTranscriptStart | null,
   ) => unknown;
-  /** Reports the terminal agent-run classification to the shared dispatch owner. */
   onAgentRunTerminalOutcome?: (outcome: RecordedAgentRunTerminalOutcome) => void;
-  /** Retains source-owned delivery when this turn is queued behind an active run. */
+  /** Delivers queued replies and, when the source opts into yield handoff, the final reply to a direct turn. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
   /** Source-owned implicit target for queued answers, never for a host notice. */
   queuedOriginReply?: Extract<OutboundReplyFacts, { source: "implicit" }>;
@@ -500,6 +505,10 @@ export type GetReplyOptions = {
   onQueuedFollowupAdmitted?: () => Promise<void> | void;
   /** Called after an admitted queued followup finishes, including failed attempts. */
   onQueuedFollowupSettled?: (outcome?: RecordedAgentRunTerminalOutcome) => Promise<void> | void;
+  adoptQueuedFollowupProgressDraft?: (
+    payload: ReplyPayload,
+    adopt: ProgressContinuationCapability["adopt"],
+  ) => Promise<boolean> | boolean;
   /** Allow channel-owned progress UI while final/source reply delivery remains message-tool-only. */
   allowProgressCallbacksWhenSourceDeliverySuppressed?: boolean;
   /** Called when a suppressed source reply mode observes visible delivery through another path. */

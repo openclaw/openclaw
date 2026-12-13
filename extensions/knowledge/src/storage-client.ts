@@ -31,6 +31,7 @@ type Call = {
 // SDK modules reachable from storage and registry code in the workers.
 const SDK_MODULES = [
   "openclaw/plugin-sdk/feature-contract",
+  "openclaw/plugin-sdk/file-access-runtime",
   "openclaw/plugin-sdk/routing",
   "openclaw/plugin-sdk/sqlite-worker-runtime",
   "openclaw/plugin-sdk/text-utility-runtime",

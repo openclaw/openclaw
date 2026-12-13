@@ -28,6 +28,7 @@ export const CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION = 21;
 export { AGENT_DATABASE_PREFLIGHT_CONCURRENCY } from "../infra/worker-pool-sizing.js";
 // Bounds startup session reconciliation for large fleets without letting one slow store hold every slot.
 export const AGENT_DATABASE_PREPARATION_CONCURRENCY = 4;
+export const TRANSCRIPT_PLANNER_LEASE_PREFIX = "transcript-planner:";
 
 export type OpenClawAgentDatabase = {
   agentId: string;

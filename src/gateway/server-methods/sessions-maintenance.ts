@@ -32,7 +32,14 @@ function createSessionStorageHandler(
       signal,
       hasCurrentClientAuthority,
     }) => {
-      const agents = await getSessionColdStorageStatus(context.getRuntimeConfig());
+      const cfg = context.getRuntimeConfig();
+      const agents = await getSessionColdStorageStatus(cfg);
+      const sessionMaintenanceWarnings =
+        method === "sessions.storage.status" && cfg.session?.maintenance?.mode === "warn"
+          ? await import("../../config/sessions/session-maintenance-warnings.js").then(
+              ({ readSessionMaintenanceWarnings }) => readSessionMaintenanceWarnings(cfg, signal),
+            )
+          : undefined;
       signal?.throwIfAborted();
       sessionMutationCommitGuard?.();
       sessionMutationAuthorization?.assertCurrent();
@@ -46,6 +53,7 @@ function createSessionStorageHandler(
         true,
         {
           agents,
+          ...(sessionMaintenanceWarnings?.length ? { sessionMaintenanceWarnings } : {}),
           maintenance: getSessionColdStorageMaintenanceStatus(context.getRuntimeConfig),
         },
         undefined,

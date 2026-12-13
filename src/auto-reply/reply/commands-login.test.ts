@@ -259,6 +259,27 @@ it("cancels pending provider login with the initiating chat turn", async () => {
   expect(options.onBlockReply).not.toHaveBeenCalled();
 });
 
+it("adopts its ingress claim before waiting for provider sign-in", async () => {
+  const events: string[] = [];
+  runModelsAuthLoginFlowMock.mockImplementationOnce(async () => {
+    events.push("login");
+    return loginResult("openai:owner");
+  });
+  await runLogin({
+    opts: {
+      ...blockReplyOpts(),
+      turnAdoptionLifecycle: {
+        onAdopted: () => {
+          events.push("adopted");
+        },
+        onAbandoned: () => {},
+        onSettled: () => {},
+      },
+    },
+  });
+  expect(events).toEqual(["adopted", "login"]);
+});
+
 it.each(["dispatcher-less", "public", "owner-less"] as const)(
   "rejects %s login before showing codes",
   async (scenario) => {

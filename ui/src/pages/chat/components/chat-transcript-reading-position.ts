@@ -7,6 +7,7 @@ import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import { extractTranscriptRange, focusedTranscriptRowKey } from "./chat-transcript-range.ts";
+import { writeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 type TranscriptVirtualizer = Virtualizer<HTMLDivElement, HTMLElement>;
 type ReadingPositionHost = {
@@ -36,6 +37,7 @@ type Anchor = {
   messageOffset: number;
   nextOffset: number;
   rowOffset: number;
+  awaitingReadingLine?: true;
   top: number;
   logical: number;
   pinned: false | "control" | "message";
@@ -233,13 +235,31 @@ export class TranscriptReadingPosition {
       .toSorted((left, right) => Number(left.dataset.index) - Number(right.dataset.index));
     for (const line of [top + element.clientHeight / 3, top]) {
       for (const row of rows) {
-        if (row.getBoundingClientRect().bottom <= line + 0.5) {
+        // A fast upward scroll can leave only rows below the reading line painted.
+        const rect = row.getBoundingClientRect();
+        if (rect.top > line + 0.5 || rect.bottom <= line + 0.5) {
           continue;
         }
         const content = readingContent(row, line) ?? row;
         this.anchor = this.locate(content, row, top, element);
         return;
       }
+    }
+    const bottom = top + element.clientHeight;
+    let fallback: HTMLElement | undefined;
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect();
+      if (rect.top >= top && rect.top < bottom && rect.height > 0) {
+        if (inFlow(row)) {
+          fallback = row;
+          break;
+        }
+        fallback ??= row;
+      }
+    }
+    if (fallback) {
+      this.anchor = { ...this.locate(fallback, fallback, top, element), awaitingReadingLine: true };
+      return;
     }
     if (rows.length) {
       this.anchor = null;
@@ -408,7 +428,10 @@ export class TranscriptReadingPosition {
         (this.logicalOffset(element) - anchor.logical));
     if (Math.abs(measure()) < 0.5) {
       const top = element.getBoundingClientRect().top;
-      if (!pinned && (actual < top - 0.5 || actual >= top + element.clientHeight)) {
+      if (
+        !pinned &&
+        (anchor.awaitingReadingLine || actual < top - 0.5 || actual >= top + element.clientHeight)
+      ) {
         this.capture();
       }
       return;
@@ -574,7 +597,7 @@ export class TranscriptReadingPosition {
     if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
-    element.scrollTo({ top: target, behavior: "instant" });
+    writeTranscriptScroll(element, target, "instant");
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
     this.host.offsetState.syncNativeOffset?.();

@@ -172,7 +172,7 @@ it("uses the scoped quota once for a single login, retaining the collapsed summa
   expect(text(container.querySelector(".model-providers__account-limits"))).toContain("55% left");
 });
 
-it("uses catalog evidence for short-lived OAuth without treating expiry alone as sign-out", () => {
+it("reports nonrenewable OAuth expiry even when the catalog accepted the account", () => {
   const oauth = {
     profileId: "example:account",
     type: "oauth" as const,
@@ -190,11 +190,9 @@ it("uses catalog evidence for short-lived OAuth without treating expiry alone as
   const viewProps = props({ cards: [providerCard], configuredModels: [], modelRequired: true });
   const container = mount(viewProps);
   const status = () => text(container.querySelector(".provider-row__status"));
-  expect(status()).toBe("Ready");
-  expect(text(container.querySelector("[data-model-readiness]"))).toContain("no usable models");
+  expect(status()).toBe("Expiring");
   mount({ ...viewProps, cards: [{ ...providerCard, catalogStatus: undefined }] }, container);
-  // Unverified credentials report nothing; the row's own meta line names them.
-  expect(status()).toBe("");
+  expect(status()).toBe("Expiring");
   mount({ ...viewProps, cards: [{ ...providerCard, catalogStatus: "auth-rejected" }] }, container);
   expect(status()).toBe("Can’t access the provider’s model list");
   mount(
@@ -391,4 +389,34 @@ it("counts a provider's only unavailable model in the singular", () => {
     container,
   );
   expect(text(container.querySelector(".provider-row__meta"))).toContain("2 of 3 models available");
+});
+
+it.each([
+  { availability: [undefined], summary: "1 model · availability unknown" },
+  {
+    availability: [undefined, undefined, undefined, undefined],
+    summary: "4 models · availability unknown",
+  },
+  {
+    availability: [true, false, undefined],
+    summary: "3 models · 1 available · 1 unknown",
+  },
+])("preserves unknown readiness in the provider summary: $summary", ({ availability, summary }) => {
+  const models = availability.map((available, index) => ({
+    provider: "ollama",
+    id: `model-${index}`,
+    name: `Model ${index}`,
+    available,
+  }));
+  const cards = buildModelProviderCards({
+    authStatus: null,
+    models,
+    providerUsage: null,
+    providerOutcomes: [{ provider: "ollama", status: "ready" }],
+  });
+  const container = mount(props({ cards, configuredModels: models }));
+  expect(text(container.querySelector(".provider-row__meta"))).toContain(summary);
+  expect(text(container.querySelector("[data-model-readiness]"))).not.toContain(
+    "No models available",
+  );
 });

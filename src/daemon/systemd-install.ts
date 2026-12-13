@@ -51,7 +51,7 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
+import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -628,7 +628,8 @@ export async function uninstallSystemdService({
   stdout,
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
-  const unitName = `${resolveSystemdServiceName(env)}.service`;
+  const installed = await findSystemdGatewayScope(env, "user");
+  const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
   const fragment = await execSystemctlUser(
     env,
     ["show", "--property=FragmentPath", "--value", unitName],
@@ -645,9 +646,10 @@ export async function uninstallSystemdService({
     );
   }
   const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
-  // Templates, aliases, and masks can report a shared target rather than the selected unit.
   const unitPath =
-    path.posix.basename(fragmentPath) === unitName ? fragmentPath : resolveSystemdUnitPath(env);
+    path.posix.basename(fragmentPath) === unitName
+      ? fragmentPath
+      : (installed?.unitPath ?? resolveSystemdUnitPath(env));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;

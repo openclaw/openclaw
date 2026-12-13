@@ -511,7 +511,7 @@ async function findMarkerOwnedSystemSystemdUnit(
   return found;
 }
 
-async function findSystemdGatewayScope(
+export async function findSystemdGatewayScope(
   env: GatewayServiceEnv,
   scope: "user" | "system",
   options?: SystemdDiscoveryOptions,

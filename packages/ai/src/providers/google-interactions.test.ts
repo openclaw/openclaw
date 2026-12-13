@@ -168,6 +168,38 @@ describe("google-interactions provider", () => {
     expect(result.retryAfterMs).toBe(60_000);
   });
 
+  it("reads only a bounded prefix of an oversized error body", async () => {
+    const payload = new Uint8Array(1024 * 1024).fill(0x61);
+    let pulled = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= payload.length) {
+          controller.close();
+          return;
+        }
+        const end = Math.min(pulled + 1024, payload.length);
+        controller.enqueue(payload.subarray(pulled, end));
+        pulled = end;
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 429, headers: { "Retry-After": "60" } })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(pulled).toBeLessThan(64 * 1024);
+    expect(cancelled).toBe(true);
+    expect(result.errorMessage).toContain("HTTP 429: aaa");
+    expect(result.retryAfterMs).toBe(60_000);
+  });
+
   it.each([
     { status: 503, message: "Unavailable", perUserQuota: true, code: "google_plan_unavailable" },
     {

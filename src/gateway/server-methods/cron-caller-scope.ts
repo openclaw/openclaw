@@ -37,13 +37,9 @@ import {
   resolveCronCreatorAuthorityGrantProvenance,
 } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityGrant } from "../cron-creator-authority-grant.types.js";
-import { bindGatewayDeviceRevocation } from "../device-revocation.js";
 import { assertHumanCronJobAccess, assertHumanCronExecutionAccess } from "./cron-human-owner.js";
-import type {
-  GatewayClient,
-  GatewayRequestContext,
-  GatewayRequestHandlerOptions,
-} from "./types.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
 /** Check stored and requested kinds: metadata-only edits must not revive command jobs. */
 export function assertCronModelJobAllowed(
@@ -116,8 +112,15 @@ export function resolveCronStreamExecPolicy(
 }
 
 export function resolveCronMutationCommitGuard(
-  client: GatewayClient | null,
-  context: GatewayRequestContext,
+  request: Pick<
+    GatewayRequestHandlerOptions,
+    | "req"
+    | "client"
+    | "context"
+    | "signal"
+    | "sessionMutationCommitGuard"
+    | "hasCurrentClientAuthority"
+  >,
   jobScope?: {
     callerScope: CronCallerScope | undefined;
     jobId: string;
@@ -126,11 +129,13 @@ export function resolveCronMutationCommitGuard(
     acceptingOwner?: string;
     expectedConfigRevision?: string;
   },
-  callerAuthority?: Pick<
-    GatewayRequestHandlerOptions,
-    "sessionMutationCommitGuard" | "hasCurrentClientAuthority"
-  > & { modelJobPolicy?: { config: OpenClawConfig; jobId: string; patch?: CronJobPatch } },
-): (() => void) | undefined {
+  options?: {
+    assertCurrent?: () => void;
+    modelJobPolicy?: { config: OpenClawConfig; jobId: string; patch?: CronJobPatch };
+  },
+): () => void {
+  const { client, context } = request;
+  const authority = readGatewayRequestMutationAuthority(request);
   const identity = client?.internal?.agentRuntimeIdentity;
   const manageAll = identity ? getCronManagementAuthority(identity) : undefined;
   const creatorGrant = identity?.cronCreatorAuthorityGrant;
@@ -141,12 +146,10 @@ export function resolveCronMutationCommitGuard(
       ?.capturesRuntimeAuthority === false
       ? creatorGrant
       : undefined;
-  if (!jobScope && !manageAll && !requesterGrant && !callerAuthority?.sessionMutationCommitGuard) {
-    return undefined;
-  }
   let consumedRequester: ReturnType<typeof consumeCronCreatorAuthorityGrant> | undefined;
-  return bindGatewayDeviceRevocation(() => {
-    callerAuthority?.sessionMutationCommitGuard?.();
+  return () => {
+    authority.assertCurrent();
+    options?.assertCurrent?.();
     manageAll?.();
     if (jobScope) {
       const job = context.cron.getJob(jobScope.jobId);
@@ -154,12 +157,12 @@ export function resolveCronMutationCommitGuard(
         throw new TypeError("Automation no longer exists.");
       }
       assertHumanCronJobAccess(client, job, jobScope.acceptingOwner);
-      if (callerAuthority?.modelJobPolicy) {
-        assertHumanCronExecutionAccess(client, job, callerAuthority.modelJobPolicy.patch);
+      if (options?.modelJobPolicy) {
+        assertHumanCronExecutionAccess(client, job, options.modelJobPolicy.patch);
       }
     }
-    if (identity && callerAuthority?.modelJobPolicy) {
-      const { config, jobId, patch } = callerAuthority.modelJobPolicy;
+    if (identity && options?.modelJobPolicy) {
+      const { config, jobId, patch } = options.modelJobPolicy;
       const job = context.cron.getJob(jobId);
       if (!job) {
         throw new TypeError(`unknown cron job id: ${jobId}`);
@@ -196,7 +199,7 @@ export function resolveCronMutationCommitGuard(
         consumedRequester = consumeCronCreatorAuthorityGrant(requesterGrant);
       }
     }
-  }, callerAuthority?.hasCurrentClientAuthority);
+  };
 }
 
 export type CronCallerScope = {

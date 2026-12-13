@@ -143,15 +143,16 @@ export async function startSetupActivationWizard(params: {
       : {}),
     createSession: (assertCurrent) =>
       new WizardSession(
-        (prompter, signal, runnerSession) =>
-          runSetupActivation({
+        async (prompter, signal, runnerSession) => {
+          await runSetupActivation({
             activation: params.activation,
             isLocalClient: params.isLocalClient,
             prompter,
             signal,
             runnerSession,
             assertCurrent,
-          }),
+          });
+        },
         { timeoutMs: params.timeoutMs },
       ),
   });
@@ -165,7 +166,7 @@ export async function runSetupActivation(params: {
   signal: AbortSignal;
   runnerSession: WizardSession;
   assertCurrent: () => void;
-}): Promise<void> {
+}): Promise<string> {
   const { prompter, signal, runnerSession, assertCurrent } = params;
   const result = await activateGatewaySetupInference({
     ...params.activation,
@@ -208,4 +209,5 @@ export async function runSetupActivation(params: {
     ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
     ...(result.gatewayRestartRequired ? { gatewayRestartRequired: true } : {}),
   });
+  return result.modelRef;
 }

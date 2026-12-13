@@ -35,6 +35,7 @@ import {
   SESSION_EXEC_OVERRIDES_NOTE,
 } from "../infra/exec-approvals-effective.js";
 import {
+  getLegacyExecApprovalsAgentError,
   redactExecApprovals,
   type ExecApprovalsAgent,
   type ExecApprovalsDefaults,
@@ -219,21 +220,24 @@ async function saveSnapshotTargeted(params: SaveSnapshotTargetedParams): Promise
     });
     // The accepted mutation owns this readback until its saved policy can be reported.
     next = await runOutsideAsyncWorkScope(() => loadSnapshot(params.opts, params.nodeId));
-  } else if (params.source === "local") {
-    // Announced at the write, not at target resolution: no-op allowlist edits and
-    // rejected `set` input never reach here and must not claim a write happened.
-    // JSON mode owns stdout: the written snapshot below is the record of the write.
-    if (!params.opts.json) {
-      defaultRuntime.log(theme.muted("Writing approvals for this state root."));
-    }
-    next = await saveSnapshotLocal(params.file, params.baseHash);
   } else {
-    const { opts, nodeId, file, baseHash } = params;
-    next = (await callGatewayFromCli(
-      nodeId ? "exec.approvals.node.set" : "exec.approvals.set",
-      opts,
-      nodeId ? { nodeId, file, baseHash } : { file, baseHash },
-    )) as ExecApprovalsSnapshot;
+    const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+    if (legacyAgentError) {
+      throw new Error(legacyAgentError);
+    }
+    if (params.source === "local") {
+      if (!params.opts.json) {
+        defaultRuntime.log(theme.muted("Writing approvals for this state root."));
+      }
+      next = await saveSnapshotLocal(params.file, params.baseHash);
+    } else {
+      const { opts, nodeId, file, baseHash } = params;
+      next = (await callGatewayFromCli(
+        nodeId ? "exec.approvals.node.set" : "exec.approvals.set",
+        opts,
+        nodeId ? { nodeId, file, baseHash } : { file, baseHash },
+      )) as ExecApprovalsSnapshot;
+    }
   }
   if (params.opts.json) {
     defaultRuntime.writeJson(isFileApprovalsSnapshot(next) ? redactExecApprovals(next) : next, 0);

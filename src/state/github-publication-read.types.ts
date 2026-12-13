@@ -12,7 +12,7 @@ export type SharedGitHubPublicationFilter = {
 export type GitHubPublicationExecutionRow = Omit<
   GitHubPublicationRow,
   "claim_id" | "run_id" | "environment_id" | "owner_epoch" | "placement_generation"
-> & { last_effect?: string | null; effect_state?: string | null };
+>;
 export type GitHubPublicationReceiptTarget = Pick<
   GitHubPublicationExecutionRow,
   | "worktree_id"

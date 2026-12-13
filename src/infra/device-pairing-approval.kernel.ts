@@ -166,7 +166,7 @@ function resolveApprovedTokenScopes(params: {
       params.existing?.approvedScopes ?? params.existing?.scopes,
     );
     const requestedScopeDelta =
-      liveToken && approvedBaseline.length > 0
+      liveToken && !liveToken.person && approvedBaseline.length > 0
         ? pendingScopes.filter((scope) => !approvedBaseline.includes(scope))
         : pendingScopes;
     if (requestedScopeDelta.length === 0 && liveToken) {
@@ -208,7 +208,7 @@ function withPendingDevicePairingApproval(
 /** Approve an authoritative pending row inside the admitted pairing transaction. */
 export function approveDevicePairingInWorker(
   requestId: string,
-  options: Omit<DevicePairingApprovalOptions, "isApprovalCurrent"> | undefined,
+  options: Omit<DevicePairingApprovalOptions, "isApprovalCurrent" | "onTokensRetired"> | undefined,
   nowMs: number,
   // Issuer selection belongs to the worker, not public SDK approval options.
   tokenIssuer?: DeviceAuthToken["issuer"],
@@ -295,6 +295,13 @@ export function approveDevicePairingInWorker(
       tokens[roleForToken] = createDeviceAuthToken({
         role: roleForToken,
         scopes: nextScopes,
+        person:
+          existing?.publicKey === pending.publicKey && existingToken?.person
+            ? {
+                ...existingToken.person,
+                deviceScopes: resolveRoleTokenScopes(roleForToken, approvedScopes),
+              }
+            : undefined,
         issuer: tokenIssuer,
         existing: existingToken,
         preserveExistingIssuer: true,

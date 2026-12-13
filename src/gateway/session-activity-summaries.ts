@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
@@ -10,10 +9,6 @@ import {
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
-import { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
-import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
-import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
-import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
@@ -73,7 +68,6 @@ import {
   inPublishedSessionUtilityScope,
   prepareSessionUtilityRoute,
   sessionUtilityConfigRevision,
-  sessionUtilityRouteIsCurrent,
 } from "./session-utility-route.js";
 
 const log = createSubsystemLogger("gateway/activity-summary");
@@ -107,16 +101,6 @@ class ActivitySummaryCancelledError extends Error {
     super("Activity recap lifecycle or utility model changed");
     this.name = "AbortError";
   }
-}
-
-function configWithoutRoles(config: OpenClawConfig) {
-  const project = (value: OpenClawConfig) => {
-    const { gateway, ...cfg } = value;
-    const { roles: _roles, ...gatewayConfig } = gateway ?? {};
-    return { cfg, gatewayConfig, resolution: serializeConfigResolutionFacts(value) };
-  };
-  const source = getRuntimeConfigCapture(config)?.source;
-  return [project(config), source && source !== config ? project(source) : undefined];
 }
 
 export type SessionActivitySummaryService = {
@@ -331,44 +315,27 @@ export function createSessionActivitySummaries(deps: {
         publish(state, "unavailable");
         return;
       }
-      const entry = state.entry;
-      let publication = route.publication;
-      let admittedConfig: OpenClawConfig | null = null;
+      const assertCurrent = () => {
+        if (
+          !current(state) ||
+          // Deletion and reset retain exact-row snapshots across awaited preparation.
+          isSessionMutationActive(state.storePath, [state.key, state.sessionId]) ||
+          state.controller?.signal.aborted
+        ) {
+          throw new ActivitySummaryCancelledError();
+        }
+      };
       const recapAuthority = createActivitySummaryAuthority({
         agentId: state.agentId,
         getEntry: () => state.entry,
         getConfig: deps.getConfig,
-        assertCurrent: () => {
-          if (
-            !current(state) ||
-            // Deletion and reset retain exact-row snapshots across awaited preparation.
-            isSessionMutationActive(state.storePath, [state.key, state.sessionId]) ||
-            state.controller?.signal.aborted ||
-            !sessionUtilityRouteIsCurrent(route, state.agentId, state.entry, entry)
-          ) {
-            throw new ActivitySummaryCancelledError();
-          }
-          const cfg = deps.getConfig();
-          const latest = sessionUtilityConfigRevision(cfg) ?? cfg;
-          if (latest !== publication) {
-            // An admitted operator keeps their role policy across role-only edits.
-            const snapshot = latest !== cfg && getRuntimeConfigSnapshot({ capture: true });
-            if (
-              !admittedConfig ||
-              !snapshot ||
-              !isDeepStrictEqual(configWithoutRoles(snapshot), configWithoutRoles(admittedConfig))
-            ) {
-              throw new ActivitySummaryCancelledError();
-            }
-            publication = latest;
-          }
-        },
+        assertCurrent,
       });
       authority = recapAuthority;
       const source = await readActivitySummarySource({
         scope: { ...scope(state), sessionId: state.sessionId },
         previous: readSessionActivitySummary(state.entry),
-        assertCurrent: recapAuthority.assertCurrent,
+        assertCurrent,
       });
       if (!source) {
         state.dirty = true;
@@ -401,13 +368,6 @@ export function createSessionActivitySummaries(deps: {
         publish(state, "unavailable");
         return;
       }
-      if (
-        admission.operatorAuthority &&
-        runtimeConfigPublication.current?.config === deps.getConfig()
-      ) {
-        recapAuthority.assertCurrent();
-        admittedConfig = getRuntimeConfigSnapshot({ capture: true });
-      }
       publish(state, "updating");
       if (work) {
         const controller = new AbortController();
@@ -421,7 +381,7 @@ export function createSessionActivitySummaries(deps: {
             if (controller.signal.aborted || state.controller !== controller) {
               throw controller.signal.reason ?? new ActivitySummaryCancelledError();
             }
-            recapAuthority.assertCurrent();
+            assertCurrent();
             assertCurrentEntry(state, state.entry);
           };
           const execute = async () => {
@@ -501,7 +461,7 @@ export function createSessionActivitySummaries(deps: {
         totalMessages: snapshot.totalMessages,
         omittedContent: omitted,
       };
-      recapAuthority.assertCurrent();
+      assertCurrent();
       const committed =
         (await state.completion?.offer(summary)) ??
         (await applySessionEntryOperation(
@@ -510,7 +470,7 @@ export function createSessionActivitySummaries(deps: {
           {
             preserveActivity: true,
             workerGuard: {
-              assertCurrent: recapAuthority.assertCurrent,
+              assertCurrent,
             },
           },
         ));

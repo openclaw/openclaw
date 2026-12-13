@@ -165,7 +165,7 @@ describe("resolveSettledTurnFinalizationRequest", () => {
       );
       if (toolError) {
         expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
-          expect.stringContaining("If a tool failed, say so; never claim completion or success."),
+          expect.stringContaining(TOOL_FAILURE_INSTRUCTION),
         );
       }
       expect(input.retryState.emptyResponseAttempts).toBe(1);

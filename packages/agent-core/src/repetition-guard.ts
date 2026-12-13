@@ -1,10 +1,25 @@
+import type { AgentLoopConfig } from "./types.js";
+
 // Adapted from Hermes Agent; see THIRD_PARTY_NOTICES.md for the pinned source and MIT license.
 const FIRST_CHECK_CHARS = 16_000;
 const TAIL_CHARS = 64_000;
 const WINDOW_CHARS = 60;
 const MIN_REPEATS = 5;
+const WHITESPACE_RUN_CHARS = 4096;
 
-function isRepetitionDominated(text: string): boolean {
+export function trailingWhitespaceRun(delta: string, previous: number, limit: number): number {
+  let tail = 0;
+  while (tail < delta.length && tail < limit && /\s/u.test(delta.charAt(delta.length - 1 - tail))) {
+    tail += 1;
+  }
+  return tail === delta.length ? previous + tail : tail;
+}
+
+function isRepetitionDominated(
+  text: string,
+  startsMidLine: boolean,
+  mode: AgentLoopConfig["repetitionGuard"],
+): boolean {
   const counts = new Map<string, number>();
   let lineCount = 0;
   for (const line of text.split(/\r\n|[\r\n]/)) {
@@ -27,6 +42,32 @@ function isRepetitionDominated(text: string): boolean {
   }
   if (repeatedLineChars >= dominantChars) {
     return true;
+  }
+
+  if (mode === "aggressive") {
+    const lines = text.split(/\r\n|[\r\n]/);
+    const completeCounts = new Map<string, number>();
+    for (let index = startsMidLine ? 1 : 0; index < lines.length - 1; index++) {
+      const line = lines[index]?.trim();
+      if (line) {
+        completeCounts.set(line, (completeCounts.get(line) ?? 0) + 1);
+      }
+    }
+    let repeatedChars = 0;
+    let repeatedDistinctLines = 0;
+    for (const [line, count] of completeCounts) {
+      if (count >= MIN_REPEATS) {
+        repeatedChars += line.length * count;
+        repeatedDistinctLines++;
+      }
+    }
+    if (
+      completeCounts.size > 0 &&
+      repeatedChars >= text.length * 0.85 &&
+      repeatedDistinctLines >= completeCounts.size * 0.95
+    ) {
+      return true;
+    }
   }
 
   const windows = new Map<string, { count: number; end: number }>();
@@ -83,9 +124,20 @@ export class RepetitionWatch {
   private chars = 0;
   private nextCheck = FIRST_CHECK_CHARS;
   private stopped = false;
+  private whitespaceRun = 0;
+  private readonly mode: AgentLoopConfig["repetitionGuard"];
+
+  constructor(mode: AgentLoopConfig["repetitionGuard"] = "standard") {
+    this.mode = mode;
+  }
 
   feed(delta: string): boolean {
     if (this.stopped) {
+      return true;
+    }
+    this.whitespaceRun = trailingWhitespaceRun(delta, this.whitespaceRun, WHITESPACE_RUN_CHARS);
+    if (this.whitespaceRun >= WHITESPACE_RUN_CHARS) {
+      this.stopped = true;
       return true;
     }
     let offset = 0;
@@ -95,10 +147,14 @@ export class RepetitionWatch {
       this.chars += end - offset;
       offset = end;
       if (this.chars === this.nextCheck) {
-        const tail = this.parts.join("").slice(-TAIL_CHARS);
+        const text = this.parts.join("");
+        const tail = text.slice(-TAIL_CHARS);
+        const precedingChar = text.at(-TAIL_CHARS - 1);
+        const startsMidLine =
+          precedingChar !== undefined && precedingChar !== "\r" && precedingChar !== "\n";
         this.parts = [tail];
         this.nextCheck += Math.min(this.chars, TAIL_CHARS);
-        if (isRepetitionDominated(tail)) {
+        if (isRepetitionDominated(tail, startsMidLine, this.mode)) {
           this.stopped = true;
           return true;
         }

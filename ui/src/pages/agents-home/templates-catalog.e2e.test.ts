@@ -137,7 +137,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     const card = page.locator("[data-templates-explore] [data-templates-entry]").first();
     await card.locator(".agents-home__template-card-link").click();
     const detail = page.locator(".plugin-catalog-detail");
-    await detail.getByRole("heading", { level: 1 }).waitFor();
+    await detail.locator("#template-catalog-detail-title").waitFor();
     return detail;
   }
 
@@ -535,14 +535,17 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     expect(readable, "the name and publisher both fit before Add").toBe(true);
   });
 
-  it("reads and collapses the full SOUL.md when its excerpt already fits", async () => {
+  it.each([false, true])("reads and collapses the full SOUL.md (inline: %s)", async (inline) => {
     const { page, gateway } = await fixture();
+    const markdown =
+      "A full instruction.\n\n![External illustration](https://example.invalid/soul.png)";
     await gateway.setMethodResponse("templates.catalog.detail", {
       detail: {
         ...workflowOperator,
         version: "1.2.0",
         agentId: "workflow-operator",
         contents: {
+          ...(inline ? { personalityMarkdown: markdown } : {}),
           instructions: [
             { name: "SOUL.md", source: "workspace/SOUL.md", excerpt: "Short excerpt." },
           ],
@@ -554,8 +557,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     });
     await gateway.setMethodResponse("templates.catalog.preview", {
       preview: {
-        content:
-          "A full instruction.\n\n![External illustration](https://example.invalid/soul.png)",
+        content: markdown,
       },
     });
     const detail = await openDetail(page);
@@ -566,7 +568,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       timeout: 5000,
     });
     await personality.getByText("A full instruction.", { exact: true }).waitFor();
-    expect(await gateway.getRequests("templates.catalog.preview")).toHaveLength(1);
+    expect(await gateway.getRequests("templates.catalog.preview")).toHaveLength(inline ? 0 : 1);
     expect(await personality.getByRole("img", { name: "External illustration" }).count()).toBe(0);
     await personality.getByRole("button", { name: "Show less", exact: true }).click();
     await personality.getByText("Short excerpt.", { exact: true }).waitFor();
@@ -788,6 +790,42 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     );
     await page.locator("a.markdown-template-link:visible").first().waitFor();
     expect(await modal.count()).toBe(0);
+  });
+
+  it.each(["fresh", "expired", "reconnected"])("reconciles the %s shelf on Back", async (scope) => {
+    const { page, gateway } = await fixture(undefined, {
+      ...workflowOperator,
+      iconUrl: server.baseUrl + "favicon-32.png",
+    });
+    const detail = await openDetail(page);
+    if (scope === "expired") {
+      await page.clock.setFixedTime(new Date(Date.now() + 60_000));
+    } else if (scope === "reconnected") {
+      const reads = await gateway.getRequests("templates.catalog.detail");
+      await gateway.closeLatest(1012, "restarting");
+      await gateway.waitForRequest("templates.catalog.detail", { after: reads.length });
+      await detail.locator("#template-catalog-detail-title").waitFor();
+    }
+    await gateway.deferNext("templates.catalog.search");
+    await detail.getByRole("link", { name: "Templates", exact: true }).click();
+    const featured = page.locator("[data-templates-featured]");
+    if (scope !== "fresh") {
+      await page.locator("[data-templates-placeholder]").first().waitFor();
+      expect(await featured.count()).toBe(0);
+    } else {
+      await featured.getByRole("heading", { name: "Workflow Operator" }).waitFor();
+      expect(
+        await featured
+          .locator("img")
+          .evaluate((img) => img instanceof HTMLImageElement && img.naturalWidth > 0),
+      ).toBe(true);
+    }
+    expect(await gateway.getRequests("templates.catalog.search")).toHaveLength(2);
+    await gateway.resolveDeferred("templates.catalog.search", {
+      overview: { featured: [researchTemplate], sections: [] },
+    });
+    await featured.getByRole("heading", { name: "Release Scout" }).waitFor();
+    expect(await featured.locator("h3").allTextContents()).toEqual(["Release Scout"]);
   });
 
   it("distinguishes an empty catalog from no matching templates", async () => {

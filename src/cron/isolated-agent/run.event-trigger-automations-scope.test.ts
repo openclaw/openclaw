@@ -239,8 +239,7 @@ it.each(
   });
   expect(result).toMatchObject({
     status: "error",
-    error:
-      "This automation's access could not be admitted (automation has no effective agent. Choose an agent for this automation.), so the run did not start.",
+    error: "automation has no effective agent. Choose an agent for this automation.",
   });
   expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
   expect(gatewayDispatches).toEqual([]);

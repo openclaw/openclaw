@@ -232,6 +232,10 @@ function isProcessAlive(pid: number): boolean {
     if (code !== "EPERM") {
       return false;
     }
+    if (pid < 0 && process.platform === "linux") {
+      const { members, complete } = readLinuxProcessGroupMembers(-pid);
+      return members.length > 0 || !complete;
+    }
   }
   // Negative targets represent process groups, not procfs process entries.
   if (pid < 0 || process.platform !== "linux") {
@@ -268,11 +272,12 @@ function readPsOutput(args: string[]): string | undefined {
   }
 }
 
-function readProcStatFields(pid: number): string[] | undefined {
+function readProcStatFields(pid: number, onUnreadable?: () => void): string[] | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const commEnd = stat.lastIndexOf(")");
     if (commEnd < 0) {
+      onUnreadable?.();
       return undefined;
     }
     // After comm: state, ppid, pgrp. The command name may contain spaces or ')'.
@@ -280,7 +285,12 @@ function readProcStatFields(pid: number): string[] | undefined {
       .slice(commEnd + 1)
       .trim()
       .split(/\s+/);
-  } catch {
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (code !== "ENOENT" && code !== "ESRCH") {
+      onUnreadable?.();
+    }
     return undefined;
   }
 }
@@ -484,7 +494,15 @@ function signalProcessTreeUnix(
   if (useGroupKill) {
     // A selected group remains the only target after its leader exits. Never
     // fall back to its positive PID, which may already be an unrelated process.
-    signalUnixTarget(-pid, signal);
+    if (!signalUnixGroup(pid, signal)) {
+      // Some sandboxes refuse group and broadcast signals (EPERM) but deliver
+      // signals to single pids. Signal the group's members one by one instead.
+      for (const member of readLinuxProcessGroupMembers(pid).members) {
+        if (member !== process.pid) {
+          signalUnixTarget(member, signal);
+        }
+      }
+    }
     return;
   }
 
@@ -503,6 +521,56 @@ function signalUnixTarget(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
   } catch {
     // Already gone or not signalable; remaining exact targets still run.
   }
+}
+
+/** Signal a process group. False only when the kernel or a sandbox denied the group signal. */
+function signalUnixGroup(pgid: number, signal: "SIGTERM" | "SIGKILL"): boolean {
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    return code !== "EPERM";
+  }
+}
+
+function readLinuxProcessGroupMembers(pgid: number): { members: number[]; complete: boolean } {
+  const members: number[] = [];
+  let complete = process.platform === "linux";
+  if (!complete) {
+    return { members, complete };
+  }
+  const readGroup = (pid: number) => {
+    const fields = readProcStatFields(pid, () => {
+      complete = false;
+    });
+    const group = parseProcessGroupId(fields?.[2]);
+    if (fields && group === undefined) {
+      complete = false;
+    }
+    return group;
+  };
+  let proc: ReturnType<typeof opendirSync> | undefined;
+  try {
+    proc = opendirSync("/proc");
+    for (let entry = proc.readSync(); entry; entry = proc.readSync()) {
+      const pid = parseProcessGroupId(entry.name);
+      if (pid && pid !== pgid && readGroup(pid) === pgid) {
+        members.push(pid);
+      }
+    }
+  } catch {
+    complete = false;
+  } finally {
+    try {
+      proc?.closeSync();
+    } catch {}
+  }
+  if (readGroup(pgid) === pgid) {
+    members.push(pgid);
+  }
+  return { members, complete };
 }
 
 function runTaskkill(args: string[], onExit?: (code: number | null) => void): Promise<void> {

@@ -3,9 +3,11 @@ import { symlink } from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it as baseIt, onTestFinished, vi } from "vitest";
 import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { persistAccessProgramFallbackNotice } from "../../agents/access-program-notice.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as admissionTurn from "../../infra/sqlite-database-admission-turn.js";
@@ -15,6 +17,7 @@ import type { AssistantMessage } from "../../llm/types.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -40,6 +43,7 @@ import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { appendAbortedSessionTranscriptPartial } from "./session-accessor.sqlite-transcript-reports.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { createRetainedSkillsSnapshotFixture } from "./session-skills-snapshot.test-support.js";
+import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
 import { readTranscriptReportEvent } from "./session-transcript-report-read.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import {
@@ -160,6 +164,46 @@ const expectReport = async (report: Parameters<typeof appendSessionTranscriptRep
   expect(appendSessionTranscriptReport(scope, report)).resolves.toMatchObject({ ok: true });
 const expectAssistant = (message: AssistantMessage & { responseId: string }) =>
   expectReport({ kind: "assistant", message });
+
+it("records an Access fallback once outside model context and fences a replaced owner", async () => {
+  await seedEvents([messageEvent("root", null, { role: "user", content: "Reply once." })]);
+  const entry = loadSessionEntry(scope)!;
+  const params = {
+    scope: {
+      ...scope,
+      expectedOwner: {
+        lifecycleRevision: entry.lifecycleRevision,
+        activeWriterRunId: entry.activeWriterRunId,
+      },
+    },
+    fallback: { previous: "daybreak_blue", program: "standard" } as const,
+    noticeKey: "run:first",
+  };
+  await expect(persistAccessProgramFallbackNotice(params)).resolves.toBe(true);
+  await expect(persistAccessProgramFallbackNotice(params)).resolves.toBe(true);
+  const notices = async () =>
+    (await loadTranscriptEvents(scope)).filter(
+      (event) => asOptionalRecord(event)?.customType === ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+    );
+  expect(await notices()).toEqual([
+    expect.objectContaining({
+      type: "custom_message",
+      customType: ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+      content: "Access level `blue` not available on this model, falling back to `standard`.",
+      display: true,
+      excludeFromContext: true,
+    }),
+  ]);
+  expect(
+    (await readSessionTranscriptAnchorsAsync(scope, { entryIds: [], activePathEntryId: "root" }))
+      .onActivePath,
+  ).toBe(true);
+  await upsertSessionEntryCore(scope, { lifecycleRevision: "replacement" });
+  await expect(
+    persistAccessProgramFallbackNotice({ ...params, noticeKey: "run:second" }),
+  ).resolves.toBe(false);
+  expect(await notices()).toHaveLength(1);
+});
 
 describe("SQLite report payload selection", () => {
   it("reuses the compiled payload read across sessions and sequences", async () => {

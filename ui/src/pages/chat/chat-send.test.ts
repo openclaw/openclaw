@@ -1373,7 +1373,6 @@ describe("handleSendChat", () => {
       chatRunId: null,
       chatHasAutoScrolled: true,
       chatFollowLocked: true,
-      chatUserNearBottom: false,
       chatScrollElement: () => container,
       chatScrollToEnd: scrollToEnd,
       pendingSettingsPatches: { "agent:main": settings.promise },
@@ -3515,7 +3514,7 @@ describe("handleSendChat", () => {
       if (agentId) {
         expect(host.request).toHaveBeenCalledWith(
           "chat.history",
-          { ...target, ...historyBudget(24), knownState: {} },
+          { ...target, ...historyBudget(8), knownState: {} },
           { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
         );
         expect(host.chatMessagesBySession?.has(resolveChatSnapshotKey(host, target))).toBe(false);
@@ -3565,7 +3564,7 @@ describe("handleSendChat", () => {
         "chat.history",
         {
           sessionKey: sourceSessionKey,
-          ...historyBudget(24),
+          ...historyBudget(8),
           knownState: {},
         },
         { timeoutMs: 30_000, signal: expect.any(AbortSignal) },

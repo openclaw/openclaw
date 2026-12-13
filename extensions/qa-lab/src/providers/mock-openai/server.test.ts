@@ -689,7 +689,7 @@ describe("qa mock openai server", () => {
       userInputs(
         {
           role: "system",
-          content: [textBlock("Nothing to say: entire reply exactly NO_REPLY")],
+          content: [textBlock("With nothing to say, reply with exactly NO_REPLY")],
         },
         "QA routing marker: tool search qa check target=ask_user. Ask structured questions, then summarize their actual answers.",
         toolResult(
@@ -2660,7 +2660,7 @@ describe("qa mock openai server", () => {
           ...input,
           ...outputItems(response),
           makeUserInput(
-            `${settledContinuation} If a tool failed, say so; never claim completion or success.`,
+            `${settledContinuation} Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.`,
           ),
         ],
         [],

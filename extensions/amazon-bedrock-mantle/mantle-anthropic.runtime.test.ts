@@ -168,6 +168,32 @@ describe("createMantleAnthropicStreamFn", () => {
     },
   );
 
+  it.each(["low", "medium", "high"] as const)(
+    "sends Opus 4.7 %s reasoning as native adaptive effort",
+    async (reasoning) => {
+      let payload: unknown;
+      const events = await createMantleAnthropicStreamFn()(
+        createTestModel({ reasoning: true, params: { canonicalModelId: "claude-opus-4-7" } }),
+        { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+        {
+          apiKey: "synthetic-test-key",
+          reasoning,
+          maxTokens: 1000,
+          onPayload: (request) => {
+            payload = request;
+            throw new Error("payload captured before network");
+          },
+        },
+      );
+      await events.result();
+      expect(requireRecord(payload, "Mantle payload")).toMatchObject({
+        max_tokens: 1000,
+        thinking: { type: "adaptive" },
+        output_config: { effort: reasoning },
+      });
+    },
+  );
+
   it("disables legacy thinking when the adjusted budget is below 1024", () => {
     const options = captureStreamOptions(
       createReasoningModel("claude-haiku-4-5", "Claude Haiku 4.5", { maxTokens: 1500 }),

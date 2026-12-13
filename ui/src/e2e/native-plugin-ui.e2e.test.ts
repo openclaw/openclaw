@@ -412,6 +412,43 @@ suite.define(() => {
     });
   });
 
+  it("activates a native plugin when its asset grant arrives after the first catalog", async () => {
+    await withPluginPage(async ({ page }) => {
+      const gateway = await mockPlugin(page, "one");
+      let granted = false;
+      await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, async (route) => {
+        if (granted) {
+          return route.fallback();
+        }
+        const response = await route.fetch();
+        return route.fulfill({
+          response,
+          json: { ...(await response.json()), pluginFrameGrants: [] },
+        });
+      });
+      await routePlugin(page);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main", "chat"));
+      const failed = await gateway.waitForRequest("plugins.controlUi.report");
+      expect(failed.params).toMatchObject({
+        reports: [
+          {
+            pluginId,
+            status: "failed",
+            error: `Native plugin asset grant unavailable: ${pluginId}`,
+          },
+        ],
+      });
+      await sidebar(page, "Pages").click();
+      await expectAbsent(page.getByRole("link", { name: "UI fixture", exact: true }));
+      granted = true;
+      await gateway.emitGatewayEvent("config.changed", {});
+      const activated = await gateway.waitForRequest("plugins.controlUi.report", { after: 1 });
+      expect(activated.params).toMatchObject({ reports: [{ pluginId, status: "activated" }] });
+      await page.getByRole("link", { name: "UI fixture", exact: true }).click();
+      await heading(page, "one").waitFor();
+    });
+  });
+
   it("loads without asset grants for auth:none and preserves canonical chat admission and view recovery", async () => {
     await withPluginPage(async ({ page }) => {
       await installNativeWorkspaceLitErrorTrace(page);

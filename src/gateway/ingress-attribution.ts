@@ -79,7 +79,7 @@ export type GatewayIngressAttribution =
     })
   | (AttributedGatewayIngress & {
       kind: "tailscale-serve";
-      verifyIdentity: () => Promise<VerifiedTailscaleIngressIdentity | undefined>;
+      verifyIdentity: () => Promise<VerifiedTailscaleIngressIdentity | null | undefined>;
     })
   | (AttributedGatewayIngress & { kind: "tailscale-funnel" })
   | (AttributedGatewayIngress & { kind: "openclaw-id-tunnel"; peerKey: string })
@@ -237,16 +237,21 @@ function resolveManagedTailscaleIngress(params: {
   const headerLogin = normalizeOptionalString(req.headers?.["tailscale-user-login"]);
   const headerName = normalizeOptionalString(req.headers?.["tailscale-user-name"]);
   const profilePic = normalizeOptionalString(req.headers?.["tailscale-user-profile-pic"]);
-  let identityPromise: Promise<VerifiedTailscaleIngressIdentity | undefined> | undefined;
+  const hasIdentityEvidence = [
+    "tailscale-user-login",
+    "tailscale-user-name",
+    "tailscale-user-profile-pic",
+  ].some((name) => req.headers[name] !== undefined);
+  let identityPromise: Promise<VerifiedTailscaleIngressIdentity | null | undefined> | undefined;
   const verifyIdentity = () => {
     if (!headerLogin) {
-      return Promise.resolve(undefined);
+      return Promise.resolve(hasIdentityEvidence ? null : undefined);
     }
     identityPromise ??= (async () => {
       try {
         const whois = await tailscaleWhois(clientIp);
         if (!whois?.login || whois.login.toLowerCase() !== headerLogin.toLowerCase()) {
-          return undefined;
+          return null;
         }
         return {
           login: whois.login,
@@ -254,7 +259,7 @@ function resolveManagedTailscaleIngress(params: {
           ...(profilePic ? { profilePic } : {}),
         };
       } catch {
-        return undefined;
+        return null;
       }
     })();
     return identityPromise;

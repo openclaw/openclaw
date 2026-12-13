@@ -357,6 +357,7 @@ function renderSidebarMenus(
     <Show when={projected.sessionMenu} keyed>
       {(menu) => {
         const context = () => view.sessionDataContext;
+        const trigger = projected.triggers.get("session") ?? null;
         const pluginActionSignal = () => projected.pluginActionLifetime.signal;
         const currentSession = () => view.findSidebarMenuSessionByKey(menu.session.key);
         // Read again at dispatch: session updates can arrive before the menu rerenders.
@@ -389,12 +390,23 @@ function renderSidebarMenus(
             hello: view.sessionDataContext?.gateway.snapshot.hello,
           }),
         );
-        const selection = createMemo(() => view.selectedVisibleSessions(), { equals: false });
-        const batchRows = createMemo(() =>
-          selection().length > 1 && selection().some((row) => row.key === session().key)
-            ? selection()
-            : null,
-        );
+        const batchRows = createMemo(() => {
+          const selected = view.selectedSessionKeys;
+          if (selected.size < 2 || !selected.has(session().key)) {
+            return null;
+          }
+          const remaining = new Set(selected);
+          const rows = view.visibleSessionRowsInOrder().filter((row) => remaining.delete(row.key));
+          if (remaining.size) {
+            const catalog = view.sessionProjection.mountedCatalogRows(view.catalogSessionRows());
+            for (const row of catalog) {
+              if (row && remaining.delete(row.key)) {
+                rows.push(row);
+              }
+            }
+          }
+          return rows.length > 1 && !remaining.has(session().key) ? rows : null;
+        });
         const rows = createMemo(() => batchRows() ?? [session()]);
         const archiveAllowed = createMemo(() =>
           rows().every((row) => canArchiveSessionRow(row, mainKey())),
@@ -487,7 +499,7 @@ function renderSidebarMenus(
             selectionCount={rows().length}
             compact={isMobileNavLayout()}
             anchor={menu}
-            trigger={projected.triggers.get("session") ?? null}
+            trigger={trigger}
             disabled={false}
             actionDisabledReasons={actionDisabledReasons()}
             navigationAllowed={Boolean(context())}
@@ -599,7 +611,7 @@ function renderSidebarMenus(
                   }
                   break;
                 default:
-                  void runSessionAction(view.sessionOrganizer, session(), action);
+                  void runSessionAction(view.sessionOrganizer, session(), action, trigger);
               }
             }}
           />

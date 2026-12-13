@@ -86,6 +86,7 @@ export function createSessionsPage(
     roster: null,
     loading: false,
     refreshing: false,
+    preparingArchivedDelete: false,
     error: null,
     activeMinutes: "",
     limit: String(SESSIONS_PAGE_DEFAULT_LIMIT),
@@ -397,16 +398,16 @@ export function createSessionsPage(
     if (!result) {
       return;
     }
-    // Archives held behind their Undo window leave the table as they do the sidebar.
-    const isArchiving = (row: GatewaySessionRow) =>
-      binding.sessions.archiveVisibility(row.key) === "pending";
-    const archiving = String(result.sessions.filter(isArchiving).map(({ key }) => key));
+    const isLifecyclePending = (row: Pick<GatewaySessionRow, "key" | "sessionId">) =>
+      binding.sessions.archiveVisibility(row.key) === "pending" ||
+      (state.statusFilter === "archived" && mutations.isRestoring(row));
+    const archiving = String(result.sessions.filter(isLifecyclePending).map(({ key }) => key));
     if (result !== appliedListResult || archiving !== appliedArchiving) {
       appliedListResult = result;
       appliedArchiving = archiving;
       state.result = filterSessionRows(result, {
         archivedFilter: state.statusFilter,
-        isHidden: isArchiving,
+        isHidden: isLifecyclePending,
       });
       if (!state.ownerFilter && result.owners) {
         state.ownerOptions = result.owners;
@@ -422,7 +423,7 @@ export function createSessionsPage(
             row.key,
             sessionAgentId(row.key, application),
             row.sessionId,
-          ) === "pending" || binding.sessions.archiveVisibility(row.key) === "pending",
+          ) === "pending" || isLifecyclePending(row),
       );
     }
   }

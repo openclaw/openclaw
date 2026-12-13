@@ -3,6 +3,7 @@ import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { saveMediaBuffer, saveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
+import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 // Preserve module setup before modules that consume it.
 // oxfmt-ignore
@@ -49,6 +50,7 @@ function createRuntime() {
 async function receive(
   core: Core,
   ingressQueue: Queue,
+  signal: AbortSignal,
   options: {
     msgType?: string;
     title?: string;
@@ -85,12 +87,10 @@ async function receive(
     abortSignal: abort.signal,
   });
   try {
-    const started = await Promise.race([
-      listener.promise,
-      run.then(() => {
-        throw new Error("monitor exited before listening");
-      }),
-    ]);
+    const started = await withinTest(
+      awaitGateBeforeSettlement(listener.promise, run, "monitor exited before listening"),
+      signal,
+    );
     const raw = createRawZalouserMessage({
       senderId: "321",
       msgId: "media",
@@ -102,87 +102,100 @@ async function receive(
       href: options.href ?? "https://file-stal-1.dlfl.vn/opaque",
     };
     const terminal = options.cancelled
-      ? undefined
-      : observeZalouserIngressVerdict(ingressQueue, "media", "completed");
-    await started.onMessage(raw);
-    await (terminal ?? run);
+      ? run
+      : awaitGateBeforeSettlement(
+          observeZalouserIngressVerdict(ingressQueue, "media", "completed", signal),
+          run,
+          "monitor exited before committing the media verdict",
+        );
+    await withinTest(Promise.all([started.onMessage(raw), terminal]), signal);
   } finally {
     abort.abort();
     await run;
   }
 }
 
-it.each([
+it.for([
   { msgType: "share.file", kind: "document", mime: "text/plain", title: "report.txt" },
   { msgType: "chat.photo", kind: "image", mime: "image/png", title: "" },
   { msgType: "chat.video.msg", kind: "video", mime: "video/mp4", title: "" },
-])("delivers a received $kind as readable agent media", async ({ msgType, kind, mime, title }) => {
-  await withZalouserIngressTestQueue(async (ingressQueue) => {
-    const { core, dispatch } = createRuntime();
-    const bytes = Buffer.from("synthetic received attachment");
-    core.channel.media.saveRemoteMedia = (options) =>
-      saveRemoteMedia({
-        ...options,
-        lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
-        fetchImpl: async () => new Response(bytes, { headers: { "content-type": mime } }),
+])(
+  "delivers a received $kind as readable agent media",
+  async ({ msgType, kind, mime, title }, { signal }) => {
+    await withZalouserIngressTestQueue(async (ingressQueue) => {
+      const { core, dispatch } = createRuntime();
+      const bytes = Buffer.from("synthetic received attachment");
+      core.channel.media.saveRemoteMedia = (options) =>
+        saveRemoteMedia({
+          ...options,
+          lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+          fetchImpl: async () => new Response(bytes, { headers: { "content-type": mime } }),
+        });
+      await receive(core, ingressQueue, signal, { msgType, title });
+      const media = dispatch.mock.calls[0]?.[0].ctxPayload.media?.[0];
+      expect(media).toMatchObject({ kind, contentType: mime, sizeBytes: bytes.length });
+      if (!media?.path) {
+        throw new Error("missing agent media path");
+      }
+      expect(await fs.readFile(media.path)).toEqual(bytes);
+      if (title) {
+        expect(media.fileName).toBe(title);
+      }
+    });
+  },
+);
+
+it.for(["allowed", "revoked", "cancelled"])(
+  "settles staged media when %s",
+  async (outcome, { signal }) => {
+    await withZalouserIngressTestQueue(async (ingressQueue) => {
+      const { core, dispatch } = createRuntime();
+      const abort = new AbortController();
+      let allowFrom = ["321"];
+      vi.mocked(core.channel.pairing.readAllowFromStore).mockImplementation(async () => allowFrom);
+      const neighbor = await saveMediaBuffer(Buffer.from("keep"), "text/plain");
+      let stagedPath = "";
+      core.channel.media.deleteMediaBuffer = async (id) => {
+        await fs.unlink(path.join(path.dirname(neighbor.path), id));
+      };
+      core.channel.media.saveRemoteMedia = async () => {
+        const saved = await saveMediaBuffer(Buffer.from("received"), "text/plain");
+        stagedPath = saved.path;
+        if (outcome === "revoked") {
+          allowFrom = [];
+        }
+        if (outcome === "cancelled") {
+          abort.abort();
+        }
+        return saved;
+      };
+      await receive(core, ingressQueue, signal, {
+        pairing: true,
+        abort,
+        cancelled: outcome === "cancelled",
       });
-    await receive(core, ingressQueue, { msgType, title });
-    const media = dispatch.mock.calls[0]?.[0].ctxPayload.media?.[0];
-    expect(media).toMatchObject({ kind, contentType: mime, sizeBytes: bytes.length });
-    if (!media?.path) {
-      throw new Error("missing agent media path");
-    }
-    expect(await fs.readFile(media.path)).toEqual(bytes);
-    if (title) {
-      expect(media.fileName).toBe(title);
-    }
-  });
-});
-
-it.each(["allowed", "revoked", "cancelled"])("settles staged media when %s", async (outcome) => {
-  await withZalouserIngressTestQueue(async (ingressQueue) => {
-    const { core, dispatch } = createRuntime();
-    const abort = new AbortController();
-    let allowFrom = ["321"];
-    vi.mocked(core.channel.pairing.readAllowFromStore).mockImplementation(async () => allowFrom);
-    const neighbor = await saveMediaBuffer(Buffer.from("keep"), "text/plain");
-    let stagedPath = "";
-    core.channel.media.deleteMediaBuffer = async (id) => {
-      await fs.unlink(path.join(path.dirname(neighbor.path), id));
-    };
-    core.channel.media.saveRemoteMedia = async () => {
-      const saved = await saveMediaBuffer(Buffer.from("received"), "text/plain");
-      stagedPath = saved.path;
-      if (outcome === "revoked") {
-        allowFrom = [];
+      expect(stagedPath).not.toBe("");
+      expect(dispatch).toHaveBeenCalledTimes(outcome === "allowed" ? 1 : 0);
+      expect(await fs.readFile(neighbor.path, "utf8")).toBe("keep");
+      if (outcome === "allowed") {
+        expect(await fs.readFile(stagedPath, "utf8")).toBe("received");
+      } else {
+        await expect(fs.stat(stagedPath)).rejects.toMatchObject({ code: "ENOENT" });
       }
-      if (outcome === "cancelled") {
-        abort.abort();
-      }
-      return saved;
-    };
-    await receive(core, ingressQueue, { pairing: true, abort, cancelled: outcome === "cancelled" });
-    expect(stagedPath).not.toBe("");
-    expect(dispatch).toHaveBeenCalledTimes(outcome === "allowed" ? 1 : 0);
-    expect(await fs.readFile(neighbor.path, "utf8")).toBe("keep");
-    if (outcome === "allowed") {
-      expect(await fs.readFile(stagedPath, "utf8")).toBe("received");
-    } else {
-      await expect(fs.stat(stagedPath)).rejects.toMatchObject({ code: "ENOENT" });
-    }
-  });
-});
+    });
+  },
+);
 
-it.each([
+it.for([
   { name: "unlisted sender", allowed: false },
   { name: "unmentioned group", isGroup: true },
   { name: "link preview", msgType: "chat.recommended" },
   { name: "plain text", msgType: "webchat" },
-])("does not download $name", async (options) => {
+])("does not download $name", async (options, { signal }) => {
   await withZalouserIngressTestQueue(async (ingressQueue) => {
     const { core, dispatch } = createRuntime();
     const download = vi.spyOn(core.channel.media, "saveRemoteMedia");
-    await receive(core, ingressQueue, options);
+    await receive(core, ingressQueue, signal, options);
     expect(download).not.toHaveBeenCalled();
     if (options.allowed === false || options.isGroup) {
       expect(dispatch).not.toHaveBeenCalled();
@@ -190,14 +203,14 @@ it.each([
   });
 });
 
-it.each([
+it.for([
   { name: "HTTP", href: "http://file-stal-1.dlfl.vn/file" },
   { name: "non-CDN host", href: "https://example.com/file" },
   { name: "private address", address: "127.0.0.1" },
   { name: "redirect outside CDN", redirect: "https://example.com/file" },
   { name: "HTTPS downgrade", redirect: "http://file-stal-1.dlfl.vn/file" },
   { name: "oversize response", bytes: 65 },
-])("reports unavailable media for $name", async (options) => {
+])("reports unavailable media for $name", async (options, { signal }) => {
   await withZalouserIngressTestQueue(async (ingressQueue) => {
     const { core, dispatch } = createRuntime();
     core.channel.media.saveRemoteMedia = (params) =>
@@ -211,7 +224,7 @@ it.each([
                 headers: { "content-type": "text/plain" },
               }),
       });
-    await receive(core, ingressQueue, options);
+    await receive(core, ingressQueue, signal, options);
     const context = dispatch.mock.calls[0]?.[0].ctxPayload;
     expect(context?.media).toEqual([]);
     expect(context?.BodyForAgent).toContain("[zalouser document attachment unavailable]");

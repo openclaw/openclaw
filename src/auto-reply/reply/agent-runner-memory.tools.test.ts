@@ -6,8 +6,10 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import {
   assertMemoryFlushPersistenceToolAvailable,
   projectMemoryFlushTools,
+  resolveMemoryFlushToolSetup,
 } from "../../agents/agent-tools.memory-flush.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
+import { resolveOpenClawPluginToolInputs } from "../../agents/openclaw-tools.plugin-context.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
@@ -27,6 +29,7 @@ import { clearMemoryPluginState } from "../../plugins/memory-state.test-fixtures
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import {
   createMemoryRunEntryMockImplementation,
@@ -269,6 +272,23 @@ describe("provider-owned memory flush", () => {
   it("delegates the source audience and active model to detached tools flushes with source sandbox policy", async () => {
     registerToolsFlushPlan(false, "fixture/obsolete");
     const { entry, overrides } = await createToolsFlushFixture();
+    const target = {
+      agentId: "main",
+      sessionId: entry.sessionId,
+      sessionKey: overrides.sessionKey,
+      storePath: overrides.storePath,
+    };
+    const retained = "Keep the Cedar project receipt.";
+    const pending = "Waiting to change the project name.";
+    await createUserTurnTranscriptRecorder({
+      input: { text: retained },
+      target: { ...target, sessionEntry: entry },
+    }).persistApproved();
+    const waiting = createUserTurnTranscriptRecorder({
+      input: { text: pending },
+      target: { ...target, sessionEntry: entry },
+    });
+    await waiting.persistApproved();
     const run = overrides.followupRun.run;
     run.provider = "fixture";
     run.model = "active";
@@ -287,6 +307,13 @@ describe("provider-owned memory flush", () => {
           flushId: expect.any(String),
         },
       });
+      const { memoryFlush } = resolveMemoryFlushToolSetup({
+        trigger: "memory",
+        memoryFlushTools: params.memoryFlushTools,
+      });
+      const { context } = resolveOpenClawPluginToolInputs({ options: { memoryFlush } });
+      expect(context.resolveUserMessageExcerpt?.(retained)).toBe(retained);
+      expect(context.resolveUserMessageExcerpt?.(pending)).toBeUndefined();
       expect(params.sessionId).not.toBe(entry.sessionId);
       expect(isInternalSessionEffectsKey(params.sessionKey ?? "")).toBe(true);
       expect(params.memoryFlushWritePath).toBeUndefined();
@@ -304,6 +331,7 @@ describe("provider-owned memory flush", () => {
 
     const result = await runDefaultMemoryFlush(entry, {
       ...overrides,
+      preflightAdmission: waiting.getAdmissionReceipt(),
       cfg: {
         agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "ro" } } },
         tools: { sandbox: { tools: { alsoAllow: ["knowledge"] } } },

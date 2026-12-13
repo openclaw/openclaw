@@ -56,6 +56,23 @@ describe("secrets plan validation", () => {
     expect(isValid).toBe(true);
   });
 
+  it.each(["scrubEnv", "scrubAuthProfilesForProviderTargets", "scrubLegacyAuthJson"])(
+    "requires a nested boolean for %s",
+    (name) => {
+      const plan = { version: 1, protocolVersion: 1, targets: [] };
+      expect(isSecretsApplyPlan({ ...plan, [name]: false })).toBe(false);
+      expect(isSecretsApplyPlan({ ...plan, options: { [name]: "false" } })).toBe(false);
+      expect(isSecretsApplyPlan({ ...plan, options: { [name]: false } })).toBe(true);
+      expect(isSecretsApplyPlan({ ...plan, options: { [name]: true } })).toBe(true);
+    },
+  );
+
+  it.each([null, [], false, { unknownScrub: false }])("rejects malformed options %j", (options) => {
+    expect(isSecretsApplyPlan({ version: 1, protocolVersion: 1, targets: [], options })).toBe(
+      false,
+    );
+  });
+
   it("requires agentId for auth-profiles plan targets", () => {
     const target = {
       type: "auth-profiles.api_key.key",

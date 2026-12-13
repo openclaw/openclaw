@@ -298,6 +298,64 @@ describe("syncWorkspaceSkills", () => {
     expect((await fs.stat(ignorePath)).mode & 0o200).toBe(0o200);
   });
 
+  it("reuses retained skills after registering the same tree and reconciles edits", async () => {
+    const { source, target } = await setupSkills(["alpha"]);
+    const companion = "resource.txt";
+    await writeFiles(skillPath(source, "alpha"), { [companion]: "before" });
+    const skillsSnapshot = await buildSnapshot(source);
+    const options = { skillsSnapshot, readOnlyTarget: true };
+    await sync(source, target, options);
+
+    const register = async () => {
+      const executionWorkspaceDir = await newDir("empty-execution");
+      await buildSnapshot(source, { executionWorkspaceDir });
+    };
+    const copyPhases: string[] = [];
+    await register();
+    await withDiagnosticsTimelineObserver(
+      (phase) => {
+        if (phase.endsWith(".copy_tree")) {
+          copyPhases.push(phase);
+        }
+        return () => {};
+      },
+      () => sync(source, target, options),
+    );
+    expect(copyPhases).toEqual([]);
+
+    for (const content of ["after!", "before"]) {
+      await fs.writeFile(skillPath(source, "alpha", companion), content);
+      await register();
+      await sync(source, target, options);
+      expect(await readText(skillPath(target, "alpha", companion))).toBe(content);
+    }
+  });
+
+  it.each([false, true])(
+    "reconciles a copied transient edit after reversion with resource notification=%s",
+    async (notify) => {
+      const { source, target } = await setupSkills(["alpha"]);
+      const companion = "resource.txt";
+      const sourceFile = skillPath(source, "alpha", companion);
+      const targetFile = skillPath(target, "alpha", companion);
+      await writeFiles(skillPath(source, "alpha"), { [companion]: "before" });
+      const skillsSnapshot = await buildSnapshot(source);
+      const options = { skillsSnapshot, readOnlyTarget: true };
+
+      await fs.writeFile(sourceFile, "after!");
+      if (notify) {
+        markSkillsSupportingFilesChanged({ workspaceDir: source });
+      }
+      await sync(source, target, options);
+      expect(await readText(targetFile)).toBe("after!");
+
+      await fs.writeFile(sourceFile, "before");
+      await buildSnapshot(source, { executionWorkspaceDir: await newDir("empty-execution") });
+      await sync(source, target, options);
+      expect(await readText(targetFile)).toBe("before");
+    },
+  );
+
   it.each([true, false])(
     "handles usage eviction with readOnlyTarget=%s and resource revisions",
     async (readOnlyTarget) => {

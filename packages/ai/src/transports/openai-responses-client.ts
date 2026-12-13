@@ -42,6 +42,7 @@ import {
 } from "./openai-responses-params-internal.js";
 import {
   normalizeOpenAIServiceTier,
+  readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
@@ -118,6 +119,7 @@ function createResponsesTransportExecutor(config: {
   pricingOptions?: (
     options: OpenAIResponsesOptions | undefined,
     model: Model,
+    baseUrl: string,
   ) => Pick<
     NonNullable<Parameters<typeof processResponsesStream>[4]>,
     "serviceTier" | "applyServiceTierPricing"
@@ -135,9 +137,10 @@ function createResponsesTransportExecutor(config: {
       const requestLifecycle = responsesRequestLifecycle.get(options);
       try {
         const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
+        const persistent = responsesOptions?.persistentReasoning;
         const websocketMode = resolveNativeOpenAIResponsesWebSocketMode(
           model,
-          responsesOptions?.transport,
+          persistent ? "sse" : responsesOptions?.transport,
         );
         const encodeBody = prepareModelRequestBody(websocketMode ? undefined : options);
         const turnState = resolveProviderTransportTurnState(model, {
@@ -187,8 +190,8 @@ function createResponsesTransportExecutor(config: {
           model,
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
-        const nativeAstra =
-          model.id === "gpt-6-astra" && supportsNativeOpenAIResponsesEndpoint(model);
+        const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
+        const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
         const asyncToolExecutionEligible =
           nativeAstra &&
           options?.asyncToolExecution === true &&
@@ -206,10 +209,45 @@ function createResponsesTransportExecutor(config: {
             model,
             params as Record<string, unknown>,
           ) as typeof params;
+          if (
+            params.top_p !== undefined &&
+            readCompatPayloadBoolean(model.compat, "supportsTopP") === false &&
+            supportsNativeOpenAIResponsesEndpoint({
+              provider: model.provider,
+              api: model.api,
+              baseUrl: client.baseURL,
+            })
+          ) {
+            delete params.top_p;
+          }
           params = sanitizeResponsesImagePayload(params);
+          if (persistent) {
+            if (
+              !nativeEndpoint ||
+              params.model !== model.id ||
+              params.previous_response_id ||
+              params.multi_agent?.enabled ||
+              "conversation" in params ||
+              "truncation" in params ||
+              "background" in params
+            ) {
+              throw new Error(
+                "Persistent requires direct GPT-6.3 Astra Responses. Choose a fixed effort for this route.",
+              );
+            }
+            Object.assign(params, {
+              reasoning: { experimental: { persistent: { deadline: "24h" } } },
+              tools: [...(params.tools ?? []), { type: "clock" }],
+            });
+            if (!params.include?.includes("reasoning.encrypted_content")) {
+              params.include = [...(params.include ?? []), "reasoning.encrypted_content"];
+            }
+          }
           if (responsesOptions?.openclawCodeModeToolSurface === true) {
             const visibleToolNames = resolveCodeModeResponsesVisibleToolNames(context);
-            const allowedHostedToolTypes = responsesOptions?.openclawCodeModeAllowedHostedToolTypes;
+            const allowedHostedToolTypes = persistent
+              ? new Set(responsesOptions.openclawCodeModeAllowedHostedToolTypes).add("clock")
+              : responsesOptions.openclawCodeModeAllowedHostedToolTypes;
             enforceCodeModeResponsesToolSurface(
               params,
               visibleToolNames,
@@ -259,8 +297,15 @@ function createResponsesTransportExecutor(config: {
           config.httpContinuation &&
           !websocketMode &&
           !getAiTransportHost().requiresManagedTransport(model) &&
-          (supportsNativeOpenAIResponsesEndpoint(model) ||
-            resolveOpenAIResponsesPayloadPolicy(model).explicitContinuationOptIn);
+          (nativeEndpoint || resolveOpenAIResponsesPayloadPolicy(model).explicitContinuationOptIn);
+        const persistentClaim = persistent?.prepare({
+          apiKey,
+          baseUrl: model.baseUrl,
+          headers: httpHeaders,
+          request: params,
+          resumingTool: context.messages.at(-1)?.role === "toolResult",
+          messages: context.messages,
+        });
         if (
           httpContinuationEligible &&
           (params.store === true || supportsResponsesReasoningUpdate(params)) &&
@@ -325,7 +370,9 @@ function createResponsesTransportExecutor(config: {
         let requestedTier: unknown;
         let responseHeaders: Headers | undefined;
         const createSseStream = async (
-          initialRequest = (continuationClaim?.request ?? params) as typeof params,
+          initialRequest = (persistentClaim?.request ??
+            continuationClaim?.request ??
+            params) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
@@ -337,9 +384,10 @@ function createResponsesTransportExecutor(config: {
             encodeBody,
             observePrompt,
             initialAttemptKind,
+            preserveReasoningChain: Boolean(persistentClaim),
             buildFullHistoryRequest: () => buildRequest(),
             buildItemConflictRequest,
-            canRetryStream: () => output.content.length === 0,
+            canRetryStream: () => !persistentClaim && output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
             async wrapStream({ stream: rawResponseStream, response, attempt }) {
               responseHeaders = response.headers;
@@ -442,6 +490,7 @@ function createResponsesTransportExecutor(config: {
                 `headersHash=${redactIdentifier(JSON.stringify(Object.entries(websocketHeaders ?? {}).toSorted(([a], [b]) => a.localeCompare(b))))}`,
             );
             responseStream = createRecoverableResponsesWebSocketStream({
+              model,
               trackedWebSocketStream: observeResponsesStream(
                 responseModelTracker.track(undefined, websocket.stream),
                 model,
@@ -489,7 +538,7 @@ function createResponsesTransportExecutor(config: {
                 hasOnlyResponsesFunctionTools(
                   transport === "websocket" ? websocketBaseline : continuationBaseline,
                 ),
-              ...config.pricingOptions?.(responsesOptions, model),
+              ...config.pricingOptions?.(responsesOptions, model, client.baseURL),
               promptCacheTtl: params.prompt_cache_options?.ttl,
               resolveServiceTier: (responseTier) =>
                 responseTier ?? normalizeOpenAIServiceTier(requestedTier),
@@ -518,7 +567,7 @@ function createResponsesTransportExecutor(config: {
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
-          if (terminal && admitted && supportsNativeOpenAIResponsesEndpoint(model)) {
+          if (terminal && admitted && nativeEndpoint) {
             recordResponsesReasoningState(
               output,
               model,
@@ -527,7 +576,13 @@ function createResponsesTransportExecutor(config: {
               terminal.output,
             );
           }
-          if (continuationClaim && continuationBaseline && terminal) {
+          const stored = terminal && persistentClaim?.commit(terminal);
+          if (
+            continuationClaim &&
+            continuationBaseline &&
+            terminal &&
+            (!persistentClaim || stored)
+          ) {
             continuationClaim.commit(continuationBaseline, terminal, dispatchedPreviousResponseId);
           }
         } catch (error) {
@@ -579,12 +634,12 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
       return createOpenAIResponsesClient(...args);
     },
     buildRequest: buildOpenAIResponsesParams,
-    pricingOptions: (options, model) => ({
+    pricingOptions: (options, model, baseUrl) => ({
       serviceTier: options?.serviceTier,
       // One canonical service-tier pricing table; a transport-local copy drifted
       // from provider pricing (gpt-5.5 priority 2.5x) and understated costs.
       applyServiceTierPricing: (usage, serviceTier) =>
-        applyResponsesServiceTierPricing(usage, serviceTier, model),
+        applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),
   });
 }

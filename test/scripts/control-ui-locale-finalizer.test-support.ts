@@ -31,6 +31,7 @@ type Context = Parameters<typeof evaluateWorkflowExpression>[1];
 type JobResult = { result: "success" | "failure" | "skipped"; outputs: Record<string, string> };
 export type ProviderRequest = { ids: string[]; proof: Record<string, string> };
 export type FinalizerScenario = {
+  eventName?: "push" | "schedule";
   repository?: string;
   ref?: string;
   fullRefresh?: boolean;
@@ -218,7 +219,7 @@ export const readControlUiSourceCatalog = () =>
         return revision;
       };
       const context: Context = {
-        eventName: "workflow_dispatch",
+        eventName: scenario.eventName ?? "workflow_dispatch",
         repository: scenario.repository ?? "openclaw/openclaw",
         ref: scenario.ref ?? "refs/heads/main",
         runAttempt: 1,

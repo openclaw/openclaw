@@ -709,6 +709,101 @@ describe("ManagedWorktreeService capacity", () => {
     expect(await git(repo, "branch", "--list", "openclaw/setup-space")).toBe("");
   });
 
+  describe.skipIf(process.platform === "win32")("repository setup allowance", () => {
+    let script: string;
+    const setupDemands = () =>
+      vi
+        .mocked(capacityStore.reserveWorktreeCapacity)
+        .mock.calls.map(([input]) => input.request.demands.find((demand) => demand.bytes > 0))
+        .filter((demand) => demand !== undefined);
+
+    beforeEach(async () => {
+      script = path.join(repo, ".openclaw", "worktree-setup.sh");
+      await fs.mkdir(path.dirname(script));
+      await fs.writeFile(
+        script,
+        '#!/bin/sh\n[ -f "$OPENCLAW_SOURCE_TREE_PATH/fail-setup" ] && exit 3\nprintf ran > setup-ran\n',
+        { mode: 0o755 },
+      );
+      vi.spyOn(capacityStore, "reserveWorktreeCapacity");
+    });
+
+    const pressureAfterCheckout = (bytes: number) => {
+      const realRun = commandExec.runCommandWithTimeout;
+      return vi
+        .spyOn(commandExec, "runCommandWithTimeout")
+        .mockImplementation(async (argv, options) => {
+          const result = await realRun(argv, options);
+          if (isWorktreeHydration(argv) && result.code === 0) {
+            availableBytes = bytes;
+          }
+          return result;
+        });
+    };
+
+    it("does not reserve room for ignored source files", async () => {
+      const ignored = path.join(repo, "node_modules", "cache.bin");
+      await fs.mkdir(path.dirname(ignored));
+      await fs.writeFile(ignored, "");
+      await fs.truncate(ignored, 20 * GiB);
+      availableBytes = 12 * GiB;
+
+      const created = await service.create({ repoRoot: repo, name: "ignored", baseRef: "HEAD" });
+
+      expect(await fs.readFile(path.join(created.path, "setup-ran"), "utf8")).toBe("ran");
+      expect(setupDemands().at(-1)?.bytes).toBe(4 * GiB);
+    });
+
+    it("reserves the full commit estimate above 4 GiB and retries after low space", async () => {
+      const estimate = capacity.estimateWorktreeGitBytes;
+      vi.spyOn(capacity, "estimateWorktreeGitBytes").mockImplementation(async (...args) =>
+        args[0] === repo ? 5 * GiB : await estimate(...args),
+      );
+      const setupThreshold = 4 * GiB + 5 * GiB;
+      const pressure = pressureAfterCheckout(setupThreshold - 1024 ** 2);
+
+      await expect(
+        service.create({ repoRoot: repo, name: "large-setup", baseRef: "HEAD" }),
+      ).rejects.toThrow(/disk space/i);
+
+      expect(setupDemands().at(-1)?.bytes).toBe(5 * GiB);
+      expect(await service.listRegistryRecords()).toEqual([]);
+      expect(await readPendingWorktrees(env)).toEqual([]);
+      expect(await git(repo, "branch", "--list", "openclaw/large-setup")).toBe("");
+      pressure.mockRestore();
+      availableBytes = 100 * GiB;
+      pressureAfterCheckout(setupThreshold + 16 * 1024 ** 2);
+
+      const created = await service.create({
+        repoRoot: repo,
+        name: "large-setup",
+        baseRef: "HEAD",
+      });
+
+      expect(await fs.readFile(path.join(created.path, "setup-ran"), "utf8")).toBe("ran");
+      expect(setupDemands().at(-1)?.bytes).toBe(5 * GiB);
+    });
+
+    it("releases the reservation of a failed setup before the retry", async () => {
+      await fs.writeFile(path.join(repo, "fail-setup"), "");
+      await expect(
+        service.create({ repoRoot: repo, name: "setup-retry", baseRef: "HEAD" }),
+      ).rejects.toThrow(/worktree setup/);
+      expect(await service.listRegistryRecords()).toEqual([]);
+      expect(await git(repo, "branch", "--list", "openclaw/setup-retry")).toBe("");
+
+      await fs.rm(path.join(repo, "fail-setup"));
+      availableBytes = 8 * GiB + 64 * 1024 ** 2;
+      const created = await service.create({
+        repoRoot: repo,
+        name: "setup-retry",
+        baseRef: "HEAD",
+      });
+
+      expect(await fs.readFile(path.join(created.path, "setup-ran"), "utf8")).toBe("ran");
+    });
+  });
+
   it("archives a large unchanged checkout with space for only its snapshot writes", async () => {
     const unchanged = Buffer.alloc(16 * 1024 ** 2, 7);
     await fs.writeFile(path.join(repo, "unchanged.bin"), unchanged);

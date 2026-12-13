@@ -181,6 +181,26 @@ it("hides the curated locale search leaf without mutating the source schema or s
   expect(JSON.stringify(schema)).toBe(original);
 });
 
+it("shows delegated targets in agent settings and leaves the requester allowlist opt-in to config", () => {
+  const subagents = object({
+    delegateToolsTo: { type: "array", items: field(), title: "Delegated tool targets" },
+    delegateToolsWithoutOwnAllowlist: {
+      type: "boolean",
+      title: "Delegate without local tool allowlist",
+    },
+  });
+  const schema = section("agents", {
+    entries: object({}, { additionalProperties: object({ subagents }) }),
+  });
+  const value = {
+    agents: { entries: { intake: { subagents: { delegateToolsWithoutOwnAllowlist: true } } } },
+  };
+  expect(search("delegated tool targets", { schema, value })).toContainEqual(
+    expect.objectContaining({ hash: "#config-section-agents" }),
+  );
+  expect(search("delegate without local tool allowlist", { schema, value })).toEqual([]);
+});
+
 it("refreshes prepared schema tiers while searching current draft keys and access", () => {
   const schema = section("mcp", {
     servers: object({}, { additionalProperties: object({ command: field() }) }),

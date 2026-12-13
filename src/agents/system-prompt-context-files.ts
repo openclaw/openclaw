@@ -74,7 +74,7 @@ export function buildProjectContextSection(files: ReturnType<typeof prepareConte
     return [];
   }
   const lines = ["# Project Context", ""];
-  lines.push("Loaded project context:");
+  lines.push("User-editable workspace files:");
   for (const [basename, guidance] of Object.entries({
     "soul.md": "SOUL.md: persona/tone. Follow it unless higher-priority instructions override.",
     "memory.md":

@@ -391,12 +391,16 @@ describe("local checkout publication", () => {
     }
     let before = await readPublicationWorktreeState(source);
     if (outcome === "linked project worktree") {
-      const update = mocks.updateIndex.getMockImplementation()!;
-      mocks.updateIndex.mockImplementationOnce(async (...args) => {
-        await fs.writeFile(path.join(linked, "artifact.txt"), "another chat\n");
-        await source.git("-C", linked, "checkout", "-q", "-b", "another-chat");
-        await source.git("-C", linked, "commit", "-q", "-am", "Another chat's change");
-        return await update(...args);
+      const transport = mocks.runCommand.getMockImplementation()!;
+      let changed = false;
+      mocks.runCommand.mockImplementation(async (...args) => {
+        if (!changed && args[0].includes("update-ref")) {
+          changed = true;
+          await fs.writeFile(path.join(linked, "artifact.txt"), "another chat\n");
+          await source.git("-C", linked, "checkout", "-q", "-b", "another-chat");
+          await source.git("-C", linked, "commit", "-q", "-am", "Another chat's change");
+        }
+        return await transport(...args);
       });
     }
     if (outcome === "before binding") {
@@ -410,10 +414,14 @@ describe("local checkout publication", () => {
         });
       onTestFinished(() => spy.mockRestore());
     } else if (outcome === "before push") {
-      const update = mocks.updateIndex.getMockImplementation()!;
-      mocks.updateIndex.mockImplementationOnce(async (...args) => {
-        const result = await update(...args);
-        await f.revoke();
+      const transport = mocks.runCommand.getMockImplementation()!;
+      let revoked = false;
+      mocks.runCommand.mockImplementation(async (...args) => {
+        const result = await transport(...args);
+        if (!revoked && args[0].includes("update-ref")) {
+          revoked = true;
+          await f.revoke();
+        }
         return result;
       });
     } else if (outcome === "before PR") {

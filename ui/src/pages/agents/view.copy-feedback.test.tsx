@@ -13,7 +13,7 @@ function menuProps() {
     defaultLabel: "Set default",
     defaultDisabled: false,
     pinLabel: "Pin",
-    deleteDisabled: false,
+    deletingAgent: false,
     onDelete: vi.fn(),
     showPhoneActions: false,
     createLabel: "New agent",
@@ -86,13 +86,13 @@ it("toasts a confirmed Copy ID failure once and keeps the ordinary action usable
   }
 });
 
-it.each([false, true, "denied"] as const)(
+it.each([false, true, "pending"] as const)(
   "handles selected agent deletion from the page menu (%s)",
   async (mode) => {
     const props = {
       ...menuProps(),
       showPhoneActions: mode === true,
-      deleteDisabled: mode === "denied",
+      deletingAgent: mode === "pending",
     };
     const container = document.body.appendChild(document.createElement("div"));
     const view = mountSolid(AgentsPageMenu, props, container);
@@ -107,7 +107,9 @@ it.each([false, true, "denied"] as const)(
       );
       expect(deletion).toBeDefined();
       deletion!.click();
-      if (mode === "denied") {
+      if (mode === "pending") {
+        expect(deletion?.getAttribute("aria-busy")).toBe("true");
+        expect(deletion?.querySelector(".btn__spinner")).not.toBeNull();
         expect(props.onDelete).not.toHaveBeenCalled();
       } else {
         await vi.waitFor(() => expect(props.onDelete).toHaveBeenCalledWith("alpha"));

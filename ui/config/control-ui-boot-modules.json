@@ -737,7 +737,6 @@
   "ui/src/lib/chat/current-user-identity.ts",
   "ui/src/lib/chat/daybreak-access-program.ts",
   "ui/src/lib/chat/goal-draft.ts",
-  "ui/src/lib/chat/goal-operation-storage.ts",
   "ui/src/lib/chat/history-message-identity.ts",
   "ui/src/lib/chat/human-mentions.ts",
   "ui/src/lib/chat/message-extract.ts",

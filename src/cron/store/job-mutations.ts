@@ -318,6 +318,9 @@ export function planCronJobMutation(
         patch = otherEdits;
       }
       applyJobPatch(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
+      if (options.sourceConversation) {
+        nextJob.sourceConversation = options.sourceConversation;
+      }
       if (
         nextJob.ownerProfileId !== previousJob.ownerProfileId &&
         !canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob)

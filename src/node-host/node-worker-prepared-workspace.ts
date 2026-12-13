@@ -21,6 +21,7 @@ import type {
   NodeWorkerWorkspaceExecInput,
 } from "../worker/node-workspace-protocol.js";
 import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../worker/node-workspace-transfer-protocol.js";
+import { workerGitInspectionArgv } from "../worker/workspace-git-policy.js";
 import type { NodeWorkerCommandIsolation } from "./node-worker-command-filesystem.js";
 import {
   type NodeWorkerPreparedWorkspaceRow,
@@ -264,7 +265,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
               homeDir: input.homeDir,
               isolation: this.isolation,
               signal,
-              argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+              argv: workerGitInspectionArgv(input.workspaceDir, baseCommit, "head"),
             });
             if (head.trim() !== baseCommit) {
               throw new Error("Prepared repository HEAD changed. Rebuild the cloud device.");

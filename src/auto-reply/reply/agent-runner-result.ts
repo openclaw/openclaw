@@ -7,6 +7,7 @@ import {
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
@@ -23,7 +24,7 @@ import { buildReplyDiagnosticsPayload } from "./agent-runner-result-diagnostics.
 import { prepareReplyAgentPayloads } from "./agent-runner-result-payloads.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { appendUsageLine } from "./agent-runner-usage-line.js";
-import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
+import { readToolGoalContinuationId } from "./goal-continuation-return.js";
 import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
@@ -38,10 +39,11 @@ import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
+  markReplyRunStep(context.replyOperation, "terminal-accounting-admission");
   const initialGoal = context.activeSessionEntry?.goal;
   // A completed predecessor must not fence a new goal created by this user turn.
   const initialGoalId =
-    readCreatedGoalContinuationId(context.runId, context.replyOperation) ??
+    readToolGoalContinuationId(context.runId, context.replyOperation) ??
     (initialGoal?.status === "complete" ? undefined : initialGoal?.id);
   const { result, accounting: completedAccounting } = await withAgentTurnCompletion(
     {
@@ -61,7 +63,9 @@ export async function finalizeReplyAgentRun(
     },
     async (completion) => {
       const current = { ...context, completion };
+      markReplyRunStep(context.replyOperation, "terminal-accounting");
       const accounting = await accountAgentTurn(current);
+      markReplyRunStep(context.replyOperation, "terminal-payloads");
       const prepared = await prepareReplyAgentPayloads({ context: current, accounting });
       if (prepared.kind === "return") {
         const diagnostics = await buildReplyDiagnosticsPayload({
@@ -390,6 +394,7 @@ export async function finalizeReplyAgentRun(
       return { result: reply, accounting };
     },
   );
+  markReplyRunStep(context.replyOperation, "turn-successor");
   if (context.sessionKey && context.storePath && context.execution.status === "ok") {
     await enqueueTurnSuccessor({
       goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",

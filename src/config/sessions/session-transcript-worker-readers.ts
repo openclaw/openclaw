@@ -294,6 +294,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-metadata", ...input }),
     (value) => value,
   ),
+  readMaintenanceUsage: reader(
+    (input) => ({ kind: "session-maintenance-usage", ...input }),
+    (value) => value,
+  ),
   readColdStorageInventory: reader(
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
@@ -472,10 +476,6 @@ const readers: Readers & ThisType<ReaderContext> = {
   readConversationDelivery: reader(
     (input) => ({ kind: "conversation-delivery", ...input }),
     (value) => value.record,
-  ),
-  readGoalOperationReceipt: reader(
-    (input) => ({ kind: "goal-operation-receipt", ...input }),
-    (value) => value.result,
   ),
   readEntryResult: reader(
     (input) => ({ kind: "session-entry-read", ...input }),

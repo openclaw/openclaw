@@ -103,6 +103,8 @@ it("large Unicode source survives chunking, bounded preview, restart, search and
   const stored = await readFile(path.join(f.root, "private", evidence.path));
   expect(stored.equals(bytes), "stored original bytes").toBe(true);
   const receipt = await f.service.save_page(draft([evidence]), f.owner);
+  const committed = execFileSync("git", ["show", `HEAD:private/${evidence.path}`], { cwd: f.root });
+  expect(committed.equals(bytes), "Git original bytes").toBe(true);
   const service = createKnowledgeService(f.api),
     read = await service.record_detail({ includeEvidence: true, id: receipt.id }, f.owner);
   expect(read.record!.valid).toBeTruthy();
@@ -128,8 +130,9 @@ it("large Unicode source survives chunking, bounded preview, restart, search and
   expect(search, "No undefined line locators for whole-file evidence").toStrictEqual(
     jsonRoundTrip(search),
   );
-  const committed = execFileSync("git", ["show", `HEAD:private/${evidence.path}`], { cwd: f.root });
-  expect(committed.equals(bytes), "Git original bytes").toBe(true);
+  expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.root, encoding: "utf8" }).trim()).toBe(
+    receipt.git?.commit,
+  );
 });
 
 it("binary/PDF originals are never coerced into UTF-8; media remains outside automatic Git", async () => {

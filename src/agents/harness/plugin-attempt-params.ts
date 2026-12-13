@@ -27,6 +27,7 @@ export async function preparePluginHarnessParams<
   hasRuntimePluginToolGrant: boolean,
   webSearchModel?: ModelRef | null,
   setToolPolicyScope?: (scope: "conversation" | "turn" | undefined) => void,
+  setToolPolicies?: (policies: ResolvedPluginHarnessToolPolicies) => void,
 ): Promise<T> {
   const boundary = "plugin harness handoff";
   const resolvedApiKey = params.resolvedApiKey
@@ -53,6 +54,7 @@ export async function preparePluginHarnessParams<
         }
       : webSearchModel,
   );
+  setToolPolicies?.(policies);
   if (policies.requiresLiveToolAuthority) {
     // Native-runtime consent does not waive a separate revocable delegation grant.
     assertPluginHarnessConversationToolPolicySupport(harness, true);

@@ -76,7 +76,6 @@ export async function resolveGatewayRequesterToolPolicies(
       agentId: options.policyAgentId,
       spawnedBy: params.spawnedBy,
       messageProvider: params.messageProvider,
-      groupId: params.groupId,
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
       accountId: options.accountId ?? null,

@@ -45,7 +45,6 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import {
   dispatchCronDeliveryMock,
-  getCliSessionBindingMock,
   isCliProviderMock,
   loadRunCronIsolatedAgentTurn,
   loadSessionEntryMock,
@@ -239,9 +238,6 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       resolveAllowedModelRefMock.mockReturnValue({
         ref: { provider: "claude-cli", model: "claude-sonnet-4-6" },
       });
-      getCliSessionBindingMock.mockReturnValue(
-        failurePoint === "base" ? { sessionId: previousBinding.sessionId } : previousBinding,
-      );
       const controller = new AbortController();
       let interrupted = false;
       let cliReturned = false;

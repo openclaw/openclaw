@@ -7,7 +7,7 @@ import {
   type NodeWorkerWorkspaceExecResult,
 } from "../../worker/node-workspace-protocol.js";
 import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../../worker/node-workspace-transfer-protocol.js";
-import { prepareNodeWorkerPublicationIntegration } from "./node-worker-publication-transfer.js";
+import { workerGitInspectionArgv } from "../../worker/workspace-git-policy.js";
 import {
   createNodeWorkerRepositoryPreparation,
   restoreNodeWorkerRepositoryCheckpoint,
@@ -53,7 +53,6 @@ export function createNodeWorkerWorkspaceActions(params: {
   restoredWorkspace?: NodeWorkerWorkspaceBinding;
   supportsNativeQuiescence?: () => Promise<boolean>;
   supportsGitResults?: () => Promise<boolean>;
-  supportsPublicationIntegration?: () => Promise<boolean>;
   workspaceTransfer: NodeWorkspaceTransferService;
   runWorkspaceCommand: (
     command: WorkerWorkspaceCommand & {
@@ -313,7 +312,11 @@ export function createNodeWorkerWorkspaceActions(params: {
           }
           if (uploaded.gitHistory && !uploaded.gitHistory.unavailableReason) {
             const head = await exec({
-              argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+              argv: workerGitInspectionArgv(
+                request.remoteWorkspaceDir,
+                uploaded.gitHistory.baseCommit,
+                "head",
+              ),
               transportRetry: "never",
               assertCurrent: authorize,
             });
@@ -440,7 +443,11 @@ export function createNodeWorkerWorkspaceActions(params: {
         }
         if (uploaded.gitHistory && !uploaded.gitHistory.unavailableReason) {
           const head = await exec({
-            argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+            argv: workerGitInspectionArgv(
+              request.remoteWorkspaceDir,
+              uploaded.gitHistory.baseCommit,
+              "head",
+            ),
             transportRetry: "never",
             assertCurrent: request.assertCurrent,
           });
@@ -583,17 +590,6 @@ if (stat?.isFile() && (stat.mode & 0o111)) {
     };
   };
   return {
-    integratePublication: (input: Parameters<typeof prepareNodeWorkerPublicationIntegration>[1]) =>
-      prepareNodeWorkerPublicationIntegration(
-        {
-          environmentId: params.environmentId,
-          signal: params.ownerSignal,
-          workspaceTransfer: params.workspaceTransfer,
-          transfer,
-          supportsIntegration: params.supportsPublicationIntegration,
-        },
-        input,
-      ),
     getSessionKey: () => sessionKey,
     validateRestoredWorkspace,
     runWorkspaceCommand: exec,

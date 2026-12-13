@@ -274,6 +274,20 @@ describe("checkpoint compaction", () => {
     expect(second.summary).not.toContain("more messages not quoted");
   });
 
+  it("asks for the checkpoint in the language of the user's messages", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText()));
+
+    await run({ warm });
+
+    const instruction = warm.mock.calls[0]![0];
+    expect(instruction).toContain(
+      "- Language: Write the summary in the language of the user's own messages, not the language of tool output, retrieved content, or other sources.",
+    );
+    expect(instruction).toContain(
+      "Keep required headings, identifiers, code, and quoted text exactly as they are.",
+    );
+  });
+
   it("asks to update the previous checkpoint in place and keeps its references citable", async () => {
     const previous = checkpointText({ Constraints: "- no prod [m:1]" });
     const first = await run({ warm: async () => reply(previous) });

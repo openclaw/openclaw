@@ -16,6 +16,7 @@ import {
   resolveExecApprovalInitiatingSurfaceStateAsync,
 } from "../infra/exec-approval-surface.js";
 import {
+  DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   minSecurity,
   maxAsk,
   resolveExecApprovalAllowedDecisions,
@@ -33,10 +34,7 @@ import {
   resolveRegisteredExecApprovalDecision,
 } from "./bash-tools.exec-approval-request.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
-import {
-  buildApprovalPendingMessage,
-  DEFAULT_APPROVAL_TIMEOUT_MS,
-} from "./bash-tools.exec-runtime.js";
+import { buildApprovalPendingMessage } from "./bash-tools.exec-runtime.js";
 import type { ExecElevatedDefaults } from "./bash-tools.exec-types.js";
 import { isExecDeniedResultText } from "./exec-approval-result.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
@@ -195,7 +193,8 @@ async function createAndRegisterDefaultExecApprovalRequest(
   params: DefaultExecApprovalRequestParams,
 ): Promise<RegisteredExecApprovalRequestContext> {
   const approvalId = crypto.randomUUID();
-  const defaultExpiresAtMs = resolveExpiresAtMsFromDurationMs(DEFAULT_APPROVAL_TIMEOUT_MS) ?? 0;
+  const defaultExpiresAtMs =
+    resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
   const warningText = params.warnings.length ? `${params.warnings.join("\n")}\n\n` : "";
   const approvalSlug = params.createApprovalSlug(approvalId);
   const registration = await params.register(approvalId);

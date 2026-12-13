@@ -198,7 +198,9 @@ function Prepare(props: ModelSetupViewProps & { result: SystemAgentSetupDetectRe
       <section class="settings-section">
         <SettingsSectionHeader
           title={t("modelSetup.prepare.title")}
-          description={t("modelSetup.prepare.intro")}
+          description={t(
+            props.embedded ? "modelSetup.prepare.addWithoutSwitching" : "modelSetup.prepare.intro",
+          )}
         />
         <div class="model-setup__rows">
           <For each={options()} keyed={(option) => option.id}>

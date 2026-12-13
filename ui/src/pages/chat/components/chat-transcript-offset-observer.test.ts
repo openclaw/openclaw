@@ -617,7 +617,6 @@ it.each([
     chatScrollElement: () => element,
     chatLastScrollTop: 400,
     chatHasAutoScrolled: true,
-    chatUserNearBottom: false,
     chatFollowLocked: false,
     chatReadingHistory: false,
     chatNewMessagesBelow: false,

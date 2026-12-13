@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
 import type { BufferedCommandResult } from "../process/exec.js";
+import { GitHubPublicationKnownFailure } from "./github-publication-failure.js";
 
 function assertNoGitFilterAttributes(contents: Buffer): void {
   for (const line of contents.toString("latin1").split(/\r?\n/u)) {
@@ -85,6 +86,11 @@ export async function assertGitHubPublicationIndexHasNoFilters(
       async (name) => await runPublicationCommand(["git", "var", name], { cwd }),
     ),
   );
+  if (attributeFiles.some((result) => result.termination === "exit" && result.code === 129)) {
+    throw new GitHubPublicationKnownFailure("GitHub publication needs Git 2.42 or newer.", {
+      code: "unavailable",
+    });
+  }
   // Git reports disabled attribute paths as an empty, diagnostic-free exit 1.
   if (
     attributeFiles.some(

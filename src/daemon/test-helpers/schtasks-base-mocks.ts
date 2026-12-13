@@ -1,6 +1,7 @@
 /** Base Vitest mocks for Windows schtasks daemon tests. */
 import fs from "node:fs/promises";
 import { vi } from "vitest";
+import { setScheduledTaskXmlEnabled } from "../schtasks-xml-enabled.js";
 import {
   gatewayServiceProbeHostsMock,
   inspectPortUsageMock,
@@ -35,10 +36,7 @@ vi.mock("../schtasks-exec.js", () => {
       } else if (argv[0] === "/Change" && argv.includes("/DISABLE")) {
         schtasksRegistration.response = {
           ...registration,
-          stdout: registration.stdout.replace(
-            "<Enabled>true</Enabled>",
-            "<Enabled>false</Enabled>",
-          ),
+          stdout: setScheduledTaskXmlEnabled(registration.stdout, false),
         };
       }
     }

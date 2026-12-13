@@ -1,3 +1,4 @@
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -25,6 +26,7 @@ import {
   buildSummedUsageOverview,
   buildUsageOverview,
   selectUsageOverviewPage,
+  usageOverviewRowKey,
 } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import type {
@@ -56,6 +58,7 @@ import {
 import {
   prepareProjectedSessionSharing,
   prepareSessionSharingProfiles,
+  resolveSessionListBoundary,
 } from "../session-sharing-read.js";
 import { createSessionListEntryFilter } from "../session-sharing.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
@@ -66,7 +69,6 @@ import { formatDateLabel, resolveDayBucket } from "./usage-date-range.js";
 import {
   createUsageOverviewReporter,
   prepareUsageOverviewUsage,
-  usageOverviewRowKey,
   withVisibleUsageOverviewRows,
 } from "./usage-overview-report.js";
 import { loadUsageOverviewSqlAgents, summarizeUsageOverviewSql } from "./usage-overview-sql.js";
@@ -83,8 +85,6 @@ import {
   withUsageRequestBudget,
 } from "./usage-session-loading.js";
 import {
-  hasIncognitoUsageSessions,
-  listVisibleUsageSessionKeys,
   loadUsageSessionContext,
   projectUsageCreator,
   selectUsageSessions,
@@ -152,6 +152,17 @@ export const usageHandlers: GatewayRequestHandlers = {
                   : undefined,
             })?.(key, entry) !== false
         : undefined;
+    // The summed overview applies the same boundary in SQL over the rows it reads.
+    const boundary =
+      sessionCap === undefined
+        ? undefined
+        : resolveSessionListBoundary({ client: client ?? null, cfg: config }, { sessionCap });
+    const sqlViewer =
+      sessionCap === undefined || boundary === undefined
+        ? undefined
+        : boundary === "none"
+          ? { sessionCap: "none" as const }
+          : { profileId: boundary.profileId, sessionCap };
     const profileId = gatewayClientSessionCreator(client ?? null)?.id;
     const visibilityIdentity = sessionCap && profileId ? `${profileId}:${sessionCap}` : undefined;
     const { startMs, endMs, includeUntimestamped } = range;
@@ -220,13 +231,10 @@ export const usageHandlers: GatewayRequestHandlers = {
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
     // The overview of everything the operator may see sums its population in SQL and reads
     // rows only for the table page, the selected sessions, and the sessions a date selection
-    // matches; filters, hours, and the whole history (with its untimestamped usage) keep
-    // per-session rows.
+    // matches; filters and hours keep per-session rows.
     const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
-      !includeUntimestamped &&
       !specificKey &&
-      !creatorKey &&
       !p.query?.trim() &&
       !p.selectedHours?.length &&
       p.recentKeys === undefined
@@ -261,37 +269,46 @@ export const usageHandlers: GatewayRequestHandlers = {
           const loadedAccessRevision = readGatewayAccessRevision();
           const loadedSessionRevision = readSessionRowChangeRevision();
           // An unfiltered overview sums its population in SQL and reads only the page's rows.
-          const summedAgents =
-            sqlOverview && !hasIncognitoUsageSessions(effectiveAgentId)
-              ? await budget.read(
-                  async () =>
-                    loadUsageOverviewSqlAgents({
-                      config,
-                      agentId: effectiveAgentId,
-                      startMs,
-                      endMs,
-                      dayBucket,
-                      grouping: groupingMode,
-                      page: sqlOverview,
-                      ...(visibilityFilter
-                        ? {
-                            viewer: {
-                              creatorIds: profileId
-                                ? [profileId, ...readResidentUserProfileAliases(profileId)]
-                                : [],
-                              shared: sessionCap !== "none" && sessionCap !== "invited",
-                              visibleKeys: await listVisibleUsageSessionKeys({
-                                projection: requireSessionRowProjection(context),
-                                agentId: effectiveAgentId,
-                                visibilityFilter,
-                              }),
-                            },
-                          }
-                        : {}),
-                    }),
-                  () => undefined,
+          // A profile key also names the profile's aliases, which stored sessions may carry.
+          const pickedCreator = creatorKey === undefined ? undefined : safeParseJson(creatorKey);
+          const creatorKeys =
+            Array.isArray(pickedCreator) &&
+            pickedCreator[0] === "profile" &&
+            typeof pickedCreator[1] === "string"
+              ? [...readResidentUserProfileAliases(pickedCreator[1])].map((id) =>
+                  JSON.stringify(["profile", id]),
                 )
-              : undefined;
+              : creatorKey && [creatorKey];
+          const summedAgents = sqlOverview
+            ? await budget.read(
+                async () =>
+                  loadUsageOverviewSqlAgents({
+                    config,
+                    agentId: effectiveAgentId,
+                    startMs,
+                    endMs,
+                    dayBucket,
+                    grouping: groupingMode,
+                    page: sqlOverview,
+                    ...(includeUntimestamped ? { includeUntimestamped } : {}),
+                    ...(sqlViewer
+                      ? {
+                          viewer: {
+                            creatorIds: sqlViewer.profileId
+                              ? [
+                                  sqlViewer.profileId,
+                                  ...readResidentUserProfileAliases(sqlViewer.profileId),
+                                ]
+                              : [],
+                            sessionCap: sqlViewer.sessionCap,
+                          },
+                        }
+                      : {}),
+                    ...(creatorKeys ? { creatorKeys } : {}),
+                  }),
+                () => undefined,
+              )
+            : undefined;
           const summed =
             summedAgents &&
             summarizeUsageOverviewSql({
@@ -300,12 +317,16 @@ export const usageHandlers: GatewayRequestHandlers = {
               page: { ...sqlOverview!, offset: Math.max(0, p.offset ?? 0), limit },
             });
           // Rows load for the table page and the selected sessions only.
-          const rowKeys = new Set([...(summed?.pageKeys ?? []), ...(p.selectedSessions ?? [])]);
+          const pageRows = new Set(summed?.pageKeys);
+          const selectedKeys = new Set(p.selectedSessions);
+          const loadsRow = (agentId: string, row: { sessionKey: string }) =>
+            selectedKeys.has(row.sessionKey) ||
+            pageRows.has(usageOverviewRowKey({ agentId, key: row.sessionKey }));
           const pageAgents = summedAgents?.map((agent) => ({
             agentId: agent.agentId,
-            page: agent.report.page.filter((row) => rowKeys.has(row.sessionKey)),
+            page: agent.report.page.filter((row) => loadsRow(agent.agentId, row)),
             historyElsewhere: agent.report.pageHistoryElsewhere.filter((row) =>
-              rowKeys.has(row.sessionKey),
+              loadsRow(agent.agentId, row),
             ),
           }));
           const visibleEntries = await budget.read(

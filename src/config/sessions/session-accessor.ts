@@ -16,6 +16,7 @@ export {
   listSessionPendingInputs,
   readSessionPendingInput,
   readSessionSubmittedInput,
+  recordFailedSessionInput,
   stageSessionPendingInput,
   withSessionPendingInputPersistence,
   withSessionPendingInputRelocation,

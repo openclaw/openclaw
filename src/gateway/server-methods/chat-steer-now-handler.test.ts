@@ -30,12 +30,14 @@ import {
   captureReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
 import {
+  beginSessionControllerSourceInjection,
   bindSessionControllerSource,
   reserveSessionControllerSource,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import {
+  beginSessionControllerQueuedSteer,
   beginSessionControllerSteer,
   sendSessionControllerSteerNow,
 } from "../../sessions/session-controller.steer.js";
@@ -117,6 +119,7 @@ async function fixture(
   operation.setPhase("running");
   const cancel = vi.fn();
   const interruption = vi.spyOn(agent, "interruptTools");
+  const steeringClosed = new AbortController();
   const activeSession = {
     agent,
     steer: async (
@@ -151,7 +154,17 @@ async function fixture(
       isAvailable: () => true,
       queueMessage: async (text, options, assertCurrent) => {
         assertCurrent();
-        return steerActiveSessionWithOptionalDeliveryWait(activeSession, text, options);
+        return steerActiveSessionWithOptionalDeliveryWait(
+          activeSession,
+          text,
+          options,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { closedSignal: steeringClosed.signal, withdrawnYieldMail: [] },
+        );
       },
       steerNow: createPendingSteerToolControl(activeSession, () => !operation.result),
     },
@@ -239,6 +252,7 @@ async function fixture(
     agent,
     requests,
     toolSignal,
+    steeringClosed,
     interruption,
     cancel,
     operation,
@@ -446,5 +460,38 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
       },
     });
     expect(await f.send()).toEqual([true, { status: "settled", tools: [] }]);
+  });
+});
+
+it("reconciles proven queued retry withdrawal after its admission ACK", async ({ signal }) => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    await using f = await fixture(false, signal, true, true);
+    f.input.steer = {
+      retry: (target, assertCurrent) =>
+        beginSessionControllerQueuedSteer({
+          input: f.input,
+          target,
+          text: "Use the correction.",
+          options: { waitForTranscriptCommit: true, assertCurrent },
+        }),
+    };
+    expect(await f.send(f.client, { retryQueued: true })).toEqual([true, { status: "accepted" }]);
+    const pending = expectDefined(f.input.injection, "native input still pending").settled;
+    f.steeringClosed.abort();
+    expect(await withinTest(pending, signal)).toBe(false);
+    const page = await f.page();
+    expect(page.items[0]).toMatchObject({
+      queued: true,
+      state: "queued",
+      steerOutcome: { status: "queued", reason: "target_ended" },
+    });
+    const sendNow = beginSessionControllerSourceInjection(f.input, { retryWithdrawnSteer: true });
+    expect(await f.send(f.client, { retryQueued: true })).toEqual([
+      true,
+      { status: "queued", reason: "busy" },
+    ]);
+    sendNow.finish(false);
+    expect(f.requests).toHaveLength(1);
+    expect(f.dispatch).not.toHaveBeenCalled();
   });
 });

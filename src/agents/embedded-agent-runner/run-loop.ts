@@ -18,7 +18,7 @@ import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
 import { log } from "./logger.js";
 import type { EmbeddedPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
-import { createEmbeddedRunReplayState } from "./replay-state.js";
+import { createEmbeddedRunReplayState, replayMetadataFromState } from "./replay-state.js";
 import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import { recoverEmbeddedRunAttempt } from "./run/attempt-recovery.js";
@@ -111,10 +111,11 @@ export async function runPreparedEmbeddedLoop(
   );
   // Admission and cancellation travel together: recovery must observe queue expiry
   // after the physical attempt closes, even when the caller signal remains live.
+  const runContext = getAgentRunContext(params.runId);
   const admittedRunInput: PreparedEmbeddedRunInput = {
     ...input,
     runParams: params,
-    modelCallSequence: getAgentRunContext(params.runId)?.modelCallSequence ?? { value: 0 },
+    modelCallSequence: runContext?.modelCallSequence ?? { value: 0 },
   };
   ({ provider, modelId } = preparedRuntime);
   const {
@@ -130,7 +131,7 @@ export async function runPreparedEmbeddedLoop(
     assertModelFallbackTranscriptContinuable(params.runId, `${initialHarness.id} harness`);
   }
   // An earlier candidate of this turn already ran tools; this run continues its transcript.
-  const transcriptContinuation = getAgentRunContext(params.runId)?.transcriptContinuation;
+  const transcriptContinuation = runContext?.transcriptContinuation;
   const traceAttempts: TraceAttempt[] = [];
   // Same-model retry diagnostics inform exhaustion, not model-routing authority.
   const resolveRuntimeFallbackReason = (): string | null =>
@@ -219,7 +220,16 @@ export async function runPreparedEmbeddedLoop(
       sessionPromptState,
       isTurnTainted: turnTaintState.isTainted,
     });
-    let authRetryPending = false;
+    let refreshedAccounts = runContext?.reactivelyRefreshedAccounts;
+    const refreshAccountKey = (profileId: string | undefined) =>
+      profileId ? `profile:${profileId}` : `provider:${provider}`;
+    const recordAuthRefresh = (profileId: string | undefined) => {
+      refreshedAccounts ??= new Set<string>();
+      refreshedAccounts.add(refreshAccountKey(profileId));
+      if (runContext) {
+        runContext.reactivelyRefreshedAccounts = refreshedAccounts;
+      }
+    };
     // The handed-off transcript holds the earlier candidate's tool side effects.
     let accumulatedReplayState = createEmbeddedRunReplayState(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
@@ -251,9 +261,14 @@ export async function runPreparedEmbeddedLoop(
             `provider=${provider}/${modelId} attempts=${runRetryBudget.attemptsDispatched} ` +
             `countedAttempts=${runRetryBudget.attemptsCounted} maxAttempts=${runRetryBudget.maxAttempts}`,
         );
+        const canContinueToolResults =
+          getAgentRunContext(params.runId)?.transcriptContinuation !== undefined &&
+          contextRecoveryState.observeToolSettlement(undefined);
         const retryLimitDecision = resolveRunFailoverDecision({
           stage: "retry_limit",
-          fallbackConfigured,
+          fallbackConfigured:
+            fallbackConfigured &&
+            (replayMetadataFromState(accumulatedReplayState).replaySafe || canContinueToolResults),
           failoverReason: lastRetryFailoverReason,
         });
         return providerReview.finish(
@@ -283,8 +298,7 @@ export async function runPreparedEmbeddedLoop(
       preReplyGeneration?.release();
       preReplyGeneration = undefined;
       params.onAttemptStart?.();
-      const runtimeAuthRetry: boolean = authRetryPending;
-      authRetryPending = false;
+      const runtimeAuthRetry = refreshedAccounts?.has(refreshAccountKey(lastProfileId)) === true;
       if (thinkLevel !== undefined) {
         attemptedThinking.add(thinkLevel);
       }
@@ -509,13 +523,16 @@ export async function runPreparedEmbeddedLoop(
                 sessionPromptState.activePrompt.persisted &&
                 params.modelRun !== true &&
                 params.promptMode !== "none",
-              includeToolFailureInstruction: Boolean(attempt.lastToolError),
+              includeToolFailureInstruction:
+                sessionPromptState.activePrompt.includeToolFailureInstruction,
             },
           );
           return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
-          authRetryPending = recovery.authRetryPending;
+          if (recovery.authRetryPending) {
+            recordAuthRefresh(lastProfileId);
+          }
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
           continue;
@@ -542,10 +559,12 @@ export async function runPreparedEmbeddedLoop(
           rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
           traceAttempts,
           suspensionSessionId: sessionPromptState.sessionId ?? params.sessionId,
-          transcriptContinuationFallback: recovery.transcriptContinuationFallback,
+          settledToolContinuation: recovery.settledToolContinuation,
         });
         preparedRuntime.setThinkLevel(assistantFailureOutcome.thinkLevel);
-        authRetryPending = assistantFailureOutcome.authRetryPending;
+        if (assistantFailureOutcome.authRetryPending) {
+          recordAuthRefresh(lastProfileId);
+        }
         emptyErrorRetries = assistantFailureOutcome.emptyErrorRetries;
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;

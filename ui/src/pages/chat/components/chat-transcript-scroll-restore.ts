@@ -1,6 +1,10 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
+import { scheduleLayout } from "../../../lib/layout-frame.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "./chat-transcript-scroll-events.ts";
+import {
+  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
+  writeTranscriptScroll,
+} from "./chat-transcript-scroll-events.ts";
 import {
   CHAT_TRANSCRIPT_SCROLL_RESTORE_STABLE_FRAMES,
   CHAT_TRANSCRIPT_ZERO_MAX_SETTLE_FRAMES,
@@ -14,18 +18,8 @@ export type TranscriptScrollRestoreHost = {
   getRowCount(): number;
   readonly virtualizer: Pick<Virtualizer<HTMLDivElement, HTMLElement>, "scrollToOffset">;
   isConnected(): boolean;
-  pendingScrollFrame: number | null;
   onReaderScroll(): void;
 };
-
-export function cancelPendingScrollRetry(
-  owner: Pick<TranscriptScrollRestoreHost, "pendingScrollFrame">,
-): void {
-  if (owner.pendingScrollFrame !== null) {
-    cancelAnimationFrame(owner.pendingScrollFrame);
-    owner.pendingScrollFrame = null;
-  }
-}
 
 export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): void {
   const pending = owner.offsetState.pendingScrollOffset;
@@ -65,7 +59,7 @@ export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): vo
   const targetOffset = Math.min(pending.offset, maxOffset);
   const element = owner.getScrollElement();
   if (element) {
-    element.scrollTop = targetOffset;
+    writeTranscriptScroll(element, targetOffset);
   }
   owner.virtualizer.scrollToOffset(targetOffset);
   const currentOffset = owner.getScrollElement()?.scrollTop;
@@ -77,11 +71,10 @@ export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): vo
 }
 
 function schedulePendingScrollRetry(owner: TranscriptScrollRestoreHost): void {
-  if (!owner.isConnected() || owner.pendingScrollFrame !== null) {
+  if (!owner.isConnected()) {
     return;
   }
-  owner.pendingScrollFrame = requestAnimationFrame(() => {
-    owner.pendingScrollFrame = null;
+  scheduleLayout(owner, () => {
     const pending = owner.offsetState.pendingScrollOffset;
     if (owner.isConnected() && pending) {
       const maxOffset = maxTranscriptScrollOffset(owner.getScrollElement());

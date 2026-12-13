@@ -122,6 +122,7 @@ it("refuses the next saved command when its requester now requires a sandbox", a
         );
         await cron.run(saved.id, "force");
         expect(fs.readFileSync(marker, "utf8")).toBe("x");
+        expect(cron.getJob(saved.id)?.enabled).toBe(false);
         expect(cron.getJob(saved.id)?.state).toMatchObject({
           lastRunStatus: "error",
           lastError: expect.stringContaining("Create an agent-turn automation"),

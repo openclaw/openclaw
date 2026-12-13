@@ -64,6 +64,9 @@ export function getOpenClawStateRuntimeSchema(
     const plainStart = schema.indexOf(`CREATE INDEX IF NOT EXISTS ${indexName}`);
     const uniqueStart = schema.indexOf(`CREATE UNIQUE INDEX IF NOT EXISTS ${indexName}`);
     const start = plainStart >= 0 ? plainStart : uniqueStart;
+    if (start < 0 && !isCurrentSchema) {
+      continue;
+    }
     const end = start >= 0 ? schema.indexOf(";", start) : -1;
     if (start < 0 || end < 0) {
       throw new Error(`lazy additive state schema index is missing for ${indexName}`);
@@ -80,10 +83,19 @@ export function withLegacyWorkshopActivity(schema: string): string {
   return schema.replace(`${activityTable}\n\n`, "");
 }
 
+/** The session inbox was added during v42; installed readers hash the exact earlier SQL. */
+export function withLegacySessionInbox(schema: string): string {
+  const inbox = extractSqliteTableSchema(schema, "session_inbox", {
+    endMarker: "WHERE state <> 'delivered';",
+  });
+  return schema.replace(`${inbox}\n\n`, "");
+}
+
 /** Keep runtime predecessor admission and generated catalog inputs on the same transform chain. */
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
+    [42, withLegacySessionInbox],
     [42, withLegacyWorkshopActivity],
     [42, withLegacyWorkerLossRecovery],
     [41, withLegacyApprovalProfile],

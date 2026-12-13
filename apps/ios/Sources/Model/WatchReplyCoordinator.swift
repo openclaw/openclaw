@@ -27,12 +27,8 @@ enum WatchMessageLegacyDefaults {
 
     struct Snapshot {
         let legacyImport: OpenClawWatchMessageLegacyImport
-        fileprivate let queueData: Data?
+        let queueData: Data?
         fileprivate let metadataData: Data?
-
-        var hasSource: Bool {
-            self.queueData != nil || self.metadataData != nil
-        }
     }
 
     private static func data(_ key: String, defaults: UserDefaults) throws -> Data? {
@@ -59,14 +55,25 @@ enum WatchMessageLegacyDefaults {
     }
 
     static func finish(_ snapshot: Snapshot, defaults: UserDefaults) throws -> Bool {
-        // Check both keys before removing either. A changed source must remain retryable;
-        // a crash between removals is safe because SQLite retained per-ID import receipts.
         let queueData = try self.data(self.queueKey, defaults: defaults)
         let metadataData = try self.data(self.metadataKey, defaults: defaults)
         guard queueData == snapshot.queueData, metadataData == snapshot.metadataData
         else { return false }
-        self.removeAll(defaults)
+        let ids = snapshot.legacyImport.recentMessageIDs
+        let cleaned: Data? = if ids.isEmpty {
+            nil
+        } else {
+            try JSONSerialization.data(
+                withJSONObject: ["recentMessageIDs": ids, "promptRoutes": []],
+                options: .sortedKeys)
+        }
+        if queueData != nil { defaults.removeObject(forKey: self.queueKey) }
+        if metadataData != cleaned { defaults.set(cleaned, forKey: self.metadataKey) }
         return true
+    }
+
+    static var hasQueuedMessages: Bool {
+        UserDefaults.standard.object(forKey: self.queueKey) != nil
     }
 
     static func removeAll(_ defaults: UserDefaults) {
@@ -299,8 +306,18 @@ final class WatchReplyCoordinator {
         }
         guard let route = await self.gateway.currentRoute(ifGatewayID: command.context.gatewayStableID) else { return }
         let deadline = Date().addingTimeInterval(75)
-        let observation = await transport.waitForRunCompletion(runId: runID, timeoutMs: 60000, ifCurrentRoute: route)
-        if case let .terminal(.failed(message)) = observation {
+        let result = await transport.waitForRunResult(runId: runID, timeoutMs: 60000, ifCurrentRoute: route)
+        guard !self.stopped, !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
+        if let side = result?.sideReply(for: runID) {
+            let text = OpenClawWatchChatDeliveryCodec.boundedReplyText(side.text)
+            await self.finish(
+                entry,
+                outcome: side.isError
+                    ? .failed(code: "gateway_run_failed", message: text)
+                    : .reply(text: text))
+            return
+        }
+        if case let .terminal(.failed(message)) = result?.observation {
             await self.finish(entry, outcome: .failed(
                 code: "gateway_run_failed",
                 message: OpenClawWatchChatDeliveryCodec.boundedReplyText(message)))

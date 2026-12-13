@@ -132,6 +132,30 @@ describe("native inference context", () => {
     );
   });
 
+  it.each([
+    ["none", 0],
+    ["medium", undefined],
+  ] as const)(
+    "sends temperature with %s reasoning only when the API accepts it",
+    async (effort, temperature) => {
+      const { context, controller, prepare } = fixture();
+      const bounded = await context.register({
+        threadId: "bounded",
+        text: "",
+        signal: controller.signal,
+        assertCurrent: () => {},
+        retainPrefix: false,
+        streamParams: { maxTokens: 37, temperature: 0 },
+      });
+      const { body } = prepare({
+        ...request("bounded", bounded.generation),
+        reasoning: { effort },
+      });
+      expect(body.max_output_tokens).toBe(37);
+      expect(body.temperature).toBe(temperature);
+    },
+  );
+
   it("reconciles native body and HTTP metadata and rejects conflicting attribution", () => {
     const nested = {
       ...identity,

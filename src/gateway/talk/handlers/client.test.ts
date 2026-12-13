@@ -158,9 +158,14 @@ function browserFixture(publicOnly = false, dynamicVoice = false) {
   };
 }
 
-async function invokeCreate(options: GatewayRequestHandlerOptions) {
+async function invokeCreate(input: Omit<GatewayRequestHandlerOptions, "req" | "isWebchatConnect">) {
+  const options: GatewayRequestHandlerOptions = {
+    ...input,
+    req: { type: "req", id: "voice-create", method: "talk.client.create", params: input.params },
+    isWebchatConnect: () => false,
+  };
   const admission = await resolveSessionMutationAuthorizationAsync({
-    method: "talk.client.create",
+    method: options.req.method,
     requestParams: options.params,
     context: options.context,
     client: options.client,

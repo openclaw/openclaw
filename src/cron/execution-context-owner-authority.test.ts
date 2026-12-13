@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { useWidgetHarness } from "../canvas/widget-tool.test-support.js";
@@ -6,39 +7,14 @@ import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../security/dangerous-tools.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import type {
   ScheduledExecutionContextResult,
   ScheduledExecutionFacts,
 } from "./execution-context.js";
 import type { CronStoredJob } from "./types.js";
 
-// The resident profile catalog is the profile requester's existing owner; the test
-// controls whether the requester's profile is current.
-const profile = vi.hoisted(() => ({ current: true }));
-vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: (profileId: string) => {
-    const assertCurrent = () => {
-      if (!profile.current) {
-        throw new Error(`profile ${profileId} was removed`);
-      }
-    };
-    assertCurrent();
-    return {
-      assertCurrent,
-      readCurrentFacts: () => {
-        assertCurrent();
-        return {
-          profileId,
-          emails: [],
-          assignedRole: null,
-          githubLogin: null,
-          openclawIdAccountIds: [],
-        };
-      },
-    };
-  },
-}));
 // A stand-in for the plugin-provided standing-intents tool, which needs an
 // explicit owner identity that no scheduled run carries.
 const intentTools = vi.hoisted(() => () => [
@@ -73,10 +49,25 @@ const { prepareCronRunAdmission } = await import("./run-admission.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
 const RUN_KEY = "agent:main:cron:job-1:run:s1";
-const PROFILE = { type: "human", source: "profile", id: "profile-requester" } as const;
+const PROFILE = { type: "human", source: "profile", id: GATEWAY_OWNER_PROFILE_ID } as const;
 const OWNER_ONLY: ReadonlySet<string> = new Set(GATEWAY_OWNER_ONLY_CORE_TOOLS);
 const TOOLS_ALLOW = ["*"];
-const CFG: OpenClawConfig = {};
+const CFG: OpenClawConfig = {
+  gateway: {
+    roles: {
+      default: "member",
+      definitions: {
+        member: {
+          sessions: { others: "view" },
+          agents: ["main"],
+          scopes: ["operator.sessions.read", "operator.sessions.write", "operator.cron"],
+        },
+      },
+    },
+  },
+};
+let memberProfileId: string;
+let releaseProfiles: (() => void) | undefined;
 
 function job(overrides: Partial<CronStoredJob>): CronStoredJob {
   return {
@@ -112,44 +103,48 @@ const accountPolicy = {
 const PRINCIPALS = [
   {
     name: "operator job (trusted policy)",
-    job: job({ scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
+    job: () => job({ scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
     senderIsOwner: undefined,
   },
   {
     name: "unbound parent (key only)",
-    job: job({ ...accountPolicy, owner: { agentId: "main", sessionKey: PARENT_KEY } }),
+    job: () => job({ ...accountPolicy, owner: { agentId: "main", sessionKey: PARENT_KEY } }),
     senderIsOwner: undefined,
   },
   {
     name: "parent with an owner profile requester",
-    job: job({ ...linked, createdActor: PROFILE }),
+    job: () => job({ ...linked, createdActor: PROFILE }),
     senderIsOwner: undefined,
   },
   {
     name: "parent with a non-owner profile requester",
-    job: job({ ...linked, createdActor: PROFILE }),
+    job: () => job({ ...linked, createdActor: { ...PROFILE, id: memberProfileId } }),
     senderIsOwner: false,
-    profileCurrent: false,
   },
   {
     name: "parent with no recorded requester",
-    job: job({ ...linked, ...accountPolicy }),
+    job: () => job({ ...linked, ...accountPolicy }),
     senderIsOwner: false,
   },
   {
     name: "v2026.10.6 operator-linked parent (trusted policy, no requester)",
-    job: job({ ...linked, scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
+    job: () =>
+      job({ ...linked, scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
     senderIsOwner: undefined,
   },
 ] as const;
 
 useWidgetHarness();
 
-beforeEach(() => {
+beforeEach(async () => {
   setRuntimeConfigSnapshot(CFG);
+  ensureGatewayOwnerProfile(null);
+  memberProfileId = ensureProfileForEmail("scheduled-member@example.test").id;
+  releaseProfiles = (await prepareUserProfileCatalog()).release;
 });
 afterEach(() => {
-  profile.current = true;
+  releaseProfiles?.();
+  releaseProfiles = undefined;
 });
 
 function seedParent() {
@@ -304,8 +299,7 @@ describe("scheduled owner authority", () => {
     "$name gets the same owner-only tools on embedded, Codex and CLI runs",
     async (principal) => {
       seedParent();
-      profile.current = "profileCurrent" in principal ? principal.profileCurrent : true;
-      const run = await admitRun(principal.job);
+      const run = await admitRun(principal.job());
       expect(run.senderIsOwner).toBe(principal.senderIsOwner);
       const embedded = await callableOwnerOnly(await embeddedTools(run));
       const codex = await codexOwnerOnly(run);

@@ -14,6 +14,7 @@ import type { RunStepOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
 const LARGE_CANDIDATE_PACK_WARNING_BYTES = 256 * 1024 * 1024;
+const MAX_TRANSFER_INPUT_BYTES = 256 * 1024 * 1024;
 
 function reportStep(step: RunStepOptions, result: UpdateStepResult, cleanup = false) {
   step.results?.push(result);
@@ -73,6 +74,7 @@ export async function prepareGitCandidateTransfer(params: {
         const rawCommandResult = await step.runCommand(argv, {
           ...options,
           input,
+          maxOutputBytes: { stdout: MAX_TRANSFER_INPUT_BYTES },
           terminateOnOutputLimit: true,
         });
         const commandResult = await classifyPartialCloneGitFailure({

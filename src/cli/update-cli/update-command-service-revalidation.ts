@@ -239,6 +239,8 @@ export async function assertManagedGatewayArtifactPublication(params: {
       // A leftover Startup entry can observe the selected Task's own process; the
       // Task stop ends that listener. PID reuse since inspection is an accepted edge case.
       if (
+        params.phase === "before-stop" &&
+        params.shouldRestart &&
         before.servicePid !== undefined &&
         state.runtime?.pid === before.servicePid &&
         resolveGatewayProfileSuffix(state.env.OPENCLAW_PROFILE) ===

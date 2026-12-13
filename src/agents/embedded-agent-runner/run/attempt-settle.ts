@@ -54,7 +54,7 @@ export async function runEmbeddedAttemptSettledPhase(
     sessionManager,
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
-    transport: { effectivePromptCacheRetention },
+    transport: { effectivePromptCacheRetention, effectiveExtraParams },
   } = sessionRuntime;
   const { nestedToolActivityState } = toolBase;
   const promptState: EmbeddedAttemptPromptState = {
@@ -172,6 +172,7 @@ export async function runEmbeddedAttemptSettledPhase(
       if (input.getRepairedRejectedProviderReplay() && !rewoundBeforeAgentFinalizeRevision) {
         activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
           sessionManager.buildSessionContext().messages,
+          { preserveSignedThinking: activeSession.preserveSignedThinkingBeforeCompaction },
         );
       }
       const settleTerminal = readTerminal();
@@ -208,6 +209,7 @@ export async function runEmbeddedAttemptSettledPhase(
           cache: {
             getObservation: preparedStreamRuntime.cache.getObservation,
             retention: effectivePromptCacheRetention,
+            promptCacheTtl: effectiveExtraParams.promptCacheTtl,
           },
         });
       } catch (error) {
@@ -223,6 +225,7 @@ export async function runEmbeddedAttemptSettledPhase(
           // in-memory messages. Later work always sees the rewound branch.
           activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
             sessionManager.buildSessionContext().messages,
+            { preserveSignedThinking: activeSession.preserveSignedThinkingBeforeCompaction },
           );
         });
       }

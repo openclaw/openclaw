@@ -584,6 +584,60 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     );
   });
 
+  it.each([
+    ["allows", undefined, ["sessions_spawn", "read", "edit", "exec"]],
+    ["denies", ["exec"], ["sessions_spawn", "read", "edit"]],
+  ])(
+    "lets children inherit native coding authority the parent policy %s",
+    async (_label, deny, inherited) => {
+      mockTools("sessions_spawn");
+      await resolveTools({
+        cfg: { tools: { allow: ["sessions_spawn", "read", "edit", "exec"], deny } },
+        senderIsOwner: true,
+        nativeCronCreatorToolAllowlist: ["read", "edit", "exec", "write"],
+      });
+
+      const args = readCreateToolsArgs();
+      expect(args.inheritedToolAllowlist).toEqual(inherited);
+      expect(args.inheritedToolDenylist).toEqual(deny ?? []);
+    },
+  );
+
+  it.each([
+    ["with", ["read", "exec"], ["sessions_spawn", "read", "exec"]],
+    ["without", undefined, ["sessions_spawn"]],
+  ])(
+    "caps children to a finite grant %s native authority",
+    async (_label, nativeCronCreatorToolAllowlist, inherited) => {
+      mockTools("sessions_spawn", "automations");
+      const result = await resolveTools({
+        toolsAllow: ["sessions_spawn"],
+        nativeCronCreatorToolAllowlist,
+      });
+      result.captureFinalToolAllowlists?.(new Set(["sessions_spawn"]));
+
+      expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual(inherited);
+    },
+  );
+
+  it("lets children, not cron jobs, inherit a harness parent's allowed native tools", async () => {
+    mockTools("sessions_spawn", "automations");
+    const result = await resolveTools({
+      cfg: { tools: { deny: ["exec"] } },
+      senderIsOwner: true,
+      toolsAllow: ["sessions_spawn", "automations"],
+      nativeSpawnToolAllowlist: ["ls", "read", "exec"],
+    });
+    result.captureFinalToolAllowlists?.(new Set(["sessions_spawn", "automations"]));
+
+    const args = readCreateToolsArgs();
+    expect(args.inheritedToolAllowlist).toEqual(["sessions_spawn", "automations", "ls", "read"]);
+    expect(args.cronCreatorToolAllowlist).toEqual([
+      { name: "sessions_spawn" },
+      { name: "automations" },
+    ]);
+  });
+
   it("captures report-only authority after removing delegation launchers", async () => {
     const names = ["read", "sessions_spawn", "sessions_send", "cron", "gateway", "nodes"];
     createTools.mockReturnValueOnce(names.map(makeTool));

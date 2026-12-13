@@ -589,6 +589,37 @@ CREATE TABLE IF NOT EXISTS trajectory_runtime_events (
 CREATE INDEX IF NOT EXISTS idx_agent_trajectory_runtime_run
   ON trajectory_runtime_events(session_id, run_id, created_at, COALESCE(event_utf8_bytes, octet_length(event_json)));
 
+CREATE TABLE IF NOT EXISTS trajectory_archive_runs (
+  session_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  tail_seq INTEGER NOT NULL,
+  completed_at INTEGER,
+  ready_at INTEGER,
+  archive_cursor INTEGER,
+  PRIMARY KEY (session_id, run_id),
+  FOREIGN KEY (session_id, tail_seq) REFERENCES trajectory_runtime_events(session_id, seq) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_trajectory_archive_cursor
+  ON trajectory_archive_runs(archive_cursor) WHERE archive_cursor IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agent_trajectory_archive_ready
+  ON trajectory_archive_runs(ready_at, completed_at, session_id, run_id)
+  WHERE archive_cursor IS NULL AND ready_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agent_trajectory_archive_tail
+  ON trajectory_archive_runs(session_id, tail_seq);
+
+CREATE TABLE IF NOT EXISTS trajectory_archive_state (
+  singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+  acknowledged_through INTEGER NOT NULL DEFAULT 0,
+  registered_through INTEGER NOT NULL DEFAULT 0,
+  legacy_session_id TEXT,
+  legacy_seq INTEGER,
+  backfill_complete INTEGER NOT NULL DEFAULT 0 CHECK (backfill_complete IN (0, 1))
+) STRICT;
+-- END TRAJECTORY ARCHIVE
+
 CREATE TABLE IF NOT EXISTS acp_parent_stream_events (
   session_id TEXT NOT NULL,
   run_id TEXT NOT NULL,

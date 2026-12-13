@@ -89,6 +89,7 @@ export function runSessionTranscriptReconcileOperation<T>(
       owner &&
       registerOpenClawAgentDatabaseAsyncResource({
         ...owner,
+        retireBeforeIdleWriter: true,
         revoke: () => controller.abort(new Error("Session transcript reconciliation was revoked")),
         // Failed indexing is advisory; unreleased durable leases still prevent deletion.
         close: () =>

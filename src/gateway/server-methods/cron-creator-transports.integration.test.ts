@@ -628,6 +628,27 @@ it.each([
                 expect(jobs[0]?.payload).not.toHaveProperty("toolsAllowIsDefault");
               }
               expect(jobs[0]?.operatorSource?.source.snapshot.scopes).toEqual([scope]);
+              if (!ocid) {
+                await addJob(tools, "Converted reminder", {
+                  sessionTarget: "main",
+                  payload: { kind: "systemEvent", text: "Reminder" },
+                });
+                const reminder = expectDefined(
+                  (await fixture.read()).find((job) => job.name === "Converted reminder"),
+                  "saved reminder",
+                );
+                await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+                  action: "update",
+                  jobId: reminder.id,
+                  job: { sessionTarget: "isolated", payload: { ...timedPayload } },
+                });
+                const converted = expectDefined(
+                  (await fixture.read()).find((job) => job.id === reminder.id),
+                  "converted reminder",
+                );
+                expect(converted.sourceConversation?.sessionKey).toBe(SESSION);
+                expect(converted.operatorSource?.source.snapshot.scopes).toEqual([scope]);
+              }
               if (ocid) {
                 expect(jobs[0]?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
                   principal,

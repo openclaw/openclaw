@@ -78,20 +78,27 @@ export function cronJobMessageActionAuthorityInputsEqual(
   );
 }
 
+export function resolveCronJobRunRevision(job: CronStoredJob): string {
+  const {
+    operatorSource: _operatorSource,
+    description: _description,
+    displayName: _displayName,
+    ...definition
+  } = job;
+  return resolveCronJobConfigRevision(definition);
+}
+
 /** Binds native requester authority to executable inputs using the canonical storage projection. */
 export function resolveCronRequesterExecutionRevision(job: CronStoredJob): string {
   const {
-    operatorSource: _operatorSource,
     streamOperatorSource: _streamOperatorSource,
-    description: _description,
-    displayName: _displayName,
     createdActor: _createdActor,
     ownerProfileId: _ownerProfileId,
     ownerTransferPending: _ownerTransferPending,
     toolsAllowProvenance: _toolsAllowProvenance,
     ...executableJob
   } = job;
-  return resolveCronJobConfigRevision(executableJob);
+  return resolveCronJobRunRevision(executableJob);
 }
 
 /** Runtime auto-disable writes enabled into job_json without rebinding the owner's source. */

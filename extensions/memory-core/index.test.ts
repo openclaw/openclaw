@@ -183,7 +183,11 @@ describe("buildPromptSection", () => {
     expect(result[1]).toContain(
       tools[0] === "memory_search" ? "absent from this turn" : "not in this turn",
     );
-    expect(result[1]).toContain("supplied context fully answers");
+    expect(result[1]).toContain(
+      tools[0] === "memory_search"
+        ? "supplied context or the task's files answer it"
+        : "supplied context fully answers",
+    );
     const { search, get } = captureMemoryModelContract({
       agents: { entries: { main: {} } },
       memory: { citations: citationsMode },

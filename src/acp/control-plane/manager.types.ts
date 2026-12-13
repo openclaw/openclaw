@@ -238,6 +238,7 @@ export type EnsureManagerRuntimeHandle = (params: {
   agentId: string;
   meta: SessionAcpMeta;
   selectedBackend?: string;
+  resolveCurrentRecord?: boolean;
   isCurrentActor?: () => boolean;
 }) => Promise<{ runtime: AcpRuntime; handle: AcpRuntimeHandle; meta: SessionAcpMeta }>;
 

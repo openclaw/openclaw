@@ -22,6 +22,7 @@ export function createOpenAIServiceTierObservationWrapper(
     observation: Pick<ModelServiceTierObservation, "requestedTier" | "responseTier">,
   ) => boolean,
   attribution: { runId: string; sessionId: string; authScope: string; accountRoute: string },
+  allowedTiers?: readonly string[],
 ): StreamFn {
   return (model, context, options) => {
     if (model.api !== "openai-responses" || !supportsOpenAIResponsesFastMode(model)) {
@@ -45,7 +46,11 @@ export function createOpenAIServiceTierObservationWrapper(
     }
     let rejectedTier: string | undefined;
     const observedOptions = { ...options };
-    if (recovery.remaining > 0 && Date.now() < recovery.until) {
+    if (
+      recovery.remaining > 0 &&
+      Date.now() < recovery.until &&
+      (!allowedTiers || (allowedTiers.includes("ultrafast") && allowedTiers.includes("priority")))
+    ) {
       recovery.remaining--;
       observedOptions.onPayload = async (payload, payloadModel) => {
         const replacement = await options?.onPayload?.(payload, payloadModel);

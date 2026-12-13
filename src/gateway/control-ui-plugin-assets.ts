@@ -35,12 +35,12 @@ import { prepareControlUiPluginCookieRequest } from "./http-auth-plugin-cookie.j
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import { sendGatewayAuthFailure, sendMethodNotAllowed } from "./http-common.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import { authorizeOperatorScopesForRequiredScope, READ_SCOPE } from "./method-scopes.js";
+import { authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
+import { SESSION_READ_SCOPE } from "./operator-scopes.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 
 const log = createSubsystemLogger("gateway/control-ui");
 
-const MAX_CONTROL_UI_PLUGINS = 64;
 const MAX_CONTROL_UI_CATALOG_BYTES = 64 * 1024 * 1024;
 const MAX_CONTROL_UI_CATALOG_REVISIONS = 256;
 
@@ -183,9 +183,6 @@ async function refreshBrowserCatalog(
   reloadManifest = false,
 ): Promise<void> {
   const owners = browserOwners(registry);
-  if (owners.length > MAX_CONTROL_UI_PLUGINS) {
-    throw new Error(`Native Control UI supports at most ${MAX_CONTROL_UI_PLUGINS} active plugins`);
-  }
   if (pluginId && !owners.some((record) => record.id === pluginId)) {
     throw new Error("No active Control UI entrypoint for this plugin");
   }
@@ -406,9 +403,11 @@ export async function handleControlUiPluginAssetRequest(
     respondNotFound(res);
     return true;
   }
+  const auth = params.getResolvedAuth?.() ?? params.auth;
   const cookieAuth = await prepareControlUiPluginCookieRequest(req, {
     requestPath: pathname,
-    authGeneration: resolveSharedGatewaySessionGeneration(params.auth, params.trustedProxies),
+    auth,
+    authGeneration: resolveSharedGatewaySessionGeneration(auth, params.trustedProxies),
     res,
   });
   if (res.writableEnded || res.destroyed) {
@@ -418,13 +417,20 @@ export async function handleControlUiPluginAssetRequest(
     const grant = cookieAuth.requestAuth.controlUiPluginGrants?.find(
       (candidate) =>
         candidate.pluginId === pluginId &&
-        authorizeOperatorScopesForRequiredScope(READ_SCOPE, candidate.scopes).allowed,
+        authorizeOperatorScopesForRequiredScope(SESSION_READ_SCOPE, candidate.scopes).allowed,
     );
     if (!grant) {
       sendGatewayAuthFailure(res, { ok: false, reason: "unauthorized" });
       return true;
     }
-  } else if (!(await authorizeControlUiReadRequestOrReply({ req, res, ...params }))) {
+  } else if (
+    !(await authorizeControlUiReadRequestOrReply({
+      req,
+      res,
+      ...params,
+      requiredOperatorMethod: "plugins.controlUi.list",
+    }))
+  ) {
     return true;
   }
   const registry = getActiveBrowserRegistry();

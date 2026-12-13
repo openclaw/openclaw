@@ -3,15 +3,6 @@ import {
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
-import {
-  applySessionGoalOperation,
-  createSessionTurnGoalIntent,
-  prepareSessionTurnGoalMessage,
-} from "./goals-operation-policy.js";
-import {
-  readSessionGoalOperationReceipt,
-  writeSessionGoalOperationReceipt,
-} from "./goals-operation-receipts.js";
 import { sqliteSessionEntriesEqual } from "./session-accessor.sqlite-entry-equality.js";
 import {
   readQualifiedSessionEntryRow,
@@ -68,7 +59,6 @@ import { mergeSessionEntry, type SessionEntry } from "./types.js";
 export function createSessionTranscriptTurnKernel(
   requested: ResolvedTranscriptScope,
   options: SqliteSessionTurnOptions,
-  assertRouting?: (database: OpenClawAgentDatabase) => void,
 ) {
   const { initialEntry, resolveExpectedEntry } = prepareSessionTranscriptTurnEntry(options);
   const readEntry = (
@@ -98,10 +88,7 @@ export function createSessionTranscriptTurnKernel(
         resolved: ResolvedTranscriptScope,
       ) => void,
     ) {
-      const mutation = options.sessionTurnMutation;
       options.assertCurrent?.();
-      mutation?.assertCurrent?.();
-      assertRouting?.(transactionDb);
       let resolved = requested;
       let selected = readEntry(transactionDb, true);
       let runtimeTarget: ResolvedSessionTranscriptRuntimeTarget | undefined;
@@ -135,27 +122,6 @@ export function createSessionTranscriptTurnKernel(
       const commit = () => {
         let result: SqliteExpectedSessionTranscriptTurnResult;
         validateSelected?.(fresh, resolved);
-        const replay = mutation
-          ? readSessionGoalOperationReceipt(
-              transactionDb.db,
-              resolved.sessionKey,
-              options.expectedSessionId,
-              mutation.operation,
-            )
-          : undefined;
-        if (replay) {
-          if (fresh?.entry.sessionId !== options.expectedSessionId) {
-            result = sqliteSessionTranscriptTurnRebound(fresh, options.sessionFile);
-            return { result: resultForTarget(result) };
-          }
-          result = {
-            appendedMessages: [],
-            sessionEntry: fresh.entry,
-            sessionFile: options.sessionFile,
-            sessionTurnMutationResult: { result: replay, replayed: true },
-          };
-          return { result: resultForTarget(result) };
-        }
         const currentEntry = resolveExpectedEntry(fresh);
         if (!currentEntry) {
           result = sqliteSessionTranscriptTurnRebound(fresh, options.sessionFile);
@@ -171,29 +137,22 @@ export function createSessionTranscriptTurnKernel(
           actor.hot.entry = structuredClone(currentEntry);
         }
         let predicateSkipped = false;
-        const goal = mutation
-          ? applySessionGoalOperation(currentEntry, mutation.operation, Date.now())
-          : undefined;
-        if (goal && options.preparedGoalId) {
-          goal.id = options.preparedGoalId;
-        }
         const appendedMessages: TranscriptMessageAppendResult<unknown>[] = [];
         const deferredInvitations: SessionMentionInvitationCommit[] = [];
         let membershipChanged = false;
         let postimage: TranscriptAppendPostimage | undefined;
-        const batch =
-          !mutation && !options.assertCurrent
-            ? appendFreshLinearTranscriptMessagesInTransaction(
-                transactionDb,
-                resolved,
-                messages.map((append) => ({
-                  ...append,
-                  cwd: append.cwd ?? options.cwd,
-                  config: append.config ?? options.config,
-                })),
-                projection,
-              )
-            : undefined;
+        const batch = !options.assertCurrent
+          ? appendFreshLinearTranscriptMessagesInTransaction(
+              transactionDb,
+              resolved,
+              messages.map((append) => ({
+                ...append,
+                cwd: append.cwd ?? options.cwd,
+                config: append.config ?? options.config,
+              })),
+              projection,
+            )
+          : undefined;
         if (batch) {
           for (const appended of batch.commits) {
             appendedMessages.push(appended.result);
@@ -225,14 +184,12 @@ export function createSessionTranscriptTurnKernel(
             predicateSkipped = true;
             continue;
           }
-          const message = prepareSessionTurnGoalMessage(appendOptions.message, mutation, goal?.id);
           const appended = appendTranscriptMessageInTransaction(
             transactionDb,
             resolved,
             {
               ...appendOptions,
               ...append.workerPreparation,
-              message,
               ...((append.cwd ?? options.cwd) ? { cwd: append.cwd ?? options.cwd } : {}),
               ...((append.config ?? options.config)
                 ? { config: append.config ?? options.config }
@@ -242,7 +199,6 @@ export function createSessionTranscriptTurnKernel(
             projection,
             undefined,
             initialEntry ? (invitation) => deferredInvitations.push(invitation) : undefined,
-            mutation && goal ? createSessionTurnGoalIntent(mutation.operation, goal.id) : undefined,
           );
           if (appended) {
             membershipChanged ||= appended.membershipChanged === true;
@@ -260,15 +216,13 @@ export function createSessionTranscriptTurnKernel(
         }
 
         if (
-          (mutation || initialEntry) &&
+          initialEntry &&
           (appendedMessages.length === 0 ||
             appendedMessages.length !== messages.length ||
             appendedMessages.some((message) => !message.appended))
         ) {
           throw new Error(
-            mutation
-              ? "Goal admission requires a new transcript turn in the same transaction."
-              : "Session initialization requires a new transcript turn in the same transaction.",
+            "Session initialization requires a new transcript turn in the same transaction.",
           );
         }
 
@@ -316,9 +270,6 @@ export function createSessionTranscriptTurnKernel(
           sessionLifecyclePatch: options.sessionLifecyclePatch,
           touchSessionEntry: options.touchSessionEntry,
         });
-        if (mutation) {
-          sessionPatch.goal = goal;
-        }
         let next =
           Object.keys(sessionPatch).length > 0
             ? mergeSessionEntry(appendedEntry, sessionPatch)
@@ -378,21 +329,7 @@ export function createSessionTranscriptTurnKernel(
           identity?.current.set(resolved.sessionKey, next);
           postimages.delete(resolved.sessionKey);
         }
-        const sessionTurnMutationResult = mutation
-          ? {
-              result: writeSessionGoalOperationReceipt(
-                transactionDb.db,
-                resolved.sessionKey,
-                options.expectedSessionId,
-                mutation.operation,
-                goal,
-                mutation.runId,
-              ),
-              replayed: false,
-            }
-          : undefined;
         result = {
-          sessionTurnMutationResult,
           predicateSkipped,
           appendedMessages,
           sessionEntry: structuredClone(next),

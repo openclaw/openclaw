@@ -1,11 +1,9 @@
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { ensureSessionGoalOperationsSchema } from "../../state/openclaw-agent-goal-operations-schema.js";
-import { applySessionGoalOperation } from "./goals-operation-policy.js";
 import {
-  readSessionGoalOperationReceipt,
-  writeSessionGoalOperationReceipt,
-} from "./goals-operation-receipts.js";
+  applySessionGoalOperation,
+  createSessionGoalOperationResult,
+} from "./goals-operation-policy.js";
 import {
   SessionGoalOperationError,
   type SessionGoalManagementCommit,
@@ -54,8 +52,7 @@ export function bindSqliteWorkerBackend(
     input,
     bound,
     "Goal",
-    ({ admit, writeTransaction }, database) => {
-      ensureSessionGoalOperationsSchema(database.db);
+    ({ admit, writeTransaction }) => {
       return ({ input: request }) => {
         return writeTransaction("session.goal.mutate", "Goal transaction", (current) => {
           const validation = readSessionSourceValidation(current, request.sources);
@@ -100,42 +97,27 @@ export function bindSqliteWorkerBackend(
   );
 }
 
-/** Receipt replay and the reducer share the current row and the caller's synchronous transaction. */
 function mutateSessionGoalInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionGoalManagementInput,
 ): SessionGoalManagementCommit {
   const fresh = readSessionEntryRow(database, input.sessionKey);
-  const replay = readSessionGoalOperationReceipt(
-    database.db,
-    input.sessionKey,
-    input.expectedSessionId,
-    input.operation,
-  );
-  if (replay && fresh?.entry.sessionId === input.expectedSessionId) {
-    return { result: replay, replayed: true };
-  }
   if (!fresh || fresh.entry.sessionId !== input.expectedSessionId) {
     throw new SessionGoalOperationError(
       "session-rebound",
       "Session changed; refresh before changing its Goal.",
     );
   }
-  const goal = applySessionGoalOperation(fresh.entry, input.operation, Date.now());
+  const { goal, changed } = applySessionGoalOperation(fresh.entry, input.operation, Date.now());
+  const result = createSessionGoalOperationResult(input.expectedSessionId, input.operation, goal);
+  if (!changed) {
+    return { result };
+  }
   const sessionEntry = writeSessionEntry(
     database,
     input.sessionKey,
     mergeSessionEntry(fresh.entry, { goal }),
-    {
-      canonicalPreviousEntry: fresh.entry,
-    },
+    { canonicalPreviousEntry: fresh.entry },
   );
-  const result = writeSessionGoalOperationReceipt(
-    database.db,
-    input.sessionKey,
-    input.expectedSessionId,
-    input.operation,
-    goal,
-  );
-  return { result, replayed: false, sessionEntry, previous: fresh.entry };
+  return { result, sessionEntry, previous: fresh.entry };
 }

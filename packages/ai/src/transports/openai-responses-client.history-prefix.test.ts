@@ -14,7 +14,14 @@ import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { writerState } from "../provider-state.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
-import { createModel, outputMessage } from "./openai-responses-prompt-observer.test-support.js";
+import { PersistentResponsesTurn } from "./openai-responses-continuation.js";
+import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
+import {
+  createModel,
+  outputMessage,
+  requestBody,
+  sseResponse,
+} from "./openai-responses-prompt-observer.test-support.js";
 import { createOpenAIResponsesAssistantOutput } from "./openai-responses-replay-messages-internal.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
 import {
@@ -40,6 +47,80 @@ function thinking(id: string, encrypted_content: string | null | undefined) {
   const signature = { id, type: "reasoning", summary: [], content: [], encrypted_content };
   return { type: "thinking", thinking: "", thinkingSignature: JSON.stringify(signature) };
 }
+
+it("replays Persistent timing around encrypted reasoning after hosted search and transcript reopen", async () => {
+  const sessionId = "persistent-timing-history";
+  const astra = { ...model, id: "gpt-6.3-astra", reasoning: true };
+  const deadline = {
+    type: "reasoning_deadline",
+    id: "rd_1",
+    deadline: "2026-12-12T12:00:00Z",
+    reason: "activated",
+  };
+  const reminder = {
+    type: "current_time_reminder",
+    id: "ctr_1",
+    current_time: "2026-12-11T12:00:00Z",
+  };
+  const clock = [
+    { type: "clock_call", id: "cc_1", call_id: "time" },
+    { type: "clock_call_output", id: "cco_1", call_id: "time", output: "2026-12-11T12:00:01Z" },
+  ];
+  const search = { type: "web_search_call", id: "ws_1", status: "completed" };
+  const reasoning = reasoningItem("rs_1", "encrypted_1");
+  const answer = outputMessage("First answer.", "msg_1");
+  const host = getAiTransportHost();
+  const requests: Record<string, unknown>[] = [];
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async (_, init) => {
+      requests.push(await requestBody(init));
+      const output =
+        requests.length === 1
+          ? [deadline, search, reminder, reasoning, ...clock, answer]
+          : [outputMessage("Second answer.", "msg_2")];
+      return sseResponse([
+        ...output.map((item, index) => outputItem("done", item, index)),
+        completedResponse(`resp_${requests.length}`, output),
+      ]);
+    },
+  });
+  try {
+    const send = async (messages: Context["messages"]) => {
+      const stream = createOpenAIResponsesTransportStreamFn();
+      const options = {
+        apiKey: "synthetic-history-key",
+        sessionId,
+        ...writerState(sessionId),
+        transport: "sse",
+        persistentReasoning: new PersistentResponsesTurn(),
+      } satisfies OpenAIResponsesOptions;
+      return (await stream(astra, { messages }, options)).result();
+    };
+    const first = userMessage("First question.", 1);
+    const assistant = await send([first]);
+    expect(assistant.stopReason).toBe("stop");
+    cleanupSessionResources(sessionId);
+    const saved = JSON.stringify(sanitizeTranscriptMessage(assistant));
+    const next = await send([first, JSON.parse(saved), userMessage("Follow-up.", 2)]);
+    expect(next.errorMessage).toBeUndefined();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.previous_response_id).toBeUndefined();
+    const { id: _id, ...wireReasoning } = reasoning;
+    expect(requests[1]?.input).toEqual([
+      expect.objectContaining({ role: "user" }),
+      deadline,
+      reminder,
+      wireReasoning,
+      ...clock,
+      expect.objectContaining({ role: "assistant", content: answer.content }),
+      expect.objectContaining({ role: "user" }),
+    ]);
+  } finally {
+    configureAiTransportHost(host);
+    cleanupSessionResources(sessionId);
+  }
+});
 
 it("preserves terminal reasoning bytes from warm continuation through cold transcript replay", async () => {
   const sessionId = "reasoning-container-prefix";

@@ -198,6 +198,51 @@ describe("secrets audit", () => {
     await fs.rm(fixture.rootDir, { recursive: true, force: true });
   });
 
+  it.each([
+    { name: "inline SSH material", value: "synthetic-ssh-material", plaintext: true },
+    { name: "SSH SecretRefs", value: ENV_REF, plaintext: false },
+  ])(
+    "audits $name at both scopes without treating file paths as secrets",
+    async ({ value, plaintext }) => {
+      const sandbox = {
+        backend: "ssh",
+        ssh: {
+          target: "user@host.invalid:22",
+          identityData: value,
+          certificateData: value,
+          knownHostsData: value,
+          identityFile: "/synthetic/id_ed25519",
+          certificateFile: "/synthetic/id_ed25519-cert.pub",
+          knownHostsFile: "/synthetic/known_hosts",
+        },
+      };
+      await writeConfig({
+        agents: { defaults: { sandbox }, entries: { worker: { sandbox } } },
+      });
+
+      const report = await audit();
+      expect(report.summary.plaintextCount).toBe(plaintext ? 6 : 0);
+      expect(report.summary.unresolvedRefCount).toBe(0);
+      expect(
+        report.findings
+          .toSorted((left, right) => left.jsonPath.localeCompare(right.jsonPath))
+          .map(({ code, jsonPath }) => [code, jsonPath]),
+      ).toEqual(
+        plaintext
+          ? [
+              ["PLAINTEXT_FOUND", "agents.defaults.sandbox.ssh.certificateData"],
+              ["PLAINTEXT_FOUND", "agents.defaults.sandbox.ssh.identityData"],
+              ["PLAINTEXT_FOUND", "agents.defaults.sandbox.ssh.knownHostsData"],
+              ["PLAINTEXT_FOUND", "agents.entries.worker.sandbox.ssh.certificateData"],
+              ["PLAINTEXT_FOUND", "agents.entries.worker.sandbox.ssh.identityData"],
+              ["PLAINTEXT_FOUND", "agents.entries.worker.sandbox.ssh.knownHostsData"],
+            ]
+          : [],
+      );
+      expect(JSON.stringify(report)).not.toContain("synthetic-ssh-material");
+    },
+  );
+
   it("keeps malformed file provider contents out of audit findings", async () => {
     const filePath = path.join(fixture.rootDir, "secrets.json");
     await fs.writeFile(filePath, '{"openai": Plainsyntheticpw4471}', { mode: 0o600 });

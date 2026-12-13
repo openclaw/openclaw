@@ -37,6 +37,7 @@ import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../tool-outcome-instructions.js";
 import { acceptCompactionSuccessor } from "./compaction-successor.js";
 import type { PreparedEmbeddedRunInput } from "./run/execution-context.js";
 import { claimAgentSessionWriter } from "./run/session-bootstrap.js";
@@ -49,7 +50,7 @@ const assertActive = () => {};
 
 const CONTINUE_FROM_TRANSCRIPT_PROMPT =
   "Continue the current task from the existing transcript, preserving completed work and the user's constraints. Use recorded tool results to determine what completed. Before retrying an action with an unknown outcome, inspect its state. If the recorded results already satisfy the remaining request, report them without additional tool calls. Do not restart the task or repeat completed actions.";
-const CONTINUE_AFTER_TOOL_FAILURE_PROMPT = `${CONTINUE_FROM_TRANSCRIPT_PROMPT} If a tool failed, say so; never claim completion or success.`;
+const CONTINUE_AFTER_TOOL_FAILURE_PROMPT = `${CONTINUE_FROM_TRANSCRIPT_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`;
 
 const BASE_RUN_PARAMS = {
   admittedRunContext: createTestAdmittedRunContext("run-1"),
@@ -147,8 +148,17 @@ async function recordedState(overrides: Partial<UserTurnTranscriptRecorder> = {}
   );
 }
 
-function expectInternalPrompt(state: PromptState, override: string) {
-  expect(state.activePrompt).toEqual({ override, persisted: true, internal: true });
+function expectInternalPrompt(
+  state: PromptState,
+  override: string,
+  includeToolFailureInstruction?: true,
+) {
+  expect(state.activePrompt).toEqual({
+    override,
+    persisted: true,
+    internal: true,
+    ...(includeToolFailureInstruction ? { includeToolFailureInstruction } : {}),
+  });
   expect(state.suppressNextUserMessagePersistence).toBe(true);
 }
 
@@ -510,12 +520,28 @@ describe("embedded run session prompt state", () => {
     }
   });
 
+  it("keeps failed-tool guidance and clears the pending repetition hint on compaction", async () => {
+    await using state = await createState();
+    state.continueFromCurrentTranscript({
+      unsettledTail: true,
+      includeToolFailureInstruction: true,
+      afterRepetition: true,
+    });
+    expect(state.activePrompt.override).toBe(CONTINUE_AFTER_TOOL_FAILURE_PROMPT);
+    expect(state.activePrompt.afterRepetition).toBe(true);
+    state.continueFromCurrentTranscript({ unsettledTail: true, afterRepetition: true });
+    state.activateCompactionContinuation("Continue after compaction.");
+    expect(state.activePrompt.afterRepetition).toBeUndefined();
+  });
+
   it("adds failed-tool guidance to current-transcript continuation", async () => {
     await using state = await createState();
 
     state.continueFromCurrentTranscript({ includeToolFailureInstruction: true });
 
-    expectInternalPrompt(state, CONTINUE_AFTER_TOOL_FAILURE_PROMPT);
+    await state.prepareCompactedTranscriptRetry(() => {});
+    state.continueFromCurrentTranscript();
+    expectInternalPrompt(state, CONTINUE_AFTER_TOOL_FAILURE_PROMPT, true);
   });
 
   it.each([
@@ -555,6 +581,12 @@ describe("embedded run session prompt state", () => {
     ["replays a persisted keyed turn in place", "handoff:user", false, true],
     ["continues an unkeyed turn by internal prompt", undefined, false, false],
     ["continues a turn whose tail holds partial output", "handoff:user", true, false],
+    [
+      "retains failed-tool guidance on a keyed turn",
+      "handoff:user",
+      false,
+      "with_tool_failure_instruction",
+    ],
   ] as const)(
     "starts a fallback candidate in continuation mode after a settled handoff: %s",
     async (_case, key, unsettledTail, replays) => {
@@ -563,6 +595,7 @@ describe("embedded run session prompt state", () => {
       // The handing-off candidate records the fact on the run's live context.
       expectDefined(getAgentRunContext(runId), "run context").transcriptContinuation = {
         unsettledTail,
+        includeToolFailureInstruction: replays === "with_tool_failure_instruction",
       };
       try {
         const message = { ...makeUserMessage(), ...(key ? { idempotencyKey: key } : {}) };
@@ -578,7 +611,10 @@ describe("embedded run session prompt state", () => {
                 override: undefined,
                 persisted: true,
                 internal: false,
-                replayCurrentTranscript: true,
+                replayCurrentTranscript: replays,
+                ...(replays === "with_tool_failure_instruction"
+                  ? { includeToolFailureInstruction: true }
+                  : {}),
               }
             : { override: CONTINUE_FROM_TRANSCRIPT_PROMPT, persisted: true, internal: true },
         );

@@ -80,6 +80,15 @@ function resolveManualCompactContextModelId(params: { provider: string; model: s
   return model;
 }
 
+function isPendingCompaction(details: unknown): boolean {
+  return (
+    typeof details === "object" &&
+    details !== null &&
+    "pending" in details &&
+    details.pending === true
+  );
+}
+
 export async function handleCompactCommand(
   params: Parameters<CommandHandler>[0],
   _allowTextCommands: boolean,
@@ -397,8 +406,11 @@ export async function handleCompactCommand(
 
         const tokensAfterCompaction = result.result?.tokensAfter;
         const didCompact = result.ok && result.compacted;
-        let compactLabel =
-          result.ok || isBenignCompactionSkipResult(result)
+        const pending =
+          result.ok && !result.compacted && isPendingCompaction(result.result?.details);
+        let compactLabel = pending
+          ? "Compaction sent"
+          : result.ok || isBenignCompactionSkipResult(result)
             ? "Compaction skipped"
             : "Compaction failed";
         if (didCompact) {
@@ -430,7 +442,8 @@ export async function handleCompactCommand(
         }
         const totalTokens = didCompact
           ? tokensAfterCompaction
-          : runtime.resolveFreshSessionTotalTokens(targetSessionEntry);
+          : (pending && result.result?.tokensBefore) ||
+            runtime.resolveFreshSessionTotalTokens(targetSessionEntry);
         const contextSummary = runtime.formatContextUsageShort(
           totalTokens !== undefined && totalTokens > 0 ? totalTokens : null,
           contextTokenBudget ?? null,
