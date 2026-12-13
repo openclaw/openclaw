@@ -330,6 +330,18 @@ function matchInstructionSource(
   return sources.includes(instructionPathKey(override)) ? "overridden" : "unlisted";
 }
 
+function matchesFinalInstruction(recorded: string, content: string) {
+  if (!recorded.endsWith(`\n\n${content}`)) {
+    return false;
+  }
+  for (let i = content.indexOf("\n\n"); i >= 0; i = content.indexOf("\n\n", i + 1)) {
+    if (content.startsWith(content.slice(i + 2))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function buildCodexBootstrapInjectionStats(
   params: Parameters<typeof buildCodexSystemPromptReport>[0],
 ): CodexSystemPromptReport["injectedWorkspaceFiles"] {
@@ -375,7 +387,8 @@ function buildCodexBootstrapInjectionStats(
         content &&
         (source === "earlier"
           ? recorded.startsWith(complete) || recorded.includes(`\n\n${complete}`)
-          : recorded === complete || (source !== null && recorded.endsWith(`\n\n${complete}`)));
+          : (recorded === content && (params.instructionSources?.length ?? 0) <= 1) ||
+            (source !== null && matchesFinalInstruction(recorded, content)));
       if (overridden || nativeText === null || confirmed) {
         const entry: CodexSystemPromptReport["injectedWorkspaceFiles"][number] = {
           name: displayName,

@@ -515,7 +515,7 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
       return `- ${label}: Codex used AGENTS.override.md instead`;
     }
     if (f.injectionStatus === "native_unverified") {
-      return `- ${label}: ⚠ OpenClaw couldn’t confirm how much of this file Codex loaded.`;
+      return `- ${label}: ⚠ OpenClaw couldn’t confirm how much of this file Codex loaded. If instructions seem missing, check the file in your project folder.`;
     }
     const status = f.missing ? "MISSING" : f.truncated ? "TRUNCATED" : "OK";
     const raw = f.missing ? "0" : formatCharsAndTokens(f.rawChars);

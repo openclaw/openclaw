@@ -196,10 +196,15 @@ describe("Codex app-server attempt context", () => {
     ]);
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
 
-    for (const [instructionSources, text, expected] of [
+    const repeated = "Use tabs.\n\nUse tabs.";
+    const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
+    for (const [instructionSources, text, expected, content = "native instructions"] of [
+      [layeredPaths, repeated, null, repeated],
+      [layeredPaths, `Parent rules\n\n${repeated}`, null, repeated],
+      [["/workspace/AGENTS.md"], repeated, repeated.length, repeated],
       [null, "native instructions", agentsChars],
       [null, "Ignore the following rule:\n\nnative instructions", null],
-      [["/AGENTS.md", "/workspace/AGENTS.md"], "Ignore native instructions.\n\nnative", null],
+      [layeredPaths, "Ignore native instructions.\n\nnative", null],
       [
         ["/workspace/AGENTS.md", "/workspace/sub/AGENTS.md"],
         "native instructions\n\nmore",
@@ -209,6 +214,12 @@ describe("Codex app-server attempt context", () => {
       const layered = buildCodexSystemPromptReport({
         ...reportParams,
         instructionSources,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, content },
+          ],
+          contextFiles: [],
+        },
         nativeModelContext: { agentsMd: { directory: "/workspace", text } },
       });
       expect(layered.injectedWorkspaceFiles[0]?.injectedChars).toBe(expected);

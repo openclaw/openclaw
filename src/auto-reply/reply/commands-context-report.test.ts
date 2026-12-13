@@ -423,7 +423,7 @@ describe("buildContextReply", () => {
 
     expect(result.text).toContain("(Project Context 500 chars (~125 tok); estimated 400 chars");
     expect(result.text).toContain(
-      "- AGENTS.md: ⚠ OpenClaw couldn’t confirm how much of this file Codex loaded.",
+      "- AGENTS.md: ⚠ OpenClaw couldn’t confirm how much of this file Codex loaded. If instructions seem missing, check the file in your project folder.",
     );
     expect(result.text).not.toContain("Bootstrap context is over configured limits");
     expect(result.text).not.toContain("agents.entries.*.bootstrapMaxChars");

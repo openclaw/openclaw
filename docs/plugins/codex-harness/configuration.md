@@ -134,10 +134,10 @@ This byte budget is separate from the character-based workspace bootstrap
 limits configured through `agents.defaults.bootstrapMaxChars` and
 `agents.defaults.bootstrapTotalMaxChars`.
 
-If Codex used `AGENTS.override.md` instead of `AGENTS.md` in the same directory,
-`/context list` and `/context detail` say so. A source path alone cannot tell
-how much of a file Codex loaded. The report leaves that amount unverified
-unless it can confirm the contents.
+When OpenClaw can confirm that Codex used `AGENTS.override.md` instead of
+`AGENTS.md` in the same directory, `/context list` and `/context detail` say so.
+A source path alone cannot tell how much of a file Codex loaded. The report
+leaves that amount unverified unless it can confirm the contents.
 
 ### Compaction
 
