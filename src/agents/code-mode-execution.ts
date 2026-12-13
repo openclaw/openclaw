@@ -54,7 +54,6 @@ import {
   resumingRunIds,
   takeSettledBridgeRequests,
   storeSuspendedRun,
-  telemetry,
   type PendingBridgeState,
   type CodeModeBridgeDispatchState,
   type CodeModeRunOwner,
@@ -184,7 +183,6 @@ export async function runCodeModeExec(params: {
         code,
         failurePhase,
         bridgeDispatchStarted: bridgeDispatch.started,
-        telemetry: telemetry(runtime),
       },
       { error: signal.aborted ? "code mode execution aborted" : codeModeFailureMessage(error) },
       runtime.hasNetworkContent(),
@@ -237,7 +235,7 @@ function takeToolTurnHandoffResult(
   // Bind accepted evidence when its receipt is delivered, not only when it is minted.
   handoff.toolCallId = params.toolCallId;
   return params.output.takeResult(
-    { status: "completed" as const, telemetry: telemetry(params.runtime) },
+    { status: "completed" as const },
     { value: captureCodeModeValue(handoff.receipt, params.config.maxOutputBytes) },
     params.runtime.hasNetworkContent(),
   );
@@ -606,7 +604,6 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
           bridgeDispatchStarted: params.bridgeDispatch.started,
         }
       : { status: result.status }),
-    telemetry: telemetry(params.runtime),
     ...(storeWarning ? { warnings: [storeWarning] } : {}),
   };
   const networkContent = params.runtime.hasNetworkContent();
@@ -636,7 +633,7 @@ export async function runWait(params: {
   if (retainedHandoff) {
     await state.owner.close();
     return state.output.takeResult(
-      { status: "completed" as const, telemetry: telemetry(state.runtime) },
+      { status: "completed" as const },
       { value: captureCodeModeValue(retainedHandoff.receipt, state.config.maxOutputBytes) },
       state.runtime.hasNetworkContent(),
     );
@@ -760,7 +757,6 @@ export async function runWait(params: {
         code,
         failurePhase,
         bridgeDispatchStarted: state.bridgeDispatch.started,
-        telemetry: telemetry(state.runtime),
       },
       { error: aborted ? "code mode execution aborted" : codeModeFailureMessage(error) },
       state.runtime.hasNetworkContent(),

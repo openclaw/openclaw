@@ -184,8 +184,6 @@ async function runWithModelFallbackInternal<T>(
   const cooldownProbeUsedProviders = new Set<string>();
   const tlsFailedProviders = new Set<string>();
   const notifyFallbackStep: ModelFallbackStepHandler = async (step) => {
-    // Observations cannot replace candidate outcomes or stop a usable fallback.
-    // Policy-bearing callbacks such as onError retain their own failure semantics.
     try {
       await params.onFallbackStep?.(step);
     } catch {
@@ -212,8 +210,6 @@ async function runWithModelFallbackInternal<T>(
         await notifyFallbackStep(fallbackStep);
       }
     }
-    // Emit only real candidate-to-candidate transitions. Terminal candidates
-    // have no destination; cooldown suspension has its own diagnostic path.
     if (params.sessionId && failedAttempt.nextCandidate) {
       const described = describeFailoverError(failedAttempt.error);
       emitFailoverEvent({
@@ -333,7 +329,6 @@ async function runWithModelFallbackInternal<T>(
         cfg: params.cfg,
         forModel: candidate.model,
       });
-      // Normal auth selection owns remaining profiles and declared direct credentials.
       quotaRequiresAuthPreparation = quota?.requiresAuthPreparation === true;
       if (!candidateHarnessAuth.skipsProviderAuthCooldown) {
         candidateAuthProfileIds = profileIds;
@@ -345,7 +340,6 @@ async function runWithModelFallbackInternal<T>(
       profileIds: candidateAuthProfileIds,
     });
 
-    // Suppress repeated auth failures for fallbacks; explicit primaries still report their error.
     if (!isPrimary && params.sessionId) {
       const skipped = isFallbackCandidateSkipped({
         sessionId: params.sessionId,
@@ -421,8 +415,6 @@ async function runWithModelFallbackInternal<T>(
               : undefined;
           pushSkippedAttempt(decision.reason, { error, authMode, ...rateLimitReset });
 
-          // Only record terminal session suspension when no remaining candidate
-          // can serve the turn. Provider cooldown state prevents repeat probes.
           if (decision.type === "suspend_session" && params.sessionId) {
             const terminalCooldown =
               !hasRemainingCandidate && !isAgentHarnessPreflightError(lastError);
@@ -460,7 +452,6 @@ async function runWithModelFallbackInternal<T>(
           markProbeAttempt(now, probeThrottleKey);
         }
         if (shouldAllowCooldownProbeForReason(decision.reason)) {
-          // Same-provider siblings share one transient cooldown probe per run.
           const isTransientCooldownReason = shouldUseTransientCooldownProbeSlot(decision.reason);
           if (isTransientCooldownReason && cooldownProbeUsedProviders.has(candidate.provider)) {
             const error = `Provider ${candidate.provider} is in cooldown (check already attempted this run)`;
@@ -508,7 +499,6 @@ async function runWithModelFallbackInternal<T>(
           fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,
         },
       },
-      // Keep the lane available while the outer loop still has another candidate.
       deferSessionSuspension: hasRemainingCandidate,
       onDeferredSessionSuspension: (suspension) => {
         deferredSuspension.pending = suspension;
@@ -561,7 +551,6 @@ async function runWithModelFallbackInternal<T>(
       }
       lastError = err;
       await recordFailure(err, nextEligibleCandidate);
-      // The selected candidate still enters its canonical admission path.
       i = nextEligibleIndex - 1;
       continue;
     }
@@ -574,10 +563,8 @@ async function runWithModelFallbackInternal<T>(
     ) {
       exhaustionResult = attemptRun.exhaustionResult;
     }
-    // Local coordination failures must not consume provider fallbacks.
     const failoverContext = { ...candidateRef, ...runAttribution };
     if (err instanceof TranscriptContinuationUnsupportedError) {
-      // This runtime declined before replay. Other runtimes can still resume the turn.
       transcriptRejection ??= { ...candidateRef, error: err };
       pushSkippedAttempt("route_unavailable", { error: err.message });
       await observeCandidateDecision("skip_candidate", {
@@ -615,10 +602,8 @@ async function runWithModelFallbackInternal<T>(
           })
         : err);
 
-    // Jump to later live selections; stale targets remain classified failures.
     if (err instanceof LiveSessionModelSwitchError) {
       selectionChanged = true;
-      // The outer owner must apply runtime or auth-pin changes before selecting another model.
       if (
         hasDifferentLiveSessionRuntimeSelection({
           error: err,
@@ -660,7 +645,6 @@ async function runWithModelFallbackInternal<T>(
       throw err;
     }
 
-    // Cache non-primary auth failures for the next turn.
     if (
       isKnownFailover &&
       !isPrimary &&
@@ -670,8 +654,6 @@ async function runWithModelFallbackInternal<T>(
       markFallbackCandidateSkipped({
         sessionId: params.sessionId,
         ...candidateRef,
-        // The inner runner records the profile that actually failed. Prefer
-        // that fact because automatic routing can advance before the next turn.
         authScope: normalized.profileId?.trim() || candidateAuthScope,
         reason: normalized.reason,
       });
@@ -691,7 +673,6 @@ async function runWithModelFallbackInternal<T>(
       currentIndex: i,
       excludedProviders: tlsFailedProviders,
     });
-    // The attempt keeps its raw diagnostic (often just HTTP 500), not the assistant's error body.
     if (
       isPrimary &&
       normalized instanceof FailoverError &&

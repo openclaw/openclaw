@@ -200,6 +200,11 @@ For traces, logs, OTLP push, and OpenTelemetry GenAI semantic attributes, see [O
 | `openclaw_heap_space_bytes`                               | gauge     | `space`, `stat`                                                                           |
 | `openclaw_worker_count`                                   | gauge     | none (aggregate), `script`                                                                |
 | `openclaw_worker_queue_depth`                             | gauge     | `kind`                                                                                    |
+| `openclaw_worker_pool_admitted_tasks`                     | gauge     | `kind`                                                                                    |
+| `openclaw_worker_pool_admitted_input_bytes`               | gauge     | `kind`                                                                                    |
+| `openclaw_session_actor_replica_entries`                  | gauge     | none                                                                                      |
+| `openclaw_session_actor_replica_estimated_bytes`          | gauge     | none                                                                                      |
+| `openclaw_sqlite_cached_statements`                       | gauge     | none                                                                                      |
 | `openclaw_worker_queue_wait_seconds`                      | histogram | `kind`, `request_class`                                                                   |
 | `openclaw_worker_request_seconds`                         | histogram | `kind`, `request_class`                                                                   |
 | `openclaw_sqlite_reader_operations_total`                 | counter   | `reader_operation`                                                                        |
@@ -1069,6 +1074,35 @@ sum by (request_class, phase) (rate(openclaw_worker_request_phase_seconds_sum[5m
 sum by (request_class) (rate(openclaw_worker_request_seconds_count{kind="stateRead"}[5m]))
 ```
 
+### Turn object retention
+
+The Gateway tracks selected turn allocations by object kind and fixed harness,
+trigger, and outcome labels. The Prometheus exporter reads these process-local
+gauges on scrape. The census starts with the Gateway and uses no separate
+configuration.
+
+| Gauge                                | Meaning                                                      |
+| ------------------------------------ | ------------------------------------------------------------ |
+| `openclaw_turn_objects_created`      | Objects registered in the process.                           |
+| `openclaw_turn_objects_finalized`    | Registered objects reported collected by V8.                 |
+| `openclaw_turn_objects_live`         | Created minus finalized.                                     |
+| `openclaw_turn_objects_live_settled` | Live objects more than ten minutes past observed settlement. |
+
+The `kind` values cover attempt contexts, session managers, prepared tool sets,
+model runtime generations, turn async stores, Codex host capability snapshots,
+decoded session patch entries, subagent run records, and reply operations.
+`harness` is one of `embedded`, `codex`, `cli`, or `acp`. `trigger` is one of
+`chat`, `subagent`, `announce`, `cron`, `heartbeat`, or `other`. `outcome` is
+one of `ok`, `error`, or `aborted`. Unknown harnesses and outcomes omit the
+corresponding label. In-flight counts can move to a classified series when the
+run settles.
+
+The JavaScript runtime delivers finalization asynchronously during normal
+garbage collection. Interpret a growing settled count over multiple collections.
+A shared model generation ages from its retirement, and the subagent
+registry may deliberately retain compact terminal records. The Gateway logs
+series with more than 50 aged objects on its 30-minute census check.
+
 ### Memory and process churn
 
 #### Heap headroom and a sustained-pressure alert
@@ -1138,6 +1172,27 @@ Grafana installation is a separate operator action.
 whole process. The unprefixed heap and native-buffer values cover the main
 isolate; `array_buffers` is included in `external`, so do not add them together.
 These values do not account for every native allocation or allocator arena.
+
+Compare the following main-isolate gauges with
+`openclaw_heap_old_generation_after_gc_bytes{thread="main"}`. They use the same
+memory heartbeat and read existing owner state without querying SQLite, walking
+the heap, or serializing payloads at scrape time:
+
+- `openclaw_worker_pool_admitted_tasks` and
+  `openclaw_worker_pool_admitted_input_bytes` sum the admission charges for live
+  pools by bounded worker request `kind`. They cover queued, preparing, and
+  running work while its admission charge is held, excluding point reads that
+  bypass admission caps. Bytes are caller-supplied charges, not the native
+  MessagePort queue size, actual transfer bytes, or unmeasured input. A kind
+  disappears when its last pool closes or is collected; an idle live pool emits zero.
+- `openclaw_session_actor_replica_entries` and
+  `openclaw_session_actor_replica_estimated_bytes` report the session actor
+  cache's existing resident-entry and byte-budget accounting. Entries include
+  cells holding session snapshots, entry facts, or transcript data; empty handle
+  cells do not count. This is a cache estimate, not retained heap size.
+- `openclaw_sqlite_cached_statements` counts prepared statements held by
+  main-isolate Kysely SQLite caches. It excludes statements prepared outside
+  those caches, temporarily leased uncached statements, and worker isolates.
 
 Worker totals sum completed native heap samples from live Workers created after
 the resource registry starts. On Node, this includes direct plugin Workers;

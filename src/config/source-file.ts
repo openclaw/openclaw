@@ -80,7 +80,6 @@ export function createConfigFileAdapter(opts: {
   const retire = (source: Watcher) => {
     const closing = source.close();
     retiring.add(closing);
-    // Failed physical retirement remains visible to stop() and prevents recovery.
     void closing.then(
       () => retiring.delete(closing),
       () => {},
@@ -106,8 +105,6 @@ export function createConfigFileAdapter(opts: {
       if (source.events.has(directory)) {
         continue;
       }
-      // Transport stays beside each file; the wider pinned Root only supplies
-      // guarded reconciliation and detects replaced directories and aliases.
       source.events.set(
         directory,
         observeOwnedDirectory(
@@ -235,7 +232,6 @@ export function createConfigFileAdapter(opts: {
           signal: next.lifetime.signal,
           onInvalidate: (hint) =>
             runWithMainThreadTask("fs-watch:config", () => {
-              // Each new baseline has its own read-gap check below.
               if (!source.ready && hint.reason === "reconcile" && !hint.changes?.length) {
                 return;
               }
@@ -354,7 +350,6 @@ export function createConfigFileAdapter(opts: {
         opts.log.error(`config watcher close failed; hot-reload disabled: ${String(failure)}`);
       })
       .then(() => {
-        // Recovery notifies from its initial scan; terminal failure gets one final read.
         if (!stopped && status === "disabled") {
           opts.onChange();
         }

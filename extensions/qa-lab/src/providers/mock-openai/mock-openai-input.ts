@@ -778,3 +778,10 @@ export function parseToolOutputJson(toolOutput: string): Record<string, unknown>
     return null;
   }
 }
+
+export function parseCodeModeOutput(toolOutput: string): Record<string, unknown> {
+  const json = parseToolOutputJson(toolOutput);
+  return typeof json?.status === "string"
+    ? json
+    : { status: "completed", value: json ?? toolOutput };
+}

@@ -87,6 +87,7 @@ export type EmbeddedAgentSubscribeContext = {
     options: { final: boolean; append?: string },
   ) => string | null;
   getPartialReplySourceText: () => string;
+  getPartialReplySourceAppend: () => string | undefined;
   resetPartialReplyDirectives: () => void;
   resetAssistantMessageState: (nextAssistantTextBaseline: number) => void;
   resetForCompactionRetry: () => void;

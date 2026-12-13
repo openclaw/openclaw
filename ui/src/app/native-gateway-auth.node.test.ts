@@ -442,11 +442,18 @@ describe("native authenticated Control UI", () => {
       expect(gateway!.snapshot.lastError).toBe(expected);
     } else if (scenario.kind === "target") {
       expect(bridge.postMessage).not.toHaveBeenCalled();
-      expect(gateway!.snapshot.lastError).toContain("different Gateway");
+      expect(gateway!.snapshot.lastError).toBe(
+        "This window was opened for a different Gateway address. Select the Gateway in the app.",
+      );
     } else {
       expect(gateway!.snapshot.lastError).toBeTruthy();
       await vi.advanceTimersByTimeAsync(30_000);
       expect(wsInstances).toHaveLength(1);
+      if (scenario.kind === "unavailable" && scenario.failure === "missing bridge") {
+        expect(gateway!.snapshot.lastError).toBe(
+          "This window can’t get Gateway authorization from the app. Reopen it in the app.",
+        );
+      }
       if (scenario.kind === "challenge") {
         expect(bridge.postMessage).not.toHaveBeenCalled();
         expect(gateway!.snapshot.lastError).toBe(
@@ -488,13 +495,16 @@ describe("native authenticated Control UI", () => {
       );
       const first = connect();
       if (failure.startsWith("silent bridge")) {
+        await vi.waitFor(() => expect(bridge.postMessage).toHaveBeenCalledOnce());
         // Stop at the authorization deadline, before the local close's retry fires.
         await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS / 2);
       }
       await expectRejected(first);
       expect(gateway!.snapshot.lastError).toBeTruthy();
       if (failure.startsWith("silent bridge")) {
-        expect(gateway!.snapshot.lastError).toContain("did not authorize");
+        expect(gateway!.snapshot.lastError).toBe(
+          "The app didn’t authorize this window in time. If it keeps happening, reconnect in the app.",
+        );
       }
       if (failure === "silent bridge stopped") {
         expect(wsInstances).toHaveLength(1);

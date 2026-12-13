@@ -6,6 +6,7 @@ import {
 } from "../../../context-engine/host-compat.js";
 import { resolveContextEngineOwnerPluginId } from "../../../context-engine/registry.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
+import { registerTurnObject } from "../../../infra/turn-object-census.js";
 import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { runWithAsyncWorkResources } from "../../../shared/async-work-resources.js";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
@@ -312,6 +313,7 @@ async function runEmbeddedAttemptOwned(
         codeModeSkills,
         installedSkills,
         reviewTranscript: sessionResources.reviewTranscript,
+        getCurrentUserMessages: sessionResources.getCurrentUserMessages,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
       }),
     );
@@ -329,6 +331,7 @@ async function runEmbeddedAttemptOwned(
     if (
       flush &&
       (toolSearchControlsEnabledForRun ||
+        codeModeControlsEnabledForRun ||
         toolsRaw.every((tool) => flush.memoryFlushPin.tools.some((pin) => pin.name === tool.name)))
     ) {
       params = { ...params, ...flush };
@@ -365,6 +368,7 @@ async function runEmbeddedAttemptOwned(
         }),
       ),
     );
+    registerTurnObject("prepared_tools", preparedBundleTools.tools);
     bundleRuntimes.bundleMcpRuntime = preparedBundleTools.bundleMcpRuntime;
     bundleRuntimes.bundleLspRuntime = preparedBundleTools.bundleLspRuntime;
     const { clientTools, uncompactedEffectiveTools } = preparedBundleTools;
@@ -400,12 +404,12 @@ async function runEmbeddedAttemptOwned(
       getUsageRanking: () =>
         | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
         | undefined,
-      supportsTurnInstructionReferences: boolean | undefined,
+      readTurnInstructionReferenceSupport: () => Promise<boolean | undefined>,
     ) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
           getUsageRanking,
-          supportsTurnInstructionReferences,
+          readTurnInstructionReferenceSupport,
           activeContextEngine,
           attempt: params,
           setup,

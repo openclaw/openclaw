@@ -303,7 +303,10 @@ suite.define(() => {
       });
       await pane
         .locator(".chat-error")
-        .getByText("Couldn’t change permissions", { exact: false })
+        .getByText(
+          "Couldn’t confirm the permissions change. Check the selection before trying again.",
+          { exact: false },
+        )
         .waitFor();
       await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("");
       await expect.poll(() => trigger.isEnabled()).toBe(true);

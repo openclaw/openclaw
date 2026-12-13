@@ -1,6 +1,5 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { CONTROL_UI_OPERATOR_ROLE } from "../api/gateway-connect-plan.ts";
-import { retireStoredGoalOperations } from "../lib/chat/goal-operation-storage.ts";
 import {
   clearDeviceAuthToken,
   loadDeviceAuthToken,
@@ -56,7 +55,6 @@ export function createDeviceCredentialMethods(host: {
       // rewrites that entry — without this explicit clear a reload would
       // restore the old sign-in the operator just confirmed forgetting.
       persistSessionToken(gatewayUrl, "");
-      retireStoredGoalOperations(gatewayUrl);
       retirePluginRecoveryStorage(gatewayUrl);
       // A stopped gateway stays on the login gate; the cleared credential
       // simply won't be offered on the next explicit connect.

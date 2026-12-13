@@ -410,6 +410,12 @@ export function hasActiveGatewayStateOwner(databasePath: string): boolean {
   );
 }
 
+function readRegisteredOwnerId(owner: ProcessOwner): string | undefined {
+  return owner.accepting && owners.get(owner.key) === owner && !owner.lost.signal.aborted
+    ? owner.payload.ownerId
+    : undefined;
+}
+
 /** Capture registered process custody; a PID or copied lock payload grants no authority. */
 export function captureGatewayStateOwner(databasePath: string) {
   const identity = resolveStateOwnerIdentity(databasePath);
@@ -434,6 +440,8 @@ export function captureGatewayStateOwner(databasePath: string) {
   assertCurrent();
   return {
     ownerId: owner.payload.ownerId,
+    // Project the captured owner, never a successor or an on-disk lock observation.
+    currentOwnerId: () => readRegisteredOwnerId(owner),
     role: owner.payload.role ?? "gateway",
     assertCurrent,
     // Async preparation is for retained native handles bound to this canonical target.
@@ -512,6 +520,7 @@ async function captureAdmittedGatewayStateOwner(admission: StateOwnerAdmission, 
     ownerId: owner.payload.ownerId,
     role: owner.payload.role ?? "gateway",
     signal: owner.lost.signal,
+    currentOwnerId: () => readRegisteredOwnerId(owner),
     processNamespace: owner.payload.processNamespace,
     assertCurrent,
     assertReadAllowed,

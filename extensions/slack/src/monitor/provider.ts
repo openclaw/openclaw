@@ -240,7 +240,6 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
 
   const slackCfg = account.config;
   const slashCommand = resolveSlackSlashCommandConfig(opts.slashCommand ?? slackCfg.slashCommand);
-  const mediaMaxBytes = (opts.mediaMaxMb ?? slackCfg.mediaMaxMb ?? 20) * 1024 * 1024;
   const slackDispatchers = resolveSlackMonitorDispatchers(slackMode);
   const clientOptions = resolveSlackWebClientOptions({}, slackDispatchers.webApi);
   const durableIngress = createSlackDurableIngress({
@@ -439,7 +438,6 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     installationIdentity,
     ...resolveSlackMonitorPolicy(cfg, account.accountId, runtime),
     slashCommand,
-    mediaMaxBytes,
   });
   monitorContextRef.current = ctx;
 

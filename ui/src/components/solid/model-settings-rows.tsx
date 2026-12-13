@@ -3,15 +3,18 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { dedupeByKey } from "../../../../src/shared/dedupe-by-key.js";
 import { formatFastModeValue } from "../../../../src/shared/fast-mode.js";
 import type { FastMode, ModelCatalogEntry } from "../../api/types.ts";
+import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { isChatFastModeProviderSupported } from "../../lib/chat/model-select-state.ts";
 import { thinkingLevelLabel } from "../../lib/chat/thinking-level-label.ts";
-import { t } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createSettingsTargetReveal } from "../../lib/reactive/settings-target-arrival.ts";
 import { DecisionModelPicker, type DecisionModelPickerParams } from "./decision-model-picker.tsx";
 import { Icon } from "./icon.tsx";
 import { ModelPicker, type ModelPickerOption, type ModelPickerParams } from "./model-picker.tsx";
 import { SettingsRow, SettingsSegmented, type SettingIdentifier } from "./settings-ui.tsx";
 import "./model-settings-rows.css";
+
+registerEnglishCatalog(registerSettingsEnglish);
 
 function HelpTitle(params: {
   title: string;

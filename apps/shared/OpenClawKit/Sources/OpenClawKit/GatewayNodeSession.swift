@@ -776,6 +776,45 @@ public actor GatewayNodeSession {
         distinguishPreDispatchRouteChange: Bool = false,
         reportSocketLoss: Bool = false) async throws -> Data
     {
+        try await self.request(
+            ifCurrentRoute: expectedRoute,
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
+        { channel in
+            if let expectedRoute {
+                return try await channel.request(
+                    method: method,
+                    params: params,
+                    timeoutMs: timeoutMs,
+                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration,
+                    reportSocketLoss: reportSocketLoss)
+            }
+            return try await channel.request(method: method, params: params, timeoutMs: timeoutMs)
+        }
+    }
+
+    public func request<Value: Decodable & Sendable>(
+        method: String,
+        params: [String: AnyCodable]?,
+        timeoutMs: Double = 15000,
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
+        as type: Value.Type) async throws -> Value
+    {
+        try await self.request(ifCurrentRoute: expectedRoute) { channel in
+            let data = try await channel.request(
+                method: method,
+                params: params,
+                timeoutMs: timeoutMs,
+                ifCurrentConnectionGeneration: expectedRoute?.socketGeneration,
+                responseFormat: .envelope)
+            return try await GatewayPayloadDecoding.decodeResponse(type, from: data)
+        }
+    }
+
+    private func request<Value: Sendable>(
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?,
+        distinguishPreDispatchRouteChange: Bool = false,
+        perform: @Sendable (GatewayChannelActor) async throws -> Value) async throws -> Value
+    {
         if let expectedRoute, !self.isCurrentRoute(expectedRoute) {
             if distinguishPreDispatchRouteChange {
                 throw GatewayNodeSessionRequestError.routeChangedBeforeDispatch
@@ -789,14 +828,9 @@ public actor GatewayNodeSession {
         }
 
         if let expectedRoute {
-            let result: Result<Data, Error>
+            let result: Result<Value, Error>
             do {
-                result = try await .success(channel.request(
-                    method: method,
-                    params: params,
-                    timeoutMs: timeoutMs,
-                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration,
-                    reportSocketLoss: reportSocketLoss))
+                result = try await .success(perform(channel))
             } catch let loss as GatewayRequestSocketLost {
                 // This is not a response from a retired route. Only report loss
                 // to the opted-in caller when the connection context still owns it.
@@ -813,10 +847,7 @@ public actor GatewayNodeSession {
             }
             return try result.get()
         }
-        return try await channel.request(
-            method: method,
-            params: params,
-            timeoutMs: timeoutMs)
+        return try await perform(channel)
     }
 
     public func subscribeServerEvents(bufferingNewest: Int = 200) -> AsyncStream<EventFrame> {

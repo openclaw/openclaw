@@ -36,8 +36,6 @@ const SCOPE_PREFIX = "worktree-dependencies:";
 const DEPENDENCY_PHASE = "attempt.setup.sandbox.workspace_selection.prepare.reconcile.dependency";
 
 class SandboxDependencyPreparationError extends Error {}
-const MISSING_IDLE_PRIORITY =
-  "Background dependency preparation requires ionice in the sandbox image";
 
 type StartedBuilder = {
   containerName: string;
@@ -46,9 +44,10 @@ type StartedBuilder = {
 };
 
 function dependencyDockerConfig(cfg: SandboxConfig, image: string): SandboxDockerConfig {
-  const storeDir = cfg.docker.env?.PNPM_CONFIG_STORE_DIR ?? cfg.docker.env?.npm_config_store_dir;
+  const { agentBindSource: _agentBindSource, ...docker } = cfg.docker;
+  const storeDir = docker.env?.PNPM_CONFIG_STORE_DIR ?? docker.env?.npm_config_store_dir;
   return resolveSandboxDependencyStore({
-    ...cfg.docker,
+    ...docker,
     image,
     containerPrefix: CONTAINER_PREFIX,
     // Builder state must be writable even with a missing image HOME, and never staged.
@@ -328,7 +327,7 @@ export async function prepareSandboxDependencyTemplate(params: {
             containerId,
             "/bin/sh",
             "-c",
-            `${params.idleIoPriority ? `command -v ionice >/dev/null 2>&1 || { echo '${MISSING_IDLE_PRIORITY}' >&2; exit 127; }; exec ionice -c 3 ` : "exec "}pnpm install ${docker.network === "none" ? "--offline " : ""}--frozen-lockfile --config.optimistic-repeat-install=false --store-dir "$PNPM_CONFIG_STORE_DIR"`,
+            `${params.idleIoPriority ? "if command -v ionice >/dev/null 2>&1; then set -- ionice -c 3; fi; " : ""}exec "$@" pnpm install ${docker.network === "none" ? "--offline " : ""}--frozen-lockfile --config.optimistic-repeat-install=false --store-dir "$PNPM_CONFIG_STORE_DIR"`,
           ],
           {
             allowFailure: true,
@@ -341,14 +340,6 @@ export async function prepareSandboxDependencyTemplate(params: {
       assertCurrent();
       if (installed.code === 0) {
         return { installed: true };
-      }
-      if (
-        params.idleIoPriority &&
-        installed.code === 127 &&
-        installed.stderr.includes(MISSING_IDLE_PRIORITY)
-      ) {
-        // Leave foreground installation available instead of caching a priority-tool failure.
-        throw new SandboxDependencyPreparationError(MISSING_IDLE_PRIORITY);
       }
       // Detect before truncation: pnpm may emit progress after its storage error.
       if (

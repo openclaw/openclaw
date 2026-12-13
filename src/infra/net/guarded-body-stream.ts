@@ -107,7 +107,7 @@ function wrapBodyStream(
             controller.error(failure);
             await finalize();
           };
-          onChunk = (chunk) => {
+          const forwardChunk = (chunk: ReadableStreamReadResult<Uint8Array>) => {
             try {
               if (chunk.done) {
                 controller.close();
@@ -120,6 +120,9 @@ function wrapBodyStream(
               return onError(error);
             }
           };
+          onChunk = task
+            ? (chunk) => runWithMainThreadTask(task, () => forwardChunk(chunk), null)
+            : forwardChunk;
         },
         pull(controller: ReadableStreamDefaultController<Uint8Array>) {
           const signal = params.signal;
@@ -130,10 +133,7 @@ function wrapBodyStream(
           if (finalized) {
             return undefined;
           }
-          return (task ? runWithMainThreadTask(task, () => reader.read()) : reader.read()).then(
-            onChunk,
-            onError,
-          );
+          return reader.read().then(onChunk, onError);
         },
         cancel,
       };

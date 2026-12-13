@@ -37,6 +37,7 @@ export type SettingsSaveIndicatorProps = {
   applying: boolean;
   applyDisabled: boolean;
   presentationRetired: () => Promise<void>;
+  retryBlockedByGateway: boolean;
   onRetry: () => Promise<unknown>;
   onSave: () => Promise<unknown>;
   onReload: () => Promise<unknown>;
@@ -66,12 +67,20 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
   });
   const presentation = createMemo(() => {
     const { retired } = lifetime();
-    const [command, setCommand] = createOptimistic<{ kind: Command; failure?: Failure } | null>(
-      null,
-    );
+    const [command, setCommand] = createOptimistic<Command | null>(null);
+    const [retryFailure, setRetryFailure] = createSignal<Failure>();
     const [saving, setSaving] = createOptimistic(false);
     const needsApply = createMemo(() => props.needsApply);
-    return { retired, command, setCommand, saving, setSaving, needsApply };
+    return {
+      retired,
+      command,
+      setCommand,
+      retryFailure,
+      setRetryFailure,
+      saving,
+      setSaving,
+      needsApply,
+    };
   });
   const [completion, setCompletion] = createSignal<Promise<unknown> | null>(null);
   const outcome = createMemo(async () => {
@@ -84,7 +93,7 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
     view: ReturnType<typeof presentation>,
     pending: Promise<unknown>,
     retired: Promise<void>,
-    command: { kind: Command; failure?: Failure },
+    command: Command,
   ) {
     try {
       if (current(view)) {
@@ -110,10 +119,9 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
       return;
     }
     // Capture before the owner clears its failure while admitting the retry.
-    const presentedCommand = {
-      kind: command,
-      failure: command === "retry" ? failure() : undefined,
-    };
+    if (command === "retry") {
+      view.setRetryFailure(failure());
+    }
     const pending =
       command === "retry"
         ? props.onRetry()
@@ -126,22 +134,27 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
               : props.onApply();
     // Reload publishes its editor lock after draining writes. Keep that read
     // outside the write action so the lock can land before the read finishes.
+    if (command === "reload" || command === "refresh") {
+      void setCompletion(
+        Promise.race([pending, retired]).catch((error: unknown) => {
+          if (current(view)) {
+            throw error;
+          }
+        }),
+      );
+      return;
+    }
+    const presented = Promise.resolve().then(() => present(view, pending, retired, command));
     void setCompletion(
-      command === "reload" || command === "refresh"
-        ? Promise.race([pending, retired]).catch((error: unknown) => {
-            if (current(view)) {
-              throw error;
-            }
-          })
-        : Promise.resolve().then(() => present(view, pending, retired, presentedCommand)),
+      command === "retry" ? presented.finally(() => view.setRetryFailure(undefined)) : presented,
     );
   }
   const saving = () => presentation().saving();
-  const busy = () => saving() || isPending(outcome);
+  const busy = () => retrying() || saving() || isPending(outcome);
   const status = createMemo(() => (props.saving ? "saving" : props.status));
   const state = createMemo(() => {
     const command = presentation().command();
-    if ((saving() && command?.kind === "apply") || props.applying) {
+    if ((saving() && command === "apply") || props.applying) {
       return "applying";
     }
     if (saving() || status() === "saving") {
@@ -164,11 +177,12 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
   });
   // Retry keeps the failure in place until it has an outcome, so the card does not
   // collapse into Saving… and grow back when the same write fails again.
-  const retrying = () => saving() && presentation().command()?.kind === "retry";
+  const retrying = () => presentation().retryFailure() !== undefined;
   const failure = createMemo<Failure | undefined>(
     () => {
-      if (retrying()) {
-        return presentation().command()?.failure;
+      const retained = presentation().retryFailure();
+      if (retained) {
+        return retained;
       }
       const shown = state();
       if (isConfigSaveFailureStatus(shown)) {
@@ -197,7 +211,7 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
       }
     });
   }
-  function FailureCard(card: { failure: Failure; reason: string | null }) {
+  function FailureCard(card: { failure: Failure }) {
     return (
       <div
         class={[
@@ -217,15 +231,32 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
                 ? t("configView.autoSaveDeferred")
                 : t("configView.autoSaveFailed")}
         </span>
-        <Show when={card.reason}>
-          {(reason) => <p class="settings-save-indicator__reason">{reason()}</p>}
-        </Show>
+        <ConfigError
+          message={card.failure.kind === "error" ? card.failure.reason : undefined}
+          fallback={
+            <Show when={card.failure.kind !== "error" ? card.failure.reason : null}>
+              {(reason) => <p class="settings-save-indicator__reason">{reason()}</p>}
+            </Show>
+          }
+        >
+          {(message) => (
+            <p class="settings-save-indicator__reason">
+              {message.replace(/^GatewayRequestError: /u, "")}
+            </p>
+          )}
+        </ConfigError>
         <div class="settings-save-indicator__actions">
-          <Show when={card.failure.kind !== "recovery"}>
+          <Show
+            when={
+              card.failure.kind !== "recovery" &&
+              (card.failure.kind !== "error" || !props.retryBlockedByGateway)
+            }
+          >
             <button
               class="btn btn--sm primary settings-save-indicator__action"
               type="button"
-              disabled={busy()}
+              aria-disabled={busy() ? "true" : undefined}
+              tabindex={busy() ? -1 : undefined}
               onClick={() => submit("retry")}
             >
               {t("configView.retry")}
@@ -245,7 +276,7 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
       </div>
     );
   }
-  function Feedback(feedback: { error?: string }) {
+  function Feedback() {
     return (
       <Show
         when={failure()}
@@ -315,16 +346,7 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
           </div>
         }
       >
-        {(shown) => (
-          <FailureCard
-            failure={shown()}
-            reason={
-              shown().kind === "error"
-                ? (feedback.error?.replace(/^GatewayRequestError: /u, "") ?? null)
-                : shown().reason
-            }
-          />
-        )}
+        {(shown) => <FailureCard failure={shown()} />}
       </Show>
     );
   }
@@ -332,12 +354,7 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
     <openclaw-settings-save-indicator>
       <Loading>
         <Show when={state() || failure()}>
-          <ConfigError
-            message={failure()?.kind === "error" ? (failure()?.reason ?? undefined) : undefined}
-            fallback={<Feedback />}
-          >
-            {(message) => <Feedback error={message} />}
-          </ConfigError>
+          <Feedback />
         </Show>
       </Loading>
       <Errored fallback={(error) => <p role="alert">{formatUiError(error())}</p>}>

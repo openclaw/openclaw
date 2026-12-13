@@ -186,7 +186,7 @@ Tickets remain bound to the issuing reader's current access. Losing session
 visibility or role permissions stops new reads through existing tickets, even
 before they expire.
 
-This keeps media rendering compatible with browser-native media elements without putting reusable gateway credentials in visible media URLs.
+This keeps media rendering compatible with browser-native media elements without putting reusable gateway credentials in visible media URLs. The assistant-media route does not accept reusable credentials through `?token=`. Clients using legacy query-token URLs must send `Authorization: Bearer <token>` or obtain a scoped `mediaTicket` through an authenticated metadata request.
 
 Local and uploaded SVG previews retain their image bytes, but cannot run scripts
 or load external subresources when opened as documents. This restriction applies

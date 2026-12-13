@@ -50,14 +50,17 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
     ? ["read", ...plan.persistenceToolNames, ...(plan.lookupToolNames ?? [])]
     : ["read", "write"];
   const listed = new Set(pin.tools.map((t) => t.name));
-  const needsDispatcher =
-    plan !== undefined &&
-    names.some((name) => !listed.has(name)) &&
-    [...TOOL_SEARCH_CONTROL_TOOL_NAMES].every((name) => listed.has(name));
+  const dispatcher = !names.some((name) => !listed.has(name))
+    ? undefined
+    : typeof route.surface === "string" && route.surface.startsWith("code-mode")
+      ? ("code-mode" as const)
+      : plan !== undefined && [...TOOL_SEARCH_CONTROL_TOOL_NAMES].every((name) => listed.has(name))
+        ? ("tool-search" as const)
+        : undefined;
   const target = attempt.memoryFlushWritePath;
   const instructions = [attempt.extraSystemPrompt, attempt.prompt].filter(Boolean).join("\n\n");
   return {
-    memoryFlushPin: { prefix: pin.prefix, tools: pin.tools, needsDispatcher },
+    memoryFlushPin: { prefix: pin.prefix, tools: pin.tools, dispatcher },
     // A custom plan can rely on the old writer's description to name the destination.
     prompt:
       target && !instructions.includes(target)

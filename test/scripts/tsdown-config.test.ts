@@ -1181,6 +1181,21 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           ),
         ).toEqual([]);
       }
+      const reachable = new Set(
+        [...chunks.values()].filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName),
+      );
+      for (const name of reachable) {
+        const chunk = chunks.get(name);
+        if (!chunk) {
+          throw new Error("Missing reachable retained config chunk: " + name);
+        }
+        for (const dependency of [...chunk.imports, ...chunk.dynamicImports]) {
+          if (chunks.has(dependency)) {
+            reachable.add(dependency);
+          }
+        }
+      }
+      expect(chunks.size).toBe(reachable.size);
       const script = `
         import assert from "node:assert/strict";
         import path from "node:path";
@@ -1639,7 +1654,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
       const temporaryRoot = fs.realpathSync(createTempDir("openclaw-tsdown-fs-safe-"));
       const sourceRoot = path.join(temporaryRoot, "build");
       const relocatedRoot = path.join(temporaryRoot, "relocated");
-      fs.mkdirSync(sourceRoot);
+      fs.mkdirSync(sourceRoot, { mode: 0o700 });
       fs.writeFileSync(path.join(sourceRoot, "package.json"), '{"type":"module"}');
       const worker = target === "worker";
       const require = createRequire(import.meta.url);
@@ -1746,7 +1761,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           override: NodeJS.ProcessEnv = {},
         ) => {
           const rootDir = path.join(relocatedRoot, name);
-          fs.mkdirSync(rootDir);
+          fs.mkdirSync(rootDir, { mode: 0o700 });
           const result = await runNodeFixture(
             [
               "--input-type=module",

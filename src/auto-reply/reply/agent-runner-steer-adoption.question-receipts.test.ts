@@ -39,8 +39,6 @@ const allowCurrent = (assertCurrent: () => void) => () => {
   return true;
 };
 
-// A V1 translator built against v2026.8.2's closed request schemas. The real
-// transport/manager still commits and answers; only new receipt fields are absent.
 const legacyGateway: GatewayQuestionCall = (method, options, params, extra) => {
   const input = params as Record<string, unknown>;
   const forwarded =
@@ -52,7 +50,6 @@ const legacyGateway: GatewayQuestionCall = (method, options, params, extra) => {
   return callGatewayTool(method, options, forwarded, extra);
 };
 
-// Old wire schemas do not remove the modern host's final-dispatch obligation.
 const legacyDispatcher: AgentQuestionDispatcher = {
   version: 2,
   call: ({ method, options, params, signal, authority }) =>
@@ -235,8 +232,6 @@ it.each([
               sourceSettled = true;
             };
             void captureSessionControllerSourceSettlement(input).then(markSettled, markSettled);
-            // The RPC has committed, but its exact receipt/readback still owns
-            // input custody. Dispatch teardown must not manufacture settlement.
             retireSessionControllerInput(input);
             await Promise.resolve();
             await Promise.resolve();
@@ -257,7 +252,7 @@ it.each([
           if (mode === "delayed-receipt") {
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             await vi.waitUntil(() => readback.mock.calls.length > 0);
-            await vi.advanceTimersByTimeAsync(1_200); // Cross the former one-second receipt grace.
+            await vi.advanceTimersByTimeAsync(1_200);
             expect(done).toBe(false);
             await expectPendingQuestionAnswerClaimable(key, false);
             expect(followup).not.toHaveBeenCalled();
@@ -270,7 +265,6 @@ it.each([
           }
           const result = await adoption;
           await answerOutcome;
-          // Observe drainage without waiting for the replay a correct owner forbids.
           await vi.waitFor(() => expect(getExistingFollowupQueue(key)).toBeUndefined());
           expect.soft(followup).not.toHaveBeenCalled();
           expect.soft(cancel).not.toHaveBeenCalled();

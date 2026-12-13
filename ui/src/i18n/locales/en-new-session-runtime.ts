@@ -8,7 +8,7 @@ const enNewSessionRuntime = {
       "The required device is unavailable. Ask an admin to check the cloud profile, then retry.",
     requiredWorkerChanged:
       "The device requirement changed. Start a new session. Your saved message hasn’t been sent.",
-    placementStartFailed: "Couldn’t start this session. Retry setup. {error}",
+    placementStartFailed: "Check session setup. {error}",
     placementStillStarting:
       "Device setup was still in progress at the last check. Your message hasn’t been sent. Retry checks setup first.",
     placementCompletionUnconfirmed:

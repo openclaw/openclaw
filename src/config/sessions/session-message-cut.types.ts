@@ -8,11 +8,9 @@ import type { SessionNativeBindingParticipants } from "./session-native-binding.
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 type SessionMessageCutExpectedState = Pick<SessionEntry, "lifecycleRevision" | "sessionId">;
-/** Bundled history mutations carry source authority separately from released SDK arguments. */
 export type SessionMessageCutPreconditions = {
   sourceRepositoryWorkspaceId?: string;
   assertUpstreamCurrent?: () => void;
-  /** Validate the actual fresh destination against current creation policy before commit. */
   assertForkVisibilityAllowed?: (visibility: SessionEntry["visibility"]) => void;
 };
 
@@ -39,7 +37,6 @@ export type SessionMessageCutIntent = {
   targetKey: string;
 };
 
-/** Read-only precheck input for an in-place cut, resolved before its commit. */
 export type SessionMessageCutPreflight = {
   sessionId: string;
   entry: SessionEntry;

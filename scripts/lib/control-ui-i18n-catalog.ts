@@ -300,7 +300,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     ["filterControls", "assignTo"],
     ["snoozeWakes", "snoozed"],
     ["deleteAllArchived", "archiving"],
-    ["agent", "session"],
+    ["updated", "session"],
     ["statusLive", "status"],
     ["pinned", "archived"],
     ["sessionColor", "setIconColorMenu"],
@@ -529,6 +529,16 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       sessionHeader.activeBranch = coldHeader.activeBranch;
     }
   }
+  const modelControls: TranslationMap = {};
+  // Settings-only help retains its original translation-memory order.
+  for (const [key, value] of Object.entries(
+    registerModelControlsEnglish.catalog.chat.modelControls,
+  )) {
+    modelControls[key] = value;
+    if (key === "decisionUnavailable") {
+      Object.assign(modelControls, registerSettingsEnglish.catalog.chat.modelControls);
+    }
+  }
   const toolCards: TranslationMap = {};
   const toolContent = registerChatToolContentEnglish.catalog.chat.toolCards;
   // Deferred widget leaves retain their original translation-memory positions.
@@ -690,6 +700,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         sessionDetails,
         sessionSharing,
         subagentsPanel,
+        recovery: { ...en.chat.recovery, ...registerChatSystemNoticeEnglish.catalog.chat.recovery },
         pendingInputs: {
           ...registerChatSessionEnglish.catalog.chat.pendingInputs,
           ...registerChatSystemNoticeEnglish.catalog.chat.pendingInputs,
@@ -796,6 +807,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     {
       chat: {
         ...registerModelControlsEnglish.catalog.chat,
+        modelControls,
         nativeRuntimeRecovery: mergeControlUiTranslationMaps(
           registerModelControlsEnglish.catalog.chat.nativeRuntimeRecovery,
           registerNativeRuntimeRecoveryEnglish.catalog.chat.nativeRuntimeRecovery,

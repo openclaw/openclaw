@@ -528,9 +528,8 @@ export async function maybeCompactCodexAppServerSession(
                     requesterTurnRunId: attempt.runId,
                     agentId: bindingIdentity.agentId,
                     assertCurrent: assertAdmissionCurrent,
-                    retainClient: () => retainSharedCodexAppServerClientIfCurrent(client),
-                    retainParentThread: (threadId) =>
-                      protectCodexAppServerLiveThread(client, threadId),
+                    retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
+                    retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
                   });
                   modelSourceTransferred = true;
                   assertAdmissionCurrent();

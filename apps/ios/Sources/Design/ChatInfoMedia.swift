@@ -65,7 +65,7 @@ extension ChatInfoVisit {
         if thumbnail, app.isLocalChatFixtureEnabled {
             return try await loader.tileThumbnail(
                 from: ScreenshotFixtureMode.infoThumbnail(for: item),
-                expectedGatewayID: ScreenshotFixtureMode.gatewayID)
+                expectedGatewayID: ScreenshotFixtureMode.gatewayID).data
         }
         guard let gatewayID = self.catalogGatewayID,
               let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID)
@@ -86,7 +86,7 @@ extension ChatInfoVisit {
         guard result.artifact.id == item.id, await gateway.currentRoute() == route else { throw CancellationError() }
         let payload: Data
         if thumbnail {
-            payload = try await loader.tileThumbnail(from: result, expectedGatewayID: gatewayID)
+            payload = try await loader.tileThumbnail(from: result, expectedGatewayID: gatewayID).data
         } else {
             guard case let .data(media) = try await loader.load(
                 response: result, kind: item.type == "image" ? .image : .file, expectedGatewayID: gatewayID)

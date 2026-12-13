@@ -157,7 +157,8 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
           <button
             class="btn"
             type="button"
-            disabled={view.busy || !view.connected || !view.canAdmin}
+            disabled={!view.connected || !view.canAdmin}
+            aria-disabled={view.busy ? "true" : undefined}
             onClick={() => request("x.allowlist.list")}
           >
             {t("xReplies.refresh")}

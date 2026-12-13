@@ -258,8 +258,8 @@ it("switches Gateway hosting only when available and follows the native owner's 
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(false));
   expect(toggleInput(hosting).checked).toBe(true);
   await waitForSolid(() =>
-    expect(hosting.querySelector('[role="alert"]')?.textContent).toContain(
-      "Couldn’t change whether OpenClaw stays running. Try again.",
+    expect(hosting.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      "Gateway did not become ready.",
     ),
   );
   toggle(page, title, false);

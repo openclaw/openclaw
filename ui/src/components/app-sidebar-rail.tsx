@@ -94,7 +94,9 @@ function attachRailPeek(host: AppSidebarRenderHost, rail: HTMLElement): () => vo
       return view;
     }
     const entry = parseSidebarEntry(item?.getAttribute("data-sidebar-entry"));
-    return entry?.type === "route" ? sidebarSectionForRoute(entry.route) : undefined;
+    const section = entry?.type === "route" ? sidebarSectionForRoute(entry.route) : undefined;
+    // With the sidebar collapsed, Portals keeps its chooser on the page.
+    return section === "portals" ? undefined : section;
   };
   const over = (event: PointerEvent) => {
     if (!sidebar) {

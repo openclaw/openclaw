@@ -504,7 +504,13 @@ Commit details from a different comparison stay hidden.
 After confirmation, one update view shows the ordered phases, current or last
 step details, and verification results for the service, version, plugins,
 channels, and inference. The details area follows new lines until you scroll up.
-The dialog stays open with **Gateway restarting…** while the connection is down.
+Running phases and steps show their elapsed time. Steps that record no output
+while they run, such as building a `dev` git update, name the step and show how
+long it has been running instead of an empty details area. There is no
+percentage or time estimate.
+When the Gateway schedules its restart, the dialog shows **Restart scheduled ·
+the Gateway is still running** for as long as the same connection stays up. The
+dialog stays open with **Gateway restarting…** while the connection is down.
 After reconnecting, it reads the same run from the Gateway; reloading the page
 also restores the active or latest run in Settings.
 
@@ -915,6 +921,8 @@ when those filters are active. Provider, account, and agent IDs match
 exactly. Date filters use UTC session start times, with an inclusive lower bound
 and exclusive upper bound. **Next page** continues the ordered results;
 **First page**, a filter change, or **Refresh** starts a new pagination pass.
+When results span multiple pages, returning from a meeting you opened after
+scrolling takes you back to that meeting if it is still on the same page.
 The reader opens **Summary** for both active and completed meetings. Select
 **Transcript** to read timestamped speech. An explicitly selected tab stays selected,
 including when capture ends. A URL with a transcript search and no explicit tab

@@ -241,7 +241,7 @@ describe("sessions_send dispatch admission", () => {
 
   it("flattens a 280-character description without reformatting the original peer message", async () => {
     const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);
-    const message = "  Full original receipt, not a replacement.\n\nSecond paragraph.  ";
+    const message = "  Full original receipt.\n\n" + "🦞".repeat(280) + "  ";
     expect(Value.Check(SessionsSendToolSchema, { message, description })).toBe(true);
     const callGateway = mockAgentGateway(async (request) => {
       expect(
@@ -269,6 +269,18 @@ describe("sessions_send dispatch admission", () => {
       description,
     });
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+  });
+
+  it("requires a description only past 280 message characters, before dispatch", async () => {
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const tool = createTool({ callGateway });
+    const message = "🦞".repeat(280);
+    await expect(execute(tool, "missing-preview", { message: message + "!" })).rejects.toThrow(
+      /description.*required.*280/,
+    );
+    expect(callGateway).not.toHaveBeenCalled();
+    const result = await execute(tool, "short-enough", { message });
+    expect(result.details).toMatchObject({ status: "accepted" });
   });
 
   it.each(["x".repeat(281), "x".repeat(279) + "\r\n", " \r\n\u2028", 42])(

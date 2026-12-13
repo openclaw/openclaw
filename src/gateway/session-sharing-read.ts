@@ -666,6 +666,29 @@ export function prepareProjectedSessionSharing(params: {
   return sharing;
 }
 
+export function resolveSessionListBoundary(
+  params: Pick<SessionSharingRoleParams, "cfg" | "client">,
+  prepared?: { sessionCap: ReturnType<typeof operatorSessionCap> },
+): { profileId: string; sessionCap: ReturnType<typeof operatorSessionCap> } | "none" | undefined {
+  const operatorActor = resolveGatewayOperatorRoleActor(params.client);
+  const identity = sharingIdentity(params.client, operatorActor);
+  if (isGatewayAdmin(params.client)) {
+    return undefined;
+  }
+  if (!identity) {
+    return isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
+      !isSessionSharingOwnerEquivalent(params.client, operatorActor)
+      ? "none"
+      : undefined;
+  }
+  return {
+    profileId: identity.id,
+    sessionCap: prepared
+      ? prepared.sessionCap
+      : params.cfg && operatorSessionCap(params.client, params.cfg),
+  };
+}
+
 export function createSessionListEntryFilter(
   params: Pick<SessionSharingRoleParams, "cfg" | "client"> & {
     membership?: ReadonlySet<string>;
@@ -679,24 +702,14 @@ export function createSessionListEntryFilter(
       isMember?: boolean,
     ) => boolean)
   | undefined {
-  const operatorActor = resolveGatewayOperatorRoleActor(params.client);
-  const identity = sharingIdentity(params.client, operatorActor);
-  if (isGatewayAdmin(params.client)) {
+  const boundary = resolveSessionListBoundary(params, prepared);
+  if (boundary === undefined) {
     return undefined;
   }
-  if (!identity) {
-    return isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
-      !isSessionSharingOwnerEquivalent(params.client, operatorActor)
-      ? () => false
-      : undefined;
+  if (boundary === "none") {
+    return () => false;
   }
-  const sessionCap = prepared
-    ? prepared.sessionCap
-    : params.cfg && operatorSessionCap(params.client, params.cfg);
-  return createProfileSessionEntryFilter(
-    { profileId: identity.id, sessionCap, membership: params.membership },
-    isCreator,
-  );
+  return createProfileSessionEntryFilter({ ...boundary, membership: params.membership }, isCreator);
 }
 
 export function createProfileSessionEntryFilter(

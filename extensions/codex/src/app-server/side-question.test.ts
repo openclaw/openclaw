@@ -1008,7 +1008,10 @@ describe("runCodexAppServerSideQuestion", () => {
       checkSearch: false,
     },
   ])("$name", async ({ params, error, checkSearch }) => {
-    await expect(runSide(params)).rejects.toThrow(error);
+    await expect(runSide(params)).rejects.toMatchObject({
+      code: "SIDE_QUESTION_UNAVAILABLE",
+      message: expect.stringContaining(error),
+    });
     expect(acquireClient).not.toHaveBeenCalled();
     if (checkSearch) {
       expect(resolveSearchSupport).not.toHaveBeenCalled();

@@ -1,4 +1,3 @@
-// Model override provenance detects fallback-generated selections that resets should drop.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "./types.js";
 
@@ -11,7 +10,6 @@ type ModelOverrideProvenanceEntry = Pick<
   | "modelOverrideFallbackOriginModel"
 >;
 
-/** Detects model overrides created by automatic fallback provenance. */
 export function hasSessionAutoModelFallbackProvenance(
   entry:
     | Pick<
@@ -34,7 +32,6 @@ export function hasSessionAutoModelFallbackProvenance(
   );
 }
 
-/** Detects a model selection explicitly pinned by the user. */
 export function hasUserPinnedModelSelection(
   entry: ModelOverrideProvenanceEntry | undefined,
 ): boolean {
@@ -50,7 +47,6 @@ export function hasUserPinnedModelSelection(
   return !hasSessionAutoModelFallbackProvenance(entry);
 }
 
-/** Resolves override source while normalizing entries written before source tracking. */
 export function resolveSessionModelOverrideSource(
   entry: ModelOverrideProvenanceEntry | undefined,
 ): "auto" | "user" | null {
@@ -66,7 +62,6 @@ export function resolveSessionModelOverrideSource(
   return hasUserPinnedModelSelection(entry) ? "user" : "auto";
 }
 
-/** Retains automatic execution selections only when their stored origin is complete. */
 export function hasSessionAutoModelSelection(
   entry: ModelOverrideProvenanceEntry | undefined,
 ): boolean {
@@ -76,7 +71,6 @@ export function hasSessionAutoModelSelection(
   );
 }
 
-/** Resolves persisted route provenance, including fallback pins from before the marker existed. */
 export function resolveSessionModelOverrideRouteResolution(
   entry:
     | Pick<
@@ -95,7 +89,6 @@ export function resolveSessionModelOverrideRouteResolution(
   );
 }
 
-/** Detects an active automatic fallback rather than a self-origin configured selection. */
 export function hasSessionActiveAutoModelFallback(
   entry: ModelOverrideProvenanceEntry | undefined,
 ): boolean {
@@ -112,7 +105,5 @@ export function hasSessionActiveAutoModelFallback(
   const originModel = normalizeOptionalString(entry.modelOverrideFallbackOriginModel);
   const overrideProvider = normalizeOptionalString(entry.providerOverride) ?? originProvider;
   const overrideModel = normalizeOptionalString(entry.modelOverride) ?? originModel;
-  // Configured subagent selections deliberately carry self-origin metadata so cleanup preserves
-  // them. Only a different effective selection represents provider failover to users.
   return overrideProvider !== originProvider || overrideModel !== originModel;
 }

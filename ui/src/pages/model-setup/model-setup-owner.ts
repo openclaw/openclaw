@@ -495,7 +495,7 @@ export function createModelSetup(
         const prepareOption = pendingPrepareOption;
         pendingPrepareOption = null;
         await completeModelSetupWizard(
-          { state, firstRun, wizard, detect, activate },
+          { state, firstRun, isFirstRun: routeData()?.firstRun === true, wizard, detect, activate },
           completion,
           prepareOption,
         );

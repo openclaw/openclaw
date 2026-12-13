@@ -133,7 +133,9 @@ suite.define(() => {
           await page.goto(`${suite.server.baseUrl}settings/plugins/workboard?view=settings`);
           if (readOnly) {
             // A read-scope config.get carries no plugin config, so no credential form of defaults.
-            await page.getByText("These settings are managed by Gateway operators.").waitFor();
+            await page
+              .getByText("These settings require Gateway admin access. Ask an admin for help.")
+              .waitFor();
             expect(await page.locator("openclaw-plugin-settings-editor").count()).toBe(0);
             expect(await gateway.getRequests("plugins.credentials.inspect")).toHaveLength(0);
             expect(await gateway.getRequests("config.set")).toHaveLength(0);
@@ -321,8 +323,8 @@ suite.define(() => {
           });
           const notRestored = scenario === "save-recovery-not-restored";
           const recoveryReason = notRestored
-            ? "OpenClaw couldn’t restore the previous settings."
-            : "OpenClaw couldn’t confirm that it restored the previous settings.";
+            ? "Settings weren’t restored"
+            : "OpenClaw can’t confirm whether settings were restored";
           const awaitRecovery = async () => {
             const recovery = page.locator(".settings-save-indicator__reason");
             await expect.poll(() => recovery.textContent()).toContain(recoveryReason);

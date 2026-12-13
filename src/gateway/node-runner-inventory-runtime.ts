@@ -9,6 +9,7 @@ import {
   NODE_WORKER_STATUS_WAIT_VERSION,
   NODE_WORKER_PREPARED_WORKSPACE_VERSION,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
+  NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   resolveNodeWorkerExecutionIssue,
   type NodeRunnerInventoryIssue,
@@ -337,6 +338,7 @@ export function isNodeWorkerSupervisorProofCurrent(
     preparedWorkspace?: boolean;
     capturedExecPolicy?: boolean;
     workspaceQuiescence?: boolean;
+    workspaceGitInspection?: boolean;
   } = {},
 ): boolean {
   if (!node || node.client.invalidated === true || node.connId !== proof.connId) {
@@ -359,6 +361,8 @@ export function isNodeWorkerSupervisorProofCurrent(
     (!requirements.capturedExecPolicy || !resolveNodeWorkerExecutionIssue(current.workerHost)) &&
     (!requirements.workspaceQuiescence ||
       current.workerHost.workspaceQuiescence === NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION) &&
+    (!requirements.workspaceGitInspection ||
+      current.workerHost.workspaceGitInspection === NODE_WORKSPACE_GIT_INSPECTION_VERSION) &&
     (requirements.commands ?? []).every((command) => current.commands.includes(command))
   );
 }

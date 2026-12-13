@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { redactSensitiveUrl } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { stylePromptMessage } from "../../packages/terminal-core/src/prompt-style.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -12,6 +13,7 @@ import {
   validateConfigObjectWithPlugins,
 } from "../config/config.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { maskToken } from "../logging/redact-mask.js";
 import { formatCommandResult } from "../process/command-error.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -280,10 +282,10 @@ export async function runGmailSetup(opts: GmailSetupOptions) {
     projectId,
     topic: topicPath,
     subscription,
-    pushEndpoint,
+    pushEndpoint: redactSensitiveUrl(pushEndpoint),
     hookUrl,
-    hookToken,
-    pushToken,
+    hookToken: maskToken(hookToken),
+    pushToken: maskToken(pushToken),
     serve: {
       bind: serveBind,
       port: servePort,
@@ -300,7 +302,7 @@ export async function runGmailSetup(opts: GmailSetupOptions) {
   defaultRuntime.log(`- project: ${projectId}`);
   defaultRuntime.log(`- topic: ${topicPath}`);
   defaultRuntime.log(`- subscription: ${subscription}`);
-  defaultRuntime.log(`- push endpoint: ${pushEndpoint}`);
+  defaultRuntime.log(`- push endpoint: ${summary.pushEndpoint}`);
   defaultRuntime.log(`- hook url: ${hookUrl}`);
   defaultRuntime.log(`- config: ${displayPath(CONFIG_PATH)}`);
   defaultRuntime.log(`Next: ${formatCliCommand("openclaw webhooks gmail run")}`);
