@@ -113,6 +113,21 @@ This counts one pack of reachable translation memories. Other refs, duplicate
 packs, indexes, and unreachable objects also affect disk usage. Check the
 shared object store with `git count-objects -vH` before planning maintenance.
 
+Repeat the measurement without `--no-reuse-delta`. If the pack grows, Git is
+reusing expensive deltas. In a full clone, the repository owner can recompute
+them with `-f` during a [full repack](https://git-scm.com/docs/git-repack).
+This preserves commit IDs. A local repack affects only that object store.
+
+Before repacking shared storage, pause writers in every linked worktree,
+verify a recovery copy, and allow space for the new packs alongside the old
+ones. The `-d` option removes redundant packs and loose copies. Pair it with
+`--cruft` and omit `--cruft-expiration` to keep unreachable objects during
+the repack. Later garbage collection can still expire them.
+
+Compare all object IDs, refs, reflogs, and worktree indexes before and after.
+Run `git fsck --full` and, if present, verify the multi-pack index with
+`git multi-pack-index verify`.
+
 The locale finalizers use `filter: blob:none` to fetch history without the old
 file contents. For path comparisons, use `git diff --name-only --no-renames`.
 Rename detection can fetch old contents and hide the original path when a
