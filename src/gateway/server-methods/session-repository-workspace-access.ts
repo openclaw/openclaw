@@ -145,24 +145,52 @@ export async function resolveDeviceFolderWorkspaceAccess(
     if (!placement || !environments) {
       throw new DeviceFolderOfflineError();
     }
+    const run = <U extends Operation>(
+      step: U,
+      input: Omit<Extract<WorkspaceInspectionInput, { operation: U }>, "operation" | "sessionKey">,
+    ) =>
+      runPlacementInspection({
+        environments,
+        placement,
+        sessionKey: loaded.canonicalKey,
+        operation: step,
+        request: input,
+        assertCurrent: assertOperation,
+        errors: {
+          ownerChanged: "The device folder tunnel owner changed; retry.",
+          failed: "Reading the device folder failed; reconnect the device and retry.",
+        },
+        signal,
+      });
     // Device paths are literal selections; a leading @ is part of the name, not a reference.
-    const literal =
+    const literalPath =
       "path" in request && typeof request.path === "string" && request.path.startsWith("@")
-        ? { ...request, path: `./${request.path}` }
-        : request;
-    const result = await runPlacementInspection({
-      environments,
-      placement,
-      sessionKey: loaded.canonicalKey,
-      operation,
-      request: literal,
-      assertCurrent: assertOperation,
-      errors: {
-        ownerChanged: "The device folder tunnel owner changed; retry.",
-        failed: "Reading the device folder failed; reconnect the device and retry.",
-      },
-      signal,
-    });
+        ? request.path
+        : undefined;
+    if (!literalPath) {
+      const result = await run(operation, request);
+      if ("file" in result && result.file) {
+        delete result.file.hash;
+      }
+      return result;
+    }
+    const literal = { ...request, path: `./${literalPath}` };
+    // Older device readers drop the leading @ and open the unprefixed sibling. The opened
+    // file's canonical path is the evidence; its echoed name is not.
+    const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
+      if (file && !file.missing && file.workspacePath !== literalPath) {
+        throw new Error(
+          `The device opened a different file than ${literalPath}. Update OpenClaw on the device, or rename the file without the leading @.`,
+        );
+      }
+    };
+    if (operation === "download" && !("offset" in request && request.offset !== undefined)) {
+      assertOpened((await run("get", { path: literal.path, files: [] })).file);
+    }
+    const result = await run(operation, literal);
+    if (operation === "get" && "file" in result) {
+      assertOpened(result.file);
+    }
     // Device folders are read-only here; without an edit hash no client offers a save.
     if ("file" in result && result.file) {
       delete result.file.hash;

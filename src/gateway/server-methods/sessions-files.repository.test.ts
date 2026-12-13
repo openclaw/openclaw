@@ -767,6 +767,39 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   expect(Buffer.from((await connection.fetch(literal.url)).body as Uint8Array).toString()).toBe(
     "literal at\n",
   );
+  // An older device reader echoes @report.txt but opens report.txt; refuse instead of serving it.
+  const currentReader = run.getMockImplementation()!;
+  run.mockImplementation(async (command) => {
+    const input = JSON.parse(command.input!);
+    if (input.path !== "./@report.txt") {
+      return currentReader(command);
+    }
+    const result = await currentReader({
+      ...command,
+      input: JSON.stringify({ ...input, path: "report.txt" }),
+    });
+    const output = JSON.parse(result.stdout);
+    if (output.file) {
+      output.file.path = "@report.txt";
+      output.file.name = "@report.txt";
+    }
+    if (output.filename) {
+      output.filename = "@report.txt";
+    }
+    return { ...result, stdout: JSON.stringify(output) };
+  });
+  await expect(files.request("get", "@report.txt")).rejects.toThrow(
+    "Update OpenClaw on the device",
+  );
+  // Downloads may report the refusal as a rejection or an error response.
+  const refusedDownload = await files
+    .request("download", "@report.txt", undefined, connection)
+    .then(
+      (result) => JSON.stringify(result),
+      (error: unknown) => String(error),
+    );
+  expect(refusedDownload).toContain("Update OpenClaw on the device");
+  run.mockImplementation(currentReader);
   const download = await files.ok("download", "notes.txt", undefined, connection);
   expect(download.filename).toBe("notes.txt");
   const fetched = await connection.fetch(download.url);
