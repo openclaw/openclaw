@@ -1,7 +1,8 @@
 import { stripVTControlCharacters } from "node:util";
 import { Command, CommanderError } from "commander";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExitError } from "../../runtime.js";
+import { withCliTty } from "../run-main.bare-root.test-support.js";
 import type { NamedCommandDescriptor } from "./command-group-descriptors.js";
 import { configureProgramHelp, formatProgramHelpOutput } from "./help.js";
 import { OpenClawCommand } from "./openclaw-command.js";
@@ -24,11 +25,6 @@ vi.mock("../../plugins/cli-root-descriptors.js", () => ({
 }));
 
 const resolveCommitHashMock = vi.hoisted(() => vi.fn<() => string | null>(() => "abc1234"));
-
-// mock-isolation: Make help link formatting deterministic across terminal capabilities.
-vi.mock("../../../packages/terminal-core/src/links.js", () => ({
-  formatDocsLink: (_path: string, full: string) => `https://${full}`,
-}));
 
 // mock-isolation: Suppress banner side effects while checking command help output.
 vi.mock("../banner.js", () => ({
@@ -161,6 +157,7 @@ describe("configureProgramHelp", () => {
 
   describe("root help", () => {
     let text = "";
+    aroundEach((runTest) => withCliTty(false, runTest));
     beforeEach(() => {
       vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", undefined);
       text = "";
@@ -181,7 +178,7 @@ describe("configureProgramHelp", () => {
       expect(text).not.toContain("status *");
       expect(text).toContain("BANNER-LINE");
       expect(text).toContain("openclaw setup --baseline");
-      expect(text).toContain("https://docs.openclaw.ai/cli");
+      expect(stripVTControlCharacters(text)).toContain("\nDocs: https://docs.openclaw.ai/cli\n");
       expect(text).toContain("Support: https://community.openclaw.ai/");
     });
 
