@@ -193,6 +193,19 @@ const VoiceCallRealtimeConsultThinkingLevelSchema = z.enum([
   "ultra",
 ]);
 
+const ProcessingAudioConfigSchema = z
+  .object({
+    /** Play a looping indicator to the caller while the agent is processing. */
+    enabled: z.boolean().default(false),
+    /**
+     * Base64-encoded 8 kHz mu-law loop to play while processing. When enabled
+     * without an asset the feature is a no-op and a warning is logged.
+     */
+    asset: z.string().min(1).optional(),
+  })
+  .strict();
+export type ProcessingAudioConfig = z.infer<typeof ProcessingAudioConfigSchema>;
+
 const VoiceCallRealtimeConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
@@ -202,6 +215,8 @@ const VoiceCallRealtimeConfigSchema = z
     streamPath: z.string().min(1).optional(),
     /** End an active realtime call after this much speech inactivity. */
     idleHangupMs: z.number().int().positive().optional(),
+    /** Loop a short tone to the caller while the agent is processing a turn. */
+    processingAudio: ProcessingAudioConfigSchema.default(ProcessingAudioConfigSchema.parse({})),
     /** System instructions passed to the realtime provider. */
     instructions: z.string().default(DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS),
     /** Tool policy for the shared OpenClaw agent consult tool. */
@@ -263,19 +278,6 @@ const VoiceCallStreamingConfigSchema = z
     maxConnections: z.number().int().positive().default(128),
   })
   .strict();
-
-const ProcessingAudioConfigSchema = z
-  .object({
-    /** Play a looping indicator to the caller while the agent is processing. */
-    enabled: z.boolean().default(false),
-    /**
-     * Base64-encoded 8 kHz mu-law loop to play while processing. When enabled
-     * without an asset the feature is a no-op and a warning is logged.
-     */
-    asset: z.string().min(1).optional(),
-  })
-  .strict();
-export type ProcessingAudioConfig = z.infer<typeof ProcessingAudioConfigSchema>;
 
 const VoiceCallConfigSchema = z
   .object({
@@ -342,7 +344,6 @@ const VoiceCallConfigSchema = z
     streaming: VoiceCallStreamingConfigSchema.default(VoiceCallStreamingConfigSchema.parse({})),
 
     realtime: VoiceCallRealtimeConfigSchema.default(VoiceCallRealtimeConfigSchema.parse({})),
-    processingAudio: ProcessingAudioConfigSchema.default(ProcessingAudioConfigSchema.parse({})),
 
     /** Session memory scope for voice conversations. */
     sessionScope: VoiceCallSessionScopeSchema.default("per-phone"),

@@ -6,8 +6,8 @@ import {
 } from "openclaw/plugin-sdk/realtime-voice";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CallRecord } from "../types.js";
-import { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
 import { createProcessingAudioController } from "./processing-audio.js";
+import { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
 import {
   createOutboundGreetingController,
   createRealtimeCallAudioController,
@@ -156,7 +156,6 @@ export function createRealtimeCallPlayback(params: {
     clear: () => audioPacer.clearAudio(),
     loop: params.processingAudio?.loop ?? Buffer.alloc(0),
   });
-  // TODO(processing-sound): start the loop on turn-start in realtime-handler.ts.
   const audioController = createRealtimeCallAudioController({
     audioPacer,
     callId,

@@ -762,29 +762,36 @@ export class RealtimeCallHandler {
         : undefined;
     // Providers may close synchronously before createBridge returns; no consult can exist yet.
     let nativeConsultOwner: ActiveRealtimeVoiceBridge | undefined = undefined;
-    const { audioPacer, pendingMarkAcks, outboundGreeting, audioController, activity, hostSpeech, processingAudio } =
-      createRealtimeCallPlayback({
-        ws,
-        callRecord,
-        callSid,
-        adapter,
-        harness,
-        initialGreetingInstructions,
-        hostOwnsOpening,
-        holdOpeningMaxMs: this.holdOpeningMaxMs,
-        idleHangupMs: this.config.idleHangupMs,
-        getSession: () => nativeConsultOwner,
-        isClosed: () => sessionClosed,
-        closeForInactivity: () => {
-          void telephonyBinding.close("inactivity");
-        },
-        processingAudio: {
-          loop:
-            this.config.processingAudio.enabled && this.config.processingAudio.asset
-              ? Buffer.from(this.config.processingAudio.asset, "base64")
-              : undefined,
-        },
-      });
+    const {
+      audioPacer,
+      pendingMarkAcks,
+      outboundGreeting,
+      audioController,
+      activity,
+      hostSpeech,
+      processingAudio,
+    } = createRealtimeCallPlayback({
+      ws,
+      callRecord,
+      callSid,
+      adapter,
+      harness,
+      initialGreetingInstructions,
+      hostOwnsOpening,
+      holdOpeningMaxMs: this.holdOpeningMaxMs,
+      idleHangupMs: this.config.idleHangupMs,
+      getSession: () => nativeConsultOwner,
+      isClosed: () => sessionClosed,
+      closeForInactivity: () => {
+        void telephonyBinding.close("inactivity");
+      },
+      processingAudio: {
+        loop:
+          this.config.processingAudio.enabled && this.config.processingAudio.asset
+            ? Buffer.from(this.config.processingAudio.asset, "base64")
+            : undefined,
+      },
+    });
     let sessionClosed = false;
     const userTranscriptOwner: UserTranscriptState = {};
     let transcriptStartedAt: Partial<Record<"user" | "assistant", number>> = {};
@@ -1316,6 +1323,7 @@ export class RealtimeCallHandler {
         return sessionClosePromise ?? Promise.resolve();
       }
       sessionClosed = true;
+      processingAudio.stop();
       outboundGreeting.close();
       hostSpeech.close();
       activity.close();
