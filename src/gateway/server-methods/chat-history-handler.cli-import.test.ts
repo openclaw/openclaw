@@ -152,6 +152,105 @@ it("keeps delivered replies and only omits the acknowledgement after a final sou
     expect(ids(page)).not.toContain("sent-ack");
   }));
 
+it.each(["silent", "visible", "error"] as const)(
+  "keeps only the expected activity after a silent CLI turn followed by %s",
+  (outcome) =>
+    withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+      let time = timestamp;
+      const turn = (id: string, finalText: string, sourceSend = false) => {
+        const prompt = native(id, "user", "Background check", ++time);
+        const call = native(
+          id + "-call",
+          "assistant",
+          [
+            {
+              type: "tool_use",
+              id,
+              name: sourceSend ? "mcp__openclaw__message" : "mcp__openclaw__exec",
+              input: sourceSend ? { action: "send", message: "Delivered answer" } : { command: id },
+            },
+          ],
+          ++time,
+        );
+        const result = native(
+          id + "-result",
+          "user",
+          [
+            {
+              type: "tool_result",
+              tool_use_id: id,
+              content: sourceSend
+                ? [
+                    {
+                      type: "text",
+                      text: "Recorded reply in the current chat history via internal-ui. This send did not deliver it to an external channel.",
+                    },
+                  ]
+                : "Checked",
+            },
+          ],
+          ++time,
+          call.uuid,
+        );
+        const final = native(
+          id + "-final",
+          "assistant",
+          [{ type: "text", text: finalText }],
+          ++time,
+          result.uuid,
+        );
+        return [
+          { ...prompt, isMeta: true },
+          call,
+          result,
+          { ...final, message: { ...final.message, stop_reason: "end_turn" } },
+        ];
+      };
+      const sent = turn("delivered-send", "NO_REPLY", true);
+      await append(
+        "assistant",
+        "Delivered answer",
+        time - 1,
+        { provider: "openclaw", model: "delivery-mirror" },
+        "delivered",
+      );
+      const rows = [...sent, ...turn("silent-check", "NO_REPLY")];
+      if (outcome === "visible") {
+        rows.push(...turn("visible-check", "Visible answer"));
+      } else if (outcome === "error") {
+        rows.push(...turn("failed-check", "Failure").slice(0, -1));
+        await append(
+          "assistant",
+          "The check failed.",
+          ++time,
+          { stopReason: "error" },
+          "failed-answer",
+        );
+      }
+      await write(rows);
+      const read = await historyReader(scope.sessionKey);
+      const page = await read({});
+      const visibleIds = ids(page);
+      expect(visibleIds).toEqual(expect.arrayContaining(["delivered", "delivered-send-call"]));
+      if (outcome === "visible") {
+        expect(visibleIds).toEqual(
+          expect.arrayContaining(["visible-check-call", "visible-check-final"]),
+        );
+      } else if (outcome === "error") {
+        expect(visibleIds).toEqual(expect.arrayContaining(["failed-check-call", "failed-answer"]));
+      }
+      for (const snapshot of [page, await read({ messageId: "silent-check-call" })]) {
+        expect(messageWithId(snapshot, "silent-check-call")).toMatchObject({
+          __openclaw: { silentTurnActivity: true },
+        });
+        expect(messageWithId(snapshot, "silent-check-call")).not.toHaveProperty("__openclaw.runId");
+      }
+      expect(messageWithId(page, "delivered-send-call")).not.toHaveProperty(
+        "__openclaw.silentTurnActivity",
+      );
+    }),
+);
+
 const foundMessage = (content: string) => ({
   ok: true,
   message: expect.objectContaining({ content }),
