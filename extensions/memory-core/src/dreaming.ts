@@ -121,7 +121,7 @@ async function runShortTermDreamingPromotion(params: {
   const pluginConfig = params.cfg ? resolveMemoryDreamingPluginConfig(params.cfg) : undefined;
   const [
     { writeDeepDreamingReport },
-    { appendFallbackNarrativeEntry, runDreamNarrative },
+    { runDreamNarrative },
     { runDreamingSweepPhases },
     {
       applyShortTermPromotions,
@@ -319,35 +319,23 @@ async function runShortTermDreamingPromotion(params: {
         narratives.flatMap(({ data: phaseData }) => phaseData.sourceEntryKeys ?? []),
       ),
     };
-    if (!params.subagent) {
-      await appendFallbackNarrativeEntry({
-        workspaceDir,
-        workspaceFileMode,
-        data,
-        nowMs: sweepNowMs,
-        timezone: lastNarrative.timezone,
-        logger: params.logger,
-        reason: "subagent runtime is unavailable",
-      });
-    } else {
-      const narrativeOutcome = await runDreamNarrative({
-        agentId,
-        timeoutMs: params.narrativeTimeoutMs,
-        subagent: params.subagent,
-        workspaceDir,
-        workspaceFileMode,
-        data,
-        nowMs: sweepNowMs,
-        timezone: lastNarrative.timezone,
-        model: lastNarrative.model,
-        logger: params.logger,
-        runInBackground: params.runInBackground,
-      });
-      if (narrativeOutcome.status === "degraded") {
-        degradedNarratives += 1;
-      } else if (narrativeOutcome.status === "pending") {
-        pendingNarratives += 1;
-      }
+    const narrativeOutcome = await runDreamNarrative({
+      agentId,
+      timeoutMs: params.narrativeTimeoutMs,
+      subagent: params.subagent,
+      workspaceDir,
+      workspaceFileMode,
+      data,
+      nowMs: sweepNowMs,
+      timezone: lastNarrative.timezone,
+      model: lastNarrative.model,
+      logger: params.logger,
+      runInBackground: params.runInBackground,
+    });
+    if (narrativeOutcome.status === "degraded") {
+      degradedNarratives += 1;
+    } else if (narrativeOutcome.status === "pending") {
+      pendingNarratives += 1;
     }
   }
   // A summary that reads identically whether the sweep worked or failed everywhere is how

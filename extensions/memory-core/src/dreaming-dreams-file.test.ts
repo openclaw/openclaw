@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   appendMemoryHostEvent,
@@ -324,6 +325,192 @@ describe("dream narrative publication", () => {
     return { subagent, logger, run };
   }
 
+  function scheduledHarness() {
+    const { run, subagent } = narrativeHarness();
+    let publication: Promise<unknown> | undefined;
+    const runInBackground = <T>(job: () => Promise<T>) => {
+      const pending = job();
+      publication = pending;
+      return pending;
+    };
+    const sweep = async (overrides: Parameters<typeof run>[0] = {}) => {
+      await run({
+        data: { phase: "rem", snippets: ["The archive."] },
+        nowMs: phaseDefaults.nowMs,
+        timezone: "UTC",
+        ...overrides,
+        runInBackground,
+      });
+      return await publication;
+    };
+    return { run, subagent, sweep };
+  }
+
+  it.each(["deep", "rem"] as const)(
+    "publishes only once when a scheduled %s sweep retries with a different phase",
+    async (first) => {
+      const { sweep, subagent } = scheduledHarness();
+      const phases = {
+        deep: {
+          phase: "deep" as const,
+          snippets: ["The archive."],
+          promotions: ["A lasting memory."],
+        },
+        rem: { phase: "rem" as const, snippets: ["The archive."] },
+      };
+      expect(await sweep({ data: phases[first] })).toEqual({ status: "completed" });
+      expect(await sweep({ data: phases[first === "rem" ? "deep" : "rem"] })).toEqual({
+        status: "skipped",
+      });
+      expect(subagent.complete).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["empty", "timeout"])(
+    "keeps the scheduled %s fallback through dedupe of an upgraded diary",
+    async (terminal) => {
+      const { run, subagent, sweep } = scheduledHarness();
+      const legacy = "*April 4, 2026*\n\nLegacy reflection.";
+      await fs.writeFile(dreamsPath, renderDiary(legacy, legacy));
+      expect(await readRecentDreamDiaryEntries({ workspaceDir })).toEqual([
+        "Legacy reflection.",
+        "Legacy reflection.",
+      ]);
+      subagent.complete.mockResolvedValue({ text: "" });
+      const heartbeat = () => run({ nowMs: phaseDefaults.nowMs, timezone: "UTC" });
+      if (terminal === "empty") {
+        await heartbeat();
+      } else {
+        subagent.complete.mockRejectedValueOnce(new Error("narrative timed out"));
+      }
+      expect(await sweep()).toEqual({ status: "degraded" });
+      if (terminal === "timeout") {
+        await heartbeat();
+      }
+      expect(await dedupeDreamDiaryEntries({ workspaceDir })).toMatchObject({
+        removed: 2,
+        kept: 2,
+      });
+      const compacted = await readDiary();
+      expect(compacted).toContain(
+        "A memory trace surfaced, but details were unavailable in this run.",
+      );
+      expect(await sweep()).toEqual({ status: "skipped" });
+      expect(subagent.complete).toHaveBeenCalledTimes(2);
+      expect(await readDiary()).toBe(compacted);
+      subagent.complete.mockResolvedValueOnce({ text: "Next day." });
+      expect(await sweep({ nowMs: phaseDefaults.nowMs + 86_400_000 })).toEqual({
+        status: "completed",
+      });
+      expect(await readRecentDreamDiaryEntries({ workspaceDir })).toEqual([
+        "Next day.",
+        "Legacy reflection.",
+      ]);
+    },
+  );
+
+  it("keeps legacy, backfill and scheduled REM entries across local-day retries", async () => {
+    const { sweep: scheduledSweep, subagent } = scheduledHarness();
+    await fs.writeFile(dreamsPath, renderDiary("*April 5, 2026*\n\nLegacy reflection."));
+    await writeBackfill("Backfilled reflection.");
+    const sweep = async (time: string, agentId: string | null = "main") => {
+      return await scheduledSweep({
+        agentId: agentId ?? undefined,
+        data: {
+          phase: "rem",
+          snippets: ["The archive."],
+          recentDiaryEntries: await readRecentDreamDiaryEntries({ workspaceDir }),
+        },
+        nowMs: Date.parse(time),
+        timezone: "America/Los_Angeles",
+      });
+    };
+    subagent.complete.mockResolvedValueOnce({ text: "First reflection." });
+    await sweep("2026-04-05T23:58:00Z");
+    const first = (await readDiary()).replaceAll("\n", "\r\n");
+    await fs.writeFile(dreamsPath, first);
+    expect(await sweep("2026-04-06T00:06:00Z")).toEqual({ status: "skipped" });
+    expect(subagent.complete).toHaveBeenCalledOnce();
+    expect(await sweep("2026-04-06T00:07:00Z", null)).toEqual({ status: "skipped" });
+    expect(await readDiary()).toBe(first);
+    const expected = ["First reflection.", "Backfilled reflection.", "Legacy reflection."];
+    expect(await readRecentDreamDiaryEntries({ workspaceDir })).toEqual(expected);
+    subagent.complete.mockResolvedValueOnce({ text: "Next local day." });
+    await sweep("2026-04-06T07:01:00Z");
+    const prompt = subagent.complete.mock.calls[1]?.[0].message;
+    for (const quote of expected) {
+      expect(prompt).toContain(`  - ${quote}`);
+    }
+    expect(prompt).not.toContain("<!--");
+    expect(await readRecentDreamDiaryEntries({ workspaceDir, limit: 4 })).toEqual([
+      "Next local day.",
+      ...expected,
+    ]);
+  });
+
+  it("stops an active narrative without retrying the model or publishing fallback", async () => {
+    const owner = new AsyncWorkScope();
+    const { run, subagent } = narrativeHarness();
+    const started = createDeferred<void>();
+    const response = createDeferred<{ text: string }>();
+    subagent.complete.mockImplementationOnce(({ signal }) => {
+      signal?.addEventListener("abort", () => response.reject(signal.reason), { once: true });
+      started.resolve();
+      return response.promise;
+    });
+    const pending = owner.run(() => run({ model: "example/configured" }));
+    try {
+      await started.promise;
+      owner.beginClose(new Error("unknown model during cancellation"));
+      expect(subagent.complete.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    } finally {
+      response.resolve({ text: "Late result." });
+      await pending;
+      await owner.drain();
+    }
+    expect(subagent.complete).toHaveBeenCalledOnce();
+    await expect(readDiary()).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["rem", "deep"] as const)(
+    "cancels a pending scheduled %s completion across a phase change",
+    async (firstPhase) => {
+      const { run, subagent } = narrativeHarness("Retry reflection.");
+      const first = createDeferred<{ text: string }>();
+      const started = createDeferred<void>();
+      subagent.complete.mockImplementationOnce(({ signal }) => {
+        started.resolve();
+        signal?.addEventListener("abort", () => first.reject(signal.reason), { once: true });
+        return first.promise;
+      });
+      const publications: Promise<unknown>[] = [];
+      const params = {
+        data: { phase: "rem" as const, snippets: ["The archive."] },
+        nowMs: phaseDefaults.nowMs,
+        runInBackground: <T>(job: () => Promise<T>) => {
+          const pending = job();
+          publications.push(pending);
+          return pending;
+        },
+      };
+      try {
+        await run({ ...params, data: { ...params.data, phase: firstPhase } });
+        await started.promise;
+        await run({
+          ...params,
+          data: { ...params.data, phase: firstPhase === "rem" ? "deep" : "rem" },
+          workspaceDir: `${workspaceDir}/.`,
+        });
+        expect(subagent.complete.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+      } finally {
+        first.resolve({ text: "Stale reflection." });
+        await Promise.all(publications);
+      }
+      expect(await readRecentDreamDiaryEntries({ workspaceDir })).toEqual(["Retry reflection."]);
+      expect(await readDiary()).not.toContain("A memory trace surfaced");
+    },
+  );
+
   it.each([false, true])(
     "retries unavailable models but never denied selection (denied=%s)",
     async (denied) => {
@@ -396,7 +583,11 @@ describe("dream narrative publication", () => {
   it("publishes a generic fallback when a detached completion rejects", async () => {
     const { subagent, run } = narrativeHarness();
     const completion = createDeferred<{ text: string }>();
-    subagent.complete.mockReturnValue(completion.promise);
+    const started = createDeferred<void>();
+    subagent.complete.mockImplementation(() => {
+      started.resolve();
+      return completion.promise;
+    });
     let publication: Promise<unknown> | undefined;
     try {
       await expect(
@@ -409,7 +600,7 @@ describe("dream narrative publication", () => {
           },
         }),
       ).resolves.toEqual({ status: "pending" });
-      expect(subagent.complete).toHaveBeenCalledOnce();
+      await started.promise;
       completion.reject(new Error("completion failed"));
       await publication;
       expect(await readDiary()).toContain("A memory trace surfaced");
