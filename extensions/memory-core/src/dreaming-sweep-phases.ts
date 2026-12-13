@@ -109,7 +109,7 @@ export async function runDreamingSweepPhases(
   const narratives: PreparedDreamNarrative[] = [];
   const sourceFiles = params.sourceFiles ?? createDreamingSourceFiles(params);
   const errors = sourceFiles.errors;
-  let failed = false;
+  const failures: Parameters<typeof appendFailedDreamingEvent>[0][] = [];
   async function runPhase<TConfig extends LightDreamingConfig | RemDreamingConfig>(
     phase: "light" | "rem",
     config: TConfig,
@@ -168,7 +168,7 @@ export async function runDreamingSweepPhases(
       return true;
     } catch (err) {
       const error = `${formatErrorMessage(err)} (while ${operation})`;
-      await appendFailedDreamingEvent({
+      failures.push({
         workspaceDir: params.workspaceDir,
         phase,
         error: [error, ...errors.values()].join("\n"),
@@ -177,7 +177,6 @@ export async function runDreamingSweepPhases(
         logger: params.logger,
       });
       params.logger.error(`memory-core: ${phase} dreaming failed: ${error}`);
-      failed = true;
       return false;
     }
   }
@@ -188,5 +187,8 @@ export async function runDreamingSweepPhases(
   if (lightIngested && (await runPhase("light", light, prepareLightDreaming)) && remIngested) {
     await runPhase("rem", rem, prepareRemDreaming);
   }
-  return { narratives, failed };
+  for (const failure of failures) {
+    await appendFailedDreamingEvent(failure);
+  }
+  return { narratives, failed: failures.length > 0 };
 }

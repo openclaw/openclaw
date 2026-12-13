@@ -969,6 +969,31 @@ describe("dreaming sweep diary publication", () => {
     expect(diaryEntryCount(await sweep.readDreams())).toBe(1);
   });
 
+  it("keeps the REM ingestion failure visible after publishing healthy Light work", async () => {
+    const sweep = await createSweep({ remLookbackDays: 20 });
+    const memory = path.join(sweep.workspaceDir, "memory");
+    await fs.writeFile(path.join(memory, "2026-04-04.md"), Buffer.of(0x93));
+    const older = path.join(memory, "2026-03-26.md");
+    await fs.writeFile(older, "Older daily note");
+    const broken = await fs.realpath(older);
+    const read = memoryWorkspaceFiles.readWorkspaceFile;
+    vi.spyOn(memoryWorkspaceFiles, "readWorkspaceFile").mockImplementation((dir, file) =>
+      file === broken
+        ? Promise.reject(Object.assign(new Error("REM read failed"), { code: "EIO" }))
+        : read(dir, file),
+    );
+    expectUnreadableHandled(await sweep.run());
+    expect(await sweep.readReport("light")).toContain(FRAGMENT);
+    expect(diaryEntryCount(await sweep.readDreams())).toBe(1);
+    const [last] = await readMemoryCoreDreamingRuns({
+      workspaceDir: sweep.workspaceDir,
+      dreamingEnabled: true,
+      cronEnabled: false,
+      readCronJobs: async () => [],
+    });
+    expect(last).toContain("(rem, failed)");
+  });
+
   it("publishes prepared Light material when REM report publication fails", async () => {
     const sweep = await createSweep({ failRemReport: true });
     await sweep.run();
