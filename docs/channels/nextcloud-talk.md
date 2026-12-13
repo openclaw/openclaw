@@ -220,10 +220,12 @@ the main Gateway port keeps its existing JSON check responses.
 
 ### Hand a request to another room
 
-An ordinary `message(action="send")` only posts. To also start the existing
-local session for a different group room, explicitly include both `send` and
+An ordinary `message(action="send")` only posts. Set `run: true` to also start the existing
+local session for a different group room. To opt in, include both `send` and
 `send_and_run` in the sending agent's `tools.message.actions.allow`. Keep any
 actions you already allow: this setting is an allowlist, not a list of additions.
+`send_and_run` is an allowlist permission, not a separate action. Omit `run` or set
+it to `false` for a normal post. A refused handoff never falls back to an ordinary send.
 The caller also needs its normal `conversations_send` and `sessions_send` permissions.
 
 Configure `apiUser` and either `apiPassword` or `apiPasswordFile` on the Talk
@@ -237,7 +239,8 @@ For example, from an authorized Talk turn:
 
 ```json
 {
-  "action": "send_and_run",
+  "action": "send",
+  "run": true,
   "target": "nextcloud-talk:exampletoken",
   "message": "Please summarize the open agenda items for this room.",
   "requestId": "agenda-handoff-1"

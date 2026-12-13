@@ -242,7 +242,13 @@ function* createMessageToolSteps(
       );
       const params = { ...(args as Record<string, unknown>) };
       const requestedAction = readToolStringParam(params, "action", { required: true });
-      if (requestedAction === "send_and_run") {
+      if (
+        params.run !== undefined &&
+        (requestedAction !== "send" || typeof params.run !== "boolean")
+      ) {
+        throw new Error('run must be a boolean on action="send".');
+      }
+      if (params.run === true) {
         const { executeRoomHandoff } = await import("./message-tool-room-handoff.js");
         return jsonResult(
           await executeRoomHandoff({
@@ -253,6 +259,10 @@ function* createMessageToolSteps(
             getTurn: () => turnAuthority.beginInvocation(requestedAction),
           }),
         );
+      }
+      delete params.run;
+      if (requestedAction === "send" && params.requestId !== undefined) {
+        throw new Error('requestId requires action="send" with run=true.');
       }
       const action = requestedAction as ChannelMessageActionName;
       const fileOutput = params.output === "file";

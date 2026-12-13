@@ -629,7 +629,7 @@ export async function prepareAgentRunDispatch(
   try {
     assertInputAdmissionCurrent?.();
     const post = getRoomPostBeforeInput(params.request);
-    if (post || params.inputProvenance?.sourceTool === "message.send_and_run") {
+    if (post || params.inputProvenance?.sourceTool === "message.send.run") {
       if (!post) {
         throw new Error("Room handoff requires a host-bound post.");
       }

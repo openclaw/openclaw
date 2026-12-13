@@ -46,7 +46,7 @@ import { readSessionCommunicationEndpoint } from "./sessions-send-communication-
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 
 type Turn = ReturnType<ReturnType<typeof createMessageToolTurnAuthority>["beginInvocation"]>;
-const fields = new Set(["action", "channel", "accountId", "target", "message", "requestId"]);
+const fields = new Set(["action", "run", "channel", "accountId", "target", "message", "requestId"]);
 
 function handoffNextStep(reason: string): string {
   switch (reason) {
@@ -326,7 +326,7 @@ export async function executeRoomHandoff(params: {
       kind: "inter_session",
       sourceSessionKey: sourceKey,
       sourceChannel: channel,
-      sourceTool: "message.send_and_run",
+      sourceTool: "message.send.run",
     };
     const dispatchMessage = annotateInterSessionPromptText(message, inputProvenance);
     const postBeforeInput: RoomPostBeforeInput = (admission) =>

@@ -524,24 +524,10 @@ function* resolveMessageToolActionSchemaActionsSteps(
     return { actions: sortUniqueStrings(discoveredActions), available: discovered.available };
   }
   const allow = new Set(allowedActions);
+  allow.delete("send_and_run");
   const filtered = discoveredActions.filter((action) => allow.has(action));
-  const channel = normalizeMessageChannel(params.currentChannelProvider);
-  if (
-    channel &&
-    params.currentChatType !== "direct" &&
-    !params.isScheduledRun &&
-    allow.has("send") &&
-    allow.has("send_and_run") &&
-    (params.preparedMessageToolCatalog
-      ? params.preparedMessageToolCatalog.getChannel(channel)?.roomHandoff
-      : getLoadedChannelPluginById(channel)?.messaging?.verifyRoomHandoffGroup)
-  ) {
-    filtered.push("send_and_run");
-  }
   return {
-    actions: sortUniqueStrings(
-      filtered.length > 0 ? filtered : allowedActions.filter((action) => action !== "send_and_run"),
-    ),
+    actions: sortUniqueStrings(filtered.length > 0 ? filtered : [...allow]),
     available: discovered.available,
   };
 }
@@ -617,7 +603,21 @@ function* buildMessageToolSchemaSteps(
           resolveDiscoveryAccountId(params, channel, contextualAccountId)
       : undefined,
   });
+  const channel = normalizeMessageChannel(params.currentChannelProvider);
+  const includeRoomHandoff = Boolean(
+    channel &&
+    !params.isScheduledRun &&
+    params.currentChatType !== "direct" &&
+    actions.includes("send") &&
+    resolveAllowedMessageActions({ cfg: params.cfg, agentId: params.agentId })?.includes(
+      "send_and_run",
+    ) &&
+    (params.preparedMessageToolCatalog
+      ? params.preparedMessageToolCatalog.getChannel(channel)?.roomHandoff
+      : getLoadedChannelPluginById(channel)?.messaging?.verifyRoomHandoffGroup),
+  );
   return buildMessageToolSchemaFromActions(schemaActions, {
+    includeRoomHandoff,
     includeClawHub:
       normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
     includePresentation,

@@ -181,7 +181,8 @@ it.each([
               sourceReplyOnly: scenario.sourceOnly,
               messageActionTurnCapability: capability,
             }).execute("room-handoff-call", {
-              action: "send_and_run",
+              action: "send",
+              run: true,
               channel,
               accountId,
               target,

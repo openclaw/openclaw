@@ -257,7 +257,8 @@ it("completes a claimed handoff across a neutral config reload and source capabi
           agentAccountId: accountId,
           messageActionTurnCapability: token,
         }).execute("room-call", {
-          action: "send_and_run",
+          action: "send",
+          run: true,
           target,
           message,
           requestId,

@@ -274,9 +274,8 @@ describe("message tool discovery cache stability", () => {
           { ...channel("nextcloud-talk", ["send"]), roomHandoff: true },
         ]),
       });
-      expect(result.actions).toEqual(
-        currentChatType === "direct" ? ["send"] : ["send", "send_and_run"],
-      );
+      expect(result.actions).toEqual(["send"]);
+      expect(Object.hasOwn(result.properties, "run")).toBe(currentChatType === "group");
       expect(Object.hasOwn(result.properties, "requestId")).toBe(currentChatType === "group");
     },
   );
