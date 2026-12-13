@@ -24,6 +24,7 @@ export type PageState = {
   selectedId: string;
   /** Scribe detail on the Scribes tab; empty for the list. */
   scribe: string;
+  stoppingImports: Set<string>;
   query: string;
   kind: KnowledgeLocation["kind"];
   type: string;
@@ -85,6 +86,7 @@ export function createPageState(
     tab: location.tab,
     selectedId: location.record,
     scribe: location.scribe,
+    stoppingImports: new Set(),
     query: location.query,
     kind: location.kind,
     type: location.type,

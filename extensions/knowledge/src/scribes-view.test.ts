@@ -935,7 +935,7 @@ it("stops only the waiting Memory import from its notice", async () => {
       placement: "action",
     });
     expect(request.mock.calls.filter(([method]) => method === "chat.abort")).toHaveLength(1);
-    expect(load).toHaveBeenCalledTimes(message === uncertain ? 1 : 0);
+    expect(load).toHaveBeenCalledTimes(1);
   }
   Object.assign(session, { status: "running", activeRunIds: ["question"], lastRunId: undefined });
   messages.push(statusLine("done", "One file read."), userText("What did you find?"), timeout);
@@ -945,6 +945,37 @@ it("stops only the waiting Memory import from its notice", async () => {
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
   messages.push(statusLine("done", "One file read."));
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+});
+
+it("reports an interrupted Stop once on the replacement view without sending it again", async () => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:attempt";
+  const session = { key: "memory", displayName: label, activeRunIds: [runId] };
+  const world = { sessions: { [label]: session }, recoveryStorage: sessionStorage };
+  const view = new AbortController();
+  const first = fixture({ ...world, signal: view.signal });
+  first.ui.s.scribe = "memory";
+  const stop = Promise.withResolvers<never>();
+  const card = await first.render();
+  first.request.mockReturnValueOnce(stop.promise);
+  buttonNamed(card, "Stop").click();
+  const refreshed = await first.render();
+  view.abort();
+  stop.reject(new Error("Disconnected"));
+  await flush();
+  expect(first.ui.s.context.host.ui.showToast).not.toHaveBeenCalled();
+  expect(buttonNamed(refreshed, "Stop").disabled).toBe(true);
+  Object.assign(session, { activeRunIds: [], lastRunId: runId, status: "killed" });
+  const next = fixture(world);
+  next.ui.s.scribe = "memory";
+  await next.render();
+  await next.render();
+  expect(next.ui.s.context.host.ui.showToast).toHaveBeenCalledExactlyOnceWith({
+    message: "Couldn’t confirm whether the import stopped. Check the session.",
+    severity: "error",
+    placement: "action",
+  });
+  expect(next.calls.some(([method]) => method === "chat.abort")).toBe(false);
 });
 
 it("confirms stopping an import queued behind a running question", async () => {

@@ -35,6 +35,8 @@ export function fixture(world: {
     { key: string; sessionId?: string; displayName: string; archived?: boolean; status?: string }
   >;
   jobs?: unknown[];
+  signal?: AbortSignal;
+  recoveryStorage?: Storage;
   history?: Record<string, unknown[]>;
   inFlightRun?: { runId: string; startedAt: number };
   runs?: unknown[];
@@ -124,6 +126,8 @@ export function fixture(world: {
   // Tried updates are kept per Gateway, by base path: each fixture is its own Gateway.
   const basePath = `/gateway-${++gateways}`;
   const host = {
+    signal: world.signal ?? new AbortController().signal,
+    recoveryStorage: world.recoveryStorage,
     request,
     connection,
     sessions: { create, open },
@@ -137,7 +141,7 @@ export function fixture(world: {
   const ui = {
     feature: { invoke },
     base: { invoke: preflight },
-    s: { context: { host }, scribe: "", storesSnapshot: undefined, tab: "scribes" },
+    s: { context: { host }, scribe: "", stoppingImports: new Set(), tab: "scribes" },
     live: () => true,
     viewedAgent: () => "main",
     displayName: (id: string) => (id === "main" ? "Main" : id),

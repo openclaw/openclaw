@@ -482,6 +482,9 @@ function detail(
         const restore = () => controls.forEach((other) => (other.disabled = !canControl));
         run().then(
           () => {
+            if (host.signal.aborted) {
+              return;
+            }
             restore();
             if (done) {
               ui.announce(done);
@@ -490,24 +493,6 @@ function detail(
           },
           (error: unknown) => {
             restore();
-            if (snapshot.importRunId) {
-              const failed =
-                isRecord(error) &&
-                (error.gatewayCode === "INVALID_REQUEST" ||
-                  error.gatewayCode === "FORBIDDEN" ||
-                  error.requestSent === false);
-              host.ui.showToast({
-                message: failed
-                  ? t("knowledge.scribes.stopFailed")
-                  : t("knowledge.scribes.stopUnconfirmed"),
-                severity: "error",
-                placement: "action",
-              });
-              if (!failed) {
-                void ui.load();
-              }
-              return;
-            }
             feedback.textContent =
               error instanceof ScribeActionError
                 ? error.message
@@ -765,30 +750,55 @@ function detail(
   }
   root.append(grid);
   const runId = snapshot.importRunId;
-  if (session && runId) {
-    const stop = control(t("knowledge.scribes.stop"), async () => {
-      const result = await host.request<{ aborted: boolean }>("chat.abort", {
-        agentId,
-        sessionKey: session.key,
-        runId,
-        userInitiated: true,
+  if (session && scribe.id === "memory") {
+    const key = JSON.stringify(["stop", agentId, session.key]);
+    const pending = ui.s.stoppingImports;
+    const unconfirmed = t("knowledge.scribes.stopUnconfirmed");
+    if (!pending.has(key) && stopRecovery(ui, key, "take")) {
+      host.ui.showToast({ message: unconfirmed, severity: "error", placement: "action" });
+    }
+    if (runId) {
+      const stop = control(t("knowledge.scribes.stop"), async () => {
+        pending.add(key);
+        stopRecovery(ui, key, "save");
+        let message: string;
+        let severity: "info" | "error";
+        try {
+          const { aborted } = await host.request<{ aborted: boolean }>("chat.abort", {
+            agentId,
+            sessionKey: session.key,
+            runId,
+            userInitiated: true,
+          });
+          message = aborted
+            ? t("knowledge.scribes.importStopped")
+            : t("knowledge.scribes.nothingStopped");
+          severity = "info";
+        } catch (error) {
+          const refused =
+            isRecord(error) &&
+            (error.gatewayCode === "INVALID_REQUEST" ||
+              error.gatewayCode === "FORBIDDEN" ||
+              error.requestSent === false);
+          message = refused ? t("knowledge.scribes.stopFailed") : unconfirmed;
+          severity = "error";
+        }
+        pending.delete(key);
+        if (!host.signal.aborted) {
+          stopRecovery(ui, key, "take");
+          host.ui.showToast({ message, severity, placement: "action" });
+        }
       });
-      host.ui.showToast({
-        message: result.aborted
-          ? t("knowledge.scribes.importStopped")
-          : t("knowledge.scribes.nothingStopped"),
-        severity: "info",
-        placement: "action",
-      });
-    });
-    if (status === "waiting") {
-      const notice = el("div", undefined, "knowledge-notice scribe-update");
-      const message = el("span", t("knowledge.scribes.slowReply"));
-      message.setAttribute("role", "status");
-      notice.append(message, stop);
-      root.append(notice);
-    } else {
-      actions.append(stop);
+      stop.disabled ||= pending.has(key);
+      if (status === "waiting") {
+        const notice = el("div", undefined, "knowledge-notice scribe-update");
+        const message = el("span", t("knowledge.scribes.slowReply"));
+        message.setAttribute("role", "status");
+        notice.append(message, stop);
+        root.append(notice);
+      } else {
+        actions.append(stop);
+      }
     }
   }
   if (snapshot.result || (!importing && !retryImport)) {
@@ -797,4 +807,19 @@ function detail(
     );
   }
   return root;
+}
+
+function stopRecovery(ui: Page, key: string, action: "save" | "take"): boolean {
+  try {
+    const storage = ui.s.context.host.recoveryStorage;
+    if (action === "save") {
+      storage?.setItem(key, "1");
+    } else if (storage?.getItem(key)) {
+      storage.removeItem(key);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
