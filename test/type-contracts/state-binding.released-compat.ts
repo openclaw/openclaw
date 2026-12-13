@@ -16,7 +16,6 @@ import type {
 } from "openclaw/plugin-sdk/thread-bindings-runtime";
 import { expectTypeOf } from "vitest";
 
-// Retains the v2026.9.8 keyed-state callback and synchronous completion contracts.
 type Value = { count: number };
 type ReleasedUpdate = (
   key: string,
@@ -47,7 +46,6 @@ expectTypeOf<ReturnType<PluginStateSyncKeyedStore<Value>["consume"]>>().toEqualT
   Value | undefined
 >();
 
-// Accepts a v2026.9.8 adapter without any newly introduced async capabilities.
 const releasedAdapter = {
   channel: "released-fixture",
   accountId: "default",
@@ -64,7 +62,6 @@ expectTypeOf<
 >().toEqualTypeOf<SessionBindingRecord | null>();
 expectTypeOf<ReturnType<SessionBindingService["touch"]>>().toEqualTypeOf<void>();
 
-// Retains synchronous account-manager binding and expiry lookup results.
 type Manager = AccountScopedConversationBindingManager<"subagent">;
 type Binding = AccountScopedConversationBindingRecord<"subagent">;
 expectTypeOf<ReturnType<Manager["bindConversation"]>>().toEqualTypeOf<Binding | null>();
@@ -73,7 +70,6 @@ expectTypeOf<ReturnType<Manager["getByConversationId"]>>().toEqualTypeOf<Binding
 expectTypeOf<ReturnType<Manager["listBySessionKey"]>>().toEqualTypeOf<Binding[]>();
 expectTypeOf<ReturnType<Manager["stop"]>>().toEqualTypeOf<void>();
 
-// Retains v2026.9.8 synchronous Gateway approval publishers without an async callback.
 type Publisher = NonNullable<GatewayRequestHandlerOptions["context"]["approvalEvents"]>;
 const releasedPublisher = {
   publishRequested: (): number => 1,
