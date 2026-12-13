@@ -4702,7 +4702,6 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       sepStateDb.close();
       const batchAgentDb = openOpenClawAgentDatabase({
         agentId: batchRun.childAgentId,
-        storePath: batchStorePath,
       });
       expect(() =>
         appendTranscriptEventsInTransaction(batchAgentDb, batchScope, [
