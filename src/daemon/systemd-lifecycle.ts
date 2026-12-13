@@ -390,10 +390,22 @@ async function assertLegacySystemdProcessOwnership(
     }
     inspectedArguments = command.programArguments;
   }
+  const relativeIdentity = [
+    environment.OPENCLAW_STATE_DIR,
+    environment.OPENCLAW_CONFIG_PATH,
+    environment.CLAWDBOT_STATE_DIR,
+    environment.CLAWDBOT_CONFIG_PATH,
+  ].some((value) => value?.trim() && !path.isAbsolute(value.trim()));
+  const workingDirectory = relativeIdentity
+    ? await fs.realpath(`/proc/${pid}/cwd`).catch(() => null)
+    : undefined;
+  if (workingDirectory === null) {
+    throw legacySystemdOwnershipError(unitName);
+  }
   const after = await readLegacySystemdUnitState(env, unitName);
   if (
     !(await isSelectedLegacyGatewayInstance(
-      { ...command, programArguments: inspectedArguments, environment },
+      { programArguments: inspectedArguments, environment, workingDirectory },
       env,
     )) ||
     !(await detectGatewayCommandMarker(inspectedArguments, environment, {
@@ -443,6 +455,17 @@ export async function uninstallLegacySystemdUnits({
   let removedAny = false;
   for (const unit of units) {
     const unitName = `${unit.name}.service`;
+    const command =
+      unit.definition && !unit.backupOnly
+        ? await readSystemdServiceExecStart(
+            { ...env, OPENCLAW_SYSTEMD_UNIT: unitName },
+            {
+              requireEffective: true,
+              systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
+            },
+          )
+        : null;
+    const effectiveEnvironment = { ...inheritedEnvironment, ...command?.environment };
     const owned =
       unit.definition !== undefined &&
       Boolean(
@@ -450,9 +473,7 @@ export async function uninstallLegacySystemdUnits({
           unit.definition,
           inheritedEnvironment,
           env,
-          {
-            allowEnvironmentFiles: !unit.backupOnly,
-          },
+          command ? { effectiveEnvironment } : {},
         ),
       );
     if (!owned) {
@@ -475,14 +496,6 @@ export async function uninstallLegacySystemdUnits({
       );
       continue;
     }
-    const command = await readSystemdServiceExecStart(
-      { ...env, OPENCLAW_SYSTEMD_UNIT: unitName },
-      {
-        requireEffective: true,
-        systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
-      },
-    );
-    const effectiveEnvironment = { ...inheritedEnvironment, ...command?.environment };
     const effectiveOwned =
       command &&
       Boolean(await detectGatewayCommandMarker(command.programArguments, effectiveEnvironment));

@@ -36,7 +36,7 @@ export function createSystemdExecFixture(
     if (
       command === "busctl" &&
       !version.useLegacyStateResponse &&
-      args.includes("GetUnit") &&
+      (args.includes("GetUnit") || args.includes("LoadUnit")) &&
       args.at(-1) === "clawdbot-gateway.service"
     ) {
       return nativeExit("", "Call failed: Unit clawdbot-gateway.service not loaded.", 1);

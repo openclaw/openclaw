@@ -148,6 +148,7 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
 function readSystemdExecutionDefinition(contents: string) {
   const commands: string[][] = [];
   let hasEnvironmentFiles = false;
+  let hasUnsetEnvironment = false;
   let workingDirectory = "";
   let section = "";
   for (const line of splitSystemdLogicalLines(contents)) {
@@ -169,6 +170,8 @@ function readSystemdExecutionDefinition(contents: string) {
       workingDirectory = value.replace(/^-/, "");
     } else if (directive === "EnvironmentFile") {
       hasEnvironmentFiles = Boolean(value);
+    } else if (directive === "UnsetEnvironment") {
+      hasUnsetEnvironment ||= Boolean(value);
     } else if (directive === "ExecStart") {
       if (!value) {
         commands.length = 0;
@@ -177,7 +180,7 @@ function readSystemdExecutionDefinition(contents: string) {
       }
     }
   }
-  return { commands, hasEnvironmentFiles, workingDirectory };
+  return { commands, hasEnvironmentFiles, hasUnsetEnvironment, workingDirectory };
 }
 
 export function detectMarkerLineWithGateway(contents: string): Marker | null {
@@ -221,12 +224,15 @@ export async function detectSelectedSystemdGatewayServiceMarker(
   contents: string,
   inheritedEnvironment: GatewayServiceEnv,
   selectedEnvironment: GatewayServiceEnv,
-  options: { allowEnvironmentFiles?: boolean } = {},
+  options: { effectiveEnvironment?: GatewayServiceEnv } = {},
 ): Promise<Marker | null> {
-  const environment = { ...inheritedEnvironment, ...parseSystemdInlineEnvironment(contents) };
-  const { commands, hasEnvironmentFiles, workingDirectory } =
+  const environment = options.effectiveEnvironment ?? {
+    ...inheritedEnvironment,
+    ...parseSystemdInlineEnvironment(contents),
+  };
+  const { commands, hasEnvironmentFiles, hasUnsetEnvironment, workingDirectory } =
     readSystemdExecutionDefinition(contents);
-  if (hasEnvironmentFiles && !options.allowEnvironmentFiles) {
+  if (!options.effectiveEnvironment && (hasEnvironmentFiles || hasUnsetEnvironment)) {
     return null;
   }
   const markers = await Promise.all(
@@ -234,8 +240,8 @@ export async function detectSelectedSystemdGatewayServiceMarker(
   );
   const marker =
     markers.length > 0 && markers.every((value) => value !== null) ? markers[0]! : null;
-  if (!marker) {
-    return null;
+  if (!marker || options.effectiveEnvironment) {
+    return marker;
   }
   return (
     await Promise.all(
