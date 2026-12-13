@@ -1,11 +1,3 @@
-/**
- * Synthetic lifecycle-delete SQL probe (no schema changes or live state).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-delete-measure.ts
- *   --output .local/delete-base --iterations 20 [--allocation]
- * Run serially on base/candidate, reversing order on the next pair. Compare CPU
- * and sampled V8 allocation (SQLite native allocations are not sampled), then
- * require identical remaining-row digests. Timings exclude fixture generation.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -113,7 +105,6 @@ const sampledBytes = values.allocation
   ? sumSampledHeapBytes((await inspector.post("HeapProfiler.stopSampling")).profile.head)
   : null;
 inspector.disconnect();
-// Use the actual deletion owner, including FK cascades, after measuring its SQL reader.
 runSqliteImmediateTransactionSync(db, () => {
   for (const i of [0, 5_000, 9_999]) {
     deleteSessionEntryRows(database, key(i), { deleteOwnedWindows: true });

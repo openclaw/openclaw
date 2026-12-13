@@ -1,14 +1,3 @@
-/**
- * Owner-only probe: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/finalized-tool-schemas-measure.ts --factory workboard --rounds 10
- * --sessions 63 --samples 5 --output report.json --golden-output provider.json
- * Workboard mixes the real plugin factory with stable synthetic MCP-shaped tools (60 total).
- * --factory plugin-mix adds visitor-access, xAI, WhatsApp, Lobster, and message factories.
- * --catalogs 24 --sessions 96 exercises interleaved stable tool sets beyond catalog/session LRUs.
- * --provider anthropic exercises Anthropic publication; default is OpenAI.
- * --mcp-tools 110 --requests adds provider normalization and serialized request bodies.
- * Each round rebuilds execution bindings and settles the real descriptor finalizer.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -69,14 +58,12 @@ const collect = expectDefined(globalThis.gc, "Run with --expose-gc");
 const configured = {};
 const fixtureDisposals: Array<() => void | Promise<void>> = [];
 const factories: Record<string, () => AnyAgentTool[]> = {
-  // No configured account, session store, credentials, or tool execution is involved.
   message: () => [createMessageTool()],
   "message-configured": () => [createMessageTool({ config: configured })],
 };
 if (values.factory === "workboard" || values.factory === "plugin-mix") {
   const { createWorkboardTools } = await import("../../extensions/workboard/src/tools.js");
   const { WorkboardStore } = await import("../../extensions/workboard/src/store.js");
-  // No store operation runs; provider serialization supplies goldens outside measured samples.
   const store = WorkboardStore.prototype;
   const count = createWorkboardTools({ store }).length;
   assert.ok(count < 60);
@@ -105,7 +92,6 @@ if (values.factory === "workboard" || values.factory === "plugin-mix") {
     const { createTestPluginApi } = await import("../../src/plugin-sdk/plugin-test-api.js");
     const { default: plugin } = await import("../../extensions/workboard/index.js");
     const sessionsFactories: OpenClawPluginToolFactory<2>[] = [];
-    // Discovery owns a lazy store: registering schemas starts no database worker or service.
     plugin.register(
       createTestPluginApi({
         registrationMode: "tool-discovery",
@@ -357,8 +343,6 @@ async function attribution() {
     const finalized = await construct(sessionId, "first", sourceTools);
     const definition = definitionJson(finalized);
     definitions.add(definition);
-    // Direct factories can read the settled publication using the exact source objects.
-    // Assembly instead constructs a fresh run, exercising both same-session and cross-session reuse.
     const repeated = await construct(sessionId, "repeat", sourceTools);
     assert.equal(definitionJson(repeated), definition, "Provider bytes changed on an equal run");
     for (const [position, tool] of finalized.entries()) {
@@ -585,7 +569,6 @@ if (values["golden-output"]) {
   writeFileSync(values["golden-output"], `${JSON.stringify(goldens, null, 2)}\n`);
 }
 
-// Timing stays outside inspector instrumentation; allocation and survivors use separate passes.
 const untraced = [];
 for (let sample = 0; sample < samples; sample++) {
   untraced.push({ sample, ...(await sampleUntraced()) });
