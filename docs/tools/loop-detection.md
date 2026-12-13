@@ -38,8 +38,14 @@ Some tools poll or wait, so identical calls are expected. These tools declare
 
 - `wait` (Code Mode)
 - `process` with `poll`, `log` or `list`
-- `agents_wait`, `sessions_yield`, and `subagents` with `list`
+- `agents_wait` and `subagents` with `list`
 - `computer` with `screenshot` or `wait`
+
+`sessions_yield` is **not** exempt. A yield that hands off to a real wait
+(a pending child or a wake-armed background command) pauses and resumes the
+session normally, so it is not a repeat. But identical yields that keep
+returning `nothing_pending` make no progress, so they count toward the guard
+like any other tool and stop the turn at the 20th identical call.
 
 A plugin tool can declare `repeatable: true`, or `repeatable: { actions: [...] }`
 to skip only calls whose `action` argument is listed.
