@@ -38,13 +38,16 @@ const model = (provider: string) => ({
   baseUrl: `https://${provider}.invalid/v1`,
 });
 
-it("holds a provider that manages its own availability for one minute at most", async () => {
+it.each([
+  accountLimit,
+  "429 litellm.RateLimitError: AnthropicException - This request would exceed your account's rate limit. Please try again later.",
+])("holds a self-managed provider for one minute at most: %s", async (errorMessage) => {
   vi.useFakeTimers();
   try {
     await withSnapshot(async () => {
       const managed = model("litellm");
-      const options = { apiKey: "sk-managed", maxRetryDelayMs: 100 };
-      createProviderRateLimitRequest(managed, options).observe?.(rateLimited());
+      const options = { apiKey: `sk-managed-${errorMessage}`, maxRetryDelayMs: 100 };
+      createProviderRateLimitRequest(managed, options).observe?.(rateLimited(errorMessage));
 
       await expect(createProviderRateLimitRequest(managed, options).wait()).rejects.toMatchObject({
         reason: "rate_limit",
@@ -140,6 +143,34 @@ it.each([
       ).rejects.toMatchObject({ reason: "rate_limit" });
       await vi.advanceTimersByTimeAsync(250);
       await refused;
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Refusals from LiteLLM's legacy limiter (parallel_request_limiter.py).
+it.each([
+  "429 LiteLLM Rate Limit Handler for rate limit type = team. Crossed TPM / RPM / Max Parallel Request Limit. current rpm: 1, rpm limit: 1",
+  "429 LiteLLM Rate Limit Handler for rate limit type = model_per_key. Crossed TPM / RPM / Max Parallel Request Limit. current rpm: 1, rpm limit: 1",
+  "429 Max parallel request limit reached Crossed TPM / RPM / Max Parallel Request Limit. Hit limit for key. Current limits: max_parallel_requests: 0",
+  "429 Max parallel request limit reached Hit Global Limit: Limit=1, current: 1",
+])("keeps the legacy LiteLLM retry window: %s", async (errorMessage) => {
+  vi.useFakeTimers();
+  try {
+    await withSnapshot(async () => {
+      const managed = model("litellm");
+      const options = { apiKey: `sk-${errorMessage}`, maxRetryDelayMs: 100 };
+      createProviderRateLimitRequest(managed, options).observe?.(rateLimited(errorMessage, 30_000));
+
+      await expect(createProviderRateLimitRequest(managed, options).wait()).rejects.toMatchObject({
+        reason: "rate_limit",
+        rateLimitResetAt: Date.now() + 30_000,
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      const admitted = createProviderRateLimitRequest(managed, options).wait();
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(admitted).resolves.toBeUndefined();
     });
   } finally {
     vi.useRealTimers();
