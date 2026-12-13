@@ -85,7 +85,6 @@ suite.define(() => {
         const { top, height } = rect(selector);
         return top + height / 2;
       };
-      // Every desktop header control shares the rail action size and radius.
       const controls = [
         ".chat-pane__session-title-button",
         ".chat-header-session-menu__trigger",
@@ -166,11 +165,9 @@ suite.define(() => {
           shellBottom: element.closest(".shell")!.getBoundingClientRect().bottom,
         };
       });
-      // The draft's chat-composer gap must not reserve the physical inset again.
       expect(bounds.shellBottom).toBeCloseTo(viewport.height - 34, 0);
       expect(bounds.draftBottom - bounds.bottom).toBeCloseTo(10, 0);
       expect(bounds.bottom).toBeLessThanOrEqual(bounds.shellBottom);
-      // The same edges as the chat composer it becomes.
       expect(bounds.left).toBeGreaterThanOrEqual(16);
       expect(bounds.right).toBeLessThanOrEqual(viewport.width - 16);
       expect(bounds.left).toBeCloseTo(viewport.width - bounds.right, 0);

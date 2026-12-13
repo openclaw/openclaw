@@ -39,7 +39,6 @@ describe("downloadGeneratedVideoAsset", () => {
   function respond(response: Response, release?: () => Promise<void>) {
     return async () => ({ response, release });
   }
-  // Wrapping the mock exercises production DNS validation instead of the mocked-fetch shortcut.
   function withDns(mock: typeof fetch): typeof fetch {
     return (...args) => mock(...args);
   }

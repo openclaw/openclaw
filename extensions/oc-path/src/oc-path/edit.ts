@@ -20,8 +20,6 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     const offset = sourceLineOffset(ast.raw, existing.line);
     const source = ast.raw.slice(offset, sourceLineOffset(ast.raw, ast.frontmatterEndLine));
     const prefix = /^[^:\r\n]*:[ \t]*/.exec(source)?.[0];
-    // YAML owns the selected value's extent, including block scalars and maps.
-    // Normalize lone CR without changing offsets into the original source.
     const value = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
       prettyErrors: false,
       logLevel: "silent",

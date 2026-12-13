@@ -56,8 +56,6 @@ export function applyUpdateRunPhase(
   }
   const repairsVerification = phase === "repairing" && record.phase === "verifying";
   const advances = UPDATE_RUN_PHASES.indexOf(phase) > UPDATE_RUN_PHASES.indexOf(record.phase);
-  // Post-activation repair may only return to verification; stale staging
-  // writers must not reopen activation while the live candidate is repaired.
   const resumesVerification =
     record.phase === "repairing" && record.steps.some((step) => step.step === "verifying");
   if (
@@ -83,7 +81,6 @@ export function applyUpdateRunStep(
   record: UpdateRunRecord,
   { reason, ...step }: UpdateRunStep & { reason?: string },
 ): void {
-  // Post-completion advice may add diagnostics, never change the terminal outcome.
   if (
     record.finishedAtMs !== null &&
     (record.status === "succeeded" ||
@@ -167,8 +164,6 @@ export function mutateRun(
   options: UpdateRunLedgerOptions,
   captureBefore?: Parameters<typeof mutateRunInTransaction>[4],
 ): UpdateRunRecord {
-  // An existing run can belong to a restored older runtime. History updates
-  // must never reopen through bootstrap/migration merely to report its outcome.
   return runExistingOpenClawStateWriteTransaction(
     ({ db }) => mutateRunInTransaction(db, runId, update, options, captureBefore),
     options,
@@ -183,7 +178,6 @@ export function mutateRun(
 
 export const UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS = 1_000;
 
-// Recovery requirements are independent of diagnostic history's eviction priority.
 const REQUIRED_UPDATE_RUN_STEPS = new Set<string>([
   ...UPDATE_RUN_PHASES,
   "candidate-admission",
@@ -199,7 +193,6 @@ const REQUIRED_UPDATE_RUN_STEPS = new Set<string>([
   "git-runtime-rollback",
 ]);
 
-/** Recovery reads these receipts as well as phases and terminal outcomes. */
 export function isRequiredUpdateRunStep(step: UpdateRunStep & { reason?: string }): boolean {
   const key = updateRunStepKey(step.step);
   return (
@@ -235,8 +228,6 @@ export function applyUpdateRunDiagnostics(
   if (failure && record.status === "running") {
     upsertStep(record, { ...failure, status: "failed" });
   } else if (failure && record.status === "failed") {
-    // A helper can finish before its parent observes the failure. Enrich only
-    // the already-failed step; terminal outcomes and prior facts stay authoritative.
     const previous = record.steps.find((step) => step.step === updateRunStepKey(failure.step));
     if (previous?.status === "failed") {
       upsertStep(record, {
@@ -281,7 +272,6 @@ export function applyUpdateRunDiagnostics(
   }
 }
 
-/** Diagnostic capture cannot interrupt lifecycle work or replace its original outcome. */
 export function recordUpdateRunDiagnostics(
   runId: string,
   diagnostics: UpdateRunDiagnosticsInput,
@@ -305,7 +295,6 @@ export function recordUpdateRunDiagnostics(
   }
 }
 
-/** A host reporter claims the settled outcome in this transaction and receives it after commit. */
 export function finishUpdateRun(
   runId: string,
   result: FinishUpdateRunInput,

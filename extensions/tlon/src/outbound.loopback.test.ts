@@ -1,4 +1,3 @@
-// Exercise preferred Tlon sends through real HTTP against a loopback Urbit fixture.
 import { once } from "node:events";
 import * as http from "node:http";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -49,7 +48,6 @@ type TlonPoke = {
   };
 };
 
-/** Join the plain-string run of a Tlon story the same way a reader reconstructs text. */
 function extractStoryText(content: unknown): string {
   const verses = Array.isArray(content) ? (content as unknown[]) : [];
   const parts: string[] = [];
@@ -273,7 +271,6 @@ describe("tlon outbound loopback", () => {
     expect(chunks).toEqual(["x".repeat(TEXT_LIMIT), "x"]);
     expect(pokes).toHaveLength(chunks.length);
     expect(loginCount).toBeGreaterThan(0);
-    // Every unit fits the transport limit, so the urbit transport accepts each poke.
     expect(rejectedOversized).toEqual([]);
     const delivered = pokes.map((poke) =>
       extractStoryText(poke.json?.diff?.delta?.add?.memo?.content),

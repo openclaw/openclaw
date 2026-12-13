@@ -33,7 +33,6 @@ import {
 } from "./run-diagnostics.js";
 import type { RunCliAgentParams } from "./types.js";
 
-/** Prepares and runs one CLI-backed agent turn. */
 export async function runWithCliTurn(
   paramsInput: RunCliAgentParams,
   run: (
@@ -113,7 +112,6 @@ export async function runWithCliTurn(
           caller && { ...caller, watchdogAttempt: diagnosticOwner.watchdogAttempt },
           () =>
             withAgentRunLifecycleGeneration(lifecycleGeneration, () =>
-              // Listener presence is process-stable; disabled installs skip synthetic traces.
               isClaudeCliBackend(params.provider) &&
               areDiagnosticsEnabledForProcess() &&
               hasInternalDiagnosticEventListeners()

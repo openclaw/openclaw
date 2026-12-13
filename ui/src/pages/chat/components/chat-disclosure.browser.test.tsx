@@ -46,7 +46,6 @@ describe("chat disclosure activation", () => {
       const groups = [
         group("activity", {
           role: "assistant",
-          // Two operations keep the activity grouped rather than a standalone row.
           content: ["search", "search-keyboard"].map((id) => ({
             type: "toolCall",
             id,
@@ -123,7 +122,6 @@ describe("chat disclosure activation", () => {
         expect(label.textContent).toBe("Worked");
       }
       expect(button.getAttribute("aria-expanded")).toBe("false");
-      // Real pointer events exercise browser word selection before the second click.
       await userEvent.dblClick(label);
       expect(window.getSelection()?.toString()).toBe("");
       expect(button.getAttribute("aria-expanded")).toBe("false");
@@ -204,7 +202,6 @@ describe("chat disclosure activation", () => {
       const button = container.querySelector<HTMLButtonElement>("button")!;
       const label = container.querySelector<HTMLElement>(".chat-activity-group__label")!;
       const icon = container.querySelector<HTMLElement>(".chat-activity-group__icon")!;
-      // Isolate the state assertions from the production color transition.
       button.style.transition = "none";
       await userEvent.hover(document.body, { position: { x: 0, y: 0 } });
       const resting = getComputedStyle(label).color;

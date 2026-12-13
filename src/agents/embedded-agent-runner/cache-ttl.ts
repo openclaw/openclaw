@@ -36,7 +36,6 @@ export function isCacheTtlEligibleProvider(
     return pluginEligibility;
   }
   return (
-    // Config-only OpenAI-compatible providers have no hook; require an explicit opt-in.
     (route?.supportsPromptCacheKey === true &&
       (modelApi === "openai-responses" ||
         modelApi === "openai-completions" ||
@@ -51,11 +50,6 @@ export function isCacheTtlEligibleProvider(
   );
 }
 
-/**
- * Last cache touch of this session on the route: the transcript marker, moved forward by the
- * session's recorded prewarm (`SessionEntry.promptCacheKeepWarm`) when the reply it warmed is
- * in this transcript and the route matches. No marker means no clock, as before.
- */
 export function readLastCacheTtlTimestamp(
   sessionManager: Pick<SessionManagerCore, typeof sessionManagerReadCacheTtlTimestamp>,
   context?: CacheTtlContext,

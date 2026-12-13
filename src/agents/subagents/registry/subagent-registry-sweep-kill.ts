@@ -159,7 +159,6 @@ export async function reconcileDurableSubagentKillIntent(params: {
     incarnation: killIntent.sessionId,
   });
   const identities = target.aliases;
-  // A live mutation owns this cancellation; reconcile other rows without waiting behind it.
   if (isSessionMutationActive(storePath, identities)) {
     return false;
   }
@@ -284,20 +283,8 @@ type ProvisionalSubagentKillParams = {
   warn: (message: string, meta?: Record<string, unknown>) => void;
 };
 
-// Runs with a kill confirmation in flight, and whether another confirmation arrived meanwhile.
 const confirmingKills = new Map<string, { requested: boolean }>();
 
-/**
- * Confirms a provisional kill once its canonical outcome is final: after the killed run's
- * controller operation settles, or when the sweeper ages out a kill no settlement reached.
- * A canonical completion the cancellation did not supersede replaces it. Otherwise the kill
- * stands: its obligations retire, which re-evaluates a yielded cohort, and announce cleanup
- * resumes once no cohort holds it.
- *
- * One confirmation per run is in flight. Settlement, cohort release, and the sweeper can each
- * ask for the same kill; a request that arrives meanwhile is answered by the in-flight one,
- * which re-evaluates the run once more before it finishes.
- */
 export async function reconcileProvisionalSubagentKill(
   params: ProvisionalSubagentKillParams,
 ): Promise<boolean> {
@@ -317,9 +304,6 @@ export async function reconcileProvisionalSubagentKill(
       } catch (error) {
         pass = { error };
       }
-      // A request that arrived meanwhile may follow a change this pass already read past,
-      // such as its cohort's release, so it supersedes this pass's outcome. Re-evaluate the
-      // run's current kill, if one remains.
       const current = params.runs.get(params.runId);
       if (!confirmation.requested || !current?.killReconciliation) {
         if ("error" in pass) {
@@ -335,7 +319,6 @@ export async function reconcileProvisionalSubagentKill(
   }
 }
 
-// One confirmation pass over the kill `params.entry` records.
 async function confirmProvisionalSubagentKill(
   params: ProvisionalSubagentKillParams,
 ): Promise<boolean> {
@@ -345,8 +328,6 @@ async function confirmProvisionalSubagentKill(
   if (!killReconciliation || authority.status === "mismatch") {
     return false;
   }
-  // The child-session index stays current across awaits. Re-read it at each
-  // decision boundary so a newly registered generation can supersede this run.
   const findNextRunCreatedAt = () =>
     findNextSubagentRunCreatedAt(
       params.getRunsForChildSession(entry.childSessionKey, entry.childAgentId),
@@ -363,7 +344,6 @@ async function confirmProvisionalSubagentKill(
       reconciliation.supersededAt === killReconciliation.supersededAt &&
       Boolean(reconciliation.suppressTaskDelivery) ===
         Boolean(killReconciliation.suppressTaskDelivery) &&
-      // Confirmation strengthens the same cancellation while completion capture awaits.
       (killReconciliation.taskCancellationAccepted !== true ||
         reconciliation.taskCancellationAccepted === true)
     );
@@ -412,7 +392,6 @@ async function confirmProvisionalSubagentKill(
       {
         runId,
         startedAt: completion.startedAt,
-        // Terminal completion owns deadline normalization and cancellation precedence.
         endedAt: completion.endedAt,
         outcome: completion.outcome,
         reason: completion.reason,
@@ -447,9 +426,6 @@ async function confirmProvisionalSubagentKill(
     await params.retireSupersededRun(runId, entry);
     return true;
   }
-  // The kill stands. Retire its obligations unless its kill owner already did; retiring
-  // again would abort the continuation its cohort may already be delivering. A yielded
-  // cohort keeps its retired member and resolves first; its release re-enters here.
   if (runs.get(runId)?.suppressCompletionDelivery !== true) {
     await params.retireObligations(runs.get(runId)!);
   }
@@ -470,9 +446,6 @@ async function confirmProvisionalSubagentKill(
       }
       const next: SubagentRunRecord = {
         ...current,
-        // The requester hears of a confirmed kill once, through its cohort or this row's own
-        // completion, unless it already knows: it stopped or reset itself, or its own turn still
-        // held the row when the kill landed (a transferred row no longer names that turn).
         suppressCompletionDelivery:
           isSubagentDeliveryClosed(current) || current.requesterTurnRunId !== undefined
             ? true

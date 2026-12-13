@@ -42,7 +42,6 @@ export type ChatNoticeProps = {
     >;
 };
 
-// Text-only notices paint with their transcript row; only interactive cards load later.
 const ChatSkillLearnedNotice = lazy(() => import("./chat-skill-learned-notice.tsx"), {
   export: "ChatSkillLearnedNotice",
 });
@@ -116,7 +115,6 @@ function NoticeBody(props: { text: string }) {
   );
 }
 
-/** Context injected mid-run reads as part of the agent's turn, not as a session divider. */
 function InlineNotice(props: ChatNoticeProps) {
   return (
     <details

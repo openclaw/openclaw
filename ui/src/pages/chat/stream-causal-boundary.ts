@@ -20,7 +20,6 @@ type StreamRolloverState = {
   chatStreamSegments?: ChatStreamSegment[];
 };
 
-/** A replacement changes cumulative coordinates while preserving independent items and ordering. */
 export function replaceChatStream(
   state: Pick<StreamRolloverState, "chatRunId" | "chatStream" | "chatStreamSegments">,
   text: string | null,
@@ -29,7 +28,6 @@ export function replaceChatStream(
     (segment) =>
       !state.chatRunId || segment.runId !== state.chatRunId || streamSegmentHasItemId(segment),
   );
-  // An unchanged history refresh must not invalidate the full transcript projection.
   if (segments?.length !== state.chatStreamSegments?.length) {
     state.chatStreamSegments = segments;
   }
@@ -58,7 +56,6 @@ function inputBelongsToRun(message: unknown, runId: string) {
   );
 }
 
-/** Live activity keeps the input boundary seen on arrival, independent of clocks. */
 export function observedRunInputSendId(
   messages: unknown[] | undefined,
   runId: string,
@@ -89,8 +86,6 @@ export function knownStreamCausalInterval(
     startIndex >= 0 &&
     persistedSteerTargetRunId(messages[startIndex]) === runId
   ) {
-    // The observed input fell off the loaded page. Its live activity predates
-    // the first retained steer; an unanchored replay or tail does not.
     return { start: 0, end: startIndex };
   }
   const runOutputIndex =
@@ -139,7 +134,6 @@ export function streamCausalInsertIndex(
   return endIndex;
 }
 
-/** Keep a durable cumulative prefix hidden until its terminal or next tail arrives. */
 export function retainPersistedStreamPrefix(
   host: StreamRolloverState,
   text = host.chatStream,

@@ -78,10 +78,7 @@ export async function fetchAnthropicUsage(
     if (snapshot.error) {
       return snapshot;
     }
-    // Identity comes from the selected credential, so ambient config cannot mislabel an account.
     const accountEmail = ctx.email;
-    // Plan labels stay window-gated: a windowless response has no plan quota to
-    // label, while the account identity is still worth surfacing.
     const plan =
       snapshot.plan ?? (snapshot.windows.length > 0 ? resolveClaudePlanLabel(ctx) : undefined);
     return {
@@ -236,8 +233,6 @@ export async function resolveAnthropicUsageAuth(
       const auth = await resolveClaudeNativeLoginUsageAuth(ctx);
       return "token" in auth ? { ...auth, authProfileId: CLAUDE_CLI_PROFILE_ID } : auth;
     }
-    // A setup token proves inference access, not quota access. Neither a web session
-    // nor the native login proves it belongs to the pinned account.
     if ((await storedProfileType(ctx.agentDir, ctx.requiredAuthProfileId)) !== "oauth") {
       return { handled: true };
     }
@@ -261,8 +256,6 @@ export async function resolveAnthropicUsageAuth(
   const oauthToken = await ctx.resolveOAuthToken({
     excludeProfileIds: [CLAUDE_CLI_PROFILE_ID],
   });
-  // Stored setup-token profiles resolve here too, but setup tokens lack the user:profile
-  // scope the OAuth usage endpoint requires. Use a configured claude.ai session instead.
   if (oauthToken && (await storedProfileType(ctx.agentDir, oauthToken.authProfileId)) === "token") {
     const sessionKey = resolveClaudeWebSessionKey(ctx.env);
     return sessionKey
@@ -276,8 +269,6 @@ export async function resolveAnthropicUsageAuth(
     return oauthToken;
   }
 
-  // Configured bearers carry no credential type, and the setup-token shape check
-  // also matches scoped OAuth access tokens, so they keep the OAuth usage path.
   const apiKey = storedCandidates[0];
   if (apiKey) {
     const { validateAnthropicSetupToken } = await import("openclaw/plugin-sdk/provider-auth");
@@ -286,19 +277,9 @@ export async function resolveAnthropicUsageAuth(
     }
   }
 
-  // Never resolve a copied claude-cli profile here: generic OAuth refresh
-  // invalidates Claude's login. Read Claude's own login instead.
   return await resolveClaudeNativeLoginUsageAuth(ctx);
 }
 
-/**
- * Usage auth from the native Claude CLI login, only when config routes turns through
- * claude-cli. Claude owns the refresh-token family, so OpenClaw only reads the current
- * access token. `claude auth status` runs the backend's command in the env its local turns
- * get (claude-cli has no configurable command or env): it confirms the claude.ai login,
- * reports its directory, and refreshes an expiring token under Claude's own lock.
- * Keychain-only logins (macOS) stay unread, so nothing prompts.
- */
 async function resolveClaudeNativeLoginUsageAuth(
   ctx: ProviderResolveUsageAuthContext,
 ): Promise<ProviderResolvedUsageAuth> {
@@ -314,7 +295,6 @@ async function resolveClaudeNativeLoginUsageAuth(
     status.status !== "available" ||
     status.authMethod !== "claude.ai" ||
     !status.configDirectory ||
-    // Claude reads credentials from this root instead of its config directory.
     ctx.env.CLAUDE_SECURESTORAGE_CONFIG_DIR !== undefined
   ) {
     return { handled: true };
@@ -332,7 +312,6 @@ async function resolveClaudeNativeLoginUsageAuth(
   }
   const token = typeof login?.accessToken === "string" ? login.accessToken.trim() : "";
   const expiresAt = typeof login?.expiresAt === "number" ? login.expiresAt : 0;
-  // The usage endpoint rejects tokens without the user:profile scope.
   const scoped = !Array.isArray(login?.scopes) || login.scopes.includes("user:profile");
   if (!token || expiresAt <= Date.now() || !scoped) {
     return { handled: true };
@@ -357,7 +336,6 @@ async function storedProfileType(agentDir: string | undefined, profileId: string
   return (await findPersistedAuthProfileCredentialAsync({ agentDir, profileId }))?.type;
 }
 
-/** Formats keychain plan metadata like ("max", "default_max_20x") as "Max (20x)". */
 function resolveClaudePlanLabel(ctx: ProviderFetchUsageSnapshotContext): string | undefined {
   const base = ctx.subscriptionType?.trim();
   if (!base) {

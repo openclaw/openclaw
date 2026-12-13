@@ -26,7 +26,6 @@ const updateRecoveryRetirementSchema = z.strictObject({
   configPath: z.string().min(1).max(4096),
   identity: z.strictObject({ dev: z.number(), ino: z.number(), birthtimeMs: z.number() }),
   outcome: z.enum(["committed", "restored"]),
-  // Present only after every retained generation has passed terminal verification.
   generations: z
     .array(
       z.strictObject({
