@@ -558,7 +558,7 @@ function* createMessageToolSteps(
           );
         }
         caller.assertToolAllowed("sessions_send");
-        beforeTextSend = async ({ channel, accountId, target, message }) => {
+        beforeTextSend = async ({ channel, accountId: selectedAccount, target, message }) => {
           readSessionsSendContent({ message });
           const address = { channel, accountId, target };
           const binding = await resolveCurrentConversationByDelivery(

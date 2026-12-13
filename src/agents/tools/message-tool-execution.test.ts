@@ -39,6 +39,7 @@ import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
@@ -410,6 +411,9 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
     const storePath = state.agentDir() + "/openclaw-agent.sqlite";
     const config = { session: { store: storePath }, channels: { [channel]: { enabled: true } } };
     setRuntimeConfigSnapshot(config);
+    const { nextcloudTalkPlugin } = await loadBundledPluginFacade<{
+      nextcloudTalkPlugin: ChannelPlugin;
+    }>({ pluginId: channel, artifactBasename: "api.js" });
     const post = vi.fn(async () => ({ channel, messageId: "1" }));
     registerMessageChannel({
       ...createChannelTestPluginBase({
@@ -422,10 +426,7 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           isConfigured: () => true,
         },
       }),
-      messaging: {
-        normalizeTarget: (raw) => raw.replace(/^room:/, "nextcloud-talk:"),
-        targetResolver: { looksLikeId: () => true },
-      },
+      messaging: nextcloudTalkPlugin.messaging,
       outbound: { deliveryMode: "direct", sendText: post },
     });
     await replaceSessionEntry(
