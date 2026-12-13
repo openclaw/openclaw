@@ -31,6 +31,7 @@ import {
   inspectDeliveryQueueReceipt,
 } from "../delivery-queue-sqlite.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
+import { reserveSqliteWorkerInputPreparation } from "../sqlite-worker-store.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
   boundedCronCompletionRetention,
@@ -132,9 +133,23 @@ describe("durable outbound queue delivery", () => {
         stateDir: tmpDir,
         deliver: (params) => deliverOutboundPayloads({ ...params, deps: { matrix: sendMatrix } }),
       });
+    const markStarted = queueStorage.markDeliveryPlatformSendAttemptStarted;
+    const markerErrors: unknown[] = [];
+    const underPressure: typeof markStarted = async (...args) => {
+      // Reserve accounting capacity without allocating a buffer; release it before cleanup.
+      const reservation = reserveSqliteWorkerInputPreparation(256 * 1024 * 1024, "snapshot");
+      try {
+        return await markStarted(...args);
+      } catch (error) {
+        markerErrors.push(error);
+        throw error;
+      } finally {
+        reservation.release();
+      }
+    };
     const marker = vi.spyOn(queueStorage, "markDeliveryPlatformSendAttemptStarted");
     try {
-      marker.mockRejectedValueOnce(new Error("marker unavailable"));
+      marker.mockImplementationOnce(underPressure);
       const result = await sendDurableMessageBatchCore({
         cfg: {},
         channel: "matrix",
@@ -147,16 +162,21 @@ describe("durable outbound queue delivery", () => {
         durability: "best_effort",
         completionRetention: boundedCronCompletionRetention,
       });
+      expect(markerErrors).toEqual([expect.objectContaining({ code: "overloaded" })]);
+      expect(status()).toBe("pending");
+      expect(sendMatrix).not.toHaveBeenCalled();
       expect(result).toMatchObject({
         status: "failed",
         stage: "queue",
         payloadOutcomes: [{ index: 0, status: "failed", stage: "queue", sentBeforeError: false }],
       });
-      expect(status()).toBe("pending");
-      expect(sendMatrix).not.toHaveBeenCalled();
-      marker.mockRejectedValueOnce(new Error("marker unavailable"));
+      marker.mockImplementationOnce(underPressure);
       await recover();
       expect(marker).toHaveBeenCalledTimes(2);
+      expect(markerErrors).toEqual([
+        expect.objectContaining({ code: "overloaded" }),
+        expect.objectContaining({ code: "overloaded" }),
+      ]);
       expect(status()).toBe("pending");
       expect(sendMatrix).not.toHaveBeenCalled();
     } finally {
