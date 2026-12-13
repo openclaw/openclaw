@@ -13,7 +13,7 @@ assert(file && ["timing", "allocation"].includes(mode));
 assert(global.gc, "Use --expose-gc");
 const source = fs.readFileSync(file, "utf8");
 const start = source.indexOf("function consumeChannelRunAdmission(");
-const end = source.indexOf("/** Defer evidence consumption", start);
+const end = source.indexOf("\nexport function prepareChannelRunAdmission(", start);
 assert(start >= 0 && end > start, "Locate the actual private adapter");
 const adapter = stripTypeScriptTypes(source.slice(start, end));
 const invoker = Object.freeze({ state: "present", kind: "person" });
