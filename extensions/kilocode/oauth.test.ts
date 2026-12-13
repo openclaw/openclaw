@@ -1463,6 +1463,73 @@ describe("plugin wiring", () => {
     expect(guardedFetch).not.toHaveBeenCalled();
   });
 
+  it("preserves an authored starter alias during replace-mode onboarding", async () => {
+    reply(DEVICE_PAYLOAD);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        agents: {
+          defaults: { models: { "kilocode/custom-model": { alias: "TeamKilo" } } },
+        },
+        models: {
+          mode: "replace",
+          providers: {
+            kilocode: {
+              api: "openai-responses",
+              baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+              models: [{ ...CATALOG_MODEL_ROW, id: "custom-model" }],
+            },
+          },
+        },
+      },
+    });
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.profiles).toHaveLength(1);
+    expect(result.defaultModel).toBe("kilocode/custom-model");
+    expect(result.configPatch?.agents?.defaults?.models?.["kilocode/custom-model"]).toMatchObject({
+      alias: "TeamKilo",
+    });
+    expect(
+      result.configPatch?.agents?.defaults?.models?.[`kilocode/${KILOCODE_DEFAULT_MODEL_ID}`],
+    ).toBeUndefined();
+  });
+
+  it("rejects a version-suffixed selected model organization header before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        agents: { defaults: { model: { primary: "kilocode/team-model@20261210" } } },
+        models: {
+          providers: {
+            kilocode: {
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "team-model@20261210",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /selected model.*OrganizationId.*open Models/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
   it("does not match an Organization credential to a Personal credential with the same subject", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;

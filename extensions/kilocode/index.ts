@@ -110,13 +110,17 @@ export default defineSingleProviderPluginEntry({
             if (ctx.config.models?.mode === "replace") {
               const aliasModels = configPatch.agents?.defaults?.models;
               const starterRef = `kilocode/${starterModelId}`;
-              if (
-                aliasModels &&
-                starterRef !== KILOCODE_DEFAULT_MODEL_REF &&
-                KILOCODE_DEFAULT_MODEL_REF in aliasModels
-              ) {
-                aliasModels[starterRef] = aliasModels[KILOCODE_DEFAULT_MODEL_REF]!;
-                delete aliasModels[KILOCODE_DEFAULT_MODEL_REF];
+              if (aliasModels && starterRef !== KILOCODE_DEFAULT_MODEL_REF) {
+                const authoredAliasModels = ctx.config.agents?.defaults?.models ?? {};
+                if (!(KILOCODE_DEFAULT_MODEL_REF in authoredAliasModels)) {
+                  delete aliasModels[KILOCODE_DEFAULT_MODEL_REF];
+                }
+                const authoredStarter = authoredAliasModels[starterRef];
+                if (authoredStarter) {
+                  aliasModels[starterRef] ??= authoredStarter;
+                } else if (!aliasModels[starterRef]?.alias) {
+                  aliasModels[starterRef] = { alias: "Kilo Gateway" };
+                }
               }
             }
           }
