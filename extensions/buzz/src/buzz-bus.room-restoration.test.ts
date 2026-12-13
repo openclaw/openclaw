@@ -398,6 +398,23 @@ it.each(["before", "after"] as const)(
   },
 );
 
+it("keeps a restored removal when two delayed rosters disagree about the sender", async () => {
+  const { roomId, senderPublicKey, relayPublicKey: peer } = fixture;
+  const bus = await startBus();
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  publishBotRole(roomId, "bot", skipped.createdAt + 1, false);
+  memberChange("member_removed", 3);
+  const snapshot = await restoreToReconciliation(bus);
+  snapshot.release();
+  await bus.refreshDirectory();
+
+  publishBotRole(roomId, "bot", skipped.createdAt + 2, true, peer);
+  await bus.refreshDirectory();
+  expect(bus.directory.isMember(roomId, peer)).toBe(true);
+  expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+});
+
 it("replays a confirmed rejoin and stays connected when another removal outlasts retries", async () => {
   const { roomId, senderPublicKey, relayPublicKey: peer } = fixture;
   const { createdAt } = skipped;

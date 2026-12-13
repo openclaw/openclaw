@@ -172,7 +172,7 @@ export async function createBuzzRoomMembershipTracker(params: {
     for (const [key, expected] of pending ?? []) {
       if (
         membership.members.has(key) !== expected.present ||
-        (expected.present && denied?.has(key) && membership.createdAt < expected.createdAt)
+        (denied?.has(key) && membership.createdAt < expected.createdAt)
       ) {
         continue;
       }
