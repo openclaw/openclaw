@@ -168,7 +168,15 @@ it.each(["reply", "editMessage"] as const)(
       );
       expect(sends.at(-1)?.fields.reply_markup).toEqual({ inline_keyboard: buttons });
       if (operation === "editMessage") {
-        expect(fixture.requests.at(-1)).toMatchObject({ method: "deleteMessage" });
+        const deletionIndex = fixture.requests.findIndex(
+          ({ method, fields }) =>
+            method === "deleteMessage" &&
+            fields.chat_id === chat.id &&
+            fields.message_id === message.message_id,
+        );
+        expect(deletionIndex).toBeGreaterThan(
+          fixture.requests.findLastIndex(({ method }) => method === "sendMessage"),
+        );
       }
       const queue = openTelegramIngressQueue({ stateDir });
       expect(await queue.listPending({ limit: "all" })).toEqual([]);
