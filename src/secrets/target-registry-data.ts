@@ -148,8 +148,11 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "database.postgres.connection",
     "gateway.auth.token",
     "gateway.auth.password",
+    "gateway.controlUi.github.token",
+    "gateway.remote.edgeAuth.*",
     "gateway.remote.password",
     "gateway.remote.token",
+    "storage.locations.*.encryption.passphrase",
   ].map((pathPattern) => createOpenClawConfigSecretTargetEntry(pathPattern)),
   // Header strings support authored env references, but not structured SecretRef config writes.
   ...["memory.search.remote.headers.*", "agents.entries.*.memory.search.remote.headers.*"].map(
