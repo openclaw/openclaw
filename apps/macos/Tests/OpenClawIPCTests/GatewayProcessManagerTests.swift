@@ -344,7 +344,7 @@ struct GatewayProcessManagerTests {
         "outage", "replacement", "fast-return", "late-ready", "fast-late-ready", "overlapping-absence", "failed-audit",
         "invalid-before-probe", "invalid-during-wait", "retry-during-wait", "concurrent-ready", "ordered-probe",
         "ordered-probe-unavailable", "leased-ready-then-unavailable", "leased-ready-then-cancel", "stable-pid",
-        "leased-ready-then-cancel-in-flight", "audit-first",
+        "leased-ready-then-cancel-in-flight", "audit-first", "hello-absent", "hello-unknown",
     ])
     func `app recovery waits for an external Gateway to return without launching a child`(scenario: String) async throws {
         let port = try self.availableGatewayPort()
@@ -360,7 +360,8 @@ struct GatewayProcessManagerTests {
         let fastLateReady = scenario == "fast-late-ready" || stablePID
         let lateReady = scenario == "late-ready" || fastLateReady
         let orderedUnavailable = scenario == "ordered-probe-unavailable"
-        let fastReturn = scenario == "fast-return" || fastLateReady || orderedUnavailable
+        let checkHelloPresence = scenario == "hello-absent" || scenario == "hello-unknown"
+        let fastReturn = scenario == "fast-return" || fastLateReady || orderedUnavailable || checkHelloPresence
         let overlappingAbsence = scenario == "overlapping-absence"
         let leasedUnavailable = scenario == "leased-ready-then-unavailable"
         let cancelInFlight = scenario == "leased-ready-then-cancel-in-flight"
@@ -439,6 +440,7 @@ struct GatewayProcessManagerTests {
             var generation = manager.gatewayStartGeneration
             var emptyProbes = 0
             var replacementLookups = 0
+            var holdReturningListener = checkHelloPresence
             let presenceCaptured = AsyncTestGate()
             let releasePresence = AsyncTestGate()
             defer { releasePresence.open() }
@@ -451,6 +453,10 @@ struct GatewayProcessManagerTests {
                         await releasePresence.wait()
                     }
                     return .absent
+                }
+                if holdReturningListener {
+                    replacementLookups += 1
+                    return scenario == "hello-absent" ? .absent : .unknown
                 }
                 if concurrentReady {
                     // Hold the hello before it issues health. The independent leased read can still complete.
@@ -496,7 +502,8 @@ struct GatewayProcessManagerTests {
                 generation = manager.gatewayStartGeneration
             }
             let outageSteps: [Int] = switch scenario {
-            case "fast-return", "fast-late-ready", "stable-pid", "overlapping-absence", "ordered-probe-unavailable": []
+            case "fast-return", "fast-late-ready", "stable-pid", "overlapping-absence", "ordered-probe-unavailable",
+                 "hello-absent", "hello-unknown": []
             case "outage": [20, 20, 20]
             default: [60]
             }
@@ -533,7 +540,7 @@ struct GatewayProcessManagerTests {
             let control = ControlChannel(gateway: connection, processManager: manager, endpointRevision: { 1 })
             do {
                 try await self.waitForControlSubscription(on: connection)
-                if !stablePID {
+                if !stablePID, !checkHelloPresence {
                     await PortGuardian.shared.setTestingDescriptor(
                         self.gatewayDescriptor(pid: returnedPID), forPort: port)
                 }
@@ -541,6 +548,8 @@ struct GatewayProcessManagerTests {
                     try #require(self.displaysAttachedPID(4343, manager: manager))
                     #expect(emptyProbes == 0)
                 }
+                let beforeHello = manager.status
+                let beforeDetails = manager.existingGatewayDetails
                 // The transport reconnects by itself. No generic recovery or request supplies this snapshot.
                 releaseHello.open()
                 try await TestWait.observed("subscribed ControlChannel received the replacement hello") {
@@ -551,6 +560,25 @@ struct GatewayProcessManagerTests {
                 #expect(oldLease.endpointRevision == newLease.endpointRevision)
                 #expect(oldLease.socketGeneration != newLease.socketGeneration)
                 #expect(await !connection.isCurrentServerLease(oldLease))
+                if checkHelloPresence {
+                    await manager.waitForStartupAttempt()
+                    try #require(beforeDetails != nil)
+                    try #require(replacementLookups == 1)
+                    try #require(replacementHealthRequests.withLock { $0 } == 0)
+                    if scenario == "hello-absent" {
+                        try #require(manager.status == .stopped)
+                        try #require(manager.existingGatewayDetails == nil)
+                    } else {
+                        try #require(manager.status == beforeHello)
+                        try #require(manager.existingGatewayDetails == beforeDetails)
+                    }
+                    try #require(manager.gatewayOwnership?.installation == .external)
+                    try #require(manager.gatewayStartGeneration == generation)
+                    try #require(manager.desiredActive && childStarts == 0)
+                    holdReturningListener = false
+                    await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: returnedPID), forPort: port)
+                    _ = try await control.health(ifCurrentServerLease: newLease)
+                }
                 if let priorAbsence {
                     let helloProbe = try #require(manager.gatewayStartTask)
                     try #require(helloProbe != priorAbsence)
@@ -705,7 +733,9 @@ struct GatewayProcessManagerTests {
                 throw error
             }
             await control.disconnect()
-            if overlappingAbsence || concurrentReady || orderedProbe || fastLateReady || auditFirst { return }
+            if overlappingAbsence || concurrentReady || orderedProbe || fastLateReady || auditFirst || checkHelloPresence {
+                return
+            }
 
             // Exercise explicit Stop/Retry during a second outage, after the snapshot-driven return.
             manager.recoveryListenerPresence = { _ in .absent }
@@ -855,52 +885,162 @@ struct GatewayProcessManagerTests {
 
     @Test(.testWaitLimit, arguments: [false, true])
     func `initial route discovery cannot publish a provisional hello's older ready`(unavailable: Bool) async throws {
-        let port = try self.availableGatewayPort()
-        let url = try #require(URL(string: "ws://127.0.0.1:\(port)"))
         let ready = #"{"coreReady":true}"#
         let health = Mutex(0)
+        try await self.withInitialExternalSocket(taskFactory: {
+            self.gatewayTask(
+                healthSucceedsAfter: 0, rejectedHealthRequest: unavailable ? (2, "UNAVAILABLE") : nil,
+                healthPayloads: [ready, ready, #"{"coreReady":false}"#, ready],
+                onHealthRequest: { health.withLock { $0 += 1 } })
+        }) { port, manager, control, lease in
+            manager.recoveryListenerPresence = { _ in .present }
+            let generation = manager.gatewayStartGeneration
+            let revision = self.readinessRevision(manager, port: port)
+            let early = try await control.health(ifCurrentServerLease: lease)
+            try #require(try JSONDecoder().decode([String: Bool].self, from: early)["coreReady"] == true)
+            try #require(manager.gatewayOwnership == nil && manager.gatewayStartTask == nil)
+            try #require(health.withLock { $0 } == 1)
+
+            // Route-only discovery cannot confirm the earlier ready. Only the hello's third, leased RPC can.
+            try #require(await manager.attachExistingGatewayIfAvailable(port: port, startGeneration: generation))
+            await manager.waitForStartupAttempt()
+            try #require(health.withLock { $0 } == 3)
+            try #require(manager.status == .stopped && manager.existingGatewayDetails == nil)
+            try #require(self.readinessRevision(manager, port: port) == revision)
+            _ = try await control.health(ifCurrentServerLease: lease)
+            await manager.waitForStartupAttempt()
+            #expect(self.displaysAttachedPID(4343, manager: manager))
+            #expect(health.withLock { $0 } == 4)
+        }
+    }
+
+    @Test(.testWaitLimit, arguments: [false, true])
+    func `a warm external responder can recover from a leased health read alone`(unavailable: Bool) async throws {
+        let ready = #"{"coreReady":true}"#
+        let notReady = #"{"coreReady":false}"#
+        let health = Mutex(0)
+        try await self.withInitialExternalSocket(activeAtHello: false, taskFactory: {
+            self.gatewayTask(
+                healthSucceedsAfter: unavailable ? 1 : 0,
+                healthPayloads: unavailable ? [notReady, ready, notReady, ready] : [notReady, ready],
+                onHealthRequest: { health.withLock { $0 += 1 } })
+        }) { port, manager, control, lease in
+            var probes = 0
+            manager.recoveryListenerPresence = { _ in
+                probes += 1
+                return .present
+            }
+            let generation = manager.gatewayStartGeneration
+            try #require(await manager.attachExistingGatewayIfAvailable(port: port, startGeneration: generation))
+            try #require(health.withLock { $0 } == 1 && probes == 0)
+            try #require(manager.gatewayOwnership == nil && manager.gatewayStartTask == nil)
+            let before = manager.status
+            guard case .failed = before else {
+                Issue.record("The initial external responder was not ready or rejected health")
+                return
+            }
+            let validating = AsyncTestGate()
+            let release = AsyncTestGate()
+            defer { release.open() }
+            let listener = self.gatewayDescriptor(pid: 4343)
+            manager.readinessListenerDescriptor = { requestedPort in
+                #expect(requestedPort == port)
+                validating.open()
+                await release.wait()
+                return listener
+            }
+            let data = try await control.health(ifCurrentServerLease: lease)
+            try #require(try JSONDecoder().decode([String: Bool].self, from: data)["coreReady"] == true)
+            let reconciliation = try #require(manager.gatewayStartTask)
+            try await validating.wait("warm leased health awaiting listener validation")
+            try #require(manager.status == before && manager.existingGatewayDetails == nil)
+            try #require(health.withLock { $0 } == 2)
+            if unavailable {
+                let newer = try await control.health(ifCurrentServerLease: lease)
+                try #require(try JSONDecoder().decode([String: Bool].self, from: newer)["coreReady"] == false)
+            }
+            release.open()
+            await reconciliation.value
+            if unavailable {
+                try #require(manager.status == before && manager.existingGatewayDetails == nil)
+                try #require(health.withLock { $0 } == 3)
+                _ = try await control.health(ifCurrentServerLease: lease)
+                await manager.waitForStartupAttempt()
+            }
+            try #require(self.displaysAttachedPID(4343, manager: manager))
+            try #require(manager.gatewayOwnership?.installation == .external)
+            try #require(manager.gatewayStartGeneration == generation)
+            // Already verified and idle: this read must not schedule another listener check.
+            _ = try await control.health(ifCurrentServerLease: lease)
+            #expect(control.gateway.serverLeaseMatchesCurrentState(lease))
+            #expect(manager.gatewayStartTask == nil)
+            #expect(probes == (unavailable ? 2 : 1))
+            #expect(health.withLock { $0 } == (unavailable ? 5 : 3))
+        }
+    }
+
+    @Test(.testWaitLimit) func `ordinary activation retains the initial external wait until explicit Retry`() async throws {
+        let health = Mutex(0)
+        try await self.withInitialExternalSocket(taskFactory: {
+            self.gatewayTask(healthSucceedsAfter: 0, onHealthRequest: { health.withLock { $0 += 1 } })
+        }) { port, manager, _, _ in
+            let generation = manager.gatewayStartGeneration
+            var probes = 0
+            manager.recoveryListenerPresence = { _ in
+                probes += 1
+                return probes == 1 ? .unknown : .absent
+            }
+            try #require(await manager.attachExistingGatewayIfAvailable(port: port, startGeneration: generation))
+            await manager.waitForStartupAttempt()
+            try #require(probes == 1 && manager.status == .starting)
+            for expected in 2...3 {
+                // First while starting, then again after confirmed absence stopped the display.
+                manager.setActive(true)
+                try #require(manager.gatewayStartGeneration == generation)
+                await manager.waitForStartupAttempt()
+                try #require(probes == expected && manager.status == .stopped)
+                try #require(manager.desiredActive && manager.existingGatewayDetails == nil)
+                try #require(health.withLock { $0 } == 1)
+            }
+            manager.setActive(true, source: .request)
+            #expect(manager.gatewayStartGeneration > generation)
+            #expect(manager.status == .starting)
+            manager.setActive(false)
+            await manager.waitForStartupAttempt()
+        }
+    }
+
+    private func withInitialExternalSocket(
+        activeAtHello: Bool = true, taskFactory: @escaping GatewayTestWebSocketSession.TaskFactory,
+        _ body: @MainActor (Int, GatewayProcessManager, ControlChannel, GatewayConnection.ServerLease) async throws -> Void)
+        async throws
+    {
+        let port = try self.availableGatewayPort()
+        let url = try #require(URL(string: "ws://127.0.0.1:\(port)"))
         let supervisor = GatewayChildSupervisor(launcher: { _ in
             Issue.record("Discovery must not start a child")
             throw CocoaError(.userCancelled)
         })
         let (session, connection, manager) = self.makeGatewayReadinessFixture(
-            url: url, childSupervisor: supervisor, endpointRevision: { 1 })
-        {
-            self.gatewayTask(
-                healthSucceedsAfter: 0, rejectedHealthRequest: unavailable ? (2, "UNAVAILABLE") : nil,
-                healthPayloads: [ready, ready, #"{"coreReady":false}"#, ready], onHealthRequest: {
-                    health.withLock { $0 += 1 }
-                })
-        }
+            url: url, childSupervisor: supervisor, endpointRevision: { 1 }, taskFactory: taskFactory)
         try await self.withExternalGatewayFixture(port: port, connection: connection, manager: manager) {
-            manager._testBeginGatewayStartGeneration()
-            manager.setTestingStatus(.starting)
-            manager.recoveryListenerPresence = { _ in .present }
-            let generation = manager.gatewayStartGeneration
-            let revision = self.readinessRevision(manager, port: port)
+            @MainActor func beginDiscovery() {
+                manager._testBeginGatewayStartGeneration()
+                manager.setTestingStatus(.starting)
+            }
+            if activeAtHello { beginDiscovery() }
             let control = ControlChannel(gateway: connection, processManager: manager, endpointRevision: { 1 })
             do {
                 try await self.waitForControlSubscription(on: connection)
                 _ = try await connection.request(method: "status", params: nil, retryTransportFailures: false)
-                try await TestWait.observed("provisional hello delivered to ControlChannel") { control.state == .connected }
+                try await TestWait.observed("initial hello delivered to ControlChannel") { control.state == .connected }
                 let lease = try #require(await connection.captureServerLease())
-                let early = try await control.health(ifCurrentServerLease: lease)
-                try #require(try JSONDecoder().decode([String: Bool].self, from: early)["coreReady"] == true)
-                try #require(manager.gatewayOwnership == nil && manager.gatewayStartTask == nil)
-                try #require(health.withLock { $0 } == 1)
-
-                // The second (route-only) response cannot confirm the first. Only the hello's third, leased RPC can.
-                try #require(await manager.attachExistingGatewayIfAvailable(port: port, startGeneration: generation))
-                await manager.waitForStartupAttempt()
-                try #require(health.withLock { $0 } == 3)
-                try #require(manager.status == .stopped && manager.existingGatewayDetails == nil)
-                try #require(self.readinessRevision(manager, port: port) == revision)
-                _ = try await control.health(ifCurrentServerLease: lease)
-                await manager.waitForStartupAttempt()
-                #expect(self.displaysAttachedPID(4343, manager: manager))
-                #expect(health.withLock { $0 } == 4)
+                // The inactive manager ignored the hello. Keep the same subscription and socket through discovery.
+                if !activeAtHello { beginDiscovery() }
+                try await body(port, manager, control, lease)
                 #expect(session.snapshotMakeCount() == 1)
             } catch {
+                manager.desiredActive = false
                 await control.disconnect()
                 throw error
             }

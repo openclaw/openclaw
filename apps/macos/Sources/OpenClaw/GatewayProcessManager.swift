@@ -300,7 +300,12 @@ final class GatewayProcessManager {
         case recovery
     }
 
-    func setActive(_ active: Bool, source: ActivationSource = .request) {
+    func setActive(_ active: Bool) {
+        // Startup, deep links, and installer activation are not an explicit Retry of an external Gateway.
+        self.setActive(active, source: active && self.externalRecovery != nil ? .recovery : .request)
+    }
+
+    func setActive(_ active: Bool, source: ActivationSource) {
         guard !self.isTerminating else { return }
         if source == .request {
             // An inconclusive hello may have left the joined startup waiting; an explicit Retry starts afresh.
@@ -656,7 +661,21 @@ final class GatewayProcessManager {
     func reconcileExternalGatewayHealth(
         _ data: Data, lease: GatewayConnection.ServerLease, connection: GatewayConnection)
     {
-        guard let receipt = self.pendingExternalSnapshot?.receipt, receipt.lease == lease else { return }
+        let receipt = ExternalGatewaySnapshot(lease: lease, generation: self.gatewayStartGeneration)
+        if self.pendingExternalSnapshot?.receipt != receipt {
+            // A socket already warm before discovery need not deliver another hello. Only a ready read
+            // on the known responder's current lease can open a receipt on its own.
+            guard let recovery = self.externalRecovery, recovery.origin != nil,
+                  self.gatewayStartTask != nil || !self.reportsActiveGateway || recovery.server?.lease != lease,
+                  self.externalSnapshotIsCurrent(receipt, connection: connection, port: recovery.port)
+            else { return }
+            var pending = PendingExternalSnapshot(receipt: receipt)
+            pending.observeHealth(data)
+            guard pending.health?.readyData != nil else { return }
+            self.pendingExternalSnapshot = pending
+            self.reconcileExternalGateway(receipt, connection: connection, health: nil)
+            return
+        }
         if self.externalRecovery?.origin == nil {
             guard let port = lease.route.url.port,
                   self.externalSnapshotIsCurrent(receipt, connection: connection, port: port)
@@ -747,10 +766,29 @@ final class GatewayProcessManager {
             await priorStart?.value
             guard canAttach() else { return }
             await priorDisable?.value
-            guard canAttach(), await connection.isCurrentServerLease(lease), canAttach(),
-                  await self.recoveryListenerPresence(port) == .present, canAttach(),
-                  let listener = await self.readinessListenerDescriptor(port), canAttach()
-            else { return }
+            guard canAttach(), await connection.isCurrentServerLease(lease), canAttach() else { return }
+            presenceCheck: while true {
+                let status = self.status
+                let readinessRevision = self.launchAgentReadinessRevision
+                let healthRevision = self.pendingExternalSnapshot?.health?.revision
+                let presence = await self.recoveryListenerPresence(port)
+                guard canAttach() else { return }
+                switch presence {
+                case .present:
+                    break presenceCheck
+                case .unknown:
+                    return
+                case .absent:
+                    guard self.status == status, self.launchAgentReadinessRevision == readinessRevision else { return }
+                    // Only a ready reply received during this lookup warrants a fresh listener check.
+                    if self.pendingExternalSnapshot?.health?.revision != healthRevision,
+                       self.pendingExternalSnapshot?.health?.readyData != nil { continue }
+                    self.existingGatewayDetails = nil
+                    if self.reportsActiveGateway { self.status = .stopped }
+                    return
+                }
+            }
+            guard let listener = await self.readinessListenerDescriptor(port), canAttach() else { return }
             if self.status == .starting || self.reportsActiveGateway {
                 // A persistent forward can keep its listener PID while the Gateway behind it restarts.
                 if self.reportsActiveGateway, self.externalRecovery?.server?.lease == lease,
@@ -1961,7 +1999,9 @@ extension GatewayProcessManager {
         // even when generic attachment can no longer publish. Cancellation is not a health observation.
         switch result {
         case let .success(data):
-            self.reconcileExternalGatewayHealth(data, lease: lease, connection: connection)
+            if let receipt = self.pendingExternalSnapshot?.receipt, receipt.lease == lease {
+                self.reconcileExternalGateway(receipt, connection: connection, health: data)
+            }
             guard GatewayHealthReadiness.externalResponse(data)?.isReady == true else {
                 throw GatewayHealthStartupPending()
             }
