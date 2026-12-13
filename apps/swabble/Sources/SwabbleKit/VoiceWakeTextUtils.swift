@@ -1,7 +1,6 @@
 import Foundation
-import SwabbleKit
 
-enum VoiceWakeTextUtils {
+public enum VoiceWakeTextUtils {
     private static let whitespaceAndPunctuation = CharacterSet.whitespacesAndNewlines
         .union(.punctuationCharacters)
         .union(.symbols)
@@ -9,7 +8,7 @@ enum VoiceWakeTextUtils {
         "a", "ah", "eh", "er", "erm", "hey", "hmm", "huh", "mhm", "mm", "oh", "uh", "um",
         "yo", "呃", "嗯", "啊", "诶", "欸",
     ]
-    typealias TrimWake = (String, [String]) -> String
+    public typealias TrimWake = (String, [String]) -> String
 
     static func normalizeToken(_ token: String) -> String {
         token
@@ -105,7 +104,19 @@ enum VoiceWakeTextUtils {
         }
     }
 
-    static func textOnlyCommand(
+    public static func trimmedAfterTrigger(_ text: String, triggers: [String]) -> String {
+        for trigger in triggers {
+            let token = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { continue }
+            guard let range = text.range(
+                of: token,
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) else { continue }
+            return text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
+    }
+
+    public static func textOnlyCommand(
         transcript: String,
         triggers: [String],
         minCommandLength: Int,
@@ -119,7 +130,7 @@ enum VoiceWakeTextUtils {
         return trimmed
     }
 
-    static func isTriggerOnly(
+    public static func isTriggerOnly(
         transcript: String,
         triggers: [String],
         trimWake: TrimWake) -> Bool
@@ -155,7 +166,7 @@ enum VoiceWakeTextUtils {
             .filter { !$0.isEmpty }
     }
 
-    static func matchedTriggerWord(transcript: String, triggers: [String]) -> String? {
+    public static func matchedTriggerWord(transcript: String, triggers: [String]) -> String? {
         if let rawMatch = self.bestRawTriggerMatch(transcript: transcript, triggers: triggers) {
             return rawMatch.normalizedTrigger
         }

@@ -46,24 +46,24 @@ final class VoiceWakeManager {
     private var suppressionReasons: Set<VoiceWakeSuppressionReason> = []
 
     private let recognitionErrorRestartDelayNs: UInt64
-    private let commandSilenceNs: UInt64
-    private static let triggerOnlySilenceNs: UInt64 = 3_000_000_000
+    private let silenceWindow: TimeInterval
+    private let triggerOnlySilenceWindow: TimeInterval = 5.0
     private let audioSessionDeactivationAction: (@MainActor () throws -> Void)?
 
     convenience init() {
         self.init(
             recognitionErrorRestartDelayNs: 700_000_000,
-            commandSilenceNs: 2_000_000_000,
+            silenceWindow: 2.0,
             audioSessionDeactivationAction: nil)
     }
 
     private init(
         recognitionErrorRestartDelayNs: UInt64,
-        commandSilenceNs: UInt64,
+        silenceWindow: TimeInterval,
         audioSessionDeactivationAction: (@MainActor () throws -> Void)?)
     {
         self.recognitionErrorRestartDelayNs = recognitionErrorRestartDelayNs
-        self.commandSilenceNs = commandSilenceNs
+        self.silenceWindow = silenceWindow
         self.audioSessionDeactivationAction = audioSessionDeactivationAction
         self.userDefaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -348,22 +348,27 @@ final class VoiceWakeManager {
     }
 
     private func schedulePauseCheck(transcript: String, recognitionGeneration: UInt64) {
-        let commandSilenceNs = self.commandSilenceNs
+        let config = WakeWordGateConfig(triggers: self.activeTriggerWords)
+        let triggerOnly = VoiceWakeTextUtils.isTriggerOnly(
+            transcript: transcript,
+            triggers: config.triggers,
+            trimWake: VoiceWakeTextUtils.trimmedAfterTrigger)
+        let window = triggerOnly ? self.triggerOnlySilenceWindow : self.silenceWindow
         self.pauseCheckTask?.cancel()
         self.pauseCheckTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: commandSilenceNs)
+            try? await Task.sleep(for: .seconds(window))
             guard let self, self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
-            let command = WakeWordGate.commandAfterLeadingTrigger(
+            if let command = VoiceWakeTextUtils.textOnlyCommand(
                 transcript: transcript,
-                triggers: self.activeTriggerWords)
-            if let command, !command.isEmpty {
+                triggers: config.triggers,
+                minCommandLength: config.minCommandLength,
+                trimWake: VoiceWakeTextUtils.trimmedAfterTrigger)
+            {
                 self.dispatch(command, recognitionGeneration: recognitionGeneration)
                 await self.commandTask?.value
-            } else if command != nil {
-                try? await Task.sleep(nanoseconds: Self.triggerOnlySilenceNs)
+                guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
             }
-            guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
-            self.restartRecognition()
+            self.restartListening()
         }
     }
 
@@ -395,23 +400,14 @@ final class VoiceWakeManager {
             }
             guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration)
             else { return }
-            self.scheduleStart()
+            self.restartListening()
         }
     }
 
-    private func restartRecognition() {
-        guard self.isListening, let audioEngine = self.audioEngine else { return }
-        audioEngine.stop()
-        do {
-            try self.startRecognition(using: audioEngine)
-            if self.statusText == String(localized: "Triggered") {
-                self.statusText = String(localized: "Listening")
-            }
-        } catch {
-            self.isListening = false
-            self.tearDownRecognitionPipeline()
-            self.scheduleStart(after: self.recognitionErrorRestartDelayNs)
-        }
+    private func restartListening() {
+        self.isListening = false
+        self.tearDownRecognitionPipeline()
+        self.scheduleStart()
     }
 
     private func isCurrentCommand(recognitionGeneration: UInt64) -> Bool {
@@ -488,7 +484,7 @@ extension VoiceWakeManager {
     {
         VoiceWakeManager(
             recognitionErrorRestartDelayNs: 0,
-            commandSilenceNs: 0,
+            silenceWindow: 0,
             audioSessionDeactivationAction: audioSessionDeactivationAction)
     }
 
