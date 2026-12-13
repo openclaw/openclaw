@@ -8,6 +8,7 @@ import type {
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionHandle,
 } from "openclaw/plugin-sdk/cli-backend";
+import { registerBundledLinuxProcessOwnerFixture } from "openclaw/plugin-sdk/test-env";
 import { executeClaudeCli, type ClaudeCliExecuteContext } from "./cli.runtime.js";
 
 const cwd = await mkdtemp(path.join(tmpdir(), "openclaw-claude-retention-"));
@@ -58,6 +59,7 @@ async function run(prompt: string) {
 }
 
 try {
+  await registerBundledLinuxProcessOwnerFixture(cwd);
   await writeFile(
     peer,
     `import { createInterface } from "node:readline";
