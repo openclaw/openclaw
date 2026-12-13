@@ -1,5 +1,6 @@
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeRunStatusText } from "../../../agents/run-status-text.js";
+import { hasSubagentKill } from "../../../agents/subagents/registry/subagent-control-kill-intent.js";
 import { subagentWorkerOutcomeStatus } from "../../../agents/subagents/registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../../../agents/subagents/registry/subagent-registry-memory.js";
 import { createSubagentSessionListReadView } from "../../../agents/subagents/registry/subagent-registry-state.js";
@@ -105,6 +106,12 @@ export async function handleSubagentsInfoAction(
         ...(activity && activity !== status
           ? [`Recorded status: ${status}`, `Activity: ${activity}`]
           : [`Status: ${status}`]),
+        run.execution.status === "running" &&
+        run.execution.replyRecoveryHarness &&
+        !hasSubagentRunEnded(run) &&
+        !hasSubagentKill(run)
+          ? "Result recovery pending after restart. Check the original worker and connection before retrying."
+          : undefined,
         `Label: ${formatRunLabel(run)}`,
         `Task: ${taskText}`,
         `Run: ${run.runId}`,

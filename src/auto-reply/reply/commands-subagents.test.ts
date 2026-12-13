@@ -352,13 +352,9 @@ describe("subagents info", () => {
     restTokens = ["1"],
     config = infoConfig,
   ): Parameters<typeof handleSubagentsInfoAction>[0] {
-    const runs = records.map(({ runId }) => {
-      const run = subagentRuns.get(runId);
-      if (!run) {
-        throw new Error(`Info fixture has no registered run: ${runId}`);
-      }
-      return run;
-    });
+    const runs = records.map(({ runId }) =>
+      expectDefined(subagentRuns.get(runId), `Info fixture has no registered run: ${runId}`),
+    );
     return {
       params: buildCommandTestParams("/subagents info", config),
       requesterKey: "agent:main:main",
@@ -439,10 +435,11 @@ describe("subagents info", () => {
     context.readContext.list.execution = new Map([
       [run.runId, { state: "waiting", wait: { kind: "approval" } }],
     ]);
-    expectText(await replyText(handleSubagentsInfoAction(context)), [
-      "Recorded status: running",
-      "Activity: waiting for approval",
-    ]);
+    expectText(
+      await replyText(handleSubagentsInfoAction(context)),
+      ["Recorded status: running", "Activity: waiting for approval"],
+      ["Result recovery pending"],
+    );
   });
 
   it("returns usage for missing targets", async () => {
@@ -462,20 +459,23 @@ describe("subagents info", () => {
       }),
     ];
     for (const run of runs) {
+      run.execution.replyRecoveryHarness = "fixture-harness";
       seedSubagentRunForReadTest(run);
     }
+    const recoveryHint = "Result recovery pending";
     const context = buildInfoContext(runs);
     const listing = await replyText(handleSubagentsListAction(context));
     expectText(listing, ["1. recent worker", " killed"], ["stale worker"]);
     expectText(
       await replyText(handleSubagentsInfoAction(context)),
       ["Run: numbering-recent", "Status: killed"],
-      ["Activity:"],
+      ["Activity:", recoveryHint],
     );
-    expectText(
-      await replyText(handleSubagentsInfoAction({ ...context, restTokens: ["numbering-stale"] })),
-      ["Run: numbering-stale", "Activity: current activity unavailable"],
-    );
+    expectText(await replyText(runCommand("/subagents info numbering-stale", infoConfig)), [
+      "Run: numbering-stale",
+      "Activity: current activity unavailable",
+      recoveryHint,
+    ]);
     callGatewayMock.mockResolvedValue({ messages: [] });
     await handleSubagentsLogAction(context);
     expect(callGatewayMock).toHaveBeenLastCalledWith({
