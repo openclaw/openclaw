@@ -347,7 +347,7 @@ it.each([true, false])(
       [],
       { view: "settings" },
       {
-        actions: { stores_snapshot: snapshot },
+        actions: { stores_snapshot: structuredClone(snapshot) },
         page: {
           sessions: [{ key: sessionKey, chatType: "channel", label: "Team" }],
           hasMore: false,
@@ -358,6 +358,9 @@ it.each([true, false])(
     await shows("Session access");
     const original = request.getMockImplementation()!;
     request.mockImplementation(async (method, params) => {
+      if (params?.actionId === "stores_snapshot") {
+        return { ok: true, result: structuredClone(snapshot) };
+      }
       if (params?.actionId === "stores_grant") {
         snapshot.grants = {
           revision: "b".repeat(64),
@@ -365,7 +368,11 @@ it.each([true, false])(
         };
         return {
           ok: true,
-          result: { outcome: "applied", message, ...(includeSnapshot ? { snapshot } : {}) },
+          result: {
+            outcome: "applied",
+            message,
+            ...(includeSnapshot ? { snapshot: structuredClone(snapshot) } : {}),
+          },
         };
       }
       return original(method, params);

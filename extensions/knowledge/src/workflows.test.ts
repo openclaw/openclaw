@@ -3,7 +3,7 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
-import { sessionActions, storeFixture, useTestTempDirs } from "./test-support.js";
+import { operatorContext, sessionActions, storeFixture, useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -28,9 +28,7 @@ async function fixture() {
   async function call(name: keyof typeof contract.operations, payload = {}) {
     expect(Check(contract.operations[name].input, payload), `${name} input`).toBeTruthy();
     const response = await workAccess.run(async () =>
-      actions
-        .get(name)
-        .handler({ payload, client: { connId: "workflow-trial", scopes: ["operator.write"] } }),
+      actions.get(name).handler({ payload, ...operatorContext(api).action }),
     );
     expect(response.ok, response.error).toBe(true);
     expect(Check(contract.operations[name].output, response.result), `${name} output`).toBeTruthy();
