@@ -325,9 +325,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   };
 
   const buildCombinedStreamText = (thinking: string, answer: string): string => {
-    const content = [formatReasoningPrefix(thinking), answer]
-      .filter(Boolean)
-      .join("\n\n---\n\n");
+    const content = [formatReasoningPrefix(thinking), answer].filter(Boolean).join("\n\n---\n\n");
     return [content, modelWaitLine || statusLine].filter(Boolean).join("\n\n");
   };
 
@@ -1038,7 +1036,9 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         isFinal && !hasIndependentPresentation
           ? mergeStreamingFinalText(
               streamText,
-              payload.isError ? replyText : `${snapshotBaseText.slice(0, prefixLength)}${replyText}`,
+              payload.isError
+                ? replyText
+                : `${snapshotBaseText.slice(0, prefixLength)}${replyText}`,
               payload.isError === true && hasStreamingFinalText,
             )
           : replyText;
