@@ -524,7 +524,7 @@ export async function prepareAutomationSystemEvents(
   let selected: SystemEvent[] = [];
   let overflowIds: Set<string> | undefined;
   let promptChars = 0;
-  const due: { event: SystemEvent; durableKey?: string }[] = [];
+  const due: { event: SystemEvent; owner: AutomationNoticeOwner }[] = [];
   for (const event of getSessionQueue(sessionKey)?.queue ?? []) {
     const owner = turnOwners.get(event)?.automation;
     if (
@@ -535,20 +535,23 @@ export async function prepareAutomationSystemEvents(
     ) {
       continue;
     }
-    due.push({ event, durableKey: owner.durableKey });
+    due.push({ event, owner });
   }
-  if (due.length > 1 && due.every(({ durableKey }) => durableKey !== undefined)) {
-    due.sort((a, b) => a.durableKey!.localeCompare(b.durableKey!));
+  if (due.length > 1 && due.every(({ owner }) => owner.durableKey !== undefined)) {
+    due.sort((a, b) => a.owner.durableKey!.localeCompare(b.owner.durableKey!));
   }
-  for (const { event, durableKey } of due) {
+  const singleOccurrence =
+    automationEndsAfterSuccess(job) &&
+    due.every(({ owner }) => owner.notBeforeRunAtMs === due[0]!.owner.notBeforeRunAtMs);
+  for (const { event, owner } of due) {
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
     if (overflowIds || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
-      if (selected.length === 0 || automationEndsAfterSuccess(job)) {
+      if (selected.length === 0 || singleOccurrence) {
         throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
       }
       overflowIds ??= new Set();
-      if (durableKey) {
-        overflowIds.add(durableKey);
+      if (owner.durableKey) {
+        overflowIds.add(owner.durableKey);
       }
       continue;
     }

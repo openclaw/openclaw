@@ -212,6 +212,63 @@ it("drains accepted notices in order when their combined text no longer fits one
   expect(await occurrenceNotices(job, 400)).toEqual([]);
 });
 
+it.each([false, true])(
+  "delivers overdue overflow after a one-shot is corrected (deleteAfterRun=%s)",
+  async (deleteAfterRun) => {
+    const adapter = gateway();
+    const start = Date.parse("2030-01-02T09:00:00Z");
+    const day = 86_400_000;
+    const schedule = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
+    let now = start - 1;
+    const turns: string[][] = [];
+    const cron = new CronService(
+      cronTestDeps({
+        storePath: resolveDefaultCronStorePath(process.env),
+        ...adapter,
+        nowMs: () => now,
+        resolveSessionEventTarget: adapter.resolveCronTarget,
+        runSessionEvent: async ({ sessionPreparation }) => {
+          const { notices } = sessionPreparation!;
+          turns.push(notices.events.map(({ text }) => text));
+          notices.start();
+          return { status: "ok" };
+        },
+      }),
+    );
+    try {
+      const job = await cron.add(
+        cronTestInput({ ...receiver, schedule, delivery: { mode: "none" } }),
+      );
+      const a = "a".repeat(1200);
+      const b = "b".repeat(1200);
+      await adapter.deferSessionEvent(a, job, undefined, () => {}, start + day);
+      await adapter.deferSessionEvent(b, job, undefined, () => {}, start);
+      await adapter.deferSessionEvent("future", job, undefined, () => {}, start + 2 * day);
+      await cron.update(job.id, {
+        schedule: { kind: "at", at: new Date(start + 900_000).toISOString() },
+        deleteAfterRun,
+      });
+      now = start + day + 60_000;
+      await cron.run(job.id, "due");
+      expect(turns).toEqual([[a]]);
+      expect(cron.getJob(job.id)).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+      resetSystemEventsForTest();
+      if (deleteAfterRun) {
+        await cron.update(job.id, { schedule });
+      }
+      await cron.update(job.id, { schedule, enabled: true });
+      await cron.run(job.id, "force");
+      now = start + 2 * day;
+      await cron.run(job.id, "due");
+      now += day;
+      await cron.run(job.id, "due");
+      expect(turns).toEqual([[a], [], [b], []]);
+    } finally {
+      cron.stop();
+    }
+  },
+);
+
 it("keeps overflow ahead of later notices still in the live queue", async () => {
   const adapter = gateway();
   const job = cronTestJob({ ...receiver, id: "overflow-order" });

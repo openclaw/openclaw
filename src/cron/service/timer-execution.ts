@@ -192,7 +192,8 @@ export async function executeJobCore(
       if (target?.agentId && target.sessionKey) {
         const { runningAtMs } = job.state;
         settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job);
-        const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
+        const { automationEndsAfterSuccess, prepareAutomationSystemEvents } =
+          await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,
           sessionKey: target.sessionKey,
@@ -204,7 +205,12 @@ export async function executeJobCore(
         };
         const { overflowIds } = sessionPreparation.notices;
         if (overflowIds?.size && runningAtMs !== undefined) {
-          await state.deps.rescheduleDeferredSessionEvents?.(job.id, overflowIds, runningAtMs + 1);
+          await state.deps.rescheduleDeferredSessionEvents?.(
+            job.id,
+            overflowIds,
+            runningAtMs + 1,
+            automationEndsAfterSuccess(job) ? runningAtMs : undefined,
+          );
         }
         assertCurrent();
         sessionPreparation.notices.assertCurrent();
@@ -408,6 +414,9 @@ export async function executeJobCore(
         options,
         sessionPreparation,
       );
+      if (sessionPreparation?.notices.overflowIds?.size) {
+        result.hasNoticeOverflow = true;
+      }
       return triggerEval ? { ...result, admissionDeferred: false, triggerEval } : result;
     }
 

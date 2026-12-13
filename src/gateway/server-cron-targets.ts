@@ -67,6 +67,7 @@ import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 type Notice = {
   text: string;
   notBeforeRunAtMs: number;
+  overflowFromRunAtMs?: number;
   revision?: string;
   conversation: string;
   custody?:
@@ -1024,6 +1025,7 @@ export function createGatewayCronTargetResolver(
       jobId: string,
       from: number | ReadonlySet<string>,
       toMs: number,
+      overflowFromRunAtMs?: number,
     ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
@@ -1032,20 +1034,46 @@ export function createGatewayCronTargetResolver(
         for (const { key: id, value } of await store.entries()) {
           const matches = typeof from === "number" ? value.notBeforeRunAtMs === from : from.has(id);
           if (matches || cancelled?.has(id)) {
-            await store.register(id, { ...value, notBeforeRunAtMs: toMs });
+            const { overflowFromRunAtMs: _previous, ...notice } = value;
+            await store.register(id, {
+              ...notice,
+              notBeforeRunAtMs: toMs,
+              ...(overflowFromRunAtMs !== undefined && { overflowFromRunAtMs }),
+            });
             withdrawAutomationSystemEvents("durableKey", id);
           }
         }
       });
     },
-    discardDeferredSessionEvents(jobId: string) {
+    discardDeferredSessionEvents(jobId: string, keepOverflowFromRunAtMs?: number) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
         cancelDispatches(key);
-        await inbox(key).clear();
+        const store = inbox(key);
+        const recovered = new Set<string>();
+        if (keepOverflowFromRunAtMs === undefined) {
+          await store.clear();
+        } else {
+          const stale: string[] = [];
+          for (const { key: id, value } of await store.entries()) {
+            if (
+              value.custody?.kind === "scheduled" &&
+              value.overflowFromRunAtMs === keepOverflowFromRunAtMs &&
+              !adopted.get(key)?.has(id)
+            ) {
+              recovered.add(id);
+            } else {
+              stale.push(id);
+            }
+          }
+          if (stale.length) {
+            await store.deleteKeys(stale);
+          }
+        }
         releaseRequesters(key, liveRequesters.get(key)?.keys() ?? []);
         adopted.delete(key);
+        return recovered;
       });
     },
     enqueueSessionEvent,
