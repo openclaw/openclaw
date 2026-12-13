@@ -918,10 +918,10 @@ it("stops only the waiting Memory import from its notice", async () => {
   messages.push(statusLine("done", "One file read."), userText("What did you find?"), timeout);
   expect((await render()).textContent).not.toContain("Waiting for a reply");
   Object.assign(session, { status: "done", activeRunIds: [], lastRunId: "question" });
-  const __openclaw = { runId: inFlightRun.runId };
-  messages.push({ ...statusLine("failed", "Store was not writable."), __openclaw });
+  const importTurn = { __openclaw: { runId: inFlightRun.runId } };
+  messages.push({ ...statusLine("failed", "Store was not writable."), ...importTurn });
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
-  messages.push({ ...statusLine("done", "One file read."), __openclaw });
+  messages.push({ ...statusLine("done", "One file read."), ...importTurn });
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
 });
 
