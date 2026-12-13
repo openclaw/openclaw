@@ -783,14 +783,29 @@ export async function runAcpHarnessAttempt(params: {
     const replaySource = seeded
       ? seeded.slice(0, seeded.length - handoffCount)
       : buildReplayMessages(entries, previousIndex, admission?.entryId);
-    const transcriptMessages = handoffCount
-      ? new Set(messages.map((message) => JSON.stringify(message)))
-      : undefined;
-    const handoffActive = (seeded ?? [])
-      .slice(seeded ? seeded.length - handoffCount : 0)
-      .filter(
-        (message) => !isAdmittedUser(message) && !transcriptMessages?.has(JSON.stringify(message)),
-      );
+    const transcriptKeys = handoffCount ? messages.map((message) => JSON.stringify(message)) : [];
+    const admittedAt = messages.findIndex(isAdmittedUser);
+    const historyEnd = admittedAt < 0 ? messages.length : admittedAt;
+    const keptPositions = new Set<number>();
+    let cursor = 0;
+    const handoffActive = handoff.slice(handoff.length - handoffCount).filter((message) => {
+      const key = JSON.stringify(message);
+      const position = transcriptKeys[cursor] === key ? cursor : transcriptKeys[0] === key ? 0 : -1;
+      if (position >= 0) {
+        cursor = position + 1;
+      }
+      if (isAdmittedUser(message)) {
+        return false;
+      }
+      if (position < 0) {
+        return true;
+      }
+      if (position < historyEnd || keptPositions.has(position)) {
+        return false;
+      }
+      keptPositions.add(position);
+      return true;
+    });
     const admittedEntry = entries.find((entry) => entry.id === admission?.entryId);
     const originalTask = input.pluginRuntimeRefreshUserPrompt ?? input.continuation?.prompt;
     const admittedTask: AgentMessage | undefined = !input.skipPreparedUserTurnMessage

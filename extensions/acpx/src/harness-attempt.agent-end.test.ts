@@ -2464,6 +2464,74 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(text.endsWith("Current turn:\nRETRY-TASK")).toBe(true);
   });
 
+  const retryWith = (
+    transcript: AgentMessage[],
+    hostHistory: AgentMessage[],
+    snapshot: AgentMessage[],
+    internal = false,
+  ) => {
+    sessionMock.openModelContext.mockResolvedValue({
+      getBranch: () => [],
+      buildSessionContext: () => ({ messages: transcript }),
+    });
+    const input = makeInput({
+      prompt: internal ? "CONTINUE-PROMPT" : "RETRY-TASK",
+      skipPreparedUserTurnMessage: internal,
+      continuation: { prompt: "RETRY-TASK", messages: snapshot },
+      userTurnTranscriptRecorder: {
+        ...makeRecorder(),
+        getAdmissionReceipt: () => ({ entryId: "user-entry-1", idempotencyKey: "admitted-key" }),
+      },
+    });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async () => [...hostHistory, ...snapshot],
+    };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    return input;
+  };
+  const toolResult = (id: string, text: string) =>
+    ({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "read",
+      content: [{ type: "text", text }],
+      isError: false,
+      timestamp: 1,
+    }) as unknown as AgentMessage;
+
+  it("keeps persisted post-admission work once across repeated retry snapshots", async () => {
+    const old: AgentMessage = { role: "user", content: "OLD-HISTORY", timestamp: 1 };
+    const admitted = {
+      role: "user",
+      content: "ADMITTED-ASK",
+      timestamp: 2,
+      idempotencyKey: "admitted-key",
+    } as unknown as AgentMessage;
+    const post = toolResult("call-post", "POST-WORK");
+    const transcript = [old, admitted, post];
+    const snapshot = [...transcript, ...transcript].map((message) => structuredClone(message));
+    await runAttempt(retryWith(transcript, [old], snapshot, true));
+    const text = sent();
+    expect(text.split("POST-WORK")).toHaveLength(2);
+    expect(text.split("OLD-HISTORY")).toHaveLength(2);
+    expect(text.split("ADMITTED-ASK")).toHaveLength(2);
+    expect(text.endsWith("Current turn:\nCONTINUE-PROMPT")).toBe(true);
+  });
+
+  it("keeps history the host cut out of a retry and retains distinct later work", async () => {
+    const cut = toolResult("call-cut", `CUT-HISTORY ${"c".repeat(50_000)}`);
+    const kept = toolResult("call-kept", "KEPT-HISTORY");
+    const later = structuredClone(kept);
+    await runAttempt(
+      retryWith([cut, kept], [kept], [structuredClone(cut), structuredClone(kept), later]),
+    );
+    const text = sent();
+    expect(text).not.toContain("CUT-HISTORY");
+    expect(text.split("KEPT-HISTORY")).toHaveLength(3);
+    expect(text.endsWith("Current turn:\nRETRY-TASK")).toBe(true);
+  });
+
   it("fails explicitly when the active handoff cannot fit", async () => {
     const result = await runAttempt(handoffInput(16_000));
     expect(result.terminal).toMatchObject({ kind: "failed" });
