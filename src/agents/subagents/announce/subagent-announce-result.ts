@@ -76,11 +76,14 @@ export async function readSubagentRunAnnounceResultUsing(
   };
   const terminalReply = child.completion?.terminalReply;
   const capturedResult = resolveSubagentCompletionResultText(child);
-  if (
-    !capturedResult ||
-    terminalReply?.disposition !== "visible" ||
-    child.execution.outcome?.status !== "ok"
-  ) {
+  const continuationEnabled =
+    deps.getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
+  const inspectRawReply =
+    child.execution.outcome?.status === "ok" &&
+    ((terminalReply?.disposition === "visible" && Boolean(capturedResult)) ||
+      (continuationEnabled &&
+        (terminalReply?.disposition === "empty" || terminalReply?.disposition === "silent")));
+  if (!inspectRawReply) {
     return { text: capturedResult, isCurrent };
   }
   if (!resolveSubagentChildAgentId(child)) {
@@ -93,16 +96,19 @@ export async function readSubagentRunAnnounceResultUsing(
       );
     }
   });
-  if (!answer) {
+  if (!answer && !continuationParts?.length) {
     return {
-      text: `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`,
+      text:
+        terminalReply?.disposition === "visible"
+          ? `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`
+          : capturedResult,
       isCurrent,
       authoritativeSourceUnavailable: true,
     };
   }
   return {
-    text: answer.text,
-    turnTainted: answer.turnTainted,
+    text: answer?.text ?? capturedResult,
+    turnTainted: answer?.turnTainted,
     isCurrent,
     ...(continuationParts?.length ? { continuationParts } : {}),
   };

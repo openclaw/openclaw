@@ -395,11 +395,7 @@ function planTerminalCompletion(
           ? SILENT_REPLY_TOKEN
           : null;
     completion.capturedAt = endedAt;
-    if (terminalReply.disposition === "silent" || terminalReply.disposition === "empty") {
-      entry.continuationBracketPresence = "absent";
-    } else {
-      entry.continuationBracketPresence = undefined;
-    }
+    entry.continuationBracketPresence = undefined;
   }
 
   const closesAsIntentionalNonDelivery =

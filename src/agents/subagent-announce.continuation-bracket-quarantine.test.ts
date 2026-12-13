@@ -448,6 +448,7 @@ import {
 import { defaultRuntime } from "../runtime.js";
 import { closeOpenClawAgentDatabasesForTestAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { prepareTerminalAssistantReply } from "./assistant-terminal-reply.js";
 import { createOpenClawContinuationTools } from "./openclaw-tools.continuation.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { coordinateSubagentContinuation } from "./subagent-announce.continuation.runtime.js";
@@ -2395,6 +2396,48 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       expect(missingOutcome).toBe("election_unresolved");
       expect(missingUnresolved).toBe(1);
       expect(coordinatorTracker.callsByRunId.get(missingRunId) ?? 0).toBe(0);
+
+      // (c) matching visible row with completionDeliveryAllowed()===false, no pending marker,
+      //     and no suppressRequesterPost must still set authoritativeSourceUnavailable (0 coordinator calls).
+      const blockedRun = await spawnRun();
+      const blockedEndedAt = await markRunEnd();
+      const blockedEntry = getSubagentRunByRunId(blockedRun.runId)!;
+      subagentRuns.set(blockedRun.runId, {
+        ...blockedEntry,
+        execution: {
+          ...blockedEntry.execution,
+          status: "terminal",
+          endedAt: blockedEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: preview4096,
+          terminalReply: { disposition: "visible", text: preview4096 },
+        },
+      });
+      let blockedUnresolved = 0;
+      const blockedOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: blockedRun.childSessionKey,
+        childAgentId: blockedRun.childAgentId,
+        childRunId: blockedRun.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: blockedRun.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: blockedEndedAt,
+        outcome: { status: "ok" },
+        terminalReply: { disposition: "visible", text: preview4096 },
+        isCompletionDeliveryAllowed: () => false,
+        onContinuationElectionUnresolved: () => {
+          blockedUnresolved += 1;
+        },
+      });
+      expect(blockedOutcome).toBe("election_unresolved");
+      expect(blockedUnresolved).toBe(1);
+      expect(coordinatorTracker.callsByRunId.get(blockedRun.runId) ?? 0).toBe(0);
     },
   );
 
@@ -2493,76 +2536,61 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
-    "records continuationBracketPresence=absent only when atomic with the write boundary (silent/empty), keeps visible replies conservative, flags unresolved child agentId as unavailable, and clears presence on steer replacement",
-    { timeout: 25_000 },
+    "blocks descendant wake retirement for an unmarked visible raw bracket rejected by chain/cost guard and for a recorded present run when continuation is disabled",
+    { timeout: 35_000 },
     async () => {
-      // 1. Silent reply: terminalReply.disposition="silent" is written atomically in mutateSubagentRuns,
-      //    so continuationBracketPresence="absent" is authoritative at the write boundary with
-      //    0 coordinator calls and 0 transcript reads from first delivery through restart/cleanup.
-      const silentRun = await spawnRun();
-      const silentEndedAt = await markRunEnd();
-      gatewayState.waitResults.set(silentRun.runId, {
-        status: "ok",
-        startedAt: silentRun.startedAt,
-        endedAt: silentEndedAt,
-      });
-      emitAgentEvent({
-        runId: silentRun.runId,
-        stream: "lifecycle",
-        sessionKey: silentRun.childSessionKey,
-        data: {
-          phase: "end",
-          startedAt: silentRun.startedAt,
-          endedAt: silentEndedAt,
-          terminalReply: { disposition: "silent" },
+      // Case A: unmarked visible run (no stored present, no pending marker) whose raw bracket
+      // is rejected by the chain/cost guard (no durable resolution, no unresolved flag from coordinator).
+      const parentRun = await spawnRun();
+      const childRun = await spawnRun({
+        requester: {
+          sessionKey: parentRun.childSessionKey,
+          agentId: parentRun.childAgentId,
+          queueKey: parentRun.childSessionKey,
         },
       });
-      await waitFor(
-        () => getSubagentRunByRunId(silentRun.runId)?.execution.status === "terminal",
-        10_000,
-      );
+      const task = "QR-WAKE-COST-REJECTED";
+      const runEndedAt = await markRunEnd();
+      await endRun(childRun, runEndedAt - 1, "child finished");
+      await waitFor(() => getSubagentRunByRunId(childRun.runId)?.cleanupHandled === true, 10_000);
       await settle(200);
-      expect(getSubagentRunByRunId(silentRun.runId)?.continuationBracketPresence).toBe("absent");
-      expect(coordinatorTracker.callsByRunId.get(silentRun.runId) ?? 0).toBe(0);
-      expect(multipartTranscript.readCallsByRunId.get(silentRun.runId) ?? 0).toBe(0);
 
-      // Restart with already-delivered silent run: cold-start skips it, direct resume makes 0 calls/reads.
-      await resetSubagentRegistryForTests({ persist: false });
-      await restartGateway();
+      await writeRealRunTranscript(parentRun, runEndedAt, [
+        `Done. [[CONTINUE_DELEGATE: ${task} | target=agent:main:elsewhere]]`,
+      ]);
       await closeOpenClawAgentDatabasesForTestAsync();
       await closeOpenClawStateDatabaseAsync();
       const postDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
       const row = postDb
         .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
-        .get(silentRun.runId) as { payload_json: string } | undefined;
+        .get(parentRun.runId) as { payload_json: string } | undefined;
       const parsed = JSON.parse(row!.payload_json) as Record<string, unknown>;
-      expect(parsed.continuationBracketPresence).toBe("absent");
-      parsed.delivery = {
-        ...(parsed.delivery as Record<string, unknown>),
-        status: "delivered",
-        deliveredAt: silentEndedAt,
-        announcedAt: silentEndedAt,
+      parsed.wakeOnDescendantSettle = true;
+      parsed.execution = {
+        ...(parsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: runEndedAt,
+        outcome: { status: "ok" },
       };
+      parsed.completion = {
+        ...(parsed.completion as Record<string, unknown>),
+        resultText: "Done.",
+        terminalReply: { disposition: "visible", text: "Done." },
+      };
+      delete parsed.continuationElectionPending;
+      delete parsed.continuationBracketPresence;
       delete parsed.cleanupCompletedAt;
       parsed.cleanupHandled = false;
       postDb
         .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
-        .run(JSON.stringify(parsed), silentRun.runId);
+        .run(JSON.stringify(parsed), parentRun.runId);
       postDb.close();
-      resetContinuationCustodyProjection();
-      await hydrateContinuationCustody();
-
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
       initSubagentRegistry();
-      await waitFor(() => getSubagentRunByRunId(silentRun.runId) !== undefined, 5_000);
-      expect(
-        selectPendingRequesterCompletionRuns(
-          rootRequester.sessionKey,
-          rootRequester.agentId,
-          true,
-        ).some((candidate) => candidate.runId === silentRun.runId),
-      ).toBe(false);
+      await waitFor(() => getSubagentRunByRunId(parentRun.runId) !== undefined, 5_000);
 
-      const restored = getSubagentRunByRunId(silentRun.runId)!;
+      const restored = getSubagentRunByRunId(parentRun.runId)!;
       subagentRuns.bindCompletionAuthority(restored, {
         signal: new AbortController().signal,
         assertCurrent: () => {},
@@ -2570,35 +2598,277 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         runWithRequester: <T>(fn: () => T) => fn(),
         release: () => {},
       } as never);
-      resumeSubagentRun(silentRun.runId);
+      resumeSubagentRun(parentRun.runId);
       await waitFor(
-        () => getSubagentRunByRunId(silentRun.runId)?.cleanupCompletedAt !== undefined,
-        5_000,
-      );
-      await settle(200);
-      expect(coordinatorTracker.callsByRunId.get(silentRun.runId) ?? 0).toBe(0);
-      expect(multipartTranscript.readCallsByRunId.get(silentRun.runId) ?? 0).toBe(0);
-
-      // 2. Visible reply: transcript append commits in the per-agent SQLite DB separately from
-      //    state.db's mutateSubagentRuns, so visible replies stay conservative (presence undefined).
-      const visibleRun = await spawnRun();
-      const visibleEndedAt = await markRunEnd();
-      await endRun(visibleRun, visibleEndedAt, "Plain visible answer.");
-      await waitFor(
-        () => getSubagentRunByRunId(visibleRun.runId)?.execution.status === "terminal",
+        () => getSubagentRunByRunId(parentRun.runId)?.continuationElectionPending === true,
         10_000,
       );
       await settle(200);
-      expect(getSubagentRunByRunId(visibleRun.runId)?.continuationBracketPresence).toBeUndefined();
+      expect(descendantWakeStub.wokeCallsByRunId.get(parentRun.runId) ?? 0).toBe(0);
+      expect(getSubagentRunByRunId(parentRun.runId)).toBeDefined();
+      expect(getSubagentRunByRunId(parentRun.runId)?.continuationElectionPending).toBe(true);
 
-      // 3. Unresolved child agent ID must return authoritativeSourceUnavailable=true, never preview as authoritative.
+      // Case B: recorded "present" run when continuation is disabled between attempts must NOT wake/retire.
+      const disabledParent = await spawnRun();
+      const disabledChild = await spawnRun({
+        requester: {
+          sessionKey: disabledParent.childSessionKey,
+          agentId: disabledParent.childAgentId,
+          queueKey: disabledParent.childSessionKey,
+        },
+      });
+      const disabledEndedAt = await markRunEnd();
+      await endRun(disabledChild, disabledEndedAt - 1, "child finished");
+      await waitFor(
+        () => getSubagentRunByRunId(disabledChild.runId)?.cleanupHandled === true,
+        10_000,
+      );
+      await settle(200);
+      await writeRealRunTranscript(disabledParent, disabledEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-WAKE-DISABLED]]",
+      ]);
+      const disabledEntry = getSubagentRunByRunId(disabledParent.runId)!;
+      subagentRuns.set(disabledParent.runId, {
+        ...disabledEntry,
+        wakeOnDescendantSettle: true,
+        continuationBracketPresence: "present",
+        continuationElectionPending: undefined,
+        execution: {
+          ...disabledEntry.execution,
+          status: "terminal",
+          endedAt: disabledEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: "Done.",
+          terminalReply: { disposition: "visible", text: "Done." },
+        },
+      });
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: false }));
+      let disabledUnresolved = 0;
+      const disabledOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: disabledParent.childSessionKey,
+        childAgentId: disabledParent.childAgentId,
+        childRunId: disabledParent.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: disabledParent.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: disabledEndedAt,
+        outcome: { status: "ok" },
+        wakeOnDescendantSettle: true,
+        terminalReply: { disposition: "visible", text: "Done." },
+        onContinuationElectionUnresolved: () => {
+          disabledUnresolved += 1;
+        },
+      });
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: true }));
+      expect(disabledOutcome).toBe("election_unresolved");
+      expect(disabledUnresolved).toBe(1);
+      expect(descendantWakeStub.wokeCallsByRunId.get(disabledParent.runId) ?? 0).toBe(0);
+      expect(getSubagentRunByRunId(disabledParent.runId)).toBeDefined();
+    },
+  );
+
+  it(
+    "refuses to record absent from silent/empty display disposition when raw parts hide a delegate bracket, survives restart and real pre-wake path, flags unresolved agentId unavailable, and clears presence on steer replacement",
+    { timeout: 35_000 },
+    async () => {
+      // 1. Real display projection: a bracket-only assistant reply projects to { disposition: "empty" }.
+      const task = "QR-HIDDEN-IN-EMPTY-DISPLAY";
+      const rawBracketReply = `[[CONTINUE_DELEGATE: ${task}]]`;
+      const projected = prepareTerminalAssistantReply({
+        content: [{ type: "text", text: rawBracketReply }],
+        stopReason: "stop",
+      });
+      expect(projected.terminalReply).toEqual({ disposition: "empty" });
+
+      // Drive the REAL completion writer with the projected empty display disposition + real SQLite raw transcript.
+      const parentRun = await spawnRun();
+      const childRun = await spawnRun({
+        requester: {
+          sessionKey: parentRun.childSessionKey,
+          agentId: parentRun.childAgentId,
+          queueKey: parentRun.childSessionKey,
+        },
+      });
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(parentRun, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      await endRun(childRun, runEndedAt - 1, "child finished");
+      await waitFor(() => getSubagentRunByRunId(childRun.runId)?.cleanupHandled === true, 10_000);
+      await settle(200);
+
+      // Write the REAL raw bracket-only message to SQLite, then emit the projected empty terminalReply.
+      await writeRealRunTranscript(parentRun, runEndedAt, [rawBracketReply]);
+      gatewayState.waitResults.set(parentRun.runId, {
+        status: "ok",
+        startedAt: parentRun.startedAt,
+        endedAt: runEndedAt,
+      });
+      // Arm a fault on first attempt so we can assert presence stays unknown (NEVER "absent") and restart.
+      custodyFault.recordId = parentRun.bracketRecordId;
+      custodyFault.at = "before";
+      emitAgentEvent({
+        runId: parentRun.runId,
+        stream: "lifecycle",
+        sessionKey: parentRun.childSessionKey,
+        data: {
+          phase: "end",
+          startedAt: parentRun.startedAt,
+          endedAt: runEndedAt,
+          terminalReply: projected.terminalReply,
+        },
+      });
+      await waitFor(
+        () => getSubagentRunByRunId(parentRun.runId)?.execution.status === "terminal",
+        10_000,
+      );
+      await settle(200);
+
+      // "absent" MUST BE REFUSED: presence stays undefined (unknown), never derived from display disposition.
+      expect(getSubagentRunByRunId(parentRun.runId)?.continuationBracketPresence).toBeUndefined();
+
+      // Close BOTH agent transcript SQLite DBs and state DB, mark wakeOnDescendantSettle=true and unmarked,
+      // then reopen across restart and run through the REAL pre-wake path.
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      await closeOpenClawAgentDatabasesForTestAsync();
+      await closeOpenClawStateDatabaseAsync();
+      const postDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const row = postDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(parentRun.runId) as { payload_json: string } | undefined;
+      const parsed = JSON.parse(row!.payload_json) as Record<string, unknown>;
+      expect(parsed.continuationBracketPresence).toBeUndefined();
+      parsed.wakeOnDescendantSettle = true;
+      delete parsed.suppressCompletionDelivery;
+      delete parsed.continuationElectionPending;
+      delete parsed.cleanupCompletedAt;
+      parsed.cleanupHandled = false;
+      postDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(parsed), parentRun.runId);
+      postDb.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(parentRun.runId) !== undefined, 5_000);
+      // Cold-start selection must discover the unmarked empty-display run (conservative read).
+      expect(
+        selectPendingRequesterCompletionRuns(
+          rootRequester.sessionKey,
+          rootRequester.agentId,
+          true,
+        ).some((candidate) => candidate.runId === parentRun.runId),
+      ).toBe(true);
+
+      const restored = getSubagentRunByRunId(parentRun.runId)!;
+      subagentRuns.bindCompletionAuthority(restored, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(parentRun.runId);
+      await waitFor(
+        async () =>
+          (await readCustodyRecordForTest(parentRun.bracketRecordId))?.status === "failed",
+        10_000,
+      );
+      await settle(200);
+      expect(descendantWakeStub.wokeCallsByRunId.get(parentRun.runId)).toBe(1);
+      expect(await readCustodyRecordForTest(parentRun.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(parentRun)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+
+      // 2. Empty-display run with UNAVAILABLE raw transcript stays unknown and blocks wake/retirement.
+      const unavailParent = await spawnRun();
+      const unavailChild = await spawnRun({
+        requester: {
+          sessionKey: unavailParent.childSessionKey,
+          agentId: unavailParent.childAgentId,
+          queueKey: unavailParent.childSessionKey,
+        },
+      });
+      const unavailEndedAt = await markRunEnd();
+      await endRun(unavailChild, unavailEndedAt - 1, "child finished");
+      await waitFor(
+        () => getSubagentRunByRunId(unavailChild.runId)?.cleanupHandled === true,
+        10_000,
+      );
+      await settle(200);
+      const unavailEntry = getSubagentRunByRunId(unavailParent.runId)!;
+      subagentRuns.set(unavailParent.runId, {
+        ...unavailEntry,
+        wakeOnDescendantSettle: true,
+        execution: {
+          ...unavailEntry.execution,
+          status: "terminal",
+          endedAt: unavailEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: null,
+          terminalReply: { disposition: "empty" },
+        },
+      });
+      let unavailMarked = 0;
+      const unavailOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: unavailParent.childSessionKey,
+        childAgentId: unavailParent.childAgentId,
+        childRunId: unavailParent.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: unavailParent.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: unavailEndedAt,
+        outcome: { status: "ok" },
+        wakeOnDescendantSettle: true,
+        terminalReply: { disposition: "empty" },
+        onContinuationElectionUnresolved: () => {
+          unavailMarked += 1;
+        },
+      });
+      expect(unavailOutcome).toBe("election_unresolved");
+      expect(unavailMarked).toBe(1);
+      expect(descendantWakeStub.wokeCallsByRunId.get(unavailParent.runId) ?? 0).toBe(0);
+      expect(getSubagentRunByRunId(unavailParent.runId)).toBeDefined();
+
+      // 3. Unresolved child agent ID must return authoritativeSourceUnavailable=true.
       const unresolvedChild = {
-        ...getSubagentRunByRunId(visibleRun.runId)!,
+        ...unavailEntry,
         childAgentId: undefined,
         childSessionKey: "malformed-session-key",
         execution: {
-          ...getSubagentRunByRunId(visibleRun.runId)!.execution,
+          ...unavailEntry.execution,
+          status: "terminal" as const,
+          endedAt: unavailEndedAt,
+          outcome: { status: "ok" as const },
           transcriptTarget: undefined,
+        },
+        completion: {
+          required: true,
+          resultText: "Plain visible answer.",
+          terminalReply: { disposition: "visible" as const, text: "Plain visible answer." },
         },
       };
       const unresolvedResult = await readSubagentRunAnnounceResult(
@@ -2607,13 +2877,33 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       );
       expect(unresolvedResult.authoritativeSourceUnavailable).toBe(true);
 
-      // 4. Replacing a run after steer/wake must clear continuationBracketPresence on the successor.
-      const successorRunId = `${silentRun.runId}-steer-next`;
+      // 4. Legacy persisted visible "absent" row still gets conservative cold-start selection
+      //    and steer replacement clears continuationBracketPresence on the successor.
+      const legacyRun = await spawnRun();
+      const legacyEndedAt = await markRunEnd();
+      const legacyEntry = getSubagentRunByRunId(legacyRun.runId)!;
+      subagentRuns.set(legacyRun.runId, {
+        ...legacyEntry,
+        execution: {
+          ...legacyEntry.execution,
+          status: "terminal",
+          endedAt: legacyEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: "Legacy visible",
+          terminalReply: { disposition: "visible", text: "Legacy visible" },
+        },
+        continuationBracketPresence: "absent",
+        cleanupCompletedAt: undefined,
+      });
+      const successorRunId = `${legacyRun.runId}-steer-next`;
       expect(
         await replaceSubagentRunAfterSteerCore({
-          previousRunId: silentRun.runId,
+          previousRunId: legacyRun.runId,
           nextRunId: successorRunId,
-          fallback: restored,
+          fallback: legacyEntry,
           runTimeoutSeconds: 60,
         }),
       ).toBe(true);
