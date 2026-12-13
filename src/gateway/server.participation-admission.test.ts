@@ -365,7 +365,7 @@ it("readmits pending native child and scheduled work under current invitation bo
       const releaseOccurrence = createDeferred();
       const admitOccurrence = cronEventDispatch.admitGatewayCronOccurrence;
       let holdOccurrence = true;
-      using _heldOccurrence = vi
+      using heldOccurrence = vi
         .spyOn(cronEventDispatch, "admitGatewayCronOccurrence")
         .mockImplementation(async (...args) => {
           if (args[0].id === job.id && holdOccurrence) {
@@ -375,6 +375,7 @@ it("readmits pending native child and scheduled work under current invitation bo
           }
           return admitOccurrence(...args);
         });
+      void heldOccurrence;
       const dispatch = spawnRuntime.dispatchGatewayMethodInProcess;
       using heldChild = vi
         .spyOn(spawnRuntime, "dispatchGatewayMethodInProcess")
