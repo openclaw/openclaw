@@ -103,7 +103,7 @@ export function* createPluginGenerationArtifactSteps(
   captureForCustody = false,
   sourceOnly = false,
   resolveFrozenInput?: (filename: string) => string,
-  failureCleanup: "capture" | "caller" = "capture",
+  registerFailureCleanup?: (releaseAdmission: () => Promise<void>) => void,
 ): Generator<void, PluginGenerationArtifact, void> {
   const metrics = getPluginGenerationMetrics();
   if (metrics) {
@@ -135,6 +135,7 @@ export function* createPluginGenerationArtifactSteps(
     nativeRecovery ?? retained?.source.native,
     sourceCapture.outputRoot,
   );
+  registerFailureCleanup?.(nativeAdmission.disposeAsync);
   const metadataCapture = createPluginPackageMetadataCapture({
     retainedManifest: (filename) =>
       retained?.packageManifests.get(path.relative(directory, filename)),
@@ -706,15 +707,15 @@ export function* createPluginGenerationArtifactSteps(
       },
     };
   } catch (error) {
-    if (failureCleanup === "capture") {
+    if (!registerFailureCleanup) {
       try {
         (retained?.source ?? sourceCapture).dispose();
       } catch (cleanupError) {
-        nativeAdmission.dispose();
         throw clearPluginSourceAcquisitionError(cleanupError);
+      } finally {
+        nativeAdmission.dispose();
       }
     }
-    nativeAdmission.dispose();
     throw error;
   }
 }

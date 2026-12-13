@@ -22,7 +22,12 @@ import { expectCollected } from "../test-utils/retention.js";
 import { resolvePluginInstallRoots, withPluginInstallRoots } from "./install-root-context.js";
 import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
-import { createPluginCache, retirePluginCache, withPluginCache } from "./plugin-cache.js";
+import {
+  createPluginCache,
+  invalidatePluginCacheMetadata,
+  retirePluginCache,
+  withPluginCache,
+} from "./plugin-cache.js";
 import * as captureResource from "./plugin-capture-native-resource.client.js";
 import { createFixture } from "./plugin-generation-artifact.admission.test-support.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
@@ -667,6 +672,41 @@ it.each(["deferred", "superseded", "terminal"] as const)(
     );
   },
 );
+
+it("releases admission when shutdown interrupts a yielding host capture", async () => {
+  const { source, entry } = sourceFixture();
+  const imports = Array.from({ length: 64 }, (_, index) => {
+    fs.writeFileSync(path.join(source, `part-${index}.js`), "export default 1;");
+    return `import "./part-${index}.js";`;
+  });
+  fs.writeFileSync(entry, imports.join("\n"));
+  await using cache = createPluginCache();
+  await withPluginCache(cache, async () => {
+    const view = nativeAdmissionStateFor(cache);
+    const handoff = createDeferredCore<void>();
+    const add = view.consumers.add.bind(view.consumers);
+    vi.spyOn(view.consumers, "add").mockImplementation((consumer) => {
+      const consumers = add(consumer);
+      if (consumers.size > 1) {
+        handoff.resolve();
+      }
+      return consumers;
+    });
+    const pending = preparePluginGenerationArtifact({ rootDir: source, source: entry });
+    try {
+      await Promise.race([handoff.promise, pending]);
+    } finally {
+      await closeDefaultRetainedNativeWorkerSource();
+    }
+    await expect(pending).rejects.toThrow("Plugin preparation worker has closed");
+    invalidatePluginCacheMetadata(cache);
+    await settlePluginNativeAdmissions(cache);
+    expect(view.consumers.size).toBe(0);
+    expect(view.borrowers.size).toBe(0);
+    expect(view.pins.size).toBe(0);
+    expect(view.roots.size).toBe(0);
+  });
+});
 
 it("joins retained capture workers before terminal native-source shutdown", async () => {
   const { root, source, entry } = sourceFixture();

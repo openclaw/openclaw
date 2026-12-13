@@ -160,6 +160,7 @@ export async function preparePluginGenerationArtifact(
   }
   const { captureRoot, entryFile, bundledReloadSource } = prepared.captureInput;
   let moduleSource: ((filename: string) => string) | undefined;
+  let releaseAdmission: (() => Promise<void>) | undefined;
   const create = (resolveInput?: (filename: string) => string) =>
     createPluginGenerationArtifactSteps(
       custody.source.frozenSource?.rootDir ?? captureRoot,
@@ -173,7 +174,9 @@ export async function preparePluginGenerationArtifact(
       true,
       false,
       resolveInput,
-      "caller",
+      (release) => {
+        releaseAdmission = release;
+      },
     );
   const steps = custody.source.frozenSource
     ? createPluginFrozenGenerationSteps(custody.source.frozenSource, create, "caller")
@@ -202,7 +205,11 @@ export async function preparePluginGenerationArtifact(
       },
     };
   } catch (error) {
-    await custody.source.disposeAsync();
+    try {
+      await custody.source.disposeAsync();
+    } finally {
+      await releaseAdmission?.();
+    }
     throw error;
   }
 }
