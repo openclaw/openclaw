@@ -2,9 +2,6 @@ import path from "node:path";
 import { initializeGlobalHookRunner, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { describeConversationBinding } from "../command-handler-bindings.js";
-import { createCodexCommandHost } from "../command-host.test-support.js";
-import { createContext } from "../commands.test-support.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { resolveCodexAppServerHomeDir } from "./auth-start-options.js";
 import {
@@ -296,9 +293,8 @@ it("delivers fresh prompt-hook parent context on the same protected thread", asy
     systemPrompt = "Changed persistent thread policy";
     await expect(runCodexAppServerAttempt(paramsFor("changed-policy"))).rejects.toMatchObject({
       name: "AgentHarnessPreflightError",
-      message: expect.stringMatching(
-        /^Codex thread thread-1 still has background work after waiting for cleanup; stop its running work and retry\. Native command holding it: background-listener /,
-      ),
+      message:
+        "Codex thread thread-1 still has background work after waiting for cleanup; stop its running work and retry.",
     });
     expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
     expect(harness.requests).not.toContainEqual(unsubscribe);
@@ -610,19 +606,11 @@ it("session Stop ends a native command a finished turn left running so follow-up
     await first;
     expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
 
-    const status = await describeConversationBinding(
-      createCodexCommandHost(),
-      createContext("binding", sessionFile, { sessionKey: "agent:main:session-1" }),
-    );
-    expect(status).toContain("- Thread: thread-1");
-    expect(status).toMatch(/- Retained native commands: socks-tunnel （turn turn-1,/);
-
     const refused = runCodexAppServerAttempt(paramsFor("follow-up", "Changed operator policy."));
     await expect(refused).rejects.toMatchObject({
       name: "AgentHarnessPreflightError",
-      message: expect.stringMatching(
-        /^Codex thread thread-1 still has background work after waiting for cleanup; stop its running work and retry\. Native command holding it: socks-tunnel \(turn turn-1, running \d+s, background, its turn ended\)\. Stop this session to end it, or wait for it to exit\.$/,
-      ),
+      message:
+        "Codex thread thread-1 still has background work after waiting for cleanup; stop its running work and retry.",
     });
 
     // Another requester's session Stop is not this command's owner.
@@ -641,7 +629,7 @@ it("session Stop ends a native command a finished turn left running so follow-up
       runCodexAppServerAttempt(paramsFor("still-refused", "Changed operator policy.")),
     ).rejects.toMatchObject({
       name: "AgentHarnessPreflightError",
-      message: expect.stringContaining("Native command holding it: socks-tunnel"),
+      message: expect.stringContaining("still has background work"),
     });
     confirmTermination = true;
     expect((await stop((custody) => custody === requestCustody)).killed).toBe(1);

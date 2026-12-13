@@ -58,26 +58,21 @@ export async function withCodexSessionDescendantCancellation<T>(
           if (params.requesterTurnRunId !== undefined) {
             return descendants;
           }
-          try {
-            const commands = await cancelRetainedCodexNativeThreadCommands(
-              client,
-              binding.threadId,
-              params.acceptsRequest,
-              () => {
-                params.assertCurrent();
-                assertBindingCurrent();
-              },
-            );
-            return {
-              ...descendants,
-              killed: descendants.killed + commands.killed,
-              ...((descendants.errors?.length || commands.errors.length) && {
-                errors: [...(descendants.errors ?? []), ...commands.errors],
-              }),
-            };
-          } catch (error) {
-            return { ...descendants, errors: [...(descendants.errors ?? []), error] };
-          }
+          const commands = await cancelRetainedCodexNativeThreadCommands(
+            client,
+            binding.threadId,
+            params.acceptsRequest,
+            () => {
+              params.assertCurrent();
+              assertBindingCurrent();
+            },
+          );
+          const errors = [...(descendants.errors ?? []), ...commands.errors];
+          return {
+            ...descendants,
+            killed: descendants.killed + commands.killed,
+            ...(errors.length > 0 && { errors }),
+          };
         }),
     );
   } finally {

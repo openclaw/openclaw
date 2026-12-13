@@ -21,7 +21,6 @@ type CommandAdmission = NativeCommand & {
   owner: CodexNativeProcessAuthority;
   client: CodexNativeProcessClient;
   parentTurn: NativeTurn;
-  admittedAt: number;
   accepting: boolean;
   background?: { processId: string | null; confirmed: boolean };
   processes: Set<ProcessCustody>;
@@ -31,78 +30,6 @@ type CommandAdmission = NativeCommand & {
 };
 
 const clients = new WeakMap<CodexAppServerClient, CodexNativeProcessClient>();
-
-/** Content-free view of one native command that still pins its thread subscription. */
-export type CodexNativeThreadHolder = {
-  itemId: string;
-  turnId: string;
-  admittedAt: number;
-  /** False once the admitting foreground turn ended; the command outlived it. */
-  foreground: boolean;
-  background: boolean;
-  processes: number;
-};
-
-/** Read-only: never creates a process owner for a client that has none. */
-export function listCodexNativeThreadHolders(
-  client: CodexAppServerClient,
-  threadId: string,
-): CodexNativeThreadHolder[] {
-  return clients.get(client)?.listThreadHolders(threadId) ?? [];
-}
-
-const MAX_LISTED_HOLDERS = 3;
-
-/**
- * Compact holder identities for status lines. Command text and output are tool
- * content, so only native identities, age and lifetime appear.
- */
-export function formatCodexNativeThreadHolderList(
-  holders: readonly CodexNativeThreadHolder[],
-  now = Date.now(),
-): string {
-  const listed = holders.slice(0, MAX_LISTED_HOLDERS).map((holder) => {
-    const state = [
-      `turn ${holder.turnId}`,
-      `running ${formatHolderAge(now - holder.admittedAt)}`,
-      holder.background ? "background" : undefined,
-      holder.foreground ? undefined : "its turn ended",
-      holder.processes > 0
-        ? `${holder.processes} process${holder.processes === 1 ? "" : "es"}`
-        : undefined,
-    ].filter(Boolean);
-    return `${holder.itemId} (${state.join(", ")})`;
-  });
-  const more = holders.length - listed.length;
-  return listed.length === 0
-    ? ""
-    : [listed.join("; "), ...(more > 0 ? [`+${more} more`] : [])].join("; ");
-}
-
-/** Names retained native commands in thread-protection refusals. */
-export function formatCodexNativeThreadHolders(
-  holders: readonly CodexNativeThreadHolder[],
-  now = Date.now(),
-): string {
-  if (holders.length === 0) {
-    return "";
-  }
-  return ` Native command${holders.length === 1 ? "" : "s"} holding it: ${formatCodexNativeThreadHolderList(
-    holders,
-    now,
-  )}. Stop this session to end ${holders.length === 1 ? "it" : "them"}, or wait for ${
-    holders.length === 1 ? "it" : "them"
-  } to exit.`;
-}
-
-function formatHolderAge(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 90) {
-    return `${seconds}s`;
-  }
-  const minutes = Math.round(seconds / 60);
-  return minutes < 90 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
-}
 
 /**
  * Session Stop owns commands a finished foreground turn left running. They keep
@@ -282,7 +209,6 @@ export class CodexNativeProcessClient {
       owner,
       client: this,
       parentTurn,
-      admittedAt: Date.now(),
       accepting: true,
       processes: new Set(),
       assertActive,
@@ -353,30 +279,18 @@ export class CodexNativeProcessClient {
     );
   }
 
-  listThreadHolders(threadId: string): CodexNativeThreadHolder[] {
-    return [...(this.threads.get(threadId)?.values() ?? [])].map((command) => ({
-      itemId: command.itemId,
-      turnId: command.turnId,
-      admittedAt: command.admittedAt,
-      foreground: command.accepting,
-      background: command.background !== undefined,
-      processes: command.processes.size,
-    }));
-  }
-
   async cancelRetainedThreadCommands(
     threadId: string,
     acceptsRequest: (custody: RequestCustody) => boolean,
     assertCurrent: () => void,
   ): Promise<{ killed: number; errors: unknown[] }> {
     // Active turns cancel their own commands; only accepted requesters' leftovers qualify.
-    const select = () =>
-      [...(this.threads.get(threadId)?.values() ?? [])].filter(
-        (command) => !command.accepting && acceptsRequest(command.owner.requestCustody),
-      );
+    const retained = [...(this.threads.get(threadId)?.values() ?? [])].filter(
+      (command) => !command.accepting && acceptsRequest(command.owner.requestCustody),
+    );
     let killed = 0;
     const errors: unknown[] = [];
-    for (const command of select()) {
+    for (const command of retained) {
       try {
         assertCurrent();
         if (command.background) {
