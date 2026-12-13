@@ -513,14 +513,13 @@ it("reports a running list that the Gateway truncated", async () => {
 
 it("reads running work on entry and explicit loads, and on event refreshes only when cut off", async () => {
   const filters = { personId: null, time: "7d" as const, query: "" };
-  const older = { ...active, key: "agent:work:week-old-run", sessionId: "week-old", updatedAt: 1 };
-  const running = vi.fn(() => Promise.resolve(sessionActivityListing([older])));
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing([active])));
   routeRunningReads(client, request, running);
-  request.mockResolvedValueOnce(sessionActivityListing([], { hasMore: false }));
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: false }));
   await controller.load(client, filters);
   expect(running).toHaveBeenCalledTimes(1);
-  expect(controller.result?.sessions).toEqual([older]);
-  request.mockResolvedValueOnce(sessionActivityListing([], { hasMore: false }));
+  expect(controller.result?.sessions).toEqual([active]);
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: false }));
   await controller.load(client, filters, "refresh");
   expect(running).toHaveBeenCalledTimes(1);
   request.mockResolvedValueOnce(sessionActivityListing([], { hasMore: true }));
@@ -564,4 +563,53 @@ it("reads older running work again after a reconnect", async () => {
   await controller.load(client, filters, "query");
   expect(running).toHaveBeenCalledTimes(2);
   expect(controller.result?.sessions).toEqual([older]);
+});
+
+it("keeps older running work through passive refreshes until the Gateway stops reporting it", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  let stillRunning = [older];
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing(stillRunning)));
+  routeRunningReads(client, request, running);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([older]);
+  request.mockResolvedValue(sessionActivityListing([other], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", older.key])]);
+  expect(running).toHaveBeenCalledTimes(2);
+  stillRunning = [];
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions).toEqual([other]);
+  expect(controller.runningExtras.size).toBe(0);
+  await controller.load(client, filters, "refresh");
+  expect(running).toHaveBeenCalledTimes(3);
+});
+
+it("does not carry older running work across a scope change or a denial", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing([older])));
+  routeRunningReads(client, request, running);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([older]);
+  const searched = { ...filters, query: "deploy" };
+  running.mockImplementation(() => Promise.resolve(sessionActivityListing([])));
+  await controller.load(client, searched);
+  await controller.load(client, searched, "refresh");
+  expect(controller.result?.sessions).toEqual([]);
+  expect(running).toHaveBeenCalledTimes(2);
+  running.mockImplementation(() => Promise.resolve(sessionActivityListing([older])));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([older]);
+  request.mockRejectedValueOnce(
+    new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" }),
+  );
+  await controller.load(client, filters, "retry");
+  await controller.load(client, filters, "refresh");
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
 });
