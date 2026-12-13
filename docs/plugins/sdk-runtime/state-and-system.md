@@ -103,6 +103,16 @@ keep the existing synchronous fallback.
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
     `createIfMissing: true`, plus `presentation: "internal"` for background follow-ups.
 
+    **Check host support before enqueueing.** Older hosts, including the
+    `2026.12.10` release, can accept the call while ignoring `presentation`
+    and `idempotencyKey`, making the event visible and allowing duplicate runs.
+    If your plugin requires internal events, set the enforced [package compatibility
+    floors](/plugins/manifest/package-json) `openclaw.compat.pluginApi` and
+    `openclaw.install.minHostVersion` to the first host release that ships internal
+    presentation or later. If you support older hosts, skip the event when support
+    is absent or uncertain. Do not probe by sending it or fall back to an ordinary
+    event. The presence of `enqueueSessionEvent` alone does not establish support.
+
     To review a result in the original session without posting the event or the
     agent's automatic response to chat, set `presentation: "internal"` with a
     captured `expectedTarget` and a stable `idempotencyKey`. Omit `deliveryContext`
