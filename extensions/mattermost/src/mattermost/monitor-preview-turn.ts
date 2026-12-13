@@ -1,0 +1,389 @@
+import {
+  isChannelPartialDeliveryError,
+  type ChannelInboundTurnPlan,
+} from "openclaw/plugin-sdk/channel-inbound";
+import {
+  createMessageReceiptFromOutboundResults,
+  createChannelProgressDraftCompositor,
+  createLivePreviewLifecycle,
+  listMessageReceiptPlatformIds,
+} from "openclaw/plugin-sdk/channel-outbound";
+import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
+import { createMattermostDraftStream } from "./draft-stream.js";
+import { shouldUpdateMattermostDraftToolProgress } from "./monitor-context.js";
+import {
+  deliverMattermostReplyWithDraftPreview,
+  type MattermostPreviewFinalResolution,
+} from "./monitor-draft-delivery.js";
+import type { MattermostEventPlan } from "./monitor-event-plan.js";
+import type { MattermostMonitorContext } from "./monitor-types.js";
+import {
+  joinMattermostVisibleContent,
+  type MattermostReplyDeliveryResult,
+} from "./reply-delivery.js";
+import type { ReplyPayload } from "./runtime-api.js";
+
+type TurnReplyOptions = NonNullable<ChannelInboundTurnPlan["replyOptions"]>;
+
+type MattermostPreviewTurnParams = {
+  monitor: MattermostMonitorContext;
+  eventPlan: MattermostEventPlan;
+  tableMode: ReturnType<MattermostEventPlan["createReplyPlan"]>["tableMode"];
+  textLimit: number;
+  /** Block-streaming default from the reply plan, used when no preview is active. */
+  baseDisableBlockStreaming: boolean | undefined;
+  resolveResponsePrefix?: () => string | undefined;
+  /** Sends one payload through the normal (non-preview) Mattermost delivery path. */
+  deliverPayload: (
+    payload: ReplyPayload,
+    info: { kind: "tool" | "block" | "final" },
+  ) => Promise<MattermostReplyDeliveryResult>;
+  /** Records thread participation after a visible same-thread reply, when the caller tracks it. */
+  recordThreadParticipation?: () => Promise<void>;
+};
+
+/**
+ * Shared Mattermost live-preview lifecycle (draft stream, progress compositor and final
+ * delivery) used by typed-message turns and by agent-starting button turns, so both show
+ * the same progress previews and finalize them the same way.
+ */
+export function createMattermostPreviewTurn(params: MattermostPreviewTurnParams) {
+  const { monitor, eventPlan, tableMode, textLimit } = params;
+  const { account, cfg, client, core } = monitor;
+  const { channelId, kind, thread } = eventPlan;
+  const { effectiveReplyToId } = thread;
+  const chunkMode = core.channel.text.resolveChunkMode(cfg, "mattermost", account.accountId);
+  const { resolveResponsePrefix } = params;
+
+  // Provider drafts are visible before outbound modifiers run. Keep them off whenever a hook
+  // can rewrite or cancel so the original payload cannot escape the durable delivery gate.
+  const hookRunner = getGlobalHookRunner();
+  const allowProviderPreview = !(
+    (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
+    (hookRunner?.hasHooks("message_sending") ?? false)
+  );
+  const draftPreviewEnabled = allowProviderPreview && account.streamingMode !== "off";
+  const draftProgressEnabled =
+    draftPreviewEnabled &&
+    (account.streamingMode === "progress" || shouldUpdateMattermostDraftToolProgress(account));
+  const draftStream = draftPreviewEnabled
+    ? createMattermostDraftStream({
+        client,
+        channelId,
+        rootId: effectiveReplyToId,
+        chunkText: (value) =>
+          core.channel.text.chunkMarkdownTextWithMode(
+            core.channel.text.convertMarkdownTables(value, tableMode),
+            textLimit,
+            chunkMode,
+          ),
+        log: monitor.logVerboseMessage,
+        warn: monitor.logVerboseMessage,
+      })
+    : undefined;
+  let hasStreamedPreview = false;
+  let lastPartialText = "";
+  let firstAssistantPreviewPrefix: string | undefined;
+  let firstAssistantPreviewPrefixPending = true;
+  let currentAssistantPreviewUsesPrefix = false;
+  let blockPreviewActivity: "none" | "reasoning" | "text" | "tool" = "none";
+  let blockPreviewAssistantMessagePending = false;
+  const progressDraft = createChannelProgressDraftCompositor({
+    preparedItems: true,
+    entry: account.config,
+    mode: account.streamingMode,
+    active: draftPreviewEnabled,
+    seed: `${account.accountId}:${channelId}`,
+    shouldStartNow: (line) => typeof line === "object" && line.kind === "item",
+    update: async (previewText, options) => {
+      draftStream?.update(previewText);
+      if (options?.flush) {
+        await draftStream?.flush();
+      }
+    },
+    deleteCurrent: () => draftStream?.deleteCurrentMessage(),
+  });
+  const enterBlockPreviewActivity = (activity: "reasoning" | "text" | "tool") => {
+    if (account.streamingMode !== "block") {
+      return undefined;
+    }
+    const continuingToolActivity = activity === "tool" && blockPreviewActivity === "tool";
+    const continuingTextActivity =
+      activity === "text" &&
+      blockPreviewActivity === "text" &&
+      !blockPreviewAssistantMessagePending;
+    const continuingReasoningActivity =
+      activity === "reasoning" && blockPreviewActivity === "reasoning";
+    const continuesCurrentActivity =
+      continuingToolActivity || continuingTextActivity || continuingReasoningActivity;
+    // Reasoning placeholders are transient: a visible successor reuses them, while entering from durable text/tool rotates generations.
+    const startsNewGeneration = !continuesCurrentActivity && blockPreviewActivity !== "reasoning";
+    if (startsNewGeneration) {
+      currentAssistantPreviewUsesPrefix = false;
+    }
+    let boundarySettled: Promise<void> | undefined;
+    if (startsNewGeneration && draftStream && hasStreamedPreview) {
+      hasStreamedPreview = false;
+      boundarySettled = draftStream.forceNewMessage();
+    }
+    // Message-start is only a candidate boundary: consecutive tools stay together, while the first visible text or reasoning starts a new block.
+    if (!continuesCurrentActivity) {
+      progressDraft.resetActivity();
+    }
+    blockPreviewActivity = activity;
+    blockPreviewAssistantMessagePending = false;
+    if (activity === "tool") {
+      lastPartialText = "";
+    }
+    return boundarySettled;
+  };
+  const previewLifecycle = createLivePreviewLifecycle<ReplyPayload, string>({
+    draft: draftStream
+      ? {
+          flush: draftStream.flush,
+          id: draftStream.postId,
+          seal: draftStream.seal,
+          discardPending: draftStream.discardPending,
+          clear: draftStream.clear,
+        }
+      : undefined,
+    onFinalStarted: () => progressDraft.markFinalReplyStarted(),
+    onFinalDelivered: () => progressDraft.markFinalReplyDelivered(),
+    onCleanupFailure: (err) =>
+      monitor.logVerboseMessage(`mattermost draft preview cleanup failed: ${String(err)}`),
+  });
+
+  const resolvePreviewFinalText = (text?: string): MattermostPreviewFinalResolution | undefined => {
+    const finalText = text ?? "";
+    const resolution = draftStream?.resolveFinalText(finalText) ?? {
+      kind: "full",
+      text: finalText,
+      publishedParts: [],
+    };
+    const confirmedDelivery =
+      resolution.publishedParts.length > 0
+        ? (() => {
+            const receipt = createMessageReceiptFromOutboundResults({
+              results: resolution.publishedParts.map((part) => ({
+                channel: "mattermost",
+                messageId: part.messageId,
+                channelId,
+              })),
+              kind: "preview",
+              ...(effectiveReplyToId ? { replyToId: effectiveReplyToId } : {}),
+            });
+            return {
+              outcome: "text" as const,
+              messageIds: listMessageReceiptPlatformIds(receipt),
+              receipt,
+              visibleReplySent: true,
+              content: joinMattermostVisibleContent(
+                resolution.publishedParts.map((part) => part.content),
+              ),
+            };
+          })()
+        : undefined;
+    const deliveryText = resolution.kind === "already-delivered" ? "" : resolution.text;
+    const formatted = core.channel.text.convertMarkdownTables(deliveryText, tableMode);
+    const chunks = core.channel.text.chunkMarkdownTextWithMode(formatted, textLimit, chunkMode);
+    if (!chunks.length && formatted) {
+      chunks.push(formatted);
+    }
+    const trimmed = chunks.length === 1 ? chunks[0]?.trim() : undefined;
+    if (!trimmed) {
+      return {
+        deliveryText,
+        confirmedDelivery,
+        alreadyDelivered: resolution.kind === "already-delivered",
+      };
+    }
+    if (
+      lastPartialText &&
+      lastPartialText.startsWith(trimmed) &&
+      trimmed.length < lastPartialText.length
+    ) {
+      return { deliveryText, confirmedDelivery, alreadyDelivered: false };
+    }
+    return {
+      editText: trimmed,
+      deliveryText,
+      confirmedDelivery,
+      alreadyDelivered: false,
+    };
+  };
+
+  const updateDraftFromPartial = (text?: string) => {
+    const cleaned = text?.trim();
+    if (!cleaned || cleaned === lastPartialText) {
+      return undefined;
+    }
+    if (
+      lastPartialText &&
+      lastPartialText.startsWith(cleaned) &&
+      cleaned.length < lastPartialText.length
+    ) {
+      return undefined;
+    }
+    const boundarySettled = enterBlockPreviewActivity("text");
+    progressDraft.resetActivity({ suppressed: true });
+    lastPartialText = cleaned;
+    if (firstAssistantPreviewPrefixPending) {
+      firstAssistantPreviewPrefix = resolveResponsePrefix?.();
+      firstAssistantPreviewPrefixPending = false;
+      currentAssistantPreviewUsesPrefix = Boolean(firstAssistantPreviewPrefix);
+    }
+    const previewText =
+      currentAssistantPreviewUsesPrefix && firstAssistantPreviewPrefix
+        ? cleaned.startsWith(firstAssistantPreviewPrefix)
+          ? cleaned
+          : `${firstAssistantPreviewPrefix} ${cleaned}`
+        : cleaned;
+    draftStream?.updateAssistantText(previewText);
+    hasStreamedPreview = true;
+    return boundarySettled;
+  };
+
+  const deliver = async (
+    payloadEntry: ReplyPayload,
+    info: { kind: "tool" | "block" | "final" },
+  ): Promise<MattermostReplyDeliveryResult> => {
+    if (info.kind === "final") {
+      await enterBlockPreviewActivity("text");
+      // Final text uses only confirmed-visible generations, so join prior boundary work before deciding whether to edit in place.
+      await draftStream?.settleBoundaries();
+    }
+    // A visible same-thread final can be a send or an in-place draft edit; either path records participation.
+    let threadParticipationRecorded = false;
+    const markThreadParticipation = async () => {
+      if (!threadParticipationRecorded && params.recordThreadParticipation) {
+        threadParticipationRecorded = true;
+        await params.recordThreadParticipation();
+      }
+    };
+    const result = await deliverMattermostReplyWithDraftPreview({
+      payload: payloadEntry,
+      info,
+      kind,
+      client,
+      previewLifecycle,
+      effectiveReplyToId,
+      resolvePreviewFinalText,
+      logVerboseMessage: monitor.logVerboseMessage,
+      recordThreadParticipation: markThreadParticipation,
+      findPostAfterPreview: draftStream?.findPostAfter,
+      deliverPayload: async (payloadToDeliver) => {
+        const finalTextResolution =
+          info.kind === "final" && !payloadToDeliver.isError && payloadToDeliver.text !== undefined
+            ? draftStream?.resolveFinalText(payloadToDeliver.text)
+            : undefined;
+        const resolvedPayload = finalTextResolution
+          ? {
+              ...payloadToDeliver,
+              text:
+                finalTextResolution.kind === "already-delivered" ? "" : finalTextResolution.text,
+            }
+          : payloadToDeliver;
+        return await params.deliverPayload(resolvedPayload, info);
+      },
+    }).catch(async (error: unknown) => {
+      if (isChannelPartialDeliveryError(error)) {
+        await markThreadParticipation();
+      }
+      throw error;
+    });
+    if (result.visibleReplySent) {
+      await markThreadParticipation();
+    }
+    return result;
+  };
+
+  const replyOptions = {
+    progressPreambleEnabled: draftProgressEnabled,
+    commentaryProgressEnabled: progressDraft.commentaryProgressEnabled,
+    allowProgressCallbacksWhenSourceDeliverySuppressed: draftProgressEnabled ? true : undefined,
+    preserveProgressCallbackStartOrder: draftPreviewEnabled ? true : undefined,
+    onObservedReplyDelivery: draftPreviewEnabled
+      ? () => previewLifecycle.observeDelivery({ visibleReplySent: true })
+      : undefined,
+    disableBlockStreaming: draftPreviewEnabled ? true : params.baseDisableBlockStreaming,
+    ...(draftPreviewEnabled ? { suppressDefaultToolProgressMessages: true } : {}),
+    onPartialReply: (
+      payloadResult: Parameters<NonNullable<TurnReplyOptions["onPartialReply"]>>[0],
+    ) =>
+      account.streamingMode === "progress" ? false : updateDraftFromPartial(payloadResult.text),
+    onAssistantMessageStart: () => {
+      lastPartialText = "";
+      progressDraft.beginAssistantMessage();
+      if (account.streamingMode === "block") {
+        blockPreviewAssistantMessagePending = true;
+      }
+      return false;
+    },
+    onReasoningEnd: () => {
+      // Hidden reasoning has no boundary; only rendered text, reasoning, or tools rotate preview posts.
+      lastPartialText = "";
+      progressDraft.resetReasoningProgress();
+      return false;
+    },
+    onReasoningStream: async (
+      payloadResult: Parameters<NonNullable<TurnReplyOptions["onReasoningStream"]>>[0],
+    ) => {
+      if (account.streamingMode === "progress") {
+        return await progressDraft.pushReasoningProgress(payloadResult.text || "Thinking…", {
+          snapshot: payloadResult.isReasoningSnapshot === true,
+        });
+      }
+      if (!lastPartialText) {
+        const boundarySettled = enterBlockPreviewActivity("reasoning");
+        draftStream?.update("Thinking…");
+        hasStreamedPreview = true;
+        await boundarySettled;
+      }
+      return false;
+    },
+    onPlanUpdate: async (
+      payloadValue: Parameters<NonNullable<TurnReplyOptions["onPlanUpdate"]>>[0],
+    ) => {
+      if (!draftProgressEnabled || payloadValue.phase !== "update") {
+        return false;
+      }
+      const boundarySettled = enterBlockPreviewActivity("tool");
+      const progressSettled = progressDraft.pushPlanProgress(payloadValue.steps, {
+        explanation: payloadValue.explanation,
+        explanationFormat: payloadValue.explanationFormat,
+      });
+      hasStreamedPreview = true;
+      const [, visible] = await Promise.all([boundarySettled, progressSettled]);
+      return visible;
+    },
+    onToolStart: (payload: Parameters<NonNullable<TurnReplyOptions["onToolStart"]>>[0]) =>
+      progressDraft.pushToolEvent(payload),
+    onItemEvent: async (
+      payloadLocal: Parameters<NonNullable<TurnReplyOptions["onItemEvent"]>>[0],
+    ) => {
+      if (!draftProgressEnabled) {
+        return false;
+      }
+      if (payloadLocal.hideFromChannelProgress || payloadLocal.suppressChannelProgress) {
+        return progressDraft.pushItemEvent(payloadLocal);
+      }
+      const boundarySettled = enterBlockPreviewActivity("tool");
+      const progressSettled = progressDraft.pushItemEvent(payloadLocal);
+      hasStreamedPreview = true;
+      const [, visible] = await Promise.all([boundarySettled, progressSettled]);
+      return visible;
+    },
+  };
+
+  /** Stops the draft stream and removes any leftover preview; call from a `finally` block. */
+  const cleanup = async () => {
+    try {
+      await draftStream?.stop();
+      await previewLifecycle.cleanup();
+    } catch (err) {
+      monitor.logVerboseMessage(`mattermost draft preview cleanup failed: ${String(err)}`);
+    }
+  };
+
+  return { deliver, replyOptions, cleanup };
+}
