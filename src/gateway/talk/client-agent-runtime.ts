@@ -23,6 +23,7 @@ import {
   createUserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import type { AgentRunFinalMediaDelivery } from "../agent-turn/agent-run-final-media.js";
 import type { GatewayContextResolver } from "../server-methods/types.js";
 import type { TalkClientRunAuthority } from "./client-run-authority.js";
 import { isTalkConsultSourceCurrent } from "./run-ownership.js";
@@ -68,7 +69,7 @@ export function createTalkClientAgentRuntime(params: {
   bindOperationalRunInstance?: (instance: OperationalRunInstanceRef) => void;
   onSessionIdChanged?: (sessionId: string) => void;
   onCommandCompleted?: (instance: OperationalRunInstanceRef) => void;
-  onChatMediaDelivered?: (runId: string) => void;
+  onChatMediaDelivered?: (runId: string, delivery: AgentRunFinalMediaDelivery) => void;
 }) {
   const agentRuntime = createPluginRuntime().agent;
   if (params.assertCurrent) {
@@ -355,8 +356,9 @@ export function createTalkClientAgentRuntime(params: {
             ) {
               params.onCommandCompleted?.(operationalRunInstance);
             }
-            if (media.finalMediaDelivered()) {
-              params.onChatMediaDelivered?.(runParams.runId);
+            const mediaDelivery = media.finalMediaDelivery();
+            if (mediaDelivery) {
+              params.onChatMediaDelivered?.(runParams.runId, mediaDelivery);
             }
             // SAFETY: the command owner returns the embedded run result shape (payloads + meta) it received from the runner.
             return result as Awaited<ReturnType<typeof agentRuntime.runEmbeddedAgent>>;

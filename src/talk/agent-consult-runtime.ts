@@ -47,6 +47,8 @@ type RealtimeVoiceAgentConsultRuntime = PluginRuntimeCore["agent"];
 export type RealtimeVoiceAgentConsultResult = { text: string; yielded?: true };
 
 const REALTIME_VOICE_MEDIA_ONLY_ACK = "I've put it in the chat.";
+const REALTIME_VOICE_PARTIAL_MEDIA_ACK =
+  "I've put part of it in the chat, but some of it couldn't be attached.";
 const REALTIME_VOICE_YIELD_ACK_MAX_CHARS = 500;
 const REALTIME_VOICE_YIELD_ACK_FALLBACK =
   "I started that work and will share the result when it is ready.";
@@ -308,7 +310,7 @@ export function consultRealtimeVoiceAgentInSessionRuntime(
 }
 
 type RealtimeVoiceAgentConsultSessionReceipts = {
-  chatMediaDelivered?: (runId: string) => boolean;
+  chatMediaDelivery?: (runId: string) => "complete" | "partial" | undefined;
 };
 
 async function consultRealtimeVoiceAgentInternal(
@@ -752,8 +754,14 @@ async function runRealtimeVoiceAgentConsult(
         }),
       );
       if (!text) {
-        if (receipts.chatMediaDelivered?.(runId) === true) {
-          return { text: REALTIME_VOICE_MEDIA_ONLY_ACK };
+        const mediaDelivery = receipts.chatMediaDelivery?.(runId);
+        if (mediaDelivery) {
+          return {
+            text:
+              mediaDelivery === "partial"
+                ? REALTIME_VOICE_PARTIAL_MEDIA_ACK
+                : REALTIME_VOICE_MEDIA_ONLY_ACK,
+          };
         }
         params.logger.warn(
           "[talk] agent consult produced no answer: agent returned no speakable text",

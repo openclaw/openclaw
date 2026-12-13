@@ -42,6 +42,8 @@ import {
   prepareSessionPlacementRead,
 } from "../worker-environments/placement-turn-authority.js";
 
+export type AgentRunFinalMediaDelivery = "complete" | "partial";
+
 export async function finalizeAgentRunMedia(
   params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
     options: AgentCommandGatewayIngressOpts;
@@ -50,7 +52,8 @@ export async function finalizeAgentRunMedia(
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
   >,
   candidates: OutboundPayloadPlan[],
-): Promise<boolean> {
+  reportDelivery: (delivery: AgentRunFinalMediaDelivery) => void,
+): Promise<void> {
   const { options, session } = params;
   const visible = new Set(
     selectSourceDeliverablePayloads(
@@ -60,7 +63,7 @@ export async function finalizeAgentRunMedia(
   );
   const plan = candidates.filter((entry) => visible.has(entry.payload));
   if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
-    return false;
+    return;
   }
   const runId = params.getRunId();
   const assertCurrent = () => {
@@ -74,7 +77,7 @@ export async function finalizeAgentRunMedia(
   let predicate: ReturnType<typeof retainPreparedSessionEntryPredicate> | undefined;
   let releaseSource: (() => void) | undefined;
   let releasePlacement: (() => void) | undefined;
-  let work: Promise<boolean> | undefined;
+  let work: Promise<void> | undefined;
   const release = () => {
     active = false;
     predicate?.release();
@@ -183,7 +186,10 @@ export async function finalizeAgentRunMedia(
       );
       const uncommitted = plan.filter((_, index) => !committedSourceContent[index]);
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
-        return committedMedia;
+        if (committedMedia) {
+          reportDelivery("complete");
+        }
+        return;
       }
       const { persistedAssistantContent: content, mediaBySource } =
         await prepareWebchatReplyMediaForDisplay({
@@ -197,6 +203,17 @@ export async function finalizeAgentRunMedia(
       if (!content || !hasAssistantDisplayMediaContent(content)) {
         throw new Error("WebChat final media could not be prepared");
       }
+      const deliversCurrentInput = (withheld?: ReadonlySet<AssistantDisplayContentBlock>) =>
+        committedMedia ||
+        uncommitted.some(
+          (entry) =>
+            answersCurrentInput(entry) &&
+            entry.parts.mediaUrls.some((url) =>
+              mediaBySource
+                ?.get(normalizeMediaReferenceForComparison(url))
+                ?.some((block) => isManagedMediaBlock(block) && !withheld?.has(block)),
+            ),
+        );
       let retained = false;
       try {
         const rewritten = await withSessionTranscriptWriteAssertion(
@@ -271,6 +288,9 @@ export async function finalizeAgentRunMedia(
                   readSource: prepared.readSource,
                   rewritten: [withdrawn],
                 });
+                if (deliversCurrentInput(unowned)) {
+                  reportDelivery("partial");
+                }
               }
             } catch (withdrawError) {
               throw createSqliteLifecycleAggregateError(
@@ -287,18 +307,9 @@ export async function finalizeAgentRunMedia(
           readSource: prepared.readSource,
           rewritten: [rewritten],
         });
-        return (
-          committedMedia ||
-          uncommitted.some(
-            (entry) =>
-              answersCurrentInput(entry) &&
-              entry.parts.mediaUrls.some((url) =>
-                mediaBySource
-                  ?.get(normalizeMediaReferenceForComparison(url))
-                  ?.some(isManagedMediaBlock),
-              ),
-          )
-        );
+        if (deliversCurrentInput()) {
+          reportDelivery("complete");
+        }
       } catch (error) {
         retained ||= hasSqliteWorkerOutcomeUnknown(error);
         throw error;
@@ -308,7 +319,7 @@ export async function finalizeAgentRunMedia(
         }
       }
     })();
-    return await work;
+    await work;
   } finally {
     release();
   }

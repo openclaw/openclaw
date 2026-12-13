@@ -5,6 +5,7 @@ import type { WebchatReplyMediaRequesterContext } from "../server-methods/chat-r
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
 import { dispatchAgentRunFromGateway } from "./agent-run-dispatch.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
+import type { AgentRunFinalMediaDelivery } from "./agent-run-final-media.js";
 
 export function dispatchAgentRunWithMedia(
   dispatch: Parameters<typeof dispatchAgentRunFromGateway>[0],
@@ -130,18 +131,18 @@ export async function createAgentRunMediaCustody(params: AgentRunMediaCustodyPar
     prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
   };
   const commentary = createAssistantCommentaryMediaCustody(mediaParams);
-  let finalMediaDelivered = false;
+  let finalMediaDelivery: AgentRunFinalMediaDelivery | undefined;
   return {
     run: commentary.run,
     prepareAssistantTranscriptMessage: commentary.prepareAssistantTranscriptMessage,
-    finalMediaDelivered: () => finalMediaDelivered,
+    finalMediaDelivery: () => finalMediaDelivery,
     finalize: async (
       reply: Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0],
     ) => {
       if (!reply) {
         return;
       }
-      finalMediaDelivered = false;
+      finalMediaDelivery = undefined;
       if (
         params.incognito ||
         options.privateCompletion ||
@@ -158,7 +159,9 @@ export async function createAgentRunMediaCustody(params: AgentRunMediaCustodyPar
         return;
       }
       const { finalizeAgentRunMedia } = await import("./agent-run-final-media.js");
-      finalMediaDelivered = await finalizeAgentRunMedia(mediaParams, reply, plan);
+      await finalizeAgentRunMedia(mediaParams, reply, plan, (delivery) => {
+        finalMediaDelivery = delivery;
+      });
     },
   };
 }

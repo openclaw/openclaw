@@ -602,14 +602,26 @@ describe("realtime voice agent consult runtime", () => {
     });
     await expect(
       runConsult(delivered.runtime, { logger: { warn } }, true, {
-        chatMediaDelivered: (runId) => deliveredRuns.includes(runId),
+        chatMediaDelivery: (runId) => (deliveredRuns.includes(runId) ? "complete" : undefined),
       }),
     ).resolves.toEqual({ text: "I've put it in the chat." });
     expect(warn).not.toHaveBeenCalled();
 
+    const partial = createAgentRuntime([{ text: "MEDIA:/tmp/a.png\nMEDIA:/tmp/b.png" }]);
+    await expect(
+      runConsult(partial.runtime, { logger: { warn } }, true, {
+        chatMediaDelivery: () => "partial",
+      }),
+    ).resolves.toEqual({
+      text: "I've put part of it in the chat, but some of it couldn't be attached.",
+    });
+    expect(warn).not.toHaveBeenCalled();
+
     const failed = createAgentRuntime([{ text: "MEDIA:/tmp/missing.png" }]);
     await expect(
-      runConsult(failed.runtime, { logger: { warn } }, true, { chatMediaDelivered: () => false }),
+      runConsult(failed.runtime, { logger: { warn } }, true, {
+        chatMediaDelivery: () => undefined,
+      }),
     ).resolves.toEqual({
       text: "I couldn't find an answer to that.",
     });

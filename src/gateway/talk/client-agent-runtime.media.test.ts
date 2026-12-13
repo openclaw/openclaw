@@ -147,10 +147,10 @@ async function runMediaOnlyTalkConsult(
     return { payloads, meta: { durationMs: 0, terminalReply: { disposition: "visible" } } };
   });
 
-  const delivered: string[] = [];
+  const deliveries = new Map<string, string>();
   const runtime = createTalkClientAgentRuntime({
     config: cfg,
-    onChatMediaDelivered: (deliveredRunId) => delivered.push(deliveredRunId),
+    onChatMediaDelivered: (deliveredRunId, delivery) => deliveries.set(deliveredRunId, delivery),
   });
   const result = await runtime.runEmbeddedAgent({
     runId,
@@ -176,7 +176,7 @@ async function runMediaOnlyTalkConsult(
   );
   return {
     result,
-    chatMediaDelivered: delivered.includes(runId),
+    chatMediaDelivery: deliveries.get(runId),
     displayContent: final?.openclawDisplayContent,
     managedImages: await listManagedImageRecordEntries({ sessionKey }),
   };
@@ -188,7 +188,7 @@ it("delivers a media-only Talk consult answer to the chat as a managed image", (
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
 
-    const { chatMediaDelivered, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+    const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
       state,
       [{ path: imagePath }],
     );
@@ -203,7 +203,7 @@ it("delivers a media-only Talk consult answer to the chat as a managed image", (
     );
     expect(JSON.stringify(displayContent)).not.toContain("MEDIA:");
     expect(managedImages).toHaveLength(1);
-    expect(chatMediaDelivered).toBe(true);
+    expect(chatMediaDelivery).toBe("complete");
   }));
 
 it("does not report chat media delivery when the attachment fails", () =>
@@ -211,14 +211,14 @@ it("does not report chat media delivery when the attachment fails", () =>
     await fs.mkdir(state.workspaceDir, { recursive: true });
     const imagePath = path.join(state.workspaceDir, "missing.png");
 
-    const { chatMediaDelivered, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+    const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
       state,
       [{ path: imagePath }],
     );
 
     expect(displayContent).toEqual([expect.objectContaining({ type: "attachment_error" })]);
     expect(managedImages).toEqual([]);
-    expect(chatMediaDelivered).toBe(false);
+    expect(chatMediaDelivery).toBeUndefined();
   }));
 
 async function runSteeredTalkConsult(
@@ -239,7 +239,7 @@ async function runSteeredTalkConsult(
 
 it("does not report chat media delivery when only an earlier steered input's image is stored", () =>
   withOpenClawTestState({ label: "talk-consult-media-steered-earlier" }, async (state) => {
-    const { chatMediaDelivered, displayContent, managedImages } = await runSteeredTalkConsult(
+    const { chatMediaDelivery, displayContent, managedImages } = await runSteeredTalkConsult(
       state,
       "preceding",
     );
@@ -251,12 +251,12 @@ it("does not report chat media delivery when only an earlier steered input's ima
         expect.objectContaining({ type: "attachment_error" }),
       ]),
     );
-    expect(chatMediaDelivered).toBe(false);
+    expect(chatMediaDelivery).toBeUndefined();
   }));
 
 it("reports chat media delivery when the current steered input's image is stored", () =>
   withOpenClawTestState({ label: "talk-consult-media-steered-current" }, async (state) => {
-    const { chatMediaDelivered, displayContent, managedImages } = await runSteeredTalkConsult(
+    const { chatMediaDelivery, displayContent, managedImages } = await runSteeredTalkConsult(
       state,
       "current",
     );
@@ -268,7 +268,7 @@ it("reports chat media delivery when the current steered input's image is stored
         expect.objectContaining({ type: "image" }),
       ]),
     );
-    expect(chatMediaDelivered).toBe(true);
+    expect(chatMediaDelivery).toBe("complete");
   }));
 
 it.each([
@@ -281,7 +281,7 @@ it.each([
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
 
-    const { chatMediaDelivered, managedImages } = await runMediaOnlyTalkConsult(
+    const { chatMediaDelivery, managedImages } = await runMediaOnlyTalkConsult(
       state,
       [{ path: imagePath }],
       {
@@ -292,7 +292,7 @@ it.each([
     );
 
     expect(managedImages).toEqual([]);
-    expect(chatMediaDelivered).toBe(false);
+    expect(chatMediaDelivery).toBeUndefined();
   }),
 );
 
@@ -306,14 +306,14 @@ it("keeps a captioned Talk reply when the managed media record cannot be written
     });
     managedRecords.fail = recordWrite;
 
-    const { result, chatMediaDelivered, displayContent, managedImages } =
+    const { result, chatMediaDelivery, displayContent, managedImages } =
       await runMediaOnlyTalkConsult(state, [{ path: imagePath }], {
         caption: "Here is the chart.",
       });
 
     expect(recordWrite).toHaveBeenCalledOnce();
     expect(result.payloads?.[0]?.text).toBe("Here is the chart.");
-    expect(chatMediaDelivered).toBe(false);
+    expect(chatMediaDelivery).toBeUndefined();
     expect(displayContent).toEqual([
       expect.objectContaining({ type: "text", text: "Here is the chart." }),
       expect.objectContaining({
@@ -340,14 +340,14 @@ it("keeps the attachment whose ownership committed when a later ownership write 
     });
     managedRecords.fail = recordWrite;
 
-    const { result, chatMediaDelivered, displayContent, managedImages } =
+    const { result, chatMediaDelivery, displayContent, managedImages } =
       await runMediaOnlyTalkConsult(state, [{ path: firstPath }, { path: secondPath }], {
         caption: "Here are the charts.",
       });
 
     expect(recordWrite).toHaveBeenCalledOnce();
     expect(result.payloads?.[0]?.text).toBe("Here are the charts.");
-    expect(chatMediaDelivered).toBe(false);
+    expect(chatMediaDelivery).toBe("partial");
     expect(managedImages).toHaveLength(1);
     const [owned] = managedImages;
     expect(owned?.record.messageId).toBe("final");
@@ -363,6 +363,66 @@ it("keeps the attachment whose ownership committed when a later ownership write 
     expect(asOptionalRecord(blocks[2])?.attachment).toEqual(
       expect.objectContaining({ code: "delivery-failed", kind: "image" }),
     );
+  }));
+
+it("reports a partial chat media delivery for a media-only reply when a later ownership write fails", () =>
+  withOpenClawTestState(
+    { label: "talk-consult-media-record-partial-media-only" },
+    async (state) => {
+      const firstPath = path.join(state.workspaceDir, "first.png");
+      const secondPath = path.join(state.workspaceDir, "second.png");
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(firstPath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+      await fs.writeFile(secondPath, createSolidPngBuffer(1, 1, { r: 128, g: 64, b: 24 }));
+      const recordWrite = vi.fn<NonNullable<typeof managedRecords.fail>>(async (params, attach) => {
+        const blocks = params.blocks ?? [];
+        const first = blocks.findIndex((block) => block.type === "image");
+        expect(await attach({ ...params, blocks: blocks.slice(0, first + 1) })).toBe(true);
+        throw new Error("managed media record write failed");
+      });
+      managedRecords.fail = recordWrite;
+
+      const { result, chatMediaDelivery, displayContent, managedImages } =
+        await runMediaOnlyTalkConsult(state, [{ path: firstPath }, { path: secondPath }]);
+
+      expect(recordWrite).toHaveBeenCalledOnce();
+      expect(result.payloads?.map((payload) => payload.text)).toEqual(["", ""]);
+      expect(chatMediaDelivery).toBe("partial");
+      expect(managedImages).toHaveLength(1);
+      const [owned] = managedImages;
+      expect(owned?.record.messageId).toBe("final");
+      const blocks = Array.isArray(displayContent) ? displayContent : [];
+      expect(blocks.map((block) => asOptionalRecord(block)?.type)).toEqual([
+        "image",
+        "attachment_error",
+      ]);
+      expect(asOptionalRecord(blocks[0])?.url).toEqual(
+        expect.stringContaining(`/${owned?.record.attachmentId}/full`),
+      );
+    },
+  ));
+
+it("does not report chat media delivery when only an earlier steered input's image keeps its ownership", () =>
+  withOpenClawTestState({ label: "talk-consult-media-record-partial-steered" }, async (state) => {
+    const firstPath = path.join(state.workspaceDir, "first.png");
+    const secondPath = path.join(state.workspaceDir, "second.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(firstPath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    await fs.writeFile(secondPath, createSolidPngBuffer(1, 1, { r: 128, g: 64, b: 24 }));
+    managedRecords.fail = async (params, attach) => {
+      const blocks = params.blocks ?? [];
+      const first = blocks.findIndex((block) => block.type === "image");
+      expect(await attach({ ...params, blocks: blocks.slice(0, first + 1) })).toBe(true);
+      throw new Error("managed media record write failed");
+    };
+
+    const { chatMediaDelivery, managedImages } = await runMediaOnlyTalkConsult(state, [
+      { path: firstPath, precedingInputAnswer: true },
+      { path: secondPath },
+    ]);
+
+    expect(managedImages).toHaveLength(1);
+    expect(chatMediaDelivery).toBeUndefined();
   }));
 
 it("still fails the Talk consult when media settlement fails after cancellation", () =>
