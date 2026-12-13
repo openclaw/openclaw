@@ -32,6 +32,7 @@ import {
 import type { FollowupRun } from "./queue.js";
 
 const log = createSubsystemLogger("auto-reply/memory-flush");
+const MEMORY_FLUSH_FILE_WRITE_TOOLS = ["write", "edit", "apply_patch", "exec"] as const;
 
 export async function prepareMemoryFlushAttempt(params: {
   cfg: OpenClawConfig;
@@ -73,23 +74,24 @@ export async function prepareMemoryFlushAttempt(params: {
   if (params.recoveryContextTokenBudget !== undefined) {
     maintenanceRun.sessionUserProfileId = undefined;
   }
-  if (isToolsMemoryFlushPlan(plan)) {
-    const context = buildEmbeddedRunContext({
-      run: maintenanceRun,
-      sessionCtx: {},
-      hasRepliedRef: undefined,
-    });
-    const capabilityProfile = await prepareConversationCapabilityProfile({
-      ...context,
+  const context = buildEmbeddedRunContext({
+    run: maintenanceRun,
+    sessionCtx: {},
+    hasRepliedRef: undefined,
+  });
+  const capabilityProfile = await prepareConversationCapabilityProfile({
+    ...context,
+    config: params.cfg,
+    sessionKey: sourcePolicySessionKey,
+    sandboxToolPolicy: params.sandboxToolPolicy,
+    operatorAuthority: followupRun.operatorAuthority,
+    pluginExecutionAuthority: followupRun.operatorAuthority,
+    pluginMetadataSnapshot: await resolvePluginMetadataSnapshotAsync({
       config: params.cfg,
-      sessionKey: sourcePolicySessionKey,
-      sandboxToolPolicy: params.sandboxToolPolicy,
-      operatorAuthority: followupRun.operatorAuthority,
-      pluginMetadataSnapshot: await resolvePluginMetadataSnapshotAsync({
-        config: params.cfg,
-        workspaceDir: maintenanceRun.workspaceDir,
-      }),
-    });
+      workspaceDir: maintenanceRun.workspaceDir,
+    }),
+  });
+  if (isToolsMemoryFlushPlan(plan)) {
     const permitted = projectConversationToolNames({
       capabilityProfile,
       toolNames: filterToolsByMessageProvider(
@@ -102,6 +104,20 @@ export async function prepareMemoryFlushAttempt(params: {
     if (!permitted.some((name) => name !== "read")) {
       log.debug("memory flush skipped: no declared persistence tool survived policy", {
         event: "memory_flush_tools_unavailable",
+        sourceSessionKey: sessionKey,
+        pluginId: resolution.pluginId,
+      });
+      return null;
+    }
+  } else {
+    const permittedFileWriters = projectConversationToolNames({
+      capabilityProfile,
+      toolNames: MEMORY_FLUSH_FILE_WRITE_TOOLS,
+      warn: () => {},
+    });
+    if (permittedFileWriters.length === 0) {
+      log.debug("memory flush skipped: no file-write tool survived policy", {
+        event: "memory_flush_file_tools_unavailable",
         sourceSessionKey: sessionKey,
         pluginId: resolution.pluginId,
       });

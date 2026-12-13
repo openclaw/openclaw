@@ -55,17 +55,11 @@ export function buildAttemptMemoryCheckpoint(
 
 export async function runCompactionMemoryCheckpoint(params: {
   checkpoint?: () => Promise<string>;
-  skipped?: string;
-  label: "overflow" | "threshold";
   assertActive: () => void;
-}): Promise<string | undefined> {
+}): Promise<void> {
   const checkpoint = params.checkpoint;
   if (!checkpoint) {
-    if (params.skipped !== undefined) {
-      log.info(`[memory-flush] ${params.label} checkpoint ${params.skipped}`);
-      return params.skipped;
-    }
-    return undefined;
+    return;
   }
   let outcome: string;
   try {
@@ -73,12 +67,9 @@ export async function runCompactionMemoryCheckpoint(params: {
     outcome = await outsideExecutionCapacity(() => checkpoint());
   } catch {
     params.assertActive();
-    log.warn(
-      `${params.label === "overflow" ? "Overflow" : "Threshold"} memory checkpoint failed; continuing compaction`,
-    );
+    log.warn("Threshold memory checkpoint failed; continuing compaction");
     outcome = "failed";
   }
   params.assertActive();
-  log.info(`[memory-flush] ${params.label} checkpoint ${outcome}`);
-  return outcome;
+  log.info(`[memory-flush] threshold checkpoint ${outcome}`);
 }

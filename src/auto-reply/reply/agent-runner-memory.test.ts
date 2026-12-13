@@ -674,4 +674,51 @@ describe("runMemoryFlushIfNeeded", () => {
     });
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [["read"], "skipped"],
+    [["read", "write"], "completed"],
+  ] as const)(
+    "gates the daily note on the caller's file-write ceiling (%j -> %s)",
+    async (tools, expectedOutcome) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry();
+      const sessionStore = { main: sessionEntry };
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      const followupRun = createTestFollowupRun({ workspaceDir: rootDir });
+      followupRun.operatorAuthority = createTestOperatorAuthority({
+        profileId: "guest",
+        scopes: ["operator.read"],
+        participationCeiling: {
+          kind: "send",
+          profileId: "guest",
+          sessionKey: "main",
+          tools: [...tools],
+          source: {
+            agentId: "main",
+            sessionId: "session",
+            lifecycleRevision: null,
+            creatorProfileId: "creator",
+            root: rootDir,
+          },
+        },
+      });
+
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        followupRun,
+        sessionStore,
+        storePath,
+      });
+
+      const targetPath = path.join(rootDir, "memory/2023-11-14.md");
+      expect(result.outcome).toBe(expectedOutcome);
+      if (expectedOutcome === "skipped") {
+        await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+      } else {
+        await expect(fs.stat(targetPath)).resolves.toBeDefined();
+        expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      }
+    },
+  );
 });

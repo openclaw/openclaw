@@ -93,42 +93,33 @@ describe("buildAttemptMemoryCheckpoint", () => {
 });
 
 describe("runCompactionMemoryCheckpoint", () => {
-  it("reports the checkpoint outcome", async () => {
-    await expect(
-      runCompactionMemoryCheckpoint({
-        checkpoint: async () => "flushed",
-        label: "threshold",
-        assertActive: () => {},
-      }),
-    ).resolves.toBe("flushed");
+  it("waits for the checkpoint before continuing", async () => {
+    let flushed = false;
+    await runCompactionMemoryCheckpoint({
+      checkpoint: async () => {
+        flushed = true;
+        return "flushed";
+      },
+      assertActive: () => {},
+    });
+    expect(flushed).toBe(true);
   });
 
-  it("stays silent and returns nothing without a checkpoint", async () => {
+  it("stays silent without a checkpoint", async () => {
     await expect(
-      runCompactionMemoryCheckpoint({ label: "threshold", assertActive: () => {} }),
+      runCompactionMemoryCheckpoint({ assertActive: () => {} }),
     ).resolves.toBeUndefined();
   });
 
-  it("reports the skip outcome when a path owns no checkpoint", async () => {
-    await expect(
-      runCompactionMemoryCheckpoint({
-        skipped: "skipped: no reply-owned memory checkpoint",
-        label: "overflow",
-        assertActive: () => {},
-      }),
-    ).resolves.toBe("skipped: no reply-owned memory checkpoint");
-  });
-
-  it("counts a failed checkpoint as failed while the caller is still active", async () => {
+  it("continues after a failed checkpoint while the caller is still active", async () => {
     await expect(
       runCompactionMemoryCheckpoint({
         checkpoint: async () => {
           throw new Error("flush failed");
         },
-        label: "threshold",
         assertActive: () => {},
       }),
-    ).resolves.toBe("failed");
+    ).resolves.toBeUndefined();
   });
 
   it("stops on a failed checkpoint when the caller is no longer active", async () => {
@@ -137,7 +128,6 @@ describe("runCompactionMemoryCheckpoint", () => {
         checkpoint: async () => {
           throw new Error("flush failed");
         },
-        label: "overflow",
         assertActive: () => {
           throw new Error("no longer active");
         },
@@ -150,7 +140,6 @@ describe("runCompactionMemoryCheckpoint", () => {
     await expect(
       runCompactionMemoryCheckpoint({
         checkpoint,
-        label: "threshold",
         assertActive: () => {
           throw new Error("source revoked");
         },

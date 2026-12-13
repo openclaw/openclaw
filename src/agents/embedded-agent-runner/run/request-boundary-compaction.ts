@@ -421,7 +421,6 @@ export function createRequestBoundaryCompaction(params: {
             checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => memoryCheckpoint()),
           }
         : {}),
-      label: "threshold",
       assertActive,
     });
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
