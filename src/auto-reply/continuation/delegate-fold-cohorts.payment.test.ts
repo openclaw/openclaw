@@ -2326,4 +2326,299 @@ describe("fold payment across the state and agent databases", () => {
     expect(replay.childChainTokensToFold).toBe(0);
     expect(spawnState.tokens).toBe(BASE_TOKENS + 500);
   });
+
+  // --- r5b4 Round 7 controls (Astra R6 SIGKILL + reopen HOLD items) ---
+
+  it("transitions an EXISTING unpaid cohort to held atomically on initialState:'held' so reopen never charges it", async () => {
+    const { annotateContinuationFoldCohort } = await import("./custody/custody-store.js");
+    const sessionKey = "agent:main:subagent:r7-existing-unpaid-hold";
+    await seedChild(sessionKey);
+    const current = expectDefined(entry(sessionKey), "child entry");
+    const cohortId = "continuation-fold-r7-existing-unpaid";
+    // Existing `unpaid` cohort committed earlier.
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: sessionKey,
+      cohortId,
+      amount: 500,
+      records: [],
+      targetSessionId: current.sessionId,
+      targetChainId: current.continuationChainId,
+      now: Date.now(),
+    });
+    expect(await cohortStates()).toContainEqual([cohortId, "unpaid"]);
+
+    // Lookup-failure hold on the EXISTING unpaid row must atomically transition it to `held`.
+    const res = await annotateContinuationFoldCohort({
+      ownerSessionKey: sessionKey,
+      cohortId,
+      amount: 500,
+      records: [],
+      initialState: "held",
+      initialPayer: "witness-lookup-failed",
+      targetSessionId: current.sessionId,
+      targetChainId: current.continuationChainId,
+      now: Date.now(),
+    });
+    expect(res).toMatchObject({ outcome: "exists", cohortId, existingState: "held" });
+
+    // Reopen real SQLite state DB and run recovery: must stay `held` and NOT charge 1000->1500.
+    resetContinuationCustodyProjection();
+    await closeOpenClawStateDatabaseAsync();
+    await hydrateContinuationCustody();
+    await restart();
+
+    expect(await cohortStates()).toContainEqual([cohortId, "held"]);
+    expect(entry(sessionKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+  });
+
+  it("recovers requester settlement after kill post-child-settle pre-requester-write, and uses exact child-paid amount on interleaved 500/700 announces", async () => {
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const reqKey = "agent:main:requester-r7-kill-requester";
+    const childKey = "agent:main:subagent:r7-kill-child";
+    await seedChild(reqKey);
+    await upsertSessionEntryCore(
+      { ...chargeScope(childKey), agentId: "main" },
+      {
+        sessionId: "s-r7-child",
+        continuationChainId: "c-r7-child",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+
+    // Simulate process death right after child settlement, before requester write lands.
+    sessionGates.failNextCostWriteFor = reqKey;
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: childKey,
+      childRunId: "run-r7-kill",
+      requesterSessionKey: reqKey,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(childKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+
+    // Reopen real SQLite stores and recover: requester MUST receive the missing 500 exactly once.
+    resetContinuationCustodyProjection();
+    await closeOpenClawStateDatabaseAsync();
+    await hydrateContinuationCustody();
+    await restart();
+
+    expect(entry(childKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+
+    // Second restart + direct replay must NOT double-charge either child or requester.
+    await restart();
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: childKey,
+      childRunId: "run-r7-kill",
+      requesterSessionKey: reqKey,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(childKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+
+    // Interleaved announces reporting 500 and 700: child gets 500, requester MUST get 500 (never 700).
+    const req2 = "agent:main:requester-r7-interleave";
+    const child2 = "agent:main:subagent:r7-interleave-child";
+    await seedChild(req2);
+    await upsertSessionEntryCore(
+      { ...chargeScope(child2), agentId: "main" },
+      {
+        sessionId: "s-r7-int",
+        continuationChainId: "c-r7-int",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+    const { annotateContinuationFoldCohort } = await import("./custody/custody-store.js");
+    const { continuationFoldEventCohortId } = await import("./delegate-fold-payment.js");
+    const intCohort = continuationFoldEventCohortId(child2, "run-r7-int");
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: child2,
+      cohortId: intCohort,
+      amount: 500,
+      records: [],
+      targetSessionId: "s-r7-int",
+      targetChainId: "c-r7-int",
+      now: Date.now(),
+    });
+    // Second announce reports 700 while durable child intent is 500:
+    await upsertSessionEntryCore(
+      { ...chargeScope(child2), agentId: "main" },
+      { inputTokens: 700, outputTokens: 0 },
+    );
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child2,
+      childRunId: "run-r7-int",
+      requesterSessionKey: req2,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(req2)?.continuationChainTokens).toBe(BASE_TOKENS);
+  });
+
+  it("recovers requester settlement and preserves existing-unpaid hold across real SIGKILL + SQLite reopen", async () => {
+    const { spawn } = await import("node:child_process");
+    const { closeOpenClawAgentDatabasesForTestAsync } =
+      await import("../../state/openclaw-agent-db-lifecycle.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+
+    const stateDir = expectDefined(process.env.OPENCLAW_STATE_DIR, "OPENCLAW_STATE_DIR");
+    const reqKey = "agent:main:requester-r7-sigkill";
+    const childKey = "agent:main:subagent:r7-sigkill-child";
+    const existingKey = "agent:main:subagent:r7-sigkill-existing-unpaid";
+    const existingCohort = "continuation-fold-r7-sigkill-existing";
+
+    await seedChild(reqKey);
+    await seedChild(childKey);
+    await seedChild(existingKey);
+    const existingEntry = expectDefined(entry(existingKey), "existing entry");
+    const { annotateContinuationFoldCohort } = await import("./custody/custody-store.js");
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: existingKey,
+      cohortId: existingCohort,
+      amount: 500,
+      records: [],
+      targetSessionId: existingEntry.sessionId,
+      targetChainId: existingEntry.continuationChainId,
+      now: Date.now(),
+    });
+    // Close handles in parent so the child process owns the real SQLite stores exclusively.
+    resetContinuationCustodyProjection();
+    await closeOpenClawStateDatabaseAsync();
+    await closeOpenClawAgentDatabasesForTestAsync();
+
+    // Child process commits: (1) paired (child, requester) cohorts + settles child ONLY (no requester write yet),
+    // and (2) atomic `initialState: "held"` on the existing `unpaid` cohort — then prints READY and waits for SIGKILL.
+    const script = `
+      import { resolveSessionStorePathCore } from "./src/config/sessions/paths.js";
+      import { loadSessionEntry } from "./src/config/sessions/session-accessor.js";
+      import { hydrateContinuationCustody, annotateContinuationFoldCohort } from "./src/auto-reply/continuation/custody/custody-store.js";
+      import {
+        continuationFoldEventCohortId,
+        continuationFoldRequesterCohortId,
+        payContinuationFoldCohorts,
+      } from "./src/auto-reply/continuation/delegate-fold-payment.js";
+      await hydrateContinuationCustody();
+      const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+      const read = (sessionKey) => loadSessionEntry({ hydrateSkillPromptRefs: false, readConsistency: "latest", sessionKey, storePath });
+      const child = read(${JSON.stringify(childKey)});
+      const req = read(${JSON.stringify(reqKey)});
+      const existing = read(${JSON.stringify(existingKey)});
+      const childCohort = continuationFoldEventCohortId(${JSON.stringify(childKey)}, "run-r7-sigkill");
+      const reqCohort = continuationFoldRequesterCohortId(${JSON.stringify(childKey)}, "run-r7-sigkill");
+      await annotateContinuationFoldCohort({
+        ownerSessionKey: ${JSON.stringify(childKey)},
+        cohortId: childCohort,
+        amount: 500,
+        records: [],
+        targetSessionId: child.sessionId,
+        targetChainId: child.continuationChainId,
+        requesterCohort: {
+          cohortId: reqCohort,
+          ownerSessionKey: ${JSON.stringify(reqKey)},
+          targetSessionId: req.sessionId,
+          targetChainId: req.continuationChainId,
+        },
+        now: Date.now(),
+      });
+      await payContinuationFoldCohorts({
+        scope: { sessionKey: ${JSON.stringify(childKey)}, storePath, agentId: "main" },
+        cohortIds: [childCohort],
+        expectedTarget: { sessionId: child.sessionId, chainId: child.continuationChainId },
+      });
+      await annotateContinuationFoldCohort({
+        ownerSessionKey: ${JSON.stringify(existingKey)},
+        cohortId: ${JSON.stringify(existingCohort)},
+        amount: 500,
+        records: [],
+        initialState: "held",
+        initialPayer: "witness-lookup-failed",
+        targetSessionId: existing.sessionId,
+        targetChainId: existing.continuationChainId,
+        now: Date.now(),
+      });
+      process.stdout.write("READY_FOR_SIGKILL\\n");
+      setInterval(() => {}, 60_000);
+    `;
+
+    const proc = spawn(
+      "node",
+      ["--import", "./scripts/tsx.mjs", "--input-type=module", "-e", script],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    const exitSignal = await new Promise<NodeJS.Signals | null>((resolve, reject) => {
+      let stdout = "";
+      let stderr = "";
+      proc.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (stdout.includes("READY_FOR_SIGKILL")) {
+          proc.kill("SIGKILL");
+        }
+      });
+      proc.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString();
+      });
+      proc.on("error", reject);
+      proc.on("exit", (_code, signal) => {
+        if (signal !== "SIGKILL") {
+          reject(new Error(`child exited without SIGKILL (signal=${signal}): ${stderr}`));
+          return;
+        }
+        resolve(signal);
+      });
+    });
+    expect(exitSignal).toBe("SIGKILL");
+
+    // Reopen the EXACT SAME real SQLite state and agent DBs in this fresh process and run recovery.
+    await hydrateContinuationCustody();
+    expect(entry(childKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+
+    // Advance the test's fake Date past the real child process's commit timestamp (boot happens after crash).
+    vi.setSystemTime(Math.max(Date.now(), Date.now()) + 120_000);
+    await restart();
+
+    // 1. Requester received its missing 500 exactly once via recovery; both child & requester are 1,500 and `paid`.
+    expect(entry(childKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    const states = await cohortStates();
+    expect(states).toContainEqual([
+      continuationFoldEventCohortId(childKey, "run-r7-sigkill"),
+      "paid",
+    ]);
+    expect(states).toContainEqual([
+      continuationFoldRequesterCohortId(childKey, "run-r7-sigkill"),
+      "paid",
+    ]);
+    // 2. Existing unpaid row transitioned atomically to `held` survived SIGKILL + reopen without being charged.
+    expect(states).toContainEqual([existingCohort, "held"]);
+    expect(entry(existingKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+  });
 });

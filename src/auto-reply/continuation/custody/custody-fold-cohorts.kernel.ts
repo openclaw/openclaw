@@ -246,6 +246,25 @@ export function annotateFoldCohortInDatabase(
   }
   const existing = readCohort(db, input.cohortId);
   if (existing) {
+    // Atomically transition an existing `unpaid` cohort to `held` when requested (e.g. lookup
+    // failure hold), so reopening after a crash NEVER leaves an existing `unpaid` row rechargeable.
+    if (input.initialState === "held" && existing.state === "unpaid") {
+      const holdPayer = input.initialPayer ?? "witness-lookup-failed";
+      executeSqliteQuerySync(
+        db,
+        custodyDb(db)
+          .updateTable(CONTINUATION_FOLD_COHORTS_TABLE)
+          .set({ state: "held", payer: holdPayer, updated_at: input.now })
+          .where("cohort_id", "=", input.cohortId)
+          .where("state", "=", "unpaid"),
+      );
+      return {
+        outcome: "exists",
+        cohortId: input.cohortId,
+        existingState: "held",
+        existingCohort: { ...existing, state: "held", payer: holdPayer, updatedAt: input.now },
+      };
+    }
     // Allow binding queued carrier rows onto an already-recorded `unpaid` intent (e.g. when
     // direct accounting recorded its durable intent before a transient agent-DB write failure).
     if (
@@ -253,7 +272,12 @@ export function annotateFoldCohortInDatabase(
       input.records.length === 0 ||
       input.initialState === "held"
     ) {
-      return { outcome: "exists", cohortId: input.cohortId, existingState: existing.state };
+      return {
+        outcome: "exists",
+        cohortId: input.cohortId,
+        existingState: existing.state,
+        existingCohort: existing,
+      };
     }
   } else {
     insertCohort(
@@ -270,6 +294,24 @@ export function annotateFoldCohortInDatabase(
       },
       input.now,
     );
+    if (input.requesterCohort && input.initialState !== "held") {
+      insertCohort(
+        db,
+        {
+          cohortId: input.requesterCohort.cohortId,
+          ownerSessionKey: input.requesterCohort.ownerSessionKey,
+          amount: input.amount,
+          origin: "event",
+          ...(input.requesterCohort.targetSessionId !== undefined
+            ? { targetSessionId: input.requesterCohort.targetSessionId }
+            : {}),
+          ...(input.requesterCohort.targetChainId !== undefined
+            ? { targetChainId: input.requesterCohort.targetChainId }
+            : {}),
+        },
+        input.now,
+      );
+    }
   }
   const annotated: string[] = [];
   for (const { recordId, expectedRevision } of input.records) {

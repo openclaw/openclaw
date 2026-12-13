@@ -295,15 +295,30 @@ export type ContinuationFoldAnnotationInput = {
   records: readonly { recordId: string; expectedRevision: number }[];
   targetSessionId?: string;
   targetChainId?: string;
-  /** Atomic initial state; `"held"` commits a durable hold in one INSERT with no `unpaid` window. */
+  /** Atomic initial state; `"held"` commits a durable hold in one INSERT/UPDATE with no `unpaid` window. */
   initialState?: "unpaid" | "held";
   initialPayer?: string;
+  /**
+   * Optional paired requester settlement cohort committed atomically in the same SQLite transaction
+   * as the child cohort so a crash between child settlement and requester write is recovered once.
+   */
+  requesterCohort?: {
+    cohortId: string;
+    ownerSessionKey: string;
+    targetSessionId?: string;
+    targetChainId?: string;
+  };
   now: number;
 };
 
 export type ContinuationFoldAnnotationResult =
   | ({ outcome: "minted"; annotatedRecordIds: readonly string[] } & ContinuationCommitFacts)
-  | { outcome: "exists"; cohortId: string; existingState?: ContinuationFoldCohortState };
+  | {
+      outcome: "exists";
+      cohortId: string;
+      existingState?: ContinuationFoldCohortState;
+      existingCohort?: ContinuationFoldCohort;
+    };
 
 export type ContinuationFoldPaymentClaimInput = {
   ownerSessionKey: string;

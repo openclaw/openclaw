@@ -81,6 +81,16 @@ export function continuationFoldEventCohortId(childSessionKey: string, runId: st
   return `continuation-fold-${digest}`;
 }
 
+/** Paired requester settlement cohort for one completion, committed atomically with the child cohort. */
+export function continuationFoldRequesterCohortId(childSessionKey: string, runId: string): string {
+  const digest = crypto
+    .createHash("sha256")
+    .update(`requester\0${childSessionKey}\0${runId}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `continuation-fold-req-${digest}`;
+}
+
 /**
  * Exact receipt token bound to session identity, chain identity, and debt identity
  * (`cohortId` + `amount`). Validated before accepting any receipt or applying a delta.
