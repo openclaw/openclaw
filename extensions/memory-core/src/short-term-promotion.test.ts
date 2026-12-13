@@ -1907,7 +1907,7 @@ describe("short-term promotion", () => {
 
     expect(applied.applied).toBe(1);
     const memoryText = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf-8");
-    expect(memoryText).toContain("source=2026-04-01.md:1-1");
+    expect(memoryText).toContain("source=memory/2026-04-01.md:1-1");
   });
 
   it("uses dreaming timezone for recall-day bucketing and promotion headers", async (workspaceDir) => {
@@ -2670,7 +2670,7 @@ describe("short-term promotion", () => {
         execFileSync("mkfifo", [alias], { timeout: 5_000 });
       }
       const snippet = "Keep the Tuesday deployment window.";
-      await writeDailyMemoryNote(workspaceDir, "2026-04-02", ["# Deployment", "", snippet]);
+      await writeDailyMemoryNote(workspaceDir, "2026-04-02", ["# Deployment", "Plan:", snippet]);
       await recordMemoryRecalls(workspaceDir, "deployment window", [
         memoryRecallResult(source, 1, 1, 0.9, snippet),
       ]);
