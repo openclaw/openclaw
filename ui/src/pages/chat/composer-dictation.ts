@@ -83,7 +83,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   get transcribing(): boolean {
-    return Boolean(this.commits?.size);
+    return Boolean(this.commits?.transcribing);
   }
 
   get locksComposer(): boolean {
@@ -139,6 +139,39 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
+  get failedRecording() {
+    return this.commits?.recovery;
+  }
+
+  discardRecovery(): void {
+    const session = this.failedRecording;
+    if (session) {
+      this.commits?.retire(false, session);
+      this.releasePlayback();
+      this.pendingCommitsChanged();
+    }
+  }
+
+  get canRetry(): boolean {
+    return Boolean(
+      this.failedRecording && !this.failedRecording.retrying && !this.active && this.canStart(),
+    );
+  }
+
+  async retry(): Promise<boolean> {
+    const session = this.failedRecording;
+    if (!session || !this.canRetry) {
+      return false;
+    }
+    return (
+      (await this.complete(
+        session,
+        true,
+        session.retry(this.playback, () => this.cancel()),
+      )) === true
+    );
+  }
+
   startDirect(): boolean {
     if (this.phase !== "idle" || !this.canStart()) {
       return false;
@@ -149,6 +182,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   update(options: ComposerDictationOwnerOptions): void {
+    const couldRetry = this.canRetry;
     if (
       this.options.client !== options.client ||
       this.options.sessionKey !== options.sessionKey ||
@@ -163,6 +197,9 @@ export class ComposerDictationOwner extends EventTarget {
     const disconnected = this.options.connected && !options.connected;
     this.options = options;
     this.syncRecovery();
+    if (couldRetry !== this.canRetry) {
+      this.dispatchEvent(new Event("change"));
+    }
     if (!options.connected) {
       const recovering =
         this.commits?.markGatewayDisconnected() || Boolean(this.session?.recoveryRecordingId);
@@ -256,7 +293,9 @@ export class ComposerDictationOwner extends EventTarget {
           !this.locksComposer &&
           !this.transcribing &&
           this.options.canRestore?.() !== false,
-        (restored) => {
+        (restored, recordingId) => {
+          this.commits?.retireRecovered(recordingId);
+          this.syncCancellationListeners();
           if (restored) {
             this.options.onRecovered?.();
           }
@@ -278,7 +317,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   private readonly handleDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || (this.phase === "idle" && !this.transcribing)) {
+    if (event.key !== "Escape" || (this.phase === "idle" && !this.commits?.size)) {
       return;
     }
     event.preventDefault();
@@ -341,6 +380,7 @@ export class ComposerDictationOwner extends EventTarget {
       }
       describeStartError = describeDictationStartError;
       const commits = (this.commits ??= new ComposerDictationCommits());
+      commits.retireRecoveries();
       const session = new ComposerDictationSession(
         client,
         {
@@ -349,7 +389,9 @@ export class ComposerDictationOwner extends EventTarget {
               return;
             }
             try {
-              this.options.onError(message, { kind: "interrupted", preservesText });
+              if (!session.failureMessage) {
+                this.options.onError(message, { kind: "interrupted", preservesText });
+              }
             } finally {
               if (this.session === session) {
                 void this.stop({ commit: true });
@@ -369,6 +411,7 @@ export class ComposerDictationOwner extends EventTarget {
           sessionKey,
           fastFirstFrame: true,
           recovery: this.options.recovery,
+          recordingNumber: commits.nextRecordingNumber++,
         },
       );
       this.session = session;
@@ -406,41 +449,56 @@ export class ComposerDictationOwner extends EventTarget {
       void session.cancel(options.preserveRecovery).catch(() => undefined);
       return Promise.resolve(false);
     }
-    const committed = this.commits!.add(session, async (lateTranscript) => {
-      if (
-        !lateTranscript ||
-        !wasActive ||
-        this.disposed ||
-        !this.options.enabled ||
-        this.options.realtimeTalkActive ||
-        !session.canDeliver
-      ) {
-        return false;
-      }
-      if (session.recoveryRecordingId) {
-        const saved = await this.options.onCommit(
-          lateTranscript,
-          true,
-          this.active ? true : undefined,
-          { id: session.recoveryRecordingId, canSave: () => session.canDeliver },
-        );
-        if (saved === false) {
-          if (this.recovery) {
-            void this.refreshRecovery(this.recovery);
-          }
-          return "deferred";
+    return this.complete(session, wasActive);
+  }
+
+  private complete(
+    session: ComposerDictationSession,
+    wasActive: boolean,
+    result?: Promise<string>,
+  ): Promise<boolean | "deferred"> {
+    const committed = this.commits!.add(
+      session,
+      async (lateTranscript) => {
+        if (!lateTranscript) {
+          this.pendingCommitsChanged();
+          return false;
         }
-      } else {
-        await (this.active
-          ? this.options.onCommit(lateTranscript, true, true)
-          : this.options.onCommit(lateTranscript, true));
-      }
-      return true;
-    }).then((result) => {
+        if (
+          !wasActive ||
+          this.disposed ||
+          !this.options.enabled ||
+          this.options.realtimeTalkActive ||
+          !session.canDeliver
+        ) {
+          return false;
+        }
+        if (session.recoveryRecordingId) {
+          const saved = await this.options.onCommit(
+            lateTranscript,
+            true,
+            this.active ? true : undefined,
+            { id: session.recoveryRecordingId, canSave: () => session.canDeliver },
+          );
+          if (saved === false) {
+            if (this.recovery) {
+              void this.refreshRecovery(this.recovery);
+            }
+            return "deferred";
+          }
+        } else {
+          await (this.active
+            ? this.options.onCommit(lateTranscript, true, true)
+            : this.options.onCommit(lateTranscript, true));
+        }
+        return true;
+      },
+      result,
+    ).then((outcome) => {
       this.releasePlayback();
       this.pendingCommitsChanged();
       this.recovery?.controller?.resume();
-      return result;
+      return outcome;
     });
     this.pendingCommitsChanged();
     return committed;
@@ -467,7 +525,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   private syncCancellationListeners(): void {
-    if (this.phase !== "idle" || this.transcribing) {
+    if (this.phase !== "idle" || this.commits?.size) {
       if (this.cancellationListeners) {
         return;
       }

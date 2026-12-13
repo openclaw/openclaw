@@ -1,8 +1,9 @@
-import { writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "playwright";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -100,6 +101,26 @@ async function openDictation(
         reason: "completed",
       }),
   };
+}
+
+async function captureRecordingProof(page: Page, name: string, content: readonly Locator[]) {
+  const shell = page.locator(".agent-chat__composer-shell");
+  const frame = await takeControlUiScreenshotFrame(page, shell, content, {
+    elements: [shell],
+    animations: "disabled",
+  });
+  const crop = frame.elements[0];
+  assert(crop, "composer proof crop");
+  await writeFile(path.join(suite.artifactDir, name), crop.png);
+  await writeFile(path.join(suite.artifactDir, name.replace(".png", "-frame.png")), frame.png);
+  await writeFile(
+    path.join(suite.artifactDir, name.replace(".png", "-frame.json")),
+    JSON.stringify(
+      { viewport: page.viewportSize(), bounds: crop.bounds, pixelBounds: crop.pixelBounds },
+      null,
+      2,
+    ),
+  );
 }
 
 const captureComposer = (page: Page, name: string) => captureComposerProof(suite, page, name);
@@ -304,6 +325,286 @@ async function exercisePhoneRecording(
 }
 
 suite.define(() => {
+  it.each([
+    ["chat", "retry"],
+    ["new", "retry"],
+    ["chat", "discard"],
+    ["new", "discard"],
+  ] as const)("keeps two failed recordings distinct in %s with %s", (route, secondAction) =>
+    suite.withPage(
+      {
+        permissions: ["microphone"],
+        viewport: { width: route === "new" ? 390 : 1280, height: 900 },
+      },
+      async ({ page }) => {
+        const { gateway, textarea } = await openDictation(page, { route, deferredMethods: [] });
+        await textarea.waitFor();
+        const prepareRecording = (index: number) =>
+          gateway.setMethodResponse("talk.session.create", {
+            sessionId: `recording-${index}`,
+            transcriptionSessionId: `recording-${index}`,
+            audio: { inputEncoding: "g711_ulaw", inputSampleRateHz: 8000 },
+          });
+        const created = (index: number) =>
+          expect
+            .poll(async () => (await gateway.getRequests("talk.session.create")).length)
+            .toBe(index);
+        const audioFor = async (index: number) =>
+          (await gateway.getRequests("talk.session.appendAudio")).flatMap(({ params }) => {
+            assert(
+              params &&
+                typeof params === "object" &&
+                "sessionId" in params &&
+                "audioBase64" in params,
+              "audio request parameters",
+            );
+            assert(typeof params.audioBase64 === "string", "encoded microphone audio");
+            return params.sessionId === `recording-${index}` ? [params.audioBase64] : [];
+          });
+        for (const index of [1, 2]) {
+          await prepareRecording(index);
+          await button(page, route === "new" ? "Dictate" : "Dictation", true).click();
+          await created(index);
+          await button(page, "Stop and keep text", true).waitFor();
+          await page.evaluate((capture) => {
+            const state = (
+              window as unknown as {
+                openclawTalkE2eState: {
+                  inputProcessor: {
+                    onaudioprocess: (event: {
+                      inputBuffer: { getChannelData: () => Float32Array };
+                    }) => void;
+                  };
+                };
+              }
+            ).openclawTalkE2eState;
+            state.inputProcessor.onaudioprocess({
+              inputBuffer: {
+                getChannelData: () =>
+                  new Float32Array(capture === 1 ? [0, 0.5, -0.5] : [0.25, -0.25, 1]),
+              },
+            });
+          }, index);
+          await expect.poll(async () => (await audioFor(index)).length).toBeGreaterThan(0);
+          await button(page, "Stop and keep text", true).click();
+          await expect
+            .poll(async () => (await gateway.getRequests("talk.session.close")).length)
+            .toBe(index);
+        }
+        const failure = "transcription_failed";
+        for (const index of [1, 2]) {
+          await gateway.emitGatewayEvent("talk.event", {
+            transcriptionSessionId: `recording-${index}`,
+            type: "error",
+            message: failure,
+          });
+        }
+        await expectDraft(textarea, "");
+        const notice = page.getByText(new RegExp(failure)).first();
+        await notice.waitFor();
+        await captureRecordingProof(page, `two-recordings-before-${route}.png`, [textarea]);
+        const saves: { recording: number; phase: string; bytes: number; sha256: string }[] = [];
+        const saveRecording = async (recording: number, phase: string) => {
+          const downloaded = page.waitForEvent("download");
+          await button(page, `Save recording ${recording}`, true).click();
+          const download = await downloaded;
+          expect(download.suggestedFilename()).toBe(`dictation-recording-${recording}.wav`);
+          const savedPath = await download.path();
+          assert(savedPath, "browser download path");
+          const wav = await readFile(savedPath);
+          expect(wav.subarray(0, 4).toString()).toBe("RIFF");
+          expect(wav.subarray(8, 16).toString()).toBe("WAVEfmt ");
+          expect(wav.readUInt16LE(20)).toBe(1);
+          expect(wav.readUInt16LE(22)).toBe(1);
+          expect(wav.readUInt32LE(24)).toBe(8000);
+          expect(wav.readUInt16LE(34)).toBe(16);
+          expect(wav.readUInt32LE(40)).toBe(wav.length - 44);
+          saves.push({
+            recording,
+            phase,
+            bytes: wav.length,
+            sha256: createHash("sha256").update(wav).digest("hex"),
+          });
+          return wav;
+        };
+        const original = [await audioFor(1), await audioFor(2)];
+        let replaySession = 2;
+        expect(original[0]).not.toEqual(original[1]);
+        const status = page.locator(".agent-chat__dictation-status[data-recovery]");
+        expect(await status.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+          true,
+        );
+        for (const index of [1, 2]) {
+          const before = await saveRecording(index, "before-retry");
+          const selectedAudio = original[index - 1];
+          assert(selectedAudio, "selected captured recording");
+          const sampleBytes = selectedAudio.reduce(
+            (total, chunk) => total + Buffer.from(chunk, "base64").length,
+            0,
+          );
+          expect(before.length).toBe(44 + sampleBytes * 2);
+          if (index === 2 && secondAction === "discard") {
+            await button(page, "Discard recording 2", true).click();
+            await expect.poll(() => status.count()).toBe(0);
+            await expectDraft(textarea, "First recording");
+            expect((await gateway.getRequests("talk.session.create")).length).toBe(4);
+            break;
+          }
+          let attempt = ++replaySession;
+          await prepareRecording(attempt);
+          await button(page, `Retry recording ${index}`, true).click();
+          await created(attempt);
+          await expect.poll(() => audioFor(attempt)).toEqual(original[index - 1]);
+          const during = await saveRecording(index, "during-retry");
+          expect(during).toEqual(before);
+          await captureRecordingProof(
+            page,
+            `two-recordings-retrying-${route}-${index}-${secondAction}.png`,
+            [textarea],
+          );
+          if (index === 1) {
+            await gateway.emitGatewayEvent("talk.event", {
+              transcriptionSessionId: `recording-${attempt}`,
+              type: "error",
+              message: failure,
+            });
+            await expect.poll(() => button(page, "Retry recording 1", true).isEnabled()).toBe(true);
+            attempt = ++replaySession;
+            await prepareRecording(attempt);
+            await button(page, "Retry recording 1", true).click();
+            await created(attempt);
+            await expect.poll(() => audioFor(attempt)).toEqual(original[0]);
+            expect(await saveRecording(1, "during-second-retry")).toEqual(before);
+          }
+          await gateway.emitGatewayEvent("talk.event", {
+            transcriptionSessionId: `recording-${attempt}`,
+            type: "transcript",
+            final: true,
+            text: index === 1 ? "First recording" : "Second recording",
+          });
+          await gateway.emitGatewayEvent("talk.event", {
+            transcriptionSessionId: `recording-${attempt}`,
+            type: "close",
+            reason: "completed",
+          });
+          await expectDraft(
+            textarea,
+            index === 1 ? "First recording" : "First recording Second recording",
+          );
+          if (index === 1) {
+            await button(page, "Save recording 2", true).waitFor();
+            await expect.poll(() => page.getByText(new RegExp(failure)).count()).toBe(1);
+            await captureRecordingProof(
+              page,
+              `two-recordings-first-recovered-${route}-${secondAction}.png`,
+              [textarea],
+            );
+          }
+        }
+        await expect.poll(() => page.getByText(new RegExp(failure)).count()).toBe(0);
+        const chatSends = (await gateway.getRequests("chat.send")).length;
+        const sessionDispatches = (await gateway.getRequests("sessions.dispatch")).length;
+        const microphoneOpens = await page.evaluate(
+          () =>
+            (window as unknown as { openclawTalkE2eState: { constraints: unknown[] } })
+              .openclawTalkE2eState.constraints.length,
+        );
+        expect(chatSends).toBe(0);
+        expect(sessionDispatches).toBe(0);
+        expect(microphoneOpens).toBe(2);
+        const uiBuildId = await page
+          .locator("html")
+          .getAttribute("data-openclaw-control-ui-build-id");
+        const entryScript = await page
+          .locator('script[type="module"][src]')
+          .first()
+          .getAttribute("src");
+        assert(entryScript, "served UI entry script");
+        const entry = await page.request.get(new URL(entryScript, page.url()).href);
+        expect(entry.ok()).toBe(true);
+        const entryAssetSha256 = createHash("sha256")
+          .update(await entry.body())
+          .digest("hex");
+        expect(saves.find((save) => save.recording === 1)?.sha256).not.toBe(
+          saves.find((save) => save.recording === 2)?.sha256,
+        );
+        await writeFile(
+          path.join(suite.artifactDir, `two-recordings-${route}-${secondAction}.json`),
+          JSON.stringify(
+            {
+              route,
+              secondAction,
+              microphoneOpens,
+              chatSends,
+              sessionDispatches,
+              uiBuildId,
+              entryScript,
+              entryAssetSha256,
+              audioChunkCounts: original.map((audio) => audio.length),
+              saves,
+            },
+            null,
+            2,
+          ),
+        );
+        await captureRecordingProof(page, `two-recordings-recovered-${route}-${secondAction}.png`, [
+          textarea,
+        ]);
+      },
+    ),
+  );
+
+  it("keeps an earlier failure visible while another capture continues", () =>
+    suite.withPage(
+      { permissions: ["microphone"], viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const { gateway, textarea } = await openDictation(page, { deferredMethods: [] });
+        await textarea.waitFor();
+        await button(page, "Dictation", true).click();
+        await gateway.waitForRequest("talk.session.appendAudio");
+        await button(page, "Stop and keep text", true).click();
+        await gateway.waitForRequest("talk.session.close");
+        await gateway.setMethodResponse("talk.session.create", {
+          sessionId: "next-recording",
+          transcriptionSessionId: "next-recording",
+          audio: { inputEncoding: "g711_ulaw", inputSampleRateHz: 8000 },
+        });
+        await button(page, "Dictation", true).click();
+        await expect
+          .poll(async () => (await gateway.getRequests("talk.session.create")).length)
+          .toBe(2);
+        const stop = button(page, "Stop and keep text", true);
+        await stop.waitFor();
+        await gateway.emitGatewayEvent("talk.event", {
+          transcriptionSessionId: sessionId,
+          type: "error",
+          message: "Earlier recording failed",
+        });
+        const failure = page.getByText(/Earlier recording failed/);
+        await failure.waitFor();
+        expect(await gateway.getRequests("talk.session.close")).toHaveLength(1);
+        await captureRecordingProof(page, "earlier-failure-during-capture.png", [
+          textarea,
+          stop,
+          failure,
+        ]);
+        await stop.click();
+        await gateway.emitGatewayEvent("talk.event", {
+          transcriptionSessionId: "next-recording",
+          type: "transcript",
+          final: true,
+          text: "Second recording",
+        });
+        await gateway.emitGatewayEvent("talk.event", {
+          transcriptionSessionId: "next-recording",
+          type: "close",
+          reason: "completed",
+        });
+        await expectDraft(textarea, "Second recording");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      },
+    ));
+
   it.each(["empty", "draft", "active"] as const)("keeps mobile chat controls stable: %s", (entry) =>
     suite.withPage(phone, ({ page }) => exercisePhoneRecording(page, entry)),
   );

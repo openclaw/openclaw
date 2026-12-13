@@ -585,9 +585,31 @@ it.each([
     expect(textarea.value).toBe(expectedDraft);
     expect(textarea.readOnly).toBe(false);
     expect(owner.onSend).not.toHaveBeenCalled();
-    expect(query('.agent-chat__composer-status-band[role="alert"]')?.textContent).toBe(
-      "Local transcription failed. " + recovery,
-    );
+    if (partial) {
+      expect(query('.agent-chat__composer-status-band[role="alert"]')?.textContent).toBe(
+        "Local transcription failed. " + recovery,
+      );
+    } else {
+      await waitForSolid(() =>
+        expect(query('.agent-chat__dictation-failure[role="alert"]')?.textContent).toContain(
+          "Local transcription failed.",
+        ),
+      );
+      expect(query('button[aria-label="Retry recording 1"]')).not.toBeNull();
+      expect(query('button[aria-label="Save recording 1"]')).not.toBeNull();
+      const retry = query<HTMLButtonElement>('button[aria-label="Retry recording 1"]');
+      expect(retry?.disabled).toBe(false);
+      renderComposerInto(container, { ...owner, connected: false });
+      await waitForSolid(() => expect(retry?.disabled).toBe(true));
+      expect(query<HTMLButtonElement>('button[aria-label="Save recording 1"]')?.disabled).toBe(
+        false,
+      );
+      expect(query<HTMLButtonElement>('button[aria-label="Discard recording 1"]')?.disabled).toBe(
+        false,
+      );
+      renderComposerInto(container, owner);
+      await waitForSolid(() => expect(retry?.disabled).toBe(false));
+    }
   },
 );
 
