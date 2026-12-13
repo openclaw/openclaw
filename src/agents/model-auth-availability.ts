@@ -1170,8 +1170,8 @@ export function createModelAuthAvailabilityResolver(
       routeResolution,
       sourcePlan,
       ref,
-      directUnavailableReason: policy.evaluation.unavailableReason,
-      hasDirectFallback: policy.hasDirectFallback,
+      directEvaluation: policy.evaluation,
+      preserveUnobservedReadiness: provider !== OPENAI_PROVIDER_ID && ref.runtimeId === "auto",
       syntheticCodexOwnsAuth,
       evaluateSource: (selection, target) =>
         sourceEvaluation(selection, provider, target, policy.evaluation),

@@ -19,8 +19,8 @@ export function projectOpenAIModelAuth({
   routeResolution,
   sourcePlan,
   ref,
-  directUnavailableReason,
-  hasDirectFallback,
+  directEvaluation,
+  preserveUnobservedReadiness,
   syntheticCodexOwnsAuth,
   evaluateSource,
   evaluateRejectedSource,
@@ -29,8 +29,8 @@ export function projectOpenAIModelAuth({
   routeResolution: Extract<ProviderModelRouteResolution, { kind: "routes" }>;
   sourcePlan: ProviderModelAuthSourcePlan;
   ref: AuthTarget;
-  directUnavailableReason: AuthSourceEvaluation["unavailableReason"];
-  hasDirectFallback: boolean;
+  directEvaluation: AuthSourceEvaluation;
+  preserveUnobservedReadiness: boolean;
   syntheticCodexOwnsAuth: boolean;
   evaluateSource: (
     selection: ProviderModelAuthSourceSelection,
@@ -65,6 +65,20 @@ export function projectOpenAIModelAuth({
       rejectedRoute ??
       rejectedSourceRoute ??
       (routeResolution.routes.length === 1 ? routeResolution.routes[0] : undefined);
+    const noAuthSource =
+      sourcePlan.kind === "automatic" &&
+      sourcePlan.profiles.kind === "empty" &&
+      !sourcePlan.profiles.explicitOrder &&
+      !sourcePlan.fallback;
+    // Refusing to execute without a credential is not proof of unavailable Auto readiness.
+    const unobserved =
+      preserveUnobservedReadiness &&
+      noAuthSource &&
+      sourcePlan.declaredProfileCount === 0 &&
+      directEvaluation.availability === undefined &&
+      routeAuthDecision.kind === "rejected" &&
+      routeAuthDecision.reason === "configured-auth" &&
+      !routeAuthDecision.authModeIncompatible;
     return {
       ...(routeAuthDecision.kind === "rejected"
         ? evaluateRejectedSource(routeAuthDecision.reason, {
@@ -74,12 +88,8 @@ export function projectOpenAIModelAuth({
               (routeResolution.routes.length === 1 ? selectedRoute?.authRequirement : undefined),
           })
         : { availability: false }),
-      ...(sourcePlan.kind === "automatic" &&
-      sourcePlan.profiles.kind === "empty" &&
-      !sourcePlan.profiles.explicitOrder &&
-      !hasDirectFallback
-        ? { unavailableReason: directUnavailableReason }
-        : {}),
+      ...(noAuthSource ? { unavailableReason: directEvaluation.unavailableReason } : {}),
+      ...(unobserved ? { availability: undefined } : {}),
       routeResolution,
       ...(routeAuthDecision.kind === "rejected" && routeAuthDecision.authModeIncompatible
         ? { availabilityAuthoritative: true as const }

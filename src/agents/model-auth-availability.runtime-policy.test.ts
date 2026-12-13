@@ -34,6 +34,12 @@ beforeEach(() => {
         pluginId: "anthropic",
         config: { command: "claude" },
       },
+      {
+        id: "google-gemini-cli",
+        modelProvider: "google",
+        pluginId: "google",
+        config: { command: "gemini" },
+      },
     ],
   });
 });
@@ -93,6 +99,53 @@ it("resolves authored model rows once through actual automatic CLI fallback", ()
   ).toBe(null);
   expect(execution).not.toHaveBeenCalled();
   expect(modelIdReads).toBe(0);
+});
+
+it("keeps the provider's available and rejected account verdicts for Gemini Auto", () => {
+  const ref = { modelId: "gemini-4-argon", runtimeId: "auto" };
+  const store = {
+    version: 1 as const,
+    profiles: { "google:key": { type: "api_key" as const, provider: "google", key: "test-key" } },
+  };
+  const evaluate = (cfg: OpenClawConfig) =>
+    createModelAuthAvailabilityResolver({
+      cfg,
+      authStore: store,
+      metadataSnapshot,
+      env: {},
+      preparedRuntimeAuthModes: { "google-gemini-cli": "oauth" },
+      preparedSyntheticAuthComplete: true,
+    }).evaluateRuntimeModelAuth("google", ref);
+
+  expect(evaluate({})).toMatchObject({ availability: true, selectedProfileId: "google:key" });
+  expect(evaluate({ auth: { order: { google: [] } } })).toMatchObject({
+    availability: false,
+    unavailableReason: "auth-failed",
+  });
+});
+
+it("keeps an explicitly disabled Gemini CLI unavailable despite a prepared login", () => {
+  const googleMetadata = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "google", providers: ["google"], cliBackends: ["google-gemini-cli"] }],
+  });
+  const evaluate = (enabled: boolean) =>
+    createModelAuthAvailabilityResolver({
+      cfg: { plugins: { entries: { google: { enabled } } } },
+      authStore,
+      metadataSnapshot: googleMetadata,
+      env: {},
+      preparedRuntimeAuthModes: { "google-gemini-cli": "oauth" },
+      preparedSyntheticAuthComplete: true,
+    }).evaluateRuntimeModelAuth("google", {
+      modelId: "gemini-4-argon",
+      runtimeId: "google-gemini-cli",
+    });
+
+  expect(evaluate(true)).toMatchObject({
+    availability: true,
+    runtimeAuth: { id: "google-gemini-cli", source: "native" },
+  });
+  expect(evaluate(false)).toMatchObject({ availability: false, unavailableReason: "missing-auth" });
 });
 
 it("keeps missing selected profiles terminal despite prepared native CLI authentication", () => {
