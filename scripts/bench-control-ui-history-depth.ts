@@ -438,18 +438,21 @@ type PageRecord = ProbeResult & {
 };
 
 type WarmWin = Window & { warmSwitchStopGap?: () => number };
-
-async function runWarmSwitchSample(page: Page, bundleLabel: string, bootMs: number) {
-  const clickWarm = async (key: string, needle: string) => {
+async function runWarmSwitchSample(page: Page, bundleLabel: string) {
+  await page.locator("#session-login").click();
+  await waitForControlUiGatewayReady(page, pageTimeoutMs);
+  const throttle = await page.context().newCDPSession(page);
+  await throttle.send("Emulation.setCPUThrottlingRate", { rate: options.cpuThrottle });
+  const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+  const clickWarm = async (key: string) => {
     await page.locator(`openclaw-app-sidebar [data-session-key="${key}"] a`).first().click();
-    await page
-      .locator(".chat-pane-cache__pane--active .chat-thread")
-      .getByText(needle)
+    await thread
+      .getByText(`${key.split(":").at(-1)} `)
       .first()
       .waitFor();
     await sleep(150);
   };
-  const measureSwitch = async (key: string, needle: string, tag: string) => {
+  const measureSwitch = async (key: string, tag: string) => {
     const run = await startEngineMeasurement(page, "chromium", { trace: false, nativeAudit: true });
     await page.evaluate((mark) => {
       performance.mark(`${mark}:start`);
@@ -468,7 +471,7 @@ async function runWarmSwitchSample(page: Page, bundleLabel: string, bootMs: numb
         return Number(state.maxGap.toFixed(2));
       };
     }, tag);
-    await clickWarm(key, needle);
+    await clickWarm(key);
     const maxFrameGapMs = await page.evaluate(() => (window as WarmWin).warmSwitchStopGap?.() ?? 0);
     const { timeline = [] } = await run.stop();
     const trace = summarizeInteractionTrace(timeline, { start: `${tag}:start`, end: `${tag}:end` });
@@ -482,19 +485,16 @@ async function runWarmSwitchSample(page: Page, bundleLabel: string, bootMs: numb
     return {
       forcedLayouts: trace.forcedLayouts,
       forcedLayoutMs: Number(trace.forcedLayoutMs.toFixed(2)),
-      layoutMs: Number(trace.layoutMs.toFixed(2)),
       maxFrameGapMs,
       holdsEndLayouts: timeline.map(prepareColdLoadTraceEvent).filter(isHoldsEnd).length,
     };
   };
-  await clickWarm("agent:main:warm-a", "warm-a ");
-  await clickWarm("agent:main:warm-b", "warm-b ");
-  await clickWarm("agent:main:warm-a", "warm-a ");
-  const warmSwitches = [
-    await measureSwitch("agent:main:warm-b", "warm-b ", "s1"),
-    await measureSwitch("agent:main:warm-a", "warm-a ", "s2"),
-  ];
-  return { bootMs, bundle: bundleLabel, warmSwitches, verification: { ok: true, complete: true } };
+  const [warmA, warmB] = ["agent:main:warm-a", "agent:main:warm-b"] as const;
+  await clickWarm(warmA);
+  await clickWarm(warmB);
+  await clickWarm(warmA);
+  const warmSwitches = [await measureSwitch(warmB, "s1"), await measureSwitch(warmA, "s2")];
+  return { bundle: bundleLabel, warmSwitches, verification: { ok: true, complete: true } };
 }
 
 async function runSample(params: {
@@ -531,6 +531,9 @@ async function runSample(params: {
     const rpc = trackHistoryRpc(page);
     const bootStarted = Date.now();
     await page.goto(url.toString());
+    if (values["warm-switch"]) {
+      return await runWarmSwitchSample(page, bundle.label);
+    }
     // The handoff opens the public document; its login link enters the app.
     const login = page.getByRole("link", { name: "Log in", exact: true });
     const entryUrl = await login.evaluate((element: HTMLAnchorElement) => element.href);
@@ -568,9 +571,6 @@ async function runSample(params: {
     // Emulation state belongs to its CDP session; keep it attached for the whole sample.
     const throttle = await page.context().newCDPSession(page);
     await throttle.send("Emulation.setCPUThrottlingRate", { rate: options.cpuThrottle });
-    if (values["warm-switch"]) {
-      return await runWarmSwitchSample(page, bundle.label, bootMs);
-    }
     await installProbe(page);
     const loadedCount = () =>
       pane.evaluate((element) => (element as BenchPane).state!.chatMessages.length);
@@ -1071,27 +1071,24 @@ try {
   const summary = summarize(samples);
   report.summary = summary;
   if (values["warm-switch"]) {
-    const fields = ["forcedLayouts", "forcedLayoutMs", "layoutMs", "maxFrameGapMs"] as const;
-    const p95 = (nums: number[]) => {
-      const sorted = nums.toSorted((left, right) => left - right);
-      return sorted[Math.max(0, Math.ceil(sorted.length * 0.95) - 1)] ?? null;
-    };
-    report.warmSwitchSummary = Object.fromEntries(
-      bundles.map(({ label }) => {
-        const rows = samples.flatMap((item) =>
-          item.label === label && Array.isArray(item.warmSwitches)
-            ? (item.warmSwitches as Array<Record<string, number>>)
-            : [],
-        );
-        const holdsEndLayouts = rows.reduce((sum, row) => sum + (row.holdsEndLayouts ?? 0), 0);
-        const vals = (field: string) => rows.map((row) => row[field]!);
-        const stats = Object.fromEntries(
-          fields.map((field) => [field, { median: median(vals(field)), p95: p95(vals(field)) }]),
-        );
-        return [label, { switches: rows.length, holdsEndLayouts, ...stats }];
-      }),
-    );
-    console.log(JSON.stringify(report.warmSwitchSummary, null, 2));
+    const warmSummary: Record<string, unknown> = {};
+    for (const { label } of bundles) {
+      const rows = samples.flatMap((item) =>
+        item.label === label
+          ? ((item.warmSwitches as Record<string, number>[] | undefined) ?? [])
+          : [],
+      );
+      const holdsEndLayouts = rows.reduce((sum, row) => sum + (row.holdsEndLayouts ?? 0), 0);
+      const p95Idx = Math.max(0, Math.ceil(rows.length * 0.95) - 1);
+      const entry: Record<string, unknown> = { switches: rows.length, holdsEndLayouts };
+      for (const field of ["forcedLayouts", "forcedLayoutMs", "maxFrameGapMs"] as const) {
+        const sorted = rows.map((row) => row[field]!).toSorted((left, right) => left - right);
+        entry[field] = { median: median(sorted), p95: sorted[p95Idx] ?? null };
+      }
+      warmSummary[label] = entry;
+    }
+    report.warmSwitchSummary = warmSummary;
+    console.log(JSON.stringify(warmSummary, null, 2));
   }
   await save();
   if (Object.keys(summary).length > 0) {
