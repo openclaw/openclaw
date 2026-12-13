@@ -8,12 +8,14 @@ import {
   assertGatewayServiceUpdateCurrent,
   withGatewayServiceUpdateAuthority,
 } from "./service-update-authority.js";
+import { standaloneManifestFixture } from "./standalone-manifest.test-support.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 import { installSystemdService, stageSystemdService } from "./systemd-install.js";
 import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 const native = vi.hoisted(() => ({
+  checkSystemUnit: vi.fn<typeof import("./systemd-system.js").assertNoSystemSystemdOwnership>(),
   exec: vi.fn<typeof import("./systemd-exec.js").execSystemctlUser>(),
   active: vi.fn<typeof import("./systemd-exec.js").isSystemdUnitActive>(),
   available: vi.fn<typeof import("./systemd-exec.js").assertSystemdAvailable>(),
@@ -23,11 +25,12 @@ vi.mock("./systemd-exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-exec.js")>()),
   assertSystemdAvailable: native.available,
   execSystemctlUser: native.exec,
+  reloadSystemdUserManager: async () => {},
   isSystemdUnitActive: native.active,
 }));
-vi.mock("./systemd-scope.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./systemd-scope.js")>()),
-  assertNoSystemGatewayOwnership: async () => {},
+vi.mock("./systemd-system.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemd-system.js")>()),
+  assertNoSystemSystemdOwnership: native.checkSystemUnit,
 }));
 vi.mock("./systemd-service-files.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-service-files.js")>()),
@@ -37,6 +40,7 @@ vi.mock("./systemd-service-files.js", async (importOriginal) => ({
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
+  native.checkSystemUnit.mockReset().mockResolvedValue(undefined);
   native.exec.mockReset();
   native.active.mockReset();
   native.available.mockReset().mockResolvedValue(undefined);
@@ -71,7 +75,7 @@ async function createInstallFixture() {
   return { env, unit, environment, originals, installArgs };
 }
 
-it("reinstalls a legacy profile twice using the selected unit throughout", async () => {
+async function legacyProfile() {
   const { unit, installArgs } = await createInstallFixture();
   const name = "openclaw-work.service";
   const legacy = path.join(path.dirname(unit), name);
@@ -79,6 +83,49 @@ it("reinstalls a legacy profile twice using the selected unit throughout", async
   const { HOME, OPENCLAW_STATE_DIR } = installArgs.env;
   const profile = { HOME, OPENCLAW_STATE_DIR, OPENCLAW_PROFILE: "work" };
   const programArguments = [process.execPath, path.join(process.cwd(), "openclaw.mjs"), "gateway"];
+  const stage = () => {
+    native.read.mockResolvedValue({ programArguments, environment: profile, sourcePath: legacy });
+    return stageSystemdService({ ...installArgs, env: profile, programArguments });
+  };
+  return { unit, installArgs, name, legacy, profile, programArguments, stage };
+}
+
+it("refuses a legacy profile reinstall when the canonical system service exists", async () => {
+  const { legacy, stage } = await legacyProfile();
+  const before = await fs.readFile(legacy);
+  native.checkSystemUnit.mockImplementation(async (unit) => {
+    if (unit === "openclaw-gateway-work.service") {
+      throw new Error("canonical service exists");
+    }
+  });
+  await expect(stage()).rejects.toThrow("canonical service exists");
+  expect(await fs.readFile(legacy)).toEqual(before);
+  expect(native.exec).not.toHaveBeenCalled();
+});
+
+it.each(["standalone", "root options"])("refreshes a legacy profile with %s", async (kind) => {
+  const { profile, legacy, programArguments, stage } = await legacyProfile();
+  if (kind === "standalone") {
+    const executable = path.join(profile.HOME, "openclaw");
+    await fs.writeFile(executable, "", { mode: 0o755 });
+    await fs.mkdir(path.join(profile.HOME, "runtime"));
+    await fs.writeFile(
+      path.join(profile.HOME, "manifest.json"),
+      JSON.stringify(standaloneManifestFixture("jit", "openclaw", "2026.12.10", "1.4.4")),
+    );
+    programArguments.splice(0, 2, executable);
+  } else {
+    programArguments.splice(2, 0, "--log-level", "debug");
+  }
+  await expect(stage()).resolves.toEqual({ unitPath: legacy });
+  if (kind === "standalone") {
+    await fs.rmdir(path.join(profile.HOME, "runtime"));
+    await expect(stage()).rejects.toThrow("standalone installation is incomplete");
+  }
+});
+
+it("reinstalls a legacy profile twice using the selected unit throughout", async () => {
+  const { unit, installArgs, name, legacy, profile, programArguments } = await legacyProfile();
   native.active.mockResolvedValue({ ok: true, value: true });
   native.exec.mockImplementation(async (_, args) =>
     nativeExit(args[0] === "is-enabled" ? "enabled" : ""),

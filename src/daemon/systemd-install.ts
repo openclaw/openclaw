@@ -11,6 +11,7 @@ import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
   resolveGatewayServiceDescription,
+  resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
 import { formatLine, writeFormattedLines } from "./output.js";
 import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
@@ -199,13 +200,21 @@ export async function refreshLegacySystemdServiceMetadata(
   );
 }
 
+async function assertSystemdInstallAllowed(env: GatewayServiceEnv) {
+  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+  if (legacy && `${resolveSystemdServiceName(env)}.service` === legacy) {
+    await assertNoSystemGatewayOwnership({ ...env, OPENCLAW_SYSTEMD_UNIT: undefined });
+  }
+  await assertNoSystemGatewayOwnership(env);
+}
+
 async function prepareSystemdInstall(args: GatewayServiceInstallArgs) {
   return await withGatewayServiceInstallationRecovery(
     async () => {
       await assertSystemdAvailable(args.env);
       const unit = await resolveLegacySystemdInstallUnit(args.env, args.environment);
       const env = unit ? { ...args.env, OPENCLAW_SYSTEMD_UNIT: unit } : args.env;
-      await assertNoSystemGatewayOwnership(env);
+      await assertSystemdInstallAllowed(env);
       return unit
         ? { ...args, env, environment: { ...args.environment, OPENCLAW_SYSTEMD_UNIT: unit } }
         : args;
@@ -278,7 +287,7 @@ async function writeSystemdUnit(
                       return;
                     }
                     const run = async (args: string[]) => {
-                      await assertNoSystemGatewayOwnership(env);
+                      await assertSystemdInstallAllowed(env);
                       const result = await execSystemctlUser(env, args);
                       if (result.code !== 0) {
                         throw new Error(
@@ -441,9 +450,9 @@ async function writeSystemdUnit(
               isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS),
           },
         );
-        await assertNoSystemGatewayOwnership(env);
+        await assertSystemdInstallAllowed(env);
         await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
-        await assertNoSystemGatewayOwnership(env);
+        await assertSystemdInstallAllowed(env);
       };
       if (definitionTransaction) {
         await publish();
@@ -562,7 +571,7 @@ export async function installSystemdService(
   const load = async (replacing: boolean, beforeAction?: (action: string) => void) => {
     const { env, preserveAutoStart } = args;
     const unitName = `${resolveSystemdServiceName(env)}.service`;
-    await assertNoSystemGatewayOwnership(env);
+    await assertSystemdInstallAllowed(env);
     const runActivation = async (
       action: "daemon-reload" | "enable" | "restart",
       retryMissing = true,

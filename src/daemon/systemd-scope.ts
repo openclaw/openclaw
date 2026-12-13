@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { buildParseArgv } from "../cli/argv.js";
+import { resolveStandaloneSidecarRoot } from "../../cli-invocation.mjs";
+import { buildParseArgv, getPrimaryCommand } from "../cli/argv.js";
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import {
@@ -13,7 +14,7 @@ import {
   resolveConfigPathCandidate,
   resolveStateDir,
 } from "../config/paths.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -381,13 +382,26 @@ export async function resolveLegacySystemdInstallUnit(
   if (
     !command ||
     entry === undefined ||
-    command.programArguments[entry + 1] !== "gateway" ||
+    getPrimaryCommand(["node", ...command.programArguments.slice(entry)]) !== "gateway" ||
     (await systemdInstallationIdentity(command.environment)) !==
       (await systemdInstallationIdentity({ ...env, ...environment }))
   ) {
     throw new Error("The service was left unchanged. Check the selected profile and try again.");
   }
-  await inspectSystemdGatewayCommandLayout(command);
+  const executable = command.programArguments[0] ?? "";
+  const standalone = entry === 0 && resolveStandaloneSidecarRoot(executable);
+  if (!standalone || command.sourcePath !== target.unitPath) {
+    await inspectSystemdGatewayCommandLayout(command);
+  } else {
+    const runtime = await fs.stat(standalone).catch(ignoreMissingPath);
+    const file = await fs.stat(executable).catch(ignoreMissingPath);
+    if (!runtime?.isDirectory() || !file?.isFile()) {
+      throw new Error(
+        "The standalone installation is incomplete. Reinstall OpenClaw and try again.",
+      );
+    }
+    await fs.access(executable, fs.constants.X_OK);
+  }
   return target.unitName;
 }
 
