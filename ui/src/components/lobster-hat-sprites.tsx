@@ -1,6 +1,5 @@
 import { staticSprite } from "./lobster-pet-sprite.tsx";
 
-// Shared shapes stay separate from the pet catalog, which avatars must not load.
 export const LOBSTER_HAT_SPRITES = {
   crown: staticSprite(`
 <path d="M46 12 L46 2 L53 8 L60 0 L67 8 L74 2 L74 12 Q60 8 46 12 Z" fill="#f6c945"></path>

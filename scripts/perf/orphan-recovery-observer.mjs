@@ -1,4 +1,3 @@
-// Diagnostics only: mark completion of the real startup inventory, without changing its decisions.
 import { registerHooks } from "node:module";
 import { isMainThread } from "node:worker_threads";
 

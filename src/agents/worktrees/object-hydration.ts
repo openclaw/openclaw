@@ -61,8 +61,6 @@ export async function hydrateCommitObjects(
     if (!remote) {
       throw missingObjectsError(commit, missing.length);
     }
-    // Hydrate one batch without auto-maintenance or unused fetch-summary abbreviation scans.
-    // Shared commits do not prove blob presence; noop still skips an already-satisfied batch.
     await withIsolatedWorktreeGitTransport(
       repoRoot,
       repoRoot,

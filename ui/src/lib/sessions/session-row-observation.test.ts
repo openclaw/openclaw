@@ -162,7 +162,6 @@ async function descriptorOwner(
     }
     await Promise.all(pending);
     vi.useRealTimers();
-    // Request errors can be handled by the capability; still fail the fixture.
     expect(requestErrors).toEqual([]);
     expect(replies).toEqual([]);
   });
@@ -253,7 +252,6 @@ describe("session row observations", () => {
     const fresh = h.holdDescribe();
     h.changed.mockClear();
 
-    // List summaries omit the members supplied by the detailed descriptor read.
     const listed = {
       ...initial,
       swarm: {
@@ -443,7 +441,6 @@ describe("session row observations", () => {
       const target = { key: initial.key, agentId: "main" };
       const changed = vi.fn<(row: GatewaySessionRow | null) => void>();
       const observation = sessions.observeRow(target, changed);
-      // This observer stays attached: retirement must not require consumer disposal.
       const captured = sessions.observeRow(target, () => undefined, { onEvent: delivered });
       onTestFinished(observation.dispose);
       onTestFinished(captured.dispose);

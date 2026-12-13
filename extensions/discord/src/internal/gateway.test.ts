@@ -219,7 +219,6 @@ describe("GatewayPlugin", () => {
 
     replacementSocket?.hello();
 
-    // The stale HELLO's wait must not reserve an identify window for a dead socket.
     await vi.advanceTimersByTimeAsync(0);
     expect(replacementSocket?.send).toHaveBeenCalledWith(
       expect.stringContaining(`"op":${GatewayOpcodes.Identify}`),
@@ -551,8 +550,6 @@ describe("GatewayPlugin", () => {
   });
 
   it("bounds an oversized HELLO interval before scheduling the first heartbeat", async () => {
-    // Pin the start jitter to the top of its window so the scheduled delay is
-    // exactly the resolved interval; a storm shows up as a heartbeat at t=0.
     const gateway = timedGateway(1);
     gateway.emitter.on("error", () => {});
     const socket = gateway.openSocket();
@@ -583,7 +580,6 @@ describe("GatewayPlugin", () => {
 
       expect(socket.close).toHaveBeenCalledTimes(1);
       expect(gateway.ws).toBeNull();
-      // Only the reconnect deadline remains, before or after the first heartbeat.
       expect(vi.getTimerCount()).toBe(1);
       await vi.advanceTimersByTimeAsync(200);
       expect(socket.send).not.toHaveBeenCalled();

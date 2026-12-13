@@ -210,7 +210,6 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
       );
       expect(gateway.inferenceRequests[1]!.context.systemPrompt).toBe(firstPrompt);
       const retained = gateway.inferenceRequests[1]!.context.messages[1];
-      // The session entry owns the replay timestamp, independently of prompt creation.
       expect(retained).toEqual({
         ...firstCarrier,
         timestamp: next.assignment.initialMessages[1]?.timestamp,

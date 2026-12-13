@@ -20,8 +20,6 @@ const runBootChecklist: HookHandler = async (event) => {
 
   const cfg = event.context.cfg;
   const deps = event.context.deps ?? createDefaultDeps();
-  // Multiple agents may share a workspace. Startup tasks are keyed by workspace
-  // so BOOT.md is not executed repeatedly for the same files.
   const tasks: StartupTask[] = dedupeByKey(
     listAgentIds(cfg).map((agentId) => {
       const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);

@@ -17,7 +17,6 @@ import {
 afterEach(() => {
   resetThreadPresentation();
   document.body.replaceChildren();
-  // Unstub before uninstalling the fake clock so its frame function cannot leak.
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -51,7 +50,6 @@ it("closes the message menu on Escape after a previous hover tooltip finishes lo
   dispatchMousePointer(trigger, "pointerleave");
 
   const button = openMessageMenu({ paneId: "hover-escape-menu" });
-  // The old hover's renderer resolves after the menu has taken focus.
   await settleTooltip(tooltip);
   for (const callback of frames.splice(0)) {
     callback(0);

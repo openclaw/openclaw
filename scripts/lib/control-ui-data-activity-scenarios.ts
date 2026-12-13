@@ -47,7 +47,6 @@ function activityEntryScenario(roundTripMs: 0 | 100): InteractionScenario {
     rowSelector: ".activity-feed__session-row",
     createRequestHandlers: (defaults) => ({
       "sessions.list": async (params: unknown) => {
-        // Preserve the runner's one canonical owner, including sidebar and delta reads.
         const response = await defaults["sessions.list"]!(params);
         if (roundTripMs && isRecord(params) && params.source === "activity") {
           await new Promise<void>((resolve) => {
@@ -220,7 +219,6 @@ function activityRecapScenario(roundTripMs: 0 | 100): InteractionScenario {
           throw new Error("Expected an Activity summary batch");
         }
         if (roundTripMs) {
-          // Each actual ensure batch waits once; roster reads and assets remain local.
           await new Promise<void>((resolve) => {
             setTimeout(resolve, roundTripMs);
           });

@@ -17,7 +17,6 @@ function FailureNotice(props: ChatNoticeProps) {
       : undefined;
   };
   const actions = createMemo(() => {
-    // Bind the displayed failure: an open confirmation must not retarget a newer run.
     const initialRunId = failure().runId;
     const initialSummary = failure().summary;
     const recovery = props.recovery;

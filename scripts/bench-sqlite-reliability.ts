@@ -1,4 +1,3 @@
-// SQLite reliability stress proof exercises snapshots during concurrent writes.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

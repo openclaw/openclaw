@@ -16,7 +16,6 @@ export type WorkspaceCatalogFile = {
   mimeType?: string;
   size?: number;
   missing?: boolean;
-  /** Last modification reported by the Gateway; absent for missing files and artifacts. */
   updatedAtMs?: number;
 };
 export type WorkspaceCatalogRow = WorkspaceCatalogFile & { directory: boolean };
@@ -55,7 +54,6 @@ function mergeActivity(
   return "mixed";
 }
 
-/** Projection of actual listed/touched paths. It never scans or fetches a tree. */
 export function projectWorkspaceCatalog(
   list: SessionWorkspaceListResult | null,
   directories: readonly Browser[] = [],
@@ -101,7 +99,6 @@ export function projectWorkspaceCatalog(
       addEntry(entry);
     }
   }
-  // The accepted current folder is also retained for tree navigation.
   const browser = list?.browser;
   if (
     browser &&
@@ -113,7 +110,6 @@ export function projectWorkspaceCatalog(
     }
   }
   for (const file of list?.files ?? []) {
-    // Session request paths are cwd-relative; only workspacePath establishes root identity.
     const path = file.workspacePath;
     const entry: WorkspaceCatalogFile = {
       key: filePlacement === "session" || path === undefined ? `file:${file.path}` : fileKey(path),
@@ -157,7 +153,6 @@ export function projectWorkspaceCatalog(
   return { ...sources, filters: workspaceCatalogFilters(sources) };
 }
 
-/** Folder views can display only their project subtree, never session-only sources. */
 export function workspaceCatalogFilters(
   catalog: {
     project: ReadonlyMap<string, WorkspaceCatalogRow>;
@@ -228,11 +223,9 @@ export function workspaceCatalogSearch(
   if (!search) {
     return [];
   }
-  // Canonically equivalent names may arrive in either Unicode form; compare on NFC.
   const normalizedSearch = foldSearchCase(search).normalize("NFC");
   const catalog = projectWorkspaceCatalog(list, [], filePlacement);
   const results = new Map<string, WorkspaceCatalogFile & { directory?: boolean }>();
-  // Clearing a flat search retains its listed rows; a different query cannot reuse them.
   const project =
     filePlacement === "session" && list?.browser?.search ? [] : catalog.project.values();
   for (const entry of [...catalog.session, ...project]) {
@@ -251,7 +244,6 @@ export function workspaceCatalogSearch(
       results.set(entry.key, entry);
     }
   }
-  // A previous query must never supply the next query's project results.
   if (list?.browser?.search?.toLowerCase() === search.toLowerCase()) {
     for (const entry of list.browser.entries) {
       if (entry.kind === "directory" && filePlacement !== "session") {
