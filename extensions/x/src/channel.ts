@@ -153,7 +153,6 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
       if (action !== "send") {
         throw new Error(`X does not support ${action}.`);
       }
-      // Message-tool posts are explicit sends; they only refuse declared failures.
       const reply = readXReplyOutcome(readStringParam(params, "message") ?? "");
       if (reply.outcome === "failure") {
         throw new Error("X does not post failure replies; report the failure in this session.");
@@ -177,7 +176,6 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
   message,
   outbound: {
     deliveryMode: "direct",
-    // Preserve host reply flags through core's structured-payload transport.
     normalizePayload: ({ payload }) =>
       payload.isError || payload.isStatusNotice
         ? {
@@ -188,12 +186,10 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
             },
           }
         : payload,
-    // Keep a reply's images on one post.
     sendPayloadGroupsMedia: true,
     deliveryCapabilities: { durableFinal: { payload: true } },
     sendText: sendRouted,
     sendMedia: sendRouted,
-    // The native sender chunks the complete payload once, preserving its reply chain and signature.
     sendPayload: async (ctx) => {
       const result = await sendRouted({
         ...ctx,

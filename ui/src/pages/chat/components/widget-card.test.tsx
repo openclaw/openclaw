@@ -149,7 +149,6 @@ async function downloadWidget(host: HTMLElement) {
 }
 
 afterEach(async () => {
-  // Rendering starts lazy element imports that must finish before this environment retires.
   await vi.dynamicImportSettled();
   for (const port of widgetPorts.splice(0)) {
     port.close();
@@ -376,7 +375,6 @@ describe("widget-card", () => {
       previewFrame: { configurable: true, get: () => previewFrame },
       documentHtml: { configurable: true, get: () => documentHtml },
     });
-    // The owner can expose a frame after adoption without placing it beneath the menu.
     document.body.append(previewFrame);
     await downloadWidget(host);
     expect(exportImage).toHaveBeenCalledExactlyOnceWith(
@@ -429,7 +427,6 @@ describe("widget-card", () => {
       showCapability(preview, host, "one");
       expect(original.getAttribute("style")).toContain("48px");
     } else {
-      // HTTP error documents dispatch load without offering a widget bridge.
       original.dispatchEvent(new Event("load"));
     }
     showCapability(preview, host, "two");
@@ -692,7 +689,6 @@ describe("widget-card", () => {
     expect(pinButton(mounts[0]!.container)?.disabled).toBe(false);
     expect(pinButton(mounts[1]!.container)?.disabled).toBe(true);
 
-    // Admission samples the replacement immediately, before Solid updates the disabled button.
     first.snapshot.set({ widgets: widgetRows(1, firstName, true) });
     pinButton(mounts[0]!.container)!.click();
     expect(pinWidget).not.toHaveBeenCalled();

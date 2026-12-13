@@ -17,7 +17,6 @@ type IMessageBridgeSendResult = {
   messageId: string;
 };
 
-/** Option identity assigned by Messages when the poll balloon was created. */
 export type IMessagePollSentOption = {
   id: string;
   text: string;
@@ -38,11 +37,6 @@ type TempFileInput = {
   filename: string;
 };
 
-/**
- * Messages mints the option UUIDs, so the send response is the only place they
- * appear before someone votes. Approval bindings key decisions off these ids
- * rather than option text, which a vote payload could otherwise spoof.
- */
 function readSentPollOptions(result: Record<string, unknown>): IMessagePollSentOption[] {
   const poll = result.poll;
   if (typeof poll !== "object" || poll === null) {
@@ -92,8 +86,6 @@ async function withTempFile<T>(
         sanitizeUntrustedFileName(originalExtension, safeExtension),
         16,
       );
-      // Each UTF-16 unit occupies at most three UTF-8 bytes, keeping 80 units below
-      // the 255-byte filesystem component limit without dropping the attachment extension.
       const filename = `${truncateUtf16Safe(name, 80 - extension.length)}${extension}`;
       const filePath = await workspace.write(filename, input.buffer);
       if (options.remoteHost) {
@@ -198,8 +190,6 @@ export const imessageActionsRuntime = {
     effectId?: string;
     replyToMessageId?: string;
     partIndex?: number;
-    // Only accept resolver-admitted bytes: raw paths would bypass media policy.
-    // Local imsg needs send-rich --file; remote accounts use the send RPC.
     attachment?: { kind: "buffer"; buffer: Uint8Array; filename: string };
     options: IMessageActionTransportOptions;
   }): Promise<IMessageBridgeSendResult> {
@@ -298,8 +288,6 @@ export const imessageActionsRuntime = {
   async sendPoll(params: {
     chatGuid: string;
     question: string;
-    // Pre-validated, trimmed choices (>=2). Named `choices` so it does not
-    // shadow `options` (the CLI run options) on this params bag.
     choices: readonly string[];
     replyToMessageId?: string;
     suppressComment?: boolean;
@@ -341,7 +329,6 @@ export const imessageActionsRuntime = {
   async sendPollVote(params: {
     chatGuid: string;
     pollGuid: string;
-    // Exactly one selector; the CLI resolves index/text to the option UUID.
     optionIndex?: number;
     optionId?: string;
     optionText?: string;

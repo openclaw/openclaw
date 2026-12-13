@@ -236,7 +236,6 @@ describe("startNostrBus inbound guards", () => {
       expect(mocks.subscriptionClose).toHaveBeenCalledWith("closed by caller");
       expect(mocks.close).not.toHaveBeenCalled();
     } finally {
-      // Failed ordering assertions must not strand close during fixture teardown.
       subscriptionClosed.resolve();
       await closing;
     }
