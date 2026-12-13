@@ -64,31 +64,9 @@ public enum ChatMessageVisibleText {
     }
 
     static func hasVisibleText(in message: OpenClawChatMessage) -> Bool {
-        !self.visibleText(in: message)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty
-    }
-
-    /// Classify a plain reply without building the text that rendering and export need.
-    static func hasWorkReplyText(in message: OpenClawChatMessage) -> Bool {
-        if message.errorMessage == nil, let single = self.singleVisibleReplyBlock(in: message),
-           !ChatInternalContext.mayContainProtectedContext(single), !single.contains("<")
-        {
-            return single.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) != nil
-        }
-        return self.hasVisibleText(in: message)
-    }
-
-    private static func singleVisibleReplyBlock(in message: OpenClawChatMessage) -> String? {
-        var result: String?
-        for part in message.content {
-            guard Self.isVisibleContentType(part.type?.lowercased(), role: message.role), let text = part.text else {
-                continue
-            }
-            if result != nil { return nil }
-            result = text
-        }
-        return result
+        let text = self.displayText(in: message, includeThinking: false)
+        let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return role == "user" ? !text.isEmpty : AssistantTextParser.hasVisibleContent(in: text)
     }
 
     static func displayText(in message: OpenClawChatMessage, includeThinking: Bool) -> String {
