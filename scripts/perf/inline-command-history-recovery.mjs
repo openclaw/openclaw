@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { verifyInlineCommandSource } from "./inline-command-build-verification.mjs";
 
 export async function readRecoveryTranscript(filename) {
   const bytes = await readFile(filename);
@@ -15,7 +16,17 @@ export async function readRecoveryTranscript(filename) {
   return {
     messages: input.messages,
     receipt: {
-      ...input.provenance,
+      source: "sessions_history",
+      pages: Array.isArray(input.provenance.pages)
+        ? input.provenance.pages.map((page) => ({
+            returned:
+              Number.isSafeInteger(page.returned) && page.returned >= 0 ? page.returned : null,
+            bytes: Number.isSafeInteger(page.bytes) && page.bytes >= 0 ? page.bytes : null,
+            truncated: page.truncated === true,
+            contentTruncated: page.contentTruncated === true,
+            contentRedacted: page.contentRedacted === true,
+          }))
+        : [],
       messages: input.messages.length,
       bytes: bytes.length,
       sha256: createHash("sha256").update(bytes).digest("hex"),
@@ -24,18 +35,74 @@ export async function readRecoveryTranscript(filename) {
 }
 
 export async function importRecoveryTranscript(cell, instance, client, key, transcript) {
+  assert.deepEqual(
+    await verifyInlineCommandSource(cell),
+    cell.seeder,
+    "seeder build or dependencies changed after verification",
+  );
   const { sessionId } = await client
     .request("sessions.describe", { key })
     .then((value) => value.session);
   assert.equal(typeof sessionId, "string");
-  const { appendTranscriptMessages } = await import(
-    pathToFileURL(path.join(cell.cwd, "src/config/sessions/session-accessor.ts")).href
+  const { appendSessionTranscriptMessagesByIdentity } = await import(
+    pathToFileURL(path.join(cell.cwd, "dist/plugin-sdk/session-transcript-runtime.js")).href
   );
   const config = JSON.parse(await readFile(instance.configPath, "utf8"));
-  await appendTranscriptMessages(
-    { agentId: "main", sessionKey: key, sessionId, env: instance.env },
-    { config, messages: transcript.messages },
+  await appendSessionTranscriptMessagesByIdentity({
+    agentId: "main",
+    sessionKey: key,
+    sessionId,
+    env: instance.env,
+    config,
+    messages: transcript.messages,
+  });
+}
+
+export async function captureInlineCommandScreenshot(target, options, privateInput) {
+  if (!privateInput) {
+    await target.screenshot(options);
+  }
+}
+
+export function inlineCommandFailureDetails(privateInput, details) {
+  return privateInput
+    ? {
+        message: "Private-input benchmark failed; content-bearing diagnostics withheld",
+        pageErrorCount: details.errors.length,
+        providerErrorCount: details.providerErrors.length,
+        completedOperations: details.prewarmOperations.filter(
+          (entry) => entry.status === "complete",
+        ).length,
+      }
+    : details;
+}
+
+export function historyRecoveryMeasurement(receipt, candidate) {
+  assert.equal(receipt.response?.method, "chat.history");
+  assert.equal(receipt.response?.ok, true, "held history response must succeed");
+  assert.equal(receipt.response?.hasFinalMarker, true, "held history must contain final stdout");
+  assert(Number.isFinite(receipt.releasedAt));
+  assert(
+    Number.isFinite(receipt.visibleAt) && receipt.visibleAt >= receipt.releasedAt,
+    "expanded running command must visibly render final stdout",
   );
+  assert(
+    Number.isFinite(receipt.readyAt) && receipt.readyAt >= receipt.releasedAt,
+    "current position must settle after response release",
+  );
+  assert.equal(receipt.actual, true);
+  const settled = receipt.changes.filter(
+    (entry) => entry.settled && entry.at >= receipt.releasedAt,
+  );
+  if (candidate) {
+    assert.equal(receipt.published, true, "committed recovery must publish readiness");
+    assert.equal(settled.length, 1, "one changed settled receipt per recovery");
+  }
+  return {
+    visibleMs: receipt.visibleAt - receipt.releasedAt,
+    readyMs: receipt.readyAt - receipt.releasedAt,
+    publishedMs: settled.length ? settled.at(-1).at - receipt.releasedAt : null,
+  };
 }
 
 async function toggleInline(page, pane) {
@@ -88,14 +155,17 @@ export async function measureHistoryRecovery({ page, pane, key, metric, workCoun
     await page.evaluate((sessionKey) => {
       const state = window.inlineNativeProbe;
       state.historyHeldAt = null;
+      state.heldHistory = null;
       state.holdHistoryFor = sessionKey;
       window.inlineCommandRenderCounters.beginRecovery(sessionKey);
     }, key);
     await disclosure.click();
+    await page.waitForFunction(() => window.inlineNativeProbe.historyHeldAt !== null);
+    const held = await page.evaluate(() => window.inlineNativeProbe.heldHistory);
+    assert.equal(held?.ok, true, "held history response must succeed");
+    assert.equal(held?.hasFinalMarker, true, "held history must contain final stdout");
     await page.waitForFunction(
-      () =>
-        window.inlineNativeProbe.historyHeldAt !== null &&
-        window.inlineCommandRenderCounters.recovery()?.published === false,
+      () => window.inlineCommandRenderCounters.recovery()?.published === false,
     );
     await page.evaluate(
       (sessionKey) => window.inlineCommandRenderCounters.afterCommit(sessionKey),
@@ -104,13 +174,24 @@ export async function measureHistoryRecovery({ page, pane, key, metric, workCoun
     const before = await metric();
     const releasedAt = await page.evaluate(() => {
       const state = window.inlineNativeProbe;
-      const at = performance.now();
-      state.releaseHistory();
-      return at;
+      return window.inlineCommandRenderCounters.releaseRecovery(
+        state.heldHistory,
+        state.releaseHistory,
+      );
     });
-    await page.waitForFunction(
-      () => window.inlineCommandRenderCounters.recovery()?.actual === true,
-    );
+    await page.waitForFunction(() => {
+      const state = window.inlineNativeProbe;
+      const receipt = window.inlineCommandRenderCounters.recovery();
+      return (
+        receipt?.actual === true &&
+        receipt.visibleAt !== null &&
+        receipt.readyAt !== null &&
+        state.recoveryResponses.some(
+          (response) =>
+            response.id === state.heldHistory.id && response.ok && response.hasFinalMarker,
+        )
+      );
+    });
     await page.evaluate(
       (sessionKey) => window.inlineCommandRenderCounters.afterCommit(sessionKey),
       key,
@@ -120,17 +201,11 @@ export async function measureHistoryRecovery({ page, pane, key, metric, workCoun
     const counters = workCounters
       ? await page.evaluate(() => window.inlineCommandRenderCounters.finish())
       : null;
-    const settled = receipt.changes.filter((entry) => entry.settled);
-    assert.equal(receipt.actual, true);
-    if (candidate) {
-      assert.equal(receipt.published, true, "committed recovery must publish readiness");
-      assert.equal(settled.length, 1, "one changed settled receipt per recovery");
-    }
+    const measurement = historyRecoveryMeasurement(receipt, candidate);
     samples.push({
       phase,
       releasedAt,
-      visibleMs: receipt.endAt - releasedAt,
-      publishedMs: settled.length ? settled.at(-1).at - releasedAt : null,
+      ...measurement,
       before,
       after,
       receipt,
@@ -186,6 +261,7 @@ export function summarizeHistoryRecovery(samples) {
             phase,
             {
               visibleMs: summarize(rows.map((row) => row.visibleMs)),
+              readyMs: summarize(rows.map((row) => row.readyMs)),
               publishedMs: summarize(rows.map((row) => row.publishedMs)),
               missingPublications: rows.filter((row) => !row.receipt.published).length,
               changedTrue: summarize(

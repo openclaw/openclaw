@@ -12,7 +12,9 @@ import { controlUiLocaleModulesPlugin } from "../../ui/config/control-ui-locales
 import { createControlUiE2eArtifactDir } from "../../ui/src/test-helpers/control-ui-e2e-artifacts.ts";
 import { resolvePlaywrightChromiumExecutablePath } from "../../ui/src/test-helpers/playwright-chromium.ts";
 import { resolveTsconfigPathAliasesForVite } from "../../ui/vite.config.ts";
+import { historyRecoveryMeasurement } from "./inline-command-history-recovery.mjs";
 import { installInlineCommandOptInProbe } from "./inline-command-opt-in-probe.mjs";
+import { installInlineCommandRenderCounters } from "./inline-command-render-counters.mjs";
 
 const artifacts = createControlUiE2eArtifactDir("inline-consumer-observation");
 const fixtureId = "virtual:inline-command-production-socket-fixture";
@@ -490,6 +492,86 @@ try {
     "consumer-source-buffer-full",
     "consumer-source-capture-span-buffer-full",
   ]);
+  const recoveryContext = await browser.newContext();
+  try {
+    const page = await recoveryContext.newPage();
+    await page.goto(`http://127.0.0.1:${reservation.claim.port}`);
+    await page.evaluate(installInlineCommandRenderCounters);
+    results.recovery = await page.evaluate(async () => {
+      const host = document.body.appendChild(document.createElement("openclaw-chat-pane"));
+      host.innerHTML =
+        '<openclaw-chat-tool-card><button class="chat-tool-row--running" aria-expanded="false">command</button><pre class="chat-tool-term__out" style="display:none"><code>output-000511:</code></pre></openclaw-chat-tool-card>';
+      let settled = true;
+      const listeners = new Set();
+      const owner = {
+        element: host,
+        state: { sessionKey: "recovery-probe" },
+        render() {},
+        awaitDomCommit: () => Promise.resolve(true),
+        transcript: {
+          get isPositionSettled() {
+            return settled;
+          },
+          subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        },
+      };
+      new WeakMap().set(host, owner);
+      const probe = window.inlineCommandRenderCounters;
+      probe.beginRecovery("recovery-probe");
+      settled = false;
+      for (const listener of listeners) {
+        listener();
+      }
+      let rejected = 0;
+      for (const response of [
+        { method: "chat.history", ok: false, hasFinalMarker: true },
+        { method: "chat.history", ok: true, hasFinalMarker: false },
+      ]) {
+        try {
+          probe.releaseRecovery(response, () => {});
+        } catch {
+          rejected++;
+        }
+      }
+      const releasedAt = probe.releaseRecovery(
+        { method: "chat.history", ok: true, hasFinalMarker: true, receivedAt: performance.now() },
+        () => {
+          settled = true;
+          for (const listener of listeners) {
+            listener();
+          }
+        },
+      );
+      await new Promise(requestAnimationFrame);
+      const collapsed = probe.recovery().visibleAt;
+      host.querySelector("button").setAttribute("aria-expanded", "true");
+      await new Promise(requestAnimationFrame);
+      const hidden = probe.recovery().visibleAt;
+      host.querySelector("pre").style.display = "block";
+      await new Promise(requestAnimationFrame);
+      const visibleAt = probe.recovery().visibleAt;
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      const receipt = probe.finishRecovery();
+      host.remove();
+      return { rejected, collapsed, hidden, visibleAt, releasedAt, receipt };
+    });
+    assert.equal(results.recovery.rejected, 2);
+    assert.equal(results.recovery.collapsed, null);
+    assert.equal(results.recovery.hidden, null);
+    assert(Number.isFinite(results.recovery.visibleAt));
+    assert.equal(results.recovery.receipt.visibleAt, results.recovery.visibleAt);
+    assert(results.recovery.receipt.endAt > results.recovery.visibleAt);
+    assert.equal(
+      historyRecoveryMeasurement(results.recovery.receipt, true).visibleMs,
+      results.recovery.visibleAt - results.recovery.releasedAt,
+    );
+  } finally {
+    await recoveryContext.close();
+  }
   await writeFile(
     path.join(artifacts, "proof.json"),
     JSON.stringify({ browser: browser.version(), passed: true, ...results }, null, 2),

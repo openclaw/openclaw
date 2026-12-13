@@ -31,6 +31,8 @@ import { readProcessCgroupV2Snapshot, readProcessMemoryCapacity } from "../lib/p
 import { verifyInlineCommandBuilds } from "./inline-command-build-verification.mjs";
 import {
   importRecoveryTranscript,
+  captureInlineCommandScreenshot,
+  inlineCommandFailureDetails,
   measureHistoryRecovery,
   readRecoveryTranscript,
   summarizeHistoryRecovery,
@@ -573,6 +575,7 @@ try {
                     recoveryResponses: [],
                     holdHistoryFor: null,
                     historyHeldAt: null,
+                    heldHistory: null,
                     releaseHistory: undefined,
                     stdoutOptIn: true,
                     requests: [],
@@ -605,6 +608,15 @@ try {
                         }
                         event.stopImmediatePropagation();
                         state.historyHeldAt = performance.now();
+                        state.heldHistory = {
+                          id: envelope.id,
+                          method: request.method,
+                          ok: envelope.ok === true,
+                          hasFinalMarker: JSON.stringify(envelope.payload ?? null).includes(
+                            "output-000511:",
+                          ),
+                          receivedAt: state.historyHeldAt,
+                        };
                         state.releaseHistory = () => {
                           state.holdHistoryFor = null;
                           state.releaseHistory = undefined;
@@ -1310,7 +1322,11 @@ try {
                   .waitFor({ state: "visible" });
                 assert(await stop.isVisible());
                 assert((await pane.locator(".chat-tool-row--running").count()) > 0);
-                await pane.screenshot({ path: path.join(cellDir, "quiet-recovery.png") });
+                await captureInlineCommandScreenshot(
+                  pane,
+                  { path: path.join(cellDir, "quiet-recovery.png") },
+                  historyRecovery,
+                );
                 const disableAt = await page.evaluate(() => performance.now());
                 await toggle();
                 await page.waitForFunction(
@@ -1350,7 +1366,11 @@ try {
                 sample.quietRecovery.receiptSha256 = sha(receiptBefore);
               }
               if (pair === 0) {
-                await pane.screenshot({ path: path.join(cellDir, "running.png") });
+                await captureInlineCommandScreenshot(
+                  pane,
+                  { path: path.join(cellDir, "running.png") },
+                  historyRecovery,
+                );
               }
               await writeFile(path.join(cellDir, "producer-finish"), "finish\n");
               await pane
@@ -1495,7 +1515,7 @@ try {
               await writeFile(
                 path.join(cellDir, "failure.json"),
                 JSON.stringify(
-                  {
+                  inlineCommandFailureDetails(historyRecovery, {
                     message: String(error),
                     errors,
                     providerErrors: provider.errors,
@@ -1503,16 +1523,26 @@ try {
                     readiness: instance?.readiness,
                     prewarmOperations,
                     prewarmClockProbes,
-                  },
+                  }),
                   null,
                   2,
                 ),
               );
               if (page && !page.isClosed()) {
-                await page.screenshot({ path: path.join(cellDir, "failure.png") }).catch(() => {});
+                await captureInlineCommandScreenshot(
+                  page,
+                  { path: path.join(cellDir, "failure.png") },
+                  historyRecovery,
+                ).catch(() => {});
               }
-              if (instance) {
+              if (instance && !historyRecovery) {
                 await writeFile(path.join(cellDir, "gateway.private.log"), instance.logs());
+              }
+              if (historyRecovery) {
+                // oxlint-disable-next-line preserve-caught-error -- Browser errors can contain private transcript text.
+                throw new Error(
+                  "Private-input benchmark failed; content-bearing diagnostics withheld",
+                );
               }
               throw error;
             }

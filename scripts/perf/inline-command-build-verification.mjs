@@ -4,8 +4,46 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { pnpmLockfileDocuments } from "../lib/pnpm-lockfile-documents.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+export async function verifyInlineCommandSource(cell) {
+  const git = (args) =>
+    execFileSync("git", args, {
+      cwd: cell.cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  assert.match(cell.source ?? "", /^[a-f0-9]{40}$/u);
+  assert.match(cell.tree ?? "", /^[a-f0-9]{40}$/u);
+  assert.equal(git(["rev-parse", "HEAD"]), cell.source, "seeder source commit changed");
+  assert.equal(git(["rev-parse", "HEAD^{tree}"]), cell.tree, "seeder source tree changed");
+  assert.equal(
+    git(["status", "--porcelain=v1", "--untracked-files=all"]),
+    "",
+    "seeder requires a clean pinned checkout",
+  );
+  const sourceLock = pnpmLockfileDocuments(
+    await readFile(path.join(cell.cwd, "pnpm-lock.yaml"), "utf8"),
+  ).dependencies;
+  const installedLock = pnpmLockfileDocuments(
+    await readFile(path.join(cell.cwd, "node_modules/.pnpm/lock.yaml"), "utf8"),
+  ).dependencies;
+  assert.equal(
+    installedLock,
+    sourceLock,
+    "seeder installed dependencies differ from pinned source",
+  );
+  const build = JSON.parse(await readFile(path.join(cell.cwd, "dist/build-info.json"), "utf8"));
+  assert.equal(build.commit, cell.source, "seeder runtime build differs from pinned source");
+  return {
+    dependencyLockSha256: sha(sourceLock),
+    transcriptRuntimeSha256: sha(
+      await readFile(path.join(cell.cwd, "dist/plugin-sdk/session-transcript-runtime.js")),
+    ),
+  };
+}
 
 export async function verifyInlineCommandBuilds(cells, comparisonPlan, candidateTree) {
   for (const cell of cells) {
@@ -26,6 +64,9 @@ export async function verifyInlineCommandBuilds(cells, comparisonPlan, candidate
       cwd: cell.cwd,
       encoding: "utf8",
     }).trim();
+    if (comparisonPlan.mode === "history-recovery") {
+      cell.seeder = await verifyInlineCommandSource(cell);
+    }
     assert.equal(cell.tree, comparisonPlan.cells.find((entry) => entry.label === cell.label).tree);
     if (cell.role === "candidate") {
       assert.equal(

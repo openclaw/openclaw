@@ -33,6 +33,8 @@ export function installInlineCommandRenderCounters() {
   let outputOnly;
   let recovery;
   let stopRecovery;
+  let recoveryObserver;
+  let recoveryFrame;
   const originals = new Map();
   const runOriginals = new Map();
   const counts = {
@@ -91,15 +93,11 @@ export function installInlineCommandRenderCounters() {
         throw new Error("Expected captured transcript owner");
       }
       await owner.awaitDomCommit();
-      await new Promise((resolve) => {
-        owner.transcript.renderSession(sessionKey, (session) =>
-          session.renderer.queueAfterCommit(resolve),
-        );
-      });
-      await owner.awaitDomCommit();
     },
     beginRecovery(sessionKey) {
       stopRecovery?.();
+      recoveryObserver?.disconnect();
+      cancelAnimationFrame(recoveryFrame);
       const owner = [...owners.values()].find((pane) => pane.state?.sessionKey === sessionKey);
       if (!owner || !owner.transcript.isPositionSettled) {
         throw new Error("Expected a settled retained transcript before recovery");
@@ -110,6 +108,10 @@ export function installInlineCommandRenderCounters() {
         changes: [],
         repeatedTrue: 0,
         repeatedFalse: 0,
+        releasedAt: null,
+        visibleAt: null,
+        readyAt: null,
+        response: null,
       };
       stopRecovery = owner.transcript.subscribe(() => {
         const settled = owner.transcript.isPositionSettled;
@@ -121,17 +123,82 @@ export function installInlineCommandRenderCounters() {
         }
       });
       recovery.readActual = () => owner.transcript.isPositionSettled;
+      recovery.readVisible = () =>
+        [...owner.element.querySelectorAll("openclaw-chat-tool-card")].some(
+          (card) =>
+            card.querySelector('.chat-tool-row--running[aria-expanded="true"]') &&
+            [...card.querySelectorAll(".chat-tool-term__out code")].some(
+              (output) =>
+                output.textContent.includes("output-000511:") &&
+                output.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+            ),
+        );
+      recovery.element = owner.element;
+    },
+    releaseRecovery(response, release) {
+      if (
+        !recovery ||
+        response?.method !== "chat.history" ||
+        response.ok !== true ||
+        response.hasFinalMarker !== true ||
+        typeof release !== "function"
+      ) {
+        throw new Error("Expected a successful held history response with final stdout");
+      }
+      recovery.response = {
+        method: response.method,
+        ok: true,
+        hasFinalMarker: true,
+        receivedAt: response.receivedAt,
+      };
+      recovery.visibleBeforeRelease = recovery.readVisible();
+      const sample = () => {
+        if (!recovery || recovery.releasedAt === null) {
+          return;
+        }
+        const at = performance.now();
+        if (recovery.readyAt === null && recovery.readActual()) {
+          recovery.readyAt = at;
+        }
+        if (recovery.visibleAt === null && recovery.readVisible()) {
+          recovery.visibleAt = at;
+        }
+      };
+      const frame = () => {
+        sample();
+        if (recovery && (recovery.readyAt === null || recovery.visibleAt === null)) {
+          recoveryFrame = requestAnimationFrame(frame);
+        }
+      };
+      recoveryObserver = new MutationObserver(sample);
+      recoveryObserver.observe(recovery.element, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+      recovery.releasedAt = performance.now();
+      release();
+      queueMicrotask(sample);
+      recoveryFrame = requestAnimationFrame(frame);
+      return recovery.releasedAt;
     },
     recovery() {
       if (!recovery) {
         return null;
       }
-      const { readActual, ...receipt } = recovery;
+      const { readActual, readVisible, element, ...receipt } = recovery;
+      void readVisible;
+      void element;
       return { ...receipt, actual: readActual() };
     },
     finishRecovery() {
       const receipt = this.recovery();
       stopRecovery?.();
+      recoveryObserver?.disconnect();
+      cancelAnimationFrame(recoveryFrame);
+      recoveryObserver = undefined;
+      recoveryFrame = undefined;
       stopRecovery = undefined;
       recovery = undefined;
       return receipt && { ...receipt, endAt: performance.now() };

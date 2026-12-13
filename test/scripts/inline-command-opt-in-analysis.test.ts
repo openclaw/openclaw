@@ -1,9 +1,151 @@
 import assert from "node:assert/strict";
-import { describe, expect, it } from "vitest";
-import { summarizeHistoryRecovery } from "../../scripts/perf/inline-command-history-recovery.mjs";
+import { execFileSync } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { verifyInlineCommandSource } from "../../scripts/perf/inline-command-build-verification.mjs";
+import {
+  captureInlineCommandScreenshot,
+  historyRecoveryMeasurement,
+  inlineCommandFailureDetails,
+  readRecoveryTranscript,
+  summarizeHistoryRecovery,
+} from "../../scripts/perf/inline-command-history-recovery.mjs";
 import { comparisonPlanCells } from "../../scripts/perf/inline-command-opt-in-analysis.mjs";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.ts";
 
 describe("inline command benchmark facts", () => {
+  it("exports only shareable provenance and suppresses private-input captures", async () => {
+    const dir = useAutoCleanupTempDirTracker(onTestFinished).make("inline-provenance-");
+    const filename = path.join(dir, "input.json");
+    await writeFile(
+      filename,
+      JSON.stringify({
+        provenance: {
+          source: "sessions_history",
+          sessionKey: "private-session",
+          sanitization: "private-note",
+          unknown: "private-extra",
+          pages: [{ returned: 1, bytes: 9, truncated: true, private: "private-page" }],
+        },
+        messages: [{ message: { role: "assistant", content: "private-body" } }],
+      }),
+    );
+    const { receipt } = await readRecoveryTranscript(filename);
+    expect(receipt).toEqual({
+      source: "sessions_history",
+      pages: [
+        { returned: 1, bytes: 9, truncated: true, contentTruncated: false, contentRedacted: false },
+      ],
+      messages: 1,
+      bytes: expect.any(Number),
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    });
+    const screenshot = vi.fn(async () => {});
+    for (const name of ["running", "quiet-recovery", "failure"]) {
+      await captureInlineCommandScreenshot({ screenshot }, { path: name }, true);
+    }
+    expect(screenshot).not.toHaveBeenCalled();
+    await captureInlineCommandScreenshot({ screenshot }, { path: "public" }, false);
+    expect(screenshot).toHaveBeenCalledExactlyOnceWith({ path: "public" });
+    const runner = await readFile(
+      new URL("../../scripts/perf/inline-command-gateway-measure.mjs", import.meta.url),
+      "utf8",
+    );
+    expect(runner).not.toMatch(/\.screenshot\s*\(/u);
+    const details = inlineCommandFailureDetails(true, {
+      message: "private-error",
+      errors: ["private-page"],
+      providerErrors: ["private-provider"],
+      prewarmOperations: [{ status: "complete", secret: "private-operation" }],
+      unknown: "private-extra",
+    });
+    expect(details).toEqual({
+      message: "Private-input benchmark failed; content-bearing diagnostics withheld",
+      pageErrorCount: 1,
+      providerErrorCount: 1,
+      completedOperations: 1,
+    });
+  });
+  it("admits only the clean pinned source and installed dependency document for seeding", async () => {
+    const cwd = useAutoCleanupTempDirTracker(onTestFinished).make("inline-seeder-");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    const dependencies = "lockfileVersion: '9.0'\nimporters: {}\n";
+    await writeFile(path.join(cwd, ".gitignore"), "node_modules/\ndist/\n");
+    await writeFile(
+      path.join(cwd, "pnpm-lock.yaml"),
+      `---\nlockfileVersion: '9.0'\n\n---\n${dependencies}`,
+    );
+    await writeFile(path.join(cwd, "seed.ts"), "export {};\n");
+    git("init", "-q");
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    const cell = { cwd, source: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
+    await mkdir(path.join(cwd, "node_modules/.pnpm"), { recursive: true });
+    await mkdir(path.join(cwd, "dist/plugin-sdk"), { recursive: true });
+    await writeFile(path.join(cwd, "node_modules/.pnpm/lock.yaml"), dependencies);
+    await writeFile(
+      path.join(cwd, "dist/build-info.json"),
+      JSON.stringify({ commit: cell.source }),
+    );
+    await writeFile(
+      path.join(cwd, "dist/plugin-sdk/session-transcript-runtime.js"),
+      "export {};\n",
+    );
+    await expect(verifyInlineCommandSource(cell)).resolves.toMatchObject({
+      dependencyLockSha256: expect.any(String),
+      transcriptRuntimeSha256: expect.any(String),
+    });
+    await writeFile(path.join(cwd, "seed.ts"), "export const changed = true;\n");
+    await expect(verifyInlineCommandSource(cell)).rejects.toThrow("clean pinned checkout");
+    git("restore", "seed.ts");
+    await writeFile(
+      path.join(cwd, "node_modules/.pnpm/lock.yaml"),
+      dependencies + "packages: {}\n",
+    );
+    await expect(verifyInlineCommandSource(cell)).rejects.toThrow("installed dependencies differ");
+  });
+  it("accepts only real successful history and browser-visible output endpoints", () => {
+    const receipt = {
+      response: { method: "chat.history", ok: true, hasFinalMarker: true },
+      releasedAt: 100,
+      visibleAt: 103,
+      readyAt: 107,
+      endAt: 900,
+      actual: true,
+      published: true,
+      changes: [{ at: 108, settled: true }],
+    };
+    expect(historyRecoveryMeasurement(receipt, true)).toEqual({
+      visibleMs: 3,
+      readyMs: 7,
+      publishedMs: 8,
+    });
+    for (const invalid of [
+      { ...receipt, response: { ...receipt.response, ok: false } },
+      { ...receipt, response: { ...receipt.response, hasFinalMarker: false } },
+      { ...receipt, visibleAt: null },
+      { ...receipt, readyAt: 99 },
+    ]) {
+      expect(() => historyRecoveryMeasurement(invalid, true)).toThrow();
+    }
+    expect(
+      historyRecoveryMeasurement({ ...receipt, published: false, changes: [] }, false).publishedMs,
+    ).toBeNull();
+  });
   it("keeps missing readiness publications out of latency samples", () => {
     const metrics = {
       ScriptDuration: 0,
