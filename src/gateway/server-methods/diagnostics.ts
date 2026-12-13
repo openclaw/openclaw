@@ -39,8 +39,6 @@ function profileHandler<P>(
     );
     const hasAuthority = () => !client?.invalidated && (hasCurrentClientAuthority?.() ?? true);
     const outcome = await capture(params, { signal: lifetime, hasAuthority });
-    // A retired connection must not receive the completed profile. The owner has
-    // already stopped/disconnected before this handler resolves during shutdown.
     if (lifetime.aborted || !hasAuthority()) {
       return;
     }
@@ -114,8 +112,6 @@ export const diagnosticsHandlers: GatewayRequestHandlers = {
   },
   "diagnostics.stability": async ({ params, respond }) => {
     try {
-      // Normalization owns parameter bounds so malformed diagnostic requests
-      // return a client error instead of leaking logging internals.
       const query = normalizeDiagnosticStabilityQuery(params);
       respond(true, getDiagnosticStabilitySnapshot(query), undefined);
     } catch (err) {

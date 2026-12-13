@@ -135,7 +135,6 @@ it.each(["checkout", "linked", "bare"] as const)(
       kind === "checkout" ? "upstream" : "alternate",
     );
     await git(serving, "config", "--worktree", "branch.serving-attached.merge", "refs/heads/main");
-    // Refresh a moved annotated tag privately; the installed tag stays unchanged.
     await git(source, "tag", "-f", "-a", "v2026.9.1", sha, "-m", "corrected release");
     vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
     const checkUpdateStatus = updateCheck.checkUpdateStatus;

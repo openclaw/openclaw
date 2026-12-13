@@ -126,7 +126,6 @@ it.each(["stop", "revoke"])("revokes retained ingress authority on %s", async (a
   expect(await readUi(ingress)).toBe("synthetic Control UI");
   if (action === "stop") {
     await new RetiringCaller().stop(service);
-    // Collect before error matchers materialize the abort reason's stack.
     await expectCollected(...references);
   } else {
     revokePluginRecord(registry, record);

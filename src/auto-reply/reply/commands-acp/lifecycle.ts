@@ -11,7 +11,11 @@ import {
   resolveAcpDispatchPolicyMessage,
 } from "../../../acp/policy.js";
 import { resolveSessionStorePathForAcp } from "../../../acp/runtime/session-meta.js";
-import { closeAdmittedRunDelegatedAuthority } from "../../../agents/admitted-run-context.js";
+import { createAcpTurnApprovals } from "../../../acp/turn-approvals.js";
+import {
+  closeAdmittedRunDelegatedAuthority,
+  getAdmittedRunDelegatedAuthority,
+} from "../../../agents/admitted-run-context.js";
 import { listAgentIds } from "../../../agents/agent-roster.js";
 import { resolveSpawnedWorkspaceInheritance } from "../../../agents/spawned-context.js";
 import { resolveAcpSpawnRuntimePolicyError } from "../../../agents/subagents/spawn/acp-spawn-policy.js";
@@ -64,15 +68,12 @@ async function persistSpawnedSessionLabel(params: {
   }
 
   const now = Date.now();
-  // Cross-agent ACP keys belong to the target agent's store, which can differ
-  // from the requester's store during spawn.
   const { storePath, agentId } = resolveSessionStorePathForAcp({
     cfg: params.commandParams.cfg,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
   });
 
-  // Only the requester store has an in-memory snapshot to keep coherent.
   if (params.commandParams.sessionStore && params.commandParams.storePath === storePath) {
     const existing = params.commandParams.sessionStore[params.sessionKey];
     if (existing) {
@@ -125,8 +126,6 @@ export async function handleAcpSpawnAction(
   }
 
   const acpManager = getAcpSessionManager();
-  // Raw harness ids select a backend, not a new OpenClaw owner. Keep configured
-  // targets in their existing namespace; otherwise mirror sessions_spawn ownership.
   const ownerAgentId = listAgentIds(params.cfg).includes(spawn.agentId)
     ? spawn.agentId
     : params.agentId;
@@ -279,10 +278,6 @@ async function withResolvedAcpSessionTarget(params: {
   });
 }
 
-/**
- * Stops the target's controller turns with source `client-session`. When Stop finds no
- * turn or waiting input, it sends ACP cancel to a backend that may still be running.
- */
 export async function handleAcpCancelAction(
   params: HandleCommandsParams,
   restTokens: string[],
@@ -384,9 +379,24 @@ export async function handleAcpSteerAction(
             evidence: readChannelContextAdmissionEvidence(params.rootCtx ?? params.ctx),
             gatewayLocalUserIngress: getGatewayLocalUserIngress(params.rootCtx ?? params.ctx),
           }).admit("acp");
+          const ctx = params.rootCtx ?? params.ctx;
+          const approvals = createAcpTurnApprovals({
+            admittedRunContext,
+            agentId,
+            sessionKey,
+            turnSource: {
+              channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
+              to: ctx.OriginatingTo ?? ctx.To,
+              accountId: normalizeOptionalString(ctx.AccountId),
+              threadId: ctx.MessageThreadId,
+            },
+            isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
+            chatGrants: parsed.value.sessionToken === undefined,
+          });
           try {
             await steeringManager.runTurn({
               admittedRunContext,
+              approvals,
               cfg: params.cfg,
               sessionKey,
               agentId,

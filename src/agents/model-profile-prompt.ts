@@ -33,7 +33,6 @@ function inlinePromptText(
   return source.text;
 }
 
-/** Render canonical values with their origins; null still has an authoritative origin. */
 export function prepareModelProfilePrompt(
   resolved: AgentProfileV2Resolved,
 ): PreparedModelProfilePrompt {
@@ -68,7 +67,6 @@ export function prepareModelProfilePrompt(
   });
 }
 
-/** The existing personality switch controls only the shared default, never authored text. */
 export function resolveModelProfilePrompt(
   prompt: PreparedModelProfilePrompt | undefined,
   config: OpenClawConfig | undefined,

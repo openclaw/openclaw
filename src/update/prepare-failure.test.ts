@@ -377,7 +377,6 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
     },
   );
   const acquireLock = updateStore.acquireUpdateLock;
-  // Expire the advisory lock budget without changing worker admission clocks.
   vi.spyOn(updateStore, "acquireUpdateLock").mockImplementationOnce((input, prefix) =>
     acquireLock({ ...input, deadlineMs: 0 }, prefix),
   );
@@ -551,7 +550,6 @@ it.each([
     const state = openOpenClawStateDatabase({ env: process.env });
     const foreign = await createUpdateRunAsync({ trigger: "cli" });
     const run = await createUpdateRunAsync({ trigger: "cli" });
-    // A refused update must keep the prepared release it would otherwise supersede.
     const pending = await createTrialPending({
       runId: foreign.runId,
       target: "releases/prepared/openclaw",
@@ -641,7 +639,6 @@ it.each([
       path.join(runningRoot, "package.json"),
       JSON.stringify({ name: "openclaw", version: VERSION }),
     );
-    // Simulated package policy keeps the real host namespace and SQLite VFS.
     const namespace = gatewayLockPayload.readGatewayLockProcessNamespace();
     vi.spyOn(gatewayLockPayload, "readGatewayLockProcessNamespace").mockReturnValue(namespace);
     vi.spyOn(nodeSqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>

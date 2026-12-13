@@ -43,7 +43,6 @@ async function existingAncestor(file: string): Promise<string> {
   }
 }
 
-/** Check the install command before resolving a target that may itself require npm. */
 export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
   const command = [npm, "--version"];
   let detail: string;
@@ -69,7 +68,6 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
 export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
-  /** On the first package-to-Git switch, local edits belong to the source checkout. */
   checkoutToCheck?: string;
   prefix: string;
   node?: string;
@@ -97,7 +95,6 @@ export async function preflight(params: {
       );
     }
     if (process.platform === "linux") {
-      // Only a positive pin refuses: a missing manager or opaque launcher is not evidence.
       reason = "service-pins-release";
       const location = await readSystemdServiceCommandLocation(env).catch(
         ignoreNonCleanupCommandError,
@@ -134,7 +131,6 @@ export async function preflight(params: {
       }
     }
     if (params.target.kind === "git") {
-      // The release builds from the commit; local edits would silently stop running.
       reason = "dirty";
       const checkout = params.checkoutToCheck ?? params.runningRoot;
       const status = await runCommandWithTimeout(gitCleanCheckArgs(checkout), {
@@ -260,9 +256,7 @@ export async function preflight(params: {
           }
         }
         return refuse("prefix-not-writable", message);
-      } catch {
-        // Preserve the original permission failure if ownership cannot be inspected.
-      }
+      } catch {}
     }
     return refuse(reason, formatErrorMessage(error));
   }

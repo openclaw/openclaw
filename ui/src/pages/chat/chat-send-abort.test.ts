@@ -37,7 +37,7 @@ it.each([
     ...(action === "read-only" ? readOnly : {}),
   });
   await (action === "toolbar"
-    ? handleAbortChat(host, { preserveDraft: true })
+    ? handleAbortChat(host, { preserveDraft: true, scope: "session" })
     : handleSendChat(host));
   if (action === "read-only") {
     expect(host.request).not.toHaveBeenCalled();
@@ -52,14 +52,8 @@ it.each([
       conversation: { sessionKey: "agent:main" },
     });
     expect(host.request).not.toHaveBeenCalled();
-  } else if (action === "typed") {
-    expect(host.request).toHaveBeenCalledWith("sessions.abort", sessionAbort);
-    expect(host.request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
   } else {
-    expect(host.request).toHaveBeenCalledWith("chat.abort", {
-      ...abortTarget,
-      userInitiated: true,
-    });
+    expect(host.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", sessionAbort);
   }
   expect(host.chatMessage).toBe(action === "toolbar" || action === "read-only" ? message : "");
   expect(host.chatRunId).toBe("run-main");

@@ -71,7 +71,6 @@ type PreflightCandidateResult =
         | "node-runtime-incompatible"
         | "stopped"
         | "replay-timeout";
-      /** Paths Git left unmerged when replaying local commits onto this candidate. */
       replayConflictPaths?: string[];
     };
 
@@ -125,7 +124,6 @@ async function testPreflightCandidate(
     return { status: "failed" };
   }
   const candidateSha = candidateHead.stdout.trim();
-  // A local rebase can change package metadata from the fetched base revision.
   await params.beforeCandidate(candidateSha);
   await params.referenceSource?.copyBuildInputs(params.worktreeDir);
   if (
@@ -214,7 +212,6 @@ async function testPreflightCandidate(
       params.runCommand,
       params.timeoutMs,
     );
-    // This checkout, including any local replay, owns the build identity, not the invoking CLI.
     candidateCommand.env.GIT_COMMIT = candidateSha;
     const scriptArgs = (script: string) =>
       manager.manager === "pnpm" ? ["pnpm", script] : [manager.manager, "run", script];
@@ -268,7 +265,6 @@ async function testPreflightCandidate(
     }
     await candidateCommand.restoreWorkspace?.();
     params.steps.push(...((await params.validateCandidate(params.worktreeDir)) ?? []));
-    // Verify repairs preserve the selected source before publishing the release.
     const { result: cleanCheck } = await runGitCleanCheckStep(
       params.step(
         "preflight-update-clean-check",
@@ -313,9 +309,7 @@ export async function runGitCandidatePreflight(params: {
   };
   beforeRuntimeVerified: boolean;
   sourceRuntimePrepared?: boolean;
-  /** Immutable releases must build exactly the candidate's recorded dependency graph. */
   frozenLockfile?: boolean;
-  /** Build in this release worktree, under `prefix`, instead of a temporary one. */
   release?: { prefix: string; worktreeDir: string };
   validateCandidate: UpdateRunnerOptions["validateCandidate"];
   prepareCandidate?: (root: string, cleanupRoot: string) => Promise<void>;
@@ -427,7 +421,6 @@ export async function runGitCandidatePreflight(params: {
     if (!source || (source.remote !== "." && !params.refreshedRemotes.includes(source.remote))) {
       return { status: "skipped", reason: "no-upstream" };
     }
-    // Keep the cache ref identity separate from the fetched source revision.
     const upstreamRef = await resolveGitUpdateTrackingRef(readGit, DEV_BRANCH, {
       remote: source.remote,
       mergeRef: source.mergeRef,
@@ -451,8 +444,6 @@ export async function runGitCandidatePreflight(params: {
     candidates = window;
   }
 
-  // Reference builds must consume operator inputs even when their Git HEAD is current.
-  // Source identity alone cannot prove the installed build is complete.
   const canSkipActivation = !params.referenceSource && params.beforeRuntimeVerified;
   let rebaseFrom = params.referenceSource
     ? params.referenceSource.branch === DEV_BRANCH
@@ -492,7 +483,6 @@ export async function runGitCandidatePreflight(params: {
         return result;
       },
     );
-    // A local branch already contained in the fetched tip has no operator change to hand back.
     if (!cursor && params.release && relation.stdoutTail?.trim() === rebaseFrom) {
       rebaseFrom = undefined;
     }
@@ -505,7 +495,6 @@ export async function runGitCandidatePreflight(params: {
     if (params.referenceSource || (canSkipActivation && sha === params.beforeSha)) {
       return true;
     }
-    // A local rebase can change the manifest; its final runtime check owns that result.
     if (
       rebaseFrom &&
       (
@@ -548,8 +537,6 @@ export async function runGitCandidatePreflight(params: {
     return { status: "skipped", reason: "already-current" };
   }
 
-  // Worktree checkout can execute filters, and subsequent checks run target code.
-  // Admit its metadata before either operation, then admit each distinct fallback.
   const admit = (revision: string, raw: string) =>
     params.beforeCandidate(
       revision,
@@ -571,7 +558,6 @@ export async function runGitCandidatePreflight(params: {
     params.release?.worktreeDir ?? path.join(preflightRoot, PREFLIGHT_WORKTREE_DIRNAME);
   let tested: PreflightCandidateResult | undefined;
   let replayConflict: { sha: string; paths: string[] } | undefined;
-  // Stays true only while every candidate was rejected by a local replay conflict.
   let onlyReplayConflicts = true;
   let cleanupUncertain = false;
   try {
@@ -596,7 +582,6 @@ export async function runGitCandidatePreflight(params: {
         replayConflict &&
         (await hasSameReplayConflictObjects({ ...params, worktreeDir }, replayConflict, sha))
       ) {
-        // Replaying here would stop on the same conflict; keep walking back.
         continue;
       }
       if (sha !== preflightBaseSha) {
@@ -612,7 +597,6 @@ export async function runGitCandidatePreflight(params: {
           worktreeDir,
           preflightRoot,
           sha,
-          // A historical handback can already name the first post-replay commit.
           rebaseFrom: cursor && sha === devTargetRef && sha !== cursor.at ? undefined : rebaseFrom,
           beforeCandidate: (revision) => admit(revision, sha),
           runLint: !params.targetRevision && shouldRunDevPreflightLint(),
@@ -624,7 +608,6 @@ export async function runGitCandidatePreflight(params: {
         break;
       }
       if (candidate.status === "replay-timeout") {
-        // Retry only this candidate clean, then keep the original walk-back order.
         rebaseFrom = undefined;
         candidate = await testCandidate();
       }
@@ -633,13 +616,10 @@ export async function runGitCandidatePreflight(params: {
       } else {
         onlyReplayConflicts = false;
       }
-      // Node requirements and package managers can differ across older revisions.
       if (candidate.status === "ok" || candidate.status === "insufficient-space") {
         tested = candidate;
         break;
       }
-      // Preserve build failures over manager failures, and manager failures over
-      // runtime-only rejection when a compatible candidate was attempted.
       const runtimeMismatch = candidate.status === "node-runtime-incompatible";
       if (tested?.status !== "failed" && (!runtimeMismatch || !tested)) {
         tested = candidate;
@@ -663,7 +643,6 @@ export async function runGitCandidatePreflight(params: {
           });
           return false;
         });
-      // Failed candidates still need their private Git repository until cleanup settles.
       if (!params.retainCleanup?.(cleanup)) {
         await cleanup();
       }

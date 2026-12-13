@@ -47,7 +47,6 @@ export type ChatModelPickerParams = {
   disabled: boolean;
   disabledReason?: string;
   modelCatalogState?: ModelCatalogState;
-  /** Lets a lazy route wrap catalog status without adding its read to Chat boot. */
   renderModelCatalogStatus?: (render: () => SolidElement) => SolidElement;
   modelSelectionLocked: boolean;
   selectionScopeDescription?: string;
@@ -56,7 +55,6 @@ export type ChatModelPickerParams = {
   targetGroups?: readonly ChatModelPickerTargetGroup[];
   selectedModelValue: string;
   selectedAgentRuntime?: string;
-  /** Pin recorded on the session row; only then does an unavailable Default row reset. */
   sessionModelPinned: boolean;
   sessionKey: string;
   triggerModelLabel: string;
@@ -84,7 +82,6 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
         params.modelCatalogState.hasSnapshot &&
         !params.modelCatalogState.pendingProviders?.length &&
         params.modelOptions.length === 0 &&
-        // Automatic selection exists even before the first account is configured.
         (!params.accountSection ||
           params.accountSection.viewProps(0).selectionKind === "automatic") &&
         !params.targetGroups?.length &&
@@ -109,7 +106,6 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
 
 function ModelPickerPopover(params: ChatModelPickerParams) {
   const search = createChatModelSearch();
-  // Retain the panel after first use so expanded model lists survive dismissal.
   const [choicesMounted, mountChoices] = createSignal(false);
   const pickerOverlay = createChatPickerOverlay((target) => {
     search.setOpen(target.open);
@@ -173,7 +169,6 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       ? params.triggerBrandedLabel
       : undefined;
   };
-  // Beside the maker's mark the chip drops the family word; the accessible name keeps it.
   const visibleTriggerLabel = () => {
     const label = brandedLabel() ?? triggerLabel();
     const model = triggerModel();

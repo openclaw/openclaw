@@ -1,5 +1,3 @@
-// Real CLI scope selection, Gateway handlers, and token storage with in-process transport.
-// Authentication mode is supplied by the fixture; device scope grants use the real verifier.
 import { createServer } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
@@ -384,7 +382,6 @@ it.each(["live", "offline", "uncertain"] as const)(
       scopes: ["operator.read"],
     });
     const requestId = pending.request.requestId;
-    // Discovery is the external-process seam; admission and SQLite writes are real.
     transport.activeOwner.mockResolvedValue(
       mode === "live"
         ? {

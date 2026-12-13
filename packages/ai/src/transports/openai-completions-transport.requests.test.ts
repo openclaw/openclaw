@@ -34,7 +34,6 @@ describe("openai completions transport requests", () => {
       { label: "array", args: ["MEMORY.md"], error: malformedArguments },
       { label: "null", args: null, error: malformedArguments },
       { label: "boolean", args: true, error: malformedArguments },
-      // {"path":""} takes 11 bytes; each é takes two UTF-8 bytes.
       {
         label: "object at byte limit",
         args: { path: "é".repeat(127_994) + "a" },

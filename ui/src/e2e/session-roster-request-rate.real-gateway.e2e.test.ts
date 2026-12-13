@@ -129,7 +129,6 @@ suite.define(() => {
         ["main", key],
         ["research", otherKey],
       ] as const) {
-        // Missing parents prevent snapshot certification and force authoritative reads.
         await emitter.request("sessions.create", { agentId, key: `agent:${agentId}:main` });
         await emitter.request("sessions.create", {
           agentId,
@@ -173,7 +172,6 @@ suite.define(() => {
         const sidebar = page.locator("openclaw-app-sidebar");
         const selected = sidebar.locator(`[data-session-key="${key}"]`);
         await roster.getByText("Initial rate proof", { exact: true }).first().waitFor();
-        // Rows can render before the All owners startup read finishes.
         const readStatus = (request: (typeof lists)[number] | undefined) => ({
           present: request !== undefined,
           acknowledged: request !== undefined && responses.has(request.id),
@@ -194,7 +192,6 @@ suite.define(() => {
             allOwners: { present: true, acknowledged: true },
           });
         await chooseSidebarOwner(page, "owner:" + viewerId);
-        // New chats have no Home parent, so the owner read is the only sidebar read.
         await expect
           .poll(() =>
             readStatus(
@@ -215,7 +212,6 @@ suite.define(() => {
           labels.add(label);
         });
         await evaluateControlUiContext(page, (context) => {
-          // Register after app consumers so receipt also proves their debounce was armed.
           context.gateway.subscribeEvents((event) => {
             const payload = event.payload as { session?: { label?: string } } | undefined;
             if (event.event === "sessions.changed" && typeof payload?.session?.label === "string") {
@@ -229,7 +225,6 @@ suite.define(() => {
           Math.random = () => 0;
         });
         const eventRenderMs = 20;
-        // Await real delivery, not patch's ACK; only the browser clock is virtual.
         const patch = async (sessionKey: string, label: string) => {
           await emitter.request("sessions.patch", { key: sessionKey, label });
           await expect.poll(() => labels.has(label)).toBe(true);
@@ -255,7 +250,6 @@ suite.define(() => {
         expect(lists).toEqual(before);
         await roster.getByText("Trailing rate update 2", { exact: true }).waitFor();
         await expect.poll(() => selected.textContent()).toContain("Trailing rate update 2");
-        // Counts belong to Online; opening it must still fetch them on demand.
         await page.clock.resume();
         await sidebar.locator('[data-navigation-view="online"]').click();
         await expect
@@ -266,7 +260,6 @@ suite.define(() => {
           )
           .toBe(true);
         await expect.poll(() => lists.every((request) => responses.has(request.id))).toBe(true);
-        // People opens Activity; going back returns to this page beside the Sessions list.
         await page.goBack();
         await selected.waitFor();
         await expect.poll(() => lists.every((request) => responses.has(request.id))).toBe(true);
@@ -274,10 +267,8 @@ suite.define(() => {
         const beforeOther = lists.length;
         await patch(otherKey, "Unrelated rate update");
         await page.clock.runFor(15_000);
-        // A changed row in another agent cannot invalidate this page's window.
         const afterOther = lists.slice(beforeOther);
         expect(afterOther).toEqual([]);
-        // A relevant successor proves the quiet interval did not retire the subscription.
         await patch(key, "Relevant after unrelated");
         await page.clock.runFor(5_000);
         expect(lists.slice(beforeOther)).toEqual([]);

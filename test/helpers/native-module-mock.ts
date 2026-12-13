@@ -3,7 +3,6 @@ import { mock } from "node:test";
 
 const require = createRequire(import.meta.url);
 
-/** Install fixture exports for the lifetime of an isolated native child or worker. */
 export function mockNativeModuleExports(
   specifier: string | URL,
   namedExports: Record<string, unknown>,

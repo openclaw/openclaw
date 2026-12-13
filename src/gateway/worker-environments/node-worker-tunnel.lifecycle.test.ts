@@ -346,7 +346,6 @@ describe("node worker tunnel lifetime", () => {
       if (request.command === CANCEL_LAUNCH && ++cancellationCount === records.length) {
         cancellationsEntered.resolve();
       }
-      // The remote owner never acknowledges cancellation or environment stop.
       await remoteRelease.promise;
       return nullReply;
     });
@@ -603,7 +602,6 @@ describe("node worker tunnel lifetime", () => {
     const manager = createManager();
     const handle = await manager.start({ ...startRequest(), executionMode: "remote-exec" });
     await expect(launchTurn(handle)).rejects.toThrow("remote-exec");
-    // Later durable changes cannot widen the retiring handle's process ownership.
     record.profileSnapshot = { ...record.profileSnapshot, executionMode: "worker-turn" };
     await handle.stop();
     expect(invoke).not.toHaveBeenCalled();
@@ -810,8 +808,6 @@ describe("attached app process lifetime", () => {
       }
     });
     const manager = createManager();
-    // This command belongs to a previous Gateway connection, so the new tunnel
-    // cannot cancel it through a locally retained invocation AbortSignal.
     const foreground = workspace.exec({
       ...identity,
       nativeProcessOwner: true,

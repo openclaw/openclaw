@@ -60,8 +60,8 @@ describe("Slack captionless audio preflight", () => {
     transcribeFirstAudioMock.mockResolvedValue("Bill please review this");
     const cfg = {};
     const media = [
-      { path: "/tmp/image.png", contentType: "image/png", placeholder: "[image]" },
-      { path: "/tmp/voice.mp4", contentType: "audio/mp4", placeholder: "[voice]" },
+      { path: "/tmp/image.png", size: 1, contentType: "image/png", placeholder: "[image]" },
+      { path: "/tmp/voice.mp4", size: 1, contentType: "audio/mp4", placeholder: "[voice]" },
     ];
 
     const result = await resolveSlackPreflightAudioTranscript({
@@ -92,7 +92,7 @@ describe("Slack captionless audio preflight", () => {
       const audioPath = path.join(root, "voice.mp4");
       await fs.writeFile(audioPath, "voice");
       await discardSlackPreflightMedia([
-        { path: audioPath, contentType: "audio/mp4", placeholder: "[voice]" },
+        { path: audioPath, size: 5, contentType: "audio/mp4", placeholder: "[voice]" },
       ]);
       await expect(fs.stat(audioPath)).rejects.toMatchObject({ code: "ENOENT" });
     }));

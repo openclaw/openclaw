@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Checks CLI bootstrap chunks for forbidden eager imports and size regressions.
 import fs from "node:fs";
 import module from "node:module";
 import path from "node:path";
@@ -26,9 +25,7 @@ const NATIVE_HOOK_RELAY_FORBIDDEN_STATIC_MARKERS = [
   "requestDeferredPluginToolApproval",
   "runBeforeToolCallHook",
 ];
-// fs-safe must retain its package scope for optional native-platform loading.
 const NATIVE_HOOK_RELAY_ALLOWED_EXTERNAL_IMPORTS = ["kysely", "@openclaw/fs-safe"];
-// These import-safe subpaths retain proc-safe's package-scoped, lazy native loader.
 const NATIVE_HOOK_RELAY_ALLOWED_EXTERNAL_SUBPATHS = new Set([
   "@openclaw/proc-safe/errors",
   "@openclaw/proc-safe/identity",
@@ -98,9 +95,6 @@ function resolveRelativeImport(importer: string, specifier: string, fsImpl: type
   });
 }
 
-/**
- * Lists static import/export specifiers from a JavaScript source string.
- */
 function listStaticImportSpecifiers(source: string) {
   return [...source.matchAll(STATIC_IMPORT_RE)].map((match) => match.groups?.specifier ?? "");
 }
@@ -161,7 +155,6 @@ function listRuntimeImportSpecifiers(source: string): string[] {
         continue;
       }
       const node = value as AcornNode & Record<string, unknown>;
-      // These leaves cannot contain imports; avoid allocating property lists for them.
       if (
         node.type === "Identifier" ||
         node.type === "Literal" ||
@@ -189,7 +182,6 @@ function listRuntimeImportSpecifiers(source: string): string[] {
           }
         }
       }
-      // Large worker bundles contain millions of nodes; avoid a pair allocation per property.
       for (const key of Object.keys(node)) {
         const child = node[key];
         if (key === "start" || key === "end" || key === "loc" || key === "range") {
@@ -270,14 +262,11 @@ function walkStaticImportGraph(
   return errors;
 }
 
-/** Collects isolation and static-graph budget errors for the native hook relay executable. */
 export function collectNativeHookRelayBundleErrors(params: CliBootstrapCheckParams = {}) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
   const entrypoint = params.nativeHookRelayEntrypoint ?? DEFAULT_NATIVE_HOOK_RELAY_ENTRYPOINT;
   const entrypointPath = path.resolve(rootDir, entrypoint);
-  // Release tooling also validates older packages whose supported relay is the general CLI.
-  // Current builds require this artifact; every present relay is checked in either mode.
   if (!params.requireNativeHookRelay && !fsImpl.existsSync(entrypointPath)) {
     return [];
   }
@@ -336,9 +325,6 @@ export function collectNativeHookRelayBundleErrors(params: CliBootstrapCheckPara
   );
 }
 
-/**
- * Collects forbidden external import errors for CLI bootstrap entrypoints.
- */
 export function collectCliBootstrapExternalImportErrors(params: CliBootstrapCheckParams = {}) {
   const rootDir = params.rootDir ?? process.cwd();
   const entrypoints = params.entrypoints ?? DEFAULT_ENTRYPOINTS;
@@ -378,9 +364,6 @@ function listJsFiles(dirPath: string, fsImpl: typeof fs = fs): string[] {
   return files;
 }
 
-/**
- * Collects gateway-run chunk budget errors from built CLI output.
- */
 export function collectGatewayRunChunkBudgetErrors(params: CliBootstrapCheckParams = {}) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
@@ -388,9 +371,6 @@ export function collectGatewayRunChunkBudgetErrors(params: CliBootstrapCheckPara
   const maxBytes = params.gatewayRunChunkMaxBytes ?? DEFAULT_GATEWAY_RUN_CHUNK_MAX_BYTES;
   let chunks: Array<{ filePath: string; source: string }> = [];
   if (params.legacyGatewayChunkDiscovery) {
-    // Current release tooling also qualifies frozen targets predating build-owned locators.
-    // Only that explicit caller may retain the historical full-tree discovery contract.
-
     for (const filePath of listJsFiles(distDir, fsImpl)) {
       let source;
       try {
@@ -428,9 +408,7 @@ export function collectGatewayRunChunkBudgetErrors(params: CliBootstrapCheckPara
     let size = Buffer.byteLength(source, "utf8");
     try {
       size = fsImpl.statSync(filePath).size;
-    } catch {
-      // Fall back to source byte length for in-memory test fixtures.
-    }
+    } catch {}
     if (size > maxBytes) {
       errors.push({
         file: relativePath,
@@ -467,7 +445,6 @@ export function collectGatewayRunChunkBudgetErrors(params: CliBootstrapCheckPara
   );
 }
 
-/** Collects closure and layout errors for the standalone worker deploy artifact. */
 export function collectWorkerDeployArtifactErrors(params: CliBootstrapCheckParams = {}) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
@@ -558,15 +535,11 @@ export function collectWorkerDeployArtifactErrors(params: CliBootstrapCheckParam
   return errors.toSorted((left, right) => left.localeCompare(right));
 }
 
-/**
- * Runs the CLI bootstrap import, chunk-budget, and worker deploy checks.
- */
 export function checkCliBootstrapExternalImports(params: CliBootstrapCheckParams = {}) {
   const findings = [
     ...collectCliBootstrapExternalImportErrors(params),
     ...collectGatewayRunChunkBudgetErrors(params),
     ...collectNativeHookRelayBundleErrors(params),
-    // A runtime-only build may skip the sealed bundle; an emitted one is always checked.
     ...(process.env.OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE === "0" &&
     !fs.existsSync(
       path.resolve(params.rootDir ?? process.cwd(), "dist/worker", WORKER_BUNDLE_ENTRY_PATH),

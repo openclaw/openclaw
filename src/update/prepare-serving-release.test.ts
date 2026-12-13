@@ -521,7 +521,6 @@ async function selectedRelease(versions = { serving: servingVersion, target: tar
     JSON.stringify({ commit: targetSha, buildId: "updater-build" }),
   );
   await switchLink(path.relative(prefix, serving));
-  // These belong to the repository owner, not the selected running release.
   await fs.appendFile(packagePath, "\n ");
   await fs.writeFile(path.join(fixture.checkout, "local-work.txt"), "uncommitted owner work\n");
   openOpenClawStateDatabase({ env: process.env });
@@ -1472,7 +1471,6 @@ it.each([
     if (publication === "published-before-error") {
       failTrialPublication(resolvePrefix(), "directory-sync");
     }
-    // This fixture runs the CLI without a registered service, regardless of the test host.
     const uninstalled = createMockGatewayService({ hasInstalledDefinition: async () => false });
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(uninstalled);
     vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(uninstalled);
@@ -1836,8 +1834,6 @@ describe("preparing the selected Git release", () => {
       await git(checkout, "config", "user.name", "Prepare Fixture");
       await git(checkout, "config", "user.email", "prepare@example.invalid");
       if (selection === "conflicting tip") {
-        // Upstream recorded the first local commit as merged but kept its own manifest.
-        // The tip and its first parent have identical blobs but replay different patches.
         const manifest = path.join(checkout, "package.json");
         const metadata = JSON.parse(await fs.readFile(manifest, "utf8"));
         await fs.writeFile(manifest, JSON.stringify({ ...metadata, engines: { node: ">=2" } }));
@@ -1876,7 +1872,6 @@ describe("preparing the selected Git release", () => {
         await git(checkout, "commit", "-m", "side customization");
         await git(checkout, "switch", "main");
         await git(checkout, "merge", "--no-ff", "--no-commit", "side");
-        // Neither parent contains the build customization introduced by this merge.
         await fs.appendFile(
           path.join(checkout, "build.cjs"),
           "fs.appendFileSync('dist/combined', fs.readFileSync('side.txt') + ' + merge only');",
@@ -1902,7 +1897,6 @@ describe("preparing the selected Git release", () => {
         });
       }
 
-      // An upstream-only build is not current if local main adds a patch.
       vi.stubEnv("GIT_COMMIT", selection === "pinned" ? base : upstream);
       vi.stubEnv("GIT_COMMITTER_DATE", "2026-11-29T01:00:00Z");
       openOpenClawStateDatabase({ env: process.env });
@@ -1922,7 +1916,6 @@ describe("preparing the selected Git release", () => {
       expect(await git(checkout, "show-ref", "--heads")).toBe(ownerRefs);
       expect(await git(checkout, "status", "--porcelain")).toBe("");
       if (selection === "pinned") {
-        // The exact target has the incompatible upstream engine, not the local override.
         expect(result).toMatchObject({ status: "failed", reason: "node-engine-mismatch" });
         expect((await getUpdateRunAsync(run.runId))?.target?.sha).toBe(upstream);
         expect(await readTrial()).toBeNull();
@@ -1962,7 +1955,6 @@ describe("preparing the selected Git release", () => {
         return;
       }
 
-      // A later replay can assign a different commit ID to the very same built tree.
       vi.stubEnv("GIT_COMMITTER_DATE", "2026-11-30T01:00:00Z");
       const trial = (await readTrial())!;
       await switchLink(trial.target);

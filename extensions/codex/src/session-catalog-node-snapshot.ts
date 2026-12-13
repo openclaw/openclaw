@@ -10,7 +10,6 @@ type NodePublication = {
   snapshot?: NodeSnapshot;
 };
 
-/** One query-compatible native page per node, owned by the registered catalog provider. */
 export class CodexCatalogNodeSnapshots {
   private config: OpenClawConfig | undefined;
   private readonly nodes = new Map<string, NodePublication>();
@@ -65,7 +64,6 @@ export function createNodeHostPublication(
 ) {
   let publishedSnapshot: NodeSnapshot | undefined;
   let publishedHost: CodexSessionCatalogHost | undefined;
-  // Late callbacks retain prepared adoption facts, never the request's entries or node inventory.
   const project = (host: CodexSessionCatalogHost): CodexSessionCatalogHost => ({
     ...host,
     sessions: host.sessions.map((session) => {
@@ -84,7 +82,6 @@ export function createNodeHostPublication(
     readPublished: () => publishedHost,
     publish: (host: CodexSessionCatalogHost) => {
       if (signal?.aborted) {
-        // Complete callers still own cancellation callbacks; never retain their failed result.
         return partial ? undefined : onHost?.(project(host));
       }
       publication.publish(host);
@@ -99,7 +96,6 @@ export function createNodeHostPublication(
       void completion.promise.catch(() => undefined);
       try {
         waitUntil?.(completion.promise);
-        // Keep replay atomic with the final array; a deferred older frame could overwrite it.
         completion.resolve(emit(snapshot.host));
         publishedSnapshot = snapshot;
       } catch (error) {

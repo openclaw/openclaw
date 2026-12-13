@@ -128,7 +128,6 @@ describe("sessions.files RPC handlers", () => {
         spawnedCwd: workspaceRoot,
         spawnedWorkspaceDir: workspaceRoot,
       });
-      // Each method validates a different request shape before the shared device gate.
       const request = {
         list: { path: "notes.txt" },
         get: { path: "notes.txt" },
@@ -733,7 +732,6 @@ describe("sessions.files preview formats", () => {
       missing: false,
     });
     expect(payload.file.hash).toBeUndefined();
-    // Older nodes omit file types and reject symlink stats.
     for (includeFileTypes of [true, false]) {
       const listed = await files.ok("list");
       expect(listed.browser.entries.map((entry: { name: string }) => entry.name)).toEqual([
@@ -952,7 +950,6 @@ describe("sessions.files touched-file folds", () => {
         "~/.openclaw-external.txt",
         pathToFileURL(outsidePath).href,
         `@${outsidePath}`,
-        // The read tool opens this from the attachment store; the workspace never has it.
         "media://inbound/photo---4f2c.png",
         "..cache/missing.txt",
         "missing.txt",

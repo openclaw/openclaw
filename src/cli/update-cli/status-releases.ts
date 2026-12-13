@@ -52,7 +52,6 @@ export async function readSelectedUpdateRelease() {
   return { release: captured.release, selection };
 }
 
-/** Read-only projection of resident and legacy package-release facts for update status. */
 export async function inspectUpdateReleaseStatus({
   root,
   config,
@@ -87,7 +86,6 @@ export async function inspectUpdateReleaseStatus({
     ? await inspect("package releases", () => listPackageReleases(root), [])
     : [];
 
-  // The selected state slot is independent of the package that invoked this command.
   const selectedRelease = (
     await (selectedReleasePromise ??
       inspect("resident release", readSelectedUpdateRelease, undefined))

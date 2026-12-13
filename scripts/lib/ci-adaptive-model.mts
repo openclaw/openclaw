@@ -43,7 +43,6 @@ const stem = (file: string) =>
     .replace(/\.[^.]+$/u, "")
     .replace(/\.(?:test|spec)$/u, "");
 
-// This model is data, never an imported module. Validate once before traversing it.
 function modelTree(value: unknown): { tree: Tree; used: Set<number> } {
   assert(value && typeof value === "object", "Missing model");
   const model = value as Record<string, unknown>;
@@ -92,7 +91,6 @@ function modelTree(value: unknown): { tree: Tree; used: Set<number> } {
   return { tree: visit(model.tree, 0), used };
 }
 
-/** Freeze raw experimental scores. This function never selects or reorders tests. */
 export function captureAdaptiveModelRanking(options: {
   current: Observations;
   baseline: Observations;
@@ -117,8 +115,6 @@ export function captureAdaptiveModelRanking(options: {
       history.set(id, entries);
     }
   }
-  // Deliberately exclude both current and prior outcomes/durations. These five
-  // features describe paths and observed membership, not direct-edge distance.
   const inputs: ModelInput[] = current.invocations.flatMap((invocation) =>
     invocation.files.map(({ file, project, pool }: FileIdentity) => {
       const entries = history.get(observationFileId({ file, project, pool }));
@@ -190,8 +186,6 @@ export function captureAdaptiveModelRanking(options: {
           );
         }
       }
-      // Only referenced features can affect the score. Dependency scans are
-      // especially costly for broad histories, even when the model ignores them.
       const features = [
         used.has(0) ? Number(changedFiles.some((file) => stem(file) === stem(input.file))) : 0,
         overlap,

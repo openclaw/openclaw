@@ -99,7 +99,6 @@ export async function authorizeExistingGatewayDevice(params: {
     return { ok: false, handoffBootstrapProfile };
   }
 
-  // The ingress grant owns scopes; this row only pins the signed device identity.
   if (pairingScopes.length > 0 && !state.remoteIngressPrincipal) {
     const scopesAllowed =
       pairedScopes.length > 0 &&
@@ -160,15 +159,10 @@ export async function authorizeExistingGatewayDevice(params: {
         ["operator"],
       )
     ) {
-      // The setup code is the owner-approved upgrade artifact. Reuse the
-      // same handoff after retrying or promoting an existing mobile pairing.
       handoffBootstrapProfile = retryBootstrapHandoffProfile;
     }
   }
 
-  // Metadata pinning is approval-bound. Reconnects can update access metadata
-  // and same-family mobile OS version labels, but real platform/device-family
-  // changes must stay on the approved pairing record.
   if (device) {
     context.pendingDeviceMetadata = {
       deviceId: device.id,

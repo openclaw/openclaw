@@ -1,5 +1,3 @@
-// The one publish step every release source shares: the serving release joins the resident
-// launcher, whose next start switches to the pending trial.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isReleaseLauncherPathEligible } from "../../release-launcher-forward.mjs";
@@ -12,20 +10,13 @@ import { matchesForwardingMarker } from "./forwarding-marker.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
 
-/**
- * Attaches the serving release to the resident launcher once: the slot selects it, and its
- * service definition and entry points start the launcher. Returns the trial's rollback target.
- */
 export async function attachLauncher(params: {
   prefix: string;
   runningRoot: string;
   /** Other admitted entry points that must keep reaching the serving installation. */
   forwardingRoots?: string[];
-  /** The slot's current selection, when one already serves. */
   selected?: string;
-  /** Git checkouts keep their service; package and app releases convert it once. */
   convertService?: boolean;
-  /** Executable the converted service runs; defaults to the one it runs now. */
   serviceRuntime?: string;
   env: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
@@ -58,10 +49,6 @@ export async function attachLauncher(params: {
   return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };
 }
 
-/**
- * Leaves the marker `release-launcher-forward.mjs` reads, so entry points written for the
- * running tree (service definitions, PATH shims) start the launcher. Never inside a release.
- */
 export async function markForwarding(runningRoot: string, launcher: string, prefix: string) {
   const marker = await resolveForwardingMarker(runningRoot, launcher, prefix);
   if (!marker) {

@@ -5,7 +5,6 @@ import {
 } from "./gateway-error-details.js";
 import { asProtocolRecord, isNonEmptyProtocolString } from "./protocol-value-normalization.js";
 
-/** Reads an exact pending-workspace recovery route without parsing operator-facing prose. */
 export function readSessionWorkspaceRecoveryRequiredError(
   error: unknown,
 ): SessionWorkspaceRecoveryRequiredErrorDetails | null {

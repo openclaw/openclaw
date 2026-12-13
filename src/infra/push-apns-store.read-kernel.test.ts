@@ -21,7 +21,6 @@ const queries = vi.hoisted(() => {
   };
 });
 
-// Only an inert handle identity is needed; no native SQLite constructor runs.
 vi.mock("node:sqlite", () => ({ DatabaseSync: function MockDatabase() {} }));
 // mock-isolation: Kernel reads must never open or write host state.
 vi.mock("../state/openclaw-state-db.js", () =>

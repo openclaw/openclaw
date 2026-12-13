@@ -27,11 +27,7 @@ const HTML_VOID_TAGS = new Set([
 ]);
 
 const loadReadabilityDeps = createLazyRuntimeModule(() =>
-  Promise.all([
-    import("@mozilla/readability"),
-    // The public worker bundle avoids per-module DOM loading; sanitized HTML excludes canvas.
-    import("linkedom/worker"),
-  ]),
+  Promise.all([import("@mozilla/readability"), import("linkedom/worker")]),
 );
 
 function exceedsEstimatedHtmlNestingDepth(html: string, maxDepth: number): boolean {
@@ -104,8 +100,6 @@ function exceedsEstimatedHtmlNestingDepth(html: string, maxDepth: number): boole
   return false;
 }
 
-// linkedom uses the first <base>'s raw href (null for `<base target>`) as baseURI, so
-// Readability cannot absolutize links; browsers resolve the first <base href> against the page.
 function resolveDocumentBase(document: Document, pageUrl: string): void {
   const base = document.querySelector("base[href]");
   const href = base ? URL.parse(base.getAttribute("href") ?? "", pageUrl)?.href : undefined;
@@ -138,7 +132,6 @@ export async function extractReadabilityContent(
       return null;
     }
     const title = parsed.title || undefined;
-    // Render the selected HTML because textContent joins adjacent block elements.
     const rendered = htmlToMarkdown(parsed.content ?? "", { extractMode: request.extractMode });
     const text = stripInvisibleUnicode(rendered.text);
     return text ? { text, title: title ?? rendered.title } : null;

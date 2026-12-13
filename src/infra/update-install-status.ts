@@ -31,8 +31,6 @@ export async function resolveStartupInstallStatus(
   ]);
   const timeoutMs = resolveGatewayStartupTiming().deadlineMs;
   const git = discovered?.status.git;
-  // Carry completed discovery, not an obsolete receipt, into read-only admission.
-  // The source resolver still verifies root/revision and prefers live Git configuration.
   const gitSourceHint =
     discovered?.root && !discovered.status.error && git?.fetchOk === true && git.sha && git.upstream
       ? { root: discovered.root, sha: git.sha, upstreamRef: git.upstream }
@@ -44,7 +42,6 @@ export async function resolveStartupInstallStatus(
     fetchGit: fetchRemoteGit,
     includeRegistry: false,
     ...(gitSourceHint ? { gitSourceHint } : {}),
-    // Read-only admission must use the same live source policy as a remote refresh.
     useDetachedDevUpstream: true,
   };
   for (let attempt = 0; ; attempt++) {
@@ -207,7 +204,6 @@ export function withUpdateInstallStatus(
   root: string | null,
 ): UpdateScheduleState {
   if (update.installKind === "host") {
-    // Host ownership is not a package/Git update target in the Gateway protocol.
     const { install: _install, target: _target, campaign: _campaign, ...rest } = schedule;
     return { ...rest, autoEnabled: false };
   }
