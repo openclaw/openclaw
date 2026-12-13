@@ -5,10 +5,8 @@ import type {
 } from "../../agents/sessions/tools/read-file-page.js";
 import type { BrokerExecaOptions, BrokerExecaResult } from "./execa-protocol.js";
 
-// Startup backpressure is separate from custody of already running children.
 export const MAX_PENDING_SPAWNS = 256;
 export const MAX_NATIVE_RESOURCES = 256;
-// Keep 64 child slots available to commands even when MCP custody is full.
 const MAX_OWNED_CHILDREN = 512;
 const MAX_MCP_CHILDREN = 448;
 export type BrokerAdmission = "command" | "mcp";
@@ -91,7 +89,6 @@ export type BrokerError = {
 };
 export type BrokerResponse =
   | ({ type: "file-output"; id: number } & ({ bytes: number } | { error: BrokerError }))
-  // Initialization failed before any native resource server or child launch was admitted.
   | { type: "startup-failed"; error: BrokerError }
   | { type: "file-read-chunk"; id: number; bytes: Buffer }
   | { type: "file-read-result"; id: number; page?: ReadFilePage; error?: Error; code?: string }

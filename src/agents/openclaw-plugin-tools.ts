@@ -205,21 +205,29 @@ function createPluginToolDelivery(params: {
     }
     return authorization;
   };
-  const mediaAccess = resolveAgentScopedOutboundMediaAccess({
-    cfg: bindingConfig,
-    agentId,
-    workspaceDir: params.context.workspaceDir,
-    sessionKey,
-    accountId: bindingAuthorization.requesterAccountId ?? route.accountId,
-    requesterSenderId: bindingAuthorization.requesterSenderId,
-    requesterSenderName: bindingAuthorization.requesterSenderName,
-    requesterSenderUsername: bindingAuthorization.requesterSenderUsername,
-    requesterSenderE164: bindingAuthorization.requesterSenderE164,
-  });
+  const resolveMediaAccess = () => {
+    const caller = getGatewayToolCallerIdentity();
+    return resolveAgentScopedOutboundMediaAccess({
+      cfg: bindingConfig,
+      agentId,
+      workspaceDir: params.context.workspaceDir,
+      sessionKey,
+      requesterOrigin:
+        caller?.agentId === agentId && caller.sessionKey === sessionKey
+          ? caller.requesterOrigin
+          : undefined,
+      accountId: bindingAuthorization.requesterAccountId ?? route.accountId,
+      requesterSenderId: bindingAuthorization.requesterSenderId,
+      requesterSenderName: bindingAuthorization.requesterSenderName,
+      requesterSenderUsername: bindingAuthorization.requesterSenderUsername,
+      requesterSenderE164: bindingAuthorization.requesterSenderE164,
+    });
+  };
 
   return {
     send: async ({ text, mediaUrl }) => {
       resolveAuthorization();
+      const mediaAccess = resolveMediaAccess();
       const { runMessageAction } = await loadMessageActionRunner();
       const authorization = resolveAuthorization();
       const cfg = params.resolveConfig();

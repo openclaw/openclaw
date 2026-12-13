@@ -19,6 +19,7 @@ import {
 } from "./session-capability.test-support.ts";
 import type { GitHubPublicationBinding, SessionGateway } from "./session-capability.ts";
 import { sessionRetryDelayMs } from "./session-retry.ts";
+import { sessionChanged, sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 function createGatewayHarness(client: GatewayBrowserClient) {
   const harness = baseGateway(client);
@@ -29,11 +30,7 @@ function createGatewayHarness(client: GatewayBrowserClient) {
       harness.publish(harness.gateway.snapshot.phase === "connected");
     },
     sessionEvent(this: void, session: GatewaySessionRow, reason = "patch", agentId = "main") {
-      harness.emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: { agentId, reason, session },
-      });
+      harness.emitEvent(sessionChanged({ agentId, reason, session }));
     },
   };
 }
@@ -81,12 +78,12 @@ describe("session pull-request state", () => {
 
   it("retires pull-request state when a session is deleted", async () => {
     const key = "agent:main:deleted-pr";
-    const request = sessionRequest({
-      "sessions.delete": () => ({ ok: true, deleted: true }),
-      "sessions.list": () => sessionsResult([], 2),
-    });
-    const sessions = createTestSessionCapability(
-      createGatewayHarness(createTestGatewayClient(request)).gateway,
+    const { sessions } = sessionRpcHarness(
+      {
+        "sessions.delete": () => ({ ok: true, deleted: true }),
+        "sessions.list": () => sessionsResult([], 2),
+      },
+      createTestGatewayClient,
     );
     const epoch = sessions.capturePullRequestEpoch(key);
     sessions.setPullRequestSummary(key, { numbers: [111532], state: "open" }, epoch);
@@ -515,11 +512,9 @@ describe("shared publication event ownership", () => {
     expect((await publicationSettled(binding)).result?.status).toBe("requested");
     const key = fixture.row("publication").key;
     for (let i = 0; i < 10; i += 1) {
-      fixture.emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: { sessionKey: key, agentId: "main", reason: "github-publication" },
-      });
+      fixture.emitEvent(
+        sessionChanged({ sessionKey: key, agentId: "main", reason: "github-publication" }),
+      );
     }
     expect(publicationCalls(fixture.request, "status")).toHaveLength(1);
     stored = { result: publishedResult, confirmation: null };

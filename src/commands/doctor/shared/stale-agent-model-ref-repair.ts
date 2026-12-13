@@ -213,8 +213,6 @@ export function repairStaleAgentModelRefs(
     return { config: cfg, changes: [], warnings: pluginProviders.warnings };
   }
 
-  // Bundled core providers declare provider ownership in their plugin manifests,
-  // so the metadata snapshot is the canonical inventory for both core and plugins.
   const baseAvailableProviders = pluginProviders.providerIds;
   if (!replaceMode) {
     baseAvailableProviders.add(normalizeProviderId(DEFAULT_PROVIDER));
@@ -280,7 +278,6 @@ export function repairStaleAgentModelRefs(
       aggregation,
     );
   };
-  // Shared defaults must not pick up the compatibility agent's runtime overrides.
   const defaultRuntimeConfig: OpenClawConfig = {
     ...cfg,
     agents: { defaults: asOptionalRecord(asOptionalRecord(cfg.agents)?.defaults) },
@@ -324,7 +321,6 @@ export function repairStaleAgentModelRefs(
       return agent.id;
     }
     const agentAvailability = availabilityForAgent(agent.id);
-    // This stale override will be removed or replaced later in the same repair.
     return agentAvailability && makeStaleChecker(agentAvailability, agent.id)(explicitPrimary)
       ? agent.id
       : undefined;
@@ -372,7 +368,6 @@ export function repairStaleAgentModelRefs(
             : undefined
           : availableDefault;
         const fallbacks: unknown[] = Array.isArray(selector?.fallbacks) ? selector.fallbacks : [];
-        // No implicit model remains to fall back to, so a live fallback becomes the primary.
         replacement =
           fallbacks.find(
             (fallback): fallback is string => typeof fallback === "string" && !isStale(fallback),
@@ -398,7 +393,6 @@ export function repairStaleAgentModelRefs(
     }
     if (selector) {
       if (Array.isArray(selector.fallbacks)) {
-        // An empty array disables inherited fallbacks, including after stale refs are removed.
         const fallbacks: unknown[] = selector.fallbacks;
         const filtered = fallbacks.filter((ref) => {
           if (typeof ref !== "string") {

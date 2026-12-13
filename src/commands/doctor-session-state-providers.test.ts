@@ -617,3 +617,66 @@ it("clears stale populated-origin automatic fallback pins even without plugin ow
   expect(result.row?.modelOverride).toBeUndefined();
   expect(result.row?.modelOverrideFallbackOriginProvider).toBeUndefined();
 });
+
+it("repairs source-less stale fallback pins and skips locked automatic pins when owner is outside the configured route", async () => {
+  ownerState.owners = [
+    {
+      id: "openai",
+      label: "OpenAI",
+      providerIds: ["openai"],
+      authProfilePrefixes: ["openai:"],
+    },
+  ];
+  const cfg = modelConfig("ollama/qwen3:8b");
+  const sourcelessStale = entry({
+    sessionId: "session-sourceless",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+    fallbackNotice: {
+      kind: "active",
+      selectedModel: "ollama/gemma4:26b",
+      activeModel: "openai/gpt-fallback",
+    },
+    authProfileOverride: "openai:user-pin",
+    authProfileOverrideSource: "user",
+  });
+  const lockedAuto = entry({
+    sessionId: "session-locked-auto",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+    modelSelectionLocked: true,
+  });
+  const result = await runDoctor({
+    agentId: "main",
+    sqliteAgentId: "main",
+    cfg,
+    store: {
+      "agent:main:sourceless": sourcelessStale,
+      "agent:main:locked-auto": lockedAuto,
+    },
+  });
+
+  expect(result.warnings.join("\n")).not.toContain("explicit OpenAI model overrides");
+  expect(result.changes).toContain("- Cleared stale OpenAI session routing state for 1 session.");
+  const repaired = result.store["agent:main:sourceless"];
+  for (const field of [
+    "providerOverride",
+    "modelOverride",
+    "modelOverrideFallbackOriginProvider",
+    "modelOverrideFallbackOriginModel",
+    "fallbackNotice",
+  ]) {
+    expect(repaired).not.toHaveProperty(field);
+  }
+  expect(repaired).toMatchObject({
+    authProfileOverride: "openai:user-pin",
+    authProfileOverrideSource: "user",
+  });
+  const { updatedAt: _omit, ...expectedLocked } = lockedAuto;
+  expect(result.store["agent:main:locked-auto"]).toMatchObject(expectedLocked);
+});

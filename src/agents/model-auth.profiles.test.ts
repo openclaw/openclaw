@@ -115,7 +115,6 @@ vi.mock("./model-auth-env-vars.js", () => {
 
 vi.mock("../plugins/plugin-metadata-snapshot-required.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-metadata-snapshot-required.js")>()),
-  // Marker caches must read the same fixture policy as auth lookup from their first use.
   listKnownProviderAuthEnvVarNamesRuntime: () => [
     ...new Set(Object.values(providerEnvCandidates).flat()),
   ],
@@ -800,7 +799,6 @@ describe("resolveApiKeyForProviderCore — per-entry apiKey as profile ID refere
   });
 
   it("resolves profile reference even when provider sets auth: api-key explicitly (regression for clawsweeper P3)", async () => {
-    // Regression: explicit API-key mode must not send the profile ID as the bearer.
     const resolved = await resolveAuth({
       provider: "openrouter-minimax",
       cfg: {

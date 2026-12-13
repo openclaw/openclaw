@@ -1,4 +1,3 @@
-/** Process-local registry for SecretRef owners isolated during cold startup. */
 import { formatCliCommand } from "../cli/command-format.js";
 import type { SecretRefSource } from "../config/types.secrets.js";
 import { describeSecretResolutionError, isSecretResolutionError } from "./resolve-errors.js";
@@ -32,29 +31,22 @@ export type DegradedSecretOwner = {
   ownerKind: Exclude<SecretOwnerKind, "unknown">;
   ownerId: string;
   state: "unavailable";
-  /** Operator-facing reload state. Omitted legacy/runtime-discovered owners are cold. */
   degradationState?: "cold" | "stale";
   paths: string[];
   refKeys: string[];
   reason: string;
-  /** Shared provider failure that made this owner unavailable. Runtime-internal diagnostic data. */
   providerFailures?: Array<{
     source: SecretRefSource;
     provider: string;
   }>;
-  /** Ref-scoped failure retained when this owner also has a provider-scoped outage. */
   refFailureReason?: string;
 };
 
-/** SecretRef identities resolved for one owner in an active runtime snapshot. */
 export type SecretOwnerRefState = Pick<DegradedSecretOwner, "ownerKind" | "ownerId" | "refKeys"> & {
-  /** Identity of the full owner config that may use these values. */
   contractDigest?: string;
-  /** Last materialized values, kept process-local for unchanged-ref reload fallback. */
   resolvedValues?: Array<{ refKey: string; value: unknown }>;
 };
 
-/** One owner from an atomic resolution attempt, including whether it caused the failure. */
 type SecretResolutionErrorOwner = DegradedSecretOwner & {
   degradationState: "cold" | "stale";
   failureMatched: boolean;
@@ -71,12 +63,10 @@ export function formatSecretDegradationRetryHint(reason: string): string {
   );
 }
 
-/** Only transient/unavailable resolution failures may enter degraded runtime state. */
 export function isRetryableSecretDegradationReason(reason: string): boolean {
   return reason === "secret provider failed" || reason === "secret reference was not found";
 }
 
-/** Redacted owner details for one structured degradation warning. */
 export type SecretDegradation = {
   kind: SecretOwnerKind;
   id: string;
@@ -85,7 +75,6 @@ export type SecretDegradation = {
   retryHint: string;
 };
 
-/** Maps a typed resolution failure to redacted owner warnings when attribution is safe. */
 export function classifySecretResolutionErrorDegradations(error: unknown): SecretDegradation[] {
   const degradations = listSecretResolutionErrorOwners(error).flatMap((owner) =>
     owner.failureMatched
@@ -117,7 +106,6 @@ export function classifySecretResolutionErrorDegradations(error: unknown): Secre
     : [];
 }
 
-/** Preserves known failure classes while dropping any embedded SecretRef identity. */
 export function redactSecretDegradationReason(reason: string): SecretDegradationReason {
   return (
     SECRET_DEGRADATION_REASONS.find((candidate) => candidate === reason) ??
@@ -128,7 +116,6 @@ export function redactSecretDegradationReason(reason: string): SecretDegradation
 const SECRET_SURFACE_UNAVAILABLE_ERROR_CODE = "SECRET_SURFACE_UNAVAILABLE";
 const trustedSecretSurfaceUnavailableErrors = new WeakSet<object>();
 
-/** Runtime error returned when a request targets an isolated SecretRef owner. */
 export class SecretSurfaceUnavailableError extends Error {
   readonly code = SECRET_SURFACE_UNAVAILABLE_ERROR_CODE;
   readonly ownerKind: DegradedSecretOwner["ownerKind"];
@@ -147,7 +134,6 @@ export class SecretSurfaceUnavailableError extends Error {
   }
 }
 
-/** Authenticates owner-created failures without trusting forgeable error names or prototypes. */
 export function isTrustedSecretSurfaceUnavailableError(
   error: unknown,
 ): error is SecretSurfaceUnavailableError {
@@ -164,27 +150,22 @@ function ownerKey(ownerKind: DegradedSecretOwner["ownerKind"], ownerId: string):
   return `${ownerKind}\0${ownerId}`;
 }
 
-/** Publishes the degraded-owner snapshot at the same edge as runtime config activation. */
 export function setActiveDegradedSecretOwners(owners: readonly DegradedSecretOwner[]): void {
   activeDegradedOwners = [...owners];
 }
 
-/** Publishes one runtime-discovered channel credential owner. */
 export function setActiveCredentialDegradedOwner(owner: DegradedSecretOwner): void {
   activeCredentialDegradedOwners.set(ownerKey(owner.ownerKind, owner.ownerId), owner);
 }
 
-/** Lists credential owners independently of the replaceable SecretRef snapshot. */
 export function listActiveCredentialDegradedOwners(): DegradedSecretOwner[] {
   return [...activeCredentialDegradedOwners.values()];
 }
 
-/** Clears credential-owner state only when its owning secrets runtime is torn down. */
 export function clearActiveCredentialDegradedOwners(): void {
   activeCredentialDegradedOwners.clear();
 }
 
-/** Clears one runtime-discovered channel credential owner before re-inspection. */
 export function clearActiveCredentialDegradedOwner(
   ownerKind: DegradedSecretOwner["ownerKind"],
   ownerId: string,
@@ -192,12 +173,10 @@ export function clearActiveCredentialDegradedOwner(
   activeCredentialDegradedOwners.delete(ownerKey(ownerKind, ownerId));
 }
 
-/** Lists snapshot-owned records; trusted runtime consumers do not mutate their metadata. */
 export function listActiveDegradedSecretOwners(): DegradedSecretOwner[] {
   return [...activeDegradedOwners, ...listActiveCredentialDegradedOwners()];
 }
 
-/** Associates a strict activation failure with the owners it prevented from refreshing. */
 export function associateSecretResolutionErrorOwners(
   error: unknown,
   owners: readonly SecretResolutionErrorOwner[],
@@ -208,7 +187,6 @@ export function associateSecretResolutionErrorOwners(
   resolutionErrorOwners.set(error, [...owners]);
 }
 
-/** Returns owner metadata recorded for a strict activation failure. */
 export function listSecretResolutionErrorOwners(error: unknown): SecretResolutionErrorOwner[] {
   if ((typeof error !== "object" && typeof error !== "function") || error === null) {
     return [];
@@ -216,7 +194,6 @@ export function listSecretResolutionErrorOwners(error: unknown): SecretResolutio
   return [...(resolutionErrorOwners.get(error) ?? [])];
 }
 
-/** Returns one active degraded owner, if present. */
 export function findActiveDegradedSecretOwner(
   ownerKind: DegradedSecretOwner["ownerKind"],
   ownerId: string,
@@ -231,7 +208,6 @@ export function findActiveDegradedSecretOwner(
   );
 }
 
-/** Throws the canonical typed error when an owner was isolated at startup. */
 export function assertSecretOwnerAvailable(
   ownerKind: DegradedSecretOwner["ownerKind"],
   ownerId: string,
@@ -242,7 +218,6 @@ export function assertSecretOwnerAvailable(
   }
 }
 
-/** Returns whether an owner is available without activating or resolving its secrets. */
 export function isSecretOwnerAvailable(
   ownerKind: DegradedSecretOwner["ownerKind"],
   ownerId: string,

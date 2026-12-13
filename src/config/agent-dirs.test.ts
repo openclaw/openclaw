@@ -1,4 +1,3 @@
-// Covers agent directory resolution across config and environment overrides.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { findDuplicateAgentDirs } from "./agent-dirs.js";
