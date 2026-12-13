@@ -25,7 +25,7 @@ await release().catch(() => {});
 trace("service-child-cleanup-deadline");
 
 // mock-isolation: Keep the real Gateway runtime/broker and CLI signal owners;
-// omit unrelated core services, as in server.spawn-broker.test.ts.
+
 const serverUrl = pathToFileURL(path.resolve("src/gateway/server.ts")).href;
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 const hooks = nodeModule.registerHooks({
@@ -55,7 +55,6 @@ const code = await runGatewayLoop({
   onProcessResourcesSettled: (value) => trace(`custody:${value}`),
   start: async (options) => {
     trace(`start:${++starts}`);
-    // Select Linux's broker lifetime on POSIX; command cleanup above uses the real OS.
     Object.defineProperty(process, "platform", { ...platform, value: "linux" });
     const server = await startGatewayServer(0, options);
     hooks.deregister();

@@ -54,7 +54,6 @@ type SessionRegistryMaintenanceSummary = {
   skippedStores: number;
   stores: SessionRegistryMaintenanceStoreSummary[];
   nextSweepAtMs: number | null;
-  /** Set when missing cron or child inventory facts prevent safe pruning. */
   skippedReason?: string;
 };
 
@@ -72,8 +71,6 @@ async function readRunningCronJobIds(cronStorePath: string): Promise<RunningCron
     const runningJobs = (
       await loadCronJobsStoreWithConfigJobsReadOnly(cronStorePath)
     ).store.jobs.filter((job) => typeof job.state?.runningAtMs === "number");
-    // A running detached job may have been retargeted after its session was created. Keep its
-    // explicit session segment because the registry has no producer metadata for the transcript.
     const ids = new Set<string>();
     for (const job of runningJobs) {
       ids.add(job.id.toLowerCase());
@@ -91,8 +88,6 @@ async function readRunningCronJobIds(cronStorePath: string): Promise<RunningCron
       count: runningJobs.length,
     };
   } catch (err) {
-    // An unreadable cron store must not look like "no running jobs": the
-    // session sweep would then archive transcripts of jobs that are running.
     return { ok: false, reason: formatErrorMessage(err) };
   }
 }
@@ -201,7 +196,6 @@ export async function runSessionRegistryMaintenance(params: {
         const retained =
           deletion === "absent" ? isRetained(databasePath, target.agentId) : undefined;
         if (deletion !== "absent" || typeof retained === "object") {
-          // Deletion owns these stores until cleanup settles and retains its tombstone afterward.
           stores.push({
             ...target,
             skippedReason:
@@ -221,7 +215,6 @@ export async function runSessionRegistryMaintenance(params: {
         }
         eligibleTargets.push(target);
       }
-      // Unavailable stores can still own live children of otherwise eligible parents.
       const incompleteInventory =
         closing.pathOnlyPaths.size > 0 ||
         stores.some(

@@ -1,4 +1,3 @@
-// Keep fallback projection independent of vendor policy loading.
 export const TUI_PTY_FALLBACK_FIXTURE = {
   variables: `
     let fallbackFooterRun: { runId: string; sessionKey: string; step: number } | null = null;

@@ -129,7 +129,7 @@ function mountActivity(group: MessageGroup, inline = false, expandMessages = tru
 
 const bodyElement = () => container.querySelector<HTMLElement>(".chat-activity-group__body")!;
 
-describe.runIf("__vitest_browser__" in globalThis)("activity group sizing", () => {
+describe("activity group sizing", () => {
   it.each(["standalone", "inline"])("scrolls and collapses %s", async (presentation) => {
     await mountActivity(activityFixture(), presentation === "inline", false);
     const body = bodyElement();

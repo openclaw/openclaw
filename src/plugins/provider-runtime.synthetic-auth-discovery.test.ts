@@ -1,4 +1,3 @@
-/** Verifies provider runtime discovery includes synthetic-auth provider hooks. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareSyntheticLocalProviderAuth } from "../agents/model-auth-runtime.js";
 import { configForProviders } from "../agents/model-auth.fixtures.test-support.js";

@@ -186,7 +186,6 @@ it.each(["cold", "preexisting"] as const)(
     } finally {
       statements.restore();
     }
-    // Final close retires admission facts; only a retained handle reuses the stored policy.
     if (lifetime === "preexisting") {
       expect(
         statements.queries.filter((sql) =>
@@ -555,7 +554,6 @@ it("keeps the event loop responsive while repairing a cold main-key startup cont
     .mockImplementation((location, behavior) => {
       const database = originalOpen(location, behavior);
       if (location === initial.path && behavior?.readOnly !== true) {
-        // Earlier async setup cannot satisfy this admission-phase progress check.
         tick = setImmediate(() => {
           yielded = true;
           cfg.session!.mainKey = "later";

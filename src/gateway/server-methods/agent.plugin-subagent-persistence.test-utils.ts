@@ -1,4 +1,3 @@
-// Registered in agent.test.ts's existing handler suite and cleanup lifetime.
 import { expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";

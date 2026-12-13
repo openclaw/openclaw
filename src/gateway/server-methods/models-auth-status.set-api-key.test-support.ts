@@ -3,7 +3,6 @@ import type { GatewayRequestHandler, GatewayRequestHandlerOptions } from "./type
 
 type RespondOptions = GatewayRequestHandlerOptions & { respond: ReturnType<typeof vi.fn> };
 
-/** `models.authSetApiKey` cases share the auth-status suite's mocked owners. */
 export function registerModelAuthSetApiKeyTests({
   mocks,
   createOptions,
@@ -65,7 +64,6 @@ export function registerModelAuthSetApiKeyTests({
     });
     const opts = createOptions({ provider: "plan", apiKey: "test-key" });
     await setApiKeyHandler(opts);
-    // `warning` stays reserved for settings that may not be applied; clients key on its presence.
     expectSuccess(opts, { provider: "plan", profileId: "plan:manual", billingRouteWarnings });
   });
 
@@ -75,7 +73,6 @@ export function registerModelAuthSetApiKeyTests({
     let authorized = true;
     mocks.saveModelProviderApiKey.mockImplementationOnce(async ({ assertCurrent }) => {
       assertCurrent();
-      // Authority is checked once at admission; revocation applies to the next request.
       authorized = false;
       assertCurrent();
       return { profileId: "sample:manual" };

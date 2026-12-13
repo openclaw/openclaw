@@ -1,4 +1,3 @@
-import { readGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import { getRuntimeConfigSnapshot } from "../../config/config.js";
 import { assertContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { truncateDiagnosticContent } from "../../infra/diagnostic-content.js";
@@ -388,10 +387,7 @@ export async function runAgentHarnessLifecycleAttempt(
     diagnostics.startAgentRun();
     const runAndClassify = async () => {
       diagnostics.setPhase("send");
-      const currentInboundContext = readGoalContinuationContext(params);
-      const rawResult = await execute(
-        currentInboundContext ? { ...params, currentInboundContext } : params,
-      );
+      const rawResult = await execute(params);
       diagnostics.setPhase("resolve");
       // Classification happens inside the diagnostic phase so failures identify
       // whether they came from send or result resolution.

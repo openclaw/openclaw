@@ -43,7 +43,6 @@ function formatStallFrames(
   const render = () =>
     `${header} inclusive=${JSON.stringify(inclusive)} reportTruncated=${reportTruncated} self=${JSON.stringify(self)} deepest=${JSON.stringify(deepest)}`;
   let report = render();
-  // Keep the hottest caller and leaf together; omit lower-ranked samples first.
   while (Buffer.byteLength(report) > MAX_REPORT_BYTES) {
     reportTruncated = true;
     if (inclusive.length) {
@@ -170,7 +169,6 @@ export function formatStallProfile(
       leaf.timeUs += Math.min(delta, at - from);
       leaves.set(id, leaf);
     }
-    // Walk each sampled stack once, not once per sample in a long block.
     for (const [id, cost] of leaves) {
       function* callFrames() {
         let cursor: number | undefined = id;

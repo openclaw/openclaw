@@ -7,7 +7,6 @@ import { waitForBrokerChildCompletion } from "./child-completion.js";
 import { terminateLostBrokerChild } from "./cleanup.js";
 import type { ProcessOutputFile } from "./protocol.js";
 
-/** The spawning process owns the destination and joins every write before releasing it. */
 export async function prepareProcessOutputFile(target: ProcessOutputFile) {
   const file = await fs.open(target.path, "wx", 0o600);
   let writing: Promise<number> | undefined;

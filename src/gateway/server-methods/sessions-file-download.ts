@@ -16,7 +16,6 @@ import type { resolveRepositoryWorkspaceAccess } from "./session-repository-work
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import type { LoadedSessionFiles } from "./workspace-files.js";
 
-/** Byte transport borrows the file-route owner's exact session, repository and host grants. */
 export async function respondSessionFileDownload(params: {
   options: GatewayRequestHandlerOptions;
   path: string;

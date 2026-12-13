@@ -1,6 +1,3 @@
-/**
- * Hook endpoint trust tests for agent dispatch and gateway network config.
- */
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";

@@ -135,7 +135,6 @@ async function runConcurrentImplicitConfigures(
   });
 
   try {
-    // Both real processes must finish imports before either can choose its implicit id.
     const children = await withinTest(Promise.all(workers.map(({ ready }) => ready)), signal);
     for (const child of children) {
       child.send("start");
@@ -234,7 +233,6 @@ describe("node-host SQLite config", () => {
     await expect(
       refresh(advanced, { ...initial, discoveryUrl: "https://other.example" }),
     ).rejects.toThrow("configuration changed");
-    // The client verified binding 3 but refused it (stale snapshot), so its pin stays at 2.
     const staleBinding = {
       ...advanced,
       freshness: {
@@ -394,7 +392,6 @@ describe("node-host SQLite config", () => {
 
   it("keeps the first committed implicit node id across processes", async ({ signal }) => {
     const { env, stateDir } = makeTestEnv();
-    // Finish exclusive schema initialization before racing the first node-config writes.
     openOpenClawStateDatabase({ env });
     expect(readConfigMachineState(NODE_HOST_CONFIG_KEY, { env })).toBeUndefined();
     await closeOpenClawStateDatabaseAsync();
@@ -422,7 +419,6 @@ describe("node-host SQLite config", () => {
     expect(() => dialableNodeHostOpenClawIdTarget(saved!)).toThrow(
       "re-join this node with a new link and --discovery-url",
     );
-    // A refused rejoin retains stronger trust without inventing routing.
     const stronger = { ...(await idTarget(3, 4)), discoveryUrl: undefined };
     await expect(
       refreshNodeHostOpenClawIdTarget({
@@ -432,7 +428,6 @@ describe("node-host SQLite config", () => {
         target: stronger,
       }),
     ).resolves.toMatchObject({ pin: { binding_seq: 3 } });
-    // An admitted rejoin saves the explicit origin and keeps the retained trust.
     await configure({ gateway: { kind: "openclaw-id", openclawId: await idTarget() } });
     await closeOpenClawStateDatabaseAsync();
     const rejoined = (await load())?.gateway?.openclawId;

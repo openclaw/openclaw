@@ -1,11 +1,3 @@
-// Doctor migration for the retired flat `allowPrivateNetwork` channel key.
-//
-// Kept as a leaf beside the other channel alias migrations, not in
-// `plugin-sdk/ssrf-policy`: these helpers only reshape config records, while
-// that module value-loads the SSRF runtime (DNS, proxy state, logging). Doctor
-// enumeration cold-loads every declaring plugin's contract closure, so a
-// closure reaching this policy through the runtime graph paid for hundreds of
-// modules it never called.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ChannelDoctorConfigMutation,
@@ -14,13 +6,11 @@ import type {
 import { normalizeChannelConfigEntries } from "./channel-doctor-helpers.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-/** Detects the retired flat `allowPrivateNetwork` key before doctor migration. */
 export function hasLegacyFlatAllowPrivateNetworkAlias(value: unknown): boolean {
   const entry = asNullableRecord(value);
   return Boolean(entry && Object.hasOwn(entry, "allowPrivateNetwork"));
 }
 
-/** Moves flat private-network config into `network.dangerouslyAllowPrivateNetwork`. */
 export function migrateLegacyFlatAllowPrivateNetworkAlias(params: {
   entry: Record<string, unknown>;
   pathPrefix: string;
@@ -35,7 +25,6 @@ export function migrateLegacyFlatAllowPrivateNetworkAlias(params: {
   const currentNetwork = currentNetworkRecord ? { ...currentNetworkRecord } : {};
   const currentDangerousAllowPrivateNetwork = currentNetwork.dangerouslyAllowPrivateNetwork;
 
-  // An authored boolean wins; a legacy boolean can replace a malformed value.
   const resolvedDangerousAllowPrivateNetwork =
     typeof currentDangerousAllowPrivateNetwork !== "boolean" &&
     (typeof legacyAllowPrivateNetwork === "boolean" ||
@@ -67,7 +56,6 @@ function hasLegacyAllowPrivateNetworkInAccounts(value: unknown): boolean {
   return Boolean(accounts && Object.values(accounts).some(hasLegacyFlatAllowPrivateNetworkAlias));
 }
 
-/** Build doctor rules that migrate legacy private-network aliases for one channel config. */
 export function createLegacyPrivateNetworkDoctorContract(params: { channelKey: string }): {
   legacyConfigRules: ChannelDoctorLegacyConfigRule[];
   normalizeCompatibilityConfig: (params: { cfg: OpenClawConfig }) => ChannelDoctorConfigMutation;
@@ -87,7 +75,6 @@ export function createLegacyPrivateNetworkDoctorContract(params: { channelKey: s
       },
     ],
     normalizeCompatibilityConfig: ({ cfg }) => {
-      // A channel array can expose numeric keys but must remain invalid config.
       if (!asNullableRecord(cfg.channels)) {
         return { config: cfg, changes: [] };
       }

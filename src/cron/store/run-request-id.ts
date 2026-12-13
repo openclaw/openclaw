@@ -34,8 +34,6 @@ export function parseCronScheduledRunId(
     ) {
       return { storeKey: value[0], jobId: value[1], scheduledSlotMs: value[2] };
     }
-  } catch {
-    // Old opaque IDs cannot recover a timed request.
-  }
+  } catch {}
   return undefined;
 }

@@ -497,8 +497,6 @@ it("records a returned failed outcome without requiring an exception", async () 
 it.each(["failed", "completed"] as const)(
   "settles a late completion-cache result without hiding its outcome (%s)",
   async (outcome) => {
-    // Exclude performance from fake timers and map it to the mocked wall clock
-    // so admission (performance.now() + budget) and inspection stay in one domain.
     vi.useFakeTimers({
       toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
     });
@@ -768,7 +766,6 @@ it.each([false, true])(
       ]);
     try {
       await beforeCompletion(custodyEntered.promise);
-      // Custody consumes the same admitted allowance as Doctor work.
       await vi.advanceTimersByTimeAsync(350);
       expect(finished).toBe(false);
       custodyReady.resolve();
@@ -782,7 +779,6 @@ it.each([false, true])(
       expect(signal.aborted).toBe(true);
       expect(signal.reason.message).toContain("timed out in doctor after 1000ms");
       expect(finished).toBe(false);
-      // Reporting must join admitted work after cancellation rather than truncate its duration.
       await vi.advanceTimersByTimeAsync(100);
       settled.resolve();
       expect(await running).toBe(signal.reason);
