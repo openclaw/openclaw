@@ -201,6 +201,7 @@ export function normalizeScenario(
       ? basePathWithSlash.slice(0, -1)
       : basePathWithSlash;
   const assistantName = scenario.assistantName?.trim() || "OpenClaw";
+  const featureMethods = scenario.featureMethods ?? [...defaultControlUiFeatureMethods];
   const assistantAvatar =
     scenario.assistantAvatar ?? (assistantName === "OpenClaw" ? DEFAULT_MOCK_ASSISTANT_AVATAR : "");
   return {
@@ -234,7 +235,9 @@ export function normalizeScenario(
       "draft",
     ],
     hasMultipleSessionSharingIdentities: scenario.hasMultipleSessionSharingIdentities ?? false,
-    featureCapabilities: scenario.featureCapabilities ?? [SESSION_ABORT_KEEPS_QUEUE],
+    featureCapabilities:
+      scenario.featureCapabilities ??
+      (featureMethods.includes("sessions.abort") ? [SESSION_ABORT_KEEPS_QUEUE] : []),
     // This fixture answers catalog RPCs; snapshot scenarios publish their own events.
     connectCapabilities: scenario.connectCapabilities ?? [],
     defaultAgentId,
@@ -263,7 +266,7 @@ export function normalizeScenario(
     featureEvents: scenario.featureEvents ?? [],
     // Baseline scenarios represent a current Gateway. Tests for unsupported or
     // mixed-version methods provide an explicit narrower catalog.
-    featureMethods: scenario.featureMethods ?? [...defaultControlUiFeatureMethods],
+    featureMethods,
     omitFeatureMethods: scenario.omitFeatureMethods ?? false,
     historyMessages: scenario.historyMessages ?? [],
     subscriptionInitialHistory: scenario.subscriptionInitialHistory ?? true,
