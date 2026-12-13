@@ -1806,7 +1806,6 @@ CREATE TABLE IF NOT EXISTS continuation_fold_cohorts (
   payer TEXT,
   target_session_id TEXT,
   target_chain_id TEXT,
-  target_lifecycle_revision TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   CHECK ((state = 'unpaid') = (payer IS NULL))
@@ -1821,6 +1820,12 @@ CREATE TABLE IF NOT EXISTS continuation_fold_cohort_members (
 
 CREATE INDEX IF NOT EXISTS idx_continuation_fold_cohort_members_cohort
   ON continuation_fold_cohort_members(cohort_id, record_id);
+
+CREATE TABLE IF NOT EXISTS continuation_fold_cohort_targets (
+  cohort_id TEXT NOT NULL PRIMARY KEY REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
+  target_lifecycle_revision TEXT,
+  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))
+) STRICT, WITHOUT ROWID;
 
 -- Durable meeting-capture sessions are gateway-global rather than agent-session
 -- transcripts. JSON/JSONL files are doctor import inputs or explicit CLI exports.

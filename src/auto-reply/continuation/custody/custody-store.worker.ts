@@ -32,6 +32,7 @@ import {
 import { CONTINUATION_SPAWN_FAILURE_PHASES } from "./custody-record-codec.js";
 import {
   CONTINUATION_FOLD_COHORT_MEMBERS_TABLE,
+  CONTINUATION_FOLD_COHORT_TARGETS_TABLE,
   CONTINUATION_FOLD_COHORTS_TABLE,
   CONTINUATION_RECORDS_TABLE,
   casCheck,
@@ -72,7 +73,8 @@ const CONTINUATION_FOLD_MEMBERS_INDEX = "idx_continuation_fold_cohort_members_co
 const installContinuationCustodySchema = createSqliteSchemaEnsurer(
   () =>
     getOpenClawStateFeatureSchemaSql(CONTINUATION_RECORDS_TABLE, {
-      endMarker: "  ON continuation_fold_cohort_members(cohort_id, record_id);\n",
+      endMarker:
+        "  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))\n) STRICT, WITHOUT ROWID;\n",
       errorMessage: "Canonical state schema markers are missing for continuation_records",
     }),
   {
@@ -80,6 +82,7 @@ const installContinuationCustodySchema = createSqliteSchemaEnsurer(
       CONTINUATION_RECORDS_TABLE,
       CONTINUATION_FOLD_COHORTS_TABLE,
       CONTINUATION_FOLD_COHORT_MEMBERS_TABLE,
+      CONTINUATION_FOLD_COHORT_TARGETS_TABLE,
     ],
     indexes: [CONTINUATION_FOLD_MEMBERS_INDEX],
   },

@@ -582,6 +582,13 @@ export const startSubagentAnnounceCleanupFlow = (
             controllerInput,
             childAgentId: entry.childAgentId,
             childSessionIdentity: entry.childSessionIdentity,
+            ...(entry.collectorCompletion?.usage
+              ? {
+                  childUsageTokens:
+                    entry.collectorCompletion.usage.inputTokens +
+                    entry.collectorCompletion.usage.outputTokens,
+                }
+              : {}),
             signal: deadline.signal,
             onAccepted: releasePreparation,
             // Delivery expiry bounds admission; the requester owns its execution budget.

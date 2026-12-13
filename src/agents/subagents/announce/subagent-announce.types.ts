@@ -16,6 +16,8 @@ export type SubagentAnnounceFlowParams = Omit<
     lifecycleRevision?: string;
     continuationChainId?: string;
   };
+  /** Durable original child run usage (input + output tokens) from the completion record, never derived from a rewound occupant. */
+  childUsageTokens?: number;
   runTimeoutSeconds?: number;
   requesterAgentId?: string;
   timeoutMs: number;

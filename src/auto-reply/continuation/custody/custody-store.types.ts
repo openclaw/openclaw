@@ -270,7 +270,7 @@ export type ContinuationRecordQuery = {
   recordIds?: readonly string[];
 };
 
-export type ContinuationFoldCohortOrigin = "event" | "unidentified";
+type ContinuationFoldCohortOrigin = "event" | "unidentified";
 
 export type ContinuationFoldCohortState = "unpaid" | "paying" | "held" | "paid";
 
@@ -279,6 +279,7 @@ export type ContinuationFoldCohort = {
   cohortId: string;
   ownerSessionKey: string;
   amount: number;
+  amountUnknown?: boolean;
   origin: ContinuationFoldCohortOrigin;
   state: ContinuationFoldCohortState;
   payer?: string;
@@ -293,6 +294,7 @@ export type ContinuationFoldAnnotationInput = {
   ownerSessionKey: string;
   cohortId: string;
   amount: number;
+  amountUnknown?: boolean;
   records: readonly { recordId: string; expectedRevision: number }[];
   targetSessionId?: string;
   targetChainId?: string;

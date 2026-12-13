@@ -42,6 +42,7 @@ import {
 import {
   getOpenClawStateRuntimeSchema,
   getOpenClawStatePredecessorSchema,
+  withLegacyContinuationFoldCohortTargets,
   withLegacyContinuationFoldCohorts,
   withLegacySessionInbox,
   withLegacyWorkshopActivity,
@@ -67,8 +68,12 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
   // An already-loaded updater can read replacement catalog assets after a build swap.
-  // Continuation (karmaterminal): earlier fork v42 builds shipped without the fold-cohort tables.
-  const beforeFoldCohorts = withLegacyContinuationFoldCohorts(getOpenClawStatePredecessorSchema(42));
+  // Continuation (karmaterminal): earlier fork v42 builds shipped without fold-cohort targets or fold-cohort tables.
+  const beforeFoldCohortTargets = withLegacyContinuationFoldCohortTargets(
+    getOpenClawStatePredecessorSchema(42),
+  );
+  add("state-before-continuation-fold-cohort-targets", "state", beforeFoldCohortTargets);
+  const beforeFoldCohorts = withLegacyContinuationFoldCohorts(beforeFoldCohortTargets);
   add("state-before-continuation-fold-cohorts", "state", beforeFoldCohorts);
   const beforeSessionInbox = withLegacySessionInbox(beforeFoldCohorts);
   add("state-before-session-inbox", "state", beforeSessionInbox);
@@ -163,6 +168,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
         }),
       );
       for (const [era, schema] of [
+        ["before-continuation-fold-cohort-targets", beforeFoldCohortTargets],
         ["before-continuation-fold-cohorts", beforeFoldCohorts],
         ["before-session-inbox", beforeSessionInbox],
         ["before-workshop-activity", beforeWorkshopActivity],

@@ -87,6 +87,8 @@ export async function prepareSubagentContinuationAccounting(params: {
     lifecycleRevision?: string;
     continuationChainId?: string;
   };
+  /** Durable original child run usage (input + output tokens) from the run's own completion record. */
+  childUsageTokens?: number;
   requesterSessionKey: string;
   task: string;
   queueCutoff: QueuedDelegateCutoff;
@@ -131,15 +133,44 @@ export async function prepareSubagentContinuationAccounting(params: {
         );
       }
     }
+    const expectedTarget =
+      params.childSessionIdentity?.sessionId && params.childSessionIdentity.continuationChainId
+        ? {
+            sessionId: params.childSessionIdentity.sessionId,
+            chainId: params.childSessionIdentity.continuationChainId,
+            ...(params.childSessionIdentity.lifecycleRevision
+              ? { lifecycleRevision: params.childSessionIdentity.lifecycleRevision }
+              : {}),
+          }
+        : undefined;
+    const childEntryMatchesExpected =
+      Boolean(expectedTarget) &&
+      Boolean(childEntry?.sessionId) &&
+      childEntry?.sessionId === expectedTarget!.sessionId &&
+      childEntry?.continuationChainId === expectedTarget!.chainId &&
+      (childEntry?.lifecycleRevision ?? undefined) ===
+        (expectedTarget!.lifecycleRevision ?? undefined);
+    const durableUsageTokens =
+      typeof params.childUsageTokens === "number" &&
+      Number.isSafeInteger(params.childUsageTokens) &&
+      params.childUsageTokens > 0
+        ? params.childUsageTokens
+        : undefined;
+    // Successor/rewound occupant usage is NEVER evidence of the original run's amount.
     const accumulatedChildTokens =
-      (typeof childEntry?.inputTokens === "number" ? childEntry.inputTokens : 0) +
-      (typeof childEntry?.outputTokens === "number" ? childEntry.outputTokens : 0);
-    if (
-      accumulatedChildTokens === 0 &&
-      !(params.childSessionIdentity?.sessionId && params.childSessionIdentity.continuationChainId)
-    ) {
-      // Even when a rewind cleared usage to 0, a replay with no durable child identity must
-      // atomically hold any existing unpaid cohort + paired requester cohort.
+      durableUsageTokens ??
+      (childEntryMatchesExpected
+        ? (typeof childEntry?.inputTokens === "number" ? childEntry.inputTokens : 0) +
+          (typeof childEntry?.outputTokens === "number" ? childEntry.outputTokens : 0)
+        : 0);
+    const occupantMismatched = Boolean(expectedTarget) && !childEntryMatchesExpected;
+    const missingBindingWithUsage =
+      !expectedTarget &&
+      (durableUsageTokens !== undefined ||
+        typeof childEntry?.inputTokens === "number" ||
+        typeof childEntry?.outputTokens === "number");
+    if (!expectedTarget && !missingBindingWithUsage) {
+      // Zero-usage replay lacking durable binding: still hold any existing unpaid pair.
       const cohortId = continuationFoldEventCohortId(params.childSessionKey, params.childRunId);
       const reqCohortId = continuationFoldRequesterCohortId(
         params.childSessionKey,
@@ -157,7 +188,9 @@ export async function prepareSubagentContinuationAccounting(params: {
         // Best-effort hold when zero-usage replay lacks durable binding.
       }
     }
-    if (accumulatedChildTokens > 0) {
+    if (accumulatedChildTokens > 0 || occupantMismatched || missingBindingWithUsage) {
+      const amountUnknown = accumulatedChildTokens === 0;
+      const recordedAmount = accumulatedChildTokens > 0 ? accumulatedChildTokens : 1;
       const configuredSessionStore =
         typeof params.cfg.session?.store === "string" ? params.cfg.session.store : undefined;
       const parentAgentId = resolveAgentIdFromSessionKey(params.requesterSessionKey);
@@ -230,47 +263,50 @@ export async function prepareSubagentContinuationAccounting(params: {
       // commit, so a replayed completion charges nothing a second time.
       const cohort = {
         cohortId: continuationFoldEventCohortId(params.childSessionKey, params.childRunId),
-        amount: accumulatedChildTokens,
+        amount: recordedAmount,
       };
-      // Original child/chain/incarnation identity MUST come from the run's own durable completion
-      // record, never re-derived from the current occupant of `childSessionKey`.
-      const expectedTarget =
-        params.childSessionIdentity?.sessionId && params.childSessionIdentity.continuationChainId
-          ? {
-              sessionId: params.childSessionIdentity.sessionId,
-              chainId: params.childSessionIdentity.continuationChainId,
-              ...(params.childSessionIdentity.lifecycleRevision
-                ? { lifecycleRevision: params.childSessionIdentity.lifecycleRevision }
-                : {}),
-            }
-          : undefined;
       let lookupFailed = false;
       let existingCohort:
         | Awaited<ReturnType<typeof listContinuationFoldCohorts>>[number]
         | undefined;
-      if (!expectedTarget) {
-        // Missing durable original binding: HOLD atomically, never derive from current occupant.
+      if (!expectedTarget || occupantMismatched) {
+        // Missing durable original binding OR current occupant is a replacement/rewound incarnation:
+        // HOLD atomically (preserving any existing unpaid row's original amount, or recording the
+        // durable original amount / explicit `amountUnknown` when no row existed yet).
         lookupFailed = true;
+        const holdPayer = expectedTarget ? "target-incarnation-mismatch" : "missing-child-identity";
         let alreadyPaid = false;
         try {
           const holdResult = await annotateContinuationFoldCohort({
             ownerSessionKey: params.childSessionKey,
             cohortId: cohort.cohortId,
-            amount: accumulatedChildTokens,
+            amount: recordedAmount,
+            ...(amountUnknown ? { amountUnknown: true } : {}),
             records: [],
             initialState: "held",
-            initialPayer: "missing-child-identity",
+            initialPayer: holdPayer,
+            ...(expectedTarget
+              ? {
+                  targetSessionId: expectedTarget.sessionId,
+                  targetChainId: expectedTarget.chainId,
+                  ...(expectedTarget.lifecycleRevision
+                    ? { targetLifecycleRevision: expectedTarget.lifecycleRevision }
+                    : {}),
+                }
+              : {}),
+            ...(requesterCohort ? { requesterCohort } : {}),
             now: Date.now(),
           });
           if (holdResult.outcome === "exists" && holdResult.existingState === "paid") {
             alreadyPaid = true;
+            await payRequesterCohort();
           }
         } catch (holdError) {
           defaultRuntime.log(
-            `[subagent-chain-hop] Failed to persist missing-identity hold for ${cohort.cohortId}: ${String(holdError)}`,
+            `[subagent-chain-hop] Failed to persist ${holdPayer} hold for ${cohort.cohortId}: ${String(holdError)}`,
           );
         }
-        if (!alreadyPaid) {
+        if (!alreadyPaid && accumulatedChildTokens > 0) {
           childChainTokensToFold = accumulatedChildTokens;
           childChainFold = {
             cohortId: cohort.cohortId,
@@ -279,7 +315,7 @@ export async function prepareSubagentContinuationAccounting(params: {
           };
         }
         defaultRuntime.log(
-          `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: missing durable original child session/chain identity`,
+          `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: ${holdPayer}${amountUnknown ? " (amount unknown)" : ""}`,
         );
       } else {
         try {

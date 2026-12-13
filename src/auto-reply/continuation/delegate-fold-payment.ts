@@ -56,7 +56,7 @@ export type ContinuationFoldChargeTarget = {
   lifecycleRevision?: string;
 };
 
-export type ContinuationFoldChargeRefusalReason =
+type ContinuationFoldChargeRefusalReason =
   | "target-mismatch"
   | "receipt-window-full"
   | "conflicting-receipt";
@@ -68,8 +68,10 @@ const NO_PAYMENT: ContinuationFoldPayment = {
   addedTokens: 0,
 };
 
-export function sumFoldCohorts(cohorts: readonly Pick<ContinuationFoldCohort, "amount">[]) {
-  return cohorts.reduce((sum, cohort) => sum + cohort.amount, 0);
+export function sumFoldCohorts(
+  cohorts: readonly Pick<ContinuationFoldCohort, "amount" | "amountUnknown">[],
+) {
+  return cohorts.reduce((sum, cohort) => sum + (cohort.amountUnknown ? 0 : cohort.amount), 0);
 }
 
 /** The cohort of one completion's unwritten chain cost; a replay derives the same ID. */

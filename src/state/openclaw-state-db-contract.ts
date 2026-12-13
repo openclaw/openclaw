@@ -59,6 +59,7 @@ export const FIRST_USE_STATE_TABLES = [
   "continuation_records",
   "continuation_fold_cohorts",
   "continuation_fold_cohort_members",
+  "continuation_fold_cohort_targets",
 ] as const;
 export const FIRST_USE_STATE_INDEXES = [
   "idx_sandbox_persistent_execs_container",

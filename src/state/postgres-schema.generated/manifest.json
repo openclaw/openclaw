@@ -400,6 +400,18 @@
       "file": "fragment-continuation_fold_cohort_members.postgres.sql"
     },
     {
+      "id": "continuation_fold_cohort_targets",
+      "tables": [
+        "continuation_fold_cohort_targets"
+      ],
+      "indexes": [],
+      "dependencies": [
+        "continuation_fold_cohorts"
+      ],
+      "activation": "first-use",
+      "file": "fragment-continuation_fold_cohort_targets.postgres.sql"
+    },
+    {
       "id": "agent_provenance",
       "tables": [
         "agent_provenance"

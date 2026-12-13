@@ -9,7 +9,6 @@ CREATE TABLE "continuation_fold_cohorts" (
   "payer" text COLLATE "C",
   "target_session_id" text COLLATE "C",
   "target_chain_id" text COLLATE "C",
-  "target_lifecycle_revision" text COLLATE "C",
   "created_at" bigint NOT NULL,
   "updated_at" bigint NOT NULL,
   PRIMARY KEY ("cohort_id"),

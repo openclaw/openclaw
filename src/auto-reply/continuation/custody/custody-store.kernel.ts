@@ -33,12 +33,14 @@ import type {
 export const CONTINUATION_RECORDS_TABLE = "continuation_records" as const;
 export const CONTINUATION_FOLD_COHORTS_TABLE = "continuation_fold_cohorts" as const;
 export const CONTINUATION_FOLD_COHORT_MEMBERS_TABLE = "continuation_fold_cohort_members" as const;
+export const CONTINUATION_FOLD_COHORT_TARGETS_TABLE = "continuation_fold_cohort_targets" as const;
 
 type CustodyDatabase = Pick<
   OpenClawStateKyselyDatabase,
   | typeof CONTINUATION_RECORDS_TABLE
   | typeof CONTINUATION_FOLD_COHORTS_TABLE
   | typeof CONTINUATION_FOLD_COHORT_MEMBERS_TABLE
+  | typeof CONTINUATION_FOLD_COHORT_TARGETS_TABLE
 >;
 
 export const LIVE_STATUSES = [

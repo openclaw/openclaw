@@ -14,6 +14,7 @@ import { tableExists } from "../../../state/openclaw-state-db-schema-helpers.js"
 import {
   commitFacts,
   CONTINUATION_FOLD_COHORT_MEMBERS_TABLE,
+  CONTINUATION_FOLD_COHORT_TARGETS_TABLE,
   CONTINUATION_FOLD_COHORTS_TABLE,
   CONTINUATION_RECORDS_TABLE,
   custodyDb,
@@ -53,7 +54,7 @@ function pairedRequesterCohortId(cohortId: string): string | undefined {
 }
 
 /** The singleton cohort of a fold no membership explains, per row revision. */
-export function unidentifiedFoldCohortId(recordId: string, revision: number): string {
+function unidentifiedFoldCohortId(recordId: string, revision: number): string {
   const digest = crypto
     .createHash("sha256")
     .update(`${recordId}\0${revision}`)
@@ -71,7 +72,7 @@ function parseState(stateJson: string): Record<string, unknown> | undefined {
   }
 }
 
-export function readRecordFold(stateJson: string): number {
+function readRecordFold(stateJson: string): number {
   const fold = parseState(stateJson)?.[FOLD_KEY];
   return typeof fold === "number" && Number.isSafeInteger(fold) && fold > 0 ? fold : 0;
 }
@@ -98,28 +99,88 @@ type CohortRow = {
   payer: string | null;
   target_session_id: string | null;
   target_chain_id: string | null;
-  target_lifecycle_revision: string | null;
   created_at: number;
   updated_at: number;
 };
 
-function decodeCohortRow(row: CohortRow): ContinuationFoldCohort {
+type CohortTargetRow = {
+  cohort_id: string;
+  target_lifecycle_revision: string | null;
+  amount_unknown: number;
+};
+
+function decodeCohortRow(row: CohortRow, target?: CohortTargetRow): ContinuationFoldCohort {
   return {
     cohortId: row.cohort_id,
     ownerSessionKey: row.owner_session_key,
     amount: row.amount,
+    ...(target?.amount_unknown === 1 ? { amountUnknown: true } : {}),
     // SAFETY: the table's CHECK constraints admit only these values.
     origin: row.origin as ContinuationFoldCohort["origin"],
     state: row.state as ContinuationFoldCohortState,
     ...(row.payer !== null ? { payer: row.payer } : {}),
     ...(row.target_session_id !== null ? { targetSessionId: row.target_session_id } : {}),
     ...(row.target_chain_id !== null ? { targetChainId: row.target_chain_id } : {}),
-    ...(row.target_lifecycle_revision !== null
-      ? { targetLifecycleRevision: row.target_lifecycle_revision }
+    ...(target?.target_lifecycle_revision != null
+      ? { targetLifecycleRevision: target.target_lifecycle_revision }
       : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function readCohortTarget(db: EngineConnection, cohortId: string): CohortTargetRow | undefined {
+  if (!tableExists(db, CONTINUATION_FOLD_COHORT_TARGETS_TABLE)) {
+    return undefined;
+  }
+  return executeSqliteQueryTakeFirstSync(
+    db,
+    custodyDb(db)
+      .selectFrom(CONTINUATION_FOLD_COHORT_TARGETS_TABLE)
+      .selectAll()
+      .where("cohort_id", "=", cohortId),
+  );
+}
+
+function readCohortTargetsById(db: EngineConnection): Map<string, CohortTargetRow> {
+  if (!tableExists(db, CONTINUATION_FOLD_COHORT_TARGETS_TABLE)) {
+    return new Map();
+  }
+  const rows = executeSqliteQuerySync(
+    db,
+    custodyDb(db).selectFrom(CONTINUATION_FOLD_COHORT_TARGETS_TABLE).selectAll(),
+  ).rows;
+  return new Map(rows.map((row) => [row.cohort_id, row]));
+}
+
+function upsertCohortTarget(
+  db: EngineConnection,
+  cohortId: string,
+  targetLifecycleRevision: string | undefined,
+  amountUnknown?: boolean,
+): void {
+  if (
+    !tableExists(db, CONTINUATION_FOLD_COHORT_TARGETS_TABLE) ||
+    (targetLifecycleRevision === undefined && !amountUnknown)
+  ) {
+    return;
+  }
+  executeSqliteQuerySync(
+    db,
+    custodyDb(db)
+      .insertInto(CONTINUATION_FOLD_COHORT_TARGETS_TABLE)
+      .values({
+        cohort_id: cohortId,
+        target_lifecycle_revision: targetLifecycleRevision ?? null,
+        amount_unknown: amountUnknown ? 1 : 0,
+      })
+      .onConflict((conflict) =>
+        conflict.column("cohort_id").doUpdateSet({
+          target_lifecycle_revision: targetLifecycleRevision ?? null,
+          amount_unknown: amountUnknown ? 1 : 0,
+        }),
+      ),
+  );
 }
 
 function readCohort(db: EngineConnection, cohortId: string): ContinuationFoldCohort | undefined {
@@ -130,7 +191,7 @@ function readCohort(db: EngineConnection, cohortId: string): ContinuationFoldCoh
       .selectAll()
       .where("cohort_id", "=", cohortId),
   );
-  return row ? decodeCohortRow(row) : undefined;
+  return row ? decodeCohortRow(row, readCohortTarget(db, cohortId)) : undefined;
 }
 
 function insertCohort(
@@ -140,6 +201,7 @@ function insertCohort(
     | "cohortId"
     | "ownerSessionKey"
     | "amount"
+    | "amountUnknown"
     | "origin"
     | "targetSessionId"
     | "targetChainId"
@@ -161,12 +223,12 @@ function insertCohort(
         payer: initialState === "held" ? (cohort.initialPayer ?? "witness-lookup-failed") : null,
         target_session_id: cohort.targetSessionId ?? null,
         target_chain_id: cohort.targetChainId ?? null,
-        target_lifecycle_revision: cohort.targetLifecycleRevision ?? null,
         created_at: now,
         updated_at: now,
       })
       .onConflict((conflict) => conflict.column("cohort_id").doNothing()),
   );
+  upsertCohortTarget(db, cohort.cohortId, cohort.targetLifecycleRevision, cohort.amountUnknown);
 }
 
 function bindMember(db: EngineConnection, record: ContinuationRecord, cohortId: string): void {
@@ -181,6 +243,7 @@ function bindMember(db: EngineConnection, record: ContinuationRecord, cohortId: 
 
 /** Cohorts whose membership is bound to the row's current revision. */
 function boundCohorts(db: EngineConnection, record: ContinuationRecord): ContinuationFoldCohort[] {
+  const targetsById = readCohortTargetsById(db);
   return executeSqliteQuerySync(
     db,
     custodyDb(db)
@@ -194,7 +257,7 @@ function boundCohorts(db: EngineConnection, record: ContinuationRecord): Continu
       .where(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_id`, "=", record.recordId)
       .where(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_revision`, "=", record.revision)
       .orderBy(`${CONTINUATION_FOLD_COHORTS_TABLE}.cohort_id`),
-  ).rows.map(decodeCohortRow);
+  ).rows.map((row) => decodeCohortRow(row, targetsById.get(row.cohort_id)));
 }
 
 /**
@@ -327,6 +390,7 @@ export function annotateFoldCohortInDatabase(
         cohortId: input.cohortId,
         ownerSessionKey: input.ownerSessionKey,
         amount: input.amount,
+        ...(input.amountUnknown ? { amountUnknown: true } : {}),
         origin: "event",
         ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
         ...(input.targetChainId !== undefined ? { targetChainId: input.targetChainId } : {}),
@@ -338,13 +402,14 @@ export function annotateFoldCohortInDatabase(
       },
       input.now,
     );
-    if (input.requesterCohort && input.initialState !== "held") {
+    if (input.requesterCohort) {
       insertCohort(
         db,
         {
           cohortId: input.requesterCohort.cohortId,
           ownerSessionKey: input.requesterCohort.ownerSessionKey,
           amount: input.amount,
+          ...(input.amountUnknown ? { amountUnknown: true } : {}),
           origin: "event",
           ...(input.requesterCohort.targetSessionId !== undefined
             ? { targetSessionId: input.requesterCohort.targetSessionId }
@@ -355,6 +420,8 @@ export function annotateFoldCohortInDatabase(
           ...(input.requesterCohort.targetLifecycleRevision !== undefined
             ? { targetLifecycleRevision: input.requesterCohort.targetLifecycleRevision }
             : {}),
+          ...(input.initialState !== undefined ? { initialState: input.initialState } : {}),
+          ...(input.initialPayer !== undefined ? { initialPayer: input.initialPayer } : {}),
         },
         input.now,
       );
@@ -447,12 +514,14 @@ export function claimFoldPaymentInDatabase(
           payer: input.payer,
           target_session_id: boundTargetSessionId ?? null,
           target_chain_id: boundTargetChainId ?? null,
-          target_lifecycle_revision: boundTargetLifecycleRevision ?? null,
           updated_at: input.now,
         })
         .where("cohort_id", "=", cohortId)
         .where("state", "=", "unpaid"),
     );
+    if (boundTargetLifecycleRevision !== undefined) {
+      upsertCohortTarget(db, cohortId, boundTargetLifecycleRevision, cohort.amountUnknown);
+    }
     const olderBuildCopies = executeSqliteQuerySync(
       db,
       custodyDb(db)
@@ -669,6 +738,7 @@ export function listFoldCohortsInDatabase(
   if (!tableExists(db, CONTINUATION_FOLD_COHORTS_TABLE) || query.states.length === 0) {
     return [];
   }
+  const targetsById = readCohortTargetsById(db);
   const rows = executeSqliteQuerySync(
     db,
     custodyDb(db)
@@ -677,7 +747,7 @@ export function listFoldCohortsInDatabase(
       .where("state", "in", query.states)
       .orderBy("created_at")
       .orderBy("cohort_id"),
-  ).rows.map(decodeCohortRow);
+  ).rows.map((row) => decodeCohortRow(row, targetsById.get(row.cohort_id)));
   if (!tableExists(db, CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)) {
     return rows;
   }
