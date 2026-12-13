@@ -385,8 +385,9 @@ export async function prepareEmbeddedAttemptHistory(
             }
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
+      // The admitted turn travels apart from the history, but its tool work is route evidence.
       const view = selectSwitchView({
-        messages: limited,
+        messages: activeTurn ? [...limited, ...activeTurn] : limited,
         pendingStart: activeTurn
           ? limited.length
           : historyLengthBeforeUser(limited, admission?.idempotencyKey),
@@ -432,7 +433,7 @@ export async function prepareEmbeddedAttemptHistory(
         },
       });
       if (view) {
-        limited = view.messages;
+        limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;
         if (view.switched) {
           log.info(

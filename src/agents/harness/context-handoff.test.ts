@@ -885,6 +885,43 @@ it("needs a surviving reply from another model to bound a history", () => {
   expect(viewOf([...switched, userTurn("pending")], B, switched.length)).toBeDefined();
 });
 
+it("keeps a fallback back to this model warm or bounded by its cache, on later turns too", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // B ran a tool for the admitted request, then failed back to A.
+  const pending = [
+    userTurn("PENDING: deploy once"),
+    reply(B, "", "call-1"),
+    toolResult("call-1", "ok"),
+  ];
+  const fallback = [...history, ...pending];
+  const cold = () => undefined;
+  // A's cache is alive: A returns warm and replays its own history.
+  expect(viewOf(fallback, A, history.length)).toBeUndefined();
+  // Expired: A gets the bounded view, and its next two requests keep that prefix.
+  const bounded = viewOf(fallback, A, history.length, cold);
+  expect(bounded?.switched).toBe(true);
+  const first = bounded!;
+  expect(first.messages.slice(-pending.length)).toEqual(pending);
+  const second = [...fallback, reply(A, "deployed"), userTurn("next")];
+  const later = viewOf(second, A, second.length - 1, cold)!;
+  expect(later.switched).toBe(false);
+  expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  const third = [...second, reply(A, "ok"), userTurn("again")];
+  const latest = viewOf(third, A, third.length - 1, cold)!;
+  expect(latest.messages.slice(0, later.messages.length)).toEqual(later.messages);
+  // While warm, the mixed turn does not collapse into A's earlier run either.
+  expect(viewOf(second, A, second.length - 1)).toBeUndefined();
+  expect(
+    replaysWholeHistory({
+      messages: second,
+      route: A,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: cold,
+    }),
+  ).toBe(false);
+});
+
 it("does not count a host-authored greeting as another model's reply", () => {
   // Onboarding saves the first assistant row from the transcript artifact provider.
   const history = [

@@ -436,7 +436,14 @@ function replayImageCount(message: AgentMessage, content: unknown): number {
   return untied + facts.size;
 }
 
-type ReplayTurn = { start: number; end: number; route?: string; bytes: number };
+type ReplayTurn = {
+  start: number;
+  end: number;
+  route?: string;
+  /** Replies of more than one route answered in it (a fallback took over mid-turn). */
+  mixed: boolean;
+  bytes: number;
+};
 
 /**
  * Bounded read-only view of replayed history for a direct provider request after a model
@@ -444,8 +451,12 @@ type ReplayTurn = { start: number; end: number; route?: string; bytes: number };
  * later turn on the same route rebuilds the same prefix, so nothing is stored and the
  * canonical transcript is never compacted.
  *
- * Turns start at a user message that follows a non-user row; a turn's route is its last
- * model-written reply, and a turn without one inherits the previous route. The pending turn
+ * Turns start at a user message that follows a non-user row or was admitted separately; a
+ * turn's route is its last model-written reply, and a turn without one inherits the previous
+ * route. Route evidence is every recorded reply, the pending turn's included; packing units are
+ * whole turns before the pending turn. A run is consecutive turns of one route; a turn where a
+ * fallback took over from another route, or a pending turn holding another route's work, starts
+ * a new run. The pending turn
  * (from `pendingStart`, the admitted turn's first row) is never selected from; every row
  * before it is history the cap bounds. The anchor is where this route's run began, or where its previous run
  * began when the turns it missed since fit the cap and its prompt cache was still alive
@@ -491,8 +502,8 @@ export function selectSwitchView(params: {
   const hasSummary = messages[0]?.role === "compactionSummary";
   const first = hasSummary ? 1 : 0;
   const { pendingStart } = params;
-  // Skip measuring when this route has read the whole history.
-  if (!mayUseSwitchView(messages, route, first, pendingStart)) {
+  // Skip measuring when no other route answered, the admitted turn's tool work included.
+  if (!mayUseSwitchView(messages, route, first)) {
     return undefined;
   }
   // Rows between a tool call and its result (even a displaced one) never start a turn or a
@@ -511,6 +522,7 @@ export function selectSwitchView(params: {
   }
   const insidePair = (index: number) => pairedSpan[index]! > 0;
   const turns: ReplayTurn[] = [];
+  let answered: string | undefined;
   for (let index = first; index < pendingStart; index++) {
     const message = messages[index]!;
     // Steering recorded into a running turn continues it. Any other user row after a reply, or
@@ -525,19 +537,25 @@ export function selectSwitchView(params: {
         !isSteeredTurnInput(message) &&
         !insidePair(index));
     if (opens) {
-      turns.push({ start: index, end: index, route: turns.at(-1)?.route, bytes: 0 });
+      turns.push({ start: index, end: index, route: turns.at(-1)?.route, mixed: false, bytes: 0 });
+      answered = undefined;
     }
     const turn = turns.at(-1)!;
     turn.end = index + 1;
     turn.bytes += replayMessageBytes(message);
-    turn.route = messageRoute(message) ?? turn.route;
+    const replyRoute = messageRoute(message);
+    if (replyRoute !== undefined) {
+      turn.mixed ||= answered !== undefined && answered !== replyRoute;
+      answered = replyRoute;
+      turn.route = replyRoute;
+    }
   }
   const bytesBetween = (from: number, to: number) =>
     turns.slice(from, to).reduce((sum, turn) => sum + turn.bytes, 0);
   const runs: { start: number; end: number; route?: string }[] = [];
   turns.forEach((turn, index) => {
     const run = runs.at(-1);
-    if (run && run.route === turn.route) {
+    if (run && run.route === turn.route && !turn.mixed) {
       run.end = index + 1;
     } else {
       runs.push({ start: index, end: index + 1, route: turn.route });
@@ -585,7 +603,10 @@ export function selectSwitchView(params: {
       ? anchorOf(previous, runs[previous]!.start)
       : start;
   };
-  const current = runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
+  // Another route's work in the admitted turn (a fallback back to this route) ends this route's
+  // run, as a mixed turn does on later requests.
+  const pendingForeign = mayUseSwitchView(messages, route, pendingStart);
+  const current = !pendingForeign && runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
   const anchor = anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;
   const limit = params.maxSerializedBytes;

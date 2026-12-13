@@ -652,7 +652,11 @@ it.each([
   },
 );
 
-async function prepareSanitizedTurn(engine: "legacy" | "none", transcript: AgentMessage[]) {
+async function prepareSanitizedTurn(
+  engine: "legacy" | "none",
+  transcript: AgentMessage[],
+  idempotencyKey: unknown = Reflect.get(transcript.at(-1)!, "idempotencyKey"),
+) {
   mocks.realReplay.on = true;
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
@@ -665,7 +669,6 @@ async function prepareSanitizedTurn(engine: "legacy" | "none", transcript: Agent
     });
     Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
   }
-  const idempotencyKey = Reflect.get(transcript.at(-1)!, "idempotencyKey");
   Object.assign(fixture.input.attempt, {
     replayCurrentTranscript: true,
     userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey }) },
@@ -673,6 +676,7 @@ async function prepareSanitizedTurn(engine: "legacy" | "none", transcript: Agent
   });
   Object.assign(fixture.input.prepared.sessionRuntime, {
     sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
+    transport: { effectiveExtraParams: {} },
   });
   Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
     capabilityToolNames: new Set(["sessions_history"]),
@@ -763,6 +767,65 @@ it.each(["legacy", "none"] as const)(
       request.content,
       user.content,
     ]);
+  },
+);
+
+it.each([
+  { engine: "legacy", worker: "other" },
+  { engine: "none", worker: "other" },
+  { engine: "legacy", worker: "same" },
+  { engine: "none", worker: "same" },
+] as const)(
+  "bounds a cold fallback whose admitted turn another model's tool work began ($engine engine, $worker model)",
+  async ({ engine, worker }) => {
+    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const answer = (text: string) =>
+      Object.assign(createAssistantOutput(current), { content: [{ type: "text", text }] });
+    const ask = (key: string, content: string, timestamp: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp,
+    });
+    // A long history this model answered, whose prompt cache has no known lifetime (cold).
+    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", 1)];
+    for (let turn = 0; turn < 12; turn++) {
+      transcript.push(
+        ask(`q-${turn}`, `question ${turn}`, 2 + turn),
+        answer(`answer ${turn} ${"a".repeat(3_000)}`),
+      );
+    }
+    // The switched model ran a tool for the admitted request, then failed back to this one.
+    const request = ask("fallback", "Read the file.", 100);
+    const [call, result] = completedRead("read-1", "file", worker === "other" ? other : current);
+    transcript.push(request, call, result);
+    const sent: AgentMessage[][] = [
+      await prepareSanitizedTurn(engine, transcript, "fallback:user"),
+    ];
+    for (const turn of [1, 2]) {
+      transcript.push(answer(`done ${turn}`), ask(`next-${turn}`, `Next ${turn}`, 200 + turn));
+      sent.push(await prepareSanitizedTurn(engine, transcript));
+    }
+    for (const [index, messages] of sent.entries()) {
+      const texts = messages.map((message) => JSON.stringify(message));
+      // The tool ran once: its call and result are sent once, and never re-requested.
+      expect(texts.filter((text) => text.includes('"read-1"'))).toHaveLength(2);
+      expect(
+        messages.filter((message) => Reflect.get(message, "idempotencyKey") === "fallback:user"),
+      ).toHaveLength(1);
+      if (worker === "same") {
+        // No other model answered: the history is replayed whole.
+        expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
+        expect(texts.some((text) => text.includes("answer 0 "))).toBe(true);
+        continue;
+      }
+      expect(texts[0]).toContain("[OpenClaw context handoff]");
+      expect(texts.some((text) => text.includes("answer 0 "))).toBe(false);
+      if (index > 0) {
+        expect(messages.slice(0, sent[index - 1]!.length)).toEqual(sent[index - 1]);
+      }
+    }
   },
 );
 
