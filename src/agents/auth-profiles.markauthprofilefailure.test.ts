@@ -583,7 +583,6 @@ it("bypasses rate_limit cooldown persistence for litellm while enforcing auth an
   const auth = { store: loadStore(agentDir), agentDir };
 
   await withManagedProvider(async () => {
-    // 429 rate_limit should be bypassed (not persisted)
     await markFailure({
       ...auth,
       profileId: "litellm:default",
@@ -597,7 +596,6 @@ it("bypasses rate_limit cooldown persistence for litellm while enforcing auth an
   expect(readPersistedAuthProfileStateRaw(agentDir)).toBeNull();
 
   await withManagedProvider(async () => {
-    // 401 auth should be enforced
     await markFailure({
       ...auth,
       profileId: "litellm:default",
@@ -611,7 +609,6 @@ it("bypasses rate_limit cooldown persistence for litellm while enforcing auth an
   expect(reloaded.usageStats?.["litellm:default"]?.cooldownReason).toBe("auth");
 
   await withManagedProvider(async () => {
-    // 402 billing should be enforced
     await markFailure({ ...auth, profileId: "litellm:default", reason: "billing" });
   });
 
