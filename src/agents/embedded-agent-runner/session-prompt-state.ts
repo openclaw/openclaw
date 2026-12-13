@@ -436,11 +436,13 @@ export function prepareSessionToolSurface(
     pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
   }
   if (!pinned || pinned.some((tool) => tool.mcpIdentity === undefined)) {
+    // Null identifies an ordinary tool. A reservation must match neither null nor an MCP tuple.
+    const unavailableIdentity = "legacy:unavailable";
     const unavailable = (name: string): ToolDefinition => ({
       name,
       description: "This saved tool name is no longer available. Choose a current tool.",
       parameters: { type: "object", properties: {} },
-      mcpIdentity: null,
+      mcpIdentity: unavailableIdentity,
     });
     pinned =
       pinned?.map((definition) => {
@@ -453,7 +455,7 @@ export function prepareSessionToolSurface(
         }
         return params.legacyRefusalAliases?.has(definition.name)
           ? unavailable(definition.name)
-          : { ...definition, mcpIdentity: null };
+          : { ...definition, mcpIdentity: unavailableIdentity };
       }) ?? Array.from(params.legacyRefusalAliases ?? [], unavailable);
     const reserved = new Set(pinned.map((tool) => tool.name));
     let occupied: Set<string> | undefined;

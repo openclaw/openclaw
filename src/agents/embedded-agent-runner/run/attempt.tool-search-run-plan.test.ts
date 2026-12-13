@@ -423,7 +423,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           entries = manager.getBranch();
           expect(
             readSessionPinnedTools(pinInput())?.find((definition) => definition.name === alias),
-          ).toMatchObject({ mcpIdentity: null });
+          ).toMatchObject({ mcpIdentity: "legacy:unavailable" });
         }
       },
     });
