@@ -22,6 +22,7 @@ import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
+import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
@@ -80,7 +81,6 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
   return metadata;
 }
 
-/** The deferred terminal error and metadata to publish once the run result is known. */
 export function resolveDeferredLifecycleTerminal(
   result: Pick<EmbeddedAgentRunResult, "meta">,
   deferredError: string | undefined,
@@ -88,8 +88,7 @@ export function resolveDeferredLifecycleTerminal(
 ): { error: string | undefined; metadata: Record<string, unknown> } {
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
   return recoveryError
-    ? // The precheck's overflow observation no longer describes this failure.
-      {
+    ? {
         error: recoveryError,
         metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
       }
@@ -110,8 +109,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
 }): AgentLifecycleTerminalBackstop {
   const workspaceReadiness = captureAgentWorkspaceReadiness(params.sessionKey);
   let state: LifecycleTerminalState = { kind: "pending", metadata: {} };
-  // Preparation can fail before a lifecycle start. Capture its real boundary
-  // without signaling readiness; an observed model start replaces it below.
   let startedAt = params.startedAt ?? Date.now();
   let observedBackendStart = false;
   const beginAttempt = () => {
@@ -190,14 +187,12 @@ export function createAgentLifecycleTerminalBackstop(params: {
           providerAuthFailure: readProviderAuthFailure(terminalValue),
         })
       ) {
-        // The saved sign-in needs a new login; clients offer their sign-in action for it.
         data.errorObservation = { provider: terminalValue.provider, failoverReason: "auth" };
       } else if (
         isFailoverError(terminalValue) &&
         terminalValue.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
         terminalValue.provider
       ) {
-        // A cooldown refusal names its stored cause, as the provider's own refusal did.
         data.errorObservation = {
           provider: terminalValue.provider,
           failoverReason: terminalValue.reason,
@@ -230,7 +225,18 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
-      // Admission also has a run ID. Only the backend start identifies an executing attempt at shutdown.
+      if (terminalPhase === "error" && isFailoverError(terminalValue)) {
+        const observation = isRecord(data.errorObservation) ? data.errorObservation : {};
+        const rateLimitResetAt = resolveCronRateLimitResetAt(terminalValue);
+        if (rateLimitResetAt !== undefined || observation.rateLimitResetAt !== undefined) {
+          data.errorObservation = {
+            ...observation,
+            provider: terminalValue.provider ?? observation.provider,
+            failoverReason: terminalValue.reason,
+            rateLimitResetAt,
+          };
+        }
+      }
       if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
         data.executionStarted ??= true;
       }
@@ -256,8 +262,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
 
   const capture: AgentLifecycleTerminalBackstop["capture"] = (phase, resultOrError, extraData) => {
     if (state.kind === "pending") {
-      // Record bounded terminal facts before awaited bookkeeping can change
-      // the abort signal, lifecycle generation, or subsequent workflow outcome.
       const event = prepareTerminal(state, phase, resultOrError, extraData);
       state = { kind: "captured", event };
     }
@@ -272,8 +276,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
       current.kind === "captured"
         ? current.event
         : prepareTerminal(current, phase, resultOrError, extraData);
-    // Captured candidates can still be replaced by retries. Only publication
-    // settles execution; delivery and yielded-parent continuation remain separate.
     const settled = { ...event, data: { ...event.data, executionSettled: true } };
     emitAgentEvent(settled);
     params.onTerminalEvent?.(settled);
@@ -281,7 +283,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
 
   return {
     beginAttempt,
-    // Accepted recovery replaces pending attempt facts, never a published terminal.
     replaceAttemptTerminal: beginAttempt,
     capture,
     emit,

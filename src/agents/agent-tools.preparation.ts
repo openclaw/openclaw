@@ -6,7 +6,6 @@ import type { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-too
 import type { ListedFactoryOptions } from "./openclaw-tools.plugin-context.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 
-/** The assembly owns order; these adapters satisfy each preparation request. */
 export type CodingToolAssembly = Generator<
   | ListedFactoryOptions
   | { coreTools: Parameters<typeof createCoreCodingTools>[0] }

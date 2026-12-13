@@ -294,7 +294,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
           expect(f.write(() => insert({ ...row, seq: 2, createdAt: 20 }, identity))).toBe(false);
           expect(f.state()).toEqual(accepted);
 
-          // Complete actors omit the event guard; a skipped identity must not reject their event.
           expect(
             f.write(() => insert({ ...row, seq: 2, createdAt: 20, eventId: undefined }, identity)),
           ).toBe(true);

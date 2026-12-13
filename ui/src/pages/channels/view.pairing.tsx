@@ -1,5 +1,4 @@
 import { createMemo, For, Show } from "solid-js";
-// DM sender access request queue shared by the Channels hub and detail panels.
 import type { ChannelsPairingAccount, ChannelsPairingRequest } from "../../api/types.ts";
 import { Picker } from "../../components/select-picker.ts";
 import "../../components/modal-dialog.tsx";
@@ -235,31 +234,32 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
   );
 }
 
-/** Lives with the other on-demand rows, and opens itself when a request is waiting. */
 export function renderChannelPairingDetail(channelId: string, props: ChannelsProps) {
   const accounts = createMemo(() =>
     (props.channels.pairingSnapshot?.accounts ?? []).filter(
       (account) => account.channel === channelId,
     ),
   );
-  const requests = createMemo(() => props.channels.pairingSnapshot?.requests ?? []);
-  const waiting = createMemo(
-    () => requests().filter((request) => request.channel === channelId).length,
-  );
+  const pendingByAccount = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const request of props.channels.pairingSnapshot?.requests ?? []) {
+      if (request.channel === channelId) {
+        counts.set(request.accountId, (counts.get(request.accountId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  });
   return (
     <Show when={props.canManagePairing && accounts().length > 0}>
-      <SettingsDisclosure info title={t("channels.pairing.detailTitle")} open={waiting() > 0}>
+      <SettingsDisclosure
+        info
+        title={t("channels.pairing.detailTitle")}
+        open={pendingByAccount().size > 0}
+      >
         <p class="channels-pairing-help">{t("channels.pairing.detailSubtitle")}</p>
         <For each={accounts()} keyed={(account) => account.accountId}>
           {(account) => {
-            const pending = createMemo(
-              () =>
-                requests().filter(
-                  (request) =>
-                    request.channel === account().channel &&
-                    request.accountId === account().accountId,
-                ).length,
-            );
+            const pending = createMemo(() => pendingByAccount().get(account().accountId) ?? 0);
             return (
               <SettingsRow
                 info

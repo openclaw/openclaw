@@ -12,7 +12,6 @@ export function isResponsesProviderTool(item: { type: string }): boolean {
   return outputType(item.type) === "other";
 }
 
-/** Inspect the admitted request, including payload-hook changes and transport retries. */
 export function hasOnlyResponsesFunctionTools(
   request: Record<string, unknown> | undefined,
 ): boolean {
@@ -56,7 +55,6 @@ export class ResponsesOutputIdentityError extends Error {
   }
 }
 
-/** Resume only a response that could not have completed tools or exposed visible output. */
 export function resolveResponsesOutputIdentityRetry(
   message: Pick<AssistantMessage, "errorCode"> &
     Partial<Pick<AssistantMessage, "stopReason" | "errorBody" | "content">>,

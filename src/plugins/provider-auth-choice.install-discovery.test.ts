@@ -118,7 +118,6 @@ it.each([false, true])(
         const runningRegistry = createEmptyPluginRegistry();
         setActivePluginRegistry(runningRegistry);
         install.mockImplementation(async (params) => {
-          // Populate the package only after the initial metadata lookup misses it.
           fs.mkdirSync(pluginRoot, { recursive: true });
           writeJson(projectRoot, "package.json", {
             private: true,

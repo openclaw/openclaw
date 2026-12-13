@@ -2942,6 +2942,12 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
+        operations: ["readCompletedCronDeliveryInDatabase"],
+        evidence:
+          "Only cron/store/run-receipt-delivery.ts resolveCompletedCronDeliveryInDatabase call this reader; run-finalization.worker.ts and run-recovery.kernel.ts under run-recovery.worker.ts own both paths. No host facade or SDK calls it.",
+      },
+      {
+        tier: "W",
         operations: [
           "expireStagingAndLoadDeliveryQueueEntriesInDatabase",
           "countFailedDeliveryQueueEntriesInDatabase",
@@ -3710,6 +3716,7 @@ const workerModules = new Set([
   "extensions/knowledge/src/storage-base.ts", // Base of KnowledgeStorage, constructed only by storage-host.ts in storage-worker.ts.
   "extensions/knowledge/src/storage-ingestion.ts", // Ingestion runs on the KnowledgeStorage instance created by storage-host.ts in storage-worker.ts.
   "extensions/knowledge/src/storage-journal.ts", // Layer of KnowledgeStorage, constructed only by storage-host.ts in storage-worker.ts.
+  "extensions/knowledge/src/storage-publication.ts", // Production writes run on the KnowledgeStorage instance created by storage-host.ts inside storage-worker.ts.
   "extensions/knowledge/src/storage-schema.ts", // Called only by identity-store.ts and store-registry.ts schema admission inside the storage and registry workers.
   "extensions/knowledge/src/store-registry.ts", // StoreRegistry is constructed only by registry-host.ts in registry-worker.ts; main-thread imports are types and bindingState.
   "extensions/team-reports/src/store-database.ts", // Only store.worker.ts and offline port workers admit this schema.

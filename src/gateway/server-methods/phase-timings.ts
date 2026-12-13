@@ -1,6 +1,5 @@
 import { performance } from "node:perf_hooks";
 
-/** Request-local totals; overlapping scopes contribute independently. */
 export function createPhaseTimings<Phase extends string>() {
   const totals = new Map<Phase, number>();
   const active = new Set<(now: number) => void>();

@@ -1,13 +1,8 @@
-/**
- * OpenAI Chat Completions compatibility helpers. Some providers only accept
- * role/content messages with plain string content instead of text block arrays.
- */
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 
-/** Flatten string-only text block content arrays into newline-joined strings. */
 export function flattenCompletionMessagesToStringContent(messages: unknown[]): unknown[] {
   return messages.map((message) => {
     const record = asOptionalObjectRecord(message);
@@ -30,7 +25,6 @@ export function flattenCompletionMessagesToStringContent(messages: unknown[]): u
   });
 }
 
-/** Strip completion messages to role/content fields for strict providers. */
 export function stripCompletionMessagesToRoleContent(messages: unknown[]): unknown[] {
   return messages.map((message) => {
     const record = asOptionalRecord(message);

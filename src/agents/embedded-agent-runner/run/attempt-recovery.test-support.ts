@@ -107,8 +107,6 @@ export const disabledCompactionRuntime = {
   },
 };
 
-// Live shape: a code-mode exec batch settled, then the ChatGPT Responses stream
-// died while the model was still reasoning, so the errored turn is thinking-only.
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
   const toolName = scenario.replaySafe ? "read" : "exec";
   const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
@@ -252,7 +250,6 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
-          // This fixture owns no durable session, including under a frozen retry clock.
           sessionPersistence: "detached",
           runId: "run:transport-drop",
           onAgentEvent,

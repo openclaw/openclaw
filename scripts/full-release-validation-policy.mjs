@@ -703,7 +703,7 @@ export function releaseChildSpec(key) {
   return spec;
 }
 
-function normalizedAttemptJob(job, runAttempt) {
+export function normalizeReleaseAttemptJob(job, runAttempt) {
   const name = boundedString(job?.name, MAX_LABEL_LENGTH);
   if (!name) {
     throw new Error(`release child attempt ${runAttempt} contains an unnamed job`);
@@ -879,7 +879,10 @@ export function composeReleaseAttemptJobs(attempts, expected = {}) {
       if (prior && sameJobExecution(prior.rawJob, rawJob)) {
         continue;
       }
-      accepted.set(rawJob.name, { rawJob, job: normalizedAttemptJob(rawJob, expectedAttempt) });
+      accepted.set(rawJob.name, {
+        rawJob,
+        job: normalizeReleaseAttemptJob(rawJob, expectedAttempt),
+      });
     }
   }
 
@@ -892,13 +895,13 @@ export function composeReleaseAttemptJobs(attempts, expected = {}) {
       (entry) => entry.runAttempt === recorded.acceptedRunAttempt,
     );
     const raw = attempt?.jobs.find((job) => {
-      const normalized = normalizedAttemptJob(job, attempt.runAttempt);
+      const normalized = normalizeReleaseAttemptJob(job, attempt.runAttempt);
       return Object.entries(normalized).every(([key, value]) => recorded[key] === value);
     });
     if (selected && raw && sameJobExecution(selected.rawJob, raw)) {
       accepted.set(recorded.name, {
         rawJob: raw,
-        job: normalizedAttemptJob(raw, attempt.runAttempt),
+        job: normalizeReleaseAttemptJob(raw, attempt.runAttempt),
       });
     }
   }

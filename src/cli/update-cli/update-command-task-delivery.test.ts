@@ -188,7 +188,6 @@ it("reports repairable orphans and Doctor next action for foreign-gateway admiss
   const f = seededOrphans();
   const anchor = acquireGatewayStateOwner({ databasePath: f.filename });
   anchor.release();
-  // Register no local root: recovery must not borrow the foreign Gateway's schema authority.
   const owner = acquireFileLockSync(anchor.path, {
     lockPath: anchor.path,
     retry: { retries: 0 },

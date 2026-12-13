@@ -46,7 +46,6 @@ export async function prepareCronRunContext(
       }
       const preparedRuntimeLease = runtimeResources.use(prepared.context.preparedModelRuntimeLease);
       if (prepared.context.runContinuationSession) {
-        // Native deletion drains the turn owner; release admission before cleanup and its runtime.
         runtimeResources.defer(async () => {
           try {
             prepared.context.sessionPreparationEffect.release();
@@ -63,9 +62,7 @@ export async function prepareCronRunContext(
           }
         });
       }
-      // Close preparation's borrowed dispatch scope before executing the selected runtime.
       await resources.disposeAsync();
-      // Materialize the prepared incarnation for inference and its own finalization effects.
       return await withSessionTurn(
         {
           sessionKey: prepared.context.runSessionKey,

@@ -23,17 +23,12 @@ export const DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE =
 export const DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES = 4_977_171_584;
 export const DEFAULT_LLAMA_CPP_MODEL_SHA256 =
   "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87";
-// The full OpenClaw agent system prompt alone is ~31K tokens, so 8K overflows on
-// the first turn. 64K leaves real headroom for history and tool output; Gemma 4
-// supports far more; the setup catalog budgets memory for this initial context.
 export const DEFAULT_LLAMA_CPP_CONTEXT_SIZE = 65536;
 
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL =
   "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf";
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_REVISION =
   "6ea3e3a309d12a4779cfda98b8c19800d2d5da71";
-// Stable router slot, also used for custom GGUFs. Keep the shipped name so existing
-// preset overrides survive model upgrades; the index identity uses the model URI.
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID = "embeddinggemma-300m-qat-q8_0";
 export const DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE = 2048;
 export const DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE = "hf_ggml-org_embeddinggemma-2-Q8_0.gguf";
@@ -41,8 +36,6 @@ export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES = 309_855_456;
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256 =
   "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135";
 
-// Explicitly selected 300M models retain their verified artifact and index identity.
-// Never alias these vectors to EmbeddingGemma 2, despite the identical dimensions.
 export const LEGACY_LLAMA_CPP_EMBEDDING_MODEL = {
   source: "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf",
   cacheFile: "hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf",
@@ -216,8 +209,6 @@ export function buildLlamaCppProviderConfig(
           },
         }
       : {}),
-    // Every setup mode can move the managed router. Retain independent endpoints,
-    // but move model rows that explicitly used the previous provider endpoint.
     models:
       managed && existing?.localService
         ? models.map((model) =>

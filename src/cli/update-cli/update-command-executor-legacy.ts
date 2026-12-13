@@ -16,19 +16,15 @@ export type LegacyUpdateExecutorParent =
       handoff?: { handoffId: string; root: string };
     };
 
-/** Retire only this child's temporary bridge, after the lease owner proves no descendants remain. */
 export function releaseLegacyPackageUpdateParent(
   store: ReturnType<typeof createManagedHandoffLeaseStore>,
   lease: ManagedHandoffLease,
   paired: ManagedHandoffLease[] = [],
 ): boolean {
-  // The published parent is still waiting for our result, so it cannot exit
-  // first. Its lifetime fenced all effects; only settled cleanup rebinds here.
   const settled = store.bind(lease, process.pid);
   return settled !== null && store.releaseAll([settled, ...paired]);
 }
 
-/** Keep a shipped parent's lifetime in the same lineage checked by native grandchildren. */
 export function acquireLegacyUpdateExecutorParent(params: {
   store: ReturnType<typeof createManagedHandoffLeaseStore>;
   key: string;
@@ -113,8 +109,6 @@ export function acquireLegacyUpdateExecutorParent(params: {
       "Legacy finalizer lifetime could not be acquired.",
     ).lease;
     if (lease.key !== key) {
-      // The caller proved the active pnpm generation through the canonical
-      // handoff-root owner. Keep both generations held for the whole phase.
       if (!store.current(lease)) {
         throw new UpdateCommandRecoveryPendingError("Legacy source generation changed.");
       }

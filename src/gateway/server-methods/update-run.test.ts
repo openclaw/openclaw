@@ -6,6 +6,7 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { validateUpdateRunResult } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -15,6 +16,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   createGatewayUpdateLifecycle,
@@ -26,6 +28,7 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import { resolvePrefix } from "../../update/store.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { resolveGatewayScopedTools } from "../tool-resolution.js";
 
@@ -505,6 +508,73 @@ async function expectPolicyAccepted(
   expect(scheduleGatewayRestart).not.toHaveBeenCalled();
 }
 
+it("reports skipped completion notices when an owner updates from a Discord guild channel", async () => {
+  const notifier = await preparePolicyCase({ commands: { ownerAllowFrom: ["discord:owner"] } });
+  notifier.mockRestore();
+  const sessionKey = "agent:main:discord:channel:123456789012345678";
+  const route = { channel: "discord", to: "channel:123456789012345678", accountId: "primary" };
+  const entry = {
+    sessionId: "guild-update",
+    updatedAt: 1,
+    delivery: normalizeSessionDeliveryState({
+      context: route,
+      origin: { provider: "discord", chatType: "channel" },
+    }),
+  };
+  await upsertSessionEntryCore(
+    {
+      agentId: "main",
+      sessionKey,
+      storePath: path.join(home.home, ".openclaw", "agents", "main", "sessions", "sessions.json"),
+    },
+    entry,
+  );
+  const transport = await import("../server-restart-sentinel-notice.js");
+  vi.spyOn(transport, "resolveGatewayLifecycleNoticeRoute").mockResolvedValue(route);
+  const send = vi.spyOn(transport, "sendGatewayLifecycleNotice").mockResolvedValue(false);
+  const result = await withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey,
+      turnSourceChannel: route.channel,
+      turnSourceTo: route.to,
+      turnSourceAccountId: route.accountId,
+    },
+    () =>
+      createGatewayTool({ senderIsOwner: true, requesterSenderId: "owner" }).execute("update", {
+        action: "update.run",
+      }),
+  );
+  await expectPolicyAccepted(
+    policyHost.payload,
+    { channel: "discord", accountId: "primary", senderId: "owner" },
+    "chat",
+    sessionKey,
+  );
+  const [run] = await listUpdateRunsAsync();
+  const reason = "target is not a current command owner";
+  expect(run?.steps).toContainEqual(
+    expect.objectContaining({ step: "notice:ack", status: "skipped", detail: reason }),
+  );
+  expect(send).not.toHaveBeenCalled();
+  const valid = validateUpdateRunResult(policyHost.payload);
+  expect.soft(valid, JSON.stringify(validateUpdateRunResult.errors)).toBe(true);
+  expect.soft(policyHost.payload).toMatchObject({
+    ackDelivered: false,
+    ackQueued: false,
+    acknowledgement: expect.stringMatching(
+      /Automatic completion notices.+Settings → Updates.+openclaw update status/u,
+    ),
+  });
+  expect.soft(result.details).toMatchObject({
+    ok: true,
+    next: expect.stringMatching(/Reply with the update acknowledgement.+Do not wait/u),
+  });
+  expect(result.details).not.toMatchObject({
+    next: expect.stringContaining("Wait for the automatic"),
+  });
+});
+
 it.each(["revoked", "reassigned", "unchanged", "webchat", "channel-less"])(
   "uses current owner policy after tool construction: %s",
   async (change) => {
@@ -582,7 +652,7 @@ it.each(["slack", "discord"] as const)(
         runtimeInfo: { channel },
       });
       const action = expectDefined(
-        prompt.match(/`gateway`\s+([\w.]+)\s+only for built-in-updater installs/u)?.[1],
+        prompt.match(/`gateway` runs `([\w.]+)` \(built-in-updater installs\)/u)?.[1],
         "prompt-advertised update action",
       );
       expect(action).toBe("update.run");

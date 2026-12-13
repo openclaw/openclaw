@@ -19,7 +19,6 @@ beforeAll(async () => {
       throw error;
     }
   }
-  // Build the ignored runtime asset when testing a clean checkout.
   await promisify(execFile)(
     process.execPath,
     ["--import", "tsx", "scripts/build-diffs-viewer-runtime.mts", "full"],

@@ -57,7 +57,6 @@ const harnessResponseOwners = new WeakMap<
   RealtimeVoiceHarnessResponseOwner
 >();
 
-/** Core-only adapter for direct provider bridges that cannot use createBridge(). */
 export function handleRealtimeVoiceHarnessBridgeEvent(
   harness: RealtimeVoiceSessionHarness,
   event: RealtimeVoiceBridgeEvent,
@@ -182,8 +181,6 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
 
   const claimResponseEvent = (event: RealtimeVoiceBridgeEvent): void => {
     if (event.direction === "client" && event.type === "response.create") {
-      // A rejected request has no response.created event. Admit its turn now while
-      // retaining the previous response's terminal fencing until the server accepts it.
       responseOwnerTurnId = ensureTurn();
       return;
     }
@@ -234,8 +231,6 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
         rememberBoundedKey(settledResponseIds, outcome.responseId, MAX_SETTLED_RESPONSE_IDS);
       }
       if (!outcome.responseId && source === "typed") {
-        // Current typed providers emit the legacy bridge event in the same dispatch.
-        // Suppress that unkeyed twin without treating arbitrary later events as typed.
         suppressNextUnkeyedLegacyTerminal = true;
       }
       if (!responseOwnerId || !outcome.responseId || responseOwnerId === outcome.responseId) {
@@ -414,7 +409,6 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
       if (closed) {
         return;
       }
-      // Record admitted audio before observers can clear it and its echo window.
       let audioMs = activity.audioMs;
       if (params.echoSuppression) {
         const suppression = extendRealtimeVoiceOutputEchoSuppression({
