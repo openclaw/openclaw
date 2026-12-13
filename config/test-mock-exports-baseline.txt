@@ -2820,7 +2820,6 @@
 ["src/cli/update-cli/update-command-finalize-refusal.test.ts","../../daemon/service-operation-lock.js","d2ae846be403ef623d76369d1460d88b2b55986edb22e988cd173bc39450755f",1]
 ["src/cli/update-cli/update-command-finalize-refusal.test.ts","../../infra/update-candidate-state.sizes.js","5c2412a3e0fc4f48761eb276fd7f5d6ea91d23847234d1b051bd4a98b5d65807",1]
 ["src/cli/update-cli/update-command-finalize-refusal.test.ts","./update-command-config-snapshot.js","b92e88b6b565b83f257d5ad81147f4c610ede11b56bb63070bb3836e3323c0f1",1]
-["src/cli/update-cli/update-command-finalize-refusal.test.ts","./update-command-failure-recovery.js","6d80098b4d92cb4c4b1ab4eef4ccde91cc2a87d7adda77578ff343d9ad04c4cf",1]
 ["src/cli/update-cli/update-command-finalize-refusal.test.ts","./update-command-triage.js","a81ebd7f2ef73877e4f6b83a3d59fe0ad6884ec26b76f64bbf763ea14c0d4683",1]
 ["src/cli/update-cli/update-command-fresh-doctor.test.ts","../../daemon/gateway-entrypoint.js","d3b8fe08e5a606c542edcc60bc5839cd157afa24069288d0837e67e2261699d1",1]
 ["src/cli/update-cli/update-command-fresh-doctor.test.ts","../../runtime.js","7e7620f14dc5e5cdac49af3b6e301e398340538657d1d44933aa5675997bf7ef",1]
