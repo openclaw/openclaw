@@ -109,7 +109,6 @@ vi.mock("./node-worker-launch-transport.js", () => ({
   sendNodeWorkerInput: mocks.send,
 }));
 
-// Re-exports evaluate dependencies before Vitest installs these mocks.
 export const { NodeWorkerCapacity } = await import("./node-worker-capacity.js");
 export const { NodeWorkerContainerLifecycle } =
   await import("./node-worker-container-lifecycle.js");

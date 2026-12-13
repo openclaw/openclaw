@@ -1,4 +1,3 @@
-/** Tracks managed service environment keys across reinstall and repair flows. */
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { normalizeEnvVarKey } from "../infra/host-env-security.js";
 import { detectRespawnSupervisor } from "../infra/supervisor-markers.js";
@@ -79,8 +78,6 @@ export function readManagedSystemdServiceEnvKeysFromEnvironment(
   environment: Record<string, string | undefined> | undefined,
   platform: NodeJS.Platform = process.platform,
 ): Set<string> {
-  // Only systemd snapshots state dotenv values into its inherited service environment.
-  // Other supervisors retain their existing reinstall-based precedence contract.
   return environment && detectRespawnSupervisor(environment, platform) === "systemd"
     ? readManagedServiceEnvKeysFromEnvironment(environment)
     : new Set();
@@ -111,8 +108,6 @@ function deleteManagedServiceEnvKeys(
   if (normalizedKeys.size === 0) {
     return;
   }
-  // Delete by normalized key so casing changes between installs do not leave
-  // stale service-owned values behind.
   for (const rawKey of Object.keys(environment)) {
     const key = normalizeServiceEnvKey(rawKey);
     if (key && normalizedKeys.has(key)) {
@@ -161,7 +156,6 @@ export function collectInlineManagedServiceEnvKeys(
   for (const key of normalizeServiceEnvKeys(expectedManagedKeys ?? [])) {
     managedKeys.add(key);
   }
-  // glibc needs its allocator setting before runtime config/dotenv loading.
   managedKeys.delete("MALLOC_ARENA_MAX");
   return collectInlineServiceEnvKeys(command, managedKeys);
 }
@@ -196,8 +190,6 @@ export function collectInlineServiceEnvKeys(
     ) {
       continue;
     }
-    // Only inline/file-overlap sources can be repaired from the service command
-    // itself; file-only values must stay owned by the generated env file.
     inlineKeys.push(normalized);
   }
   return sortUniqueStrings(inlineKeys);

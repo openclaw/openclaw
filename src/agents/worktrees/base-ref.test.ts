@@ -145,7 +145,6 @@ describe("worktree default-base preparation", () => {
     await git(repo, "fetch", "origin");
     await git(repo, "remote", "set-head", "origin", "main");
     const main = await git(repo, "rev-parse", "origin/main");
-    // Origin's default moves to `next` while the clone still records `main`.
     const next = await createChildCommit(undefined, "next");
     await git(repo, "push", "-q", "origin", `${next}:refs/heads/next`);
     await git(remote, "symbolic-ref", "HEAD", "refs/heads/next");
@@ -211,7 +210,6 @@ describe("worktree default-base preparation", () => {
 
     await expect(resolveAt(0)).resolves.toMatchObject({ commit: head, fetchSucceeded: true });
     expect(network).toEqual(["ls-remote", "fetch"]);
-    // A confirmed default keeps a fetched default's freshness window.
     await expect(resolveAt(30_000)).resolves.toMatchObject({
       commit: head,
       recordRef: "origin/main",
@@ -220,7 +218,6 @@ describe("worktree default-base preparation", () => {
     await resolveAt(59_000);
     expect(network).toEqual(["ls-remote", "fetch", "ls-remote"]);
 
-    // A default branch switch to a commit already tracked locally still moves origin/HEAD.
     await git(remote, "update-ref", "refs/heads/next", head);
     await git(remote, "symbolic-ref", "HEAD", "refs/heads/next");
     await git(repo, "update-ref", "refs/remotes/origin/next", head);
@@ -265,7 +262,6 @@ describe("worktree default-base preparation", () => {
     vi.stubEnv("GIT_TRACE_PACKET", undefined);
     expect(network).toEqual(["ls-remote", "fetch", "ls-remote", "ls-remote", "ls-remote", "fetch"]);
 
-    // An explicit fetch/ref bypasses preparation reuse, including a force-pushed rewind.
     await git(remote, "update-ref", "refs/heads/next", head);
     await git(repo, "fetch", "origin", "+refs/heads/next:refs/remotes/origin/next");
     await expect(resolveWorktreeBase(repo, "origin/next")).resolves.toMatchObject({ commit: head });
@@ -285,7 +281,6 @@ describe("worktree default-base preparation", () => {
     await git(repo, "fetch", "-q", "origin");
     const head = await git(repo, "rev-parse", "HEAD");
     const tree = await git(repo, "rev-parse", "HEAD^{tree}");
-    // index-pack writes its temporary pack, then rejects this commit (no committer) and stops.
     const malformed = execFileSync(
       "git",
       ["-C", remote, "hash-object", "-t", "commit", "--literally", "-w", "--stdin"],
@@ -295,14 +290,12 @@ describe("worktree default-base preparation", () => {
     await git(repo, "config", "transfer.fsckObjects", "true");
     await git(repo, "config", "fetch.unpackLimit", "1");
     const objects = path.join(repo, ".git/objects");
-    // Another writer's temporary pack in the shared store must survive.
     await fs.writeFile(path.join(objects, "pack/tmp_pack_foreign"), "in progress");
 
     await expect(resolveWorktreeBase(repo)).resolves.toMatchObject({
       commit: head,
       fetchSucceeded: false,
     });
-    // Neither this fetch's tmp_pack_* nor its private object directory remains.
     expect(
       [...(await fs.readdir(objects)), ...(await fs.readdir(path.join(objects, "pack")))].filter(
         (name) => name.startsWith("tmp_"),
@@ -328,7 +321,6 @@ describe("worktree default-base preparation", () => {
       "advanced",
     );
     await git(remote, "update-ref", "refs/heads/main", advanced);
-    // A killed fetch left its private directory with a finished pack and a temporary pack.
     const orphaned = await git(
       remote,
       ...gitIdentity,
@@ -450,7 +442,6 @@ describe("worktree default-base preparation", () => {
       );
       try {
         await withinTest(Promise.all([entered.promise, admission.ready]), signal);
-        // Registration must complete while the shared refresh is still waiting on transport.
         const registered = path.join(root, "concurrent");
         await withinTest(
           requireGit(clone, [
@@ -564,7 +555,6 @@ describe("worktree default-base preparation", () => {
         discoveries: ["remote", "config", "symbolic-ref"].includes(command) ? 0 : 1,
         fetches: ["fetch", "update-head", "verify"].includes(command) ? 1 : 0,
       };
-      // A landed fetch tracks origin's advertised tip, so recovery confirms it without fetching.
       const fetchLanded = ["update-head", "verify"].includes(command);
       vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
         if (args[0] === "ls-remote") {
@@ -782,8 +772,6 @@ describe("worktree default-base preparation", () => {
         const first = args[0] === "fetch" && ++fetches === 1;
         maxActiveRemote = Math.max(maxActiveRemote, ++activeRemote);
         try {
-          // Complete a real fetch before cancellation. Its settled result still
-          // belongs to the first consumer until the production boundary consumes it.
           const result = await execute(cwd, args, options);
           if (first) {
             entered.resolve();
@@ -800,8 +788,6 @@ describe("worktree default-base preparation", () => {
           (error: unknown) => error,
         );
         if (mode === "closed") {
-          // Return without borrowing the pending result: the scope closes while
-          // its finally still joins the physical attempt's settlement.
           await entered.promise;
           return undefined;
         }
@@ -859,15 +845,12 @@ describe("worktree default-base preparation", () => {
             );
           }
         }
-        // Cancellation before source publication leaves the next owner to fetch its default.
         const attempts = ["follower", "all", "budget"].includes(mode) ? 1 : 2;
         expect({ discoveries, fetches, maxActiveRemote }).toEqual({
           discoveries: attempts,
           fetches: attempts,
           maxActiveRemote: 1,
         });
-        // Surviving preserve-only consumers never inherit the retired owner's
-        // permission to fast-forward the source checkout.
         expect(forwards).toBe(mode === "follower" ? 1 : 0);
         expect(await git(repo, "rev-parse", "main")).toBe(
           mode === "follower" ? remoteHead : localHead,
@@ -1091,7 +1074,6 @@ describe("managed worktree creation groups", () => {
       const late = await create("cohort-late");
       expect(await head(late.path)).toBe(expectedHead);
       expect(reads.discoveries).toBe(1);
-      // An overlapping creation must not extend the freshness window indefinitely.
       clock.mockReturnValue(now + 30_000);
       await create("cohort-expired");
       expect(reads.discoveries).toBe(2);

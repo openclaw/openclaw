@@ -425,7 +425,6 @@ describe("queued ingress acceptance", () => {
             expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
             await vi.advanceTimersByTimeAsync(250);
             expect(selectedGroups).toContainEqual(["Second request"]);
-            // The waiting input keeps its heartbeat until its own preparation fails.
             await vi.advanceTimersByTimeAsync(90);
             expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
           } else {

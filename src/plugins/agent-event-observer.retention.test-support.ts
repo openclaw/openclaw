@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate } from "node:timers/promises";
 import { emitAgentEvent } from "../infra/agent-events.js";
-import {
-  createPluginRegistryFixture,
-  registerVirtualTestPlugin,
-} from "../plugin-sdk/test-helpers/contracts-testkit.js";
+import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { setActivePluginRegistry } from "./runtime.js";
 
 const gc = globalThis.gc;
@@ -15,27 +12,23 @@ const turnScope = new AsyncLocalStorage<object>();
 const blocked = new Promise<void>(() => {});
 let entered = 0;
 let settled = 0;
-const { config, registry } = createPluginRegistryFixture();
-registerVirtualTestPlugin({
-  registry,
-  config,
-  id: "stalled-observer",
-  name: "Stalled observer",
-  register(api) {
-    api.agent.events.registerAgentEventSubscription({
-      id: "settlement",
-      streams: ["lifecycle"],
-      phases: ["end"],
-      payload: "metadata",
-      async handle() {
-        entered++;
-        await blocked;
-        settled++;
-      },
-    });
+const registry = createEmptyPluginRegistry();
+registry.agentEventSubscriptions.push({
+  pluginId: "stalled-observer",
+  source: "test",
+  subscription: {
+    id: "settlement",
+    streams: ["lifecycle"],
+    phases: ["end"],
+    payload: "metadata",
+    async handle() {
+      entered++;
+      await blocked;
+      settled++;
+    },
   },
 });
-setActivePluginRegistry(registry.registry);
+setActivePluginRegistry(registry);
 
 const contexts = Array.from({ length: 50 }, (_, index) => {
   const context = {};

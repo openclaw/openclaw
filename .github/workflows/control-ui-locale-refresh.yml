@@ -23,6 +23,7 @@ on:
       - extensions/memory-wiki/control-ui.presentation.json
       - extensions/*/package.json
       - extensions/**/*.ts
+      - extensions/**/*.tsx
       - extensions/**/*.css
       - extensions/**/i18n/locales/en.ts
       - extensions/**/i18n/locales/translated.json
@@ -171,6 +172,9 @@ jobs:
             extensions/*/package.json
             extensions/*/openclaw.plugin.json
             extensions/**/*.ts
+            extensions/**/*.tsx
+            :(exclude,glob)extensions/**/*.test.ts
+            :(exclude,glob)extensions/**/*.test.tsx
             extensions/**/*.css
             extensions/**/i18n/locales/translated.json
             scripts/build-plugin-control-ui.mts
@@ -279,6 +283,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
           submodules: false
 
@@ -296,6 +301,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
           submodules: false
 

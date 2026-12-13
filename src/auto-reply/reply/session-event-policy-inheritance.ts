@@ -4,7 +4,6 @@ import { intersectSessionToolOverrides } from "../../config/sessions/session-too
 import { type ToolGrant, isExactToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
 
-/** A delayed producer can retain restrictions, never replace current session authority. */
 export function narrowSessionEventSettings(
   retained: SessionEventTarget["settings"],
   current: SessionEventTarget["settings"],
@@ -18,7 +17,6 @@ export function narrowSessionEventSettings(
   };
 }
 
-/** Nested callers intersect ceilings; only an unrestricted same-session owner retains the exemption. */
 export function inheritSessionEventToolPolicy(
   identity: {
     agentId: string;
@@ -48,7 +46,6 @@ export function inheritSessionEventToolPolicy(
               toolGrantNames(owner.sessionEventToolsAllow)!.includes(name),
             )
         : (identity.sessionEventToolsAllow ?? owner?.sessionEventToolsAllow),
-    // A merged ceiling stays prepared only while every contributing surface was prepared.
     sessionEventToolsAllowHostPrepared:
       identity.sessionEventToolsAllow && owner?.sessionEventToolsAllow
         ? (identity.sessionEventToolsAllowHostPrepared &&

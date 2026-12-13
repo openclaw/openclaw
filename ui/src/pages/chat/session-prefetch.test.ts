@@ -75,23 +75,6 @@ describe("session navigation intent prefetch", () => {
     expect(result).not.toHaveProperty("activity");
   });
 
-  it("does not repopulate a removed session from an in-flight prefetch before the next list revision", async () => {
-    const key = "agent:main:deleted";
-    const response = createDeferred<ReturnType<typeof historyResult>>();
-    const request = vi.fn(() => response.promise);
-    const snapshot = prefetchState(request, [row(key, NOW - 1)]);
-    updatePrefetch(snapshot);
-    fixture.intend(key);
-    await advancePrefetch(300);
-    expect(request).toHaveBeenCalledOnce();
-    updatePrefetch({ ...snapshot, rows: [] });
-    response.resolve(historyResult(key));
-    await settlePromises();
-    expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey: key })).toBeNull();
-    await store.flush();
-    expect(await store.read(cacheKey(key))).toBeNull();
-  });
-
   it("keeps unchanged intended history while another session becomes active", async () => {
     const key = "agent:main:report";
     const otherKey = "agent:main:active";
@@ -126,47 +109,38 @@ describe("session navigation intent prefetch", () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
-  it("does not publish history for a replaced session", async () => {
-    const key = "agent:main:main";
+  it.each([
+    "session removal before a list revision",
+    "session replacement on a new revision",
+    "client replacement",
+    "same-client reconnect",
+    "session invalidation",
+    "profile cache clear",
+    "newer pane snapshot",
+  ] as const)("rejects a held prefetch after %s", async (change) => {
+    const key = "agent:main:owned";
     const response = createDeferred<ReturnType<typeof historyResult>>();
     const request = vi.fn(() => response.promise);
-    const original = { ...row(key, NOW - 1), sessionId: "original" };
+    const original =
+      change === "session replacement on a new revision"
+        ? { ...row(key, NOW - 1), sessionId: "original" }
+        : row(key, NOW - 1);
     const snapshot = prefetchState(request, [original]);
     updatePrefetch(snapshot);
     fixture.intend(key);
     await advancePrefetch(300);
     expect(request).toHaveBeenCalledOnce();
 
-    updatePrefetch({
-      ...snapshot,
-      listRevision: 2,
-      rows: [{ ...original, sessionId: "replacement" }],
-    });
-    response.resolve(historyResult(key));
-    await settlePromises();
-    expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey: key })).toBeNull();
-    await store.flush();
-    expect(await store.read(cacheKey(key))).toBeNull();
-  });
-
-  it.each([
-    "client replacement",
-    "same-client reconnect",
-    "session invalidation",
-    "profile cache clear",
-    "newer pane snapshot",
-  ] as const)("rejects a held prefetch after %s without a roster revision", async (change) => {
-    const key = "agent:main:owned";
-    const response = createDeferred<ReturnType<typeof historyResult>>();
-    const request = vi.fn(() => response.promise);
-    const snapshot = prefetchState(request, [row(key, NOW - 1)]);
-    updatePrefetch(snapshot);
-    fixture.intend(key);
-    await advancePrefetch(300);
-    expect(request).toHaveBeenCalledOnce();
-
     let expected: ChatSessionSnapshot | null = null;
-    if (change === "client replacement") {
+    if (change === "session removal before a list revision") {
+      updatePrefetch({ ...snapshot, rows: [] });
+    } else if (change === "session replacement on a new revision") {
+      updatePrefetch({
+        ...snapshot,
+        listRevision: 2,
+        rows: [{ ...original, sessionId: "replacement" }],
+      });
+    } else if (change === "client replacement") {
       updatePrefetch({ ...snapshot, client: createTestGatewayClient(request) });
     } else if (change === "same-client reconnect") {
       updatePrefetch({ ...snapshot, client: null });
@@ -275,35 +249,25 @@ describe("session navigation intent prefetch", () => {
   );
 
   it("defers new intent when a presented transcript starts loading mid-cycle", async () => {
-    const pending: Array<{
-      resolve: (value: ReturnType<typeof historyResult>) => void;
-      sessionKey: string;
-    }> = [];
-    const request = vi.fn((_method: string, params: unknown) => {
-      const sessionKey = (params as { sessionKey: string }).sessionKey;
-      return new Promise<ReturnType<typeof historyResult>>((resolve) => {
-        pending.push({ resolve, sessionKey });
-      });
-    });
-    const state: SessionPrefetchUpdate = {
-      client: createTestGatewayClient(request),
-      listRevision: 1,
-      openSessionKeys: ["agent:main:main"],
-      rows: [
+    const response = createDeferred<ReturnType<typeof historyResult>>();
+    const request = historyRequest().mockReturnValueOnce(response.promise);
+    const state = prefetchState(
+      request,
+      [
         row("agent:main:main", NOW - 1),
         row("agent:main:recent-1", NOW - 2),
         row("agent:main:recent-2", NOW - 3),
       ],
-    };
+      { openSessionKeys: ["agent:main:main"] },
+    );
     updatePrefetch(state);
     fixture.intend("agent:main:recent-1");
     await advancePrefetch(300);
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent-1"]);
 
-    // The user opens another session while the first warm-up is in flight.
     updatePrefetch({ ...state, loadingSessionKeys: ["agent:main:main"] });
     fixture.intend("agent:main:recent-2");
-    pending.shift()?.resolve(historyResult("agent:main:recent-1"));
+    response.resolve(historyResult("agent:main:recent-1"));
     await settlePromises();
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent-1"]);
 
@@ -338,7 +302,6 @@ describe("session navigation intent prefetch", () => {
     expect(readSpy).toHaveBeenCalledWith(cacheKey(sessionKey));
     expect(request).not.toHaveBeenCalled();
 
-    // The presented pane starts loading while IndexedDB is still answering.
     const pane = host.firstElementChild as HTMLElement & { transcriptLoading: boolean };
     pane.transcriptLoading = true;
     pane.dispatchEvent(

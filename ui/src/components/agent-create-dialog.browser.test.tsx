@@ -15,7 +15,6 @@ it.each([320, 1024])(
   "fits the agent creation form to its centered modal at %s px",
   async (width) => {
     await page.viewport(width, 768);
-    // The initial picker only reads the roster; no Gateway action is invoked.
     const context = {
       basePath: "/workbench",
       agents: { state: { agentsList: null } },
@@ -68,7 +67,6 @@ it.each([320, 1024])(
     expect(closeBox.right).toBeLessThanOrEqual(header.getBoundingClientRect().right);
     expect(header.offsetHeight).toBe(baselineHeader);
     expect(nextForm.offsetHeight).toBe(baselineHeight);
-    // Wider text, as with a fallback font, clips the action; the title keeps its line.
     document.documentElement.style.setProperty("--control-ui-text-scale", "1.5");
     const title = header.querySelector("h2")!;
     expect(header.offsetHeight).toBe(scaledHeader);

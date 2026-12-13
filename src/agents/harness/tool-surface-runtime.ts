@@ -44,12 +44,10 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   model?: { contextWindow?: number };
   contextTokenBudget?: number;
   modelToolsEnabled: boolean;
-  /** False when the harness cannot dispatch an unregistered catalog name directly. */
   supportsDeferredToolCalls?: boolean;
   prompt?: string;
   runId?: string;
   runtimeToolAllowlist?: ToolGrant<readonly string[]>;
-  /** Owner-prepared policy projection for async tool-surface construction. */
   preparedToolOverrideAllowlist?: readonly string[];
   sessionId?: string;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
@@ -70,15 +68,21 @@ type PreparedPlan = Pick<
     | undefined;
 };
 
-/** Placement consumes the Gateway's exact presentation without resolving model profiles again. */
 export function prepareAgentHarnessToolSurface(
   input: AgentHarnessToolSurfaceRuntimeParams,
   presentation: AgentToolSurfacePresentation,
 ) {
+  const toolSearchOmitted =
+    input.config !== undefined && input.config.tools?.toolSearch === undefined;
   const params = {
     ...input,
     presentation,
-    config: { tools: { codeMode: presentation.codeMode, toolSearch: presentation.toolSearch } },
+    config: {
+      tools: {
+        codeMode: presentation.codeMode,
+        ...(toolSearchOmitted ? {} : { toolSearch: presentation.toolSearch }),
+      },
+    },
   };
   const plan: PreparedPlan = {
     codeModeControlsEnabled:
@@ -87,7 +91,9 @@ export function prepareAgentHarnessToolSurface(
       presentation.toolSearch.enabled && !isExactToolGrant(input.runtimeToolAllowlist),
     toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
     toolSearchProfileDefaults: undefined,
-    toolSearchRuntimeConfig: params.config,
+    toolSearchRuntimeConfig: {
+      tools: { codeMode: presentation.codeMode, toolSearch: presentation.toolSearch },
+    },
   };
   return { params, plan };
 }
@@ -153,8 +159,6 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     const preserveToolNames =
       prepared?.preserveToolNames ??
       (options.localModelLeanApplied ? undefined : preserveRuntimeTools());
-    // Core already projected bundle/client tools. Its newly added controls still
-    // need the final lean pass; native constructors may have applied both passes.
     const projectedUncompactedTools =
       prepared || options.localModelLeanApplied
         ? tools

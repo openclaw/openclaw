@@ -88,7 +88,6 @@ describe("protected canonical session handoff", () => {
     const entered = createDeferred();
     const readReady = createDeferred();
     const completion = createDeferred();
-    // The physical source can differ from the logical agent in the URL.
     const refusal = createAgentDatabaseInspectionRefusal({
       agentId: "shared-store",
       paths: [],
@@ -155,7 +154,6 @@ describe("protected canonical session handoff", () => {
         expect(result.res.statusCode).toBe(probe ? 204 : 200);
         expect(result.serveApp).toHaveBeenCalledTimes(probe ? 0 : 1);
         expect(result.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
-        // Full writable preparation is deliberately still pending.
         expect(preparation.startup.hasPendingAgents).toBe(true);
       } finally {
         preparation.finish();
@@ -291,10 +289,8 @@ describe("protected canonical session handoff", () => {
       };
       const beforeFirstMessage = await openMain();
       rows.setEntry("agent:main:main", { sessionId: "first", updatedAt: 1 });
-      // The row appearing keeps an app document that was opened without one.
       expect(beforeFirstMessage?.()).toBe(true);
       await openMain();
-      // Any other missing session still ends the handoff.
       const missing = await request(entry, undefined, undefined, rows);
       expect(missing.res.statusCode).toBe(403);
       expect(missing.getBody()).toContain("Session unavailable");

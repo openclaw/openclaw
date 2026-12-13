@@ -19,7 +19,6 @@ export type WorkerPortalToolExecutorDependencies = {
   };
 };
 
-/** Executes worker portals only while their exact placement and turn retain authority. */
 export function createWorkerPortalToolExecutor(params: WorkerPortalToolExecutorDependencies) {
   return async (
     request: WorkerPortalToolRequest,

@@ -333,7 +333,6 @@ export function createSlackChannelE2e(params: {
           return uploadedFileIds;
         },
       );
-      // Slack records the channel share asynchronously after a large upload completes.
       const readShare = async () => {
         const info = await checked("files.info (requires files:read)", () =>
           params.driverClient.files.info({ file: ids[0]! }),
@@ -444,8 +443,6 @@ export function createSlackChannelE2e(params: {
     const candidates = new Set(messageIds);
     const writes = await params.readNativeWrites();
     params.assertLease();
-    // The module scenario supplies its capture window; native acceptance, channel,
-    // ingress ordering and thread ownership still belong to the receipt owner.
     for (const write of writes) {
       if (
         write.evidence !== "api-accepted" ||
@@ -488,7 +485,6 @@ export function createSlackChannelE2e(params: {
       }
       await persist();
     };
-    // Capture belongs to the Gateway proxy. Only its writes to our exact thread roots are owned.
     await clean(
       "capture owned SUT receipts",
       undefined,
@@ -579,7 +575,6 @@ export function createSlackChannelE2e(params: {
         try {
           await client.chat.delete({ channel: params.channelId, ts: receipt.message.id });
         } catch (error) {
-          // files.delete may already remove the file-share message; absence is safe only for an owned receipt.
           if (sanitizeSlackFailure(error).message !== "message_not_found") {
             throw error;
           }

@@ -82,7 +82,6 @@ async function expectContents(filePath: string, content: string) {
   await expect(fs.readFile(filePath, "utf8")).resolves.toBe(content);
 }
 
-// Row keys and values are the v2026.7.1-beta.1 writer's format, independent of current codecs.
 function julyKey(...parts: (string | number)[]): string {
   return createHash("sha256").update(parts.join("\0"), "utf8").digest("hex");
 }
@@ -105,7 +104,6 @@ async function seedJulySourceSyncRow(params: Params, vaultRoot: string) {
     maxEntries: 20_000,
   });
   await store.register(julyKey(vaultRootKey, syncKey), { ...entry, vaultRootKey, syncKey });
-  // July's namespace options belong to the old process; current readers choose theirs on reopen.
   await closeOpenClawStateDatabaseAsync();
   resetPluginStateStoreForTests();
   return entry;

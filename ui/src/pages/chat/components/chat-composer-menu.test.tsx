@@ -921,6 +921,20 @@ it("expands one server at a time and keeps switch and bulk tool actions separate
   });
 });
 
+async function openDocsTools(overrides: Parameters<typeof makeCapabilities>[0]) {
+  const menu = makeMenu({
+    open: true,
+    view: "connectors",
+    capabilityMenu: makeCapabilities({ mcpServers: [docsServer(true)], ...overrides }),
+  });
+  const view = mountSolid(() => <ChatComposerPlusMenu menu={menu} />);
+  await waitForSolid(() =>
+    expect(view.queryByRole("menuitem", { name: "docs", hidden: true })).not.toBeNull(),
+  );
+  view.getByRole("menuitem", { name: "docs", hidden: true }).click();
+  return view;
+}
+
 it("keeps colliding tool labels distinct without replacing unique friendly labels", async () => {
   const tools = docsTools(true);
   const [dash, underscore] = tools.groups[0]!.tools;
@@ -938,21 +952,11 @@ it("keeps colliding tool labels distinct without replacing unique friendly label
     label: "Read documents",
   });
   const patch = vi.fn();
-  const menu = makeMenu({
-    open: true,
-    view: "connectors",
-    capabilityMenu: makeCapabilities({
-      mcpServers: [docsServer(true)],
-      toolsEffectiveResult: tools,
-      onOpenToolAccess: vi.fn(),
-      onPatchToolOverrides: patch,
-    }),
+  const view = await openDocsTools({
+    toolsEffectiveResult: tools,
+    onOpenToolAccess: vi.fn(),
+    onPatchToolOverrides: patch,
   });
-  const view = mountSolid(() => <ChatComposerPlusMenu menu={menu} />);
-  await waitForSolid(() =>
-    expect(view.queryByRole("menuitem", { name: "docs", hidden: true })).not.toBeNull(),
-  );
-  view.getByRole("menuitem", { name: "docs", hidden: true }).click();
   await waitForSolid(() =>
     expect(
       view.queryByRole("menuitemcheckbox", { name: "search-items", hidden: true }),
@@ -970,20 +974,10 @@ it("keeps colliding tool labels distinct without replacing unique friendly label
 
 it("describes a failed MCP tool inventory read and keeps Retry available", async () => {
   const open = vi.fn();
-  const menu = makeMenu({
-    open: true,
-    view: "connectors",
-    capabilityMenu: makeCapabilities({
-      mcpServers: [docsServer(true)],
-      toolsEffectiveError: true,
-      onOpenToolAccess: open,
-    }),
+  const view = await openDocsTools({
+    toolsEffectiveError: true,
+    onOpenToolAccess: open,
   });
-  const view = mountSolid(() => <ChatComposerPlusMenu menu={menu} />);
-  await waitForSolid(() =>
-    expect(view.queryByRole("menuitem", { name: "docs", hidden: true })).not.toBeNull(),
-  );
-  view.getByRole("menuitem", { name: "docs", hidden: true }).click();
   await waitForSolid(() =>
     expect(view.getByRole("status").textContent).toBe(
       "Couldn’t load tools for this MCP server. Retry",
@@ -1003,20 +997,10 @@ it.each(["mcp-not-yet-connected", "mcp-not-yet-listed", "mcp-stale-catalog"])(
       groups: [],
       notices: [{ id, severity: "info" as const, message, servers: ["docs"] }],
     };
-    const menu = makeMenu({
-      open: true,
-      view: "connectors",
-      capabilityMenu: makeCapabilities({
-        mcpServers: [docsServer(true)],
-        toolsEffectiveResult: tools,
-        onOpenToolAccess: vi.fn(),
-      }),
+    const view = await openDocsTools({
+      toolsEffectiveResult: tools,
+      onOpenToolAccess: vi.fn(),
     });
-    const view = mountSolid(() => <ChatComposerPlusMenu menu={menu} />);
-    await waitForSolid(() =>
-      expect(view.queryByRole("menuitem", { name: "docs", hidden: true })).not.toBeNull(),
-    );
-    view.getByRole("menuitem", { name: "docs", hidden: true }).click();
     await waitForSolid(() => expect(view.getByRole("status").textContent).toBe(message));
     expect(view.queryByRole("button", { name: "Retry", hidden: true })).toBeNull();
     expect(view.container.textContent).not.toContain("Couldn’t load tools for this MCP server.");

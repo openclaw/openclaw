@@ -279,7 +279,6 @@ describe("media store", () => {
           (subdir) => store.saveMediaBuffer(Buffer.from("media"), "text/plain", subdir),
         ),
       );
-      // Keep file ages independent of setup and cleanup latency.
       const now = Date.now();
       vi.spyOn(Date, "now").mockReturnValue(now);
       for (const [index, saved] of files.entries()) {
@@ -624,7 +623,6 @@ describe("media store filesystem faults", () => {
   });
 
   it("rejects a source that fails before staging starts reading it", async () => {
-    // Baileys returns a live decrypt stream; a small undecryptable file fails before staging opens.
     const subdir = "stream-early-error";
     const stream = new PassThrough();
     const store = await freshStore(subdir);

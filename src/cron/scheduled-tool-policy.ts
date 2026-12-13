@@ -4,15 +4,12 @@ import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { snapshotOwnCronRecord } from "./own-record.js";
 
-/** Closed, server-authored origin of an account-scoped scheduled tool cap. */
 export type CronScheduledToolCallerOrigin =
   | { kind: "external"; channel: string }
   | { kind: "local" }
-  /** Stored read origin only; never a local-host or native channel grant. */
   | { kind: "control-ui" }
   | { kind: "unknown" };
 
-/** Invalid, legacy, or incomplete origin facts stay explicitly unknown. */
 export function normalizeCronScheduledToolCallerOrigin(
   value: unknown,
 ): CronScheduledToolCallerOrigin {
@@ -38,20 +35,12 @@ export function normalizeCronScheduledToolCallerOrigin(
     : { kind: "unknown" };
 }
 
-/**
- * Restrict-only execution target for a job's exec grant, captured from a
- * creator surface whose only exec capability was host-pinned. New pinned jobs
- * persist this as part of a grant-coupled envelope; unmarked legacy jobs keep
- * baseline exec behavior.
- */
 export type CronToolsAllowExecTarget = {
   version: 1;
   host: "gateway";
-  /** Mandatory approval floor inherited from the captured creator surface. */
   ask?: "always";
 };
 
-/** Persisted proof that this job was created with an exact exec restriction. */
 export type CronToolsAllowExecTargetRequirement =
   | {
       version: 1;
@@ -65,7 +54,6 @@ export type CronToolsAllowExecTargetRequirement =
       recoveryRequired: true;
     };
 
-/** Retains only recognized restrictions; future fields remain reader-safe. */
 export function normalizeCronToolsAllowExecTarget(
   value: unknown,
 ): CronToolsAllowExecTarget | undefined {
@@ -79,7 +67,6 @@ export function normalizeCronToolsAllowExecTarget(
     : undefined;
 }
 
-/** Invalid requirement markers remain durable fail-closed recovery state. */
 export function normalizeCronToolsAllowExecTargetRequirement(
   value: unknown,
 ): CronToolsAllowExecTargetRequirement | undefined {
@@ -132,7 +119,6 @@ export function findCronPinnedExecGrantIndex(tools: readonly string[], exact: bo
   return index < 0 && !exact && tools.includes("*") ? 0 : index;
 }
 
-/** Removes a pinned exec grant from the generic persisted cap; the private envelope owns it. */
 export function stripCronPinnedExecGrant(params: {
   toolsAllow?: readonly string[];
   toolsAllowExact?: boolean;
@@ -146,7 +132,6 @@ export function stripCronPinnedExecGrant(params: {
     : [...params.toolsAllow];
 }
 
-/** Rehydrates canonical exec only after the persisted grant and restriction agree. */
 export function restoreCronPinnedExecGrant(params: {
   toolsAllow?: readonly string[];
   toolsAllowExact?: boolean;
@@ -168,7 +153,6 @@ export function restoreCronPinnedExecGrant(params: {
   return restored;
 }
 
-/** Returns operator-visible recovery guidance when a required pin cannot be proven intact. */
 export function resolveCronToolsAllowExecTargetRecoveryError(params: {
   jobId?: string;
   requirement?: unknown;
@@ -193,7 +177,6 @@ export function resolveCronToolsAllowExecTargetRecoveryError(params: {
   );
 }
 
-/** Server-authored provenance for a persisted scheduled tool-cap authority envelope. */
 export type CronScheduledToolPolicy =
   | {
       version: 1;
@@ -208,12 +191,10 @@ export type CronScheduledToolPolicy =
       ownerAccountId: string;
     };
 
-/** Creates provenance for an authenticated operator or trusted in-process caller. */
 export function createTrustedCronScheduledToolPolicy(): CronScheduledToolPolicy {
   return { version: 1, mode: "trusted" };
 }
 
-/** Creates requester-scoped provenance from an authenticated account identity. */
 export function createAccountCronScheduledToolPolicy(params: {
   ownerSessionKey: string;
   ownerAccountId: string;
@@ -226,7 +207,6 @@ export function createAccountCronScheduledToolPolicy(params: {
   return { version: 1, mode: "account", ownerSessionKey, ownerAccountId };
 }
 
-/** Accepts only the current closed provenance shape; unknown versions fail closed. */
 export function normalizeCronScheduledToolPolicy(
   value: unknown,
 ): CronScheduledToolPolicy | undefined {
@@ -257,7 +237,6 @@ export function normalizeCronScheduledToolPolicy(
     : undefined;
 }
 
-/** Resolves trusted provenance only when it is consistent with the persisted job owner. */
 export function resolveCronScheduledToolPolicy(params: {
   toolsAllow?: ToolGrant<readonly string[]>;
   scheduledToolPolicy?: unknown;

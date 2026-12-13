@@ -1,4 +1,3 @@
-// Browser tests cover fault-tolerant batch cookie injection.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let addCookies: ReturnType<typeof vi.fn>;

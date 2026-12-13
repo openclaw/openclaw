@@ -38,7 +38,6 @@ function directAddress(
   routePeer?: string,
 ): string | undefined {
   const candidates = [origin?.nativeDirectUserId, origin?.from];
-  // An opaque current identity (for example a WhatsApp LID) must not borrow an old phone route.
   if (!candidates.some((value) => normalizeOptionalString(value))) {
     candidates.push(routePeer);
   }
@@ -56,7 +55,6 @@ function directAddress(
     }
     if (channel === "whatsapp") {
       value = value.replace(/^whatsapp:/i, "");
-      // WhatsApp phone JIDs are numbers; privacy LIDs and group JIDs are not.
       const phoneJid = value.match(/^(\d+)(?:@s\.whatsapp\.net)?$/i);
       if (phoneJid) {
         value = `+${phoneJid[1]}`;
@@ -83,7 +81,6 @@ function conversationLabel(channel: string, rawLabel: string | undefined): strin
   if (!label) {
     return undefined;
   }
-  // These suffixes belong to the bundled ingress label producers, not user titles.
   if (channel === "discord") {
     label = label.replace(/ (?:user|channel) id:\d+$/, "");
   } else if (channel === "telegram") {

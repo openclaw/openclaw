@@ -1,4 +1,3 @@
-/** Evaluation-scoped bundle MCP tools for headless cron scripts. */
 import { TOOL_NAME_SEPARATOR } from "../agents/agent-bundle-mcp-names.js";
 import { loadSessionMcpConfig } from "../agents/agent-bundle-mcp-runtime-config.js";
 import {
@@ -16,14 +15,11 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 
 export type CronScriptMcpTools = {
-  /** Settles once the named servers have connected and listed tools, or names each that failed. */
   surface: Promise<{ tools: AnyAgentTool[]; unavailable?: string }>;
-  /** Retires the evaluation's MCP runtime, including servers still connecting. */
   dispose: () => Promise<void>;
 };
 
 type AcquireCronScriptMcpToolsParams = {
-  /** Unique per evaluation: the runtime is never shared with another run. */
   sessionId: string;
   sessionKey: string;
   agentId: string;
@@ -36,20 +32,11 @@ type AcquireCronScriptMcpToolsParams = {
   hookContext: HookContext;
 };
 
-/**
- * Starts the evaluation's own session MCP runtime for the configured servers
- * whose safe name its toolsAllow uses as a prefix (`server__tool` or
- * `server__*`). Wildcards, absent caps, and unprefixed globs start nothing:
- * scripts may poll every 30 seconds, so each server they connect must be an
- * explicit choice. Connection and listing run inside the caller's deadline;
- * `dispose` must run in the caller's `finally`.
- */
 export function acquireCronScriptMcpTools(
   params: AcquireCronScriptMcpToolsParams,
 ): CronScriptMcpTools | undefined {
   const allowed = (toolGrantNames(params.toolsAllow) ?? []).map(normalizeToolPolicyName);
   const explicitToolDenylist = params.capabilityProfile.policy.explicitToolDenylist;
-  // Metadata only: no transport starts until acquisition below.
   const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
     workspaceDir: params.workspaceDir,
     cfg: params.config,
@@ -64,7 +51,6 @@ export function acquireCronScriptMcpTools(
     if (allowed.some((entry) => entry.length > prefix.length && entry.startsWith(prefix))) {
       namedServerCount += 1;
     } else {
-      // Whole-namespace denials exclude a server before discovery, keeping safe names stable.
       unnamedServerDenials.push(`${safeName}${TOOL_NAME_SEPARATOR}*`);
     }
   }
@@ -72,7 +58,6 @@ export function acquireCronScriptMcpTools(
     return undefined;
   }
   const mcpModule = import("../agents/agent-bundle-mcp-tools.js");
-  // Cron runs carry no verified sender, so requester-scoped servers stay fail-closed.
   const acquisition = mcpModule.then(async (mcp) => ({
     mcp,
     lease: await mcp.acquireSessionMcpRuntime({
@@ -102,7 +87,6 @@ export function acquireCronScriptMcpTools(
         conversationCapabilityProfile: params.capabilityProfile,
         warn: (message) => logWarn(message),
       });
-    // App views outlive this evaluation; bind them to the same final policy.
     materialized.restrictAppTools?.(applyPolicy(materialized.appTools ?? materialized.tools));
     return {
       tools: applyPolicy(materialized.tools).map((tool) =>
@@ -121,7 +105,6 @@ export function acquireCronScriptMcpTools(
       if (!acquired) {
         return;
       }
-      // Retirement closes transports first, so a deadline-abandoned connect cannot outlive the run.
       await acquired.mcp.retireSessionMcpRuntime({
         sessionId: params.sessionId,
         reason: "cron-script-complete",

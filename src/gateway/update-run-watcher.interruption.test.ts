@@ -43,7 +43,6 @@ const observation = vi.hoisted(() => ({
   http: vi.fn(),
   settle: vi.fn(),
 }));
-// Keep the real ledger kernels; worker transport has separate boundary coverage.
 vi.mock("../state/openclaw-state-schema-publication.async.js", async (original) => ({
   ...(await original<typeof import("../state/openclaw-state-schema-publication.async.js")>()),
   reconcileOpenClawStateSchemaPublicationAsync: async (
@@ -117,7 +116,6 @@ vi.mock("../cli/daemon-cli/restart-health.js", async (original) => ({
 vi.mock("./update-run-notice.runtime.js", () => ({ notifyUpdateRunPhase: vi.fn() }));
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: vi.fn() }));
 
-// Share cold health-module preparation across cases instead of charging the first watcher wait.
 await import("../infra/update-run-interruption-health.js");
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);

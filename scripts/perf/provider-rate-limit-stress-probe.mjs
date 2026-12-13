@@ -1,6 +1,3 @@
-// Benchmark-only supplement for transcript-broadcast-measure.ts --scenario memory-soak.
-// See provider-rate-limit-retention.md. Primary runs measure CPU/memory without an inspector.
-// OPENCLAW_RATE_LIMIT_STRESS_ALLOCATION=1 adds one 30-second allocation window, separately.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

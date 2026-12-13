@@ -1,7 +1,6 @@
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { AGENT_GIT_SANDBOX_SCRIPT, AGENT_GIT_SHIM, RESOLVE_AGENT_GIT } from "./agent-git-shim.js";
 
-/** Install in the filesystem where Git executes, including each private container. */
 export function buildAgentGitShimInstallCommand(binDir: string, source?: string): string {
   return `set -e
 wrapper_bin=${quoteCliArg(binDir)}

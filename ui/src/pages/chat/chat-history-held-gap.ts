@@ -22,7 +22,6 @@ import {
 } from "./chat-history-snapshot.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
-/** Display order can relocate activity; cursor coverage follows physical rows. */
 function oldestPositionedHistoryMessage(messages: unknown[]) {
   let oldest: { message: unknown; position: TranscriptDisplayPosition } | undefined;
   for (const message of messages) {
@@ -116,7 +115,6 @@ export function reconcileHistoryTail(options: {
   if (!options.previousSessionId || options.previousSessionId !== options.nextSessionId) {
     return null;
   }
-  // Pending/live rows without a native anchor remain owned by their reducer.
   const previousMessages = options.sameLeaf
     ? options.previousMessages
     : options.previousMessages.filter(nativeHistoryMessageSourceId);
@@ -129,7 +127,6 @@ export function reconcileHistoryTail(options: {
       previousByIdentity.set(identity, matches);
     }
   }
-  // Identical history rows keep their render identity, including projected siblings.
   const messages = options.nextMessages.map((message) => {
     const identity = nativeHistoryMessageIdentity(message);
     return (identity ? previousByIdentity.get(identity)?.shift() : undefined) ?? message;
@@ -149,9 +146,6 @@ export function reconcileHistoryTail(options: {
   }
   const nextStart = retainedRawHistoryStart(options.nextPagination);
   const { edge, overlap } = matched;
-  // Matching source IDs prove overlap without interpreting native sequences as
-  // CLI ordinals. An empty visible window needs authoritative raw coverage;
-  // a hidden page still advances the admitted oldest edge.
   const adjoining =
     options.sameLeaf &&
     typeof previousTotal === "number" &&
@@ -162,7 +156,6 @@ export function reconcileHistoryTail(options: {
   if (overlap < 0 && !adjoining) {
     return reconciled;
   }
-  // Shared ancestry ends at the physical anchor, not its relocated display index.
   const prefix = edge
     ? previousMessages.filter((message) => {
         const position = nativeHistoryMessagePosition(message);
@@ -175,8 +168,6 @@ export function reconcileHistoryTail(options: {
     options.previousPagination.hasMore &&
     !options.previousPagination.olderCursor &&
     !options.previousPagination.needsBoundary;
-  // A missing edge never certified traversal. A fresh edge covers this tail
-  // only; any older held prefix must reopen its own source boundary.
   if (unavailable && prefix.length === 0) {
     return reconciled;
   }
@@ -196,12 +187,6 @@ export function reconcileHistoryTail(options: {
   };
 }
 
-/**
- * Older cursor for the rows between the pane's held oldest edge
- * and a bounded tail that no longer reaches it. The older page and the tail are
- * both server rows, so filling the gap never trusts held live rows. Gaps larger
- * than one older page keep the lazy boundary.
- */
 function heldHistoryGapCursor(options: {
   result: ChatHistoryResult;
   previousMessages: unknown[];
@@ -245,18 +230,11 @@ function heldHistoryGapCursor(options: {
     : 0;
   const gap =
     omittedPrefix === undefined ? undefined : next.totalMessages - next.nextOffset - omittedPrefix;
-  // Raw counts bound one authoritative read, never certify the held ancestry.
   return gap !== undefined && gap >= 0 && gap <= CHAT_HISTORY_OLDER_PAGE_LIMIT
     ? next.olderCursor
     : null;
 }
 
-/**
- * Compaction and Stop can reset a delta cursor to a bounded tail.
- * Read the gap to the oldest edge this pane already shows before publishing,
- * so held rows never become earlier history. A failed read keeps the tail and
- * its retryable boundary.
- */
 export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   state: ChatState,
   client: NonNullable<ChatState["client"]>,

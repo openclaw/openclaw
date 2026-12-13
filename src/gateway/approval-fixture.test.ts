@@ -139,7 +139,6 @@ it("waits for each real registration before observing broadcastToConnIds", async
   context.hasExecApprovalClients = () => true;
   const published = vi.mocked(context.broadcastToConnIds);
   await run(async () => {
-    // Reuse the context: the second request must not borrow the first event.
     for (let index = 0; index < 2; index++) {
       await expectHeldRegistration(manager, observe, () =>
         expect(

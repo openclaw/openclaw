@@ -5,7 +5,6 @@ import { Icon } from "./icon.tsx";
 
 registerEnglishCatalog(registerWorkerCapacityEnglish);
 
-/** Presentation only: the caller owns connectivity and placement eligibility. */
 export function workerCapacityPresentation(params: {
   workerSlots?: { available: number; total: number };
   capabilities?: readonly string[];
@@ -25,15 +24,12 @@ export function workerCapacityPresentation(params: {
     const tone = params.unavailable ? "stale" : slots.available === 0 ? "warn" : "accent";
     return {
       label,
-      // Row titles carry countable facts only; an unavailable node's title
-      // belongs to its disabled reason, not the meter's alt text.
       title: used === null ? undefined : label,
       meter: (
         <CapacityMeter mode="discrete" total={slots.total} used={used} tone={tone} label={label} />
       ),
     };
   }
-  // Environments advertise capabilities/commands together; node inventory keeps them separate.
   const execHost =
     params.capabilities?.some(
       (capability) =>
