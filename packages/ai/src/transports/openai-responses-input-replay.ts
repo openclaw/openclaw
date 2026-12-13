@@ -105,7 +105,7 @@ function deadlineOf(items: unknown[]) {
 
 export type CompactedDeadlineEvidence = {
   timingIds: Set<string>;
-  completedReplies: Map<number, unknown>;
+  dialogue: Array<{ key: string; completed: boolean }>;
 };
 
 export function restoreCompactedResponsesDeadline(
@@ -176,7 +176,7 @@ export function restoreCompactedResponsesDeadline(
           isRecord(entry) && isTimingItem(entry.item) ? [entry.item.id] : [],
         ),
       ),
-      completedReplies: new Map(),
+      dialogue: [],
     })
   ) {
     return context;
@@ -217,14 +217,56 @@ export function responsesInputFingerprint(item: unknown): string {
   return sha256Hex(stableStringify(item));
 }
 
+function dialogueKey(item: unknown): string | undefined {
+  if (!isRecord(item)) {
+    return undefined;
+  }
+  if (item.role === "user") {
+    return "user";
+  }
+  return item.role === "assistant" ? responsesInputFingerprint(projectJsonObject(item)) : undefined;
+}
+
+export function matchCompletedReplies(
+  input: readonly unknown[],
+  dialogue: CompactedDeadlineEvidence["dialogue"],
+): ReadonlySet<number> {
+  const matched = new Set<number>();
+  const actual: Array<{ key: string; index: number }> = [];
+  const first: number[] = [];
+  for (const [index, item] of input.entries()) {
+    const key = dialogueKey(item);
+    if (key !== undefined) {
+      if (dialogue[first.length]?.key === key) {
+        first.push(actual.length);
+      }
+      actual.push({ key, index });
+    }
+  }
+  if (first.length === dialogue.length) {
+    let expected = dialogue.length - 1;
+    for (let i = actual.length - 1; expected >= 0 && i >= 0; --i) {
+      const item = actual[i];
+      const source = dialogue[expected];
+      if (item && source && item.key === source.key) {
+        if (source.completed && first[expected] === i) {
+          matched.add(item.index);
+        }
+        expected--;
+      }
+    }
+  }
+  return matched;
+}
+
 export function recordCompactedDeadlineEvidence(
   evidence: CompactedDeadlineEvidence,
   input: ResponseInput,
   completed: ReadonlySet<ResponseInput[number]>,
 ) {
-  evidence.completedReplies.clear();
+  evidence.dialogue.length = 0;
   let unanchored = true;
-  for (const [index, item] of input.entries()) {
+  for (const item of input) {
     const timing: unknown = item;
     if (unanchored && isTimingItem(timing)) {
       if (timing.type === "reasoning_deadline") {
@@ -233,8 +275,9 @@ export function recordCompactedDeadlineEvidence(
         evidence.timingIds.add(timing.id);
       }
     }
-    if (completed.has(item)) {
-      evidence.completedReplies.set(index, projectJsonObject(item));
+    const key = dialogueKey(item);
+    if (key !== undefined) {
+      evidence.dialogue.push({ key, completed: completed.has(item) });
     }
   }
 }

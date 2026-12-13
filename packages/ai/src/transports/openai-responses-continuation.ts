@@ -18,6 +18,7 @@ import type {
 import {
   type CompactedDeadlineEvidence,
   isTimingItem,
+  matchCompletedReplies,
   restoreCompactedResponsesDeadline,
 } from "./openai-responses-input-replay.js";
 import {
@@ -734,7 +735,7 @@ function lastUnanchoredTiming(
 
 function persistentTransitionIndex(
   input: NonNullable<ResponsesContinuationRequest["input"]>,
-  completedReplies?: ReadonlyMap<number, unknown>,
+  completedReplies?: ReadonlySet<number>,
 ): number | undefined {
   let start: number | undefined;
   let timed = false;
@@ -749,10 +750,7 @@ function persistentTransitionIndex(
     } else if (isTimingItem(item)) {
       timed = true;
     } else if (("role" in item && item.role === "assistant") || item.type === "function_call") {
-      const completed = completedReplies?.get(index);
-      replied =
-        !completedReplies ||
-        (completed !== undefined && projectedJsonEqual(completed, projectJsonObject(item)));
+      replied = !completedReplies || completedReplies.has(index);
     }
   }
   return start;
@@ -800,7 +798,7 @@ export class PersistentResponsesTurn {
     input: NonNullable<ResponsesContinuationRequest["input"]>,
     evidence: CompactedDeadlineEvidence,
   ) {
-    const start = persistentTransitionIndex(input, evidence.completedReplies);
+    const start = persistentTransitionIndex(input, matchCompletedReplies(input, evidence.dialogue));
     const last = lastUnanchoredTiming(input, evidence.timingIds);
     return (
       start !== undefined && last >= 0 && last < Math.min(this.#transitionIndex ?? start, start)

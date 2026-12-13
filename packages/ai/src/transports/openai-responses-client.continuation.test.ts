@@ -355,6 +355,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply truncated",
     "fixed reply followed by truncation",
     "fixed reply with late reminder",
+    "fixed reply with developer preface",
+    "fixed reply duplicated by hook",
     "fixed reply with copied payload",
     "fixed reply with second reminder moved",
     "fixed reply replaced in place",
@@ -637,6 +639,17 @@ describe("native OpenAI Responses SSE continuation", () => {
       sessionId: "session-1",
       [PROVIDER_STATE_SCOPE]: claimConversationProviderState("session-1"),
       onPayload: (() => {
+        if (scenario === "fixed reply with developer preface") {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            return {
+              ...payload,
+              input: [{ role: "developer", content: "Use metric units." }, ...payload.input],
+            };
+          };
+        }
         if (scenario === "fixed reply with copied payload") {
           return (payload: unknown): unknown => {
             const serialized = JSON.stringify(payload);
@@ -645,6 +658,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         }
         if (
           scenario === "fixed reply with second reminder moved" ||
+          scenario === "fixed reply duplicated by hook" ||
           scenario === "fixed reply replaced in place"
         ) {
           return (payload: unknown) => {
@@ -656,8 +670,13 @@ describe("native OpenAI Responses SSE continuation", () => {
               expect(index).toBeGreaterThanOrEqual(0);
               payload.input.push(...payload.input.splice(index, 1));
             } else {
-              const reply = payload.input.findLast((item) => item.role === "assistant");
-              reply.content[0].text = "Different reply.";
+              const index = payload.input.findLastIndex((item) => item.role === "assistant");
+              const reply = payload.input[index];
+              if (scenario === "fixed reply duplicated by hook") {
+                payload.input.splice(index, 0, structuredClone(reply));
+              } else {
+                reply.content[0].text = "Different reply.";
+              }
             }
           };
         }
@@ -672,12 +691,14 @@ describe("native OpenAI Responses SSE continuation", () => {
       "already retained",
       "yield and failed wakes",
       "fixed reply before return",
+      "fixed reply with developer preface",
       "fixed reply with copied payload",
       "fixed reply followed by truncation",
     ].includes(scenario);
     if (!succeeds) {
       if (
         scenario === "fixed reply replaced in place" ||
+        scenario === "fixed reply duplicated by hook" ||
         scenario === "fixed reply with second reminder moved" ||
         scenario === "fixed reply removed from request" ||
         scenario === "fixed reply removed by adapter" ||
@@ -701,6 +722,9 @@ describe("native OpenAI Responses SSE continuation", () => {
       throw new Error("Expected full history");
     }
     expect(convert).toHaveBeenCalledTimes(1);
+    if (scenario === "fixed reply with developer preface") {
+      expect(input[0]).toMatchObject({ role: "developer", content: "Use metric units." });
+    }
     if (scenario.startsWith("fixed reply")) {
       expect(input.slice(-3)).toMatchObject([
         { role: "assistant" },
