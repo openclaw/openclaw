@@ -74,11 +74,9 @@ it.skipIf(process.platform === "win32")(
 it.for(["restricted", "isolated"] as const)(
   "keeps the existing launch env for %s runs",
   async (variant, { signal }) => {
-    const { result, calls, cleanup } = await runWithUserSettingsAttempt(variant, signal).catch(
-      (error: unknown) => ({ result: { text: String(error) }, calls: [], cleanup: vi.fn() }),
-    );
+    const { result, calls, cleanup } = await runWithUserSettingsAttempt(variant, signal);
+    expect(result.text).toBe("/staged-home");
     expect(calls).toEqual([]);
     expect(cleanup).not.toHaveBeenCalled();
-    expect(result.text).not.toBe("/attempt-home");
   },
 );

@@ -227,20 +227,11 @@ export async function writeGeminiSystemSettings(
       return [[name, next]];
     }),
   );
-  const owned: Record<string, unknown> = {
-    mcp: { allowed: Object.keys(mcpServers) },
-    mcpServers,
-    ...(webSearchEnabled === false ? { tools: { exclude: ["google_web_search"] } } : {}),
-  };
-  const settings = applyMergePatch(
-    webSearchEnabled === false ? mergeGeminiWebSearchDisabled(base) : base,
-    {
-      mcp: {
-        allowed: Object.keys(mcpServers),
-      },
-      mcpServers,
-    },
-  ) as Record<string, unknown>;
+  const applySearchSetting = (target: Record<string, unknown>) =>
+    webSearchEnabled === false ? mergeGeminiWebSearchDisabled(target) : target;
+  const ownedMcp = { mcp: { allowed: Object.keys(mcpServers) }, mcpServers };
+  const owned = applySearchSetting(ownedMcp);
+  const settings = applySearchSetting(applyMergePatch(base, ownedMcp) as Record<string, unknown>);
   return {
     ...(await writeGeminiSettings(settings, inheritedEnv)),
     prepareCaptureAttempt: async (captureKey: string, env: Record<string, string> | undefined) => {
