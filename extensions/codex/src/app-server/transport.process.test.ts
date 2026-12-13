@@ -120,6 +120,68 @@ describe.skipIf(process.platform === "win32")("Codex app-server process containm
     expect(process.kill(child.pid!, 0)).toBe(true);
   });
 
+  it.skipIf(process.platform !== "linux")(
+    "stops an observed double-forked descendant after it is reparented to another owner",
+    async ({ signal }) => {
+      const fixturePath = path.join(tempDir, "reparent.mjs");
+      await fs.writeFile(
+        fixturePath,
+        `import { spawn } from "node:child_process";
+const role = process.argv[2];
+if (role === "root") {
+  spawn(process.execPath, [process.argv[1], "middle"], { stdio: ["ignore", "inherit", "inherit"] });
+  process.stdin.resume();
+} else if (role === "middle") {
+  const leaf = spawn(process.execPath, [process.argv[1], "leaf"], { detached: true, stdio: "ignore" });
+  leaf.once("spawn", () => console.log(process.pid, leaf.pid));
+} else {
+  setInterval(() => {}, 1000);
+}
+`,
+      );
+      const root = spawnRoot(fixturePath, ["root"]);
+      const closed = once(root, "close");
+      const [identities] = await withinTest(
+        awaitGateBeforeSettlement(fixtureReadiness(root, 1), closed, "Missing descendant PIDs"),
+        signal,
+      );
+      const [middle, leaf] = identities!.split(" ").map(Number);
+      const snapshot = processSnapshot.readCodexAppServerProcessSnapshot;
+      let reparented = false;
+      vi.spyOn(processSnapshot, "readCodexAppServerProcessSnapshot").mockImplementation(
+        async (deadline, selected, roots) => {
+          const rows = await snapshot(deadline, selected, roots);
+          if (!reparented && roots) {
+            expect(rows).toContainEqual(
+              expect.objectContaining({ pid: leaf, ppid: middle, pgid: leaf }),
+            );
+            process.kill(middle!, "SIGKILL");
+            await expect
+              .poll(async () => {
+                const current = await processSnapshot.readCodexAppServerProcess(leaf!, deadline!);
+                return current?.ppid !== middle && current?.pgid === leaf;
+              })
+              .toBe(true);
+            reparented = true;
+          }
+          return rows;
+        },
+      );
+      await expect(closeCodexAppServerTransportAndWait(root, closeOptions)).resolves.toEqual({
+        exited: true,
+        cleanup: "closed",
+      });
+      expect(reparented).toBe(true);
+      const survivor = await processSnapshot.readCodexAppServerProcess(
+        leaf!,
+        performance.now() + 1_000,
+      );
+      expect(survivor === undefined || processSnapshot.isDeadProcessState(survivor.state)).toBe(
+        true,
+      );
+    },
+  );
+
   it("reaps descendants in independent and root process groups before close returns", async ({
     signal,
   }) => {
