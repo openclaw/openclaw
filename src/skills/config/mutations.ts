@@ -28,8 +28,9 @@ export async function updateSkillConfigEntry(params: {
       }
       if (params.apiKey !== undefined) {
         const trimmed = normalizeSecretInput(params.apiKey);
-        if (trimmed === REDACTED_SENTINEL) {
-        } else if (trimmed) {
+        if (!trimmed) {
+          delete current.apiKey;
+        } else if (trimmed !== REDACTED_SENTINEL) {
           const authored = (snapshot.authoredConfig ?? snapshot.sourceConfig).skills?.entries?.[
             params.skillKey
           ]?.apiKey;
@@ -37,8 +38,6 @@ export async function updateSkillConfigEntry(params: {
             throw new SkillApiKeyReferenceError(params.skillKey);
           }
           current.apiKey = trimmed;
-        } else {
-          delete current.apiKey;
         }
       }
       if (params.env) {
