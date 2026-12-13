@@ -27,8 +27,6 @@ import {
 } from "./agent-exec-input.js";
 import { classifyAgentExecResult, type AgentExecEnvelope } from "./agent-exec-result.js";
 
-const AGENT_EXEC_DEFAULT_TIMEOUT_SECONDS = 600;
-
 type AgentExecCommandResult = {
   envelope: AgentExecEnvelope;
   exitCode: 0 | 1 | 2;
@@ -183,8 +181,8 @@ export async function agentExecCommand(
       ? await import("../plugins/install-root-context.js")
       : undefined;
     const pluginInstallRoots = pluginInstallContext?.resolvePluginInstallRoots();
-    const timeout = opts.timeout ?? String(AGENT_EXEC_DEFAULT_TIMEOUT_SECONDS);
-    if (parseStrictNonNegativeInteger(timeout) === undefined) {
+    // Without --timeout the run's deadline owner resolves agents.defaults.timeoutSeconds.
+    if (opts.timeout !== undefined && parseStrictNonNegativeInteger(opts.timeout) === undefined) {
       throw new Error("--timeout must be a non-negative integer in seconds.");
     }
     const fallbacks = (opts.fallback ?? []).map((value) => value.trim()).filter(Boolean);
@@ -275,7 +273,7 @@ export async function agentExecCommand(
           model: opts.model,
           codeModeOverride,
           thinking: opts.thinking,
-          timeout,
+          timeout: opts.timeout,
           modelFallbacksOverride: fallbacks.length > 0 ? fallbacks : undefined,
           cleanupBundleMcpOnRunEnd: true,
           cleanupMemoryOnRunEnd: Boolean(temporaryStateDir),
@@ -338,6 +336,7 @@ export async function agentExecCommand(
             target: "agent state",
             onForeignOwner: "refuse",
             onlineAlternative: "Omit --state-dir to use isolated temporary state.",
+            signal: abortSignal,
             runLocal: run,
           }),
     );
@@ -376,6 +375,10 @@ export async function agentExecCommand(
   const recordCleanupError = (error: unknown) => {
     cleanupError = error;
   };
+  if (!cleanupError && temporaryDatabaseScope) {
+    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
+    await waitForLocalBackgroundWork(abortSignal);
+  }
   // Delayed worker registration can outlive its lexical maintenance scope. Drain the
   // exact temporary owners before the scope closes and the filesystem root is removed.
   if (!cleanupError && temporaryStateDir) {

@@ -62,6 +62,7 @@ function loadResolveSecureTempRoot(): ResolveSecureTempRoot {
 function assertSafeTempAncestors(
   root: string,
   options: ResolvePreferredOpenClawTmpDirOptions,
+  trustedWritableAncestors: readonly string[] | undefined,
 ): void {
   const platform = options.platform ?? process.platform;
   // fs-safe owns Windows ACL admission and Android's trusted system/app-group policy.
@@ -71,15 +72,26 @@ function assertSafeTempAncestors(
   const fs = process.getBuiltinModule("fs");
   const lstat = options.lstatSync ?? fs.lstatSync;
   // Supplied filesystem observations may describe virtual paths rather than host paths.
-  const canonicalRoot =
-    options.lstatSync && options.lstatSync !== fs.lstatSync
-      ? path.resolve(root)
-      : fs.realpathSync.native(root);
-  for (let directory = path.dirname(canonicalRoot); ; directory = path.dirname(directory)) {
+  let ancestor = path.dirname(path.resolve(root));
+  if (!options.lstatSync || options.lstatSync === fs.lstatSync) {
+    // Missing descendants need no admission, but their existing ancestors do.
+    for (;;) {
+      try {
+        ancestor = fs.realpathSync.native(ancestor);
+        break;
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
+          throw error;
+        }
+        ancestor = path.dirname(ancestor);
+      }
+    }
+  }
+  for (let directory = ancestor; ; directory = path.dirname(directory)) {
     const stat = lstat(directory);
     const trustedAncestor =
       options.purpose !== "worker" &&
-      getNodeTrustedWritableAncestors()?.includes(directory) &&
+      trustedWritableAncestors?.includes(directory) &&
       stat.isDirectory() &&
       !stat.isSymbolicLink();
     if (
@@ -88,9 +100,11 @@ function assertSafeTempAncestors(
       (stat.mode & 0o1000) === 0 &&
       !trustedAncestor
     ) {
-      const quoted = `'${directory.replaceAll("'", "'\\''")}'`;
+      const home = process.env.HOME;
+      const isHome = home && directory === (home.replace(/\/+$/, "") || "/");
+      const quoted = isHome ? '"$HOME"' : `'${directory.replaceAll("'", "'\\''")}'`;
       throw new Error(
-        `Temp workspace ancestor ${JSON.stringify(directory)} is group/world writable without sticky protection; have its owner run chmod +t ${quoted} for a shared temp directory or chmod go-w ${quoted} for a private ancestor.`,
+        `Directory ${isHome ? "$HOME" : JSON.stringify(directory)} is writable by group or others and has no sticky bit. Have its owner run chmod go-w ${quoted} for a private directory or chmod +t ${quoted} for a shared temp directory.`,
       );
     }
     if (path.dirname(directory) === directory) {
@@ -102,6 +116,14 @@ function assertSafeTempAncestors(
 /** Select a private root with trusted ancestors before consumers create disposable workspaces. */
 export function resolvePreferredOpenClawTmpDir(
   options: ResolvePreferredOpenClawTmpDirOptions = {},
+): string {
+  return resolvePreferredOpenClawTmpDirWithPolicy(options, getNodeTrustedWritableAncestors());
+}
+
+/** Resolve a temp root with the node policy already admitted by the calling isolate. */
+export function resolvePreferredOpenClawTmpDirWithPolicy(
+  options: ResolvePreferredOpenClawTmpDirOptions,
+  trustedWritableAncestors: readonly string[] | undefined,
 ): string {
   const resolveRoot = loadResolveSecureTempRoot();
   const rootOptions = {
@@ -119,26 +141,34 @@ export function resolvePreferredOpenClawTmpDir(
   }
   let rejected: unknown;
   try {
-    assertSafeTempAncestors(root, options);
+    assertSafeTempAncestors(root, options, trustedWritableAncestors);
     return root;
   } catch (error) {
     rejected = error;
   }
   const stateDir = options.stateDir ?? resolveStateDir();
   try {
+    assertSafeTempAncestors(
+      path.join(stateDir, "tmp", "openclaw"),
+      options,
+      trustedWritableAncestors,
+    );
     const fallbackRoot = resolveRoot({
       ...rootOptions,
       preferredDir: undefined,
       tmpdir: () => path.join(stateDir, "tmp"),
     });
-    assertSafeTempAncestors(fallbackRoot, options);
+    assertSafeTempAncestors(fallbackRoot, options, trustedWritableAncestors);
     (options.warn ?? console.warn)(
       `[openclaw] ${String(rejected)} Using private state temp dir: ${fallbackRoot}`,
     );
     return fallbackRoot;
   } catch (error) {
+    if (error instanceof Error && rejected instanceof Error && error.message === rejected.message) {
+      throw error;
+    }
     throw new Error(
-      `No safe OpenClaw temp root is available. Default root: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
+      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
       { cause: error },
     );
   }

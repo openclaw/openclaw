@@ -1,17 +1,12 @@
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { OAuthCredentials } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { ensureGlobalUndiciEnvProxyDispatcher } from "openclaw/plugin-sdk/runtime-env";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { loginOpenAICodex } from "./openai-chatgpt-oauth-flow.runtime.js";
 
-// Setup screens show these to people who never saw a redirect URL: say what to copy, not why.
-const manualInputPromptMessage = "Paste the address from your browser's address bar:";
-const callbackStillOpenMessage =
-  "Signed in, but nothing happened? Paste the address from your browser's address bar.";
-const callbackUnavailableMessage =
-  "Sign in in your browser, then paste the address from its address bar.";
-const localManualFallbackDelayMs = 15_000;
-const localManualFallbackGraceMs = 1_000;
+// Setup screens show only the newest step and this prompt opens with the link, so it says both
+// what to do in the browser and what to copy if sign-in does not finish on its own.
+const manualInputPromptMessage =
+  "Sign in in your browser. If it does not finish on its own, paste the address from its address bar.";
 
 export async function loginOpenAICodexOAuth(params: {
   prompter: ProviderAuthContext["prompter"];
@@ -28,19 +23,22 @@ export async function loginOpenAICodexOAuth(params: {
 
   ensureGlobalUndiciEnvProxyDispatcher();
 
-  const spin = prompter.progress("Starting sign-in…");
+  const progress = prompter.progress("Starting sign-in…");
   let progressActive = true;
-  let manualEntryOffered = false;
-  const stopProgress = (message?: string) => {
-    if (progressActive) {
-      progressActive = false;
-      spin.stop(message);
-    }
+  // The link step ends the progress line before the paste prompt opens.
+  const spin = {
+    update: (...args: Parameters<typeof progress.update>) => {
+      if (progressActive) {
+        progress.update(...args);
+      }
+    },
+    stop: (message?: string) => {
+      if (progressActive) {
+        progressActive = false;
+        progress.stop(message);
+      }
+    },
   };
-  let markLoginSettled!: () => void;
-  const waitForLoginToSettle = new Promise<void>((resolve) => {
-    markLoginSettled = resolve;
-  });
   const manualPromptAbort = new AbortController();
   try {
     const { onAuth, onPrompt } = params.oauth.createVpsAwareHandlers({
@@ -50,60 +48,28 @@ export async function loginOpenAICodexOAuth(params: {
       spin,
       openUrl,
       localBrowserMessage: localBrowserMessage ?? "Sign in to ChatGPT in your browser…",
-      manualPromptMessage: manualInputPromptMessage,
       manualPromptSignal: manualPromptAbort.signal,
     });
-    const promptForManualCode = () => onPrompt({ message: manualInputPromptMessage });
-    // Setup apps show only the newest step, so the reason belongs in the prompt itself.
-    const offerManualEntry = async (message: string) => {
-      stopProgress();
-      manualEntryOffered = true;
-      return await onPrompt({ message });
-    };
-
-    const runLocalManualFallback = async (callback: { listening: boolean }) => {
-      if (!callback.listening) {
-        return await offerManualEntry(callbackUnavailableMessage);
-      }
-      for (const delayMs of [localManualFallbackDelayMs, localManualFallbackGraceMs]) {
-        const outcome = await raceWithTimeout(
-          waitForLoginToSettle.then(
-            () => "settled" as const,
-            () => "settled" as const,
-          ),
-          delayMs,
-          () => "delay" as const,
-        );
-        if (outcome === "settled") {
-          return await new Promise<string>(() => {});
-        }
-      }
-      // The browser callback keeps racing this prompt, so sign-in may still finish on its own.
-      return await offerManualEntry(callbackStillOpenMessage);
-    };
     const creds = await loginOpenAICodex({
       onAuth,
       // A failure reason still reaches the paste prompt after the progress line ended.
       onProgress: (message, reason) => {
         if (progressActive || reason) {
-          spin.update(message, reason);
+          progress.update(message, reason);
         }
       },
       onManualCodeInput:
-        params.onManualCodeInput ?? (isRemote ? promptForManualCode : runLocalManualFallback),
+        params.onManualCodeInput ??
+        ((signal) => onPrompt({ message: manualInputPromptMessage }, signal)),
       signal: params.signal,
       assertCurrent: params.assertCurrent,
     });
-    stopProgress("OpenAI OAuth complete");
-    if (manualEntryOffered) {
-      // The progress line already ended at the offer; close the prompt before confirming.
-      manualPromptAbort.abort();
-      runtime.log("OpenAI OAuth complete");
-    }
+    // The link step ended the progress line; close the paste prompt before confirming.
+    manualPromptAbort.abort();
+    runtime.log("ChatGPT sign-in complete");
     return creds;
   } finally {
-    stopProgress();
+    spin.stop();
     manualPromptAbort.abort();
-    markLoginSettled();
   }
 }

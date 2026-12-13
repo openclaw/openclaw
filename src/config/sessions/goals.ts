@@ -8,6 +8,7 @@ import {
   buildCreatedSessionGoal,
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
+  SessionGoalTransitionError,
 } from "./goals-transitions.js";
 import { patchSessionEntryCore } from "./session-accessor.js";
 import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
@@ -33,12 +34,33 @@ type CreateSessionGoalOptions = SessionGoalStoreOptions & {
   tokenBudget?: number;
 };
 
-type UpdateSessionGoalStatusOptions = SessionGoalStoreOptions & {
+type SessionGoalMutationTarget = SessionGoalStoreOptions & {
+  expectedGoalId?: string;
+  priorAgentGoalUpdate?: Pick<SessionGoal, "id" | "updatedAt">;
+};
+
+type UpdateSessionGoalStatusOptions = SessionGoalMutationTarget & {
   status: Extract<SessionGoalStatus, "active" | "paused" | "blocked" | "complete">;
   note?: string;
 };
 
-export const MODEL_UPDATABLE_SESSION_GOAL_STATUSES = ["complete", "blocked"] as const;
+function assertGoalTarget(entry: SessionEntry, options: SessionGoalMutationTarget): void {
+  const goal = entry.goal;
+  if (options.expectedGoalId !== undefined && goal?.id !== options.expectedGoalId) {
+    throw new SessionGoalTransitionError("Goal changed or was cleared; review the current goal.");
+  }
+  const prior = options.priorAgentGoalUpdate;
+  if (
+    options.actor?.type === "agent" &&
+    entry.startedAt !== undefined &&
+    entry.endedAt === undefined &&
+    goal &&
+    goal.updatedAt > Math.max(entry.startedAt, goal.createdAt) &&
+    (prior?.id !== goal.id || prior.updatedAt !== goal.updatedAt)
+  ) {
+    throw new SessionGoalTransitionError("goal changed after this turn started");
+  }
+}
 
 function nowMs(value: number | undefined): number {
   return typeof value === "number" && Number.isFinite(value) ? value : Date.now();
@@ -92,7 +114,10 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
 function resolveGoalCommandHint(status: SessionGoalStatus): string {
   switch (status) {
     case "active":
-      return "/goal edit <objective>, /goal pause, /goal complete, /goal clear";
+      return [
+        "/goal edit <objective>, /goal pause, /goal complete, /goal clear",
+        "If progress stops, check queued inputs and worker results. When the session is idle, use /goal resume.",
+      ].join("\n");
     case "paused":
     case "blocked":
     case "usage_limited":
@@ -175,7 +200,10 @@ export async function updateSessionGoalStatus(
 ): Promise<SessionGoal> {
   return updateSessionGoal(
     options,
-    (entry, now) => buildUpdatedSessionGoalStatus(entry, options, now),
+    (entry, now) => {
+      assertGoalTarget(entry, options);
+      return buildUpdatedSessionGoalStatus(entry, options, now);
+    },
     (goal) => `goal status changed to ${goal.status}`,
   );
 }
@@ -217,7 +245,7 @@ async function updateSessionGoal(
   return { ...updated };
 }
 
-export async function clearSessionGoal(options: SessionGoalStoreOptions): Promise<boolean> {
+export async function clearSessionGoal(options: SessionGoalMutationTarget): Promise<boolean> {
   let removed = false;
   const result = await patchSessionEntryCore(
     { sessionKey: options.sessionKey, storePath: options.storePath },
@@ -225,6 +253,7 @@ export async function clearSessionGoal(options: SessionGoalStoreOptions): Promis
       if (!entry.goal) {
         return null;
       }
+      assertGoalTarget(entry, options);
       removed = true;
       return { goal: undefined };
     },

@@ -16,6 +16,7 @@ import {
 } from "../../gateway/in-process-subagent-resume.js";
 import { retainInternalApprovalCommitGuard } from "../../gateway/internal-approval-authority.js";
 import { resolveLeastPrivilegeOperatorScopesForMethod } from "../../gateway/method-scopes.js";
+import { readOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import type {
   GatewayAgentRunTaskOwner,
   GatewayContextResolver,
@@ -261,7 +262,7 @@ async function callAgentToolGatewayRequestBound<T>(
     if (boundGateway && !forceTransport) {
       throw new Error(`Gateway instance unavailable for ${method}`);
     }
-    if (getGatewayToolCallerIdentity()?.operatorAuthority) {
+    if (getGatewayToolCallerIdentity()?.operatorAuthority || readOperatorToolGatewayAuthority()) {
       throw new Error("operator run authority requires its admitted Gateway");
     }
     if (request.sessionCreation) {
@@ -519,6 +520,7 @@ async function callInProcessGatewayToolBound<T>(
             ...(creation.completionOwnerSessionKey
               ? { completionOwnerSessionKey: creation.completionOwnerSessionKey }
               : {}),
+            ...(creation.createdIndependently ? { createdIndependently: true } : {}),
             requesterSenderIsOwner: creation.requesterSenderIsOwner,
             inheritedToolPolicy: creation.inheritedToolPolicy,
             ...(creation.inheritedPermissionMode

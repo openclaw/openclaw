@@ -35,6 +35,15 @@ export function shouldAutoApproveCodexAppServerApprovals(
   );
 }
 
+export function codexNetworkProxyFileSystemMode(
+  baseProfile: CodexAppServerNetworkProxyConfig["baseProfile"],
+  sandbox: CodexSandboxMode,
+) {
+  return baseProfile === "read-only" || (!baseProfile && sandbox === "read-only")
+    ? "read"
+    : "write";
+}
+
 export function resolveCodexAppServerNetworkProxy(
   config: CodexAppServerNetworkProxyConfig | undefined,
   sandbox: CodexSandboxMode,
@@ -42,10 +51,6 @@ export function resolveCodexAppServerNetworkProxy(
   if (config?.enabled !== true) {
     return {};
   }
-  const fileSystemMode =
-    config.baseProfile === "read-only" || (!config.baseProfile && sandbox === "read-only")
-      ? "read"
-      : "write";
   const networkConfig = removeUndefinedJsonFields({
     enabled: true,
     mode: config.mode,
@@ -64,7 +69,7 @@ export function resolveCodexAppServerNetworkProxy(
     filesystem: {
       ":minimal": "read",
       ":project_roots": {
-        ".": fileSystemMode,
+        ".": codexNetworkProxyFileSystemMode(config.baseProfile, sandbox),
       },
     },
     network: networkConfig,

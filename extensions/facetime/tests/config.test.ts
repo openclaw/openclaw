@@ -1,5 +1,6 @@
+import { resolveToolsBySender } from "openclaw/plugin-sdk/channel-policy";
 import { describe, expect, it } from "vitest";
-import { normalizeCompatibilityConfig } from "../doctor-contract-api.js";
+import { legacyConfigRules, normalizeCompatibilityConfig } from "../doctor-contract-api.js";
 import { resolveFaceTimeConfig, validateFaceTimeConfig } from "../src/config.js";
 
 describe("facetime config", () => {
@@ -82,7 +83,7 @@ describe("FaceTime doctor config compatibility", () => {
     ]);
   });
 
-  it("moves ownerHandles and promotes its callers to owners once", () => {
+  it("preserves an explicit selective owner list while moving ownerHandles", () => {
     const first = normalizeCompatibilityConfig({
       cfg: {
         ...wrap({
@@ -95,16 +96,10 @@ describe("FaceTime doctor config compatibility", () => {
     expect(first.config.plugins?.entries?.facetime?.config).toEqual({
       allowedCallers: ["MAILTO:Owner@Example.com", "tel:+1 (206) 555-0123", "a@b.c"],
     });
-    expect(first.config.commands?.ownerAllowFrom).toEqual([
-      "discord:123",
-      456,
-      "facetime:a@b.c",
-      "facetime:owner@example.com",
-      "facetime:+12065550123",
-    ]);
+    expect(first.config.commands?.ownerAllowFrom).toEqual(["discord:123", 456, "facetime:a@b.c"]);
     expect(first.changes).toEqual([
       "Moved plugins.entries.facetime.config.ownerHandles to plugins.entries.facetime.config.allowedCallers.",
-      expect.stringContaining("(facetime:owner@example.com, facetime:+12065550123)"),
+      expect.stringContaining("Preserved explicit commands.ownerAllowFrom"),
       "Removed plugins.entries.facetime.config.whitelistHandles; plugins.entries.facetime.config.allowedCallers is authoritative.",
     ]);
     expect(normalizeCompatibilityConfig({ cfg: first.config })).toEqual({
@@ -118,6 +113,19 @@ describe("FaceTime doctor config compatibility", () => {
     expect(normalizeCompatibilityConfig({ cfg: edited })).toEqual({ config: edited, changes: [] });
   });
 
+  it("preserves removal of the last owner while migrating a legacy caller key", () => {
+    const cfg = {
+      ...wrap({ whitelistHandles: ["guest@example.com"] }),
+      commands: { ownerAllowFrom: [] },
+    };
+    const result = normalizeCompatibilityConfig({ cfg });
+    expect(result.config.commands?.ownerAllowFrom).toEqual([]);
+    expect(result.config.plugins?.entries?.facetime?.config).toEqual({
+      allowedCallers: ["guest@example.com"],
+    });
+    expect(normalizeCompatibilityConfig({ cfg: result.config }).changes).toEqual([]);
+  });
+
   it("never promotes allowedCallers to owners", () => {
     const fresh = wrap({ allowedCallers: ["guest@example.com"] });
     expect(normalizeCompatibilityConfig({ cfg: fresh })).toEqual({ config: fresh, changes: [] });
@@ -129,5 +137,51 @@ describe("FaceTime doctor config compatibility", () => {
     expect(both.changes).toEqual([
       "Removed plugins.entries.facetime.config.ownerHandles; plugins.entries.facetime.config.allowedCallers is authoritative.",
     ]);
+  });
+
+  it("preserves bare-handle policies for canonical FaceTime senders at both tool scopes", () => {
+    const deny = { deny: ["write"] };
+    const cfg = {
+      ...wrap({ allowedCallers: ["Guest@Example.com"] }),
+      tools: { toolsBySender: { "id:guest@example.com": deny } },
+      agents: {
+        entries: {
+          main: { tools: { toolsBySender: { "channel:voice:guest@example.com": deny } } },
+        },
+      },
+    };
+    expect(legacyConfigRules.some((rule) => rule.match?.(cfg))).toBe(true);
+    const result = normalizeCompatibilityConfig({ cfg });
+    for (const toolsBySender of [
+      result.config.tools?.toolsBySender,
+      result.config.agents?.entries?.main?.tools?.toolsBySender,
+    ]) {
+      expect(
+        resolveToolsBySender({
+          toolsBySender,
+          messageProvider: "voice",
+          senderId: "facetime:guest@example.com",
+        }),
+      ).toEqual(deny);
+      expect(
+        resolveToolsBySender({
+          toolsBySender,
+          messageProvider: "voice",
+          senderId: "guest@example.com",
+        }),
+      ).toEqual(deny);
+    }
+    expect(normalizeCompatibilityConfig({ cfg: result.config })).toEqual({
+      config: result.config,
+      changes: [],
+    });
+    expect(legacyConfigRules.some((rule) => rule.match?.(result.config))).toBe(false);
+    expect(cfg.tools.toolsBySender).toEqual({ "id:guest@example.com": deny });
+
+    const canonical = {
+      ...cfg,
+      tools: { toolsBySender: { ...cfg.tools.toolsBySender, "id:facetime:guest@example.com": {} } },
+    };
+    expect(normalizeCompatibilityConfig({ cfg: canonical }).config.tools).toEqual(canonical.tools);
   });
 });

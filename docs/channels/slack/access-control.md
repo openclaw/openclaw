@@ -159,16 +159,19 @@ the target workspace.
 The selected token also performs the conversation lookups for the read-target check.
 Channel and DM policy apply the same way for every choice.
 
-### Read author names
+### Read author and mention names
 
 `read` adds each author's Slack profile names to their messages as
-`user_profile` (`display_name`, `real_name`, `name`), using one `users.info` call
-per distinct author with the selected token. `user` stays the author's identity.
+`user_profile` (`display_name`, `real_name`, `name`), and the names of users the
+messages mention (`<@U…>` in text or a user element in blocks) as a top-level
+`userProfiles` map by user ID. It uses one `users.info` call per distinct author
+or mentioned user with the selected token. `user` stays the author's identity.
 Names are cached per account, token, and workspace in the same bounded cache
 inbound messages use, so later reads reuse them until the Slack monitor restarts.
 This needs `users:read`, which the default manifest includes. When a lookup fails
 (missing scope, deactivated user, rate limit), that author's messages keep only
-`user` and the read still succeeds. Mentions in `text` stay as `<@U…>`.
+`user`, a mentioned user is left out of `userProfiles`, and the read still
+succeeds. Message `text` stays as Slack sent it, mentions included.
 
 ## Live policy changes
 
@@ -240,7 +243,7 @@ restart the Slack monitor. The Gateway remains running.
     - unresolved channel-name entries are kept as configured but ignored for routing by default
     - inbound authorization and channel routing are ID-first by default; direct username/slug matching requires `channels.slack.dangerouslyAllowNameMatching: true`
 
-    Per-channel `tools`/`toolsBySender`/`requireMention` follow the same rule: resolved names bind to channel IDs, so a renamed channel never inherits another channel's name entry unless direct name matching is explicitly enabled.
+    Per-channel `tools`/`toolsBySender`/`requireMention` and the `message` tool's channel actions (`read`, `reactions`, pins, `edit`, `delete`, file downloads) follow the same rule: resolved names bind to channel IDs, so a name-keyed entry such as `"#hr-private": { enabled: false }` applies exactly like the same entry keyed by ID, and a renamed channel never inherits another channel's name entry unless direct name matching is explicitly enabled. When an ID entry and a name entry resolve to the same channel, the ID entry's fields win.
 
     <Warning>
     Name-based keys (`#channel-name` or `channel-name`) depend on successful Slack lookup to resolve a stable channel ID. Under `groupPolicy: "allowlist"`, unresolved names are denied unless `dangerouslyAllowNameMatching` explicitly enables direct name matching.

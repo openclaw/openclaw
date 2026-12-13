@@ -426,6 +426,19 @@ describe("actor memory usage", () => {
       cacheStatus: { status: "fresh", cachedFiles: 2 },
       summaries: Array.from({ length: 2 }, () => ({ totalTokens: 10, totalCost: 1 })),
     });
+    await expectRefresh(
+      runUsageCostWorker(prepared, { kind: "refresh", sessionFiles: [missingFile] }),
+      false,
+    );
+    expectReport(
+      await runUsageCostWorker(
+        prepared,
+        sessionReport([missingFile, ...sessionFiles], pricingFingerprint),
+      ),
+      {
+        summaries: [null, { totalTokens: 10 }, { totalTokens: 10 }],
+      },
+    );
   });
 
   it("returns empty usage for an absent private owner without creating storage or borrowing a database worker", async () => {

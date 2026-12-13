@@ -5,8 +5,6 @@ import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MessageGroup as MessageGroupData, ToolCard } from "../../../lib/chat/chat-types.ts";
-import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
-import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
 import {
   readToolApprovalReviewOutcome,
   readToolApprovalReviews,
@@ -18,7 +16,10 @@ import {
   describeToolGroup,
 } from "../../../lib/chat/tool-call-grouping.ts";
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
-import { resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import {
+  projectToolCardActivityOutcome,
+  resolveToolCardOutcome,
+} from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { ownSessionLaunchCalls, readSubagentCancellation } from "../chat-spawned-subagent.ts";
@@ -31,7 +32,8 @@ import {
 import { descendantCards, isExecutedCommandCard } from "./chat-activity-operations.ts";
 import {
   segmentActivityGroup,
-  collectActivityGroup,
+  collectRenderableActivityGroup,
+  hasActivityMedia,
   type ActivityGroupData,
   type ProjectedActivity,
 } from "./chat-activity-projection.ts";
@@ -47,9 +49,11 @@ import type {
 } from "./chat-message-bubble-options.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
+import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
 
 function prepareActivityGroup(
+  label: ReturnType<typeof createToolOperationCopy>["label"],
   opts: NativeMessageGroupOptions,
   source: {
     data: ActivityGroupData;
@@ -114,12 +118,7 @@ function prepareActivityGroup(
           title: resolveToolDisplayIdentity(call.name).label,
           kind: "tool",
           phase: card.completed ? "end" : "start",
-          status:
-            outcome === "succeeded"
-              ? "completed"
-              : outcome === "unrecorded" || outcome === "unknown"
-                ? undefined
-                : outcome,
+          ...projectToolCardActivityOutcome(outcome),
         };
         activityKeys.set(
           item,
@@ -134,13 +133,14 @@ function prepareActivityGroup(
     : [];
   const summaryActivity = [...visibleActivity, ...rawSummaryActivity];
   const rawHeadlineActivity = activeGroup ? rawSummaryActivity : [];
+  const raw = { preparedByCard: summaryByCard, label };
   const headline = selectActivityHeadline(
     rawHeadlineActivity.length
       ? [...currentActivity, ...rawHeadlineActivity].toSorted(
           (left, right) => (left.sourceOrder ?? -1) - (right.sourceOrder ?? -1),
         )
       : currentActivity,
-    summaryByCard,
+    raw,
     opts.subagents?.subagentSessions,
     opts.subagents?.recordedStopNames,
   );
@@ -239,7 +239,7 @@ function prepareActivityGroup(
   ) {
     return undefined;
   }
-  // A step whose only visible activity is its own outcome keeps its direct row.
+  // An isolated step keeps its direct row, except for image inspections.
   const [step] = cardGroups;
   const stepActivity = step ? preparedByCard.get(step.card) : undefined;
   const stepCall = step && unwrapToolCallForDisplay(step.card);
@@ -254,6 +254,7 @@ function prepareActivityGroup(
       approvalReviews.length === 0 &&
       cardGroups.length === 1 &&
       step !== undefined &&
+      stepCall?.name.trim().toLowerCase() !== "view_image" &&
       (visibleActivity.length === 0 ||
         ((step.children.length > 0 || stepInput?.kind !== "edit" || Boolean(stepInput.path)) &&
           visibleCalls.size === 1 &&
@@ -275,7 +276,7 @@ function prepareActivityGroup(
         rawHeadlineActivity.findLast((item) => (item.toolCallId ?? item.itemId) === key);
       return selectActivityHeadline(
         recorded ? [recorded] : [],
-        summaryByCard,
+        raw,
         opts.subagents?.subagentSessions,
         opts.subagents?.recordedStopNames,
       );
@@ -288,15 +289,9 @@ function prepareActivityGroup(
     activityBodyId,
     activityExpanded,
     activeGroup,
+    nestedOnly: cardGroups.length > 0 && cardGroups.every(({ card }) => card.parentToolCallId),
     soleStep,
   };
-}
-
-function hasActivityMedia(entries: ActivityGroupData["entries"]) {
-  return entries.some(
-    ({ message }) =>
-      resolveMessageVisibleContent(message, normalizeMessage(message)) === "non-text",
-  );
 }
 
 type ActivityState = NonNullable<ReturnType<typeof prepareActivityGroup>>;
@@ -331,6 +326,7 @@ function ActivityGroupBody(props: {
         "chat-activity-group",
         {
           "chat-activity-group--step": soleStep(),
+          "chat-activity-group--nested": state().nestedOnly && !soleStep(),
           "chat-activity-group--inline": props.inline,
           "chat-activity-group--bubble": compact(),
           "chat-activity-group--working": liveBubble(),
@@ -406,6 +402,7 @@ export type ActivityGroupContentProps = {
 };
 
 function ActivityOperationSegments(props: ActivityGroupContentProps & { data: ActivityGroupData }) {
+  const operationCopy = createToolOperationCopy();
   const segments = createMemo(() => {
     const { data, groups, options } = props;
     const source = segmentActivityGroup(groups, options, data);
@@ -437,7 +434,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
         ),
       ]);
       const isTail = index === source.length - 1;
-      const prepared = prepareActivityGroup(context.options, {
+      const prepared = prepareActivityGroup(operationCopy.label, context.options, {
         data: context.state,
         cardGroups: operations,
         currentRunActivity: isTail ? context.state.currentRunActivity : new Set(),
@@ -569,22 +566,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
 }
 
 export function ActivityGroupContent(props: ActivityGroupContentProps) {
-  const data = createMemo(() => {
-    const group = collectActivityGroup(props.groups, props.options);
-    if (
-      group &&
-      (group.cardGroups.length ||
-        group.visibleActivity.length ||
-        group.cards.some(
-          ({ details }) =>
-            readToolApprovalReviews(details).length || readToolApprovalReviewOutcome(details),
-        ) ||
-        hasActivityMedia(group.entries))
-    ) {
-      return group;
-    }
-    return undefined;
-  });
+  const data = createMemo(() => collectRenderableActivityGroup(props.groups, props.options));
   const body = () => <ActivityOperationSegments {...props} data={data()!} />;
 
   return (

@@ -1,7 +1,12 @@
-import { Type, type Static } from "typebox";
-import { Check } from "typebox/value";
+import { Type, type Static, type TSchema } from "typebox";
+import { Check, Errors } from "typebox/value";
 
 export const text = (max = 200) => Type.String({ maxLength: max });
+export const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+/** Validation failures as "path: message", for rejections the agent can act on. */
+export const schemaErrors = (schema: TSchema, value: unknown, prefix = "") =>
+  [...Errors(schema, value)].map((e) => `${prefix}${e.instancePath || "/"}: ${e.message}`);
 export const name = Type.String({ pattern: "^[a-z][a-z0-9_-]{0,63}$" });
 export const id = Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$" });
 const timestamp = Type.String({
@@ -33,7 +38,7 @@ export type Recall = Static<typeof Recall>;
 
 /** Returns only complete service-issued recall approvals. Invalid authored blocks fail closed. */
 export function approvedRecall(value: unknown): Recall | undefined {
-  if (!Check(Recall, value)) {
+  if (value === undefined || !Check(Recall, value)) {
     return undefined;
   }
   const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(value.approved_at);
@@ -72,6 +77,10 @@ const supportedBasis = {
   basis: Type.String({ minLength: 1, maxLength: 1000 }),
   evidence: Type.Array(Evidence, { minItems: 1, maxItems: 20 }),
 };
+const identityStatus = {
+  status: Type.Union([Type.Literal("partial"), Type.Literal("resolved")]),
+  context: text(1000),
+};
 export const RecordAnnotations = Type.Object(
   {
     record_class: Type.Optional(Type.Union([Type.Literal("production"), Type.Literal("fixture")])),
@@ -80,8 +89,7 @@ export const RecordAnnotations = Type.Object(
     identity: Type.Optional(
       Type.Object(
         {
-          status: Type.Union([Type.Literal("partial"), Type.Literal("resolved")]),
-          context: text(1000),
+          ...identityStatus,
           candidates: Type.Optional(
             Type.Array(Type.Object({ id, ...supportedBasis }, { additionalProperties: false }), {
               maxItems: 10,
@@ -117,6 +125,14 @@ export const RecordAnnotations = Type.Object(
         { maxItems: 50 },
       ),
     ),
+  },
+  { additionalProperties: false },
+);
+/** Annotations accepted while creating or saving a record. Identity candidates are set on an existing record with knowledge_annotate. */
+export const CreateAnnotations = Type.Object(
+  {
+    ...RecordAnnotations.properties,
+    identity: Type.Optional(Type.Object(identityStatus, { additionalProperties: false })),
   },
   { additionalProperties: false },
 );
@@ -223,6 +239,8 @@ export const Envelope = Type.Object(
           "^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+-]\\d{2}:\\d{2}))?$",
       }),
     ),
+    // Authored frontmatter is extensible. Only the tagged claim block carries Knowledge dates.
+    claim_occurrence: Type.Optional(Type.Unknown()),
     valid_from: Type.Optional(timestamp),
     valid_until: Type.Optional(timestamp),
     expires_at: Type.Optional(timestamp),

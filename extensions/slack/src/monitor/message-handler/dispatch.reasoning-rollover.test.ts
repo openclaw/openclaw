@@ -17,6 +17,7 @@ import {
   expectCardsOnceWithinBudget,
   expectStreamMessages,
   FINAL_REPLY_TEXT,
+  harness,
   type NativeStreamCall,
   planTitlesOf,
   range,
@@ -402,33 +403,50 @@ it.each([
   },
 );
 
-it("carries a rejected completion to the message that streams the separate answer", async () => {
-  const answer = "a".repeat(3_700);
-  await dispatchCardsScenario({
-    finalPayload: { text: answer },
-    events: [
-      reasoningSnapshot(cardSegments(CARDS_PER_MESSAGE).join(" ")),
-      settle,
-      { kind: "reasoning_end" },
-      settle,
-      // The think's closeout (its summary title) is rejected when the message is finished for the answer.
-      rejectNextWithMsgTooLong(stopSlackStreamMock),
-    ],
-  });
+it.each([false, true])(
+  "carries a rejected completion to the message that streams the separate answer (pending: %s)",
+  async (pending) => {
+    const answer = "a".repeat(3_700);
+    await dispatchCardsScenario({
+      finalPayload: { text: answer },
+      events: [
+        reasoningSnapshot(cardSegments(CARDS_PER_MESSAGE).join(" ")),
+        settle,
+        { kind: "reasoning_end" },
+        settle,
+        {
+          kind: "checkpoint",
+          run: async () => {
+            if (pending) {
+              harness.capturedReplyOptions?.onReplyPending?.();
+            }
+          },
+        },
+        // The think's closeout (its summary title) is rejected when the message is finished for the answer.
+        rejectNextWithMsgTooLong(stopSlackStreamMock),
+      ],
+    });
 
-  const [think = [], reply = []] = expectStreamMessages(2);
-  const summary = planUpdate(expect.stringMatching(/^Thought for \d+s$/u));
-  expect(think.slice(-2).map((call) => call.kind)).toEqual(["stop", "stop"]);
-  expect(chunksOf(think.at(-2)?.params ?? {})).toContainEqual(summary);
-  expect(think.at(-1)?.params.chunks).toBeUndefined();
-  // The rejected closeout opens the message that carries the answer.
-  expect(reply.map((call) => call.kind)).toEqual(["start", "append", "stop"]);
-  expect(reply[0]?.params.taskDisplayMode).toBe("plan");
-  expect(chunksOf(reply[0]?.params ?? {})).toContainEqual(summary);
-  expect(reply[1]?.params.text).toBe(`\n${answer}`);
-  expect(planTitlesOf(reply).filter((title) => title.startsWith("Thought for"))).toHaveLength(1);
-  expect(deliverRepliesMock).not.toHaveBeenCalled();
-});
+    const [think = [], reply = []] = expectStreamMessages(2);
+    const summary = planUpdate(
+      pending ? "Waiting for results" : expect.stringMatching(/^Thought for \d+s$/u),
+    );
+    expect(think.slice(-2).map((call) => call.kind)).toEqual(["stop", "stop"]);
+    expect(chunksOf(think.at(-2)?.params ?? {})).toContainEqual(summary);
+    expect(think.at(-1)?.params.chunks).toBeUndefined();
+    // The rejected closeout opens the message that carries the answer.
+    expect(reply.map((call) => call.kind)).toEqual(["start", "append", "stop"]);
+    expect(reply[0]?.params.taskDisplayMode).toBe("plan");
+    expect(chunksOf(reply[0]?.params ?? {})).toContainEqual(summary);
+    expect(reply[1]?.params.text).toBe(`\n${answer}`);
+    expect(
+      planTitlesOf(reply).filter((title) =>
+        pending ? title === "Waiting for results" : title.startsWith("Thought for"),
+      ),
+    ).toHaveLength(1);
+    expect(deliverRepliesMock).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps a tool that is still running across a rollover until its result arrives", async () => {
   const segments = cardSegments(30);
@@ -551,14 +569,15 @@ it("rolls a slow think with sparse rows before Slack closes its stream", async (
   expect(deliverRepliesMock).not.toHaveBeenCalled();
 });
 
-it("streams the answer as its own message when the think outlives the stream age", async () => {
+it("rolls a silent think before the stream ages out and streams the answer below it", async () => {
   await dispatchCardsScenario({
     events: [reasoningSnapshot("Plan the migration."), settle, waitMinutes(9)],
   });
 
   const [first = [], second = []] = expectStreamMessages(2);
-  // The think closes with its summary on the old message; the answer starts fresh.
-  expect(planTitlesOf(first).at(-1)).toMatch(/^Thought for \d+s$/u);
+  // The liveness tick rolls the silent think at eight minutes, before Slack
+  // closes the stream; the answer streams on the continuation.
+  expect(planTitlesOf(first).at(-1)).toBe("Thinking, continued below");
   expect(carriesText(first)).toBe(false);
   expect(carriesText(second, FINAL_REPLY_TEXT)).toBe(true);
   expect(deliverRepliesMock).not.toHaveBeenCalled();

@@ -364,13 +364,6 @@ describe("runCommandBuffered", () => {
       output: ["out", "err"],
     },
     {
-      name: "caps stdout and stderr under one aggregate budget",
-      source: "process.stdout.write('abcd'); setImmediate(() => process.stderr.write('efgh'))",
-      options: { maxCombinedOutputBytes: 6, maxOutputBytes: 8 },
-      expected: { termination: "output-limit", outputLimitStream: "stderr" },
-      output: ["abcd", "ef"],
-    },
-    {
       name: "discards stderr without applying its byte cap",
       source: "process.stderr.write('x'.repeat(1024)); process.stdout.write('ok')",
       options: { discardOutput: { stderr: true }, maxOutputBytes: { stdout: 32, stderr: 8 } },
@@ -383,6 +376,43 @@ describe("runCommandBuffered", () => {
     expect([result.stdout, result.stderr]).toEqual(output.map((text) => Buffer.from(text)));
     expect(result.error).toBeUndefined();
   });
+
+  // Separate pipes can be observed in either order, regardless of write order.
+  it.each(
+    (["stdout", "stderr"] as const).flatMap((firstStream) =>
+      [4, 5, 6, 7, 8, 9].map((limit) => ({ firstStream, limit })),
+    ),
+  )(
+    "caps aggregate output at $limit bytes with $firstStream written first",
+    async ({ firstStream, limit }) => {
+      const source =
+        firstStream === "stdout"
+          ? "process.stdout.write('abcd'); setImmediate(() => process.stderr.write('efgh'))"
+          : "process.stderr.write('efgh'); setImmediate(() => process.stdout.write('abcd'))";
+      const result = await bufferNode(source, {
+        maxCombinedOutputBytes: limit,
+        maxOutputBytes: 8,
+      });
+
+      expect(result.stdout).toEqual(Buffer.from("abcd").subarray(0, result.stdout.byteLength));
+      expect(result.stderr).toEqual(Buffer.from("efgh").subarray(0, result.stderr.byteLength));
+      expect(result.stdout.byteLength + result.stderr.byteLength).toBe(Math.min(limit, 8));
+      expect(result.error).toBeUndefined();
+      if (limit < 8) {
+        expect(result.termination).toBe("output-limit");
+        expect(["stdout", "stderr"]).toContain(result.outputLimitStream);
+        expect(
+          result.outputLimitStream === "stdout"
+            ? result.stdout.byteLength
+            : result.stderr.byteLength,
+        ).toBeLessThan(4);
+      } else {
+        expect(result).toMatchObject({ code: 0, termination: "exit" });
+        expect(result.outputLimitStream).toBeUndefined();
+        expect([result.stdout, result.stderr]).toEqual([Buffer.from("abcd"), Buffer.from("efgh")]);
+      }
+    },
+  );
 
   it("maps timeout and pre-aborted signals without throwing", async () => {
     const timedOut = await bufferNode("setInterval(() => {}, 1_000)", {

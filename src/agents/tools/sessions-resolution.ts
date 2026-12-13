@@ -399,7 +399,7 @@ export async function resolveVisibleSessionReference(params: {
     try {
       // An agent-qualified key already selects its owner; repeating the same id
       // only re-gates the request against the native roster and rejects
-      // configured ACP store owners (#164847). Keep the id when it adds a check
+      // configured ACP store owners. Keep the id when it adds a check
       // the key cannot perform: unqualified keys or a genuine owner mismatch.
       const keyAgentId = parseAgentSessionKey(resolvedKey)?.agentId;
       const probeAgentId =

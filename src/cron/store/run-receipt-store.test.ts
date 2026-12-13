@@ -15,7 +15,10 @@ import {
   bindCronSelfRemovalCommitGuard,
   resetCronActiveJobs,
 } from "../active-jobs.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { makeCronJob } from "../delivery.test-helpers.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
+import { createCronExecutionId } from "../run-id.js";
 import { TEST_SCHEDULED_EXECUTION } from "../scheduled-occurrence.test-support.js";
 import { CronService } from "../service.js";
 import { setupCronServiceSuite } from "../service.test-harness.js";
@@ -29,6 +32,8 @@ import { createCronServiceState } from "../service/state.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import type { CronJob, CronJobPatch, CronStoredJob, CronToolsAllowProvenance } from "../types.js";
 import { cronStoreKey } from "./key.js";
+import { recordCronRunInDatabase } from "./run-history.kernel.js";
+import { settleCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import {
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
@@ -47,6 +52,7 @@ import {
 } from "./run-receipt-trigger-state.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
 import type { CronRunReceiptHandle } from "./run-receipt.types.js";
+import { createCronScheduledRunId } from "./run-request-id.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-run-receipt-" });
 
@@ -164,6 +170,104 @@ async function messageRun(job: CronJob, runId: string) {
     throw error;
   }
 }
+
+it("recovers a legacy one-shot end only for its completed scheduled run", async () => {
+  const job = makeCronJob({
+    agentId: "alpha",
+    enabled: false,
+    schedule: { kind: "at", at: new Date(1000).toISOString() },
+    state: { lastRunAtMs: 2010 },
+  });
+  const { storePath } = await storeJob(job);
+  const receipt = claimCronRunReceiptForTest(storePath, job, 1010);
+  await finishOk(receipt, 1020);
+  await finishOk(claimCronRunReceiptForTest(storePath, job, 2010), 2020);
+  const readEnd = async () => (await loadCronStore(storePath)).jobs[0]?.state.oneShotEnded;
+  let announcedEnd: boolean | undefined;
+  const observingState = () => {
+    const service = makeState(storePath);
+    service.deps.onDefinitionChange = () => {
+      announcedEnd = service.store?.jobs.find((entry) => entry.id === job.id)?.state.oneShotEnded;
+    };
+    return service;
+  };
+  const recoverEnd = async () => {
+    const service = observingState();
+    try {
+      await start(service);
+    } finally {
+      stop(service);
+    }
+    return readEnd();
+  };
+  expect(await recoverEnd()).toBeUndefined();
+
+  const db = openOpenClawStateDatabase().db;
+  const rawState = () =>
+    db.prepare("SELECT state_json FROM cron_jobs WHERE job_id = ?").get(job.id);
+  const original = rawState();
+  const slot = createCronScheduledRunId(cronStoreKey(storePath), job.id, 1000);
+  db.prepare("UPDATE cron_run_receipts SET receipt_id = ? WHERE receipt_id = ?").run(
+    slot,
+    receipt.receiptId,
+  );
+  db.prepare("UPDATE cron_run_receipts SET status = 'error' WHERE receipt_id = ?").run(slot);
+  const storeKey = cronStoreKey(storePath);
+  const runId = `${createCronExecutionId(job.id, 1010)}:${slot}`;
+  const writeSettlement = (nextRunAtMs?: number, preflight = false) =>
+    runOpenClawStateWriteTransaction(({ db: connection }) =>
+      recordCronRunInDatabase(connection, {
+        storeKey,
+        jobId: job.id,
+        runId,
+        startedAt: 1010,
+        endedAt: 1020,
+        status: "failed",
+        detail: {
+          kind: "cron-run",
+          status: preflight ? "skipped" : "error",
+          ...(preflight
+            ? {
+                diagnostics: {
+                  entries: [
+                    {
+                      ts: 1010,
+                      source: "model-preflight",
+                      severity: "warn",
+                      message: "Local model unavailable",
+                    },
+                  ],
+                },
+              }
+            : {}),
+          storeKey,
+          ...(nextRunAtMs === undefined ? {} : { nextRunAtMs }),
+        },
+      }),
+    );
+  writeSettlement(3010);
+  expect(await recoverEnd()).toBeUndefined();
+  db.prepare("UPDATE task_runs SET detail_json = '{' WHERE run_id = ?").run(runId);
+  expect(await recoverEnd()).toBeUndefined();
+  writeSettlement();
+  expect(await readEnd()).toBeUndefined();
+  expect(rawState()).toEqual(original);
+  db.prepare("UPDATE cron_run_receipts SET status = 'skipped' WHERE receipt_id = ?").run(slot);
+  expect(await recoverEnd()).toBeUndefined();
+  writeSettlement(undefined, true);
+  expect(await recoverEnd()).toBe(true);
+  expect(announcedEnd).toBe(true);
+
+  // A same-name edit before scheduler startup must publish and retain the same fact.
+  db.prepare(
+    "UPDATE cron_jobs SET state_json = json_remove(state_json, '$.oneShotEnded') WHERE job_id = ?",
+  ).run(job.id);
+  announcedEnd = undefined;
+  await update(observingState(), job.id, { name: job.name });
+  expect(announcedEnd).toBe(true);
+  db.prepare("DELETE FROM task_runs WHERE run_id = ?").run(runId);
+  expect(await readEnd()).toBe(true);
+});
 
 it("allocates portable cursors inside the claim and reuses a deleted maximum", async () => {
   await withOpenClawTestState({ label: "cron-receipt-cursors" }, async (fixture) => {
@@ -662,4 +766,54 @@ it("keeps the pending terminal receipt within 64 rows until reconciliation relea
     editor.stop();
     reconciler.stop();
   }
+});
+
+it("corrects only matching runtime delivery while preserving definition and unrelated state", async () => {
+  const { storePath, job } = await storeJob(
+    makeCronJob({
+      state: {
+        lastRunAtMs: 1000,
+        lastRunStatus: "ok",
+        lastDurationMs: 10,
+        nextRunAtMs: 4000,
+        lastDelivered: false,
+        lastDeliveryStatus: "unknown",
+        lastDeliveryError: "Reply lost",
+      },
+    }),
+  );
+  const storeKey = cronStoreKey(storePath);
+  const db = openOpenClawStateDatabase().db;
+  const row = () =>
+    db.prepare("SELECT * FROM cron_jobs WHERE store_key = ? AND job_id = ?").get(storeKey, job.id);
+  const before = row();
+  const state = JSON.parse(String(before?.state_json));
+  const settle = () =>
+    runOpenClawStateWriteTransaction(({ db: writer }) =>
+      settleCronDeliveryInDatabase(writer, {
+        storeKey,
+        jobId: job.id,
+        startedAtMs: 1000,
+        receiptId: "delivery-receipt",
+        configRevision: resolveCronJobConfigRevision(job),
+      }),
+    );
+  expect(settle()).toBe(storeKey);
+  const { lastDeliveryError: _previousDeliveryError, ...retained } = state;
+  expect(row()).toEqual({
+    ...before,
+    state_json: JSON.stringify({
+      ...retained,
+      lastDelivered: true,
+      lastDeliveryStatus: "delivered",
+    }),
+  });
+  db.prepare("UPDATE cron_jobs SET state_json = ? WHERE store_key = ? AND job_id = ?").run(
+    "invalid runtime",
+    storeKey,
+    job.id,
+  );
+  const invalid = row();
+  expect(settle()).toBeUndefined();
+  expect(row()).toEqual(invalid);
 });

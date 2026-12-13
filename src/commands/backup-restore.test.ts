@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
@@ -31,7 +32,6 @@ async function listArchiveLeafEntries(archivePath: string): Promise<string[]> {
   const entries: string[] = [];
   await tar.t({
     file: archivePath,
-    gzip: true,
     onReadEntry: (entry) => {
       if (entry.type !== "Directory") {
         entries.push(entry.path.replace(/\/+$/u, ""));
@@ -268,6 +268,31 @@ describe("backupRestoreCommand", () => {
       const linked = path.join(targetPath, hardlinkPath);
       await expect(fs.readFile(linked, "utf8")).resolves.toBe("{}\n");
       expect((await fs.stat(linked)).ino).toBe((await fs.stat(original)).ino);
+    });
+  });
+
+  it("restores a multi-member gzip backup written by tar 7.5.22", async () => {
+    await withState(async (state) => {
+      const fixture = fileURLToPath(
+        new URL("../infra/test-fixtures/backup-tar7-multi-member.tar.gz.fixture", import.meta.url),
+      );
+      const targetPath = state.path("restored-v7");
+      const restored = await backupRestoreCommand(createTestRuntime(), {
+        archive: fixture,
+        target: targetPath,
+      });
+      expect(restored).toMatchObject({
+        ok: true,
+        targetPath,
+        archiveRoot: "openclaw-backup-fixture",
+        assetCount: 1,
+      });
+      await expect(
+        fs.readFile(
+          path.join(targetPath, "openclaw-backup-fixture/payload/posix/tmp/openclaw.json"),
+          "utf8",
+        ),
+      ).resolves.toContain('"mode":"local"');
     });
   });
 
@@ -750,6 +775,22 @@ describe("backupRestoreCommand", () => {
         (restoreError as Error).cause,
         cleanupError,
       ]);
+    });
+  });
+});
+
+describe("backup archive cross-version fixtures", () => {
+  it("verifies a multi-member gzip backup written by tar 7.5.22", async () => {
+    const fixture = path.join(
+      import.meta.dirname,
+      "../infra/test-fixtures",
+      "backup-tar7-multi-member.tar.gz.fixture",
+    );
+    await expect(verifyBackupArchive(fixture)).resolves.toMatchObject({
+      ok: true,
+      archiveRoot: "openclaw-backup-fixture",
+      assetCount: 1,
+      entryCount: 7,
     });
   });
 });

@@ -39,6 +39,7 @@ const domains = {
     "database.stage.start": true,
     "index.facts": true,
     "index.upgradeProviderKey": true,
+    "index.writeEmbeddingRefusal": true,
     "index.writeMetadata": true,
     "schema.admit": true,
     "source.chunks": true,
@@ -205,6 +206,7 @@ const domains = {
     claim: true,
     deleteChunk: true,
     finalize: true,
+    listPendingSessions: true,
     preflight: true,
     sweep: true,
   } satisfies DomainCommands<

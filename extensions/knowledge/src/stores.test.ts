@@ -667,6 +667,10 @@ it("operator proxy is operator-only and validates inner operations", async () =>
     f.service.agent_query({ agent: "ghost", operation: "records_detail", input: {} }, f.reader),
   ).rejects.toThrow(/Unknown agent/);
   await expect(query(f, "records_detail", { bogus: 1 })).rejects.toThrow(/Invalid input/);
+  // The proxy takes a direct operation, not a tool selector on a different operation.
+  expect(await query(f, "status")).toMatchObject({ agent: "research", records: 1 });
+  await expect(query(f, "status", { view: "diagnostics" })).rejects.toThrow(/Invalid input/);
+  expect(await query(f, "diagnostics")).toMatchObject({ issues: [], total: 0 });
 });
 
 it("recovery keeps a shared store bound to its data even when other edits conflict", async () => {
@@ -719,4 +723,18 @@ it("several agents without a default: operators must choose; tools are unaffecte
   await expect(f.service.status({}, f.reader)).rejects.toThrow(/choose which agent/);
   expect(((await query(f, "records_detail")) as Output<"records_detail">).total).toBe(1);
   expect((await f.service.status({}, f.as("main"))).store).toBe("unprovisioned");
+});
+
+it("uses only a rostered system agent as the operator default in an explicit fleet", async () => {
+  const f = await fixture();
+  const systemAgent = { agentId: "Research" };
+  Object.assign(f.host.config.agents, { ownership: "explicit", defaults: { systemAgent } });
+  await f.save("research", "Research note");
+  expect((await f.snapshot()).defaultAgent).toBe("research");
+  const status = await f.service.status({}, f.reader);
+  expect(status.agent).toBe("research");
+  expect(status.store).toBe("ready");
+
+  systemAgent.agentId = "retired";
+  await expect(f.service.status({}, f.reader)).rejects.toThrow(/choose which agent/);
 });

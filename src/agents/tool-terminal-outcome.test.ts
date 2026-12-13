@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "../../packages/agent-core/src/agent.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
-import type { Message, Model } from "../llm/types.js";
+import type { Message } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   buildAdjustedParamsKey,
   peekAdjustedParamsForToolCall,
@@ -18,20 +19,13 @@ import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { inferToolMetaFromArgsCore } from "./tool-display.js";
+import { registerHeadlessToolSearchCatalog } from "./tool-search-catalog.js";
+import { toolSearchTestModel } from "./tool-search-loop.test-support.js";
+import { createToolSearchCatalogRef, createToolSearchTools } from "./tool-search.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
+import { jsonResult } from "./tools/common.js";
 
-const steeringModel: Model = {
-  id: "tool-terminal-steering-model",
-  name: "Tool terminal steering model",
-  api: "openai-responses",
-  provider: "test-provider",
-  baseUrl: "https://example.test",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 1_000,
-  maxTokens: 1_000,
-};
+const steeringModel = { ...toolSearchTestModel, api: "openai-responses" as const };
 
 function responseStream(content: Parameters<typeof makeAgentAssistantMessage>[0]["content"]) {
   const message = makeAgentAssistantMessage({
@@ -184,6 +178,149 @@ describe("tool terminal outcome observer", () => {
       }
     },
   );
+
+  const conflictedId = "01471a1a-84ec-494a-ad81-1268d56af648";
+  const publishedId = "512fe2ce-c69b-4ea5-8047-495417e9a044";
+  it.each([
+    {
+      name: "keeps a failed target after another target succeeds",
+      calls: [
+        { id: "sessions_spawn", args: { task: "fail" } },
+        { id: "skills_search", args: { task: "ok" } },
+      ],
+      expected: ["⚠️ Sub-agent failed"],
+    },
+    {
+      name: "recovers a third-party conflict after a receipt-free retry",
+      calls: [
+        { id: "third_party_save", args: { requestId: conflictedId, task: "fail" } },
+        { id: "third_party_save", args: { task: "ok" } },
+      ],
+      expected: [],
+    },
+    {
+      name: "keeps a publication conflict after an unrelated dispatch and a different receipt",
+      calls: [
+        { id: "knowledge_remember", args: { requestId: conflictedId, task: "fail" } },
+        { id: "skills_search", args: { task: "ok" } },
+        { id: "knowledge_remember", args: { requestId: publishedId, task: "ok" } },
+        { id: "knowledge_mutation", args: { task: "fail" } },
+        { id: "knowledge_mutation", args: { task: "ok" } },
+      ],
+      expected: [expect.stringMatching(/failed/i)],
+      conflict: true,
+    },
+    {
+      name: "recovers an unknown target through the real one",
+      calls: [
+        { id: "sessions_spwan", args: { task: "ok" } },
+        { id: "sessions_spawn", args: { task: "ok" } },
+      ],
+      expected: [],
+    },
+    {
+      name: "recovers a failed target when its catalog id succeeds",
+      calls: [
+        { id: "sessions_spawn", args: { task: "fail" } },
+        { id: "openclaw:core:sessions_spawn", args: { task: "ok" } },
+      ],
+      expected: [],
+    },
+    {
+      name: "recovers a flattened call whose id is a target argument",
+      calls: [
+        { name: "sessions_spawn", id: "req-7", task: "fail" },
+        { name: "sessions_spawn", id: "req-8", task: "ok" },
+      ],
+      expected: [],
+    },
+  ])("$name through dispatch_action", async ({ calls, expected, conflict }) => {
+    const catalogRef = createToolSearchCatalogRef();
+    const target = (name: string) => ({
+      name,
+      label: name,
+      description: `Runs ${name}.`,
+      parameters: Type.Object({
+        task: Type.Optional(Type.String()),
+        requestId: Type.Optional(Type.String()),
+      }),
+      execute: async (_id: string, args: { task?: string; requestId?: string }) => {
+        const { requestId } = args;
+        if (requestId && args.task === "fail") {
+          return jsonResult({
+            receipt: { requestId, state: "conflict" },
+            error: `Publication conflict for ${requestId}`,
+          });
+        }
+        if (requestId) {
+          return jsonResult({ receipt: { requestId } });
+        }
+        return jsonResult(
+          args.task === "fail" ? { status: "error", error: `${name} failed` } : { status: "ok" },
+        );
+      },
+    });
+    const tools = [
+      "sessions_spawn",
+      "skills_search",
+      "knowledge_remember",
+      "knowledge_mutation",
+      "third_party_save",
+    ].map(target);
+    for (const tool of tools) {
+      if (tool.name === "knowledge_remember" || tool.name === "third_party_save") {
+        setPluginToolMeta(tool, {
+          pluginId: tool.name === "knowledge_remember" ? "knowledge" : "bookmarks",
+          optional: false,
+          sideEffecting: true,
+        });
+      }
+    }
+    registerHeadlessToolSearchCatalog({ catalogRef, tools });
+    const dispatch = createToolSearchTools({ catalogRef }).find(
+      (tool) => tool.name === "dispatch_action",
+    );
+    const { emit, subscription } = createSubscribedSessionHarness({ runId: "dispatch-target" });
+    const turns = calls.map((args, index) => [
+      makeToolCall(`call-${index}`, "dispatch_action", args),
+    ]);
+    const agent = new Agent({
+      initialState: { model: steeringModel, tools: dispatch ? [dispatch] : [] },
+      streamFn: () => responseStream(turns.shift() ?? []),
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Delegate the task.");
+      await subscription.waitForPendingEvents();
+      const payloads = buildPayloads({
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      if (conflict) {
+        const warning = payloads.map((p) => p.text).join("\n");
+        expect(warning).toContain("knowledge_mutation");
+        expect(warning).toContain(conflictedId);
+        const results = agent.state.messages.filter((m) => m.role === "toolResult");
+        expect(results[1]?.details).toMatchObject({
+          tool: { name: "skills_search" },
+          result: { details: { status: "ok" } },
+        });
+        expect(results[2]?.details).toMatchObject({
+          tool: { name: "knowledge_remember" },
+          result: { details: { receipt: { requestId: publishedId } } },
+        });
+        expect(subscription.getLastToolError()).toMatchObject({
+          dispatchedToolName: "knowledge_remember",
+          error: expect.stringContaining(conflictedId),
+        });
+      }
+      expect(payloads.map((payload) => payload.text)).toEqual(expected);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+    }
+  });
 
   it.each([
     { name: "recovers", recovered: true },
@@ -387,7 +524,7 @@ describe("tool terminal outcome observer", () => {
     ).toBeUndefined();
   });
 
-  it("keeps the latest failure when a different tool succeeds", () => {
+  it("keeps a failed send when a different tool succeeds", () => {
     const observe = createToolTerminalObserver("run-1");
     observe(
       failed("message", "A failed", {
@@ -405,6 +542,24 @@ describe("tool terminal outcome observer", () => {
     const payloads = buildPayloads({ lastToolError: afterRead.lastToolError });
     expect(payloads).toHaveLength(1);
     expect(payloads[0]).toMatchObject({ isError: true });
+  });
+
+  // write: later work succeeded; exec: a Code Mode cell that caught a failed nested call completed.
+  it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {
+    const observe = createToolTerminalObserver(`run-recovered-${next}`);
+    observe(failed("read", "File not found"));
+    expect(observe({ toolName: next, outcome: "success" }).lastToolError).toBeUndefined();
+  });
+
+  it.each([
+    ["exec", { command: "cat state.json" }, "SYSTEM_RUN_DENIED: approval required"],
+    ["browser", { action: "act" }, "click target not found"],
+  ] as const)("keeps a failed %s without a read-only fact after read", (tool, args, error) => {
+    const observe = createToolTerminalObserver(`run-kept-${tool}`);
+    observe(failed(tool, error, { arguments: args, executionStarted: true }));
+    expect(observe({ toolName: "read", outcome: "success" }).lastToolError).toMatchObject({
+      error,
+    });
   });
 
   it.each(["tracked", "started", "settled blocked"] as const)(

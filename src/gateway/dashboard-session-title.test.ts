@@ -14,7 +14,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // mock-isolation: Title routing uses fixture model choices without reading provider configuration.
-vi.mock("../agents/utility-model.js", () => ({ resolveUtilityModelRefForAgent: mocks.utility }));
+vi.mock("../agents/utility-model.js", () => ({
+  resolveUtilityModelSelectionForAgent: (params: unknown) => {
+    const modelRef: string | undefined = mocks.utility(params);
+    return modelRef ? { modelRef, source: "config" } : { disabled: "config" };
+  },
+}));
 // mock-isolation: Controlled label results exercise title lifecycle without live model requests.
 vi.mock("../auto-reply/reply/conversation-label-generator.js", () => ({
   generateConversationLabelWithFallback: mocks.generate,
@@ -36,6 +41,7 @@ vi.mock("./session-transcript-title-reader.js", () => ({
   readSessionTitleFieldsFromTranscriptAsync: mocks.readTranscript,
 }));
 
+import { clearAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -100,7 +106,7 @@ function expectCalls(count: number, ...fns: Array<{ mock: { calls: unknown[][] }
   }
 }
 
-function worktreeRequest(params = titleParams()) {
+function worktreeRequest(params: ReturnType<typeof titleParams>) {
   const callbacks = { onError: vi.fn(), onTitleStateChanged: vi.fn() };
   return { ...callbacks, worktree: generateWorktreeSessionTitle({ ...params, ...callbacks }) };
 }
@@ -190,6 +196,53 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         modelSelectionLocked: true,
       },
     );
+  });
+
+  it.each([
+    ["follows the default route for a runtime stored without a user choice", undefined, undefined],
+    ["keeps a runtime the user chose", "user", "codex"],
+  ] as const)("%s", async (_case, agentRuntimeOverrideSource, runtime) => {
+    await expectTitleRoute(
+      {},
+      {
+        ...baseEntry,
+        providerOverride: "openai",
+        modelOverride: "gpt-5.5",
+        agentRuntimeOverride: "codex",
+        ...(agentRuntimeOverrideSource ? { agentRuntimeOverrideSource } : {}),
+      },
+    );
+    expect(mocks.generate.mock.calls[0]?.[0]?.agentHarnessRuntimeOverride).toBe(runtime);
+  });
+
+  it.each([
+    ["a chat-only harness with the agent's model", {}, "openai/gpt-5.5", "openai"],
+    [
+      "a harness with one-off completions with its own model",
+      { runIsolatedCompletionV2: vi.fn() },
+      "acp-fixture/agent-model",
+      "acp-fixture",
+    ],
+  ])("names a chat on %s", async (_case, completion, regularModelRef, primaryProvider) => {
+    registerAgentHarness({
+      id: "acp-fixture",
+      label: "ACP fixture",
+      supports: ({ provider }) =>
+        provider === "acp-fixture"
+          ? { supported: true, priority: 100 }
+          : { supported: false, reason: "fixture route only" },
+      runAttempt: vi.fn(),
+      ...completion,
+    });
+    try {
+      await expectTitleRoute(
+        { regularModelRef },
+        { ...baseEntry, providerOverride: "acp-fixture", modelOverride: "agent-model" },
+      );
+      expect(mocks.utility).toHaveBeenCalledWith(expect.objectContaining({ primaryProvider }));
+    } finally {
+      clearAgentHarnesses();
+    }
   });
 
   it("preserves the native primary auth profile for utility models under ACP", async () => {
@@ -301,9 +354,11 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         reply.resolve();
         await pending;
       }
-      await expect(pending).resolves.toBe(outcome !== "renamed");
+      await expect(pending).resolves.toBe(false);
       if (outcome === "unavailable") {
-        expect(mocks.load().displayName).toMatch(/^[a-z]+-[a-z]+$/);
+        // A later send can retry without hiding the already released fallback.
+        expect(mocks.load().titleFallbackReady).toBe(true);
+        expect(mocks.load().displayName).toBeUndefined();
         expect(onFallback).toHaveBeenCalledOnce();
       } else {
         expect(mocks.load()).toMatchObject({ label: "My custom name" });
@@ -351,12 +406,13 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       await expect(background).resolves.toBe(backgroundFirst);
       await vi.advanceTimersByTimeAsync(0);
 
-      expect(mocks.load()).toMatchObject({
-        displayName:
-          outcome !== "fallback" ? "Release Planning" : expect.stringMatching(/^[a-z]+-[a-z]+$/),
-      });
+      expect(mocks.load().displayName).toBe(
+        outcome !== "fallback" ? "Release Planning" : undefined,
+      );
       expect(onTitleStateChanged).toHaveBeenCalledTimes(backgroundFirst ? 0 : 2);
-      expectCalls(1, mocks.patch, mocks.generate);
+      expectCalls(1, mocks.patch);
+      // A dashboard request that joined a failed title retries it once.
+      expectCalls(outcome !== "fallback" ? 1 : 2, mocks.generate);
     },
   );
 

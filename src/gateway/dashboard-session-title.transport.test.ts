@@ -232,10 +232,13 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           await lifetime.cleanup();
         }
         expect(requests.map(({ url, body }) => ({ url, think: body.think }))).toEqual([
-          { url: "/api/chat", think: true },
+          { url: "/api/chat", think: "high" },
           { url: "/api/chat", think: false },
         ]);
-        expect(requests[1]!.body.options).toMatchObject({ num_predict: 4096, num_ctx: 8192 });
+        expect(requests[1]!.body.options).toMatchObject({
+          num_predict: 4096 + 1024,
+          num_ctx: 8192,
+        });
       },
       undefined,
       undefined,
@@ -243,7 +246,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     );
   });
 
-  it("disables reasoning without expanding the title answer budget", async () => {
+  it("disables reasoning and keeps minimal room for servers that think anyway", async () => {
     await withTitleProvider("Utility budget verified", async ({ cfg, requests }) => {
       for (const definition of cfg.models!.providers![provider]!.models) {
         definition.reasoning = true;
@@ -258,7 +261,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       ).resolves.toBe("Utility budget verified");
       expect(requests).toHaveLength(1);
       const body = requests[0]!.body;
-      expect(body.max_tokens ?? body.max_completion_tokens).toBe(4_096);
+      expect(body.max_tokens ?? body.max_completion_tokens).toBe(4_096 + 1_024);
       expect(body.tools ?? []).toEqual([]);
     });
   });
@@ -481,6 +484,13 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       "Nützlichkeit für unser Team prüfen",
     ],
     ["Portuguese title label", "Título: Busca: ordenar por data", "Busca: ordenar por data"],
+    ["fullwidth title separator", "Título：Busca: ordenar por data", "Busca: ordenar por data"],
+    ["qualified fullwidth title separator", "Title for chat：Busca：por data", "Busca：por data"],
+    [
+      "fullwidth colon in a topic",
+      'Busca："data" — ordem inversa!',
+      'Busca："data" — ordem inversa!',
+    ],
     [
       "session title label",
       "Session title: Gateway Docker state volume",
@@ -525,6 +535,23 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     ],
   ] as const;
 
+  it("keeps a saved fallback for native chat clients that do not display derived titles", async () => {
+    await withTitleProvider("", async ({ cfg, storePath }) => {
+      for (const suffix of ["ios-topic", "node-device"]) {
+        const scope = { agentId: "main", sessionKey: `agent:main:${suffix}`, storePath };
+        const sessionId = suffix;
+        await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+        await maybeGenerateDashboardSessionTitle({
+          ...scope,
+          cfg,
+          sessionId,
+          userMessage: "Plan the release",
+        });
+        expect(loadSessionEntry(scope)?.displayName).toMatch(/^[a-z]+-[a-z]+$/);
+      }
+    });
+  });
+
   it("persists usable titles through the dashboard owner", async () => {
     let raw = "";
     await withTitleProvider(
@@ -548,7 +575,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
               userMessage: source,
             }),
             name,
-          ).resolves.toBe(true);
+          ).resolves.toBe(title !== null);
           const persisted = loadSessionEntry(scope);
           const rowRequests = requests.slice(requestStart);
           expect(rowRequests, name).toHaveLength(title === null ? 2 : 1);
@@ -561,10 +588,15 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           expect(JSON.parse(sourceMessage!.content), name).toEqual({
             conversationLabelSource: source,
           });
-          const expected = title ?? expect.stringMatching(/^[a-z]+-[a-z]+$/);
-          expect(persisted?.displayName, name).toEqual(expected);
-          expect(deriveSessionTitle(persisted), name).toEqual(expected);
-          const branchName = slugifyWorktreeTitle(persisted!.displayName!);
+          // Neither a generated title nor a failed attempt moves the session in recents.
+          expect(persisted?.updatedAt, name).toBe(entry.updatedAt);
+          expect(persisted?.displayName, name).toBe(title ?? undefined);
+          if (title === null) {
+            expect(persisted?.titleFallbackReady, name).toBe(true);
+            continue;
+          }
+          expect(deriveSessionTitle(persisted), name).toBe(title);
+          const branchName = slugifyWorktreeTitle(title);
           expect(branchName, name).toBeDefined();
           expect(validateName(branchName!), name).toBe(branchName);
         }

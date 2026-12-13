@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type * as CronActiveJobs from "../../cron/active-jobs.js";
+import type * as CronActiveRunCancellation from "../../cron/service/active-run-cancellation.js";
 import type { HostedGatewayStop } from "../../daemon/hosted-stop.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../../infra/supervisor-markers.js";
@@ -246,13 +248,15 @@ vi.mock("../../infra/restart-handoff.js", async (original) => ({
   writeGatewayRestartHandoff: forward(() => m.writeGatewayRestartHandoff),
 }));
 // mock-isolation: Run-loop retirement must not reset process-global cron job tracking.
-vi.mock("../../cron/active-jobs.js", () => ({
+vi.mock("../../cron/active-jobs.js", async (original) => ({
+  ...(await original<typeof CronActiveJobs>()),
   advanceCronActiveJobGeneration: () => m.advanceCronActiveJobGeneration(),
   resetCronActiveJobs: () => m.resetCronActiveJobs(),
   waitForActiveCronJobs: forward(() => m.waitForActiveCronJobs),
 }));
 // mock-isolation: Cancellation and drain gates must not touch real cron task runs.
-vi.mock("../../cron/service/active-run-cancellation.js", () => ({
+vi.mock("../../cron/service/active-run-cancellation.js", async (original) => ({
+  ...(await original<typeof CronActiveRunCancellation>()),
   abortActiveCronTaskRuns: (reason?: string) => m.abortActiveCronTaskRuns(reason),
   retireActiveCronTaskRunTracking: () => m.retireActiveCronTaskRunTracking(),
   waitForActiveCronTaskRuns: forward(() => m.waitForActiveCronTaskRuns),

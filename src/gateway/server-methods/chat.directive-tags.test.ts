@@ -70,12 +70,13 @@ import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { markChatAbortTerminalOutcome } from "../chat-abort-lifecycle-internal.js";
 import { consumeCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import { createChatRunState } from "../server-chat-state.js";
 import * as gatewaySessionWorker from "../session-utils-store-worker.js";
 import { STALE_WORKER_BUILD_REASON } from "../worker-environments/admission.js";
-import { agentHandlers } from "./agent.js";
+import { agentWaitHandler } from "./agent.js";
 import { createScopedCliClient } from "./chat-client.test-support.js";
 import {
   createFileAttachment,
@@ -166,6 +167,9 @@ const mockState = vi.hoisted(() => {
     lastDispatchCtx: undefined as MsgContext | undefined,
     lastDispatchImages: undefined as Array<{ mimeType: string; data: string }> | undefined,
     lastDispatchImageOrder: undefined as string[] | undefined,
+    lastDispatchFastModeOverride: undefined as NonNullable<
+      TestDispatchParams["replyOptions"]
+    >["fastModeOverride"],
     lastDispatchThinkingLevelOverride: undefined as string | undefined,
     lastDispatchNormalizeThinking: undefined as boolean | undefined,
     lastDispatchOriginatingLeafEntryId: undefined as string | null | undefined,
@@ -337,6 +341,7 @@ dispatchInboundMessageMock.mockImplementation(
     mockState.lastDispatchCtx = params.ctx;
     mockState.lastDispatchImages = params.replyOptions?.images;
     mockState.lastDispatchImageOrder = params.replyOptions?.imageOrder;
+    mockState.lastDispatchFastModeOverride = params.replyOptions?.fastModeOverride;
     mockState.lastDispatchThinkingLevelOverride = params.replyOptions?.thinkingLevelOverride;
     mockState.lastDispatchNormalizeThinking = params.replyOptions?.normalizeThinkingLevelOverride;
     mockState.lastDispatchOriginatingLeafEntryId =
@@ -905,6 +910,18 @@ async function sendNewChatRequest(
   const fixture = createChatRequestFixture();
   const payload = await fixture.send(params);
   return { ...fixture, payload };
+}
+
+async function expectFailedChatReplay(request: { idempotencyKey: string; message: string }) {
+  const dispatches = dispatchInboundMessageMock.mock.calls.length;
+  const { respond } = await sendNewChatRequest({ ...request, waitFor: "none" });
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    false,
+    expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
+    expect.objectContaining({ code: "UNAVAILABLE" }),
+    expect.objectContaining({ cached: true }),
+  );
+  expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
 }
 
 async function createSqliteChatRequest(prefix: string) {
@@ -3274,11 +3291,8 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       }
       const { context, send } = createChatRequestFixture();
 
-      await send({
-        idempotencyKey: runId,
-        message: "please keep working",
-        waitFor: "none",
-      });
+      const request = { idempotencyKey: runId, message: "please keep working" };
+      await send({ ...request, waitFor: "none" });
       // Admission already owns a dedupe entry; observe the first terminal write, not key presence.
       await waitForAssertion(() => {
         expect(["ok", "error"]).toContain(
@@ -3293,7 +3307,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         ...(failed ? { summary: errorMessage } : {}),
       });
       const waitRespond = vi.fn<RespondFn>();
-      await agentHandlers["agent.wait"]!({
+      await agentWaitHandler({
         params: { runId, timeoutMs: 0 },
         respond: waitRespond,
         context,
@@ -3337,6 +3351,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         expect(JSON.stringify(assistantEntries[0])).toContain("/api/chat/media/outgoing/");
         expect(JSON.stringify(assistantEntries[0]?.content)).not.toContain(mediaUrl);
         expect(fs.existsSync(mockState.transcriptPath)).toBe(false);
+      }
+      if (outcome === "failed") {
+        await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+        await expectFailedChatReplay(request);
       }
       if (presentation === "error") {
         expectUserUpdateIdentity(findUserUpdate());
@@ -3498,7 +3516,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
   );
 
   it.each(["pairing QR", "image"] as const)(
-    "broadcasts sensitive %s without persisting its content",
+    "delivers sensitive %s without persisting its content",
     async (kind) => {
       await createTranscriptFixture("openclaw-chat-send-sensitive-media-");
       const setupCode = "openclaw-test-pairing-setup-code";
@@ -3523,8 +3541,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       } else {
         mockState.finalPayload = sensitivePayload;
       }
-      const payload = await createChatRequestFixture().send({
+      const { context, send } = createChatRequestFixture();
+      const payload = await send({
         idempotencyKey: "idem-sensitive-media",
+        client: { ...createScopedCliClient(["operator.admin"]), connId: "requester" },
         ...(kind === "pairing QR" ? { message: "/pair qr" } : {}),
       });
 
@@ -3543,7 +3563,13 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         expect(JSON.stringify(transcriptUpdate)).not.toContain(imageUrl);
         expect(JSON.stringify(payload?.message)).not.toContain("/api/chat/media/outgoing/");
       } else {
-        expect(content[1]).toEqual(
+        expect(content).toEqual([{ type: "text", text }]);
+        expect(JSON.stringify(context.nodeSendToSession.mock.calls)).not.toContain(setupCode);
+        const privateCall = context.broadcastToConnIds.mock.calls.findLast(
+          ([event, value]) => event === "chat" && asOptionalRecord(value)?.state === "final",
+        );
+        expect(privateCall?.[2]).toEqual(new Set(["requester"]));
+        expect(getMessageContent(asOptionalRecord(privateCall?.[1]))[1]).toEqual(
           expect.objectContaining({
             type: "openclaw_pairing_qr",
             image_url: expect.stringMatching(/^data:image\/png;base64,/u),
@@ -3561,6 +3587,64 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       }
     },
   );
+
+  it("keeps command text private through block, final, and transcript delivery", async () => {
+    await createTranscriptFixture("openclaw-chat-send-private-command-");
+    const raw = "Setup code: synthetic-private-command-code\nDocumentation: https://openclaw.ai/";
+    mockState.dispatchedReplies = [{ kind: "block", payload: { text: raw } }];
+    const { context, send } = createChatRequestFixture();
+    const payload = await send({
+      idempotencyKey: "idem-private-command",
+      message: "/pair",
+      client: { ...createScopedCliClient(["operator.admin"]), connId: "requester" },
+    });
+    const safe = "Setup code: [login code redacted]\nDocumentation: https://openclaw.ai/";
+    expect(extractFirstTextBlock(getMessage(payload))).toBe(safe);
+    expect(JSON.stringify(context.broadcast.mock.calls)).not.toContain(
+      "synthetic-private-command-code",
+    );
+    expect(JSON.stringify(context.nodeSendToSession.mock.calls)).not.toContain(
+      "synthetic-private-command-code",
+    );
+    const privateChat = context.broadcastToConnIds.mock.calls.filter(([event]) => event === "chat");
+    expect(privateChat.map(([, value]) => asOptionalRecord(value)?.state)).toEqual([
+      "delta",
+      "final",
+    ]);
+    for (const [, value, recipients] of privateChat) {
+      expect(recipients).toEqual(new Set(["requester"]));
+      expect(extractFirstTextBlock(getMessage(asOptionalRecord(value)))).toBe(raw);
+      expect(getMessage(asOptionalRecord(value))?.openclawPrivateCommand).toEqual({
+        content: [{ type: "text", text: safe }],
+        text: safe,
+      });
+    }
+    const stored = await readRawActiveAssistantTranscriptMessages();
+    expect(stored).toHaveLength(1);
+    expect(JSON.stringify(stored)).not.toContain("synthetic-private-command-code");
+    expect(JSON.stringify(stored)).toContain("[login code redacted]");
+    const persisted = readTranscriptJsonLines(mockState.transcriptPath).find(
+      (entry) => asOptionalRecord(entry.message)?.role === "assistant",
+    );
+    expect(
+      asOptionalRecord(getMessage(asOptionalRecord(privateChat.at(-1)?.[1]))?.["__openclaw"])?.id,
+    ).toBe(persisted?.id);
+    expect(persisted?.id).toEqual(expect.any(String));
+  });
+
+  it("redacts a nested config command only in its committed user projection", async () => {
+    await createReadyChatTranscript("openclaw-chat-send-private-input-");
+    const command =
+      '/config set models.providers.acme={"baseUrl":"https://api.example.test","apiKey":"synthetic-private-input"}';
+    await createChatRequestFixture().send({
+      idempotencyKey: "idem-private-input",
+      message: command,
+    });
+    expect(mockState.lastDispatchCtx?.CommandBody).toBe(command);
+    const stored = JSON.stringify(readPersistedUserMessages());
+    expect(stored).not.toContain("synthetic-private-input");
+    expect(stored).toContain("https://api.example.test");
+  });
 
   it.each([
     {
@@ -3591,29 +3675,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         );
         expect(transcriptUpdate).toBeTruthy();
         expect(JSON.stringify(transcriptUpdate)).not.toContain("[[reply_to_current]]");
-      },
-    },
-    {
-      name: "keeps media from duplicate slash-command finals without duplicating block text",
-      id: "media-dupe",
-      files: ["tts.mp3"],
-      replies: ([audio]) => [
-        createSlashCommandMediaReply("block", [audio], {
-          text: "Trajectory exports can include prompts.",
-          mediaUrl: audio,
-        }),
-        createSlashCommandMediaReply("final", [audio], {
-          text: "[[audio_as_voice]]",
-          mediaUrl: audio,
-        }),
-      ],
-      verify: (content) => {
-        const text = content
-          .map((block) => (typeof block.text === "string" ? block.text : ""))
-          .filter(Boolean)
-          .join("\n");
-        expect(text.match(/Trajectory exports/gu)).toHaveLength(1);
-        expectManagedAudioBlock(content[1], "tts.mp3", true);
       },
     },
     {
@@ -3649,30 +3710,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       },
     },
     {
-      name: "deduplicates slash-command final echoes against the same text and media block",
-      id: "same-caption-same-media",
-      files: ["first.mp3", "second.mp3"],
-      replies: ([first, second]) => [
-        createSlashCommandMediaReply("block", [first], { text: "shared caption" }),
-        createSlashCommandMediaReply("block", [second], { text: "shared caption" }),
-        createSlashCommandMediaReply("final", [second], {
-          text: "shared caption",
-          audioAsVoice: true,
-        }),
-      ],
-      verify: (content) => {
-        const text = content
-          .map((block) => (typeof block.text === "string" ? block.text : ""))
-          .filter(Boolean)
-          .join("\n");
-        expect(text.match(/shared caption/gu)).toHaveLength(2);
-        const attachments = managedAudioBlocks(content);
-        expect(attachments).toHaveLength(2);
-        expectManagedAudioBlock(attachments[0], "first.mp3");
-        expectManagedAudioBlock(attachments[1], "second.mp3", true);
-      },
-    },
-    {
       name: "keeps sensitive overlapping slash-command media out of transcripts",
       id: "media-sensitive-overlap",
       files: ["secret.mp3", "public.mp3"],
@@ -3688,28 +3725,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
             (update.message as { role?: unknown }).role === "assistant",
         );
         expect(JSON.stringify(transcriptUpdate?.message)).not.toContain(secret);
-      },
-    },
-    {
-      name: "keeps reordered slash-command final media instead of treating it as duplicate",
-      id: "media-reordered",
-      files: ["first.mp3", "second.mp3"],
-      replies: ([first, second]) => [
-        createSlashCommandMediaReply("block", [first, second], {
-          text: "Trajectory exports can include prompts.",
-        }),
-        createSlashCommandMediaReply("final", [second, first], { audioAsVoice: true }),
-      ],
-      verify: (content) => {
-        const attachments = managedAudioBlocks(content);
-        expect(attachments.map((block) => block.fileName)).toEqual([
-          "first.mp3",
-          "second.mp3",
-          "second.mp3",
-          "first.mp3",
-        ]);
-        expect(attachments.slice(0, 2).every((block) => block.isVoiceNote !== true)).toBe(true);
-        expect(attachments.slice(2).every((block) => block.isVoiceNote === true)).toBe(true);
       },
     },
   ] satisfies SlashCommandMediaCase[])("$name", async ({ id, files, replies, verify }) => {
@@ -3943,6 +3958,23 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         expect(nodeSend?.[1]).toBe("chat");
         expect(nodeSend?.[2].sessionKey).toBe(canonicalKey);
       }
+    },
+  );
+
+  it.each([true, false])(
+    "dispatches Talk run settings only for marked chat.send turns (%s)",
+    async (marked) => {
+      await createReadyChatTranscript("openclaw-chat-send-split-talk-");
+      mockState.config.talk = { consultThinkingLevel: "low", consultFastMode: false };
+      await createChatRequestFixture().send({
+        idempotencyKey: "idem-split-talk-settings",
+        message: "hello from phone",
+        requestParams: marked ? { useTalkSettings: true } : {},
+        expectBroadcast: false,
+      });
+      expect(mockState.lastDispatchThinkingLevelOverride).toBe(marked ? "low" : undefined);
+      expect(mockState.lastDispatchFastModeOverride).toBe(marked ? false : undefined);
+      expect(mockState.lastDispatchNormalizeThinking).toBe(marked);
     },
   );
 
@@ -4532,9 +4564,16 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         fileName: "attachment-1",
         path: "/tmp/1.png",
         contentType: "image/png",
-        url: "media://inbound/saved-media",
+        hydrationSuppressed: true,
       },
     ]);
+    expect(dispatchInboundMessageMock.mock.lastCall?.[0]).toMatchObject({
+      replyOptions: {
+        media: [
+          { path: "/tmp/1.png", url: "media://inbound/saved-media", contentType: "image/png" },
+        ],
+      },
+    });
     expect(mockState.savedMediaCalls).toEqual([
       {
         contentType: "image/png",
@@ -4710,7 +4749,30 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     });
   });
 
-  it("does not duplicate fallback user transcript rows when chat.send is replayed", async () => {
+  it("replays a delegated dispatch rejection after the runtime terminal", async () => {
+    await createSqliteTranscriptFixture("openclaw-chat-send-terminal-rejection-");
+    const runId = "delegated-terminal-rejection";
+    const request = { idempotencyKey: runId, message: "Keep working" };
+    mockState.agentRunId = runId;
+    mockState.triggerAgentRunStart = true;
+    mockState.onAfterAgentRunStart = () => {
+      const source = expectDefined(rpcSourceTesting.get(runId), "active chat source");
+      markChatAbortTerminalOutcome(source);
+      source.adapter.chatErrorDispatchOwned = true;
+    };
+    mockState.dispatchErrorAfterAgentRunStart = new Error("late dispatch rejection");
+    const { context } = await sendNewChatRequest({ ...request, waitFor: "dedupe" });
+    expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject({
+      status: "error",
+      summary: expect.stringContaining("late dispatch rejection"),
+    });
+    await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+    mockState.dispatchErrorAfterAgentRunStart = null;
+    await expectFailedChatReplay(request);
+    expect(readPersistedUserMessages()).toHaveLength(1);
+  });
+
+  it("replays a failed chat.send as an error without repeating dispatch or the user row", async () => {
     await createSqliteTranscriptFixture("openclaw-chat-send-user-transcript-error-replay-");
     mockState.dispatchError = new Error("upstream unavailable");
 
@@ -4719,15 +4781,8 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       message: "hello from replayed failed dispatch",
     };
     await sendNewChatRequest({ ...request, expectBroadcast: false });
-    const dispatchCallsBeforeReplay = dispatchInboundMessageMock.mock.calls.length;
-    const { respond } = await sendNewChatRequest({ ...request, waitFor: "none" });
-    expect(respond).toHaveBeenCalledExactlyOnceWith(
-      true,
-      { runId: "idem-user-transcript-error-replay", status: "ok", messageSeq: 1 },
-      undefined,
-      { cached: true, runId: "idem-user-transcript-error-replay" },
-    );
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatchCallsBeforeReplay);
+    mockState.dispatchError = null;
+    await expectFailedChatReplay(request);
 
     expect(readPersistedUserMessages()).toEqual([
       expect.objectContaining({
@@ -5013,4 +5068,3 @@ describe("chat.send local operator client sender context", () => {
     expect(mockState.lastTaskSuggestionDeliveryMode).toBe(expected);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

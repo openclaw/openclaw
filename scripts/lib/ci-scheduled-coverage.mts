@@ -32,10 +32,8 @@ import {
   scheduledTrackedTestFiles,
 } from "./ci-node-test-inventory.mts";
 import {
-  createNodeTestShardBundles,
   createNodeTestShards,
   resolveCanonicalTargetInventory,
-  type CompactNodeTestShard,
   type NodeTestShard,
   type NodeTestShardGroup,
 } from "./ci-node-test-plan.mts";
@@ -213,24 +211,20 @@ export function listScheduledTestFiles(): string[] {
       }
     }
   };
-  const nodeGroups = (shards: readonly (NodeTestShard | CompactNodeTestShard)[]) =>
-    shards.flatMap<Pick<NodeTestShardGroup, "configs" | "includePatterns">>((shard) =>
-      "configs" in shard ? (shard.groups ?? [shard]) : shard.groups,
+  const nodeGroups = (shards: readonly NodeTestShard[]) =>
+    shards.flatMap<Pick<NodeTestShardGroup, "configs" | "includePatterns">>(
+      (shard) => shard.groups ?? [shard],
     );
   // ci-build-manifest.mjs:createFullNodeTestPlan, scheduled main validation.
+  // Coverage needs the selected files before runner placement and bin packing.
   addGroups(
     nodeGroups(
-      createNodeTestShardBundles({
+      createNodeTestShards({
         includeProofTests: true,
         includeReleaseOnlyPluginShards: false,
         includeReleaseOnlyToolingShards: true,
         includeReleaseOnlyRuntimeTests: false,
         includePrExemptRuntimeTests: true,
-        compact: true,
-        compactMode: "pull-request",
-        mainValidation: true,
-        compactNodeJobCap: 75,
-        runnerBackend: "github",
       }),
     ),
   );

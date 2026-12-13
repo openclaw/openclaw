@@ -32,7 +32,7 @@ import {
   viewWorkshopSkill,
   WorkshopWriteError,
 } from "./library.js";
-import { readWorkshopRuntimeConfig, workshopLog } from "./runtime.js";
+import { getWorkshopRuntime, workshopLog } from "./runtime.js";
 import { MAX_BODY_BYTES } from "./skill-lint.js";
 import { resolveWorkshopSkillsDir } from "./skills-root.js";
 
@@ -592,9 +592,10 @@ export async function runWorkshopSkillDiet(params: {
   if (!name) {
     return undefined;
   }
-  // The pass was admitted under the turn's config; the operator may have left auto mode since.
+  // The completion harness rechecks auto mode in its own plugin scope.
+  const readCurrentConfig = getWorkshopRuntime().config.current;
   const assertLive = () => {
-    if (resolveSkillWorkshopConfig(readWorkshopRuntimeConfig()).autonomous.mode !== "auto") {
+    if (resolveSkillWorkshopConfig(readCurrentConfig()).autonomous.mode !== "auto") {
       throw new WorkshopWriteError("Learning is no longer in auto mode.");
     }
   };

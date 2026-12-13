@@ -157,6 +157,7 @@ export async function readChatHistoryPageKernel(
         includePluginSteering: params.includePluginSteering,
         subagentCoordination: options.readers.subagentCoordination,
         includeCommentaryFallbacks: true,
+        includeCommentaryLineRanges: params.includeCommentaryLineRanges,
         maxChars: effectiveMaxChars,
         toolResultMaxChars: params.toolResultMaxChars,
         resolveCronJobName: options.resolveCronJobName,
@@ -227,6 +228,7 @@ export async function readChatHistoryPageKernel(
     max,
     toolResultMaxChars: params.toolResultMaxChars,
     includePluginSteering: params.includePluginSteering,
+    includeCommentaryLineRanges: params.includeCommentaryLineRanges,
     maxBytes: maxHistoryBytes,
     isPageFull: (projection) =>
       isChatHistoryResponsePageByteLimited(projection, params, options.readMessageSequence),

@@ -33,15 +33,26 @@ export function readBackgroundResultPlacement(
   if (value?.type !== "custom" || value.customType !== BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) {
     return undefined;
   }
+  // The error names the failed check and the entry id only; it never carries payload content.
+  const invalid = (reason: string) =>
+    new Error(
+      `Invalid background result placement marker: ${reason}${typeof value.id === "string" ? ` (entry ${value.id})` : ""}`,
+    );
   const data = asOptionalRecord(value.data);
+  if (!data) {
+    throw invalid("no data");
+  }
+  if (data.afterEntryId !== null && typeof data.afterEntryId !== "string") {
+    throw invalid(
+      `afterEntryId is ${data.afterEntryId === undefined ? "missing" : typeof data.afterEntryId}, not a string or null`,
+    );
+  }
   if (
-    !data ||
-    (data.afterEntryId !== null && typeof data.afterEntryId !== "string") ||
     !Array.isArray(data.resultEntryIds) ||
     data.resultEntryIds.length === 0 ||
     !data.resultEntryIds.every((id): id is string => typeof id === "string" && id.length > 0)
   ) {
-    throw new Error("Invalid background result placement marker");
+    throw invalid("resultEntryIds is not a non-empty list of ids");
   }
   return { afterEntryId: data.afterEntryId, resultEntryIds: data.resultEntryIds };
 }

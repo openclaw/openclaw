@@ -46,6 +46,7 @@ import {
   installTarballPackage,
   readInstalledMetadata,
   readInstalledMetadataFromCliPath,
+  readInstalledMetadataFromPackageRoot,
   readInstalledVersion,
   resolveInstalledPrefixDirFromCliPath,
   resolvePublishedInstallerUrl,
@@ -76,6 +77,7 @@ import { runPackagedSelfUpdateTransition } from "./packaged-self-update.ts";
 import {
   reserveGatewayPortForLane,
   runCleanup,
+  runCommand,
   startStaticFileServer,
   stopGateway,
 } from "./process.ts";
@@ -90,7 +92,7 @@ import {
   startGateway,
   waitForGateway,
 } from "./runtime.ts";
-import { formatError, trimForSummary } from "./shared.ts";
+import { formatError, sleep, trimForSummary } from "./shared.ts";
 
 export async function runFreshLane(params: LaneBaseParams & { build: CandidateBuild }) {
   const lane = createLaneState("fresh");
@@ -358,6 +360,11 @@ export async function runUpgradeLane(
     } else {
       verifyPackagedUpgradeUpdateResult(updateResult);
     }
+    // Release-aware baselines (2026.12.1+) honor --no-restart by preparing the
+    // candidate; the next Gateway start activates it. Older baselines swap in place.
+    const preparedRunId = usedWindowsPackagedUpgradeFallback
+      ? undefined
+      : readPreparedPackagedUpgradeRunId(updateResult.stdout);
 
     if (
       shouldRunPackagedUpgradeStatusProbe({
@@ -375,19 +382,49 @@ export async function runUpgradeLane(
         }),
       );
     }
-    await runTimedLanePhase(lane, "run-bundled-plugin-postinstall", () =>
-      runBundledPluginPostinstall({
-        lane,
-        env,
-        logPath: join(params.logsDir, "upgrade-bundled-plugin-postinstall.log"),
-      }),
-    );
+    let installed: { version: string; commit: string } | undefined;
+    if (!preparedRunId) {
+      await runTimedLanePhase(lane, "run-bundled-plugin-postinstall", () =>
+        runBundledPluginPostinstall({
+          lane,
+          env,
+          logPath: join(params.logsDir, "upgrade-bundled-plugin-postinstall.log"),
+        }),
+      );
+      installed = readInstalledMetadata(lane.prefixDir);
+      verifyInstalledCandidate(installed, params.build);
+      await installLaneCompanions({ ...params, lane, env });
+    }
 
-    const installed = readInstalledMetadata(lane.prefixDir);
-    verifyInstalledCandidate(installed, params.build);
-
-    await installLaneCompanions({ ...params, lane, env });
-    const agent = await runPackagedGatewaySmoke({ ...params, lane, env, cleanup });
+    const agent = await runPackagedGatewaySmoke({
+      ...params,
+      lane,
+      env,
+      cleanup,
+      afterGatewayReady: preparedRunId
+        ? async () => {
+            const activated = await runTimedLanePhase(
+              lane,
+              "verify-prepared-activation",
+              async () => {
+                const release = await verifyPreparedReleaseActivation({
+                  lane,
+                  env,
+                  runId: preparedRunId,
+                  logPath: join(params.logsDir, "upgrade-activation-status.log"),
+                });
+                verifyInstalledCandidate(release, params.build);
+                return release;
+              },
+            );
+            installed = activated;
+            await installLaneCompanions({ ...params, lane, env, cliPath: activated.cliPath });
+          }
+        : undefined,
+    });
+    if (!installed) {
+      throw new Error("Packaged upgrade finished without verifying the installed candidate.");
+    }
 
     return {
       ...result,
@@ -408,6 +445,74 @@ export async function runUpgradeLane(
   } finally {
     await runCleanup(cleanup);
   }
+}
+
+function readPreparedPackagedUpgradeRunId(stdout: string) {
+  let receipt: { runId?: unknown; phase?: unknown; status?: unknown };
+  try {
+    receipt = JSON.parse(stdout.trim()) as typeof receipt;
+  } catch {
+    return undefined;
+  }
+  return receipt?.phase === "activating" &&
+    receipt.status === "running" &&
+    typeof receipt.runId === "string" &&
+    receipt.runId
+    ? receipt.runId
+    : undefined;
+}
+
+// The baseline entry hands the first Gateway start to the resident launcher,
+// which activates the prepared release and settles the same update run.
+async function verifyPreparedReleaseActivation(params: {
+  lane: LaneState;
+  env: NodeJS.ProcessEnv;
+  runId: string;
+  logPath: string;
+}) {
+  const residentRoot = join(params.lane.stateDir, "git-install", "openclaw");
+  let lastRun: { runId?: unknown; phase?: unknown; status?: unknown } | undefined;
+  const deadline = performance.now() + 5 * 60_000;
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) {
+      break;
+    }
+    const status = await runCommand(
+      process.execPath,
+      [join(residentRoot, "openclaw.mjs"), "update", "status", "--json"],
+      {
+        cwd: params.lane.homeDir,
+        env: params.env,
+        logPath: params.logPath,
+        timeoutMs: Math.min(2 * 60_000, remaining),
+        check: false,
+      },
+    );
+    try {
+      lastRun = (JSON.parse(status.stdout.trim()) as { lastRun?: typeof lastRun }).lastRun;
+    } catch {
+      lastRun = undefined;
+    }
+    if (lastRun?.runId === params.runId && lastRun.phase === "finished") {
+      break;
+    }
+    await sleep(2_000);
+  }
+  if (
+    lastRun?.runId !== params.runId ||
+    lastRun.phase !== "finished" ||
+    lastRun.status !== "succeeded"
+  ) {
+    throw new Error(
+      `Prepared update ${params.runId} did not settle as finished/succeeded after Gateway start: ${JSON.stringify(lastRun ?? null)}`,
+    );
+  }
+  const packageRoot = realpathSync(residentRoot);
+  return {
+    ...readInstalledMetadataFromPackageRoot(packageRoot),
+    cliPath: join(packageRoot, "openclaw.mjs"),
+  };
 }
 
 async function runPackagedGatewaySmoke(

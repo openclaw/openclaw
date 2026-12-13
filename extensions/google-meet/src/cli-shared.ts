@@ -14,7 +14,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { formatDurationCompact } from "openclaw/plugin-sdk/time-runtime";
-import type { GoogleMeetModeInput, GoogleMeetTransport } from "./config.js";
+import { parseGoogleMeetJoinRoute, parseGoogleMeetTransport } from "./join-options.js";
 import type { GoogleMeetRuntime } from "./runtime.js";
 
 export type JoinOptions = {
@@ -26,6 +26,12 @@ export type JoinOptions = {
   pin?: string;
   dtmfSequence?: string;
 };
+
+export function readCliJoinOptions(options: JoinOptions) {
+  // An explicit empty CLI message suppresses the configured intro during local fallback.
+  const { message, dialInNumber, pin, dtmfSequence } = options;
+  return { ...parseGoogleMeetJoinRoute(options), message, dialInNumber, pin, dtmfSequence };
+}
 
 export type OAuthLoginOptions = {
   clientId?: string;
@@ -134,40 +140,6 @@ export type CreateOptions = OAuthOptions &
     join?: boolean;
   };
 
-export function parseGoogleMeetMode(value: string | undefined): GoogleMeetModeInput | undefined {
-  if (
-    value === undefined ||
-    value === "agent" ||
-    value === "bidi" ||
-    value === "transcribe" ||
-    value === "realtime"
-  ) {
-    return value;
-  }
-  throw new Error(`mode must be agent, bidi, transcribe, or realtime; received ${value}`);
-}
-
-export function parseGoogleMeetTransport(
-  value: string | undefined,
-): GoogleMeetTransport | undefined {
-  if (value === undefined || value === "chrome" || value === "chrome-node" || value === "twilio") {
-    return value;
-  }
-  throw new Error(`transport must be chrome, chrome-node, or twilio; received ${value}`);
-}
-
-export function resolveCliJoinRequest(url: string, options: JoinOptions) {
-  return {
-    url,
-    transport: parseGoogleMeetTransport(options.transport),
-    mode: parseGoogleMeetMode(options.mode),
-    message: options.message,
-    dialInNumber: options.dialInNumber,
-    pin: options.pin,
-    dtmfSequence: options.dtmfSequence,
-  };
-}
-
 export function parseGoogleMeetBrowserTransport(
   value: string | undefined,
 ): "chrome" | "chrome-node" | undefined {
@@ -220,13 +192,18 @@ export async function writeCliOutput(options: { output?: string }, text: string)
   process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
 }
 
-export async function promptInput(message: string): Promise<string> {
+export async function promptInput(message: string, signal?: AbortSignal): Promise<string> {
   const rl = createInterface({
     input: process.stdin,
     output: process.stderr,
   });
+  // Ctrl-C at the prompt ends the command, as it does while the browser sign-in waits.
+  const interrupted = new AbortController();
+  rl.once("SIGINT", () => interrupted.abort(new Error("Sign-in cancelled.")));
   try {
-    return await rl.question(message);
+    return await rl.question(message, {
+      signal: signal ? AbortSignal.any([signal, interrupted.signal]) : interrupted.signal,
+    });
   } finally {
     rl.close();
   }

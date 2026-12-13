@@ -258,7 +258,6 @@ export function createSelfHeldSendRetainer(
             delete work.scope;
           };
         },
-        senderIsOwner: options.senderIsOwner,
         run: async (scope) => {
           const outcomes: unknown[] = [];
           for (const item of ownedBatch.operations.values()) {
@@ -473,10 +472,7 @@ export function createSelfHeldSendRetainer(
             sessionKey: input.sessionKey,
             targetAgentId: input.targetAgentId,
             requesterParentOwned: input.requesterParentOwned,
-            args:
-              mode === "resume"
-                ? { ...input.args, timeoutSeconds: 0, watch: undefined }
-                : input.args,
+            args: mode === "resume" ? { ...input.args, timeoutSeconds: 0 } : input.args,
             mode,
             hadTask: Boolean(original),
             targetRunOwner: original ? getSubagentRunRuntimeKey(original) : undefined,

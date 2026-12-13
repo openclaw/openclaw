@@ -3,6 +3,7 @@ import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-inst
 import { AGENT_GIT_SANDBOX_BIN, AGENT_GIT_SANDBOX_SCRIPT } from "../../infra/agent-git-shim.js";
 import { createContainerEnvFile } from "../../infra/container-env-file.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { carryShellScript, SHELL_SCRIPT_ENV } from "../../infra/shell-script-carrier.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { buildGitHubExecLaunchArgv } from "../github-exec-launch.js";
@@ -186,7 +187,7 @@ async function createContainerSandboxBackend(
         runtimeId: containerName,
         runtimeLabel: containerName,
         workdir: defaultWorkdir,
-        env: scratchEnv,
+        env: configuredEnv,
         configLabel: image,
         configLabelKind: "Image",
         capabilities: {
@@ -242,15 +243,38 @@ async function createContainerSandboxBackend(
             const pathExport = prependPath
               ? 'export PATH="${OPENCLAW_PREPEND_PATH}:$PATH"; unset OPENCLAW_PREPEND_PATH; '
               : "";
+            // Only implicit scratch variables may fall back. Check as the container UID,
+            // not the Gateway user, without another engine exec or changing the mount.
+            const defaults = (["TMPDIR", "TMP", "TEMP"] as const).filter(
+              (key) => configuredEnv?.[key] === undefined && requestedEnv[key] === undefined,
+            );
+            const fallback =
+              tempDir !== "/tmp" && defaults.length > 0
+                ? `if (
+  d="$${defaults[0]}"
+  while [ ! -e "$d" ] && [ ! -L "$d" ]; do
+    case "$d" in */*) d=\${d%/*} ;; *) exit 1 ;; esac
+    [ -n "$d" ] || d=/
+  done
+  [ -d "$d" ] && { [ ! -w "$d" ] || [ ! -x "$d" ]; }
+); then export ${defaults.map((key) => `${key}=/tmp`).join(" ")}; fi; `
+                : "";
+            const hostEnv = { ...(boundEngine.baseEnv ?? process.env) };
+            stripGatewayAllocatorEnv(hostEnv);
+            // The engine copies the script from its own environment; multi-line values
+            // cannot travel through the env file.
+            argv.push("--env", SHELL_SCRIPT_ENV);
             // Use absolute path for sh to avoid dependency on PATH resolution during exec.
             argv.push(
               containerId,
               "/bin/sh",
               "-lc",
-              `${pathExport}mkdir -p -- "$TMPDIR" || exit; ${command}`,
+              carryShellScript(
+                "/bin/sh",
+                `${pathExport}${fallback}mkdir -p -- "$TMPDIR" || exit; ${command}`,
+                hostEnv,
+              ),
             );
-            const hostEnv = { ...(boundEngine.baseEnv ?? process.env) };
-            stripGatewayAllocatorEnv(hostEnv);
             return {
               argv: githubProfileDir
                 ? buildGitHubExecLaunchArgv(argv, githubProfileDir, {

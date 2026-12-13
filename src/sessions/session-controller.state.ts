@@ -3,7 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isEmbeddedRunHandleCompacting } from "../agents/embedded-agent-runner/runs.probes.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
-import { diagnosticLogger as diag, logSessionStateChange } from "../logging/diagnostic-runtime.js";
+import { logSessionStateChange } from "../logging/diagnostic-runtime.js";
 import {
   isDiagnosticSessionStateCurrent,
   peekDiagnosticSessionState,
@@ -14,6 +14,7 @@ import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.j
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+  AmbiguousSessionControllerError,
   ReplyRunAlreadyActiveError,
   type ReplyBackendHandle,
   type ReplyOperation,
@@ -27,6 +28,7 @@ import {
 import {
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
+  reportSessionControllerAmbiguity,
 } from "./session-controller.identity.js";
 import * as controllerStorage from "./session-controller.storage.js";
 import { sessionTargetOwnersMatch, type SessionTarget } from "./session-controller.target.js";
@@ -74,14 +76,7 @@ export function findSessionControllerEntries(
       (!target || !entry.target || sessionTargetOwnersMatch(entry.target, target)) &&
       aliases.some((alias) => entry.aliases.has(alias)),
   );
-  if (matches.length > 1) {
-    diag.warn(
-      `ambiguous session controller identity: sessionKey=${key.trim()} entryIds=${matches
-        .map((entry) => entry.id)
-        .toSorted()
-        .join(",")}`,
-    );
-  }
+  reportSessionControllerAmbiguity("sessionKey", normalizedKey, matches, target);
   return matches;
 }
 export function findSessionControllerEntry(
@@ -164,6 +159,13 @@ export function refreshSessionControllerEntryAliases(entry: SessionControllerEnt
   for (const alias of entry.aliases) {
     addSessionControllerEntryAlias(entry, alias);
   }
+  if (
+    (entry.active || entry.mailbox?.entries.some((input) => input.custody.rpcAccepted)) &&
+    (entry.aliases.size !== previousAliases.size ||
+      [...entry.aliases].some((alias) => !previousAliases.has(alias)))
+  ) {
+    notifyGatewayWorkMetricsChanged(new Set([...previousAliases, ...entry.aliases]));
+  }
 }
 function unindexSessionControllerAliases(entry: SessionControllerEntry, aliases: Set<string>) {
   for (const alias of aliases) {
@@ -199,7 +201,7 @@ export function getSessionControllerEntry(
     if (matches.some((entry) => entry.active)) {
       throw new ReplyRunAlreadyActiveError(canonicalKey);
     }
-    throw new Error("Session controller identity requires a physical store scope");
+    throw new AmbiguousSessionControllerError(matches);
   }
   let entry = matches[0];
   if (!entry) {
@@ -392,7 +394,10 @@ export function markReplyOperationExecutionStarted(operation: ReplyOperation): v
     return;
   }
   controllerStorage.executionStartedOperations.add(operation);
-  notifyGatewayWorkMetricsChanged();
+  const entry = controllerStorage.controllerEntryByOperation.get(operation);
+  if (entry) {
+    notifyGatewayWorkMetricsChanged(entry.aliases);
+  }
   // Roster liveness must not wait for transcript preparation or first model activity.
   emitSessionLifecycleEvent({
     sessionKey: operation.key,
@@ -566,7 +571,7 @@ export function clearReplyRunState(params: {
     reason: "reply_operation_ended",
     consumeQueuedTurn: false,
   });
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(entry.aliases);
   notifyReplyRunEnded(entry);
 }
 
@@ -650,7 +655,6 @@ export {
   getReplyOperationSessionTarget,
   acquireReplyOperationSessionActor,
   captureReplyOperationSessionReader,
-  acknowledgeReplySessionTransition,
 } from "./session-controller.session-reader.js";
 
 /** Release backend waiters after the final attempt, without releasing finalization ownership. */

@@ -29,6 +29,7 @@ import {
   AGENT_HARNESS_MODEL_RUN_FORBIDDEN_MESSAGE,
   resolveAgentHarnessSessionContextError,
 } from "../../sessions/agent-harness-session-key.js";
+import { isInterSessionInputProvenance } from "../../sessions/input-provenance.js";
 import {
   assertAgentDatabaseAdmitted,
   evaluateAgentDatabaseAdmissions,
@@ -186,6 +187,9 @@ export async function prepareAgentCommandExecution(
   const verboseOverride = normalizeVerboseLevel(opts.verbose);
   if (opts.verbose && !verboseOverride) {
     throw new Error('Invalid verbose level. Use "on", "full", or "off".');
+  }
+  if (opts.verboseOnce && !normalizeVerboseLevel(opts.verboseOnce)) {
+    throw new Error('Invalid one-shot verbose level. Use "on", "full", or "off".');
   }
 
   const isSubagentLane = normalizeOptionalString(opts.lane) === AGENT_LANE_SUBAGENT;
@@ -420,7 +424,10 @@ export async function prepareAgentCommandExecution(
       sessionKey && sessionEntryRaw?.worktree
         ? await resolveSessionWorktree({
             binding: sessionEntryRaw.worktree,
+            label: sessionEntryRaw.label ?? sessionEntryRaw.displayName,
             sessionKey,
+            createdAt: sessionEntryRaw.createdAt,
+            updatedAt: sessionEntryRaw.updatedAt,
             assertCurrent: assertPreparationCurrent,
             turn: true,
           }).then((prepared) =>
@@ -444,9 +451,16 @@ export async function prepareAgentCommandExecution(
         sessionKey: sessionKey ?? undefined,
         sessionEntry: sessionEntryRaw ?? undefined,
       });
+      // The bootstrap ritual is a conversation with the user. One-shot runs have no later turn
+      // to finish it; subagent runs and their completion wakes are not user turns.
       await ensureAgentWorkspace({
         dir: agentWorkspaceDir,
-        ensureBootstrapFiles: !agentCfg?.skipBootstrap && !opts.deferWorkspaceBootstrap,
+        ensureBootstrapFiles:
+          !agentCfg?.skipBootstrap &&
+          !opts.deferWorkspaceBootstrap &&
+          !opts.oneShotCliRun &&
+          !isSubagentLane &&
+          !isInterSessionInputProvenance(opts.inputProvenance),
         skipOptionalBootstrapFiles: agentCfg?.skipOptionalBootstrapFiles,
         provisioning: workspaceProvisioning,
         guard: { assertHost: assertAcpPreparationCurrent },

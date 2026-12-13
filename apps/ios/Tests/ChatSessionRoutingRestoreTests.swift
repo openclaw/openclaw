@@ -1,0 +1,275 @@
+import Foundation
+import Testing
+@testable import OpenClaw
+@testable import OpenClawChatUI
+@testable import OpenClawKit
+
+@MainActor
+private final class RoutingRestoreGate {
+    var requests = 0 {
+        didSet {
+            if let waiter = self.requestWaiter, self.requests >= waiter.count {
+                self.requestWaiter = nil
+                waiter.continuation.resume()
+            }
+        }
+    }
+
+    private(set) var reads = 0
+    private var released = false
+    private var requestWaiter: (count: Int, continuation: CheckedContinuation<Void, Never>)?
+    private var readWaiter: CheckedContinuation<Void, Never>?
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+
+    func waitUntilRead() async {
+        guard self.reads == 0 else { return }
+        await withCheckedContinuation { self.readWaiter = $0 }
+    }
+
+    func waitForRequests(_ count: Int) async {
+        guard self.requests < count else { return }
+        await withCheckedContinuation { self.requestWaiter = (count, $0) }
+    }
+
+    func didLoad() async {
+        self.reads += 1
+        self.readWaiter?.resume()
+        self.readWaiter = nil
+        guard !self.released else { return }
+        await withCheckedContinuation { self.continuations.append($0) }
+    }
+
+    func release() {
+        self.released = true
+        let continuations = self.continuations
+        self.continuations.removeAll()
+        for continuation in continuations {
+            continuation.resume()
+        }
+    }
+}
+
+@MainActor
+private func routingIdentity(_ key: String) throws -> OpenClawChatSessionRoutingIdentity {
+    try #require(OpenClawChatSessionRoutingIdentity(
+        scope: "per-sender", mainSessionKey: key, defaultAgentID: "main"))
+}
+
+@Suite(.serialized, .testWaitLimit)
+struct ChatSessionRoutingRestoreTests {
+    @Test(arguments: [false, true])
+    @MainActor func `overlapping view and connect`(viewFirst: Bool) async throws {
+        let talk = TalkModeManager()
+        let model = NodeAppModel(talkMode: talk)
+        let gate = RoutingRestoreGate()
+        let gatewayID = "routing-overlap-" + UUID().uuidString
+        let databases = try OpenClawClientDatabases(
+            directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        let identity = try routingIdentity("saved-routing-canary")
+        await databases.store(gatewayID: gatewayID).storeSessionRoutingIdentity(identity)
+        model.connectedGatewayID = gatewayID
+        model.testChatSessionRoutingRestoreRequestHandler = { gate.requests += 1 }
+        model.testChatSessionRoutingRestoreHandler = { await gate.didLoad() }
+        defer {
+            gate.release()
+            model.testChatSessionRoutingRestoreHandler = nil
+            model.testChatSessionRoutingRestoreRequestHandler = nil
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+            model.voiceWake.stop()
+        }
+
+        let view: Task<Void, Never>
+        if viewFirst {
+            view = Task { await model.restoreChatSessionRoutingIdentityIfNeeded() }
+            await gate.waitUntilRead()
+            model.prepareForGatewayConnect(stableID: gatewayID)
+        } else {
+            model.prepareForGatewayConnect(stableID: gatewayID)
+            await gate.waitUntilRead()
+            view = Task { await model.restoreChatSessionRoutingIdentityIfNeeded() }
+        }
+        await gate.waitForRequests(2)
+        #expect(!talk.isGatewayConnected)
+        #expect(model.chatSessionRoutingContract == nil)
+        view.cancel()
+        model.invalidateOperatorTalkRoute()
+        gate.release()
+        await view.value
+        await model._test_admitTalkAfterSessionHydration()
+
+        print("ROUTING_RESTORE_COUNT viewFirst=", viewFirst, "requests=", gate.requests, "reads=", gate.reads)
+        #expect(gate.reads == 1)
+        #expect(model.chatSessionRoutingContract == identity.contract)
+        #expect(talk.isGatewayConnected)
+        #expect(talk.isUsingMainSessionKey(model.chatSessionKey))
+    }
+
+    @Test @MainActor func `cancelled only consumer does not publish`() async throws {
+        let model = NodeAppModel()
+        let gate = RoutingRestoreGate()
+        let gatewayID = "routing-cancelled-" + UUID().uuidString
+        let databases = try OpenClawClientDatabases(
+            directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        try await databases.store(gatewayID: gatewayID).storeSessionRoutingIdentity(routingIdentity("cancelled-canary"))
+        model.connectedGatewayID = gatewayID
+        model.testChatSessionRoutingRestoreHandler = { await gate.didLoad() }
+        defer {
+            gate.release()
+            model.testChatSessionRoutingRestoreHandler = nil
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+            model.voiceWake.stop()
+        }
+        let restore = Task { await model.restoreChatSessionRoutingIdentityIfNeeded() }
+        await gate.waitUntilRead()
+        restore.cancel()
+        gate.release()
+        await restore.value
+        #expect(model.chatSessionRoutingContract == nil)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func `replaced gateway cannot apply or clear new read`(returnToOriginal: Bool) async throws {
+        let fixture = try RoutingRestoreFixture()
+        defer { fixture.close() }
+        let model = fixture.model
+        let oldGate = RoutingRestoreGate()
+        let currentGate = RoutingRestoreGate()
+        defer {
+            oldGate.release()
+            currentGate.release()
+        }
+        _ = try await fixture.seed("old-canary")
+        model.testChatSessionRoutingRestoreHandler = { await oldGate.didLoad() }
+        let old = Task { await model.restoreChatSessionRoutingIdentityIfNeeded() }
+        await oldGate.waitUntilRead()
+        let otherGateway = fixture.gatewayID + "-other"
+        model.connectedGatewayID = otherGateway
+        if returnToOriginal { model.connectedGatewayID = fixture.gatewayID }
+        let currentID = returnToOriginal ? fixture.gatewayID : otherGateway
+        let identity = try await fixture.seed("current-canary", gatewayID: currentID)
+        model.testChatSessionRoutingRestoreHandler = { await currentGate.didLoad() }
+        model.testChatSessionRoutingRestoreRequestHandler = { currentGate.requests += 1 }
+        let current = Task { await model.restoreChatSessionRoutingIdentityIfNeeded() }
+        await currentGate.waitUntilRead()
+        oldGate.release()
+        await old.value
+        #expect(model.chatSessionRoutingContract == nil)
+        let joined = Task { await model.restoreChatSessionRoutingIdentityIfNeeded() }
+        await currentGate.waitForRequests(2)
+        currentGate.release()
+        await current.value
+        await joined.value
+        #expect(currentGate.reads == 1)
+        #expect(model.chatSessionRoutingContract == identity.contract)
+    }
+
+    @Test @MainActor func `changed credentials cannot reuse old read`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        defer { fixture.close() }
+        let model = fixture.model
+        let gate = RoutingRestoreGate()
+        defer { gate.release() }
+        let identity = try await fixture.seed("credential-canary")
+        let options = GatewayConnectOptions(
+            role: "node",
+            scopes: [],
+            caps: [],
+            commands: [],
+            permissions: [:],
+            clientId: "ios",
+            clientMode: "node",
+            clientDisplayName: "Test")
+        let url = try #require(URL(string: "ws://127.0.0.1:29474"))
+        let original = GatewayConnectConfig(
+            url: url, stableID: fixture.gatewayID, token: "synthetic-original", nodeOptions: options)
+        model.activeGatewayConnectConfig = original
+        model.testChatSessionRoutingRestoreHandler = { await gate.didLoad() }
+        let old = Task { await model.restoreChatSessionRoutingIdentityIfNeeded() }
+        await gate.waitUntilRead()
+        model.activeGatewayConnectConfig = GatewayConnectConfig(
+            url: url, stableID: fixture.gatewayID, token: "synthetic-replacement", nodeOptions: options)
+        model.activeGatewayConnectConfig = original
+        gate.release()
+        await old.value
+        #expect(model.chatSessionRoutingContract == nil)
+        await model.restoreChatSessionRoutingIdentityIfNeeded()
+        #expect(gate.reads == 2)
+        #expect(model.chatSessionRoutingContract == identity.contract)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func `retiring storage invalidates pending snapshot`(cancelRemoval: Bool) async throws {
+        let fixture = try RoutingRestoreFixture()
+        defer { fixture.close() }
+        let model = fixture.model
+        let gate = RoutingRestoreGate()
+        defer { gate.release() }
+        _ = try await fixture.seed("before-retirement")
+        model.testChatSessionRoutingRestoreHandler = { await gate.didLoad() }
+        let old = Task { await model.restoreChatSessionRoutingIdentityIfNeeded() }
+        await gate.waitUntilRead()
+        try #require(await model.stageChatOfflineDataRemoval(gatewayID: fixture.gatewayID))
+        gate.release()
+        await old.value
+        #expect(model.chatSessionRoutingContract == nil)
+        if cancelRemoval {
+            model.cancelChatOfflineDataRemoval(gatewayID: fixture.gatewayID)
+        } else {
+            try #require(model.commitChatOfflineDataRemoval(gatewayID: fixture.gatewayID))
+        }
+        let identity = try await fixture.seed("after-retirement")
+        await model.restoreChatSessionRoutingIdentityIfNeeded()
+        #expect(gate.reads == 2)
+        #expect(model.chatSessionRoutingContract == identity.contract)
+    }
+
+    @Test @MainActor func `missing snapshot can be retried`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        defer { fixture.close() }
+        var reads = 0
+        fixture.model.testChatSessionRoutingRestoreHandler = { reads += 1 }
+        await fixture.model.restoreChatSessionRoutingIdentityIfNeeded()
+        #expect(fixture.model.chatSessionRoutingContract == nil)
+        let identity = try await fixture.seed("later-canary")
+        await fixture.model.restoreChatSessionRoutingIdentityIfNeeded()
+        #expect(reads == 2)
+        #expect(fixture.model.chatSessionRoutingContract == identity.contract)
+        fixture.model.applyMainSessionKey("live-main")
+        let liveContract = try #require(fixture.model.chatSessionRoutingContract)
+        await fixture.model.restoreChatSessionRoutingIdentityIfNeeded()
+        #expect(reads == 2)
+        #expect(fixture.model.chatSessionRoutingContract == liveContract)
+    }
+}
+
+@MainActor
+private final class RoutingRestoreFixture {
+    let gatewayID = "routing-restore-" + UUID().uuidString
+    let model: NodeAppModel
+    let databases: OpenClawClientDatabases
+    private var seededGatewayIDs: Set<String> = []
+
+    init() throws {
+        self.databases = try OpenClawClientDatabases(
+            directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        self.model = NodeAppModel()
+        self.model.connectedGatewayID = self.gatewayID
+    }
+
+    func seed(_ key: String, gatewayID: String? = nil) async throws -> OpenClawChatSessionRoutingIdentity {
+        let gatewayID = gatewayID ?? self.gatewayID
+        self.seededGatewayIDs.insert(gatewayID)
+        let identity = try routingIdentity(key)
+        await self.databases.store(gatewayID: gatewayID).storeSessionRoutingIdentity(identity)
+        return identity
+    }
+
+    func close() {
+        self.model.testChatSessionRoutingRestoreHandler = nil
+        self.model.testChatSessionRoutingRestoreRequestHandler = nil
+        for gatewayID in self.seededGatewayIDs {
+            try? self.databases.removeGatewayData(gatewayID: gatewayID)
+        }
+        self.model.voiceWake.stop()
+    }
+}

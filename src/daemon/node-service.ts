@@ -1,4 +1,5 @@
 import {
+  NODE_SERVICE_DESCRIPTION,
   NODE_SERVICE_KIND,
   resolveGatewayProfileSuffix,
   resolveNodeServiceIdentityEnvironment,
@@ -21,6 +22,7 @@ function withNodeInstallEnv(args: GatewayServiceInstallArgs): GatewayServiceInst
   const identity = resolveNodeServiceIdentityEnvironment(args.env);
   return {
     ...args,
+    description: args.description ?? NODE_SERVICE_DESCRIPTION,
     env: { ...args.env, ...identity },
     environment: { ...args.environment, ...identity },
   };

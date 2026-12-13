@@ -28,7 +28,7 @@ import {
   withExactStateGitLocks,
 } from "./removal-git.js";
 import { createRemovalRecoveryInventory } from "./removal-recovery-inventory.js";
-import { resolveRepository } from "./repository-paths.js";
+import { resolveRegisteredRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import { worktreeSnapshotBase } from "./snapshot-ref.js";
@@ -78,7 +78,7 @@ async function recoverRemovalWithAllocation(params: {
   ) {
     throw preserved("Recovery requires an ordinary removal snapshot");
   }
-  const repository = await resolveRepository(record.repoRoot);
+  const repository = await resolveRegisteredRepository(record.repoRoot);
   if (
     repository.fingerprint !== record.repoFingerprint ||
     repository.repoRoot !== record.repoRoot

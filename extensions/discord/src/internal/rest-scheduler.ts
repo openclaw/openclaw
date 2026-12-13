@@ -13,7 +13,7 @@ export type RequestQuery = Record<string, string | number | boolean>;
 
 /**
  * Cancellation drops an attempt only while it is queued. A dispatched write
- * keeps its normal outcome (#149277), including when its caller aborts.
+ * keeps its normal outcome, including when its caller aborts.
  */
 type ScheduledRequestState = "queued" | "dispatched" | "settled";
 

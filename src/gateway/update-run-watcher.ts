@@ -100,14 +100,12 @@ export function startUpdateRunWatcher(params: {
       if (work.isClosing) {
         return;
       }
-      const nextActive = watched?.sentinelDeadline
-        ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
-        : undefined;
+      const nextActive =
+        watched?.sentinelDeadline || (!watched && reconciled.length === 0)
+          ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
+          : undefined;
       const run =
-        nextActive ??
-        (watched
-          ? await getUpdateRunAsync(watched.runId)
-          : (reconciled.shift() ?? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]));
+        nextActive ?? (watched ? await getUpdateRunAsync(watched.runId) : reconciled.shift());
       if (work.isClosing) {
         return;
       }
@@ -167,8 +165,9 @@ export function startUpdateRunWatcher(params: {
           (step) => step.step === "notice:ack" && step.status === "completed",
         );
         if (run.phase === "activating" || (terminal && acknowledged)) {
+          const previousNotices = notices;
           notices = work.track(() =>
-            notices
+            previousNotices
               .then(async () => {
                 if (work.isClosing) {
                   return;

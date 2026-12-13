@@ -1,7 +1,6 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import {
   nativeHistoryMessageSourceId,
   oldestNativeHistoryMessage,
@@ -14,6 +13,8 @@ import {
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
 import {
   chatHistoryRequestParams,
+  CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+  CHAT_HISTORY_REQUEST_MAX_BYTES,
   CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
 } from "./chat-history-request-params.ts";
 import { retryChatHistoryRead } from "./chat-history-retry.ts";
@@ -21,13 +22,9 @@ import {
   type ChatHistoryResult,
   type ChatHistoryObservation,
   type ObservedChatHistoryResponse,
-  type ChatHistoryDeltaResult,
-  type ChatHistoryResetResult,
   type ChatHistoryResponse,
   isHistoryCursor,
   attachHistoryActivity,
-  resolveChatHistoryPagination,
-  historySessionId,
 } from "./chat-history-snapshot.ts";
 import {
   chatHistoryRequests,
@@ -38,14 +35,7 @@ import {
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
-import {
-  projectChatTranscriptMetadata,
-  type ChatSessionSnapshot,
-} from "./session-message-cache.ts";
-export {
-  CHAT_HISTORY_REQUEST_LIMIT,
-  chatHistoryRequestParams,
-} from "./chat-history-request-params.ts";
+export { chatHistoryRequestParams } from "./chat-history-request-params.ts";
 
 export function captureChatHistoryRun(
   state: ChatState,
@@ -112,6 +102,7 @@ type SharedChatHistoryArgs = [
   inputRunIds?: string[],
   historyState?: ChatHistoryState,
   initialHistory?: InitialChatHistoryReceipt,
+  compactOpening?: boolean,
 ];
 
 export function requestSharedHistory(
@@ -136,6 +127,7 @@ export function requestSharedHistory(
     inputRunIds = [],
     historyState,
     initialHistory,
+    compactOpening,
   ]: SharedChatHistoryArgs
 ): Promise<ChatHistoryResponse & { observation?: ChatHistoryObservation }> {
   consumerObservation.signal?.throwIfAborted();
@@ -146,8 +138,9 @@ export function requestSharedHistory(
     cursor,
     inputRunIds,
     historyState,
+    compactOpening,
   );
-  const requestKey = baseRequestKey + JSON.stringify(params.knownState);
+  const requestKey = baseRequestKey + JSON.stringify([params.limit, params.knownState]);
   let owners = sharedChatHistoryRequests.get(client);
   if (!owners) {
     owners = new WeakMap();
@@ -280,65 +273,6 @@ export function requestSharedHistory(
   );
 }
 
-type ChatSessionSnapshotRequestResult =
-  | { kind: "snapshot"; snapshot: ChatSessionSnapshot }
-  | (ChatHistoryDeltaResult & { sessionInfo: GatewaySessionRow })
-  | ChatHistoryResetResult;
-
-export async function requestChatSessionSnapshot(
-  client: GatewayBrowserClient,
-  sessionKey: string,
-  consumerOwner: object,
-  isCurrentConsumer: () => boolean,
-  cursor?: string,
-  signal?: AbortSignal,
-): Promise<ChatSessionSnapshotRequestResult> {
-  const method = "chat.history";
-  const requestModeKey = cursor === undefined ? "page" : `cursor:${cursor}`;
-  const requestKey = `prefetch\u0000${method}\u0000${sessionKey}\u0000${requestModeKey}`;
-  const result = await requestSharedHistory(
-    null,
-    client,
-    requestKey,
-    method,
-    sessionKey,
-    undefined,
-    consumerOwner,
-    { isCurrent: isCurrentConsumer, signal },
-    cursor,
-  );
-  if (isHistoryCursor(result)) {
-    if (result.kind === "reset") {
-      return result;
-    }
-    if (!result.sessionInfo) {
-      throw new Error("chat history delta omitted uncached session metadata");
-    }
-    return { ...result, sessionInfo: result.sessionInfo };
-  }
-  const sessionInfo = result.sessionInfo;
-  return {
-    kind: "snapshot",
-    snapshot: {
-      ...(result.deltaCursor !== undefined ? { deltaCursor: result.deltaCursor } : {}),
-      ...(Object.hasOwn(sessionInfo ?? {}, "activeLeafEntryId")
-        ? { displayedLeafEntryId: sessionInfo?.activeLeafEntryId?.trim() || null }
-        : {}),
-      transcriptMetadata: sessionInfo ? projectChatTranscriptMetadata(sessionInfo) : undefined,
-      messages: visibleChatHistoryMessages(result.messages),
-      pagination: resolveChatHistoryPagination(result),
-      sessionId: historySessionId(result),
-      historyState: result.stateRevision
-        ? {
-            stateRevision: result.stateRevision,
-            pendingInputs: result.pendingInputs,
-            sessionInfo,
-          }
-        : undefined,
-    },
-  };
-}
-
 type OlderHistorySelector = { cursor: string } | { messageId: string; sessionId: string };
 
 export function chatHistoryOlderSelector(state: ChatState): OlderHistorySelector | null {
@@ -361,22 +295,28 @@ export async function requestOlderChatHistoryPage(
   selector: OlderHistorySelector,
   isCurrent: () => boolean,
   signal?: AbortSignal,
+  compactFill = false,
 ): Promise<ChatHistoryResult> {
   const result = attachHistoryActivity(
     await retryChatHistoryRead({
       method: "chat.history",
       controller: new AbortController(),
       signal,
+      timeoutMs: compactFill ? 2_000 : undefined,
       isCurrent,
       request: (readSignal) =>
         client.request<ChatHistoryResult>(
           "chat.history",
           {
             sessionKey,
-            toolResultMaxChars: CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+            toolResultMaxChars: compactFill
+              ? CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS
+              : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
             ...(requestAgentId ? { agentId: requestAgentId } : {}),
-            limit: "messageId" in selector ? 1 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
-            maxBytes: CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
+            limit: "messageId" in selector ? 1 : compactFill ? 16 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
+            maxBytes: compactFill
+              ? CHAT_HISTORY_REQUEST_MAX_BYTES
+              : CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
             ...selector,
           },
           { signal: readSignal },
@@ -393,6 +333,7 @@ export async function loadOlderChatHistoryPage(
   state: ChatState,
   selector: OlderHistorySelector,
   signal?: AbortSignal,
+  compactFill = false,
 ): Promise<ChatHistoryResult | undefined> {
   if (!state.client || !state.connected) {
     return undefined;
@@ -416,6 +357,7 @@ export async function loadOlderChatHistoryPage(
     selector,
     () => acceptsHistoryResult(state, ownership),
     signal,
+    compactFill,
   );
   if (signal?.aborted || !acceptsHistoryResult(state, ownership)) {
     return undefined;

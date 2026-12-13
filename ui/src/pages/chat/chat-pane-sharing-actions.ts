@@ -7,12 +7,14 @@ import type {
   SessionMembersListEvidenceResult as SessionSharingResult,
   SessionVisibility,
 } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { withoutMemberInvitations } from "../../lib/chat/human-mentions.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canInviteNewFromMentions } from "../../lib/openclaw-id/mention-invite-availability.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -220,6 +222,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       inviteAccessAvailable:
         isGatewayMethodAdvertised(this.context.gateway.snapshot, "session.members.setAccess") ===
         true,
+      inviteNew: canInviteNewFromMentions(this.context),
       members: this.state
         ? this.collaboration.sharingStates.get(this.sessionSharingCacheKey(this.state.sessionKey))
             ?.result?.members
@@ -233,8 +236,10 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       state,
     );
     if (this.state && cacheKey === this.sessionSharingCacheKey(this.state.sessionKey)) {
-      for (const field of ["chatMentions", "chatMentionsBeforeHistory"] as const) {
-        this.state[field] = withoutMemberInvitations(this.state[field], state.result?.members);
+      for (const draft of [this.state, this.state.chatInputRecall?.draft]) {
+        if (draft) {
+          draft.chatMentions = withoutMemberInvitations(draft.chatMentions, state.result?.members);
+        }
       }
     }
   }
@@ -413,7 +418,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     const pending = { ...previous, loading: true, error: undefined };
     this.setSessionSharingState(cacheKey, pending);
     try {
-      const { setSessionPublicShare } = await import("./chat-pane-sharing-operations.ts");
+      const { setSessionPublicShare } = await retryControlUiImport(
+        () => import("./chat-pane-sharing-operations.ts"),
+      );
       return await setSessionPublicShare(scope, currentRow, {
         enabled,
         expectedSessionId,
@@ -533,7 +540,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     const pending = { ...previous, loading: true, error: undefined };
     this.setSessionSharingState(cacheKey, pending);
     try {
-      const { mutateSessionSharing } = await import("./chat-pane-sharing-operations.ts");
+      const { mutateSessionSharing } = await retryControlUiImport(
+        () => import("./chat-pane-sharing-operations.ts"),
+      );
       return await mutateSessionSharing(scope, currentRow, method, params, {
         agentId,
         visibilityChanged: "visibility" in change,

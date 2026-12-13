@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   installDatabaseProcessRole,
   withEngineStoreAdmission,
@@ -10,6 +10,7 @@ import {
   mixedAgentConnection,
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
+import { PostgresSyncConnection } from "../../infra/postgres-sync/connection.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -115,6 +116,7 @@ describe.skipIf(!mixedAgentConnection)(
 
     it("single export reads a large transcript one byte-budgeted row per slice", () => {
       const { events, scope } = seedLargeSession();
+      using queries = vi.spyOn(PostgresSyncConnection.prototype, "query");
       const snapshot = withEngineStoreAdmission(() =>
         readTranscriptExportSnapshotReadOnlySync(scope),
       );
@@ -123,10 +125,14 @@ describe.skipIf(!mixedAgentConnection)(
       // Each 2.5 MiB row ends a slice (the session row shares the first); a final empty
       // slice confirms nothing follows the last row.
       expect(sliceQueries()).toHaveLength(3);
+      const fetched = queries.mock.results.flatMap((result) =>
+        result.type === "return" ? result.value.rows.filter((row) => "event_json" in row) : [],
+      );
+      expect(fetched.length).toBe(events.length);
     });
 
     // Many small rows never reach the byte budget, so only a row bound keeps PostgreSQL
-    // from buffering the whole transcript in one result (#201571).
+    // from buffering the whole transcript in one result.
     it("pages a many-row transcript with row-bounded queries", () => {
       const { events, scope } = seedLargeSession({ count: 600, bytes: 8 * 1024 });
       const snapshot = withEngineStoreAdmission(() =>

@@ -1,12 +1,11 @@
 package ai.openclaw.app
 
-import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
-import ai.openclaw.app.gateway.GatewaySession
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -18,14 +17,15 @@ import org.robolectric.annotation.Config
 import java.lang.reflect.Field
 import java.util.UUID
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class GatewayDevicePairingRuntimeTest {
-  private val runtimes = mutableListOf<NodeRuntime>()
+  private var gatewayForCleanup: NodeRuntimeGatewayTestFixture? = null
 
   @After
   fun closeRuntimes() {
-    runtimes.forEach(::closeNodeRuntimeTestFixture)
+    runBlocking { gatewayForCleanup?.close() }
   }
 
   @Before
@@ -41,13 +41,11 @@ class GatewayDevicePairingRuntimeTest {
   @Test
   fun approveRefetchesListAndPublishesOnlyVerifiedSuccess() =
     runBlocking {
-      val runtime = createTestRuntime()
-      seedConnectedRuntime(runtime)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       seedNodesDevices(runtime, pending = listOf(pendingDevice()))
-      val requests = mutableListOf<Pair<String, String?>>()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-        requests += method to params
-        when (method) {
+      gateway.respond = { request ->
+        when (request.method) {
           "device.pair.approve" -> {
             """{"requestId":"request-1","device":{"deviceId":"device-1"}}"""
           }
@@ -57,19 +55,20 @@ class GatewayDevicePairingRuntimeTest {
           }
 
           else -> {
-            error("unexpected method $method")
+            null
           }
         }
       }
 
       runtime.approveDevicePairing("request-1", "device-1")
-      waitUntil { runtime.devicePairingMutation.value == null && runtime.nodesDevicesNoticeText.value != null }
+      gateway.await { runtime.devicePairingMutation.value == null && runtime.nodesDevicesNoticeText.value != null }
 
+      val requests = gateway.requests.filter { it.method.startsWith("device.pair.") }
       assertEquals(
         listOf("device.pair.approve", "device.pair.list"),
-        requests.map { it.first },
+        requests.map { it.method },
       )
-      assertEquals("""{"requestId":"request-1"}""", requests.first().second)
+      assertEquals("""{"requestId":"request-1"}""", requests.first().params.toString())
       assertEquals("Device approved.", runtime.nodesDevicesNoticeText.value)
       assertEquals(
         listOf("device-1"),
@@ -82,19 +81,27 @@ class GatewayDevicePairingRuntimeTest {
   @Test
   fun ambiguousWriteKeepsOutcomeUnverifiedAfterListReadback() =
     runBlocking {
-      val runtime = createTestRuntime()
-      seedConnectedRuntime(runtime)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       seedNodesDevices(runtime, pending = listOf(pendingDevice()))
-      runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-        when (method) {
-          "device.pair.reject" -> error("outcome unknown")
+      gateway.respond = { request ->
+        when (request.method) {
+          "device.pair.reject" -> awaitCancellation()
           "device.pair.list" -> """{"pending":[],"paired":[]}"""
-          else -> error("unexpected method $method")
+          else -> null
         }
       }
 
-      runtime.rejectDevicePairing("request-1")
-      waitUntil { runtime.devicePairingMutation.value == null && runtime.nodesDevicesErrorText.value != null }
+      gateway.controlRuntimeTime()
+      val mutation = gateway.captureRefresh { runtime.rejectDevicePairing("request-1") }
+      gateway.request("device.pair.reject")
+      gateway.clock.advanceTimeBy(15_000)
+      gateway.await { mutation.isCompleted }
+      assertEquals(null, runtime.devicePairingMutation.value)
+      assertEquals(
+        listOf("device.pair.reject", "device.pair.list"),
+        gateway.requests.filter { it.method.startsWith("device.pair.") }.map { it.method },
+      )
 
       assertEquals(null, runtime.nodesDevicesNoticeText.value)
       assertEquals(
@@ -106,14 +113,14 @@ class GatewayDevicePairingRuntimeTest {
   @Test
   fun definitivePairingDenialPreservesGatewayErrorMessage() =
     runBlocking {
-      val runtime = createTestRuntime()
-      seedConnectedRuntime(runtime)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       seedNodesDevices(runtime, pending = listOf(pendingDevice()))
-      runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-        when (method) {
+      gateway.respond = { request ->
+        when (request.method) {
           "device.pair.approve" -> {
             throw GatewayRequestRejected(
-              GatewaySession.ErrorShape("INVALID_REQUEST", "device pairing approval denied"),
+              ErrorShape("INVALID_REQUEST", "device pairing approval denied"),
             )
           }
 
@@ -122,38 +129,33 @@ class GatewayDevicePairingRuntimeTest {
           }
 
           else -> {
-            error("unexpected method $method")
+            null
           }
         }
       }
 
       runtime.approveDevicePairing("request-1", "device-1")
-      waitUntil { runtime.devicePairingMutation.value == null && runtime.nodesDevicesErrorText.value != null }
+      gateway.await { runtime.devicePairingMutation.value == null && runtime.nodesDevicesErrorText.value != null }
 
       assertEquals(null, runtime.nodesDevicesNoticeText.value)
       assertEquals("device pairing approval denied", runtime.nodesDevicesErrorText.value)
     }
 
-  private fun createTestRuntime(): NodeRuntime {
+  private suspend fun createGateway(): NodeRuntimeGatewayTestFixture {
     val app = RuntimeEnvironment.getApplication()
     val securePrefs =
       app.getSharedPreferences(
         "openclaw.node.device.pairing.runtime.test.${UUID.randomUUID()}",
         android.content.Context.MODE_PRIVATE,
       )
-    return NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs)).also(runtimes::add)
-  }
-
-  private fun seedConnectedRuntime(runtime: NodeRuntime) {
-    writeField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
-    writeField(runtime, "operatorConnected", true)
-    readField<MutableStateFlow<GatewayDevicePairingCapabilities>>(runtime, "_devicePairingCapabilities").value =
-      GatewayDevicePairingCapabilities(
-        canList = true,
-        canApprove = true,
-        canReject = true,
-        canRemove = true,
-      )
+    val runtime = NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs))
+    return NodeRuntimeGatewayTestFixture(runtime).also {
+      gatewayForCleanup = it
+      it.connect(methods = setOf("agents.list", "device.pair.list", "device.pair.approve", "device.pair.reject", "device.pair.remove"))
+      it.request("device.pair.list")
+      it.await { !runtime.nodesDevicesRefreshing.value }
+      it.requests.clear()
+    }
   }
 
   private fun seedNodesDevices(
@@ -179,20 +181,6 @@ class GatewayDevicePairingRuntimeTest {
       requestedAtMs = 1L,
       repair = false,
     )
-
-  private suspend fun waitUntil(condition: () -> Boolean) {
-    withTimeout(10_000) {
-      while (!condition()) delay(10)
-    }
-  }
-
-  private fun writeField(
-    target: Any,
-    name: String,
-    value: Any?,
-  ) {
-    findField(target, name).set(target, value)
-  }
 
   @Suppress("UNCHECKED_CAST")
   private fun <T> readField(

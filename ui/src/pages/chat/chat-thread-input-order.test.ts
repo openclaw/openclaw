@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
+import * as chatInputs from "./chat-thread-inputs.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import * as causalBoundary from "./stream-causal-boundary.ts";
 
 type PendingInput = NonNullable<BuildChatItemsProps["pendingInputs"]>[number];
@@ -80,6 +82,130 @@ beforeEach(() => resetChatThreadState("input-order"));
 afterEach(() => resetChatThreadState("input-order"));
 
 describe("transcript input order", () => {
+  it("skips pending input lookups for tool results until a follow-up is queued", () => {
+    const place = chatInputs.placeChatInputs;
+    const lookups: MockInstance[] = [];
+    using _ = vi.spyOn(chatInputs, "placeChatInputs").mockImplementation((...args) => {
+      const result = place(...args);
+      lookups.push(vi.spyOn(result.pendingKeys, "has"));
+      return result;
+    });
+    const tools = {
+      showToolCalls: true,
+      toolMessages: [
+        { role: "toolResult", toolName: "exec", toolCallId: "call", content: "Done", timestamp: 3 },
+      ],
+    };
+    expect(visibleRows(tools)).toEqual(["Existing conversation", "Done"]);
+    expect(lookups[0]).not.toHaveBeenCalled();
+    expect(visibleRows({ ...tools, pendingInputs: [acceptedInput("Next", 2)] })).toEqual([
+      "Existing conversation",
+      "Done",
+      "Next",
+    ]);
+    expect(lookups[1]).toHaveBeenCalled();
+  });
+
+  it.each([
+    { timestamp: 100, withHistory: true, stopped: "none" },
+    { timestamp: -100, withHistory: true, stopped: "none" },
+    { timestamp: 100, withHistory: false, stopped: "none" },
+    { timestamp: 100, withHistory: false, stopped: "first" },
+    { timestamp: 100, withHistory: false, stopped: "last" },
+  ] as const)(
+    "keeps an observed handoff before canonical turns (timestamp=$timestamp, history=$withHistory, stopped=$stopped)",
+    ({ timestamp, withHistory, stopped }) => {
+      const earlier = withHistory
+        ? [
+            makeMessage("user", "Earlier input", 10, { id: "earlier-input", seq: 1 }),
+            makeMessage("assistant", "Earlier reply", 20, { id: "earlier-reply", seq: 2 }),
+          ]
+        : [];
+      const pendingInputs: PendingInput[] = [
+        {
+          id: "handoff",
+          runId: "handoff-run",
+          acceptedAt: 30,
+          state: "queued",
+          message: nativeMessage(
+            "assistant",
+            "Worker handoff",
+            30,
+            { id: "pending:handoff" },
+            {
+              provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+              senderSession: { sessionKey: "agent:helper:main" },
+            },
+          ),
+        },
+      ];
+      if (stopped !== "none") {
+        const cancelled = acceptedInput("Stopped request", 20, "cancelled");
+        if (stopped === "first") {
+          pendingInputs.unshift(cancelled);
+        } else {
+          pendingInputs.push(cancelled);
+        }
+      }
+      const stoppedRows =
+        stopped === "none"
+          ? []
+          : [
+              "Stopped request",
+              "Canceled before the agent started. Copy the message and send it again.",
+            ];
+      const rows = (messages: unknown[], searchQuery = "") =>
+        visibleRows(
+          {
+            messages,
+            pendingInputs,
+            searchOpen: Boolean(searchQuery),
+            searchQuery: compileTranscriptSearch(searchQuery),
+          },
+          buildCachedChatItems,
+        );
+      const earlierText = withHistory ? ["Earlier input", "Earlier reply"] : [];
+      expect(rows(earlier)).toEqual([...earlierText, ...stoppedRows, "Worker handoff"]);
+
+      // Loading an older page is not a new successor of already visible custody.
+      const history = withHistory
+        ? [makeMessage("user", "Older page", 0, { id: "older-page", seq: 0 }), ...earlier]
+        : [];
+      const historyText = withHistory ? ["Older page", ...earlierText] : [];
+      expect(rows(history)).toEqual([...historyText, ...stoppedRows, "Worker handoff"]);
+      const next = makeMessage("user", "New canonical input", timestamp, {
+        id: "next-input",
+        seq: 3,
+        idempotencyKey: "next:user",
+      });
+      const expected = [...historyText, ...stoppedRows, "Worker handoff", "New canonical input"];
+      expect(rows([...history, next])).toEqual(expected);
+      const reply = makeMessage("assistant", "New canonical reply", timestamp + 1, {
+        id: "next-reply",
+        seq: 4,
+        runId: "next",
+      });
+      const completed = [...history, next, reply];
+      expect(rows(completed)).toEqual([...expected, "New canonical reply"]);
+      expect(rows(completed, "Worker handoff")).toEqual(["Worker handoff"]);
+      expect(rows(completed)).toEqual([...expected, "New canonical reply"]);
+
+      // Losing all observed history anchors is not an empty-transcript startup.
+      expect(
+        rows([makeMessage("user", "Disjoint older page", -200, { id: "disjoint", seq: 0 })]),
+      ).toEqual(["Disjoint older page", ...stoppedRows, "Worker handoff"]);
+
+      // A new pane has never observed this custody ahead of the saved turn.
+      resetChatThreadState("input-order");
+      expect(rows(completed)).toEqual([
+        ...historyText,
+        ...stoppedRows,
+        "New canonical input",
+        "New canonical reply",
+        "Worker handoff",
+      ]);
+    },
+  );
   it("keeps interleaved tool bursts within each observed input", () => {
     const rows = visibleRows({
       runId: "live",
@@ -447,7 +573,7 @@ describe("transcript input order", () => {
     ({ state, timestamps }) => {
       const notice =
         state === "cancelled"
-          ? "Cancelled before the agent started it. It will not run automatically; copy it and send again."
+          ? "Canceled before the agent started. Copy the message and send it again."
           : null;
       const expectedInputs = ["First accepted input", "Second accepted input"].flatMap((text) =>
         notice ? [text, notice] : [text],
@@ -478,7 +604,7 @@ describe("transcript input order", () => {
           queue: [earlier],
           pendingInputs,
           searchOpen: true,
-          searchQuery: "Earlier input",
+          searchQuery: compileTranscriptSearch("Earlier input"),
         },
         buildCachedChatItems,
       ),

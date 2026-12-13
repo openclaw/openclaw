@@ -69,7 +69,7 @@ describe("prompt hook immutable payload isolation", () => {
             : await runner.runAgentTurnPrepare({ ...event, queuedInjections: [] }, {});
         expect(result?.prependContext).toBe("returned context");
         expect(clone).toHaveBeenCalledTimes(hookName === "before_prompt_build" ? 0 : 1);
-        // Warm dispatch must not rescan the frozen payload graph (#182349).
+        // Warm dispatch must not rescan the frozen payload graph.
         if (turn > 0) {
           expect(ownKeys.mock.calls.filter(([value]) => owned.has(value))).toHaveLength(0);
         }

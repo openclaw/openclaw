@@ -1,10 +1,15 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { CodexCommandExecParams, CodexCommandExecResponse } from "./command-exec-protocol.js";
+import type {
+  CodexCommandExecParams,
+  CodexCommandExecResponse,
+  CodexSandboxPolicy,
+} from "./command-exec-protocol.js";
 import type * as Control from "./protocol-control-plane.js";
 import type { CodexCursorPage, JsonObject, JsonValue } from "./protocol-json.js";
 import type * as CodexMcpProtocol from "./protocol-mcp.js";
 import type { CodexSessionSource, CodexThreadSourceKind } from "./protocol-session-source.js";
 
+export type { CodexSandboxPolicy } from "./command-exec-protocol.js";
 export type {
   CodexConfigReadResponse,
   CodexConfigRequirementsReadResponse,
@@ -285,18 +290,6 @@ export type CodexTurnStartParams = JsonObject & {
     };
   } | null;
 };
-
-export type CodexSandboxPolicy =
-  | { type: "dangerFullAccess" }
-  | { type: "readOnly"; networkAccess: boolean }
-  | { type: "externalSandbox"; networkAccess: "restricted" | "enabled" }
-  | {
-      type: "workspaceWrite";
-      writableRoots: string[];
-      networkAccess: boolean;
-      excludeTmpdirEnvVar: boolean;
-      excludeSlashTmp: boolean;
-    };
 
 export type CodexTurnStartResponse = {
   turn: CodexTurn;

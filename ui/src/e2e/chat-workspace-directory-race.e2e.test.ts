@@ -20,7 +20,7 @@ suite.define(() => {
     async (missing) => {
       await suite.withPage({}, async ({ page }) => {
         const baseListing = { sessionKey: "main", root: "/workspace", files: [] };
-        const rootListing = listing("main", "", [dir("reports"), dir("other")]);
+        const rootListing = listing("main", "", [dir("reports"), dir("support")]);
         const directoryListing = (folder: string, name: string) =>
           listing(
             "main",
@@ -40,7 +40,7 @@ suite.define(() => {
         const file = (name: string) => rail.getByRole("button", { name, exact: true });
         await rail.getByRole("button", { name: "reports", exact: true }).waitFor();
         await gateway.setMethodResponse(listMethod, directoryListing("reports", "notes.md"));
-        await rail.getByRole("button", { name: "reports", exact: true }).click();
+        await rail.getByRole("button", { name: "reports", exact: true }).press("Enter");
         const originalFile = rail.getByRole("button", {
           name: "reports/notes.md",
           exact: true,
@@ -66,15 +66,29 @@ suite.define(() => {
             },
           ],
         });
+        const root = await gateway.deferNext(listMethod, { path: "" });
+        const child = await gateway.deferNext(listMethod, { path: "reports" });
+        const sibling = file("support");
+        const siblingBounds = await sibling.boundingBox();
         await gateway.emitChatFinal({ runId: "folder-change", text: "Workspace updated." });
+        await gateway.waitForRequest(listMethod, { after: root, match: { path: "" } });
+        expect(await originalFile.isVisible()).toBe(true);
+        expect(await sibling.boundingBox()).toEqual(siblingBounds);
+        await gateway.resolveDeferred(listMethod, refreshedRoot, { match: { path: "" } });
+        await gateway.waitForRequest(listMethod, { after: child, match: { path: "reports" } });
+        if (!missing) {
+          expect(await originalFile.isVisible()).toBe(true);
+          expect(await sibling.boundingBox()).toEqual(siblingBounds);
+        }
+        await gateway.resolveDeferred(listMethod, undefined, { match: { path: "reports" } });
         await originalFile.waitFor({ state: "hidden" });
         if (!missing) {
           await file("reports/refreshed.md").waitFor();
         }
-        await file("other").waitFor();
-        await gateway.setMethodResponse(listMethod, directoryListing("other", "keep.md"));
-        await file("other").click();
-        await file("other/keep.md").waitFor();
+        await sibling.waitFor();
+        await gateway.setMethodResponse(listMethod, directoryListing("support", "keep.md"));
+        await sibling.click();
+        await file("support/keep.md").waitFor();
       });
     },
   );

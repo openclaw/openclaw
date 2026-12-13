@@ -6,6 +6,7 @@ import {
 } from "../../../../src/shared/monotonic-time.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { canSubscribeSessionApprovals } from "../../app/session-approval-access.ts";
+import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
@@ -21,16 +22,19 @@ import { captureChatHistoryRun, chatHistoryRequestParams } from "./chat-history-
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
+  isChatSubscriptionTargetChanged,
   isRetryableChatReadError,
 } from "./chat-history-retry.ts";
 import {
   chatHistoryRequests,
+  shouldRequestCompactOpening,
   getChatHistoryLoadState,
   setChatHistoryLoad,
   setChatHistoryRetrying,
   type InitialChatHistoryReceipt,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -63,12 +67,6 @@ type SelectedSubscriptionScope = {
   includeLiveToolOutput: boolean;
   openingDispatch?: Promise<boolean>;
 };
-
-function requestsLiveToolOutput(state: ChatSessionMessageSubscriptionState): boolean {
-  return (
-    state.settings?.chatInlineCommands === true && state.inlineCommandPresentation !== undefined
-  );
-}
 
 function warnSubscriptionRelease(error: unknown) {
   console.warn("[chat] Failed to release message subscription:", formatUiError(error));
@@ -241,7 +239,9 @@ async function synchronizeSelectedSessionMessageSubscription(
     }
   };
   const publishError = (error: unknown) => {
-    const message = formatChatHistoryLoadError(error);
+    const message = isChatSubscriptionTargetChanged(error)
+      ? t("chat.historySessionChanged")
+      : formatChatHistoryLoadError(error);
     paneRequests.subscriptionError = message;
     // The history surface owns observer failures; copying them into global,
     // roster and composer errors produces three alerts for one failed read.
@@ -289,6 +289,7 @@ async function synchronizeSelectedSessionMessageSubscription(
               cursor,
               readChatInputRunIds(state),
               readChatHistoryState(state, cursor),
+              shouldRequestCompactOpening(state),
             )
           : undefined;
         admit();
@@ -310,6 +311,7 @@ async function synchronizeSelectedSessionMessageSubscription(
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
             initialHistory: params ? initialHistory : undefined,
+            signal,
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
         );

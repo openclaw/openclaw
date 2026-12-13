@@ -14,6 +14,8 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadExactSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { shouldWake } from "../sessions/owed.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   createGatewaySchedulerClock,
@@ -216,6 +218,8 @@ it.for([
             delivered: false,
           });
           await execCompletion.promise;
+          // A cancelled wake withholds its owed row asynchronously; the sweep reads stored rows.
+          await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false));
           await clock.advanceBy(60_000);
           expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");
         }
@@ -267,6 +271,8 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
       expect.arrayContaining([ordinary.scope.sessionKey, waiter.scope.sessionKey]),
     );
     expect(await sweep()).toEqual([]);
+    await replaceSessionEntry(ordinary.target, { ...ordinary.entry, updatedAt: 200 });
+    expect(await sweep()).toEqual([]);
     const retained = await withPluginRuntimeGatewayRequestScope(
       { context, resolveGatewayContext, isWebchatConnect: () => false },
       () =>
@@ -281,6 +287,7 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
         pendingFinalDelivery: undefined,
       });
       expect(await sweep()).toContain(waiter.scope.sessionKey);
+      await replaceSessionEntry(ordinary.target, { ...ordinary.entry, updatedAt: 300 });
       expect(await sweep()).toEqual([waiter.scope.sessionKey]);
       expect(loadExactSessionEntry(waiter.target)?.entry.status).toBeUndefined();
     } finally {

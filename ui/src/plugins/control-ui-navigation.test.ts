@@ -55,7 +55,10 @@ it("opens navigation actions through the sidebar menu owner for pointer and keyb
   const run = vi.fn();
   const abort = new AbortController();
   const entry = registrations({ pageHref: () => "/boards" }, abort.signal);
-  const actions = [{ id: "delete", label: "Delete board…", icon: "trash", destructive: true, run }];
+  const actions = [
+    { id: "delete", label: "Delete board…", icon: "trash", destructive: true, run },
+    { id: "open", label: "Open board", run },
+  ];
   const entries = [entry("boards", { actions }), entry("plain")];
   const menuRoot = document.createElement("div");
   const menuHost = {} as SidebarMenusOwner;
@@ -109,6 +112,9 @@ it("opens navigation actions through the sidebar menu owner for pointer and keyb
     expect(event.defaultPrevented).toBe(false);
   }
   const staleMenu = open(link, pointer());
+  const textOnly = staleMenu.querySelector('[data-value="open"]');
+  expect(textOnly?.textContent?.trim()).toBe("Open board");
+  expect(textOnly?.querySelector("svg")).toBeNull();
   const staleItem = staleMenu.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
   abort.abort();
   staleItem.click();

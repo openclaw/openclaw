@@ -104,7 +104,6 @@ export function createWebSearchTool(options?: {
       // rebuilding the tool object.
       const {
         config,
-        preferRuntimeProviders,
         providerSelectionId,
         runtimeMetadata: runtimeWebSearch,
       } = resolveWebToolRuntimeContext({
@@ -128,7 +127,6 @@ export function createWebSearchTool(options?: {
         agentDir: options?.agentDir,
         sandboxed: options?.sandboxed,
         runtimeWebSearch,
-        preferRuntimeProviders,
         args: toolArgs,
         modelSelection: options?.modelSelection,
         assertCurrent: options?.assertInvocationCurrent,

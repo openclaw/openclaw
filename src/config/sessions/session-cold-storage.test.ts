@@ -17,6 +17,7 @@ import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -35,7 +36,11 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { formatSessionArchiveTimestamp } from "./artifacts.js";
-import { replaceSessionEntry, replaceSessionEntrySync } from "./session-accessor.js";
+import {
+  appendSessionTranscriptReport,
+  replaceSessionEntry,
+  replaceSessionEntrySync,
+} from "./session-accessor.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
 import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
@@ -979,10 +984,11 @@ describe("cold transcript storage workers", () => {
     async ({ version, expected }) => {
       const fixture = await createFixture();
       const db = fixture.database();
-      db.exec(`DROP TABLE session_transcript_cold_archives; PRAGMA user_version = ${version};`);
-      db.prepare("UPDATE schema_meta SET schema_version = ? WHERE meta_key = 'primary'").run(
-        version,
-      );
+      db.exec("DROP TABLE session_transcript_cold_archives");
+      if (version !== OPENCLAW_AGENT_SCHEMA_VERSION) {
+        db.exec(`PRAGMA user_version = ${version}`);
+        persistAgentSchemaMetadata(db, fixture.options.agentId, version);
+      }
       await closeOpenClawAgentDatabaseByPathAsync(fixture.options.path);
       closeOpenClawAgentDatabasesForTest();
       const before = await fileHash(fixture.scope.storePath);
@@ -993,6 +999,48 @@ describe("cold transcript storage workers", () => {
       expect(getOpenClawAgentDatabaseIfOpen(fixture.options)).toBeUndefined();
     },
   );
+
+  it("delivers a child status once to its cold requester", async () => {
+    const fixture = await createFixture();
+    const scope = { ...fixture.scope, sessionId: currentId };
+    const selections: unknown[] = [];
+    const deliver = (
+      target: typeof scope & { expectedLifecycleRevision?: string },
+      content = "Child finished",
+    ) =>
+      appendSessionTranscriptReport(target, {
+        kind: "custom",
+        customTypes: ["child-status"],
+        selectReport: (latest) => {
+          selections.push(latest?.content);
+          return latest?.content === content
+            ? undefined
+            : { customType: "child-status", content, display: false };
+        },
+      });
+    await expect(deliver(scope, "Child started")).resolves.toMatchObject({ ok: true });
+    const before = transcriptRows(fixture, currentId);
+    setTranscriptActivity(fixture.options, currentId);
+    await expectCounts(maintain(fixture), 2);
+    await expect(
+      deliver({ ...scope, expectedLifecycleRevision: "retired" }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "session-rebound" },
+    });
+    expect(readSessionColdTranscript(fixture.database(), currentId)).toBeDefined();
+    await expect(deliver(scope)).resolves.toMatchObject({ ok: true });
+    await expect(deliver(scope)).resolves.toMatchObject({ ok: true });
+    expect(selections).toEqual([undefined, "Child started", "Child finished"]);
+
+    const after = transcriptRows(fixture, currentId);
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after).toHaveLength(before.length + 1);
+    expect((await loadTranscriptEvents(scope)).at(-1)).toMatchObject({
+      type: "custom_message",
+      content: "Child finished",
+    });
+  });
 
   it("archives an inactive current transcript and restores its original bytes before appending", async () => {
     const fixture = await createFixture();

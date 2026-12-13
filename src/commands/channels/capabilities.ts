@@ -23,9 +23,12 @@ import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targ
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { parseTimeoutMsWithFallback } from "../../cli/parse-timeout.js";
+import { getCliPluginInvocationResources } from "../../cli/runtime-cleanup-scope.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../../config/config.js";
 import { danger } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { runCliPluginInspection } from "../../plugins/plugin-instance-invocation.js";
+import { getPluginValueInstance } from "../../plugins/plugin-instance-scope.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../../utils/absolute-deadline.js";
 import { resolveInstallableChannelPlugin } from "../channel-setup/channel-plugin-resolution.js";
@@ -41,15 +44,27 @@ const CHANNEL_CAPABILITIES_TIMEOUT_MAX_MS = 30_000;
 // These CLI waits need a referenced deadline so stalled plugins still produce a report.
 async function runChannelCapabilitiesCheck<T>(params: {
   timeoutMs: number;
+  callback: object;
   run: () => T | Promise<T>;
   failure: (error: unknown, timedOut: boolean) => T;
 }): Promise<T> {
   try {
-    const result = await awaitWithinDeadline(
-      async () => params.run(),
-      performance.now() + params.timeoutMs,
-      () => performance.now(),
-    );
+    const deadline = performance.now() + params.timeoutMs;
+    // Only the terminal CLI applies inspection custody. Gateway/programmatic
+    // callers keep their original policy for joining live plugin calls.
+    const instance = getCliPluginInvocationResources() && getPluginValueInstance(params.callback);
+    const run = async (expire?: () => void) => {
+      const result = await awaitWithinDeadline(
+        async () => params.run(),
+        deadline,
+        () => performance.now(),
+      );
+      if (result === ABSOLUTE_DEADLINE_EXPIRED) {
+        expire?.();
+      }
+      return result;
+    };
+    const result = await (instance ? runCliPluginInspection(instance, run) : run());
     return result === ABSOLUTE_DEADLINE_EXPIRED ? params.failure(undefined, true) : result;
   } catch (error) {
     return params.failure(error, false);
@@ -240,15 +255,18 @@ export async function channelsCapabilitiesCommand(
         ? plugin.config.isEnabled(resolvedAccount, cfg)
         : (resolvedAccount as { enabled?: boolean }).enabled !== false;
       let probe: unknown;
-      if (configured && enabled && plugin.status?.probeAccount) {
+      const status = configured && enabled ? plugin.status : undefined;
+      const probeAccount = status?.probeAccount;
+      if (probeAccount) {
         probe = await runChannelCapabilitiesCheck({
           timeoutMs,
+          callback: probeAccount,
           failure: (error, timedOut) =>
             timedOut
               ? { ok: false, timedOut: true, error: `check timed out after ${timeoutMs}ms` }
               : { ok: false, error: formatErrorMessage(error) },
           run: () =>
-            plugin.status?.probeAccount?.({
+            probeAccount.call(status, {
               account: resolvedAccount,
               timeoutMs,
               cfg,
@@ -256,31 +274,32 @@ export async function channelsCapabilitiesCommand(
         });
       }
 
-      const diagnostics =
-        configured && enabled && plugin.status?.buildCapabilitiesDiagnostics
-          ? await runChannelCapabilitiesCheck<ChannelCapabilitiesDiagnostics | undefined>({
-              timeoutMs,
-              failure: (error, timedOut) => ({
-                lines: [
-                  {
-                    text: timedOut
-                      ? `Diagnostics: timed out after ${timeoutMs}ms`
-                      : `Diagnostics: failed (${formatErrorMessage(error)})`,
-                    tone: "error",
-                  },
-                ],
-                ...(timedOut ? { details: { timedOut: true } } : {}),
+      const buildDiagnostics = status?.buildCapabilitiesDiagnostics;
+      const diagnostics = buildDiagnostics
+        ? await runChannelCapabilitiesCheck<ChannelCapabilitiesDiagnostics | undefined>({
+            timeoutMs,
+            callback: buildDiagnostics,
+            failure: (error, timedOut) => ({
+              lines: [
+                {
+                  text: timedOut
+                    ? `Diagnostics: timed out after ${timeoutMs}ms`
+                    : `Diagnostics: failed (${formatErrorMessage(error)})`,
+                  tone: "error",
+                },
+              ],
+              ...(timedOut ? { details: { timedOut: true } } : {}),
+            }),
+            run: () =>
+              buildDiagnostics.call(status, {
+                account: resolvedAccount,
+                timeoutMs,
+                cfg,
+                probe,
+                target,
               }),
-              run: () =>
-                plugin.status?.buildCapabilitiesDiagnostics?.({
-                  account: resolvedAccount,
-                  timeoutMs,
-                  cfg,
-                  probe,
-                  target,
-                }),
-            })
-          : undefined;
+          })
+        : undefined;
       const discoveredActions = (
         await resolveMessageActionDiscoveryForPluginAsync({
           pluginId: plugin.id,

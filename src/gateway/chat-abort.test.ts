@@ -10,9 +10,12 @@ import {
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
+import { SourceOwnerChangedError } from "../agents/subagents/announce/subagent-announce-delivery-retry.js";
 import { emitAgentEvent, onAgentEvent, onAgentRuntimeEvent } from "../infra/agent-events.js";
 import {
   clearAgentRunContext,
@@ -47,6 +50,18 @@ import {
 } from "./chat-abort.js";
 import type { ChatCanvasBlock } from "./chat-display-projection.canvas.js";
 import { createChatRunState } from "./server-chat-state.js";
+
+const logMocks = vi.hoisted(() => ({ info: vi.fn() }));
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "gateway/chat-abort" ? { ...logger, info: logMocks.info } : logger;
+    },
+  };
+});
 
 type CreatedChatAbortOps = ChatAbortOps & {
   broadcast: ReturnType<typeof vi.fn>;
@@ -184,7 +199,6 @@ function firstBroadcastPayload(ops: { broadcast: ReturnType<typeof vi.fn> }): un
 function expectRunAborted(params: {
   result: ReturnType<typeof abortChatRunById>;
   entry: RpcSourceRef;
-  ops: ChatAbortOps;
   runId: string;
 }): void {
   expect(params.result).toEqual({ aborted: true });
@@ -203,7 +217,7 @@ it.each([
   "captures the live local wait before abort listeners clear it: %j",
   async ({ waiting, claimed }) => {
     const raw = await createActiveEntry("main", {}, {}, claimed);
-    const { runId, sessionKey, entry, ops } = await createAbortRunFixture({ entry: raw });
+    const { runId, entry, ops } = await createAbortRunFixture({ entry: raw });
     if (claimed) {
       expectDefined(entry.input.claim?.operation, "operation").attachBackend({
         kind: "embedded",
@@ -218,9 +232,9 @@ it.each([
       clearAgentRunContext(runId);
     });
     try {
-      const result = abortChatRunById(ops, { runId, sessionKey });
+      const result = abortChatRunById(ops, { diagnosticReason: "rpc", runId });
       if (claimed) {
-        expectRunAborted({ result, entry, ops, runId });
+        expectRunAborted({ result, entry, runId });
       } else {
         expect(result).toEqual({ aborted: true });
         expect(entry.input.abortSignal.aborted).toBe(true);
@@ -377,18 +391,117 @@ describe("registerChatAbortController", () => {
   });
 });
 
+// Every cancel names its source in one log line; the stored stop reason stays as before.
+describe("chat run cancel cause", () => {
+  const register = (runId: string, sessionKey = "main") => {
+    rpcSourceTesting.clear();
+    const registration = registerChatAbortController({
+      target: captureSessionTarget({
+        storeScope: "/synthetic/cancel-cause",
+        sessionKey,
+        incarnation: "sess-cause",
+      }),
+      runId,
+      sessionKey,
+      sessionId: "sess-cause",
+      timeoutMs: 60_000,
+    });
+    if (!registration.entry) {
+      throw new Error("Expected reserved source");
+    }
+    return { registration, entry: registration.entry };
+  };
+
+  it.each([
+    {
+      name: "subagent kill",
+      reason: createAgentRunDirectAbortError("subagent-kill"),
+      cause: "subagent-kill",
+      stopReason: "rpc",
+    },
+    {
+      name: "person Stop",
+      reason: createAgentRunDirectAbortError("user-stop"),
+      cause: "user-stop",
+      stopReason: "rpc",
+    },
+    {
+      name: "announce deadline",
+      reason: Object.assign(new Error("subagent announce delivery expired"), {
+        abortCause: "announce-expired",
+      }),
+      cause: "announce-expired",
+      stopReason: "aborted",
+    },
+    {
+      name: "restart",
+      reason: createAgentRunRestartAbortError(),
+      cause: "restart",
+      stopReason: "restart",
+    },
+    {
+      name: "subagent source change",
+      reason: new SourceOwnerChangedError(),
+      cause: "source-changed",
+      stopReason: "aborted",
+    },
+    { name: "an outside signal", reason: undefined, cause: "external_signal", stopReason: "rpc" },
+  ])("logs the $name cause once", ({ reason, cause, stopReason }) => {
+    logMocks.info.mockClear();
+    const { registration, entry } = register(`run-${cause}`);
+    registration.controller.abort(reason);
+    expect(entry.input.abortSignal.aborted).toBe(true);
+    expect(logMocks.info.mock.calls).toEqual([
+      [`chat run cancelled cause=${cause} sessionKey=main runId=run-${cause}`],
+    ]);
+    expect(entry.adapter.abortStopReason).toBe(stopReason);
+    registration.cleanup();
+  });
+
+  it("logs the cause an owner names through abortChatRunById", () => {
+    logMocks.info.mockClear();
+    const { registration, entry } = register("run-reset");
+    const ops = createOps({ runId: "run-reset", entry });
+    expect(
+      abortChatRunById(ops, {
+        runId: "run-reset",
+        stopReason: "rpc",
+        diagnosticReason: "reset",
+        expectedEntry: entry,
+      }).aborted,
+    ).toBe(true);
+    expect(logMocks.info.mock.calls).toEqual([
+      ["chat run cancelled cause=reset sessionKey=main runId=run-reset"],
+    ]);
+    expect(entry.adapter.abortStopReason).toBe("rpc");
+    registration.cleanup();
+  });
+
+  it("writes no cancel line for an Incognito session", () => {
+    logMocks.info.mockClear();
+    const { registration, entry } = register(
+      "run-incognito",
+      "agent:main:dashboard:incognito-cancel",
+    );
+    registration.controller.abort(createAgentRunDirectAbortError("user-stop"));
+    expect(entry.input.abortSignal.aborted).toBe(true);
+    expect(logMocks.info).not.toHaveBeenCalled();
+    registration.cleanup();
+  });
+});
+
 describe("abortChatRunById", () => {
   it("notifies the run-bound approval owner only after an active run abort wins", async () => {
-    const { runId, sessionKey, ops } = await createAbortRunFixture({});
+    const { runId, ops } = await createAbortRunFixture({});
     const onRunAborted = vi.fn();
     ops.onRunAborted = onRunAborted;
 
-    expect(abortChatRunById(ops, { runId: "other-run", sessionKey })).toEqual({
+    expect(abortChatRunById(ops, { diagnosticReason: "rpc", runId: "other-run" })).toEqual({
       aborted: false,
     });
     expect(onRunAborted).not.toHaveBeenCalled();
 
-    expect(abortChatRunById(ops, { runId, sessionKey, stopReason: "user" })).toEqual({
+    expect(abortChatRunById(ops, { diagnosticReason: "rpc", runId, stopReason: "user" })).toEqual({
       aborted: true,
     });
     expect(onRunAborted).toHaveBeenCalledOnce();
@@ -422,9 +535,13 @@ describe("abortChatRunById", () => {
       };
       try {
         if (outcome === "authority-revoked") {
-          expect(() => abortChatRunById(ops, { runId, sessionKey, cancel })).toThrow(failure);
+          expect(() => abortChatRunById(ops, { diagnosticReason: "rpc", runId, cancel })).toThrow(
+            failure,
+          );
         } else {
-          expect(abortChatRunById(ops, { runId, sessionKey, cancel })).toEqual({ aborted: false });
+          expect(abortChatRunById(ops, { diagnosticReason: "rpc", runId, cancel })).toEqual({
+            aborted: false,
+          });
         }
         expect(entry.input.abortSignal.aborted).toBe(false);
         expect(terminal).not.toHaveBeenCalled();
@@ -444,7 +561,7 @@ describe("abortChatRunById", () => {
   );
 
   it("retains terminal persistence ownership observed during abort", async () => {
-    const { runId, sessionKey, entry, ops } = await createAbortRunFixture({});
+    const { runId, entry, ops } = await createAbortRunFixture({});
     let terminalEvents = 0;
     const unsubscribe = onAgentEvent((event) => {
       if (event.runId === runId && event.stream === "lifecycle" && event.data.phase === "end") {
@@ -455,7 +572,7 @@ describe("abortChatRunById", () => {
     });
 
     try {
-      const result = abortChatRunById(ops, { runId, sessionKey, stopReason: "user" });
+      const result = abortChatRunById(ops, { diagnosticReason: "rpc", runId, stopReason: "user" });
 
       expect(result).toEqual({ aborted: true });
       expect(entry.input.abortSignal.aborted).toBe(true);
@@ -467,9 +584,11 @@ describe("abortChatRunById", () => {
       entry.input.claim?.operation?.complete();
       expect(getRpcSourceProjectSessionActive(entry)).toBe(false);
 
-      expect(abortChatRunById(ops, { runId, sessionKey, stopReason: "user" })).toEqual({
-        aborted: false,
-      });
+      expect(abortChatRunById(ops, { diagnosticReason: "rpc", runId, stopReason: "user" })).toEqual(
+        {
+          aborted: false,
+        },
+      );
       expect(terminalEvents).toBe(1);
       expect(ops.broadcast).toHaveBeenCalledOnce();
       expect(ops.removeChatRun).toHaveBeenCalledOnce();
@@ -493,7 +612,7 @@ describe("abortChatRunById", () => {
     });
 
     try {
-      expect(abortChatRunById(ops, { runId, sessionKey, stopReason: "rpc" })).toEqual({
+      expect(abortChatRunById(ops, { diagnosticReason: "rpc", runId, stopReason: "rpc" })).toEqual({
         aborted: true,
       });
       expect(events).toEqual([{ sessionId }]);
@@ -513,9 +632,9 @@ describe("abortChatRunById", () => {
     ops.agentRunSeq.set("client-run-1", 4);
     ops.removeChatRun.mockReturnValue({ sessionKey, clientRunId: "client-run-1" });
 
-    const result = abortChatRunById(ops, { runId, sessionKey, stopReason: "user" });
+    const result = abortChatRunById(ops, { diagnosticReason: "rpc", runId, stopReason: "user" });
 
-    expectRunAborted({ result, entry, ops, runId });
+    expectRunAborted({ result, entry, runId });
     expect(ops.chatRunState.runs.get(runId)?.buffer).toBeUndefined();
     expect(ops.chatRunState.runs.get(runId)?.deltaSentAt).toBeUndefined();
     expect(ops.chatRunState.runs.get(runId)?.assistantScope).toBeUndefined();
@@ -543,9 +662,9 @@ describe("abortChatRunById", () => {
   });
 
   it("omits aborted message when buffered text is empty", async () => {
-    const { runId, sessionKey, ops } = await createAbortRunFixture({ buffer: "   " });
+    const { runId, ops } = await createAbortRunFixture({ buffer: "   " });
 
-    const result = abortChatRunById(ops, { runId, sessionKey });
+    const result = abortChatRunById(ops, { diagnosticReason: "rpc", runId });
 
     expect(result).toEqual({ aborted: true });
     const payload = firstBroadcastPayload(ops) as Record<string, unknown>;
@@ -560,7 +679,7 @@ describe("abortChatRunById", () => {
     });
     const ops = createOps({ runId, entry });
 
-    abortChatRunById(ops, { runId, sessionKey, stopReason: "user" });
+    abortChatRunById(ops, { diagnosticReason: "rpc", runId, stopReason: "user" });
 
     expect(firstBroadcastPayload(ops)).toMatchObject({
       runId,
@@ -572,12 +691,12 @@ describe("abortChatRunById", () => {
   it("preserves finalizing runs when the owning reply operation rejects aborts", async () => {
     const finalizingEntry = await createActiveEntry("main");
     finalizingEntry.input.claim?.operation?.freezeAbort();
-    const { runId, sessionKey, entry, ops } = await createAbortRunFixture({
+    const { runId, entry, ops } = await createAbortRunFixture({
       buffer: "completed reply",
       entry: finalizingEntry,
     });
 
-    const result = abortChatRunById(ops, { runId, sessionKey, stopReason: "user" });
+    const result = abortChatRunById(ops, { diagnosticReason: "rpc", runId, stopReason: "user" });
 
     expect(result).toEqual({ aborted: false });
     expect(entry.input.abortSignal.aborted).toBe(false);
@@ -598,9 +717,13 @@ describe("abortChatRunById", () => {
       buffer: "hidden partial",
     });
 
-    const result = abortChatRunById(ops, { runId, sessionKey, stopReason: "timeout" });
+    const result = abortChatRunById(ops, {
+      diagnosticReason: "timeout",
+      runId,
+      stopReason: "timeout",
+    });
 
-    expectRunAborted({ result, entry, ops, runId });
+    expectRunAborted({ result, entry, runId });
     expect(ops.broadcast).not.toHaveBeenCalled();
     expect(ops.nodeSendToSession).not.toHaveBeenCalled();
   });
@@ -623,7 +746,7 @@ describe("abortChatRunById", () => {
       const ops = createOps({ runId: testCase.runId, entry: await testCase.createEntry() });
       ops.getRuntimeConfig = () => ({ agents: { entries: { main: {} } } });
 
-      const result = testCase.abort(ops, { runId: testCase.runId, sessionKey: "global" });
+      const result = testCase.abort(ops, { diagnosticReason: "rpc", runId: testCase.runId });
 
       expect(result).toEqual({ aborted: true });
       const payload = firstBroadcastPayload(ops) as ChatEvent;
@@ -643,9 +766,13 @@ describe("abortChatRunById", () => {
   ] as const)(
     "tags $stopReason abort signals with $kind cancellation evidence",
     async ({ stopReason, kind }) => {
-      const { runId, sessionKey, entry, ops } = await createAbortRunFixture({});
+      const { runId, entry, ops } = await createAbortRunFixture({});
 
-      const result = abortChatRunById(ops, { runId, sessionKey, stopReason });
+      const result = abortChatRunById(ops, {
+        diagnosticReason: stopReason ?? "rpc",
+        runId,
+        stopReason,
+      });
 
       expect(result).toEqual({ aborted: true });
       expect(entry.adapter.abortStopReason).toBe(stopReason);
@@ -695,7 +822,7 @@ describe("abortChatRunById", () => {
         ops.chatRunState.clearRun(runId);
       });
 
-      const result = abortChatRunById(ops, { runId, sessionKey });
+      const result = abortChatRunById(ops, { diagnosticReason: "rpc", runId });
 
       expect(result).toEqual({ aborted: true });
       const payload = firstBroadcastPayload(ops) as ChatEvent;

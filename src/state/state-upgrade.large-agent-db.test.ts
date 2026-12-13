@@ -7,7 +7,16 @@ import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcri
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import { sha256File } from "../infra/crypto-digest.js";
-import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
+import { acquireGatewayLock, type GatewayLockHandle } from "../infra/gateway-lock.js";
+import {
+  readSqliteCleanCloseSeal,
+  writeSqliteCleanCloseSeal,
+} from "../infra/sqlite-clean-close-seal.js";
+import {
+  readSqliteDatabaseCleanCloseRefusal,
+  readSqliteDatabaseIntegrityVerification,
+  retireSqliteDatabaseAdmissionForPath,
+} from "../infra/sqlite-database-admission.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import {
@@ -18,7 +27,12 @@ import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.me
 import { detectSharedAuthStoreMigration } from "../infra/state-migrations.shared-auth-store.js";
 import { prepareLegacySessionSurfaces } from "../plugins/legacy-session-surfaces.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
+import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "./openclaw-agent-db.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
+import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -29,7 +43,11 @@ import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runti
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
 const dirs: string[] = [];
+const locks: Array<GatewayLockHandle | null> = [];
 afterEach(async () => {
+  for (const lock of locks.splice(0)) {
+    await lock?.release();
+  }
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   vi.restoreAllMocks();
@@ -157,80 +175,188 @@ describe("startup canonical ownership", () => {
     const originalAgent = snapshotLogical(agentPath);
     const stateIdentity = fs.statSync(statePath);
     const log = { info: vi.fn(), warn: vi.fn() };
-    const result = await upgradeStateDirectory({
-      env,
-      log,
-    });
-    await closeOpenClawAgentDatabasesAsync();
-    expect(readRegistry()).toEqual(registrations);
-    expect(result, JSON.stringify({ result, warnings: log.warn.mock.calls })).toEqual({
-      status: "upgraded",
-    });
-    expect(fs.statSync(agentPath)).toMatchObject({
-      dev: agentIdentity.dev,
-      ino: agentIdentity.ino,
-    });
-    // The first Doctor pass may refresh optimizer pages, not user data.
-    expect(snapshotLogical(agentPath)).toEqual(originalAgent);
-    expect(fs.statSync(statePath)).toMatchObject({
-      dev: stateIdentity.dev,
-      ino: stateIdentity.ino,
-    });
-    expect(fs.readdirSync(stateDir).some((name) => name.startsWith(".upgrade-"))).toBe(false);
-    expect(
-      fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".pre-")),
-    ).toEqual([]);
-    // The existing clean-close owner may publish its validated seal, not an upgrade copy.
-    expect(
-      readSqliteCleanCloseSeal(agentPath, fs.statSync(agentPath, { bigint: true })),
-    ).toBeDefined();
-    {
-      using state = new DatabaseSync(statePath, { readOnly: true });
-      expect(state.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
+    locks.push(lock);
+    await lock!.run(async () => {
+      const result = await upgradeStateDirectory({ env, log });
+      await closeOpenClawAgentDatabasesAsync();
+      expect(readRegistry()).toEqual(registrations);
+      expect(result, JSON.stringify({ result, warnings: log.warn.mock.calls })).toEqual({
+        status: "upgraded",
       });
-      const ownership = state
-        .prepare("SELECT value_json FROM config_machine_state WHERE state_key = 'auth.sharedStore'")
-        .get();
-      expect(JSON.parse(String(ownership?.value_json))).toEqual({ location: "state-db" });
-    }
-    const migratedState = snapshotLogical(statePath);
-    const agentBytes = await sha256File(agentPath);
-    const stateBytes = await sha256File(statePath);
-    const currentAgentIdentity = fs.statSync(agentPath);
-    const legacy = await detectSharedAuthStoreMigration({
-      stateDir,
-      env,
-      config: {},
-      doctorOnlyStateMigrations: true,
-      artifactPreservingReadOnly: true,
+      expect(fs.statSync(agentPath)).toMatchObject({
+        dev: agentIdentity.dev,
+        ino: agentIdentity.ino,
+      });
+      // The first Doctor pass may refresh optimizer pages, not user data.
+      expect(snapshotLogical(agentPath)).toEqual(originalAgent);
+      expect(fs.statSync(statePath)).toMatchObject({
+        dev: stateIdentity.dev,
+        ino: stateIdentity.ino,
+      });
+      expect(fs.readdirSync(stateDir).some((name) => name.startsWith(".upgrade-"))).toBe(false);
+      expect(
+        fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".pre-")),
+      ).toEqual([]);
+      // The existing clean-close owner may publish its validated seal, not an upgrade copy.
+      expect(
+        readSqliteCleanCloseSeal(agentPath, fs.statSync(agentPath, { bigint: true })),
+      ).toBeDefined();
+      {
+        using state = new DatabaseSync(statePath, { readOnly: true });
+        expect(state.prepare("PRAGMA user_version").get()).toEqual({
+          user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+        });
+        const ownership = state
+          .prepare(
+            "SELECT value_json FROM config_machine_state WHERE state_key = 'auth.sharedStore'",
+          )
+          .get();
+        expect(JSON.parse(String(ownership?.value_json))).toEqual({ location: "state-db" });
+      }
+      const migratedState = snapshotLogical(statePath);
+      const agentBytes = await sha256File(agentPath);
+      const stateBytes = await sha256File(statePath);
+      const currentAgentIdentity = fs.statSync(agentPath);
+      const legacy = await detectSharedAuthStoreMigration({
+        stateDir,
+        env,
+        config: {},
+        doctorOnlyStateMigrations: true,
+        artifactPreservingReadOnly: true,
+      });
+      expect(legacy.hasLegacy).toBe(false);
+      const pending = await detectLegacyStateMigrations({
+        cfg: {},
+        env,
+        doctorOnlyStateMigrations: true,
+        artifactPreservingReadOnly: true,
+        legacySessionSurfaces: await prepareLegacySessionSurfaces({ config: {}, env }),
+      });
+      expect(pending.preview).toEqual([]);
+      const exec = vi.spyOn(DatabaseSync.prototype, "exec");
+      await expect(upgradeStateDirectory({ env, log })).resolves.toEqual({
+        status: "current",
+      });
+      await closeOpenClawAgentDatabasesAsync();
+      expect(exec).not.toHaveBeenCalledWith(expect.stringMatching(/\bANALYZE\b/i));
+      expect(await sha256File(agentPath)).toBe(agentBytes);
+      expect(await sha256File(statePath)).toBe(stateBytes);
+      expect(fs.statSync(agentPath)).toMatchObject({
+        dev: currentAgentIdentity.dev,
+        ino: currentAgentIdentity.ino,
+        size: currentAgentIdentity.size,
+      });
+      expect(fs.statSync(statePath)).toMatchObject({
+        dev: stateIdentity.dev,
+        ino: stateIdentity.ino,
+      });
+      expect(snapshotLogical(agentPath)).toEqual(originalAgent);
+      expect(snapshotLogical(statePath)).toEqual(migratedState);
+      expect(readRegistry()).toEqual(registrations);
     });
-    expect(legacy.hasLegacy).toBe(false);
-    const pending = await detectLegacyStateMigrations({
-      cfg: {},
-      env,
-      doctorOnlyStateMigrations: true,
-      artifactPreservingReadOnly: true,
-      legacySessionSurfaces: await prepareLegacySessionSurfaces({ config: {}, env }),
-    });
-    expect(pending.preview).toEqual([]);
-    const exec = vi.spyOn(DatabaseSync.prototype, "exec");
-    await expect(upgradeStateDirectory({ env, log })).resolves.toEqual({ status: "current" });
-    await closeOpenClawAgentDatabasesAsync();
-    expect(exec).not.toHaveBeenCalledWith(expect.stringMatching(/\bANALYZE\b/i));
-    expect(await sha256File(agentPath)).toBe(agentBytes);
-    expect(await sha256File(statePath)).toBe(stateBytes);
-    expect(fs.statSync(agentPath)).toMatchObject({
-      dev: currentAgentIdentity.dev,
-      ino: currentAgentIdentity.ino,
-      size: currentAgentIdentity.size,
-    });
-    expect(fs.statSync(statePath)).toMatchObject({
-      dev: stateIdentity.dev,
-      ino: stateIdentity.ino,
-    });
-    expect(snapshotLogical(agentPath)).toEqual(originalAgent);
-    expect(snapshotLogical(statePath)).toEqual(migratedState);
-    expect(readRegistry()).toEqual(registrations);
   });
+
+  it.each(["sealed", "unsealed", "policy-changed", "wal", "expired"] as const)(
+    "carries only a sealed source's full verification across an in-place agent version step (%s)",
+    async (source) => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-upgrade-seal-"));
+      dirs.push(stateDir);
+      const env = {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+      };
+      fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, "{}");
+      const options = { agentId: "main", env };
+      const agentPath = openOpenClawAgentDatabase(options).path;
+      closeOpenClawAgentDatabasesForTest();
+      const seal = readSqliteCleanCloseSeal(agentPath, fs.statSync(agentPath, { bigint: true }))!;
+      await closeOpenClawStateDatabaseAsync();
+      retireSqliteDatabaseAdmissionForPath(agentPath);
+      {
+        // Model the prior release's file: one version behind, closed with its own seal.
+        using agent = new DatabaseSync(agentPath);
+        agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
+          UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
+          PRAGMA wal_checkpoint(TRUNCATE);`);
+      }
+      if (source !== "unsealed") {
+        const current = sqliteDatabaseSealSchemaFor("agent")!.identity;
+        // A changed integrity policy means the prior full check no longer counts.
+        const identity = {
+          ...current,
+          schema: "prior",
+          policy: source === "policy-changed" ? current.policy + 1 : current.policy,
+        };
+        const prior = OPENCLAW_AGENT_SCHEMA_VERSION - 1;
+        const verifiedAt =
+          source === "expired" ? Date.now() - 8 * 24 * 60 * 60 * 1_000 : seal.verifiedAt;
+        writeSqliteCleanCloseSeal(agentPath, "prior", fs.statSync(agentPath, { bigint: true }), {
+          verifiedAt,
+          facts: String(seal.facts)
+            .replace(/"userVersion":\d+/u, `"userVersion":${prior}`)
+            .replace(
+              `["sqlite.full-verification",false,${seal.verifiedAt}]`,
+              `["sqlite.full-verification",false,${verifiedAt}]`,
+            ),
+          identity,
+        });
+        if (source === "wal") {
+          // Frames the seal does not cover: the prior process did not checkpoint cleanly.
+          fs.writeFileSync(`${agentPath}-wal`, "uncheckpointed");
+        }
+      } else {
+        // No seal: the prior process did not close cleanly.
+        fs.unlinkSync(`${agentPath}.seal`);
+      }
+      const log = { info: vi.fn(), warn: vi.fn() };
+      const lock = await acquireGatewayLock({
+        env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        await expect(lock!.run(() => upgradeStateDirectory({ env, log }))).resolves.toEqual({
+          status: "upgraded",
+        });
+      } finally {
+        await lock?.release();
+      }
+      const expected = source === "sealed" ? { verifiedAt: seal.verifiedAt } : undefined;
+      // Startup's background verifier runs only without this receipt.
+      openOpenClawAgentDatabase(options);
+      expect(readSqliteDatabaseIntegrityVerification(agentPath)).toEqual(expected);
+      closeOpenClawAgentDatabasesForTest();
+      if (source === "sealed") {
+        // The new seal keeps the original time and the existing stored shape.
+        const payload = JSON.parse(
+          JSON.parse(fs.readFileSync(`${agentPath}.seal`, "utf8")).payload,
+        );
+        expect(Object.keys(payload)).toEqual([
+          "version",
+          "schemaIdentity",
+          "dev",
+          "ino",
+          "birthtime",
+          "size",
+          "mtimeNs",
+          "verifiedAt",
+          "facts",
+          "identity",
+        ]);
+        expect(payload.identity).toEqual(sqliteDatabaseSealSchemaFor("agent")!.identity);
+        expect(payload.verifiedAt).toBe(seal.verifiedAt);
+      }
+      retireSqliteDatabaseAdmissionForPath(agentPath);
+      // The next process reuses the clean-close seal only when the source had one.
+      const restarted = openOpenClawAgentDatabase(options);
+      expect(readSqliteDatabaseIntegrityVerification(agentPath)).toEqual(expected);
+      const refusal = readSqliteDatabaseCleanCloseRefusal(restarted.db);
+      if (source === "sealed") {
+        expect(refusal).toBeUndefined();
+      } else {
+        expect(refusal).toBeDefined();
+      }
+    },
+  );
 });

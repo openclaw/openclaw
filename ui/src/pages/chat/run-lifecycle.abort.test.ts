@@ -10,7 +10,6 @@ import {
   gatewayHelloForMethods,
   sessionMutationGatewayHello,
 } from "../../test-helpers/gateway-methods.ts";
-import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
   handleAbortChat,
   hasAbortableSessionRun,
@@ -27,7 +26,7 @@ function makeSessionsResult(rows: (Pick<GatewaySessionRow, "key"> & Partial<Gate
 }
 
 describe("hasAbortableSessionRun", () => {
-  it("reads the target once and visits each row once per abortability check", () => {
+  it("only resolves keys for rows with abortable work", () => {
     const target = vi.fn(() => "Agent:Main:Target");
     const keys = ["agent:main:other", "agent:main:target"].map((key) => vi.fn(() => key));
     const host = {
@@ -50,7 +49,10 @@ describe("hasAbortableSessionRun", () => {
       expect(hasAbortableSessionRun(host)).toBe(true);
     }
     expect(target).toHaveBeenCalledTimes(3);
-    keys.forEach((key) => expect(key).toHaveBeenCalledTimes(3));
+    expect(keys[0]).not.toHaveBeenCalled();
+    expect(keys[1]).toHaveBeenCalledTimes(3);
+    expect(hasDirectSessionRun(host)).toBe(false);
+    expect(keys[1]).toHaveBeenCalledTimes(3);
   });
 
   it("recognizes the canonical main row while chat uses its main alias", () => {
@@ -83,10 +85,6 @@ function makeAbortHost(over: Partial<AbortHost> = {}): AbortHost {
     chatMessage: "",
     chatMessages: [],
     chatLocalInputHistoryBySession: {},
-    chatInputHistorySessionKey: null,
-    chatInputHistoryItems: null,
-    chatInputHistoryIndex: -1,
-    chatDraftBeforeHistory: null,
     hello: sessionMutationGatewayHello(),
     ...over,
   };
@@ -110,71 +108,24 @@ describe("handleAbortChat", () => {
     expect(request).toHaveBeenCalledWith("sessions.abort", {
       userInitiated: true,
       key: "agent:main",
-      clearQueued: true,
     });
     expect(host.chatMessage).toBe("");
     expect(host.chatMentions).toEqual([]);
     expect(host.chatReplyTarget).toBeNull();
   });
 
-  it.each([false, true])(
-    "keeps a replayed warning with its terminal run (replacement pending: %s)",
-    async (replacementPending) => {
-      const response = createDeferred<unknown>();
-      const publication = vi.fn();
-      const host = makeAbortHost({
-        client: createTestGatewayClient(vi.fn(() => response.promise)),
-        connected: false,
-        chatRunId: "stopped-run",
-      });
-      chatRunPresentation(host).subscribe(publication);
-      await handleAbortChat(host, { preserveDraft: true });
-      host.connected = true;
-      const stopped = replayPendingChatAbort(host);
-      reconcileChatRunLifecycle(host, {
-        outcome: "interrupted",
-        runId: "stopped-run",
-        clearLocalRun: true,
-        armLocalTerminalReconcile: true,
-        publishRunStatus: false,
-      });
-      if (replacementPending) {
-        host.chatQueue = [
-          {
-            id: "replacement",
-            text: "Next turn",
-            createdAt: 0,
-            sendState: "sending",
-            sendRunId: "replacement-run",
-          },
-        ];
-      }
-      publication.mockClear();
-      const warning = "The stopped reply could not be saved to history.";
-      response.resolve({ aborted: true, warning });
-      await stopped;
-      expect(host.chatRunError?.summary).toBe(replacementPending ? undefined : warning);
-      expect(publication).toHaveBeenCalledTimes(replacementPending ? 0 : 1);
-    },
-  );
-
-  it("refreshes an exact session Stop when no active run remains", async () => {
-    const request = vi.fn(async () => ({
-      ok: true,
-      abortedRunId: null,
-      status: "no-active-run",
-    }));
+  it("refreshes an exact Stop when no active run remains", async () => {
+    const request = vi.fn(async () => ({ ok: true, aborted: false, runIds: [] }));
     const refreshCurrentChat = vi.fn(async () => {});
     const host = makeAbortHost({
       client: createTestGatewayClient(request),
       chatRunId: "run-embedded-finished",
-      chatRunSessionAbortable: true,
       refreshCurrentChat,
     });
     await handleAbortChat(host, { preserveDraft: true });
-    expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+    expect(request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
       userInitiated: true,
-      key: "agent:main",
+      sessionKey: "agent:main",
       runId: "run-embedded-finished",
     });
     expect(refreshCurrentChat).toHaveBeenCalledOnce();

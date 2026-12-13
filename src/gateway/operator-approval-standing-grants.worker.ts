@@ -6,7 +6,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
-import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import { importLegacyCronMemberSources } from "../cron/store/member-source-role-import.js";
 import {
@@ -24,7 +23,6 @@ import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-con
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
-import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { ensureStatePostgresFragment } from "../state/openclaw-state-db-engine.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
@@ -94,53 +92,6 @@ function ensureStandingGrantSchema(db: EngineConnection): void {
 
 function decodeDefinitionGeneration(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : null;
-}
-
-/** Preserve derivative references when offline Doctor only narrows a legacy job to an account. */
-export function migrateCronInferenceStandingGrantReferences(
-  db: EngineConnection,
-  previous: CronStoredJob,
-  next: CronStoredJob,
-  generation: number,
-  verifiedPreviousAuthorizationId?: string,
-): void {
-  const maintenance = getOpenClawDatabaseMaintenanceScope();
-  if (!maintenance?.ownsSchemaMaintenance) {
-    throw new Error(
-      "Cron inference grant reference migration requires offline Doctor maintenance.",
-    );
-  }
-  maintenance.assertAdmission();
-  const { inferenceBinding, ...unchanged } = next;
-  const source = previous.operatorSource;
-  if (
-    source?.executionRevision === resolveCronOperatorExecutionRevision(previous) &&
-    isDeepStrictEqual(next.operatorSource, {
-      ...source,
-      executionRevision: resolveCronOperatorExecutionRevision(next),
-    })
-  ) {
-    // Doctor may update only the derivative revision, never the captured authority.
-    unchanged.operatorSource = source;
-  }
-  if (
-    !inferenceBinding ||
-    !isDeepStrictEqual(
-      previous,
-      verifiedPreviousAuthorizationId === undefined
-        ? unchanged
-        : {
-            ...unchanged,
-            inferenceBinding: {
-              ...inferenceBinding,
-              authorizationId: verifiedPreviousAuthorizationId,
-            },
-          },
-    )
-  ) {
-    throw new Error("Cron inference migration must preserve the entire approved job definition.");
-  }
-  migrateCronStandingGrantReferences(db, previous, next, generation);
 }
 
 /** A live import may change only the already captured member's explicit role representation. */

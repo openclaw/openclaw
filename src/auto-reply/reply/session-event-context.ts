@@ -1,5 +1,7 @@
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readCronOperatorSnapshot } from "../../cron/operator-source-snapshot.js";
@@ -36,7 +38,7 @@ import {
   readSessionEventTargetCommandOwner,
   readSessionEventTargetEnvironment,
   readSessionEventTargetOperatorAuthority,
-  readSessionEventTargetOwnerContinuation,
+  readSessionEventTargetRuntimePolicySessionKey,
   readSessionEventTargetScheduledRequester,
   resolveSessionEventKey,
 } from "./session-event-target.js";
@@ -182,7 +184,9 @@ export function claimSessionEventOccurrenceInput(params: {
         ),
         // Refuse matching keyed plugin and tool-handoff retries; unkeyed and host occurrences stay distinct.
         {
+          occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
           allowDuplicate:
+            (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
             (options.source !== "plugin" && options.source !== "tool_handoff") ||
             !options.contextKey?.trim(),
         },
@@ -230,13 +234,19 @@ export function buildSessionEventContext(params: {
   text: string;
   options: Pick<
     SessionEventOptions,
-    "source" | "sourceTurnId" | "sourceRunId" | "completedToolCall" | "scheduledAutomation"
+    | "source"
+    | "sourceTurnId"
+    | "sourceRunId"
+    | "completedToolCall"
+    | "scheduledAutomation"
+    | "memoryImport"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
   deliveryContext?: DeliveryContext;
   target: SessionEventTarget;
   assertCurrent: SessionSourceAssertion;
+  automationCreator?: SessionCreatedActor;
 }): MsgContext {
   const { agentId, sessionKey, text, options, occurrenceId, deliveryContext, target } = params;
   const automation = options.scheduledAutomation;
@@ -249,9 +259,14 @@ export function buildSessionEventContext(params: {
   const ctx: MsgContext = {
     AgentId: agentId,
     SessionKey: sessionKey,
+    RuntimePolicySessionKey: readSessionEventTargetRuntimePolicySessionKey(target),
     Body: text,
     BodyForAgent: text,
     InternalTurnSource: "event",
+    GatewayRunToolBindings:
+      options.source === "restart" && options.memoryImport
+        ? { knowledge_scribe: options.memoryImport }
+        : scheduledKnowledgeScribeBindings(automation?.job),
     BodyForCommands: "",
     CommandBody: "",
     RawBody: "",
@@ -284,16 +299,22 @@ export function buildSessionEventContext(params: {
       ? `${occurrenceId}:readmission-${params.readmissionAttempt}`
       : occurrenceId,
   };
-  if (automation && !target.sessionId) {
-    // The ordinary session writer owns creation; preserve the job's captured facts.
+  const creatorSandbox =
+    automation &&
+    resolveCreatorSandbox(params.cfg, {
+      actor: "automationCreator" in params ? params.automationCreator : automation.job.createdActor,
+      openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
+    });
+  // The ordinary session writer owns creation and the job's captured facts. An existing target
+  // still receives the owner's required sandbox, which session admission compares with its row.
+  if (automation && (!target.sessionId || creatorSandbox)) {
     ctx.SessionCreation = {
       via: "cron",
       actor: automation.job.createdActor ?? { type: "system" },
-      sandbox: resolveCreatorSandbox(params.cfg, {
-        actor: automation.job.createdActor,
-        openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
-      }),
-      skillLibrarySelections: automation.job.skillLibrarySelections,
+      sandbox: creatorSandbox,
+      ...(!target.sessionId
+        ? { skillLibrarySelections: automation.job.skillLibrarySelections }
+        : {}),
     };
   }
   const operatorAuthority = automation
@@ -316,12 +337,9 @@ export function buildSessionEventContext(params: {
           senderId: scheduled.requester.requester.senderId,
         }
       : undefined;
-  if (
-    operatorAuthority?.grant.owner &&
-    (automation || options.source === "restart" || readSessionEventTargetOwnerContinuation(target))
-  ) {
-    // Exec completion and tool handoff continue the originating turn's owner decision
-    // without authorizing the internal event text as a command.
+  if (operatorAuthority?.grant.owner) {
+    // The admitted grant is the turn's owner decision for every entry kind (restart, exec
+    // wake, tool handoff, scheduler turn); the internal event text stays unauthorized as a command.
     bindCommandOwnerAuthority(ctx, {
       operatorAuthority,
       isCurrent: () => {

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
+import type { DiscordReadAccountFor } from "../channels/scheduled-discord-read.js";
 import type { InternalChannelThreadingToolContext } from "../channels/threading-tool-context-internal.js";
 import {
   composeSessionSourceAssertion,
@@ -32,6 +33,7 @@ const CAPABILITY_COMPLETION_GRACE_MS = 60_000;
 /** Host-only scheduled grant; never serialized or passed to channel plugins. */
 type ScheduledMessageActionAuthority = {
   policy: ScheduledToolPolicyContext;
+  discordReadAccountFor?: DiscordReadAccountFor;
   assertCurrent: SessionSourceAssertion;
   assertSourceCurrent?: SessionSourceAssertion;
   channelRequester?: CronAuthenticatedChannelRequester;
@@ -60,6 +62,13 @@ export type DashboardMessageReadAdmission = Readonly<{
 }>;
 
 export type MessageActionAuthorization = {
+  /** Native source redeemed only for provider-authorized reads. */
+  channelReadSource?: Required<
+    Pick<
+      AgentRuntimeMessageActionContextBase,
+      "requesterAccountId" | "requesterSenderId" | "toolContext"
+    >
+  >;
   requesterAccountId?: string;
   requesterSenderId?: string;
   toolContext?: InternalChannelThreadingToolContext;
@@ -117,12 +126,9 @@ type MessageActionTurnCapability = AgentRuntimeMessageActionContext & {
   agentId: string;
   runId: string;
   sessionKey: string;
-  scheduled?: ScheduledMessageActionAuthority;
-  deliveryAttempt?: MessageActionDeliveryAttempt;
-  assertDashboardReadCurrent?: () => void;
   currentPromptReaction?: CurrentPromptReaction;
   promptReactionBinding?: PromptReactionBinding;
-};
+} & MessageActionAuthorization;
 
 const capabilitiesByToken = new Map<string, MessageActionTurnCapability>();
 const invocationConfig = new AsyncLocalStorage<{
@@ -199,25 +205,12 @@ function sweepExpiredMessageActionTurnCapabilities(nowMs: number): void {
   }
 }
 
-/**
- * Mint an opaque capability from admitted channel/dashboard input or a live cron occurrence.
- * Unattested Gateway agent requests never receive this token.
- */
-export function mintMessageActionTurnCapability(params: {
+type MessageActionTurnInput = {
   agentId: string;
   runId: string;
   sessionKey: string;
   sourceReplySessionKey?: string;
   sessionId?: string;
-  requesterAccountId?: string;
-  requesterSenderId?: string;
-  requesterSenderName?: string;
-  requesterSenderUsername?: string;
-  requesterSenderE164?: string;
-  toolContext?: InternalChannelThreadingToolContext;
-  scheduled?: ScheduledMessageActionAuthority;
-  deliveryAttempt?: MessageActionDeliveryAttempt;
-  assertDashboardReadCurrent?: () => void;
   promptReactionSource?: {
     source: UserTurnPromptReactionSource;
     recorder: UserTurnTranscriptRecorder;
@@ -225,7 +218,14 @@ export function mintMessageActionTurnCapability(params: {
   expiresWithRun?: boolean;
   ttlMs?: number;
   nowMs?: number;
-}): string {
+} & MessageActionAuthorization &
+  MessageActionRequesterIdentity;
+
+/**
+ * Mint an opaque capability from admitted channel/dashboard input or a live cron occurrence.
+ * Unattested Gateway agent requests never receive this token.
+ */
+export function mintMessageActionTurnCapability(params: MessageActionTurnInput): string {
   const agentId = normalizeAgentId(params.agentId);
   const runId = params.runId.trim();
   const sessionKey = params.sessionKey.trim();
@@ -239,6 +239,7 @@ export function mintMessageActionTurnCapability(params: {
   pruneMapToMaxSize(capabilitiesByToken, MAX_ACTIVE_CAPABILITIES - 1);
   const token = randomBytes(32).toString("base64url");
   const capability: MessageActionTurnCapability = {
+    channelReadSource: params.channelReadSource,
     agentId,
     runId,
     sessionKey,
@@ -264,6 +265,7 @@ export function mintMessageActionTurnCapability(params: {
     const assertSourceCurrent = scheduled.assertSourceCurrent;
     capability.scheduled = {
       policy: structuredClone(scheduled.policy),
+      discordReadAccountFor: scheduled.discordReadAccountFor,
       ...(scheduled.channelRequester
         ? { channelRequester: structuredClone(scheduled.channelRequester) }
         : {}),
@@ -434,6 +436,7 @@ export function resolveMessageActionTurnAuthorization(
   return capability
     ? {
         ...copyMessageActionTurnContext(capability),
+        channelReadSource: capability.channelReadSource,
         scheduled: capability.scheduled,
         deliveryAttempt: capability.deliveryAttempt,
         assertDashboardReadCurrent: capability.assertDashboardReadCurrent,

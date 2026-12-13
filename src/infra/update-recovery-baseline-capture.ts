@@ -487,7 +487,7 @@ export function captureUpdateRecoveryBaseline(params: {
           mode: Number(before.mode & 0o777n),
         });
       }
-      // Plugin trees hold thousands of small files (#201251). Serial fsyncs each wait for
+      // Plugin trees hold thousands of small files. Serial fsyncs each wait for
       // their own journal commit; concurrent ones share commits. The manifest still seals last.
       // Let in-flight syncs settle before failing so cleanup never races open handles.
       const synced = await runTasksWithConcurrency({

@@ -310,7 +310,10 @@ describe("createBundleMcpToolRuntime", () => {
         },
       ],
     });
-    const materialized = await materializeBundleMcpToolsForRun({ runtime: sessionRuntime });
+    const materialized = await materializeBundleMcpToolsForRun({
+      runtime: sessionRuntime,
+      reservedToolNames: ["demo__show"],
+    });
     materialized.restrictAppTools?.(materialized.tools);
 
     const result = await firstTool(materialized).execute("call-1", {}, undefined, undefined);
@@ -330,12 +333,12 @@ describe("createBundleMcpToolRuntime", () => {
     });
     const viewId = (result.details as { mcpAppPreview?: { mcpApp?: { viewId?: string } } })
       .mcpAppPreview?.mcpApp?.viewId;
-    expect(
-      getMcpAppViewLease(
-        expectDefined(viewId, "MCP App preview view id test invariant"),
-        sessionRuntime,
-      )?.allowedAppToolNames,
-    ).toEqual(new Set(["show"]));
+    const view = getMcpAppViewLease(
+      expectDefined(viewId, "MCP App preview view id test invariant"),
+      sessionRuntime,
+    );
+    expect(view?.allowedAppToolNames).toEqual(new Set(["show"]));
+    expect(view?.appToolPolicyNames).toEqual(new Map([["show", "demo__show-2"]]));
   });
 
   it("carries server instructions onto resource and prompt utility tools", () => {
@@ -384,7 +387,7 @@ describe("createBundleMcpToolRuntime", () => {
   it("coerces resource, audio, and malformed image blocks while preserving text and images", async () => {
     // resource_link/resource/audio blocks have no base64 image source; if they
     // leaked into the provider image branch Anthropic would 400 on an image with
-    // undefined data/media_type and poison the whole session history (#90710).
+    // undefined data/media_type and poison the whole session history.
     const result = await executeMcpToolResult({
       content: [
         { type: "text", text: "intro" },

@@ -8,6 +8,10 @@
   "enabledByDefault": true,
   "legacyPluginIds": ["minimax-portal-auth"],
   "providers": ["minimax", "minimax-portal"],
+  "providerNames": {
+    "minimax": "MiniMax",
+    "minimax-portal": "MiniMax Coding Plan"
+  },
   "modelCatalog": {
     "discovery": {
       "minimax": "runtime",
@@ -107,6 +111,14 @@
     "videoGenerationProviders": ["minimax", "minimax-portal"],
     "webSearchProviders": ["minimax"],
     "usageProviders": ["minimax"]
+  },
+  "videoGenerationProviderMetadata": {
+    "minimax": {
+      "referenceAudioInputs": true
+    },
+    "minimax-portal": {
+      "referenceAudioInputs": true
+    }
   },
   "mediaUnderstandingProviderMetadata": {
     "minimax": {

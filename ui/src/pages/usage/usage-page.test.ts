@@ -10,6 +10,7 @@ import {
   createUsagePageFixture,
   loadUsagePage,
   settleUsageTimers,
+  usageButton,
   usageCalls,
   textOf,
   cacheSnapshot,
@@ -34,6 +35,39 @@ function usageRequest(
     method === "usage.status" ? provider() : usage(params),
   );
 }
+
+it("does not repeat a manual refresh while only provider usage is pending", async () => {
+  vi.useFakeTimers();
+  focusDocument();
+  const provider = deferred<{ updatedAt: number; providers: never[] }>();
+  let holdProvider = false;
+  const request = usageRequest(
+    () => cacheSnapshot("fresh").result,
+    () => (holdProvider ? provider.promise : { updatedAt: 1, providers: [] }),
+  );
+  const { page } = await loadUsagePage(request);
+  await settleUsageTimers(page);
+  request.mockClear();
+
+  holdProvider = true;
+  const refreshing = page.refresh();
+  await settleUsageTimers(page);
+  expect(page.read().data.loading).toBe(false);
+  void page.refresh();
+  expect(usageCalls(request)).toHaveLength(1);
+  expect(usageCalls(request, "usage.status")).toHaveLength(1);
+  expect(refreshButton(page).disabled).toBe(true);
+  expect(refreshButton(page).getAttribute("aria-busy")).toBe("true");
+
+  holdProvider = false;
+  provider.resolve({ updatedAt: 2, providers: [] });
+  await refreshing;
+  await settleUsageTimers(page);
+  expect(refreshButton(page).disabled).toBe(false);
+  refreshButton(page).click();
+  expect(usageCalls(request)).toHaveLength(2);
+  expect(usageCalls(request, "usage.status")).toHaveLength(2);
+});
 
 it("retires usage before a restricted reconnect can refresh the mounted page", async () => {
   vi.useFakeTimers();
@@ -60,29 +94,32 @@ it("retires usage before a restricted reconnect can refresh the mounted page", a
 });
 
 describe("UsagePage cache convergence", () => {
-  it("shows an exhausted empty page as partial and clears its message after refresh", async () => {
-    const message =
-      "Usage request exceeded its 15-second budget; narrow the date range or select a session.";
-    let result: SessionsUsageResult = {
-      ...cacheSnapshot("partial").result,
-      partial: { reason: "time-budget", message },
-    };
-    const request = usageRequest(() => result);
-    const { page } = await loadUsagePage(request);
-    expect(page.querySelector(".callout.danger")).toBeNull();
-    expect(
-      page.querySelector(".usage-partial-notice:not(.usage-partial-notice--off)")?.textContent,
-    ).toContain(message);
-    expect(page.textContent).not.toContain("Select a date range and click Refresh");
+  it.each(["partial", "stale"] as const)(
+    "shows the %s usage notice until a fresh reply arrives",
+    async (status) => {
+      const message =
+        status === "partial"
+          ? "Usage request exceeded its 15-second budget; narrow the date range or select a session."
+          : "Some usage is still being summarized.";
+      let result: SessionsUsageResult = cacheSnapshot(status).result;
+      if (status === "partial") {
+        result.partial = { reason: "time-budget", message };
+      }
+      const { page } = await loadUsagePage(usageRequest(() => result));
+      expect(page.querySelector(".callout.danger")).toBeNull();
+      expect(textOf(page, ".usage-partial-notice:not(.usage-partial-notice--off)")).toContain(
+        message,
+      );
+      expect(page.textContent).not.toContain("Select a date range and click Refresh");
 
-    result = cacheSnapshot("fresh").result;
-    refreshButton(page).click();
-    await vi.advanceTimersByTimeAsync(0);
-    await page.updateComplete;
-    expect(page.querySelector(".usage-partial-notice")?.classList).toContain(
-      "usage-partial-notice--off",
-    );
-  });
+      result = cacheSnapshot("fresh").result;
+      refreshButton(page).click();
+      await settleUsageTimers(page);
+      expect(page.querySelector(".usage-partial-notice")?.classList).toContain(
+        "usage-partial-notice--off",
+      );
+    },
+  );
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -230,10 +267,7 @@ describe("UsagePage cache convergence", () => {
       "2026-08-01",
     );
     request.mockClear();
-    const sevenDays = [
-      ...page.element.querySelectorAll<HTMLButtonElement>(".usage-presets button"),
-    ].find((button) => button.textContent?.trim() === "7d")!;
-    sevenDays.click();
+    usageButton(page, "7d", ".usage-presets button").click();
     await settleUsageTimers(page);
     expect(usageCalls(request).map(([, params]) => params)).toEqual([
       expect.objectContaining({ startDate: "2026-08-01", endDate: "2026-08-07" }),
@@ -264,9 +298,7 @@ describe("UsagePage cache convergence", () => {
       request.mockClear();
 
       nextUsage = presetRead.promise;
-      [...page.element.querySelectorAll<HTMLButtonElement>(".usage-presets button")]
-        .find((button) => button.textContent?.trim() === "7d")!
-        .click();
+      usageButton(page, "7d", ".usage-presets button").click();
       if (newPublication) {
         context.publishUsage({ usageUpdatedAt: 2 });
       }
@@ -287,10 +319,7 @@ describe("UsagePage cache convergence", () => {
 
   it("preserves failure until publication after changing the query's date", async () => {
     let snapshot = cacheSnapshot("partial");
-    const request = usageRequest(() => ({
-      ...snapshot.result,
-      creatorOptions: [{ key: "user:one" }],
-    }));
+    const request = usageRequest(() => snapshot.result);
     const { context, page } = await loadUsagePage(request);
     context.publishUsage({ usageUpdatedAt: 1, usageRefreshFailed: true });
     await page.updateComplete;
@@ -518,9 +547,7 @@ describe("UsagePage provider usage outcome", () => {
   );
 
   it("keeps a failed session read stale after provider plans load", async () => {
-    const request = vi.fn(async (method: string): Promise<unknown> =>
-      method === "usage.status" ? { updatedAt: 1, providers: [] } : cacheSnapshot("fresh").result,
-    );
+    const request = usageRequest(() => cacheSnapshot("fresh").result);
     const { page } = await createUsagePageFixture(request, false);
     page.routeData = {
       ...createPendingUsageRouteData(page.context.gateway, "2026-08-07"),

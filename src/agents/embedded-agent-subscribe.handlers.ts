@@ -25,10 +25,15 @@ import { handleToolExecutionStart } from "./embedded-agent-subscribe.handlers.to
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { recordEmbeddedToolTrajectoryEvent } from "./embedded-agent-subscribe.trajectory.js";
 import { prepareToolResult } from "./embedded-agent-tool-results.js";
+import {
+  createWidgetInputPreviewCapture,
+  emitWidgetInputPreview,
+} from "./embedded-agent-widget-preview.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 
 /** Create the serialized event dispatcher for subscribed embedded-agent sessions. */
 export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscribeContext) {
+  const widgetInputs = createWidgetInputPreviewCapture();
   let assistantSource: AgentAssistantSourceReceipt | undefined;
   let assistantReplyToId: string | undefined;
   const scheduleEvent = (evt: AgentSessionEvent, handler: () => unknown): void | Promise<void> => {
@@ -68,6 +73,17 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
   };
 
   return (evt: AgentSessionEvent) => {
+    const widgetPreview =
+      evt.type === "message_update" &&
+      evt.message.role === "assistant" &&
+      ctx.params.clientCaps?.includes("inline-widgets") &&
+      ctx.params.coreBuiltinToolNames?.has("show_widget") &&
+      !ctx.params.suppressLiveStreamOutput
+        ? widgetInputs.capture(evt.assistantMessageEvent, ctx.params.toolSearchCatalogRef)
+        : undefined;
+    if (evt.type === "agent_end" || evt.type === "compaction_start") {
+      widgetInputs.clear();
+    }
     if (
       (evt.type === "message_start" ||
         evt.type === "message_update" ||
@@ -105,16 +121,13 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
         return;
       }
       case "message_update":
-        void scheduleEvent(evt, () => handleMessageUpdate(ctx, evt));
+        void scheduleEvent(evt, () => {
+          emitWidgetInputPreview(ctx, widgetPreview);
+          return handleMessageUpdate(ctx, evt);
+        });
         return;
       case "message_end":
         void scheduleEvent(evt, () => handleMessageEnd(ctx, evt, assistantReasoning));
-        return;
-      case "turn_start":
-        // Async tool fragments share one provider turn; only a new model call starts a batch.
-        void scheduleEvent(evt, () => {
-          ctx.state.turnToolsOnlySourceProgress = undefined;
-        });
         return;
       case "turn_end":
         void scheduleEvent(evt, () => {

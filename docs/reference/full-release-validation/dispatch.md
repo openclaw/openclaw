@@ -33,7 +33,7 @@ Record all identities with the request:
 | P        | Independently trusted admission, aggregate policy, verification, publication. Authenticates C/Q, normalized inputs, and immutable Q transport before dispatch.                              |
 
 Invoking attests review of exact C/Q/coverage. `--trusted-workflow-ref main` and
-protected-tooling routes supply diagnostic/main-qualification/postpublish-confidence
+protected-tooling routes supply main-qualification/postpublish-confidence
 evidence only, never fresh publication evidence.
 
 Before creating a fresh validation request, the helper scans mock factories and
@@ -68,7 +68,7 @@ pnpm ci:full-release \
 - Every fresh run requires explicit `validation_purpose`. `publish` verifies
   complete committed source metadata before projecting selection or releasing
   producers. Source admission proves neither registry eligibility, test success,
-  nor publication authority. `diagnostic`, `main-qualification`, and
+  nor publication authority. `main-qualification` and
   `postpublish-confidence` omit `publication_selection_json`, mark source admission
   not applicable, and collect no registry observations. Coverage is independent.
 - Fresh publish tooling must support registry admission: after source verification,
@@ -79,7 +79,7 @@ pnpm ci:full-release \
 
 The helper packs `-f validation_purpose` and `-f publication_selection_json`
 into `trusted_workflow_json`. Raw dispatch uses this closed envelope:
-`{"trustedWorkflow":{"ref":"main","fullRef":"refs/heads/main","sha":"<tooling-sha>"},"validationPurpose":"diagnostic","publicationSelection":null}`.
+`{"trustedWorkflow":{"ref":"main","fullRef":"refs/heads/main","sha":"<tooling-sha>"},"validationPurpose":"main-qualification","publicationSelection":null}`.
 The direct branch route uses `trustedWorkflow:null` to infer executing identity;
 purpose stays explicit. Children receive only the resolved identity tuple.
 Existing artifacts reopen without converting inputs or witness digests.
@@ -241,6 +241,15 @@ Both selections are frozen in P admission and the execution plan. Resume keeps
 them unchanged even when npm advances. The new parent must pass its own gates;
 selecting a failed historical parent never adopts its aggregate verdict.
 
+Ordinary `reuse_evidence=true` is not an explicit selection of a publication
+artifact source. For a candidate publish request with `rerun_group=all`, the
+helper warns in the preview and at dispatch if no
+`publication_artifact_source_json` was selected. The request can
+still qualify normally, but it will not be eligible for the
+[pinned recovery procedure](/reference/full-release-validation/continuation#pinned-aggregate-recovery).
+If that procedure is needed, select and verify the exact publication source
+before admission; it cannot be added to an existing run.
+
 The helper obtains P admission through `openclaw-release-prepare.yml`, then
 creates immutable `release-ci/*` at Q. Never create it or assemble admission
 manually. `--dry-run` previews the tuple, not hosted admission or success.
@@ -290,7 +299,7 @@ soak, platforms, and exact policy-grant scope. Rerun missing/failed required wor
 New P admission, successful FRV, immutable plan, and final verification are mandatory.
 
 Admitted independent Q yields candidate-sealed C/Q evidence; the separate
-cross-revision diagnostic route cannot substitute. After success, consume with
+cross-revision nonpublish route cannot substitute. After success, consume with
 `pnpm release:candidate -- --full-release-validation-run-id <run> --skip-dispatch`
 and original candidate/tag, publication scope, and pinned P options. Fresh
 checklist qualification defaults Q=C; its `--workflow-sha` selects P, not Q.
@@ -417,4 +426,8 @@ It does not relabel the publication bytes or inherit a prior aggregate verdict.
 Child-workload reuse is a separate decision: authenticate the producer tooling
 lineage, exact candidate and effective inputs, and live attempts, and apply the
 current admitted waiver policy. Set `reuse_evidence=false` to require fresh
-execution instead of selecting a historical publication source.
+execution instead of selecting a historical publication source. When reuse is
+enabled and the waiver policy has any grant for a child role, a reuse miss or
+lookup error fails that child instead of dispatching fresh work: the waiver
+exists to carry prior evidence forward, not to rerun it. To recover a
+failed FRV without rebuilding artifacts or rerunning any validation, use [receipt recovery with a later waiver ledger](/reference/full-release-validation/evidence#recover-with-a-later-waiver-ledger).

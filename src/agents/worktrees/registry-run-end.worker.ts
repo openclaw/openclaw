@@ -32,6 +32,7 @@ import {
   findLiveRegistryWorktreeByOwnerInDatabase,
   getRegistryWorktreeInDatabase,
   rowToRecord,
+  WORKTREE_RECORD_COLUMNS,
 } from "./registry-read.kernel.js";
 import {
   assertRegistryMutationCustody,
@@ -108,7 +109,7 @@ export function insertRegistryWorktreeInDatabase(
         run_end_cleanup_json:
           record.runEndCleanup === undefined ? null : JSON.stringify(record.runEndCleanup),
       })
-      .returningAll(),
+      .returning(WORKTREE_RECORD_COLUMNS),
   ).rows;
   worktreeRegistryPublication.rows(db, inserted);
 }
@@ -190,7 +191,8 @@ export function updateRegistryWorktreeInDatabase(
   if (input.onlyIfActiveAt !== undefined) {
     update = update.where("last_active_at", "=", input.onlyIfActiveAt);
   }
-  worktreeRegistryPublication.rows(db, executeSqliteQuerySync(db, update.returningAll()).rows);
+  const rows = executeSqliteQuerySync(db, update.returning(WORKTREE_RECORD_COLUMNS)).rows;
+  worktreeRegistryPublication.rows(db, rows);
 }
 
 export type WorktreeRunEndInput<T> = Pick<

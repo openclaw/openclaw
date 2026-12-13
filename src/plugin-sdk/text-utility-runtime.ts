@@ -6,6 +6,7 @@ import { monotonicNow } from "../shared/monotonic-time.js";
 export { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
 export { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 export { findGraphemeChunkEnd } from "@openclaw/normalization-core/grapheme";
+export { formatInternationalPhoneNumber } from "@openclaw/normalization-core/phone-presentation";
 
 export {
   estimateToolResultTextChars,
@@ -14,6 +15,9 @@ export {
 export {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveLiveToolResultMaxChars,
+  resolveToolResultBudget,
+  toolResultFitsBudget,
+  type ToolResultBudget,
 } from "../agents/tool-result-limits.js";
 export { escapeHtml } from "../shared/html-escape.js";
 export { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";

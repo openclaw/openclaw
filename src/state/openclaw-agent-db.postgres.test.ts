@@ -177,7 +177,7 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
        SELECT ?, n::text, json_build_object(
          'version', 1, 'agentId', 'voice-plans', 'voiceSessionId', n::text,
          'sessionKey', CASE WHEN n = 1 THEN ? ELSE 'agent:voice-plans:other-' || n END,
-         'origin', 'client', 'status', CASE WHEN n <= 300 THEN 'open' ELSE 'closed' END,
+         'origin', 'client', 'status', CASE WHEN n BETWEEN 3 AND 2700 THEN 'closed' ELSE 'open' END,
          'createdAt', n, 'updatedAt', n
        )::text, n
        FROM generate_series(1, 3000) AS n`,
@@ -197,7 +197,7 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     using query = vi.spyOn(db, "query");
     for (const input of [
       { kind: "legacy", ...options, sessionKey },
-      { kind: "stale", ...options, updatedBefore: 2, excludeVoiceSessionId: "2" },
+      { kind: "stale", ...options, updatedBefore: 1000, excludeVoiceSessionId: "2" },
     ] as const) {
       query.mockClear();
       expect(admit(() => readOpenVoiceSessions(options, input)).matches).toEqual([

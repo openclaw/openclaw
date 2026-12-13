@@ -106,6 +106,7 @@ function createPausedCardStore(delegate: WorkboardCardStore) {
       lookup: (key) => delegate.lookup(key),
       delete: (key) => write(key, undefined, () => delegate.delete(key), Boolean),
       entries: (boardId) => delegate.entries(boardId),
+      findCardIdsByPrefix: (prefix) => delegate.findCardIdsByPrefix(prefix),
       listCardStatuses: (ids) => delegate.listCardStatuses(ids),
       listBoardAggregates: () => delegate.listBoardAggregates(),
       listStatsAggregates: (boardId) => delegate.listStatsAggregates(boardId),
@@ -1782,46 +1783,6 @@ describe("WorkboardStore", () => {
     });
   });
 
-  it("computes and refreshes card diagnostics", async () => {
-    const store = createStore();
-    const ready = await createCard(store, "Ready too long", { agentId: "main", position: 10 });
-    const running = await createCard(store, "Loose run", { status: "running", sessionKey: "s1" });
-    const failed = await createCard(store, "Failed twice", {
-      status: "blocked",
-      metadata: { failureCount: 2 },
-    });
-    const doneWithAttachment = await createCard(store, "Done with attachment", { status: "done" });
-    await store.addAttachment(doneWithAttachment.id, {
-      fileName: "result.log",
-      contentBase64: Buffer.from("x").toString("base64"),
-    });
-
-    const now = Date.now() + 2 * 24 * 60 * 60 * 1000;
-    const diagnostics = await store.refreshDiagnostics(now);
-
-    expect(diagnostics.count).toBeGreaterThanOrEqual(4);
-    const diagnosedReady = await store.get(ready.id);
-    expect(diagnosedReady?.updatedAt).toBeGreaterThan(ready.updatedAt);
-    expect(diagnosedReady).toMatchObject({
-      metadata: { diagnostics: [{ kind: "stranded_ready" }] },
-    });
-    await expectStored(store, running.id, {
-      metadata: {
-        diagnostics: contains({ kind: "running_without_heartbeat" }, { kind: "orphaned_session" }),
-      },
-    });
-    await expectStored(store, failed.id, {
-      metadata: {
-        diagnostics: contains({ kind: "blocked_too_long" }, { kind: "repeated_failures" }),
-      },
-    });
-    await expect(store.get(doneWithAttachment.id)).resolves.not.toMatchObject({
-      metadata: {
-        diagnostics: contains({ kind: "missing_proof" }),
-      },
-    });
-  });
-
   it.each(["done", "ready"] as const)(
     "keeps archived %s diagnostics transient without rewriting history",
     async (status) => {
@@ -1955,64 +1916,6 @@ describe("WorkboardStore", () => {
       byAgent: { "(default)": 5, [prototypeAgentId]: 1 },
     });
     await expect(store.stats({ boardId: " " })).resolves.toEqual(await store.stats());
-  });
-
-  it("excludes archived ready cards from active queue-age statistics", async () => {
-    using clock = fakeClock();
-    clock.set(1_000);
-
-    const { store, stores } = createWorkboardSqliteTestHarness();
-    const oldReady = await createCard(store, "Archived ready work", {
-      boardId: "ops",
-      status: "ready",
-    });
-    clock.set(2_000);
-    await store.archive(oldReady.id, true);
-
-    await expect(store.stats({ boardId: "ops" }, 5_000)).resolves.toMatchObject({
-      total: 1,
-      active: 0,
-      archived: 1,
-      byStatus: { ready: 1 },
-    });
-    await expect(store.stats({ boardId: "ops" }, 5_000)).resolves.not.toHaveProperty(
-      "oldestReadyAgeMs",
-    );
-
-    clock.set(3_000);
-    await createCard(store, "Active ready work", { boardId: "ops", status: "ready" });
-    await expect(store.stats({ boardId: "ops" }, 5_000)).resolves.toMatchObject({
-      total: 2,
-      active: 1,
-      archived: 1,
-      byStatus: { ready: 2 },
-      oldestReadyAgeMs: 2_000,
-      updatedAt: 3_000,
-    });
-    await expect(store.stats({ boardId: "ops" }, 1_000)).resolves.toMatchObject({
-      oldestReadyAgeMs: 0,
-    });
-    const epochReady = await createCard(store, "Epoch ready", {
-      boardId: "epoch",
-      status: "ready",
-    });
-    await stores.cards.register(epochReady.id, {
-      version: 1,
-      card: {
-        ...epochReady,
-        agentId: "",
-        updatedAt: 0,
-        metadata: { ...epochReady.metadata, archivedAt: 0 },
-      },
-    });
-    await expect(store.stats({ boardId: "epoch" }, 5_000)).resolves.toEqual({
-      id: "epoch",
-      total: 1,
-      active: 1,
-      archived: 0,
-      byStatus: { ready: 1 },
-      byAgent: { "(default)": 1 },
-    });
   });
 
   it("rejects completed manifests for cards not created from the parent", async () => {
@@ -2822,4 +2725,3 @@ describe("Workboard dependency and scheduled promotion", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

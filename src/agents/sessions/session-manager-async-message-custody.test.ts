@@ -11,6 +11,8 @@ import {
   stageSessionPendingInput,
   withSessionPendingInputPersistence,
 } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { readTranscriptStorageRows } from "../../config/sessions/session-accessor.sqlite-read.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { appendSessionManagerActor } from "./session-manager-actor-append.js";
 import { assistantText, withSessionState } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
@@ -22,6 +24,42 @@ const user = (key: string) => ({
   timestamp: 1,
   idempotencyKey: `${key}:user`,
 });
+
+it("keeps one admitted copy of a shared frozen tool payload", () =>
+  withSessionState("shared-tool-payload", async ({ scope, state }) => {
+    const block = Object.freeze({ type: "text" as const, text: "Long tool output 🦞\ud800" });
+    const unchanged = Object.freeze({ success: true });
+    const message = {
+      ...makeTextToolResult("call", "exec", block.text, false, 2),
+      content: [block],
+      details: { shared: block, unchanged },
+    };
+    const bytes =
+      '{"role":"toolResult","toolCallId":"call","toolName":"exec","content":[{"type":"text","text":"Long tool output 🦞\\ud800"}],"isError":false,"timestamp":2,"details":{"shared":{"type":"text","text":"Long tool output 🦞\\ud800"},"unchanged":{"success":true}}}';
+    await withSelectedTranscriptReader(
+      scope,
+      async () => {
+        const manager = await SessionManager.openAsync(scope, state.workspaceDir);
+        const receipt = await manager.appendMessageWithTranscriptAnchorAsync(message);
+        expect(receipt.message).toBe(message);
+        expect(message.details.shared).toBe(message.content[0]);
+        expect(message.details.unchanged).toBe(unchanged);
+        expect(JSON.stringify(manager.buildSessionContext().messages)).toBe(`[${bytes}]`);
+        const database = openOpenClawAgentDatabase({
+          agentId: scope.agentId,
+          path: scope.storePath,
+        });
+        const row = expectDefined(
+          readTranscriptStorageRows(database, scope.sessionId).at(-1),
+          "Expected a persisted tool result",
+        );
+        expect(row.eventJson).toBe(
+          `{"type":"message","id":"${receipt.entryId}","parentId":null,"timestamp":"${new Date(row.createdAt).toISOString()}","message":${bytes}}`,
+        );
+      },
+      true,
+    );
+  }));
 
 it.each([false, true])(
   "preserves pending custody, slim actor appends, and closed replay (collected: %s)",

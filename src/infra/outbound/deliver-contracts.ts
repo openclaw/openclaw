@@ -8,6 +8,7 @@ import type {
 } from "../../channels/plugins/types.adapters.js";
 import type { ReplyToMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { CronRunDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
 import type { MessagePresentation, ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { BackgroundSessionResultProvenance } from "../../sessions/background-session-result.js";
@@ -35,6 +36,12 @@ import type { NormalizedOutboundPayload } from "./payloads.js";
 import type { PreparedOutboundBatch } from "./prepared-batch.js";
 import type { OutboundSendDeps } from "./send-deps.js";
 import type { OutboundSessionContext } from "./session-context.js";
+
+type PublicQueuedDeliveryOwner = Omit<QueuedDeliveryOwner, "ack"> & {
+  ack(
+    options?: Omit<NonNullable<Parameters<QueuedDeliveryOwner["ack"]>[0]>, "confirmedDelivery">,
+  ): Promise<void>;
+};
 
 type ConversationDeliveryAttemptAuthority = Omit<
   Extract<DurableDeliveryCompletion, { kind: "conversation" }>,
@@ -229,8 +236,6 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   session?: OutboundSessionContext;
   /** Known destination conversation route; `null` when the caller proved there is none. */
   transcriptRoute?: OutboundSessionRoute | null;
-  /** @internal Another owner records this send's destination history. */
-  skipDestinationHistory?: boolean;
   /** @internal Stable delivery identity, independent of provider reconciliation markers. */
   transcriptDeliveryId?: string;
   /** @internal State root captured for this delivery; history never follows a later ambient root. */
@@ -259,7 +264,7 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
   skipQueue?: boolean;
   /** @internal Fence recovery ownership at the same provider boundary as live sends. */
   deliveryProducerClaimId?: string;
-  deliveryQueueOwner?: QueuedDeliveryOwner;
+  deliveryQueueOwner?: PublicQueuedDeliveryOwner;
   /** @internal Keep the exact live producer claim alive during platform preparation. */
   deliveryProducerLeaseRequired?: boolean;
   /** @internal Recovery already ran provider admission after its pending-row re-read. */
@@ -273,8 +278,13 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
   onDeliveryIntent?: (intent: OutboundDeliveryIntent) => void;
 };
 
-/** Private owner facts excluded from SDK delivery parameters and stored payloads. */
-export type InternalDeliverOutboundPayloadsParams = DeliverOutboundPayloadsParams & {
+export type InternalDeliverOutboundPayloadsParams = Omit<
+  DeliverOutboundPayloadsParams,
+  "deliveryQueueOwner"
+> & {
+  deliveryQueueOwner?: QueuedDeliveryOwner;
+  onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
+  cronRunReceipt?: CronRunDeliveryReceipt;
   /** Host-captured session generation retained independently by this delivery intent. */
   sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;

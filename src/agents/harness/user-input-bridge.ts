@@ -14,6 +14,7 @@ import type {
 
 export type AgentHarnessUserInputPromptOptions = {
   intro?: string;
+  message?: string;
   formatText?: (text: string) => string;
   secretWarning?: string;
   otherLabel?: string;
@@ -29,6 +30,7 @@ export type RunAgentHarnessGatewayQuestionParams = {
   gatewayCall?: AgentHarnessQuestionGatewayCall | AgentQuestionDispatcher;
   delivery: Pick<EmbeddedRunAttemptParams, "onBlockReply" | "onPartialReply"> & {
     hostCapabilities?: AgentHarnessHostCapabilities;
+    channelAnswerScope?: string;
   };
   promptOptions?: AgentHarnessUserInputPromptOptions;
   signal?: AbortSignal;
@@ -117,6 +119,7 @@ export async function deliverAgentHarnessUserInputPrompt(
 function buildAgentHarnessQuestionPresentation(params: {
   questionId: string;
   questions: readonly AgentHarnessUserInputQuestion[];
+  message?: string;
   formatText?: (text: string) => string;
 }): MessagePresentation | undefined {
   // Button taps resolve atomically, so multi-question and multi-select records
@@ -140,9 +143,15 @@ function buildAgentHarnessQuestionPresentation(params: {
     "",
     questionReplyGuidance(params.questions),
   ].join("\n");
+  const prompt = formatQuestionText(question, formatText);
+  const message = params.message;
   return {
     blocks: [
-      { type: "text", text: formatQuestionText(question, formatText) },
+      {
+        type: "text",
+        text:
+          message && message !== question.question ? `${formatText(message)}\n\n${prompt}` : prompt,
+      },
       { type: "text", text: optionGuidance },
       {
         type: "buttons",
@@ -189,6 +198,7 @@ export function buildAgentHarnessQuestionPromptPayload(params: {
     params.options?.presentation ??
     buildAgentHarnessQuestionPresentation({
       ...params,
+      message: params.options?.message,
       formatText: params.options?.formatText,
     });
   const [question] = params.questions;

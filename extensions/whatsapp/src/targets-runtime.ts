@@ -75,7 +75,7 @@ export function toWhatsappJid(number: string): string {
 // `lid-mapping-{phone-digits}.json` is present in any candidate dir, prefer
 // the `{lid}@lid` JID over `{phone-digits}@s.whatsapp.net`. This avoids the
 // ghost-chat failure mode where messages route to a sender-only thread that
-// never reaches recipients whose contact is internally LID-based (#67378).
+// never reaches recipients whose contact is internally LID-based.
 export function toWhatsappJidWithLid(number: string, opts?: JidToE164Options): string {
   const stripped = number.replace(/^whatsapp:/i, "").trim();
   if (stripped.includes("@")) {

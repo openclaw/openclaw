@@ -15,6 +15,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../state/agent-database-admission-error.js";
+import { TRANSCRIPT_PLANNER_LEASE_PREFIX } from "../../state/openclaw-agent-db-contract.js";
 import {
   borrowOpenClawAgentDatabase,
   deferOpenClawAgentPostCommitPublication,
@@ -261,7 +262,7 @@ async function reconcilePreparedTranscriptIndexesPass(
     const input: SessionTranscriptReconcileWorkerInput = {
       mode: "disk",
       sessionIds,
-      leaseId: randomUUID(),
+      leaseId: `${TRANSCRIPT_PLANNER_LEASE_PREFIX}${randomUUID()}`,
       agentId: params.agentId,
       path: databasePath,
       stateDir: resolveStateDir(params.env),
@@ -492,7 +493,7 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
           const result = await reconcilePreparedTranscriptIndexes(pass, operation, execution);
           reconciledSessions += result.reconciledSessions;
           state.pending ||= result.pending;
-          // Sustained writes can outpace rebuilding; bound the repeated parsing cost (#115908).
+          // Sustained writes can outpace rebuilding; bound the repeated parsing cost.
           if (state.pending) {
             await delay(computeBackoffSchedule(RECONCILE_RETRY_BACKOFF_MS, ++retryCount));
           }

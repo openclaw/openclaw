@@ -14,6 +14,8 @@ import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { SEALED_NPM_PREFLIGHT_SCHEMA } from "../scripts/npm-prepared-bundle.mjs";
+import { createNestedGitEnv } from "./helpers/temp-repo.js";
+import { fixtureGit } from "./scripts/release-publish.test-support.js";
 
 type Step = { name: string; run: string };
 const workflow = parse(readFileSync(".github/workflows/openclaw-release-publish.yml", "utf8"));
@@ -94,6 +96,10 @@ it.each([
   (version, corrupt, status) => {
     const directory = mkdtempSync(join(tmpdir(), "build-only-parent-"));
     try {
+      const git = fixtureGit(directory, "Release Fixture", "fixture@example.com", true);
+      git("init", "-q");
+      git("commit", "--allow-empty", "-qm", "previous stable");
+      git("tag", "v2026.11.8");
       const preflight = join(directory, "openclaw-npm-preflight-manifest");
       mkdirSync(preflight);
       writeFileSync(
@@ -107,15 +113,22 @@ it.each([
         }),
       );
       writeFileSync(join(preflight, "openclaw.tgz"), corrupt ? "corrupted" : "sealed bytes");
-      // The real provenance/full-manifest owners run earlier. Stub those external
-      // commands here, not the tarball checks or the parent SDK handling under test.
+      // Stub the verifier commands and registry read, not the tarball digest or SDK handling.
       const result = spawnSync(
         "bash",
-        ["-c", "node() { return 0; };\n" + step("Validate OpenClaw npm preflight manifest").run],
+        [
+          "-c",
+          [
+            "node() { return 0; }",
+            'npm() { [[ "$*" == "view openclaw@latest version" ]] && echo 2026.11.8; }',
+            step("Validate OpenClaw npm preflight manifest").run,
+          ].join("\n"),
+        ],
         {
+          cwd: directory,
           encoding: "utf8",
           env: {
-            ...process.env,
+            ...createNestedGitEnv(),
             RUNNER_TEMP: directory,
             GITHUB_OUTPUT: join(directory, "output"),
             GITHUB_WORKSPACE: directory,
@@ -130,6 +143,7 @@ it.each([
             FULL_RELEASE_VALIDATION_RUN_ID: "123",
             FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "1",
             RELEASE_NPM_DIST_TAG: "latest",
+            PUBLISH_OPENCLAW_NPM: "true",
             WORKFLOW_SHA: "b".repeat(40),
           },
         },

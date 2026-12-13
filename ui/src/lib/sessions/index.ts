@@ -272,6 +272,7 @@ export function createSessionCapability(
 
   const groups = createSessionGroupCatalog({
     connection,
+    notify: notifySubscribers,
     snapshot: () => gateway.snapshot,
     readState: () => state,
     publish,
@@ -561,10 +562,7 @@ export function createSessionCapability(
     const canApplySnapshot = roster.canApplyPrimarySnapshot(event.payload);
     const eventObservation = roster.captureEvent(event.payload);
     const { eventInfo, reconciled, claimChanged, notifyManaged, notifyEvent } =
-      reconcileChangedEvent(event.payload, eventObservation, {
-        resultAgentId: state.agentId,
-        archivedFilter: roster.lastOptions().archivedFilter,
-      });
+      reconcileChangedEvent(event.payload, eventObservation, roster.lastOptions().archivedFilter);
     if (eventObservation.scope && !connection.isCurrent(eventObservation.scope)) {
       return;
     }
@@ -674,11 +672,13 @@ export function createSessionCapability(
     create: mutations.create,
     ...operations,
     patch: mutations.patch,
+    sidebarRootPreview: mutations.sidebarRootPreview,
     patchMany: mutations.patchMany,
     acknowledgeHiddenRuns: mutations.acknowledgeHiddenRuns,
     archiveVisibility: mutations.archiveVisibility,
     beginArchive: mutations.beginArchive,
     assignOwner: mutations.assignOwner,
+    setInvolvement: mutations.setInvolvement,
     retireModelOverride: mutations.retireModelOverride,
     think: thinkingClaims.get,
     settingsPreview: mutations.settingsPreview,
@@ -706,8 +706,12 @@ export function createSessionCapability(
     deletionState: deletions.deletionState,
     reset: mutations.reset,
     groupsLoad: groups.load,
+    get pendingSectionOrder() {
+      return groups.pendingSectionOrder;
+    },
     groupsStatus: groups.status,
     groupsInvalidate: groups.invalidate,
+    groupsCreate: groups.create,
     groupsPut: groups.put,
     groupsRename: groups.rename,
     groupsUpdate: groups.update,

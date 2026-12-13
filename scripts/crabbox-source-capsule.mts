@@ -212,6 +212,7 @@ export function prepareCrabboxSourceCapsule(options: {
   base: string;
   reuseMirror?: boolean;
   seedFromBase?: boolean;
+  syncMainFromSource?: boolean;
   syncPlan: { command: string; args: string[]; windowsVerbatimArguments?: boolean };
 }): CrabboxSourceCapsule {
   const startedAt = Date.now();
@@ -383,9 +384,13 @@ export function prepareCrabboxSourceCapsule(options: {
     ]).trim();
     writeFileSync(join(directory, ".git", "objects", "info", "alternates"), `${objectDir}\n`);
     git(directory, ["update-ref", "--no-deref", "HEAD", sourceSha], privateEnv);
-    // Native Blacksmith sync compares against literal main. Use the captured
-    // base so committed source changes remain part of that transport delta.
-    git(directory, ["update-ref", "refs/heads/main", baseSha], privateEnv);
+    // Ordinary Testbox payloads import committed source through the bundle.
+    // Their native upload needs only dirty files; check gates retain the base.
+    git(
+      directory,
+      ["update-ref", "refs/heads/main", options.syncMainFromSource ? sourceSha : baseSha],
+      privateEnv,
+    );
     // Git expands ~/ paths; relative excludesFile paths are relative to the source
     // checkout. Keep this policy reference local, including an explicit empty override.
     const excludesFile = spawnSync(
@@ -1070,6 +1075,9 @@ export function prepareCrabboxSourceCapsule(options: {
       // still carries the original source identity and exact candidate bytes.
       git(directory, ["update-ref", "--no-deref", "HEAD", baseSha], privateEnv);
     }
+    // Native SSH sync writes the final index tree, bundle entry included, into
+    // this repository. Seal it for fresh capsules as well as reusable mirrors.
+    git(directory, ["write-tree"], privateEnv);
     if (cache) {
       copyFileSync(
         join(directory, ".git", "index"),

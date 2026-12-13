@@ -191,6 +191,14 @@ describe("resolvePluginDiscoveryProvidersRuntime", () => {
 
   it("counts mixed static manifest entries for entries-only complete coverage", () => {
     const entryProvider = createProvider("deepseek", "static");
+    const readId = vi.fn((id: string) => id);
+    const models = Array.from({ length: 32 }, (_, i) => ({
+      contextWindow: 128_000,
+      maxTokens: 4_096,
+      get id() {
+        return readId(`catalog-model-${i}`);
+      },
+    }));
     mocks.loadSource.mockReturnValue(entryProvider);
     mockManifestPlugins([
       createManifestPlugin("deepseek"),
@@ -198,7 +206,7 @@ describe("resolvePluginDiscoveryProvidersRuntime", () => {
         ...catalogManifest(
           "xiaomi",
           {
-            xiaomi: manifestProvider("mimo-v2-flash"),
+            xiaomi: { ...manifestProvider("mimo-v2-flash"), models },
             "xiaomi-token-plan": manifestProvider("mimo-v2.5-pro"),
           },
           { xiaomi: "static", "xiaomi-token-plan": "runtime" },
@@ -214,12 +222,29 @@ describe("resolvePluginDiscoveryProvidersRuntime", () => {
 
     expect(providers.map((provider) => provider.id)).toEqual(["xiaomi", "deepseek"]);
     expect(mocks.resolvePluginProvidersCore).not.toHaveBeenCalled();
+    expect(readId).toHaveBeenCalled();
+    readId.mockClear();
+
+    const entriesOnly = { discoveryEntriesOnly: true, includeManifestModelCatalogProviders: false };
+    expect(discoverProviders(entriesOnly).map(({ id }) => id)).toEqual(["deepseek"]);
+    mocks.loadSource.mockClear();
     expect(
-      discoverProviders({
-        discoveryEntriesOnly: true,
-        includeManifestModelCatalogProviders: false,
-      }).map(({ id }) => id),
-    ).toEqual(["deepseek"]);
+      discoverProviders({ ...entriesOnly, requireCompleteDiscoveryEntryCoverage: true }),
+    ).toEqual([]);
+    expect(mocks.loadSource).not.toHaveBeenCalled();
+    expect(readId).not.toHaveBeenCalled();
+
+    const runtimeProvider = createProvider("xiaomi-token-plan", "catalog");
+    mocks.resolvePluginProvidersCore.mockReturnValue([runtimeProvider]);
+    const full = { ...entriesOnly, discoveryEntriesOnly: false };
+    expect(discoverProviders(full).map(({ id }) => id)).toEqual(["deepseek", "xiaomi-token-plan"]);
+    expect(runtimePluginIds()).toEqual(["xiaomi"]);
+    expect(readId).toHaveBeenCalled();
+    mocks.resolvePluginProvidersCore.mockClear();
+    expect(discoverProviders({ ...full, requireCompleteDiscoveryEntryCoverage: true })).toEqual([
+      runtimeProvider,
+    ]);
+    expect(runtimePluginIds()).toEqual(["xiaomi"]);
   });
 
   it.each([false, true])(
@@ -247,6 +272,56 @@ describe("resolvePluginDiscoveryProvidersRuntime", () => {
       );
     },
   );
+
+  it.each(["provider", "decision provider"] as const)(
+    "plans rows only when a %s still needs runtime coverage",
+    (owner) => {
+      const manifest = createManifestPlugin("fixture");
+      if (owner === "provider") {
+        manifest.providers.push("sibling");
+      } else {
+        manifest.contracts = { decisionProviders: ["sibling"] };
+      }
+      const sibling = manifestProvider("sibling-model");
+      const readModels = vi.fn(() => sibling.models);
+      manifest.modelCatalog = {
+        providers: {
+          fixture: manifestProvider("fixture-model"),
+          sibling: {
+            ...sibling,
+            get models() {
+              return readModels();
+            },
+          },
+        },
+        discovery: { fixture: "runtime", sibling: "refreshable" },
+      };
+      mockManifestPlugins([manifest]);
+      const entry = createProvider("fixture", "catalog");
+      mocks.loadSource.mockReturnValue(entry);
+      const siblingProvider = createProvider("sibling", "catalog");
+      mocks.resolvePluginProvidersCore.mockReturnValue([siblingProvider]);
+
+      expect(discoverProviders({}).map(({ id }) => id)).toEqual(["fixture", "sibling"]);
+      expect(runtimePluginIds()).toEqual(["fixture"]);
+      expect(mocks.resolvePluginProvidersCore.mock.calls[0]?.[0]?.registryScope).toBeUndefined();
+      expect(readModels.mock.calls.length > 0).toBe(owner === "decision provider");
+    },
+  );
+
+  it("keeps authored rows when the normalized provider has no runtime mode", () => {
+    const plugin = catalogManifest(
+      "fixture",
+      { Fixture: manifestProvider("authored") },
+      {
+        Fixture: "runtime",
+      },
+    );
+    mockManifestPlugins([plugin]);
+    expect(discoverProviders({ discoveryEntriesOnly: true }).map(({ id }) => id)).toEqual([
+      "fixture",
+    ]);
+  });
 
   it("keeps unscoped discovery bounded for mixed live and static-only entries", () => {
     const codexEntryProvider = createProvider("codex", "catalog");

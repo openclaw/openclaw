@@ -1,8 +1,10 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import {
   intersectParticipationCeilings,
   type BoundParticipationCeiling,
 } from "../agents/participation-ceiling.js";
+import { followSessionParticipationMove } from "../config/sessions/session-participation-source.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -11,14 +13,32 @@ export async function prepareRecoveredParticipation(params: {
   context: GatewayRequestContext;
   authority: AdmittedRunOperatorAuthority;
   ceiling: BoundParticipationCeiling;
-  revoke: (cause?: unknown) => void;
 }) {
-  const { authority, ceiling: retained, revoke } = params;
-  const { prepareSessionPrincipalRunAuthority } =
-    await import("./session-sharing-authorization-async.js");
-  if (authority.profileId !== retained.profileId) {
+  const { authority } = params;
+  const [{ prepareSessionPrincipalRunAuthority }, { loadGatewaySessionEntryReadOnlyInWorker }] =
+    await Promise.all([
+      import("./session-sharing-authorization-async.js"),
+      import("./session-utils-store-worker.js"),
+    ]);
+  if (authority.profileId !== params.ceiling.profileId) {
     throw new OperatorRefusalError("sign-in-ended");
   }
+  const cfg = params.context.getRuntimeConfig();
+  const loaded = await loadGatewaySessionEntryReadOnlyInWorker({
+    cfg,
+    agentId: params.ceiling.source.agentId,
+    key: params.ceiling.sessionKey,
+  });
+  const retained: BoundParticipationCeiling = loaded.entry
+    ? {
+        ...params.ceiling,
+        source: followSessionParticipationMove(
+          params.ceiling,
+          { agentId: loaded.agentId, canonicalKey: loaded.canonicalKey, entry: loaded.entry },
+          resolveAgentWorkspaceDir(cfg, loaded.agentId),
+        ),
+      }
+    : params.ceiling;
   const access = await prepareSessionPrincipalRunAuthority({
     context: params.context,
     profileId: retained.profileId,
@@ -32,22 +52,15 @@ export async function prepareRecoveredParticipation(params: {
     },
     assertCurrent: () => authority.signal?.throwIfAborted(),
   });
-  const signal = access.authority.signal;
-  const onRevoked = () => revoke(signal?.reason);
-  const release = () => {
-    signal?.removeEventListener("abort", onRevoked);
-    access.release();
-  };
   try {
     if (!access.participationCeiling) {
       throw new OperatorRefusalError("invitation-ended");
     }
     const ceiling = intersectParticipationCeilings(retained, access.participationCeiling);
-    signal?.addEventListener("abort", onRevoked, { once: true });
     access.assertCurrent();
-    return { ceiling, assertCurrent: access.assertCurrent, release };
+    return { ceiling, assertCurrent: access.assertCurrent, release: access.release };
   } catch (error) {
-    release();
+    access.release();
     throw error;
   }
 }

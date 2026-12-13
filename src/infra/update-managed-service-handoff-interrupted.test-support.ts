@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.js";
-import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import {
   isPackageActivationComplete,
@@ -13,15 +12,12 @@ import {
 import { createPackageSwapFixture } from "./package-update-swap.test-support.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { triageTestRuntimeEntrypoints } from "./triage-runtime.test-support.js";
-import { resolveUpdateInstallRoot } from "./update-install-root.js";
 import { managedServiceStateUpdateScript } from "./update-managed-service-handoff-state.test-support.js";
-import { createRetainedUpdateRecovery } from "./update-retained-recovery.test-support.js";
 import {
   createUpdateRun,
   finishUpdateRun,
   recordUpdateRunVerification,
 } from "./update-run-ledger.js";
-import { loadPluginCohortRecovery } from "./update-run-recovery-store.js";
 
 export async function prepareInterruptedManagedServiceFixture(params: {
   root: string;
@@ -32,10 +28,13 @@ export async function prepareInterruptedManagedServiceFixture(params: {
   updaterStopped?: "native" | "legacy";
   operatorRestart?: "before-recovery" | "service-inspection";
   cut: "before" | "prepared" | "exchanging" | "publishing" | "after" | "risk";
-  pluginCohort?: "own" | "foreign" | "risk";
   /** An earlier run carries a false mark that post-core repair verifies. */
   olderMark?: true;
   finalizeFailure?: true;
+  /** The updater hands its child lease to a candidate worker before SIGKILL, as finalization does. */
+  candidateWorker?: "killed" | "exits";
+  /** Instead of SIGKILL, report the pending recovery a finalizer deadline leaves. */
+  finalizerTimeout?: true;
 }) {
   const olderMarkRunId = params.olderMark
     ? seedFalseDataAtRiskMark({
@@ -67,19 +66,10 @@ export async function prepareInterruptedManagedServiceFixture(params: {
     const fs = (await import("node:fs")).default;
     const { createRequire } = await import("node:module");
     const require = createRequire(import.meta.url);
-    const { inspectUpdateRepairDriverAdmission, settleManagedHandoffPluginCohort,
+    const { inspectUpdateRepairDriverAdmission,
       assertUpdateRecoveryAdmission } = await import(${runtimeUrl});
     const runId = process.env.OPENCLAW_UPDATE_RUN_ID;
-    // Production finalize opens with this helper-owned settlement and admission.
-    await settleManagedHandoffPluginCohort();
     await assertUpdateRecoveryAdmission({ env: process.env });
-    ${
-      params.pluginCohort === "risk"
-        ? `ledger.recordUpdateRunVerification(runId, {recovery:{serviceRestartSafe:false,
-      reason:"state-migration-started", dataAtRisk:"incomplete-migration"}});
-    throw new Error("Doctor failed after recording data risk");`
-        : ""
-    }
     if (process.argv.slice(2).join(" ") !== "update finalize --yes --json" ||
       inspectUpdateRepairDriverAdmission(ledger.listUpdateRuns({active:true}), runId).kind !== "continuation")
       throw new Error("Repair was not admitted as this helper's continuation");
@@ -135,18 +125,6 @@ export async function prepareInterruptedManagedServiceFixture(params: {
     );
     await fs.writeFile(path.join(directory, "openclaw.mjs"), repair);
     await writePackageDistInventory(directory);
-  }
-  const stateEnv = {
-    ...process.env,
-    OPENCLAW_STATE_DIR: params.root,
-    OPENCLAW_CONFIG_PATH: path.join(params.root, "openclaw.json"),
-  };
-  const cohortRunId =
-    params.pluginCohort === "foreign"
-      ? createUpdateRun({ trigger: "cli" }, { env: stateEnv }).runId
-      : params.runId;
-  if (params.pluginCohort) {
-    reservePluginCohort(stateEnv, cohortRunId, installRoot);
   }
   const operatorRestart = `${params.operatorRestart ? `${managedServiceStateUpdateScript(params.statePath, "state.interruptedRunId = runId;")};` : ""}
     ${params.operatorRestart === "before-recovery" ? 'ledger.recordUpdateRunStep(runId, {step:"service-start", status:"completed", endedAtMs:Date.now()});' : ""}`;
@@ -209,8 +187,30 @@ export async function prepareInterruptedManagedServiceFixture(params: {
       `
       }
       ${operatorRestart}
-      process.kill(process.pid,"SIGKILL");
+      ${
+        params.candidateWorker
+          ? `
+      const { withUpdateCommandExecutorChild } = await import(${runtimeUrl});
+      await withUpdateCommandExecutorChild(fence, ${JSON.stringify(installRoot)}, async (_grant, bindChild) => {
+        const worker = require("node:child_process").spawn(process.execPath,
+          ["-e", "setTimeout(() => {}, ${params.candidateWorker === "exits" ? 1500 : 60000})"], {detached:true, stdio:"ignore"});
+        await new Promise((resolve, reject) => worker.once("spawn", resolve).once("error", reject));
+        bindChild(worker.pid, worker.spawnargs);
+        ${params.candidateWorker === "killed" ? 'process.kill(-worker.pid, "SIGKILL"); await new Promise((resolve) => worker.once("exit", resolve));' : ""}
+        process.kill(process.pid,"SIGKILL");
+      });`
+          : ""
+      }
+      ${params.finalizerTimeout ? "" : 'process.kill(process.pid,"SIGKILL");'}
     });
+    ${
+      params.finalizerTimeout
+        ? `process.stdout.write(JSON.stringify({status:"error", mode:"npm", root:${JSON.stringify(installRoot)},
+      reason:"update-activation-timeout", before:{version:"1.0.0"}, after:{version:"2.0.0"}, steps:[],
+      recovery:{serviceRestartSafe:false, reason:"update-activation-timeout"}}), () => process.exit(1));
+    return;`
+        : ""
+    }
     `
     }
     ${operatorRestart}
@@ -264,46 +264,9 @@ export async function prepareInterruptedManagedServiceFixture(params: {
         publicationPending:
           recorded &&
           !isPackageActivationComplete(anchor, openPackageActivationJournal(anchor).read()),
-        ...(params.pluginCohort
-          ? {
-              cohort:
-                loadPluginCohortRecovery(cohortRunId, { env: stateEnv })?.cohort.disposition ??
-                "settled",
-            }
-          : {}),
       };
     },
   };
-}
-
-/** Reserved before publication, as the killed updater's package transaction does. */
-function reservePluginCohort(env: NodeJS.ProcessEnv, runId: string, installRoot: string) {
-  const installKey = resolveUpdateInstallRoot(installRoot);
-  const runtime = (version: string) => ({
-    root: installKey,
-    nodePath: process.execPath,
-    version,
-    buildId: null,
-  });
-  const reservation = createRetainedUpdateRecovery(
-    { runId, from: runtime("1.0.0"), to: runtime("2.0.0") },
-    { env },
-  );
-  writeConfigMachineState(
-    "update.pluginCohort." + runId,
-    {
-      runId,
-      transactionId: reservation.transactionId,
-      revision: 0,
-      disposition: "pending",
-      installKey,
-      priorArtifacts: [],
-      artifacts: [],
-      publications: [],
-      settledPublications: 0,
-    },
-    { env },
-  );
 }
 
 /** An earlier update with a false mark, dated before the interrupted run. */

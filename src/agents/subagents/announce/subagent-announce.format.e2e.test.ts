@@ -487,6 +487,30 @@ describe("subagent announce formatting", () => {
     },
   );
 
+  it.each(["top-level parent", "failed child", "nested parent"] as const)(
+    "offers a quiet NO_REPLY ending only for a %s whose completion owes the user nothing",
+    async (name) => {
+      const nested = name === "nested parent";
+      const failed = name === "failed child";
+      const call = await expectAnnouncement({
+        childSessionKey: nested ? `${orchestratorKey}:subagent:worker` : childKey,
+        requesterSessionKey: nested ? orchestratorKey : requesterKey,
+        requesterOrigin: nested ? whatsappOrigin : undefined,
+        expectsCompletionMessage: nested,
+        terminalReply: { disposition: "visible", text: "late duplicate result" },
+        ...(failed ? { outcome: { status: "error" as const, error: "boom" } } : {}),
+      });
+      const message = getAgentCallContext(call);
+      if (name === "top-level parent") {
+        expect(message).toContain(
+          "If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly NO_REPLY: that settles this completion quietly.",
+        );
+      } else {
+        expect(message).not.toContain(SILENT_REPLY_TOKEN);
+      }
+    },
+  );
+
   async function expectRealStoreUsage(
     entryPatch: Record<string, unknown>,
     expected: string,
@@ -512,7 +536,10 @@ describe("subagent announce formatting", () => {
         ...gatewayDeps,
         resolveSessionStorePathCore: () => storePath,
       });
-      await announceWithDefaults();
+      await announceWithDefaults({ startedAt: undefined, endedAt: undefined });
+      expect(getAgentCall().params?.internalEvents?.[0]).toMatchObject({
+        statsLine: `Stats: runtime n/a • ${expected}`,
+      });
       expectText(getAgentCallContext(), ["Stats:", expected], [excluded]);
     } finally {
       await closeOpenClawAgentDatabasesAsync(root);
@@ -522,6 +549,15 @@ describe("subagent announce formatting", () => {
   it.each([
     [{}, "tokens unknown", "tokens 0 (in 0 / out 0)"],
     [{ inputTokens: 0, outputTokens: 0 }, "tokens 0 (in 0 / out 0)", "tokens unknown"],
+    [
+      {
+        totalTokens: 500,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      },
+      "tokens 500 context",
+      "tokens 0 (in 0 / out 0)",
+    ],
   ] as const)("announces real session-store usage %j", expectRealStoreUsage);
 
   it.each([true, false])("replays durable silence (completion required=%s)", async (required) => {
@@ -758,7 +794,11 @@ describe("subagent announce formatting", () => {
         await announceWithDefaults({ timeoutMs: 1000, expectsCompletionMessage: !settled }),
       ).toBe(settled ? "delivered" : "undelivered");
       if (settled) {
-        expect(waitForEmbeddedAgentRunEndSpy).toHaveBeenCalledWith("child-session-1", 1000);
+        expect(waitForEmbeddedAgentRunEndSpy).toHaveBeenCalledWith(
+          "child-session-1",
+          1000,
+          "run-default",
+        );
         expectText(getAgentCallContext(), ["raw subagent reply"], ["(no output)"]);
       } else {
         expect(agentSpy).not.toHaveBeenCalled();

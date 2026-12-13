@@ -5,15 +5,11 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { rethrowStartupConfigFailure } from "../../commands/doctor-startup-migration-refusal.js";
 import type {
-  ConfigFileSnapshot,
-  ConfigSnapshotReadOptions,
   GatewayBindMode,
   ReadConfigFileSnapshotWithPluginMetadataResult,
 } from "../../config/config.js";
 import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "../../config/future-version-guard.js";
 import {
-  createConfigReadError,
-  isConfigReadFailure,
   isDoctorRecoverableInvalidConfigError,
   isInvalidConfigError,
 } from "../../config/io.invalid-config.js";
@@ -76,6 +72,7 @@ import {
   INVALID_BIND,
   INVALID_TAILSCALE,
   INVALID_WS_LOG,
+  refuseGatewayRunOption,
 } from "./run-flag-checks.js";
 import {
   createConfiguredGatewayHealthProbe,
@@ -89,6 +86,7 @@ import {
   toOptionString,
 } from "./run-option-values.js";
 import type { GatewayRunOpts } from "./run-options.js";
+import { readGatewayStartupConfig } from "./run-startup-config.js";
 import type { GatewayRunRuntimeHooks } from "./runtime-hooks.js";
 import {
   handleGatewayLockFailure,
@@ -111,29 +109,6 @@ type GatewayRunLogger = Pick<ReturnType<typeof createSubsystemLogger>, "info" | 
  * restart storm that can render low-resource hosts unresponsive.
  */
 const EXIT_CONFIG_ERROR = 78;
-
-async function readGatewayStartupConfig(
-  startupTrace: ReturnType<typeof createGatewayCliStartupTrace>,
-  readOptions: Pick<ConfigSnapshotReadOptions, "lowerPrecedenceEnv"> = {},
-): Promise<{
-  cfg: OpenClawConfig;
-  snapshot: ConfigFileSnapshot;
-  startupConfigSnapshotRead: ReadConfigFileSnapshotWithPluginMetadataResult;
-}> {
-  const { readConfigFileSnapshotWithPluginMetadata } = await import("../../config/config.js");
-  const snapshotRead = await startupTrace.measure("cli.config-snapshot", () =>
-    readConfigFileSnapshotWithPluginMetadata({ isolateEnv: true, observe: false, ...readOptions }),
-  );
-  const { snapshot } = snapshotRead;
-  if (!snapshot.valid && isConfigReadFailure(snapshot)) {
-    throw createConfigReadError(snapshot);
-  }
-  return {
-    cfg: snapshot.config,
-    snapshot,
-    startupConfigSnapshotRead: snapshotRead,
-  };
-}
 
 type GatewayRunShellEnvFallbackPlan =
   | { enabled: false }
@@ -268,7 +243,7 @@ async function runGatewayLoopWithSupervisedLockRecovery(params: {
       ) {
         if (supervisor === "systemd") {
           throw new SupervisedGatewayLockError(
-            "gateway already running under systemd; existing gateway is healthy, exiting with code 78 to prevent a systemd Restart=always loop",
+            "gateway already running under systemd; existing gateway is healthy, leaving it in control and exiting with code 78",
             err,
             EXIT_CONFIG_ERROR,
           );
@@ -325,8 +300,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   // operator explicitly allows them for this run.
   const ambientEnvTriggers = opts.ambientChannels || opts.devAmbientChannels ? "allow" : "suppress";
   if (opts.reset && !devMode) {
-    defaultRuntime.error("Use --reset with --dev.");
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, "Use --reset with --dev.");
     return;
   }
   setVerbose(Boolean(opts.verbose));
@@ -343,8 +317,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     wsLogRaw !== "compact" &&
     wsLogRaw !== "full"
   ) {
-    defaultRuntime.error(INVALID_WS_LOG);
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, INVALID_WS_LOG);
   }
   setGatewayWsLogStyle(wsLogStyle);
 
@@ -416,20 +389,26 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       startupTrace,
     });
   if (
-    !enforceGatewayRunFutureConfigGuard({
+    !(await enforceGatewayRunFutureConfigGuard({
       opts,
       runtime: defaultRuntime,
       snapshot,
-    })
+    }))
   ) {
     return;
   }
   const { applyFinalGatewayRunConfigEnv } = await import("./pre-bootstrap.js");
+  let pruneRecoveryImages:
+    | import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup
+    | undefined;
   if (
     !(await applyFinalGatewayRunConfigEnv({
       lowerPrecedenceEnv,
       runtime: defaultRuntime,
       snapshot,
+      acceptRecoveryCleanup: (cleanup) => {
+        pruneRecoveryImages = cleanup;
+      },
     }))
   ) {
     return;
@@ -443,7 +422,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   };
   let finalConfigAllowed: boolean;
   try {
-    finalConfigAllowed = enforceGatewayRunFutureConfigGuard({
+    finalConfigAllowed = await enforceGatewayRunFutureConfigGuard({
       opts,
       runtime: defaultRuntime,
       snapshot,
@@ -466,11 +445,14 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   await hooks.refreshManagedProxy?.(cfg.proxy);
   const portOverride = parseTcpPort(opts.port);
   if (opts.port !== undefined && portOverride === null) {
-    defaultRuntime.error(formatInvalidPortOption("--port"));
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, formatInvalidPortOption("--port"));
     return;
   }
-  const port = portOverride ?? resolveGatewayPort(cfg);
+  const launchPortEnv = {
+    OPENCLAW_GATEWAY_PORT: process.env.OPENCLAW_GATEWAY_PORT,
+    OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
+  };
+  let port = portOverride ?? resolveGatewayPort(cfg, launchPortEnv);
   if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
     defaultRuntime.error(formatInvalidConfigPort("gateway.port"));
     defaultRuntime.exit(EXIT_CONFIG_ERROR);
@@ -499,7 +481,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       );
       // A repeated stale-kill on a managed host can be the symptom of two
       // supervisors (a user-scope + a system-scope systemd unit) evicting each
-      // other in a restart loop (issue #79375). Surface the dueling condition
+      // other in a restart loop. Surface the dueling condition
       // with concrete remediation instead of letting it look like routine
       // cleanup. Gated on an actual eviction so clean starts pay no cost.
       if (process.platform === "linux") {
@@ -594,15 +576,13 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   const authModeRaw = toOptionString(opts.auth);
   const authMode = parseEnumOption(authModeRaw, GATEWAY_AUTH_MODES);
   if (authModeRaw && !authMode) {
-    defaultRuntime.error(INVALID_AUTH);
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, INVALID_AUTH);
     return;
   }
   const tailscaleRaw = toOptionString(opts.tailscale);
   const tailscaleMode = parseEnumOption(tailscaleRaw, GATEWAY_TAILSCALE_MODES);
   if (tailscaleRaw && !tailscaleMode) {
-    defaultRuntime.error(INVALID_TAILSCALE);
-    defaultRuntime.exit(1);
+    refuseGatewayRunOption(defaultRuntime, INVALID_TAILSCALE);
     return;
   }
   const effectiveTailscaleMode = tailscaleMode ?? cfg.gateway?.tailscale?.mode ?? "off";
@@ -613,8 +593,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     passwordRaw = await resolveGatewayPasswordOption(opts);
   } catch (err) {
     defaultRuntime.error(formatErrorMessage(err));
-    defaultRuntime.exit(1);
-    return;
+    return defaultRuntime.exit(1);
   }
   if (toOptionString(opts.password)) {
     defaultRuntime.error(
@@ -718,7 +697,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     defaultRuntime.exit(EXIT_CONFIG_ERROR);
     return;
   }
-  const tailscaleOverride = tailscaleMode ? { mode: tailscaleMode } : undefined;
 
   gatewayLog.info("starting...");
   startupTrace.mark("cli.gateway-loop");
@@ -787,7 +765,16 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   const startLoop = async (lifecycleLockDeadlineMs?: number) => {
     const code = await runGatewayLoop({
       ownsProcessLifecycle: true,
-      lockPort: port,
+      get lockPort() {
+        return port;
+      },
+      resolveRestartPort: async () => {
+        const next = await readGatewayStartupConfig(startupTrace, { lowerPrecedenceEnv });
+        startupConfigSnapshotReadForNextStart = next.startupConfigSnapshotRead;
+        // Bootstrap exports the serving port; only launch-time env may override config.
+        port = portOverride ?? resolveGatewayPort(next.cfg, launchPortEnv);
+        return port;
+      },
       lifecycleLockDeadlineMs,
       healthHost,
       healthConfig: cfg,
@@ -800,16 +787,19 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
         const startupConfigSnapshotReadForThisStart = startupConfigSnapshotReadForNextStart;
         startupConfigSnapshotReadForNextStart = undefined;
         try {
+          // Boot maintenance can retire earlier database handles. Bind capture to the serving owner.
+          await hooks.startDebugProxyCapture?.();
           return await startGatewayServer(port, {
             bind,
             ...(opts.updateCanary ? { updateCanary: true } : {}),
             ...(activeBootId ? { bootId: activeBootId } : {}),
             restartResumeWindows: boot?.restartResumeWindows,
             auth: authOverride,
-            tailscale: tailscaleOverride,
+            tailscale: tailscaleMode ? { mode: tailscaleMode } : undefined,
             ...startupOptions,
             ...(requestHotReloadRecovery ? { hotReloadRecovery: requestHotReloadRecovery } : {}),
             startupConfigSnapshotRead: startupConfigSnapshotReadForThisStart,
+            pruneRecoveryImages,
             ...(envSidecarStartupMode !== "start" ? { sidecarStartup: envSidecarStartupMode } : {}),
             ...(channelAutostartSuppression ? { channelAutostartSuppression } : {}),
             ...(channelAutostartSuppression ? { tryRecoverChannelAutostartSuppression } : {}),
@@ -899,4 +889,3 @@ const testing = {
 if (process.env.VITEST || process.env.NODE_ENV === "test") {
   (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.gatewayRunTestApi")] = testing;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

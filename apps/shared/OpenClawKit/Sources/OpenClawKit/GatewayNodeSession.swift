@@ -108,6 +108,7 @@ public actor GatewayNodeSession {
     private var serverMethods: Set<String>?
     private var serverCapabilities: Set<GatewayServerCapability>?
     private var operatorScopes: Set<String>?
+    private var multipleSessionSharingIdentities: Bool?
     var reactionAccess: GatewayReactionAccessFacts?
     private var attachmentLimits: GatewayAttachmentLimits?
     private var mainSessionKey: String?
@@ -629,6 +630,10 @@ public actor GatewayNodeSession {
             .contains(method)
     }
 
+    public func hasMultipleSessionSharingIdentities(ifCurrentRoute route: GatewayNodeSessionRoute) -> Bool? {
+        self.currentRouteValue(self.multipleSessionSharingIdentities, ifCurrentRoute: route)
+    }
+
     public func currentOperatorScopes(ifCurrentRoute route: GatewayNodeSessionRoute) -> Set<String>? {
         self.currentRouteValue(self.operatorScopes, ifCurrentRoute: route)
     }
@@ -768,7 +773,47 @@ public actor GatewayNodeSession {
         params: [String: AnyCodable]?,
         timeoutMs: Double = 15000,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
-        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
+        distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
+    {
+        try await self.request(
+            ifCurrentRoute: expectedRoute,
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
+        { channel in
+            if let expectedRoute {
+                return try await channel.request(
+                    method: method,
+                    params: params,
+                    timeoutMs: timeoutMs,
+                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration,
+                    reportSocketLoss: reportSocketLoss)
+            }
+            return try await channel.request(method: method, params: params, timeoutMs: timeoutMs)
+        }
+    }
+
+    public func request<Value: Decodable & Sendable>(
+        method: String,
+        params: [String: AnyCodable]?,
+        timeoutMs: Double = 15000,
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
+        as type: Value.Type) async throws -> Value
+    {
+        try await self.request(ifCurrentRoute: expectedRoute) { channel in
+            let data = try await channel.request(
+                method: method,
+                params: params,
+                timeoutMs: timeoutMs,
+                ifCurrentConnectionGeneration: expectedRoute?.socketGeneration,
+                responseFormat: .envelope)
+            return try await GatewayPayloadDecoding.decodeResponse(type, from: data)
+        }
+    }
+
+    private func request<Value: Sendable>(
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?,
+        distinguishPreDispatchRouteChange: Bool = false,
+        perform: @Sendable (GatewayChannelActor) async throws -> Value) async throws -> Value
     {
         if let expectedRoute, !self.isCurrentRoute(expectedRoute) {
             if distinguishPreDispatchRouteChange {
@@ -783,13 +828,15 @@ public actor GatewayNodeSession {
         }
 
         if let expectedRoute {
-            let result: Result<Data, Error>
+            let result: Result<Value, Error>
             do {
-                result = try await .success(channel.request(
-                    method: method,
-                    params: params,
-                    timeoutMs: timeoutMs,
-                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration))
+                result = try await .success(perform(channel))
+            } catch let loss as GatewayRequestSocketLost {
+                // This is not a response from a retired route. Only report loss
+                // to the opted-in caller when the connection context still owns it.
+                try Task.checkCancellation()
+                guard self.channel === channel else { throw CancellationError() }
+                throw loss
             } catch {
                 result = .failure(error)
             }
@@ -800,10 +847,7 @@ public actor GatewayNodeSession {
             }
             return try result.get()
         }
-        return try await channel.request(
-            method: method,
-            params: params,
-            timeoutMs: timeoutMs)
+        return try await perform(channel)
     }
 
     public func subscribeServerEvents(bufferingNewest: Int = 200) -> AsyncStream<EventFrame> {
@@ -848,6 +892,8 @@ extension GatewayNodeSession {
         self.serverCapabilities = Set(
             GatewayServerCapability.allCases.filter { snapshot.supportsServerCapability($0) })
         self.operatorScopes = snapshot.advertisedOperatorScopes()
+        self.multipleSessionSharingIdentities =
+            snapshot.policy["hasMultipleSessionSharingIdentities"]?.value as? Bool
         self.reactionAccess = GatewayReactionAccessFacts(hello: snapshot)
         self.attachmentLimits = snapshot.advertisedAttachmentLimits()
         self.mainSessionKey = snapshot.snapshot.sessiondefaults?["mainSessionKey"]?.stringValue?.trimmedNonEmpty
@@ -889,6 +935,7 @@ extension GatewayNodeSession {
         self.serverMethods = nil
         self.serverCapabilities = nil
         self.operatorScopes = nil
+        self.multipleSessionSharingIdentities = nil
         self.reactionAccess = nil
         self.attachmentLimits = nil
         self.mainSessionKey = nil
@@ -1537,6 +1584,13 @@ extension GatewayNodeSession {
     {
         guard let paramsJSON, !paramsJSON.isEmpty else { return nil }
         return try self.decoder.decode([String: AnyCodable].self, from: Data(paramsJSON.utf8))
+    }
+
+    /// Delivers a subscription's snapshot through the same stream as live events, so consumers handle
+    /// both one way. Dropped once the route it was read on is gone.
+    public func deliverReplayedServerEvent(_ evt: EventFrame, ifCurrentRoute route: GatewayNodeSessionRoute) async {
+        guard await self.currentRoute() == route else { return }
+        self.broadcastServerEvent(evt)
     }
 
     private func broadcastServerEvent(_ evt: EventFrame) {

@@ -1,5 +1,6 @@
 // Shared root CLI failure formatting with debug stack gating and recovery hints.
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+import { FailoverError } from "../agents/failover/error.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
@@ -234,7 +235,7 @@ export function formatCliJsonFailure(
   };
 }
 
-function shouldShowDebugDetails(
+export function shouldShowDebugDetails(
   argv: string[] | undefined = process.argv,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
@@ -255,6 +256,14 @@ export function formatCliOperatorError(
   options: CliFailureDebugOptions = {},
 ): string {
   const includeCause = shouldShowDebugDetails(options.argv, options.env);
+  if (
+    !includeCause &&
+    error instanceof FailoverError &&
+    error.providerAuthoredUserMessage &&
+    error.userMessage
+  ) {
+    return formatErrorMessage(error.userMessage);
+  }
   const value =
     !includeCause && error instanceof Error ? error.message || error.name || "Error" : error;
   return formatErrorMessage(value);
@@ -334,6 +343,8 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
         isPluginUpdateCommand ||
         (options.error instanceof Error && options.error.name === "GatewayClientRequestError") ||
         isNodeRunCommand ||
+        ((commandPath[0] === "gateway" || commandPath[0] === "daemon") &&
+          commandPath[1] === "start") ||
         commandPath[0] === "connect" ||
         isForegroundGatewayRunArgv(argv);
     return [

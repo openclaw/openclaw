@@ -314,13 +314,14 @@ export function applyControlUiAccent(userAccent?: string): void {
   );
 }
 
-export function applyControlUiOperatorSeamColor(seamColor?: string): void {
+export function applyControlUiOperatorSeamColor(seamColor?: string): boolean {
   const root = document.documentElement;
   // An absent initial seam has nothing to project; the theme owner applies its own accent.
   if (operatorSeamColor === seamColor && (seamColor === undefined || operatorSeamRoot === root)) {
-    return;
+    return false;
   }
   operatorSeamRoot = root;
   operatorSeamColor = seamColor;
   applyControlUiAccent(userAccentOverride);
+  return true;
 }

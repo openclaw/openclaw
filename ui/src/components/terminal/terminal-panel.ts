@@ -133,7 +133,7 @@ export function createTerminalPanel(
     terminalSessions.scheduleLifecycleSync();
     sessionPicker?.syncPresentation();
     if (changed.has("gatewayConnected") && element.gatewayConnected && sessionPicker?.open()) {
-      sessionPicker.onRefresh();
+      void sessionPicker.refresh();
     }
     for (const tab of terminalSessions.state.tabs) {
       updateTerminalFont(tab.controller, owner.terminalFontFamily);
@@ -250,6 +250,19 @@ export function createTerminalPanel(
       hosted: () => element.embedded,
       initialOpen: () =>
         element.embedded && !element.mobile && !(element.page && element.routeTarget),
+      soleChatShellId: () => {
+        const { tabs, activeId } = terminalSessions.state;
+        const [tab] = tabs;
+        return element.embedded &&
+          !element.mobile &&
+          !element.page &&
+          element.sessionKey &&
+          tabs.length === 1 &&
+          tab?.id === activeId &&
+          tab?.status === "live"
+          ? tab.gatewaySessionId
+          : undefined;
+      },
       connected: () => element.gatewayConnected,
       standalone: () => !element.embedded && !element.mobile && !element.fullscreen,
       presented: () => owner.terminalPanelOpen,

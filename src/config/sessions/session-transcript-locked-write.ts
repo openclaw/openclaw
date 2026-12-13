@@ -424,7 +424,7 @@ export async function withWorkerTranscriptWriteLock<T>(
                       },
                     );
                     assertCurrent();
-                    snapshot = { kind: "current", rows: read.rows };
+                    snapshot = { kind: "current", digest: read.digest };
                     return read.events;
                   }),
                 readMessageFacts: (params) =>

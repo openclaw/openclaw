@@ -38,9 +38,13 @@ afterEach(() => {
   io.run.mockReset();
 });
 
-it.each([false, true])(
-  "reviews source/dependency policy warnings before bundled plugin commit (source warning: %s)",
-  async (sourceWarning) => {
+it.each([
+  { sourceWarning: false, planDependencyWarning: true },
+  { sourceWarning: true, planDependencyWarning: true },
+  { sourceWarning: true, planDependencyWarning: false },
+])(
+  "reviews source/dependency policy warnings before bundled plugin commit (%o)",
+  async ({ sourceWarning, planDependencyWarning }) => {
     const root = dirs.make("template-plugin-preflight-");
     const env = {
       OPENCLAW_STATE_DIR: path.join(root, "state"),
@@ -105,10 +109,13 @@ it.each([false, true])(
               ),
             ).toBe("dependency bytes\n");
           }
+          // At apply, scans from changeAt on return a warning planning did not see.
+          const dependencyWarning =
+            dependency && (planDependencyWarning || dependencyScans >= changeAt);
           return {
             code: 0,
             stdout: JSON.stringify(
-              dependency || sourceWarning
+              dependencyWarning || (!dependency && sourceWarning)
                 ? {
                     protocolVersion: 1,
                     decision: "warn",
@@ -157,18 +164,22 @@ it.each([false, true])(
       );
       expect(result, JSON.stringify(result)).toMatchObject({
         ok: true,
-        warning: expect.stringContaining("Review resolved dependencies"),
+        warning: expect.stringContaining(
+          planDependencyWarning ? "Review resolved dependencies" : "Review bundled source",
+        ),
         installPolicyWarningDigest: expect.stringMatching(/^sha256:/u),
       });
-      expect(phases).toEqual(
-        sourceWarning
-          ? ["package", "package", "dependency-tree", "dependency-tree"]
-          : ["package", "dependency-tree", "dependency-tree"],
-      );
+      // A warned scan is replayed once for the reviewed warning.
+      expect(phases).toEqual([
+        ...(sourceWarning ? ["package", "package"] : ["package"]),
+        ...(planDependencyWarning ? ["dependency-tree", "dependency-tree"] : ["dependency-tree"]),
+      ]);
       if (result.ok) {
-        expect(result.warning).toContain(
-          "[WARN] dependency-rule: Dependency evidence (index.js:1)",
-        );
+        if (planDependencyWarning) {
+          expect(result.warning).toContain(
+            "[WARN] dependency-rule: Dependency evidence (index.js:1)",
+          );
+        }
         if (sourceWarning) {
           expect(result.warning).toContain("[WARN] source-rule: Source evidence (index.js:1)");
         }
@@ -193,9 +204,10 @@ it.each([false, true])(
       });
       expect(plan.blockers).toEqual([]);
       dependencyScans = 0;
-      // Apply rechecks the reviewed preparation first; the actual install then
-      // receives a different operator warning before its publication boundary.
-      changeAt = 3;
+      // Apply rechecks the reviewed preparation first (two dependency scans when it
+      // warned, one when it did not); the actual install then receives a different
+      // or new operator warning before its publication boundary.
+      changeAt = planDependencyWarning ? 3 : 2;
       const apply = () =>
         installTemplatePackages(plan, {
           config,

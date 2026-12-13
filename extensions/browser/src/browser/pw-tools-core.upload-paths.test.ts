@@ -44,12 +44,19 @@ function nativeAbortError(signal: AbortSignal) {
   });
 }
 
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 const uploadPaths = ["/home/user/.openclaw/media/inbound/report.pdf"];
 const startUpload = (
   ref: string,
   options: Partial<Parameters<typeof uploadViaPlaywright>[0]> = {},
-) => uploadViaPlaywright({ cdpUrl: target.cdpUrl, ref, paths: uploadPaths, ...options });
+) =>
+  uploadViaPlaywright({
+    cdpPolicy: {},
+    cdpUrl: target.cdpUrl,
+    ref,
+    paths: uploadPaths,
+    ...options,
+  });
 let page: ReturnType<typeof fileChooserPage>;
 
 describe("armFileUploadViaPlaywright upload path validation", () => {

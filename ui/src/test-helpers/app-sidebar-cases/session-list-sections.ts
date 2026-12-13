@@ -3,12 +3,14 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { activateSessionMenuValue } from "../app-sidebar-menu.ts";
 import {
   createGateway,
+  createGatewayHarness,
   createSessions,
   createSessionsHarness,
   mountSidebar,
   TWO_AGENTS,
 } from "../app-sidebar.ts";
 import { sessionListResult } from "../chat-model.ts";
+import { gatewayHelloForMethods } from "../gateway-methods.ts";
 import { settleLitElement } from "../lit-settle.ts";
 import "../../components/app-sidebar.tsx";
 
@@ -116,38 +118,47 @@ describe("AppSidebar session section visibility", () => {
     expect(filter?.classList.contains("sidebar-session-sort--filtered")).toBe(true);
   });
 
-  it("hides empty Other at rest but keeps empty categories and the drag drop target", async () => {
-    const harness = createSessionsHarness("main", ["agent:main:main", "agent:main:alpha"]);
-    const alpha = harness.row("agent:main:alpha");
-    alpha.category = "Alpha";
-    alpha.pinned = true;
-    harness.publish({ groups: ["Empty", "Alpha"] });
-    const gateway = createGateway({} as GatewayBrowserClient);
-    const { sidebar } = await mountSidebar(gateway, harness.sessions);
-    await activateSessionMenuValue(sidebar, "empty-groups:never");
+  it.each(["direct", "group"] as const)(
+    "hides empty Other unless it is a destination for the dragged %s chat",
+    async (kind) => {
+      const harness = createSessionsHarness("main", ["agent:main:main", "agent:main:alpha"]);
+      const alpha = harness.row("agent:main:alpha");
+      alpha.category = "Alpha";
+      alpha.kind = kind;
+      alpha.pinned = true;
+      harness.publish({ groups: ["Empty", "Alpha"] });
+      const gateway = createGatewayHarness({} as GatewayBrowserClient);
+      gateway.publish({
+        hello: gatewayHelloForMethods(["sessions.groups.put"], ["operator.write"]),
+      });
+      const { sidebar } = await mountSidebar(gateway.gateway, harness.sessions);
+      sidebar.connected = true;
+      await activateSessionMenuValue(sidebar, "empty-groups:never");
 
-    // Never keeps empty user-created groups as creation and drag targets;
-    // only the bare Other header disappears while nothing lives in it.
-    const emptyCategory = sidebar.querySelector('[data-session-section="category:Empty"]');
-    const emptyCategoryHeader = emptyCategory?.querySelector(
-      ":scope > .sidebar-recent-sessions__head",
-    );
-    expect(emptyCategory).not.toBeNull();
-    expect(emptyCategoryHeader).not.toBeNull();
-    expect(emptyCategory?.querySelector(".sidebar-session-group-toggle")?.textContent).toContain(
-      "Empty",
-    );
-    expect(emptyCategory?.querySelector(".sidebar-session-empty-hint")).toBeNull();
-    expect(emptyCategory?.querySelector(".sidebar-recent-sessions__list")).toBeNull();
-    expect(emptyCategory?.children).toHaveLength(1);
-    expect(emptyCategory?.firstElementChild).toBe(emptyCategoryHeader);
-    expect(sidebar.querySelector('[data-session-section="ungrouped"]')).toBeNull();
+      // Never keeps empty user-created groups as creation and drag targets;
+      // only the bare Other header disappears while nothing lives in it.
+      const emptyCategory = sidebar.querySelector('[data-session-section="category:Empty"]');
+      const emptyCategoryHeader = emptyCategory?.querySelector(
+        ":scope > .sidebar-recent-sessions__head",
+      );
+      expect(emptyCategory).not.toBeNull();
+      expect(emptyCategoryHeader).not.toBeNull();
+      expect(emptyCategory?.querySelector(".sidebar-session-group-toggle")?.textContent).toContain(
+        "Empty",
+      );
+      expect(emptyCategory?.querySelector(".sidebar-session-empty-hint")).toBeNull();
+      expect(emptyCategory?.querySelector(".sidebar-recent-sessions__list")).toBeNull();
+      expect(emptyCategory?.children).toHaveLength(1);
+      expect(emptyCategory?.firstElementChild).toBe(emptyCategoryHeader);
+      expect(sidebar.querySelector('[data-session-section="ungrouped"]')).toBeNull();
 
-    sidebar.sessionOrganizer.draggingSessionKey = "agent:main:alpha";
-    sidebar.invalidate();
-    await sidebar.updateComplete;
-    expect(sidebar.querySelector('[data-session-section="ungrouped"]')).not.toBeNull();
-  });
+      sidebar.sessionOrganizer.startSessionDrag(sidebar.findSidebarMenuSessionByKey(alpha.key)!);
+      await sidebar.updateComplete;
+      expect(sidebar.querySelector('[data-session-section="ungrouped"]') !== null).toBe(
+        kind === "direct",
+      );
+    },
+  );
 
   it("persists hiding empty groups without hiding collapsed populated groups", async () => {
     const harness = createSessionsHarness("main", ["agent:main:main", "agent:main:alpha"]);

@@ -46,6 +46,7 @@ import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
@@ -101,11 +102,7 @@ const session = await vi.importActual<typeof import("./session.js")>("./session.
 const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
   "../../config/sessions/session-accessor.js",
 );
-installRequesterCronAuthorityTestHooks(() => ({
-  type: "human",
-  source: "profile",
-  id: ensureProfileForEmail("scheduled-operator@example.test").id,
-}));
+installRequesterCronAuthorityTestHooks("scheduled-operator@example.test");
 
 const toolConstructionPlan = {
   includeBaseCodingTools: false,
@@ -202,6 +199,7 @@ it.each([
   if (realPrincipal || rolePolicySource) {
     await setCanonicalUserProfileRole(profile.id, "writer");
   }
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const { client, revokePersonPolicy } = prepareContinuationClient({
     config,
     context,
@@ -828,6 +826,22 @@ it.each([
       expect(admittedOperator).toBe(false);
       expect((await fixture.read())[0]?.operatorSource).toBeUndefined();
     }
+    if (
+      scenario === "legacy attribution" ||
+      scenario === "foreign target" ||
+      managerRename ||
+      captureRace
+    ) {
+      expect(state.lastRunStatus).toBe("error");
+      expect(state.lastError).toContain("original Gateway access wasn’t saved");
+      expect(modelAdmissions).toBe(0);
+      expect(entered).toBe(0);
+      expect(reads).toBe(0);
+      expect(writes).toEqual([]);
+      expect(results).toEqual([]);
+      expect((await fixture.read()).some((stored) => stored.id === job.id)).toBe(true);
+      return;
+    }
     if (queuedEdit || recurring) {
       expect(state.autoDisabled).toBeUndefined();
     }
@@ -956,9 +970,16 @@ it.each([
       scenario !== "role revoked during merge"
     ) {
       expect(writes).toEqual([]);
-      expect(reads).toBe(0);
-      // Local publication lookup may precede the guard; denied actions disclose no result.
-      expect(results).toEqual([]);
+      if (scenario === "cron-scoped operator") {
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+        ]);
+      } else {
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
+      }
     }
     if (recurring) {
       const valid = expectDefined((await fixture.read())[0], "stored continuation");

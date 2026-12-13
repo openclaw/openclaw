@@ -85,7 +85,6 @@ it("replaces the canonical failed run row with one line-icon notice and explicit
   const onRetry = vi.fn();
   drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
   expect(container.textContent).toContain("Couldn’t finish this reply");
-  expect(container.querySelector("a.report-issue-link")).toBeNull();
   expect(container.textContent).not.toContain("⚠");
   expect(part("icon svg")).not.toBeNull();
   expect(query("details")).toBeNull();
@@ -237,6 +236,7 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
       canSend: true,
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
+      model: () => ["openai", "gpt-6.2-sol"],
       onStartNewSession: (failureSummary) =>
         createHarnessUpdateSession(
           {

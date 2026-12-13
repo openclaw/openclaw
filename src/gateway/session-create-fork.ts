@@ -1,8 +1,13 @@
+import { rememberCliForkRequester } from "../agents/cli-fork-requester.js";
+import { captureGatewayForkRequester } from "../agents/tools/gateway-caller-context.js";
 import { prepareSessionForkFromParent } from "../auto-reply/reply/session-fork.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { runWithSessionEntryCreationPublication } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
-import { isExplicitChatFork } from "../config/sessions/session-entry-lineage.js";
+import {
+  isExplicitChatFork,
+  type SessionEntryWithForkRequesterInput,
+} from "../config/sessions/session-entry-lineage.js";
 import { buildForkedGatewaySessionEntry } from "./session-create-fork-entry.js";
 import { resolveSessionForkAdmission } from "./session-create-model-selection.js";
 import type {
@@ -10,7 +15,10 @@ import type {
   PreparedGatewaySessionLifecycle,
 } from "./session-create-service.types.js";
 import { invalidSessionRequest, unavailableSessionRequest } from "./session-request-error.js";
-import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import type {
+  GatewaySessionStoreTarget,
+  GatewaySessionStoreTargetWithStore,
+} from "./session-utils-store.types.js";
 
 /** Prepare the selected source history under the destination's creation and workspace custody. */
 export async function prepareGatewaySessionFork(params: {
@@ -18,7 +26,7 @@ export async function prepareGatewaySessionFork(params: {
     CreateGatewaySessionParams,
     "cfg" | "creation" | "spawnDepth" | "forkFrom" | "loadGatewayModelCatalogSnapshot"
   >;
-  target: GatewaySessionStoreTarget;
+  target: GatewaySessionStoreTargetWithStore;
   entry: SessionEntry;
   existingEntry?: SessionEntry;
   parent: { entry: SessionEntry; target: GatewaySessionStoreTarget };
@@ -77,14 +85,19 @@ export async function prepareGatewaySessionFork(params: {
   if (fork.status !== "prepared") {
     return unavailableSessionRequest("failed to fork parent chat history");
   }
-  return {
-    ok: true as const,
-    transcriptEvents: fork.events,
-    entry: buildForkedGatewaySessionEntry(
-      params.entry,
-      fork.transcript,
-      { sessionKey: parent.target.canonicalKey, entry: parent.entry },
-      params.existingEntry,
-    ),
-  };
+  const entry: SessionEntryWithForkRequesterInput = buildForkedGatewaySessionEntry(
+    params.entry,
+    fork.transcript,
+    { sessionKey: parent.target.canonicalKey, entry: parent.entry },
+    params.existingEntry,
+  );
+  if (request.creation?.via === "spawn") {
+    const requester = captureGatewayForkRequester(
+      parent.target.canonicalKey,
+      parent.target.agentId,
+    );
+    entry.forkRequesterUserEntryId = requester?.userEntryId;
+    rememberCliForkRequester(target, entry, requester);
+  }
+  return { ok: true as const, transcriptEvents: fork.events, entry };
 }

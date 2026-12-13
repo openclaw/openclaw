@@ -5,7 +5,7 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
 import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";
-import { readSessionDelegatedParticipation } from "../gateway/session-delegated-operator-source.js";
+import { readSessionDelegatedParticipation } from "../gateway/session-principal-run-authority.js";
 import { isSubagentCoordinationInputProvenance } from "../sessions/input-provenance.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { repairPendingAssistantTranscriptTurns } from "./command/assistant-transcript-repair.js";
@@ -44,6 +44,7 @@ export async function beginAgentCommandSessionEffect(params: {
   // Reset marks its mutation before interrupting work. An aborted run must not
   // queue behind that mutation or reset would wait on the run holding the queue.
   return await beginSessionEffect({
+    producer: "agent-command",
     agentId: sessionAgentId,
     scope: storePath ?? `agent:${sessionAgentId}`,
     isSettling: opts.isTerminalOutcomeObserved,

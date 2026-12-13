@@ -2,6 +2,7 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { PendingInputDisplayOptions } from "./chat-pending-input-display.ts";
 import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import {
@@ -25,12 +26,10 @@ type InputBlock = {
 
 export type ChatInputOrderState = { keys: string[] };
 
-export type ChatInputPlacementProps = {
+export type ChatInputPlacementProps = PendingInputDisplayOptions & {
   queue?: ChatQueueItem[];
   initialTurnId?: string;
   pendingInputs?: ChatPendingInputsPage["items"];
-  workspaceSyncPendingRunIds?: readonly string[];
-  workerSetupPending?: boolean;
 };
 
 /** Canonical history, accepted custody, then local delivery are representations of one input. */
@@ -50,18 +49,22 @@ export function placeChatInputs(
   );
   const historicalKeys = new Set<string>();
   const pendingKeys = new Set<string>();
+  const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
   let activeInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
   for (const input of pendingInputs) {
-    const inputItems = buildPendingInputItems(
-      [input],
-      props.workspaceSyncPendingRunIds,
-      props.workerSetupPending,
-    );
+    const inputItems = buildPendingInputItems([input], props);
     const first = inputItems[0];
     if (!first) {
       continue;
+    }
+    if (
+      input.state === "cancelled" &&
+      input.runId &&
+      inputItems.some((item) => item.kind === "notice" && item.retiredPendingInput)
+    ) {
+      unstartedRunIds.add(input.runId);
     }
     for (const item of inputItems) {
       hideSearchMiss(input.message, item.key);
@@ -84,22 +87,48 @@ export function placeChatInputs(
     }
     previousStoppedKey = inputItems.at(-1)!.key;
   }
+  // Unconsumed input needs the existing resend/dismiss notice, not a continuation
+  // of history that never received it. Keep the durable run diagnostic in storage.
+  if (unstartedRunIds.size > 0) {
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index]!;
+      if (item.kind === "notice" && item.runError && unstartedRunIds.has(item.runError.runId)) {
+        items.splice(index, 1);
+      }
+    }
+  }
 
   const acceptedBlocks = new Map(
     blocks.flatMap((block) => (block.runId ? [[block.runId, block] as const] : [])),
   );
   const acceptedKeys = new Map(blocks.map((block) => [block.items[0]!.key, block]));
   const historyItems = new Map(items.map((item) => [item.key, item]));
-  const newLocalInput = blocks.length
-    ? items.find((item) => {
+  const observedKeys = blocks.length ? new Set(orderState.keys) : undefined;
+  const lastObservedHistory = observedKeys
+    ? items.findLastIndex((item) => !historicalKeys.has(item.key) && observedKeys.has(item.key))
+    : -1;
+  // An observed startup floor has only custody keys. Missing history anchors
+  // alone cannot prove this: a disjoint older page also drops those anchors.
+  const observedOnlyCustody =
+    observedKeys &&
+    orderState.keys.every(
+      (key) =>
+        historicalKeys.has(key) ||
+        blocks.some((block) => block.items.some((item) => item.key === key)),
+    );
+  const newInput = observedKeys
+    ? items.find((item, index) => {
         const identity = item.kind === "message" ? readSessionMessageIdentity(item.message) : null;
         return (
           identity?.role === "user" &&
-          identity.sendId &&
-          identity.id === null &&
-          identity.sequence === null &&
           !identity.isImported &&
-          !orderState.keys.includes(item.key)
+          !historicalKeys.has(item.key) &&
+          !observedKeys.has(item.key) &&
+          ((identity.sendId && identity.id === null && identity.sequence === null) ||
+            // New saved turns can arrive without a local optimistic send.
+            // Only append history: an older page is not a custody successor.
+            ((identity.id !== null || identity.sequence !== null) &&
+              (observedOnlyCustody || (lastObservedHistory >= 0 && index > lastObservedHistory))))
         );
       })
     : undefined;
@@ -115,8 +144,8 @@ export function placeChatInputs(
             item?.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user"
           );
         }) ??
-        // An ACK can arrive before the next local send has a previous position.
-        newLocalInput?.key;
+        // A new input can arrive before it has a previous position in this pane.
+        newInput?.key;
     }
   }
   for (const queued of queue) {

@@ -133,7 +133,7 @@ it("rejects a changed earlier breakpoint even when the last one is unchanged", (
 
 it("compares a warm Responses continuation and its cold replay as the same prefix", () => {
   // Warm continuation inherits stored output items with their envelopes; cold replay
-  // of the same turn omits IDs the store cannot verify (#200163). Only envelopes differ.
+  // of the same turn omits IDs the store cannot verify. Only envelopes differ.
   const warm = [
     { role: "user", content: "private synthetic question" },
     { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "ciphertext" },

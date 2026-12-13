@@ -40,7 +40,7 @@ function failInitialSteps(failures: number, failure = recovery(), onReturn?: () 
     ...bindings
   ) {
     const rows = iterate.apply(this, bindings);
-    if (this.sourceSQL !== "PRAGMA schema_version") {
+    if (this.sourceSQL !== "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)") {
       return rows;
     }
     if (attempts <= failures) {
@@ -70,7 +70,7 @@ it("retries recovery before pinning, finalizes each cursor, and invokes the call
   const probe = failInitialSteps(4);
   using database = openNodeSqliteDatabase(":memory:");
   enableNodeSqliteKyselyStatementCache(database);
-  const operation = vi.fn((version: number) => version);
+  const operation = vi.fn(() => 0);
   expect(runSqliteSchemaReadSnapshotSync(database, operation)).toBe(0);
   expect([operation.mock.calls.length, probe.attempts(), probe.returned()]).toEqual([1, 5, 5]);
   expect(hasPendingSqliteNativeExecution(database)).toBe(false);
@@ -123,6 +123,10 @@ it("qualifies fresh schema facts after recovery yields to a sibling commit", () 
   enableNodeSqliteKyselyStatementCache(reader);
   admitSqliteSchema(reader);
   expect(tableExists(reader, "later")).toBe(false);
+  writer.exec("CREATE TABLE sibling (id)");
+  const readSibling = () =>
+    reader.prepare("SELECT name FROM main.sqlite_schema WHERE name = 'sibling'").get();
+  expect(runSqliteSchemaReadSnapshotSync(reader, readSibling)).toEqual({ name: "sibling" });
   const probe = failInitialSteps(1, recovery(), () => {
     if (probe.returned() === 1) {
       writer.exec("CREATE TABLE later (value INTEGER)");

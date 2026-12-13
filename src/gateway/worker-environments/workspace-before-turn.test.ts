@@ -93,7 +93,6 @@ async function fixture(quiescenceError?: Error) {
       });
       return accept({
         stagingRoot: remote,
-        base: previous,
         current: current.manifest,
         baseRaw: serializeWorkerWorkspaceManifest(previous),
         currentRaw: serializeWorkerWorkspaceManifest(current.manifest),
@@ -239,6 +238,21 @@ it("retains recovery custody when input publication fails before execution", asy
   await expect(fs.stat(path.join(f.remote, "incoming/file.txt"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+});
+
+it("reports an input refresh failure without claiming the turn ran", async () => {
+  const f = await fixture(
+    new Error("Workspace Git inspection is unavailable; update and reconnect the node host"),
+  );
+  const claim = await f.claim("refused-input");
+  await expect(f.execute(claim, true)).rejects.toMatchObject({
+    name: "WorkerWorkspaceReconciliationError",
+    message:
+      "Cloud worker workspace recovery could not complete: Workspace Git inspection is unavailable; update and reconnect the node host",
+  });
+  expect(placements.validateTurnClaim(claim)).toBe(true);
+  const [pending] = await placements.listPendingWorkspaceResultsAsync();
+  expect(pending).toMatchObject({ claimId: claim.claimId, workspaceAcceptedAtMs: null });
 });
 
 it("classifies an offline node during input refresh while retaining recovery custody", async () => {

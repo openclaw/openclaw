@@ -1,3 +1,4 @@
+import { readChatWorkContext } from "../../../../src/chat/work-context.js";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import type { ChatAttachment, DurableComposerDraftAttachment } from "../../lib/chat/chat-types.ts";
 import type {
@@ -29,13 +30,14 @@ type RestoredDraft = Pick<
   "revision" | "attachmentVersion" | "text" | "mentions" | "goalMode" | "replyTarget"
 > & {
   attachments: ChatAttachment[];
+  writeId?: string;
 };
 
 const reportedStorageOwners = new Set<string>();
 
 // Reuse the settled promise so later persistence operations retain their existing ordering.
 let durableComposerStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
-const loadDurableComposerStore = () =>
+export const loadDurableComposerStore = () =>
   (durableComposerStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
 
 export function durableComposerScopeIdentity(scope: DurableComposerDraftScope): string {
@@ -73,6 +75,7 @@ export function captureDurableChatAttachments(
       ...(attachment.selectionAnnotation
         ? { selectionAnnotation: attachment.selectionAnnotation }
         : {}),
+      ...(attachment.workContext ? { workContext: attachment.workContext } : {}),
     });
   }
   return stored;
@@ -82,8 +85,12 @@ export async function hydrateDurableComposerAttachments(
   stored: readonly DurableComposerDraftAttachment[],
 ): Promise<ChatAttachment[]> {
   // No registry or URL ownership until the complete batch reaches a live owner.
-  return Promise.all(
+  // A saved plugin reference that no longer validates is dropped, never kept as a file.
+  const restored = await Promise.all(
     stored.map(async ({ blob, selectionAnnotation, ...metadata }) => {
+      if (metadata.workContext !== undefined && !readChatWorkContext(metadata.workContext)) {
+        return undefined;
+      }
       const annotation = readChatSelectionAnnotation(selectionAnnotation);
       const source =
         blob.type === metadata.mimeType ? blob : blob.slice(0, blob.size, metadata.mimeType);
@@ -95,11 +102,15 @@ export async function hydrateDurableComposerAttachments(
       };
     }),
   );
+  return restored.filter((attachment) => attachment !== undefined);
 }
 
 export async function writeDurableComposerSnapshot(snapshot: DurableChatComposerSnapshot) {
   const { writeDurableComposerDraft } = await loadDurableComposerStore();
   const payloadUnavailable = snapshot.storedAttachments === null;
+  // If attachment bytes are unavailable, dictation still commits its text and
+  // pending ID together. The open composer keeps its existing attachments.
+  const preserveText = !payloadUnavailable || snapshot.consumeDictation !== undefined;
   const result = await writeDurableComposerDraft(
     snapshot.scope,
     {
@@ -107,8 +118,8 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.attachmentVersion !== undefined
         ? { attachmentVersion: snapshot.attachmentVersion }
         : {}),
-      text: payloadUnavailable ? "" : snapshot.text,
-      ...(snapshot.mentions?.length && !payloadUnavailable ? { mentions: snapshot.mentions } : {}),
+      text: preserveText ? snapshot.text : "",
+      ...(snapshot.mentions?.length && preserveText ? { mentions: snapshot.mentions } : {}),
       ...(snapshot.goalMode ? { goalMode: snapshot.goalMode } : {}),
       ...(snapshot.replyTarget ? { replyTarget: snapshot.replyTarget } : {}),
       ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
@@ -120,6 +131,7 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
       ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
       writeId: snapshot.writeId,
+      ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
     },
   );
   return { result, payloadUnavailable };
@@ -128,11 +140,17 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
 export class DurableChatComposerPersistence {
   private restoreGeneration = 0;
   private restoredScopeKey = "";
+  /** Settles once the latest stored draft read has been applied or set aside. */
+  restoring: Promise<void> = Promise.resolve();
 
   constructor(
-    private readonly onStorageError: () => void,
+    private readonly onStorageError: (operation: "save" | "restore") => void,
     private readonly onConflict: () => void,
   ) {}
+
+  private reportSaveError(scope: DurableComposerDraftScope) {
+    reportDurableComposerStorageError(scope, () => this.onStorageError("save"));
+  }
 
   resetRestoreScope() {
     this.restoreGeneration += 1;
@@ -144,14 +162,18 @@ export class DurableChatComposerPersistence {
     // draft revisions serialize snapshots without delaying attachment writes behind text.
     const { result, payloadUnavailable } = await writeDurableComposerSnapshot(snapshot);
     if (payloadUnavailable) {
-      reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
+      this.reportSaveError(snapshot.scope);
     }
     if (result.status === "storage-failed" || result.status === "payload-too-large") {
-      reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
+      this.reportSaveError(snapshot.scope);
     } else if (result.status === "conflict") {
       this.resetRestoreScope();
       this.onConflict();
     }
+    return (
+      !payloadUnavailable &&
+      (result.status === "persisted" || result.status === "payload-too-large")
+    );
   }
 
   async retire(scope: DurableComposerDraftScope, minimumRevision: number) {
@@ -159,7 +181,7 @@ export class DurableChatComposerPersistence {
     const { retireDurableComposerDraft } = await loadDurableComposerStore();
     const result = await retireDurableComposerDraft(scope, minimumRevision);
     if (result.status === "storage-failed") {
-      reportDurableComposerStorageError(scope, this.onStorageError);
+      this.reportSaveError(scope);
     }
   }
 
@@ -191,19 +213,21 @@ export class DurableChatComposerPersistence {
         active.revision === baseline.latestRevision
       );
     };
-    void (async () => {
+    this.restoring = (async () => {
       const { readDurableComposerDraft, prepareDurableComposerRecovery } =
         await loadDurableComposerStore();
       if (baseline.scope.scopeKey.startsWith("chat:v3:")) {
         const recovery = await prepareDurableComposerRecovery(baseline.scope);
         if (recovery.status === "storage-failed") {
-          reportDurableComposerStorageError(baseline.scope, this.onStorageError);
+          // The recovery panel reports this access failure. No draft write was attempted.
           return;
         }
       }
       const result = await readDurableComposerDraft(baseline.scope);
       if (result.status === "storage-failed") {
-        reportDurableComposerStorageError(baseline.scope, this.onStorageError);
+        if (isCurrent()) {
+          this.onStorageError("restore");
+        }
         return;
       }
       const revision = result.status === "found" ? result.draft.revision : result.revision;
@@ -225,7 +249,9 @@ export class DurableChatComposerPersistence {
         try {
           attachments = await hydrateDurableComposerAttachments(draft.attachments);
         } catch {
-          reportDurableComposerStorageError(baseline.scope, this.onStorageError);
+          if (isCurrent()) {
+            this.onStorageError("restore");
+          }
           return;
         }
       }
@@ -234,6 +260,7 @@ export class DurableChatComposerPersistence {
       }
       apply({
         revision,
+        writeId: result.status === "found" ? result.draft.writeId : result.writeId,
         attachmentVersion,
         text: draft ? draft.text : "",
         ...(draft?.mentions ? { mentions: draft.mentions } : {}),

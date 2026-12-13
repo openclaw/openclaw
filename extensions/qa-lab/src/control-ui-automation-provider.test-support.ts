@@ -39,8 +39,9 @@ export async function startAutomationProvider() {
         throw new Error("Expected a Responses request");
       }
       const input = body.input.filter(isRecord);
+      const userText = extractLastUserText(input);
       marker =
-        /\[automation-proof:([a-z-]+)\]/u.exec(extractLastUserText(input))?.[1] ??
+        /\[automation-proof:([a-z-]+)\]/u.exec(userText)?.[1] ??
         (restartHold && JSON.stringify(input).includes(`[automation-proof:${restartHold.marker}]`)
           ? restartHold.marker
           : undefined);

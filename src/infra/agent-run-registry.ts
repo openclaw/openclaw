@@ -1,6 +1,10 @@
 // Owns process-local agent run context, ownership, and projection state.
 import { randomUUID } from "node:crypto";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import {
+  emitSessionLifecycleEvent,
+  type SessionLifecycleEvent,
+} from "../sessions/session-lifecycle-events.js";
 import { registerListener } from "../shared/listeners.js";
 import { recordAgentEventRouting } from "./agent-event-execution-context.js";
 import {
@@ -22,6 +26,7 @@ import {
   getAgentRunContextOwnerStatus,
   getAgentRunLifecycleGeneration,
   readAgentRunIndexVersion,
+  storeRunContext,
 } from "./agent-run-registry-state.js";
 import type {
   AgentRunContext,
@@ -35,7 +40,10 @@ import { clearAgentRunUsage, resetAgentRunUsageForTest } from "./agent-run-usage
 import { isOperatorAuthorityUnavailable } from "./operator-authority-error.js";
 
 export type { AgentRunDelegatedAuthority, ProjectedAgentRunIndex };
-export { listAgentRunsForSession } from "./agent-run-registry-state.js";
+export {
+  getAgentRunApprovalSessionId,
+  listAgentRunsForSession,
+} from "./agent-run-registry-state.js";
 export { getAgentRunContextOwnerStatus, getAgentRunLifecycleGeneration, readAgentRunIndexVersion };
 
 const delegatedAuthorityFailures = new WeakMap<AgentRunDelegatedAuthority, { cause: unknown }>();
@@ -97,19 +105,6 @@ export function registerAgentRunSequenceResetHandler(handler: (runId: string) =>
   getAgentRunRegistryState().sequenceResetHandler = handler;
 }
 
-function storeRunContext(runId: string, context: AgentRunContext, predecessor?: AgentRunContext) {
-  // Scheduler leases and observed activity never transfer to a fresh registration.
-  context.capacityWaits = undefined;
-  context.executionActivity = undefined;
-  context.localModelWait = undefined;
-  context.eventState = { seq: 0 };
-  context.modelCallSequence = { value: 0 };
-  context.acceptedUserReply = undefined;
-  context.registeredAt ??= Date.now();
-  getAgentRunRegistryState().contexts.set(runId, context);
-  recordAgentEventRouting(runId, context, predecessor);
-}
-
 /** Registers or merges per-run context used by later agent event emissions. */
 export function registerAgentRunContext(
   runId: string,
@@ -132,7 +127,7 @@ export function registerAgentRunContext(
   const existing = state.contexts.get(runId);
   if (!existing) {
     storeRunContext(runId, { ...context, lifecycleGeneration });
-    bumpAgentRunIndexVersion(context);
+    bumpAgentRunIndexVersion(runId, context);
     return;
   }
   if (
@@ -153,9 +148,14 @@ export function registerAgentRunContext(
     existing.verboseLevel = context.verboseLevel;
   }
   existing.completionSource ??= context.completionSource;
+  existing.execSourceRunId ??= context.execSourceRunId;
+  existing.replyOrigin ??= context.replyOrigin;
+  existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
+  existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
+  existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
     "projectSessionActive",
@@ -182,7 +182,7 @@ export function registerAgentRunContext(
   }
   recordAgentEventRouting(runId, existing);
   if (runIndexInputBefore !== projectedAgentRunInputKey(existing)) {
-    bumpAgentRunIndexVersion(existing, { sessionKey, sessionId, agentId });
+    bumpAgentRunIndexVersion(runId, existing, { sessionKey, sessionId, agentId });
   }
 }
 
@@ -251,20 +251,25 @@ export function claimAgentRunContext(
     const versionBeforeRegister = readAgentRunIndexVersion();
     registerAgentRunContext(runId, { ...context, lifecycleGeneration }, claimId);
     if (readAgentRunIndexVersion() === versionBeforeRegister) {
-      bumpAgentRunIndexVersion(existing);
+      bumpAgentRunIndexVersion(runId, existing);
     }
     return claimId;
   }
   storeRunContext(runId, { ...context, lifecycleGeneration }, existing);
   state.sequenceResetHandler?.(runId);
   clearAgentRunUsage(runId);
-  bumpAgentRunIndexVersion(context, existing);
+  bumpAgentRunIndexVersion(runId, context, existing);
   return claimId;
 }
 
 /** Returns the currently registered context for a run, if it has not been cleared or swept. */
 export function getAgentRunContext(runId: string): AgentRunContext | undefined {
   return getAgentRunRegistryState().contexts.get(runId);
+}
+
+/** Cron retries its own occurrence; callers exclude an operation that accepted a person's reply. */
+export function isCronOwnedRestartRun(context: AgentRunContext | undefined): boolean {
+  return Boolean(context?.cronRunsByJobId?.size);
 }
 
 /** Holds an existing run context only while its current execution awaits lane admission. */
@@ -286,7 +291,7 @@ export function retainQueuedAgentRunContext(
   const leases = (state.queuedRunContextLeases ??= new WeakMap<AgentRunContext, number>());
   leases.set(context, (leases.get(context) ?? 0) + 1);
   if (!wasLive) {
-    bumpAgentRunIndexVersion(context);
+    bumpAgentRunIndexVersion(runId, context);
   }
   let released = false;
 
@@ -312,7 +317,7 @@ export function retainQueuedAgentRunContext(
         context.lastActiveAt = Date.now();
       }
       if (!hasAgentRunContextExecutionOwner(runId)) {
-        bumpAgentRunIndexVersion(context);
+        bumpAgentRunIndexVersion(runId, context);
       }
     }
   };
@@ -381,7 +386,6 @@ export function claimAgentRunDelegatedAuthority(
     releaseAgentRunContext(runId, claimId);
     throw new Error("agent run delegated authority lost its lifecycle during admission");
   }
-  context.acceptedUserReply = undefined;
   context.delegatedAuthority = authority;
   context.assertSourceCurrent = assertSourceCurrent;
   return authority;
@@ -580,7 +584,7 @@ export function recordAgentRunModel(runId: string, model: AgentRunModel | undefi
   } else {
     delete context.activeModel;
   }
-  bumpAgentRunIndexVersion(context);
+  bumpAgentRunIndexVersion(runId, context);
 }
 
 export function resolveProjectedAgentRunModel(params: {
@@ -673,7 +677,7 @@ export function clearAgentRunContext(
         listener(ownerClaimId);
       }
       if (!wasClearRequested) {
-        bumpAgentRunIndexVersion(existing);
+        bumpAgentRunIndexVersion(runId, existing);
       }
     }
     return;
@@ -682,7 +686,7 @@ export function clearAgentRunContext(
   state.sequenceResetHandler?.(runId);
   clearAgentRunUsage(runId, lifecycleGeneration ?? existing?.lifecycleGeneration);
   if (removed) {
-    bumpAgentRunIndexVersion(existing);
+    bumpAgentRunIndexVersion(runId, existing);
   }
 }
 
@@ -710,7 +714,7 @@ export function releaseAgentRunContext(runId: string, claimId: string | undefine
     owners.exclusiveClaimId = undefined;
   }
   if (owners.claimIds.size > 0) {
-    bumpAgentRunIndexVersion(context);
+    bumpAgentRunIndexVersion(runId, context);
     return;
   }
   state.owners.delete(runId);
@@ -718,7 +722,7 @@ export function releaseAgentRunContext(runId: string, claimId: string | undefine
     clearAgentRunContext(runId, owners.lifecycleGeneration);
   }
   if (readAgentRunIndexVersion() === versionBeforeRelease) {
-    bumpAgentRunIndexVersion(context);
+    bumpAgentRunIndexVersion(runId, context);
   }
 }
 
@@ -727,6 +731,7 @@ export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
   const state = getAgentRunRegistryState();
   const now = Date.now();
   let swept = 0;
+  const retired: SessionLifecycleEvent[] = [];
   for (const [runId, context] of state.contexts) {
     // Queue capacity waits are live ownership, but never protect a retired lifecycle.
     if (
@@ -751,11 +756,21 @@ export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
       state.sequenceResetHandler?.(runId);
       clearAgentRunUsage(runId, context.lifecycleGeneration);
       state.owners.delete(runId);
+      if (context.sessionKey && context.projectSessionLifecycle !== false) {
+        retired.push({
+          sessionKey: context.sessionKey,
+          agentId: context.agentId,
+          reason: "run-settled",
+        });
+      }
       swept += 1;
     }
   }
   if (swept > 0) {
     bumpAgentRunIndexVersion();
+    for (const event of retired) {
+      emitSessionLifecycleEvent(event);
+    }
   }
   return swept;
 }

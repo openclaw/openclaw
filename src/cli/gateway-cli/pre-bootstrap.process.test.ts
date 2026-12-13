@@ -149,7 +149,11 @@ describe("Gateway config selection before migration admission", () => {
     const { pathname } = readResult(seeded) as { pathname: string };
     const before = fs.readFileSync(pathname);
     await expect(
-      runIsolatedModuleScript(cliEnv(root, env), gatewayRunCliScript(["--port", "18736"]), options),
+      runIsolatedModuleScript(
+        { ...cliEnv(root, env), OPENCLAW_DEBUG_PROXY_ENABLED: "1" },
+        gatewayRunCliScript(["--port", "18736"]),
+        options,
+      ),
     ).rejects.toMatchObject({
       code: 78,
       stderr: expect.stringContaining("UNIQUE constraint failed: legacy_parents.parent_key"),
@@ -169,6 +173,64 @@ describe("Gateway config selection before migration admission", () => {
       database.close();
     }
   }, 120_000);
+
+  it("accepts its startup migration and refuses external drift after the admitted reread", async () => {
+    const { configPath, env, options } = createFixture("openclaw-startup-owned-config-");
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        gateway: { mode: "local" },
+        plugins: { enabled: false },
+        agents: {
+          defaults: {
+            model: "openai/gpt-6-astra",
+            models: { "openai/gpt-6-astra": {} },
+          },
+        },
+      }),
+    );
+    const result = await runIsolatedModuleScript(
+      env,
+      `
+      import fs from "node:fs";
+      // Exercise native startup module loading in the isolated process.
+      const { selectGatewayRunEnvironment, prepareGatewayRunBootstrap, recheckGatewayRunBootstrap } = await import("./src/cli/gateway-cli/pre-bootstrap.ts");
+      const { runStartupConfigPreflight } = await import("./src/commands/startup-config-preflight.ts");
+      const { openOpenClawStateDatabase, closeOpenClawStateDatabaseAsync } = await import("./src/state/openclaw-state-db.ts");
+      const { ExitError } = await import("./src/runtime.ts");
+      const runtime = { log() {}, error: console.error, exit(code) { throw new ExitError(code); } };
+      const params = { opts: {}, runtime };
+      openOpenClawStateDatabase({ env: process.env });
+      await closeOpenClawStateDatabaseAsync();
+      if (!await selectGatewayRunEnvironment(params)) throw new Error("selection refused");
+      if (!await prepareGatewayRunBootstrap(params)) throw new Error("preparation refused");
+      const ready = await runStartupConfigPreflight({
+        gateway: true, observe: false,
+        beforeStatePreparation: (snapshot) => recheckGatewayRunBootstrap({ ...params, snapshot }),
+      });
+      const admitted = await recheckGatewayRunBootstrap(params);
+      const raw = JSON.parse(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH, "utf8"));
+      raw.gateway.mode = "remote";
+      fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(raw));
+      let driftRefused = false;
+      try { await recheckGatewayRunBootstrap(params); }
+      catch (error) {
+        if (!(error instanceof ExitError)) throw error;
+        driftRefused = error.code === 1;
+      }
+      console.log("__RESULT__" + JSON.stringify({
+        admitted, driftRefused,
+        allow: ready.snapshot.sourceConfig.agents.defaults.modelPolicy.allow,
+      }));
+    `,
+      options,
+    );
+    expect(readResult(result)).toEqual({
+      admitted: true,
+      driftRefused: true,
+      allow: ["openai/gpt-6-astra"],
+    });
+  }, 75_000);
 
   it("accepts a Doctor-repaired escaped reference and refuses later config drift", async () => {
     const { configPath, env, options } = createFixture("openclaw-startup-reference-repair-");

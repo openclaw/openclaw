@@ -1,8 +1,10 @@
 import { expect, it } from "vitest";
-import { DEFAULT_PARTICIPATION_TOOLS } from "../agents/participation-ceiling.js";
+import {
+  DEFAULT_PARTICIPATION_TOOLS,
+  participationAllowsTool,
+} from "../agents/participation-ceiling.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
-import { publishSessionParticipationMemberChange } from "../config/sessions/session-participation-source.js";
 import {
   addSessionMember,
   removeSessionMember,
@@ -162,55 +164,6 @@ it("admits only bounded methods for a send invitation with read scope", async ()
       expect(result.error).not.toBeNull();
       result.authorization?.release?.();
     }
-    const original = await resolveSessionMutationAuthorizationAsync({
-      client,
-      context,
-      method: "chat.send",
-      requestParams: scope,
-      participationRequired: true,
-    });
-    const lifetime = original.authorization?.retainForRun?.();
-    original.authorization?.release?.();
-    expect(lifetime).toBeDefined();
-    const target = {
-      profileId,
-      agentId: "main",
-      sessionKey: scope.sessionKey,
-      sessionId: "participation-id",
-    };
-    for (const sibling of [
-      { ...target, sessionId: "old" },
-      { ...target, profileId: "other" },
-      { ...target, agentId: "other" },
-      { ...target, sessionKey: "agent:main:sibling" },
-    ]) {
-      publishSessionParticipationMemberChange(sibling.agentId, sibling.sessionKey, {
-        sessionId: sibling.sessionId,
-        identityId: sibling.profileId,
-        present: false,
-      });
-      expect(lifetime?.signal?.aborted).toBe(false);
-    }
-    // The next effect is refused permanently even if fresh membership again permits a new input.
-    publishSessionParticipationMemberChange(target.agentId, target.sessionKey, {
-      sessionId: target.sessionId,
-      identityId: target.profileId,
-      present: false,
-    });
-    expect(lifetime?.signal?.aborted).toBe(true);
-    expect(() => lifetime?.assertCurrent()).toThrow();
-    const successor = await resolveSessionMutationAuthorizationAsync({
-      client,
-      context,
-      method: "chat.send",
-      requestParams: scope,
-      participationRequired: true,
-    });
-    expect(successor.error).toBeNull();
-    expect(successor.authorization?.participationSignal?.aborted).toBe(false);
-    expect(() => lifetime?.assertCurrent()).toThrow();
-    lifetime?.release();
-    successor.authorization?.release?.();
     for (const invitedTools of [[], ["read"], ["read", "message", "exec"]]) {
       guestRole.sessions.invitedTools = invitedTools;
       const result = await resolveSessionMutationAuthorizationAsync({
@@ -226,6 +179,34 @@ it("admits only bounded methods for a send invitation with read scope", async ()
       invitedTools.push("sessions_list");
       expect(result.authorization?.participationCeiling?.tools).not.toContain("sessions_list");
       result.authorization?.release?.();
+    }
+    // The default invitation permits a separately authorized editor, not new cron rights
+    // for a read-only guest or an override of a role’s explicit tools.
+    guestRole.scopes.push("operator.cron");
+    client.connect.scopes = ["operator.sessions.read", "operator.cron"];
+    for (const tools of [undefined, [], ["read"], ["automations"]]) {
+      guestRole.sessions.invitedTools = tools;
+      setRuntimeConfigSnapshot(cfg);
+      const result = await resolveSessionMutationAuthorizationAsync({
+        client,
+        context,
+        method: "chat.send",
+        requestParams: scope,
+        participationRequired: true,
+      });
+      try {
+        const ceiling = result.authorization?.participationCeiling;
+        expect(ceiling).toBeDefined();
+        if (!ceiling) {
+          throw new Error("expected send invitation");
+        }
+        expect(Boolean(ceiling.personalAutomationEdits)).toBe(tools === undefined);
+        expect(participationAllowsTool(ceiling, "automations")).toBe(
+          !tools || tools.includes("automations"),
+        );
+      } finally {
+        result.authorization?.release?.();
+      }
     }
     delete guestRole.sessions.invitedTools;
     delete guestRole.sessions.maxInvitedAccess;

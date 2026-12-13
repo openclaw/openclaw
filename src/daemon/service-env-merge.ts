@@ -59,7 +59,8 @@ export function mergeGatewayServiceEnv(
   command: GatewayServiceCommandConfig | null,
 ): GatewayServiceEnv {
   const windows = process.platform === "win32";
-  if (!command) {
+  // Another account's unit owns its environment and credentials; the caller keeps its own.
+  if (!command || command.foreignServiceAccount !== undefined) {
     return baseEnv;
   }
   const callerEnv = windows ? projectWindowsServiceEnv(baseEnv) : baseEnv;

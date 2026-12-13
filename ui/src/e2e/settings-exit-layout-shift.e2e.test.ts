@@ -4,6 +4,7 @@ import { installMockGateway, waitForControlUiRoute } from "../test-helpers/contr
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
+  holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -24,6 +25,35 @@ const cases = targets.flatMap((target) => [
 ]);
 
 suite.define(() => {
+  it("keeps the Settings build label still when the code font finishes loading", () =>
+    suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const font = await holdModuleResponse(page, /jetbrains-mono-latin[.]woff2/);
+      await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}settings/model-providers`, {
+        waitUntil: "domcontentloaded",
+      });
+      const label = page.locator(".settings-sidebar__footer .sidebar-footer-build__text");
+      await label.waitFor();
+      const textEdges = () =>
+        label.evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const { left, right } = range.getBoundingClientRect();
+          return [left, right];
+        });
+      const before = await textEdges();
+      font.release();
+      const loaded = await page.evaluate(
+        async () => (await document.fonts.load('11px "JetBrains Mono"')).length,
+      );
+      expect(loaded).toBeGreaterThan(0);
+      expect(await textEdges()).toEqual(before);
+      // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Only rendered text exposes line breaks between glyph boxes.
+      expect(await label.innerText()).not.toContain("\n");
+      const family = await label.evaluate((element) => getComputedStyle(element).fontFamily);
+      expect(family).toMatch(/^"?JetBrains Mono/u);
+    }));
+
   it.each([400, 820, 1280])(
     "keeps the agent trigger still as the roster arrives at %ipx",
     (width) =>

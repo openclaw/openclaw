@@ -7,11 +7,16 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionMemberPermissionLevel } from "../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
-import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import {
+  assertAdmittedRunOperatorAuthority,
+  type AdmittedRunOperatorAuthority,
+} from "../agents/admitted-run-context.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
+import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
+import { isSessionParticipationSourceTarget } from "../config/sessions/session-participation-source.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -27,9 +32,10 @@ import {
   authenticatedProfileUnavailableError,
   isGatewayClientProfilePending,
 } from "./server-methods/gateway-client-identity.js";
-import type { GatewayClient } from "./server-methods/types.js";
+import type { GatewayClient, SessionMutationAuthorization } from "./server-methods/types.js";
 import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { prepareSessionMemberProfile } from "./session-member-profile.js";
 import {
   captureSessionSharingMemoryFacts,
   readSessionSharingMemoryFacts,
@@ -62,6 +68,29 @@ export function resolveSessionVisibility(
   entry: Pick<SessionEntry, "visibility">,
 ): SessionVisibility {
   return entry.visibility ?? "shared";
+}
+
+/** Successful send admission for this exact target; private to the retained invocation. */
+export const admittedSessionSend = Symbol.for("openclaw.gateway.admittedSessionSend");
+
+export function wasSessionSendAdmitted(
+  initiator: AdmittedRunOperatorAuthority,
+  target: Pick<SessionSharingTarget, "agentId" | "canonicalKey"> & {
+    entry: Pick<SessionEntry, "sessionId">;
+  },
+): boolean {
+  const invocation:
+    | (object & { [admittedSessionSend]?: SessionMutationAuthorization["admittedTarget"] })
+    | undefined = initiator.invocation;
+  const admitted = invocation?.[admittedSessionSend];
+  const ceiling = initiator.participationCeiling;
+  return (
+    (admitted?.agentId === target.agentId &&
+      admitted.sessionKey === target.canonicalKey &&
+      captureSessionEntryView(admitted, ["sessionId"]).matches(target.entry)) ||
+    (ceiling?.profileId === initiator.profileId &&
+      isSessionParticipationSourceTarget(ceiling, target))
+  );
 }
 
 /** Compare access facts only after the caller has preserved the canonical target. */
@@ -281,7 +310,9 @@ export function sharingIdentity(
 ) {
   const operator = actor?.kind === "operator" ? { id: actor.profileId } : undefined;
   const profile = client?.authenticatedUserProfile;
-  const identity = profile ? { id: profile.profileId } : operator;
+  // A scheduled system run's sessions are its requester's; the actor still stays system.
+  const id = client?.internal?.scheduledRequesterCeiling?.profileId;
+  const identity = profile ? { id: profile.profileId } : (operator ?? (id ? { id } : undefined));
   // Owner attribution never narrows sharing; solo deployments stay owner-equivalent.
   return identity?.id === GATEWAY_OWNER_PROFILE_ID ? undefined : identity;
 }
@@ -522,8 +553,12 @@ export function authorizePreparedSessionMutation(
   const sharing = { cfg: params.cfg, client: params.client, target };
   const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
   const cap = { value: prepared.policy?.sessions.others };
+  const member = prepareSessionMemberProfile(identity?.id, prepared.aliases)(
+    (id) => facts.membership.has(id),
+    (id) => facts.memberAccess?.[id],
+  );
   const role = resolveSessionSharingRole(
-    { ...sharing, isMember: Boolean(identity && facts.membership.has(identity.id)) },
+    { ...sharing, isMember: member.present },
     cap,
     prepareSessionCreatorProfile(identity?.id, prepared.aliases),
   );
@@ -535,10 +570,7 @@ export function authorizePreparedSessionMutation(
       scopes: params.client?.connect.scopes ?? [],
       creator: role === "owner",
       admin: role === "admin",
-      member: {
-        present: Boolean(identity && facts.membership.has(identity.id)),
-        access: identity ? facts.memberAccess?.[identity.id] : undefined,
-      },
+      member,
       visibility: resolveSessionVisibility(target.entry),
       incognito: target.entry.incognito,
     }),
@@ -594,8 +626,7 @@ export function authorizeSessionAgentRun(
   const policy = prepared ? prepared.policy : resolveOperatorRolePolicy(params.client, params.cfg);
   const invitedSession =
     params.invitedSession === true &&
-    policy?.sessions.others === "invited" &&
-    policy.sessions.maxInvitedAccess !== undefined &&
+    policy?.sessions.maxInvitedAccess !== undefined &&
     Boolean(sessionCreatorProfileId(params.target.entry?.createdActor)) &&
     !isSessionCreatorProfile(
       params.target.entry?.createdActor,
@@ -619,6 +650,7 @@ export function authorizeSessionSharingTarget(
   params: SessionSharingRoleParams & {
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     participation?: boolean;
   },
   prepared?: {
@@ -641,7 +673,8 @@ export function authorizeSessionSharingTarget(
   if (params.requireOwner && !canManageSessionSharing(role)) {
     return errorShape(
       ErrorCodes.FORBIDDEN,
-      `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
+      params.ownerRefusalMessage ??
+        `Only the session creator or an admin can ${params.ownerAction ?? "archive or restore this session"}.`,
     );
   }
   const policy = !prepared && params.cfg && resolveOperatorRolePolicy(params.client, params.cfg);
@@ -685,6 +718,7 @@ export function authorizeSessionMutationTargetPolicy(
     method: string;
     requireOwner?: boolean;
     ownerAction?: string;
+    ownerRefusalMessage?: string;
     policy?: Pick<
       ReturnType<typeof import("./session-sharing-read.js").prepareProjectedSessionSharing>,
       "sessionCap" | "roleForTarget" | "accessForTarget"
@@ -695,7 +729,9 @@ export function authorizeSessionMutationTargetPolicy(
   return authorizeSessionSharingTarget(
     {
       ...params,
-      participation: ["chat.send", "chat.abort", "session.typing"].includes(params.method),
+      participation: ["chat.send", "chat.abort", "chat.videoUpload", "session.typing"].includes(
+        params.method,
+      ),
     },
     policy
       ? {

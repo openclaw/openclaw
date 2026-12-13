@@ -1,16 +1,12 @@
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
-import type { ChatAbortDiagnosticReason } from "../gateway/chat-abort-diagnostics.js";
+import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
+import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
+import type { Deferred } from "../shared/deferred.js";
 import type {
   SessionControllerInput,
   SessionControllerSourceAdapter,
 } from "./session-controller.contracts.js";
-
-type ChatTerminalProducer = {
-  sessionId: string;
-  sessionKey: string;
-  handoff: (settle: (producerCompleted: Promise<unknown>) => Promise<void>) => boolean;
-};
 
 export type RpcSourceTiming = {
   readonly queuedAtMs: number;
@@ -26,11 +22,13 @@ export type RpcSourceTiming = {
 export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   /** Source-local deadline facts; execution owns the running timeout. */
   timing?: RpcSourceTiming;
-  /** Captures this run's canonical producer before cancellation releases its live slot. */
-  resolveTerminalProducer?: () => ChatTerminalProducer | undefined;
+  /** The stopped reply's fallback save; resolves to its warning when the partial was not saved. */
+  abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;
   /** Exact operational instance created by this controller registration. */
   operationalRunInstance?: OperationalRunInstanceRef;
+  /** Chat that assigned this peer run, for question presentation only. */
+  questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
   /** Exact approval lease captured when this controller's execution was admitted. */
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;
@@ -46,6 +44,10 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   terminalOutcomeObserved?: boolean;
   /** Native lifecycle delegates the source's chat error response to detached dispatch. */
   chatErrorDispatchOwned?: true;
+  /** Transient display hold. Storage always contains the canonical failure, even on restart. */
+  chatFailurePresentation?: Deferred<string | null | undefined> & {
+    event?: AgentEventRuntimePayload;
+  };
   /** A terminal lifecycle event was observed and is awaiting persistence. */
   projectSessionTerminalPending?: boolean;
   /** Store timestamp expected from the observed terminal lifecycle event. */

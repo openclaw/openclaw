@@ -34,6 +34,7 @@ import {
 } from "../registry/subagent-registry.store.sqlite.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "../registry/subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "../registry/subagent-requester-turn-custody.js";
 import { compareSubagentRunGeneration } from "../registry/subagent-run-generation.js";
 import type {
   SubagentCompletionMutation,
@@ -127,6 +128,19 @@ function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
   clearSubagentPendingDelivery(subagent);
 }
 
+/** A batch member still owed its result has it in requester history: delivered. */
+export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, at: number): void {
+  if (
+    !isSubagentPausedByYield(subagent) &&
+    subagent.expectsCompletionMessage !== false &&
+    ["pending", "in_progress", "failed", "suspended"].includes(
+      subagent.delivery?.status ?? "pending",
+    )
+  ) {
+    markDelivered(subagent, at);
+  }
+}
+
 /** The store appended the child's status to requester history; settle the owed delivery. */
 function prepareHistorySettledCompletion(
   expected: SubagentRunRecord,
@@ -136,7 +150,7 @@ function prepareHistorySettledCompletion(
   if (
     !subagent ||
     subagent.execution.status !== "terminal" ||
-    subagent.pauseReason === "sessions_yield" ||
+    isSubagentPausedByYield(subagent) ||
     subagent.expectsCompletionMessage === false ||
     subagent.delivery?.status === "delivered" ||
     (subagent.delivery?.generation ?? 1) !== (expected.delivery?.generation ?? 1)
@@ -225,7 +239,7 @@ function mutateRequesterBatch(
         return { subagent, retire: completeRequesterSettleWakeState(subagent) };
       }
       if (
-        subagent.pauseReason === "sessions_yield" &&
+        isSubagentPausedByYield(subagent) &&
         Boolean(subagent.requesterSettleWake?.pauseNotice) !==
           Boolean(params.operation.state.pauseNotice)
       ) {
@@ -248,19 +262,10 @@ function mutateRequesterBatch(
     if (consumeSubagentPauseNotice(subagent)) {
       return { subagent };
     }
-    // A batch that missed its turn already has its status in requester history.
-    if (
-      subagent.pauseReason !== "sessions_yield" &&
-      subagent.expectsCompletionMessage === true &&
-      ["pending", "in_progress", "failed", "suspended"].includes(
-        subagent.delivery?.status ?? "pending",
-      )
-    ) {
-      markDelivered(
-        subagent,
-        (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
-      );
-    }
+    settleRequesterBatchMemberDelivery(
+      subagent,
+      (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
+    );
     return { subagent, retire: completeRequesterSettleWakeState(subagent) };
   });
   return commitCompletionMutations(database, mutations);

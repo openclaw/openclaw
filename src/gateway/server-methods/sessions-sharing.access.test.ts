@@ -4,6 +4,8 @@ import { SessionMembersListEvidenceResultSchema } from "../../../packages/gatewa
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as admission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { setDisplayName, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
@@ -210,4 +212,103 @@ it("manages bounded invitation levels without granting send members session mana
       ]),
     );
     expect(events.at(-1)?.action).toBe("member-removed");
+    for (const method of ["session.members.add", "session.members.setAccess"] as const) {
+      if (method === "session.members.add") {
+        await call("session.members.remove", { identityId: guest.id });
+      } else {
+        await call("session.members.setAccess", { identityId: guest.id, access: "read" });
+      }
+      cfg.gateway!.roles!.definitions.guest!.sessions.maxInvitedAccess = "send";
+      let changed = false;
+      const probe = sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
+        if (request.stage === "commit") {
+          changed = true;
+          cfg.gateway!.roles!.definitions.guest!.sessions.maxInvitedAccess = "suggest";
+        }
+        admit(request, grant);
+      });
+      try {
+        expect((await call(method, { identityId: guest.id, access: "send" }))[0]?.[0]).toBe(true);
+        expect(changed).toBe(true);
+      } finally {
+        probe.mockRestore();
+      }
+    }
   }));
+
+it.each(["session.members.setAccess", "session.members.remove"] as const)(
+  "returns unconfirmed Stop after %s commits with an unavailable process owner",
+  (method) =>
+    createSharingState(() => setRuntimeConfigSnapshot({}))(async () => {
+      const owner = ensureProfileForEmail("settlement-owner@example.test");
+      const member = ensureProfileForEmail("settlement-member@example.test");
+      setUserProfileRole(member.id, "guest");
+      const cfg: OpenClawConfig = {
+        gateway: {
+          roles: {
+            default: "ordinary",
+            definitions: {
+              ordinary: {
+                scopes: ["operator.read", "operator.write"],
+                agents: "*",
+                sessions: { others: "write" },
+              },
+              guest: {
+                scopes: ["operator.read", "operator.write"],
+                agents: "*",
+                sessions: { others: "invited", maxInvitedAccess: "send" },
+              },
+            },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const sessionKey = "agent:main:sharing-stop-settlement";
+      await seedSharingSession(sessionKey, "sharing-stop-settlement", {
+        visibility: "draft",
+        createdActor: { type: "human", source: "profile", id: owner.id },
+      });
+      await addSessionMember(
+        { agentId: "main", sessionKey },
+        {
+          identityId: member.id,
+          addedBy: owner.id,
+          addedAt: Date.now(),
+          access: "send",
+        },
+      );
+      const context = sessionSharingTestContext(vi.fn(), cfg);
+      // A placement owner without its process transport cannot confirm termination.
+      Object.assign(context, {
+        workerSessionPlacementService: {
+          listAsync: async () => [],
+          getManyAsync: async () => new Map(),
+        },
+      });
+      const response = await callSessionSharingHandler(
+        method,
+        {
+          sessionKey,
+          identityId: member.id,
+          ...(method === "session.members.setAccess" ? { access: "read" } : {}),
+        },
+        context,
+        identifiedClient(owner.id),
+      );
+      expect(response[0]?.[0], JSON.stringify(response)).toBe(true);
+      expect(response[0]?.[1]).toMatchObject({ ok: true, workStop: "unconfirmed" });
+      const evidence = await callSessionSharingHandler(
+        "session.members.listEvidence",
+        { sessionKey },
+        context,
+        identifiedClient(owner.id),
+      );
+      const result = evidence[0]?.[1];
+      expect(result).toMatchObject({
+        members:
+          method === "session.members.remove"
+            ? []
+            : [expect.objectContaining({ identityId: member.id, access: "read" })],
+      });
+    }),
+);

@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
-import { createJsonPrefixFitter } from "./code-mode-json-fit.js";
+import { createJsonTextFitter } from "./code-mode-json-fit.js";
 
 export type CodeModeResultReference = {
   id: string;
@@ -174,9 +174,9 @@ export function fitCodeModeResultReference(
     return undefined;
   }
   const shapeBytes = 2 + Math.floor(remaining / 3);
-  const shape = createJsonPrefixFitter(reference.shape, shapeBytes, () => 0)(shapeBytes);
+  const shape = createJsonTextFitter(reference.shape, shapeBytes)(shapeBytes);
   const previewBytes = 2 + remaining - (shape.jsonBytes - 2);
-  const preview = createJsonPrefixFitter(reference.preview, previewBytes, () => 0)(previewBytes);
+  const preview = createJsonTextFitter(reference.preview, previewBytes)(previewBytes);
   return { ...minimal, shape: shape.text, preview: preview.text };
 }
 

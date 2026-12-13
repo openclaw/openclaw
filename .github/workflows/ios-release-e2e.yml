@@ -139,8 +139,8 @@ jobs:
         if: inputs.client_sha != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.stable-client.outputs.sha }}
-          fetch-tags: true
+          ref: refs/tags/${{ inputs.client_release_tag }}
+          fetch-tags: false
           path: .openclaw/tmp/stable-client
           persist-credentials: false
 

@@ -41,7 +41,6 @@ import {
 } from "./package-update-publication.test-support.js";
 import { createPackageSwapFixture } from "./package-update-swap.test-support.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
-import { prepareUpdateFailureReport } from "./update-failure-report-prepare.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
 
 const fixture = createPackageActivationLifetimeFixture();
@@ -578,7 +577,41 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
   beforeEach(async () => {
     f = await preparedJournal();
   });
-  it("keeps unsafe journal link details local and reports the code without changing recovery evidence", async () => {
+  it.each(["committed intent", "replaced journal", "scope end"] as const)(
+    "closes a warmed assertion reader after %s without retaining stale authority",
+    async (boundary) => {
+      const handles: DatabaseSync[] = [];
+      vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((location, options) => {
+        const db = openDatabase(location, options);
+        if (db.location() === f.journalPath) {
+          handles.push(db);
+        }
+        return db;
+      });
+      {
+        using reader = f.journal.createAssertionReader();
+        reader.assertCurrent(f.record);
+        const held = handles.find((db) => db.isOpen);
+        expect(held).toBeDefined();
+        if (boundary === "committed intent") {
+          // The idle reader must release its snapshot so the real writer can
+          // commit, then see the new revision instead of its previous read.
+          const current = await f.transition(f.record, "publishing", { kind: "displace" });
+          reader.assertCurrent(current);
+          expect(() => reader.assertCurrent(f.record)).toThrow("no longer current");
+          expect(held!.isOpen).toBe(false);
+        } else if (boundary === "replaced journal") {
+          const replacement = `${f.journalPath}.replacement`;
+          fs.copyFileSync(f.journalPath, replacement);
+          fs.renameSync(replacement, f.journalPath);
+          expect(() => reader.assertCurrent(f.record)).toThrow("identity changed");
+          expect(held!.isOpen).toBe(false);
+        }
+      }
+      expect(handles.every((db) => !db.isOpen)).toBe(true);
+    },
+  );
+  it("keeps unsafe journal link details local without changing recovery evidence", async () => {
     const file = f.journalPath;
     fs.linkSync(file, path.join(root, "retained-journal.sqlite"));
     const before = journalFiles(f.anchor);
@@ -600,36 +633,11 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
       "expected nlink=1",
       "openclaw doctor --fix",
     ];
-    const report = await prepareUpdateFailureReport(
-      {
-        attemptId: "recovery-permissions",
-        result: {
-          mode: "npm",
-          status: "error",
-          durationMs: 1,
-          steps: [
-            {
-              name: "package-swap",
-              command: "",
-              cwd: "",
-              durationMs: 1,
-              exitCode: 1,
-              failureFacts: [fact],
-            },
-          ],
-        },
-      },
-      { env: {}, stateDir: root },
-    );
     for (const text of expected) {
       expect(failure).toMatchObject({ message: expect.stringContaining(text) });
     }
-    expect(report.body).toContain(
-      "Failing check package-swap (package-recovery-permissions-unsafe)",
-    );
-    expect(report.body).not.toContain(fact.message);
+    expect(fact.code).toBe("package-recovery-permissions-unsafe");
     expect(fact.message!.length).toBeLessThanOrEqual(200);
-    expect(report.body).not.toContain(root);
     expectFilesEqual(journalFiles(f.anchor), before);
     expect(fs.lstatSync(file)).toMatchObject({ nlink: observed.nlink, mode: observed.mode });
   });

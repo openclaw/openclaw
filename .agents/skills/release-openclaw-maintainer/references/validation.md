@@ -68,6 +68,9 @@ qualifies that source and its exact publication bytes. Only a later
 CHANGELOG-only descendant may reuse earlier product evidence through the
 changelog-only policy, while qualifying its changed package bytes.
 
+Core npm preflight blocks packaging if the full public Plugin SDK declaration
+graph exceeds its size budget. It reports the measured size, budget, and overage.
+
 `release:fast-pretag-check` protects package-root README, plugin-local runtime,
 and npm/ClawHub metadata contracts. Fix real packaging defects before tagging.
 For newly publishable packages, read [first-package registry
@@ -115,7 +118,7 @@ Anthropic keys; missing either blocks those lanes, never print their values.
 The bundled Chrome MCP artifact checker selects a trusted, exact patch-byte
 contract from the candidate's declared dependency pin and requires the bundled
 manifest to match it. The supported contracts are `1.8.0` (shipped in
-`v2026.9.6` at `eb377ac59e6c9fd6c7705028034812becf00271b`) and `1.9.0`.
+`v2026.9.6`) and `1.9.0`.
 Both retain their original runtime hashes, required assets, ESM manifest, and
 bundled CLI resolution checks. Ranges, unknown versions, mixed contracts, and
 artifact-supplied hash tables cannot authorize a payload. Retain the `1.8.0`
@@ -142,8 +145,8 @@ FRV `normalCi` Windows Node shards and all other unwaived hard-gate failures
 block. Only the exact checked-in operator grants may accept a failed job;
 preserve their explicit scope. Default new approved job waivers to the exact
 release version, child role, and job for all future FRV runs, attempts, and
-candidates of that release. Do not bind ordinary waivers to the diagnostic run
-or candidate. Attempt-specific waivers are only for exceptionally high-risk
+candidates of that release. Do not bind ordinary waivers to the run that surfaced
+the failure or to one candidate. Attempt-specific waivers are only for exceptionally high-risk
 cases with an explicitly limited approval; document the risk and honor any
 operator-requested narrower scope. Decide blocker or flake for every failure,
 rerun flakes on the same Release SHA at most twice, and file a fix-in-parallel
@@ -236,14 +239,11 @@ CI=true OPENCLAW_LOCAL_CHECK=0 OPENCLAW_OXLINT_SHARD_CONCURRENCY=1 \
   node --import tsx scripts/run-oxlint-shards.mts --only=extensions
 ```
 
-That stage [caught an invalid Promise aggregation](https://github.com/openclaw/openclaw/actions/runs/45346835361/job/138283524117)
-in a [release test](https://github.com/openclaw/openclaw/commit/9e93dae531c8c114520a6343c70422c81771fec7).
-
 The `types` stage runs `pnpm check --include-test-types --include-architecture --stage typecheck`.
 On targets without `--stage` or `--only`, `guards` runs the complete
 `pnpm check --include-test-types --include-architecture`. Record that job's result.
 For declaration build errors, use the package producer's
-`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm build`.
+`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm build:package`.
 Label local results as local. If you skipped the stage or used different settings
 or a different Git comparison base, mark it unverified and name its hosted job.
 For hosted proof, follow the [npm source and package build readback](../../../../docs/reference/full-release-validation/dispatch.md#check-the-hosted-npm-source-and-package-build)
