@@ -53,6 +53,7 @@ const nativeDeviceSettingsSnapshotSchema = z.object({
       notificationsEnabled: z.boolean().optional(),
       showDockIcon: z.boolean().optional(),
       nativeExperienceEnabled: z.boolean().optional(),
+      keepFullScreenOnEscape: z.boolean().optional(),
       iconStyle: z.object({ selectedId: z.string(), available: namedDevicesSchema }).optional(),
       iconAnimationsEnabled: z.boolean().optional(),
       launchAtLogin: z.boolean().optional(),
@@ -178,6 +179,7 @@ export type SettingKey =
   | "app.notificationsEnabled"
   | "app.showDockIcon"
   | "app.nativeExperienceEnabled"
+  | "app.keepFullScreenOnEscape"
   | "app.iconStyle"
   | "app.iconAnimationsEnabled"
   | "app.launchAtLogin"

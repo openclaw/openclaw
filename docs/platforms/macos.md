@@ -17,16 +17,11 @@ Use the green window button to enter native full screen. The Dashboard's sidebar
 and chat controls remain available at the top of the window. Leaving full screen
 restores the normal titlebar and window controls.
 
-To stay in full screen when you press **Escape** with the Dashboard focused,
-quit the Mac app, run this command and reopen the app.
-
-```sh
-defaults write ai.openclaw.mac openclaw.keepFullScreenOnEscape -bool true
-```
-
-Escape still works in chat and menus. Use the green window button to leave
-full screen. To restore the default behaviour, repeat the steps with `-bool false`.
-For a named profile, replace `ai.openclaw.mac` with `ai.openclaw.mac.profile.<name>`.
+In **Dashboard → Settings → This Mac → App**, turn on **Prevent Escape from
+exiting full screen** to keep the focused Dashboard in full screen. Escape
+still stops replies and dismisses menus. Use the green window button to leave
+full screen. The setting is off by default and applies immediately to the
+current Mac profile.
 
 While the Dashboard loads, its empty canvas follows the native window's appearance.
 Once the page paints, the Dashboard's selected theme supplies its background.

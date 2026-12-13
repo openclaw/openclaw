@@ -404,6 +404,12 @@ export function DevicePage() {
               label="nativeExperience"
               description={t("configPage.deviceSettings.nativeExperienceHint")}
             />
+            <Toggle
+              setting="device.app.keepFullScreenOnEscape"
+              checked={props.snapshot.app!.keepFullScreenOnEscape}
+              label="keepFullScreenOnEscape"
+              description={t("configPage.deviceSettings.keepFullScreenOnEscapeHint")}
+            />
             <Show when={props.snapshot.app!.appearance !== undefined}>
               <Select
                 setting="device.app.appearance"

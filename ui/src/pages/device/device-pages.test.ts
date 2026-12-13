@@ -196,20 +196,22 @@ it("displays desktop worker failures without unsupported controls", async () => 
   expect(permissions.querySelector("input.settings-toggle__input")).toBeNull();
   expect(permissions.textContent).not.toContain("Location access");
 });
-it("switches the advertised Mac experience and follows the native owner's saved value", async () => {
+it.each([
+  ["nativeExperienceEnabled", "Native experience (experimental)"],
+  ["keepFullScreenOnEscape", "Prevent Escape from exiting full screen"],
+] as const)("switches %s and follows the Mac's saved value", async (key, title) => {
   const { page, set, render } = await setup();
-  const title = "Native experience (experimental)";
-  const experience = row(page, title);
-  expect(toggleInput(experience).checked).toBe(false);
+  const setting = row(page, title);
+  expect(toggleInput(setting).checked).toBe(false);
   toggle(page, title, true);
-  expect(set).toHaveBeenCalledExactlyOnceWith("app.nativeExperienceEnabled", true);
+  expect(set).toHaveBeenCalledExactlyOnceWith(`app.${key}`, true);
   const saved = createNativeDeviceSettingsSnapshot();
-  saved.app.nativeExperienceEnabled = true;
+  saved.app[key] = true;
   render(saved);
-  expect(toggleInput(experience).checked).toBe(true);
+  expect(toggleInput(setting).checked).toBe(true);
   toggle(page, title, false);
-  expect(set).toHaveBeenLastCalledWith("app.nativeExperienceEnabled", false);
-  delete saved.app.nativeExperienceEnabled;
+  expect(set).toHaveBeenLastCalledWith(`app.${key}`, false);
+  delete saved.app[key];
   render(saved);
   expect(page.textContent).not.toContain(title);
 });

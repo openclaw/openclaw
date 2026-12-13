@@ -212,6 +212,8 @@ extension DashboardWindowController {
             return
         }
         switch key {
+        case .keepFullScreenOnEscape:
+            defaults.set(enabled, forKey: keepFullScreenOnEscapeKey)
         case .quickChatEnabled:
             state.quickChatEnabled = enabled
             QuickChatController.shared.setEnabled(enabled)

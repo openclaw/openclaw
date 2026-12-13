@@ -132,6 +132,8 @@ export const SETTINGS_SEARCH_TARGETS = {
       "configPage.deviceSettings.app": (snapshot) => snapshot.app !== undefined,
       "configPage.deviceSettings.nativeExperience": (snapshot) =>
         snapshot.app?.nativeExperienceEnabled !== undefined,
+      "configPage.deviceSettings.keepFullScreenOnEscape": (snapshot) =>
+        snapshot.app?.keepFullScreenOnEscape !== undefined,
       "configPage.deviceSettings.appearance": (snapshot) => snapshot.app?.appearance !== undefined,
       "configPage.deviceSettings.notificationsEnabled": (snapshot) =>
         snapshot.app?.notificationsEnabled !== undefined,

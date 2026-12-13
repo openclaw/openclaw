@@ -75,6 +75,7 @@ device.app.appearance
 device.app.debugPaneEnabled
 device.app.iconAnimationsEnabled
 device.app.iconStyle
+device.app.keepFullScreenOnEscape
 device.app.keepGatewayRunning
 device.app.launchAtLogin
 device.app.nativeExperienceEnabled

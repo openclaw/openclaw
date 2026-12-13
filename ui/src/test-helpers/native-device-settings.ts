@@ -27,7 +27,7 @@ export function createNativeDeviceSettingsSnapshot(): MacDeviceSettingsSnapshot 
     app: {
       ...flags(true, "showDockIcon", "iconAnimationsEnabled", "quickChatEnabled"),
       ...flags(true, "launchAtLoginAvailable", "keepGatewayRunningAvailable"),
-      ...flags(false, "nativeExperienceEnabled", "launchAtLogin"),
+      ...flags(false, "nativeExperienceEnabled", "keepFullScreenOnEscape", "launchAtLogin"),
       ...flags(false, "keepGatewayRunning", "debugPaneEnabled"),
       iconStyle: {
         selectedId: "paper",

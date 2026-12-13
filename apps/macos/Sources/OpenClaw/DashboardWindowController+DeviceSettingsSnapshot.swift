@@ -54,6 +54,7 @@ extension DashboardWindowController {
             app: .init(
                 showDockIcon: state.showDockIcon,
                 nativeExperienceEnabled: state.nativeExperienceEnabled,
+                keepFullScreenOnEscape: defaults.bool(forKey: keepFullScreenOnEscapeKey),
                 iconStyle: .init(
                     selectedId: iconStyle.rawValue,
                     available: AppIconStyle.allCases.filter { AppIconArtwork.isAvailable($0) }
