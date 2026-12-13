@@ -11,7 +11,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
-import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
+import { ATTACHMENT_CHUNK_BYTES, isScribeAttachment } from "./attachment-contract.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
@@ -105,6 +105,7 @@ export function createKnowledgeService(
   if (api.runtimeSource) {
     locatePluginFiles(api.runtimeSource);
   }
+  const attachedReads = new WeakMap<object, Map<string, string>>();
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
   const policy = parsePolicy(api.pluginConfig);
@@ -302,13 +303,19 @@ export function createKnowledgeService(
       recent: call("recent", false, () => ({ items: [], upperSequence: 0, nextBefore: null })),
       attach: (input, context) => {
         if (!("readRef" in input)) {
+          if (context.source === "tool" && isScribeAttachment(context.tool.toolBindings)) {
+            throw new Error("Use only readRef and attribution from a completed read in this run.");
+          }
           return call("attach", true)(input, context);
         }
         if (context.source !== "tool") {
           throw chatOnly();
         }
         const lookup = context.tool.toolBindings?.knowledge_attach;
-        const read: unknown = typeof lookup === "function" ? lookup(input.readRef) : undefined;
+        if (typeof lookup !== "function") {
+          throw new Error("Read the source again and pass only readRef and attribution.");
+        }
+        const read: unknown = lookup(input.readRef);
         if (
           !isRecord(read) ||
           typeof read.filename !== "string" ||
@@ -336,6 +343,11 @@ export function createKnowledgeService(
               final: offset + chunk.length === bytes.length,
             });
             if (receipt.state === "complete") {
+              if (receipt.evidence) {
+                const files = attachedReads.get(lookup) ?? new Map<string, string>();
+                files.set(receipt.evidence.path, receipt.evidence.sha256);
+                attachedReads.set(lookup, files);
+              }
               return receipt;
             }
           }
@@ -615,6 +627,15 @@ export function createKnowledgeService(
             : call("relink")(input, context)
           : agentChange("relink")(input, context),
       create_claim: (input, context) => {
+        if (context.source === "tool" && context.tool.toolBindings?.scribeReaders !== undefined) {
+          const lookup = context.tool.toolBindings.knowledge_attach;
+          const files = typeof lookup === "function" ? attachedReads.get(lookup) : undefined;
+          if (input.evidence.some(({ path, sha256 }) => files?.get(path) !== sha256)) {
+            throw new Error(
+              "Use evidence returned by knowledge_attach in this run. Pass only readRef and attribution to knowledge_attach.",
+            );
+          }
+        }
         if (input.requestId !== undefined) {
           return authored("createClaim")(input, context);
         }

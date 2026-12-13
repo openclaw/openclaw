@@ -190,30 +190,57 @@ it("keeps scribe progress in the private store's database, not the vault", async
   ).rejects.toThrow(/private store/);
 });
 
+it("refuses typed bytes in a Scribe even when no read has completed", async () => {
+  const { context, attach, registeredTools } = await registered();
+  context.toolBindings = { scribeReaders: { skills: [] } };
+  await expect(attach("invented", "Notes")).rejects.toThrow(/readRef/);
+  const schema = registeredTools().find((t) => t.name === "knowledge_attach")?.parameters;
+  expect(schema).toMatchObject({ required: ["readRef", "attribution"] });
+  expect(JSON.stringify(schema)).not.toContain('"data"');
+  context.toolBindings = { knowledge_scribe: "source" };
+  await expect(attach("invented", "Notes")).rejects.toThrow(/readRef/);
+});
+
 it("attaches a completed read through the existing upload and cites its receipt", async () => {
   const { context, call, tool, f } = await registered();
   const content = "line one\n".repeat(6000);
   context.toolBindings = {
+    scribeReaders: { skills: ["notes"] },
     knowledge_attach: (ref: string) =>
       ref === "selected" ? { filename: "notes.txt", content } : undefined,
   };
   const input = { readRef: "selected", attribution: "Notes" };
-  const upload = () => call("knowledge_attach", input, "upload");
+  const upload = () =>
+    call(
+      "knowledge_attach",
+      {
+        ...input,
+        requestId: randomUUID(),
+        filename: "wrong.txt",
+        offset: 0,
+        final: true,
+        data: Buffer.from("invented").toString("base64"),
+      },
+      "upload",
+    );
   const { value } = await upload();
   expect(value.state).toBe("complete");
-  expect((await upload()).value).toEqual(value);
-  const claim = await tool("knowledge_create_claim", {
+  expect((await call("knowledge_attach", input, "retry")).value).toEqual(value);
+  const args = {
     ...sourcedEvent,
     expectedOntologyFingerprint: (await tool("knowledge_ontology")).fingerprint,
     title: "Notes",
     body: "line one",
     attribution: input.attribution,
     evidence: [value.evidence],
-  });
+  };
+  const claim = await tool("knowledge_create_claim", args);
   expect(
     await tool("knowledge_verify", { records: [{ id: claim.id, owner: null }] }),
   ).toMatchObject({ passed: 1 });
   expect(readFileSync(path.join(f.root, "private", value.evidence.path), "utf8")).toBe(content);
+  context.toolBindings = { ...context.toolBindings, knowledge_attach: () => undefined };
+  await expect(tool("knowledge_create_claim", args)).rejects.toThrow(/this run/);
   await expect(tool("knowledge_attach", { ...input, readRef: "missing" })).rejects.toThrow(
     /read.*again/i,
   );

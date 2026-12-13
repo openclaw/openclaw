@@ -281,9 +281,10 @@ export async function startScribe(
       sessionKey,
       agentId,
       message: text,
-      ...(setup.scribe === "conversations" || setup.scribe === "memory"
-        ? { toolBindings: { knowledge_scribe: scope } }
-        : {}),
+      toolBindings: {
+        knowledge_scribe:
+          setup.scribe === "conversations" || setup.scribe === "memory" ? scope : "source",
+      },
       idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
     });
     return;

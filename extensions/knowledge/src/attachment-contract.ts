@@ -27,6 +27,19 @@ export const AttachInput = Type.Object(
   { additionalProperties: false },
 );
 export type AttachInput = Static<typeof AttachInput>;
+export const ReadAttachmentInput = Type.Object({
+  readRef: Type.String({ minLength: 1, maxLength: 96 }),
+  attribution: AttachInput.properties.attribution,
+});
+
+export function isScribeAttachment(bindings?: Readonly<Record<string, unknown>>) {
+  return (
+    bindings?.scribeReaders !== undefined ||
+    bindings?.knowledge_scribe !== undefined ||
+    typeof bindings?.knowledge_attach === "function"
+  );
+}
+
 export const AttachFileInput = Type.Object(
   {
     ...Type.Omit(AttachInput, ["offset", "data", "final"]).properties,

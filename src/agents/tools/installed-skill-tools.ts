@@ -210,7 +210,7 @@ export function createInstalledSkillTools(
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
-          if (relativePath && readers && activeReads && activeReads === reads) {
+          if (relativePath && activeReads && activeReads === reads) {
             signal?.throwIfAborted();
             const readRef = activeReads.remember(relativePath, instructions.content);
             result.content.push({ type: "text", text: JSON.stringify({ readRef }) });

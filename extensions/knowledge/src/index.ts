@@ -5,6 +5,7 @@ import {
   type OpenClawPluginToolFactory,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
+import { AttachInput, isScribeAttachment, ReadAttachmentInput } from "./attachment-contract.js";
 import { contract } from "./contract.js";
 import { hasMemorySourceSelection } from "./memory-import-sources.js";
 import { createKnowledgeService } from "./service.js";
@@ -77,6 +78,15 @@ const entry = definePluginEntry({
         }
         const create: OpenClawPluginToolFactory = (context) => {
           const registered = factory(context);
+          if (registered && !Array.isArray(registered) && registered.name === "knowledge_attach") {
+            if (isScribeAttachment(context.toolBindings)) {
+              registered.parameters = ReadAttachmentInput;
+              registered.description =
+                "Retain the original from a completed read in this run. Pass its readRef and attribution. Use the returned evidence in knowledge_create_claim.";
+            } else {
+              registered.parameters = AttachInput;
+            }
+          }
           const scribe = context.toolBindings?.knowledge_scribe;
           if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
             // Grouped-operation policy metadata belongs to the original tool object.

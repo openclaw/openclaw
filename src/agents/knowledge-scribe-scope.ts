@@ -33,23 +33,29 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
 
 export function isKnowledgeScribeScope(
   value: unknown,
-): value is "conversations" | "memory" | MemoryScribeSelection {
-  return value === "conversations" || value === "memory" || isMemoryScribeSelection(value);
+): value is "conversations" | "memory" | "source" | MemoryScribeSelection {
+  return (
+    value === "conversations" ||
+    value === "memory" ||
+    value === "source" ||
+    isMemoryScribeSelection(value)
+  );
 }
 
 /** Both detached and in-session scheduled runs carry this binding, without altering their cap. */
 export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload">,
 ) {
-  if (
-    job?.payload.kind === "agentTurn" &&
-    job.declarationKey?.startsWith("knowledge:scribe:knowledge:")
-  ) {
+  if (job?.payload.kind !== "agentTurn" || !job.declarationKey?.startsWith("knowledge:scribe:")) {
+    return undefined;
+  }
+  if (job.declarationKey.startsWith("knowledge:scribe:knowledge:")) {
     return { scribeReaders: job.payload.scribeReaders ?? { skills: [] } };
   }
-  return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
-    ? { knowledge_scribe: "conversations" as const }
-    : undefined;
+  return {
+    knowledge_scribe:
+      job.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE ? "conversations" : "source",
+  } as const;
 }
 
 export function scribeMcpToolAllowed(readers: unknown, mcp: PluginToolMcpMeta | undefined) {

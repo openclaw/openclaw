@@ -88,6 +88,7 @@ export function resolveSessionToolPolicyDigest(
       // Start a new pin when entering or leaving a Scribe, including pre-scope pins
       // that listed its tools in ordinary chats. Never key on volatile callback bindings.
       scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
+      ...(scribe || toolBindings?.scribeReaders !== undefined ? ["readRef"] : []),
       // Hard participation ceilings must not revive the creator's pinned tools or
       // leave the next creator turn pinned to a participant's narrower inventory.
       ...(participationCeiling

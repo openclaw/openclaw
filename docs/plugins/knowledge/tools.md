@@ -477,7 +477,11 @@ bytes from that read. Pass its returned `evidence` as an item in the claim's
 `evidence` array. Reading alone saves nothing. If the reference expires, read
 the file again and review the current contents before attaching it.
 
-`knowledge_attach` also accepts original source bytes. Send sequential base64 chunks
+Scribes cannot upload bytes through `knowledge_attach`. Extra upload fields
+are ignored when a valid reference is supplied. A Scribe with approved readers
+can cite only attachments from those reads in the current run.
+
+Outside Scribes, `knowledge_attach` accepts original source bytes. Send sequential base64 chunks
 of at most 48 KiB decoded, with a stable request UUID, filename, media type,
 attribution, byte offset, and `final` flag. The chunk size bounds each call, not
 the file. Retry identical chunks after an interruption. The completed receipt

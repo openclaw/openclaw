@@ -948,6 +948,13 @@ describe("session tool surface", () => {
     });
   });
 
+  it("keeps Scribe attachment schemas separate from ordinary upload pins", () => {
+    const policy = resolveSessionToolPolicyDigest({}, "main", undefined, {
+      scribeReaders: { skills: [] },
+    });
+    expect(policy).not.toBe(resolveSessionToolPolicyDigest({}, "main"));
+  });
+
   it("starts one new pin after an upgrade changes the tool policy digest", async () => {
     const config = { tools: { toolSearch: { mode: "tools" as const } } };
     // The digest main wrote for the same configuration (before the MCP and fixed-listing keys).
