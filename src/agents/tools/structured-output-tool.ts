@@ -23,20 +23,14 @@ const COMPOSITE_TYPE_MISMATCH_MESSAGES = new Set([
   "must match exactly one schema in oneOf",
 ]);
 
-function validationErrorSpecificity(
-  errors: ReadonlyArray<{ path: string; message: string }>,
-): number {
-  return Math.max(
-    0,
-    ...errors.map((error) => {
-      if (error.path !== "<root>") {
-        return 2;
-      }
-      return ROOT_TYPE_ERROR_MESSAGES.has(error.message) ||
-        COMPOSITE_TYPE_MISMATCH_MESSAGES.has(error.message)
-        ? 0
-        : 1;
-    }),
+function isActionableDecodedError(error: {
+  valuePath?: readonly string[];
+  message: string;
+}): boolean {
+  return (
+    (error.valuePath?.length ?? 0) > 0 ||
+    (!ROOT_TYPE_ERROR_MESSAGES.has(error.message) &&
+      !COMPOSITE_TYPE_MISMATCH_MESSAGES.has(error.message))
   );
 }
 
@@ -123,14 +117,29 @@ export function createStructuredOutputTool(params: {
                 ...input,
                 value: parseJsonPreservingUnsafeIntegers(input.value),
               });
-              const rawSpecificity = validationErrorSpecificity(validation.errors);
-              const decodedSpecificity = decoded.ok
-                ? Number.POSITIVE_INFINITY
-                : validationErrorSpecificity(decoded.errors);
-              // Field errors beat root constraints, which beat root type/union errors.
-              // Equal specificity keeps the original diagnostic (including oneOf overlaps).
-              if (decoded.ok || decodedSpecificity > rawSpecificity) {
+              const rawErrors = validation.errors;
+              if (decoded.ok) {
                 validation = decoded;
+              } else {
+                const additionalErrors = decoded.errors.filter(
+                  (error) =>
+                    isActionableDecodedError(error) &&
+                    !rawErrors.some(
+                      (rawError) =>
+                        rawError.path === error.path && rawError.message === error.message,
+                    ),
+                );
+                if (additionalErrors.length > 0) {
+                  const retainedRawErrors = rawErrors.filter(
+                    (error) => !ROOT_TYPE_ERROR_MESSAGES.has(error.message),
+                  );
+                  // Keep raw constraints and union aggregates; replace only the less useful
+                  // primitive-type errors with decoded field/constraint diagnostics.
+                  validation = {
+                    ...validation,
+                    errors: [...additionalErrors, ...retainedRawErrors],
+                  };
+                }
               }
             } catch {
               // Keep the original validation error when the string is not JSON.

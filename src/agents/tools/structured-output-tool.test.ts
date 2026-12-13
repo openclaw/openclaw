@@ -128,17 +128,20 @@ describe("structured_output", () => {
     );
     const directRetry = await direct.submit(result);
     expectRejected(directRetry);
-    const directSchemaError = (directRetry.details as { schemaError: unknown }).schemaError;
-    expect(typeof directSchemaError).toBe("string");
     consume(runId);
 
     const encoded = makeTool({ schema });
     await expect(encoded.submit(JSON.stringify(result))).rejects.toThrow(
-      directSchemaError as string,
+      "summary: must not have more than 10 characters",
     );
     const encodedRetry = await encoded.submit(JSON.stringify(result));
     expectRejected(encodedRetry);
-    expect(encodedRetry.details).toMatchObject({ schemaError: directSchemaError });
+    const encodedSchemaError = (encodedRetry.details as { schemaError: string }).schemaError;
+    expect(encodedSchemaError).toContain("summary: must not have more than 10 characters");
+    expect(encodedSchemaError).not.toContain("<root>: must be object");
+    if ("oneOf" in schema) {
+      expect(encodedSchemaError).toContain("must match exactly one schema in oneOf");
+    }
   });
 
   it("keeps a oneOf overlap aggregate when the string decodes to a scalar", async () => {
@@ -180,6 +183,41 @@ describe("structured_output", () => {
     const schemaError = (retry.details as { schemaError: string }).schemaError;
     expect(schemaError).toContain(expected);
     expect(schemaError).not.toContain("must be string");
+  });
+
+  it("preserves a genuine oneOf overlap while adding decoded constraints", async () => {
+    const { submit } = makeTool({
+      schema: {
+        oneOf: [
+          { type: "string", minLength: 5 },
+          { type: "string", minLength: 6 },
+        ],
+      },
+    });
+    const result = JSON.stringify("1234");
+    await expect(submit(result)).rejects.toThrow("<root>: must match exactly one schema in oneOf");
+    const retry = await submit(result);
+    expectRejected(retry);
+    const schemaError = (retry.details as { schemaError: string }).schemaError;
+    expect(schemaError).toContain("<root>: must match exactly one schema in oneOf");
+    expect(schemaError).toContain("<root>: must not have fewer than 5 characters");
+  });
+
+  it("uses the exact valuePath for a field named <root>", async () => {
+    const { submit } = makeTool({
+      schema: {
+        type: "object",
+        properties: { "<root>": { type: "number" } },
+        required: ["<root>"],
+      },
+    });
+    const result = JSON.stringify({ "<root>": "bad" });
+    await expect(submit(result)).rejects.toThrow("<root>: must be number");
+    const retry = await submit(result);
+    expectRejected(retry);
+    expect(retry.details).toMatchObject({
+      schemaError: expect.stringContaining("<root>: must be number"),
+    });
   });
 
   it("keeps the root type error for a malformed string result", async () => {
