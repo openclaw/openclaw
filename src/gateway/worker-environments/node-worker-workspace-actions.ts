@@ -441,7 +441,11 @@ export function createNodeWorkerWorkspaceActions(params: {
         if (observed !== expectedRemoteRef) {
           throw new Error("Cloud workspace changed during final reconciliation");
         }
-        if (uploaded.gitHistory && !uploaded.gitHistory.unavailableReason) {
+        if (
+          uploaded.gitHistory &&
+          !uploaded.gitHistory.unavailableReason &&
+          uploaded.gitHistory.headCommit !== uploaded.gitHistory.baseCommit
+        ) {
           const head = await exec({
             argv: workerGitInspectionArgv(
               request.remoteWorkspaceDir,
