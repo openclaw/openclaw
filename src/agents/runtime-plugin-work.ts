@@ -9,12 +9,6 @@ import { watchPluginReplacement } from "../plugins/plugin-replacement-watchers.j
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 
-/**
- * Mark finite host custody without granting execution or joining instance disposal.
- * `onReplacementRequested` hears which held plugin a reload reserved; calling its
- * `yieldHold` releases this holder's work count on that plugin while it keeps the
- * rest of its custody.
- */
 export function retainRuntimePluginWork(
   registries: Iterable<PluginRegistry>,
   reason: PluginRetentionReason = "unknown",
@@ -34,7 +28,6 @@ export function retainRuntimePluginWork(
   }
 }
 
-/** A turn acquires work custody when it resolves or invokes an exact plugin capability. */
 export function createRuntimePluginWork(
   reason: PluginRetentionReason,
   onReplacementRequested?: (pluginId: string, yieldHold: () => void) => void,
@@ -75,7 +68,6 @@ export function createRuntimePluginWork(
   };
 }
 
-/** Keep replacement blocked through physical cleanup, including retained cleanup failures. */
 export async function releaseRuntimePluginWork(
   release: (() => void | Promise<void>) | undefined,
   releaseWork: PluginWorkRelease,
