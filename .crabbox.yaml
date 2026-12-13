@@ -54,7 +54,10 @@ cache:
       sizeGB: 40
       required: false
 aws:
-  # Let Crabbox size the root disk by class and AMI minimum.
+  # Direct AWS launches need ec2:DescribeImages for automatic root sizing.
+  # Without it, specify the AMI and set CRABBOX_AWS_ROOT_GB to at least its root minimum.
+  # Brokered fixed-ID retries must match the original request. For the former
+  # 400 GiB default, retry with CRABBOX_AWS_ROOT_GB=400.
   region: eu-west-1
 azure:
   # The OpenClaw Azure subscription is reliable in eastus2; eastus rejects the
