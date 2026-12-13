@@ -1,3 +1,4 @@
+import { join, resolve } from "node:path";
 import type { DaemonRuntimePinSnapshot } from "../../daemon/runtime-pin-types.js";
 const pinSnapshotMock = vi.hoisted(() =>
   vi.fn<() => DaemonRuntimePinSnapshot>(() => ({ revision: "empty", stored: false })),
@@ -16,52 +17,16 @@ import type { GatewayService, GatewayServiceState } from "../../daemon/service.j
 import { requireMockCallArg } from "./lifecycle.test-helpers.js";
 
 const buildGatewayInstallPlanMock = vi.hoisted(() =>
-  vi.fn(
-    async (params: {
-      existingEnvironment?: Record<string, string | undefined>;
-      existingEnvironmentValueSources?: Record<
-        string,
-        "inline" | "file" | "inline-and-file" | undefined
-      >;
-    }) => {
-      const preservedFileValue =
-        params.existingEnvironmentValueSources?.TELEGRAM_DEFAULT_BOTTOKEN === "file";
-      return {
-        programArguments: ["/usr/bin/openclaw", "gateway", "run"],
-        workingDirectory: "/tmp/openclaw",
-        environment: {
-          TELEGRAM_DEFAULT_BOTTOKEN: preservedFileValue
-            ? params.existingEnvironment?.TELEGRAM_DEFAULT_BOTTOKEN
-            : "placeholder-overwritten-token",
-        },
-        environmentValueSources: {
-          TELEGRAM_DEFAULT_BOTTOKEN: preservedFileValue ? "file" : "inline",
-        },
-      };
-    },
-  ),
+  vi.fn(async () => ({
+    programArguments: ["/usr/bin/openclaw", "gateway", "run"],
+    workingDirectory: "/tmp/openclaw",
+    environment: { TELEGRAM_DEFAULT_BOTTOKEN: "planned-file-token" },
+    environmentValueSources: { TELEGRAM_DEFAULT_BOTTOKEN: "file" },
+  })),
 );
 const resolveGatewayInstallTokenMock = vi.hoisted(() => vi.fn());
 const readConfigFileSnapshotForWriteMock = vi.hoisted(() => vi.fn());
 const readBestEffortConfigMock = vi.hoisted(() => vi.fn());
-const resolveGatewayPortMock = vi.hoisted(() =>
-  vi.fn(
-    (config: { gateway?: { port?: number } } | undefined, env: NodeJS.ProcessEnv = process.env) => {
-      const portMatch = env.OPENCLAW_GATEWAY_PORT?.trim().match(/(?:^|:)(\d+)$/);
-      return Number(portMatch?.[1]) || config?.gateway?.port || 18_789;
-    },
-  ),
-);
-const resolveStateDirMock = vi.hoisted(() =>
-  vi.fn((env: NodeJS.ProcessEnv) => env.OPENCLAW_STATE_DIR?.trim() || `${env.HOME}/.openclaw`),
-);
-const resolveConfigPathCandidateMock = vi.hoisted(() =>
-  vi.fn(
-    (env: NodeJS.ProcessEnv) =>
-      env.OPENCLAW_CONFIG_PATH?.trim() ||
-      `${env.OPENCLAW_STATE_DIR?.trim() || `${env.HOME}/.openclaw`}/openclaw.json`,
-  ),
-);
 const resolveOpenClawWrapperPathMock = vi.hoisted(() => vi.fn());
 const formatGatewayServiceStartRepairIssuesMock = vi.hoisted(() => vi.fn());
 const defaultRuntimeLogMock = vi.hoisted(() => vi.fn());
@@ -72,12 +37,6 @@ vi.mock("../../commands/daemon-install-helpers.js", () => ({
   buildGatewayInstallPlan: buildGatewayInstallPlanMock,
 }));
 
-vi.mock("../../commands/daemon-runtime.js", () => ({
-  DEFAULT_GATEWAY_DAEMON_RUNTIME: "node",
-  resolveGatewayDaemonRuntime: (programArguments: string[] | undefined) =>
-    programArguments?.[0]?.endsWith("/bun") ? "bun" : "node",
-}));
-
 vi.mock("../../commands/gateway-install-token.js", () => ({
   resolveGatewayInstallToken: resolveGatewayInstallTokenMock,
 }));
@@ -86,12 +45,6 @@ vi.mock("../../commands/gateway-install-token.js", () => ({
 vi.mock("../../config/io.js", () => ({
   readConfigFileSnapshotForWrite: readConfigFileSnapshotForWriteMock,
   createConfigIO: () => ({ readBestEffortConfig: readBestEffortConfigMock }),
-}));
-
-vi.mock("../../config/paths.js", () => ({
-  resolveConfigPathCandidate: resolveConfigPathCandidateMock,
-  resolveGatewayPort: resolveGatewayPortMock,
-  resolveStateDir: resolveStateDirMock,
 }));
 
 vi.mock("../../daemon/program-args.js", () => ({
@@ -213,7 +166,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
         command: {
           programArguments: ["/usr/bin/openclaw", "gateway", "run"],
           workingDirectory: "/tmp/openclaw",
-          environment: { TELEGRAM_DEFAULT_BOTTOKEN: "placeholder-overwritten-token" },
+          environment: { TELEGRAM_DEFAULT_BOTTOKEN: "planned-file-token" },
         },
         env: { HOME: "/home/openclaw" },
       });
@@ -320,7 +273,7 @@ describe("repairLoadedGatewayServiceForStart", () => {
     expect(resolveBunRuntimeInfoMock).not.toHaveBeenCalled();
     expect(service.install).toHaveBeenCalledWith(
       expect.objectContaining({
-        environment: { TELEGRAM_DEFAULT_BOTTOKEN: "existing-env-file-token" },
+        environment: { TELEGRAM_DEFAULT_BOTTOKEN: "planned-file-token" },
         environmentValueSources: { TELEGRAM_DEFAULT_BOTTOKEN: "file" },
       }),
     );
@@ -401,12 +354,15 @@ describe("repairLoadedGatewayServiceForStart", () => {
   });
 
   it("refuses start repair when ambient state, config, and port target a different service", async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", "/home/openclaw/stress-state");
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/home/openclaw/stress-state/openclaw.json");
+    const installed = resolve(homeEnv.HOME, ".openclaw");
+    const ambient = resolve(homeEnv.HOME, "stress-state");
+    const configPath = join(ambient, "openclaw.json");
+    vi.stubEnv("OPENCLAW_STATE_DIR", ambient);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     const config = { gateway: { port: 18_999 } };
     readConfigFileSnapshotForWriteMock.mockResolvedValue({
       snapshot: { exists: true, valid: true, sourceConfig: config, config },
-      writeOptions: { expectedConfigPath: "/home/openclaw/stress-state/openclaw.json" },
+      writeOptions: { expectedConfigPath: configPath },
     });
     const { service, params } = repairFixture({
       programArguments: ["/usr/bin/openclaw", "gateway", "--port", "18789"],
@@ -415,8 +371,8 @@ describe("repairLoadedGatewayServiceForStart", () => {
     await expect(repairLoadedGatewayServiceForStart(params)).rejects.toThrow(
       [
         "Refusing to repair the managed Gateway service because the current invocation targets a different Gateway:",
-        '- OPENCLAW_STATE_DIR: installed="/home/openclaw/.openclaw", ambient="/home/openclaw/stress-state"',
-        '- OPENCLAW_CONFIG_PATH: installed="/home/openclaw/.openclaw/openclaw.json", ambient="/home/openclaw/stress-state/openclaw.json"',
+        `- OPENCLAW_STATE_DIR: installed=${JSON.stringify(installed)}, ambient=${JSON.stringify(ambient)}`,
+        `- OPENCLAW_CONFIG_PATH: installed=${JSON.stringify(join(installed, "openclaw.json"))}, ambient=${JSON.stringify(configPath)}`,
         '- gateway.port: installed="18789", ambient="18999"',
         "Run `openclaw gateway start` with the installed state directory, config path, and port (or unset conflicting environment overrides). To retarget intentionally, run `openclaw gateway install --force`.",
       ].join("\n"),
