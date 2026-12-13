@@ -4,6 +4,8 @@ export const cliProcessTestFiles = [
   "src/agents/agent-command-local.test.ts",
   "src/worker/native-worker.integration.test.ts",
   "src/worker/native-worker.bundle.integration.test.ts",
+  "src/worker/worker-launch.perf.test.ts",
+  "src/worker/worker-turn-handoff.perf.test.ts",
   "src/cli/directory-cli.test.ts",
   "src/cli/update-cli/update-command-candidate-exit.test.ts",
   "src/cli/update-cli/update-command-candidate-authority.process.test.ts",
@@ -16,6 +18,8 @@ export const cliProcessTestFiles = [
   "src/cli/plugins-cli.install.test.ts",
   "src/cli/acp-cli-exit.process.test.ts",
   "src/cli/agent-session-affinity.process.test.ts",
+  "src/cli/agent-local-cold-start.process.test.ts",
+  "src/cli/agent-local-rpc-cleanup.process.test.ts",
   "src/cli/capability-local-audio-path.process.test.ts",
   "src/cli/capability-web-output.process.test.ts",
   "src/cli/cli-process-child.test-helpers.test.ts",
@@ -66,6 +70,9 @@ export const cliProcessTestFiles = [
   "src/cli/cron-cli/cron-suppression.gateway.test.ts",
   "src/state/openclaw-database-verify.process.test.ts",
   "src/daemon/schtasks-process.windows.test.ts",
+  // These PostgreSQL conformance files boot real CLI processes under wall-clock guards.
+  "src/gateway/server-database-engine-cron.postgres.test.ts",
+  "src/infra/database-engine/config-preflight.postgres.test.ts",
   "src/infra/sqlite-readonly-worker.compile-cache.process.test.ts",
 ];
 

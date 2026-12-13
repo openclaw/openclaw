@@ -228,7 +228,7 @@ type UninstallUserSystemdGatewayUnitResult = {
 /**
  * Removes the canonical *user-scope* gateway unit, leaving any system-scope
  * unit untouched. Used by doctor to resolve a `dueling` installation by
- * dropping the redundant user-scope leftover (issue #79375). Removing a unit
+ * dropping the redundant user-scope leftover. Removing a unit
  * under `$HOME` needs no root, unlike the system-scope unit.
  *
  * Pass the inspected user unit as `target` after confirmation. A later lookup

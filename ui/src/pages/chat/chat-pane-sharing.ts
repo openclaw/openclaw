@@ -4,12 +4,13 @@ import type {
   SessionSuggestionResolution,
   SessionSuggestionsListResult,
   SessionTypingEvent,
-  TaskSuggestion,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { hasMultiplePresenceIdentities, projectPresencePayload } from "../../lib/presence-users.ts";
@@ -57,13 +58,18 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     }
     const event = readSessionChangedEvent(payload);
     const states = new Map(this.collaboration.sharingStates);
-    for (const cacheKey of states.keys()) {
+    for (const [cacheKey, current] of states) {
       const [agentId, sessionKey] = cacheKey.split("\0");
       if (event && !uiConversationMatches(state, sessionKey, event.key, event.agentId, agentId)) {
         continue;
       }
-      // Removing the request slot also fences reads started before the change.
-      states.delete(cacheKey);
+      // A fresh slot fences reads started before the change; the roster stays until its reload.
+      states.set(cacheKey, {
+        loading: false,
+        sessionId: current.sessionId,
+        result: current.result,
+        publicUrl: current.publicUrl,
+      });
       this.sessionSharingHydrationTargets.delete(cacheKey);
     }
     this.collaboration.sharingStates = states;
@@ -91,8 +97,9 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       return;
     }
     this.sessionSharingHydrationTargets.set(cacheKey, sessionId);
+    // Only this generation's roster stays visible until its reload replaces it.
     const states = new Map(this.collaboration.sharingStates);
-    if (states.delete(cacheKey)) {
+    if (states.get(cacheKey)?.sessionId !== sessionId && states.delete(cacheKey)) {
       this.collaboration.sharingStates = states;
     }
     // Selecting a new generation under the same key must supersede an older
@@ -100,8 +107,37 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     void this.loadSessionSharing(session, true);
   }
 
+  protected sessionSuggestionChatProps(
+    connected: boolean,
+    archived: boolean,
+    multiIdentity: boolean,
+  ) {
+    const snapshot = this.context.gateway.snapshot;
+    const canWrite = connected && hasOperatorWriteAccess(snapshot.hello?.auth ?? null);
+    return {
+      sessionSuggestions:
+        multiIdentity ||
+        (this.state && selectedChatSessionRow(this.state)?.invitedAccess === "suggest")
+          ? this.visibleSessionSuggestions
+          : [],
+      onCloseSessionSuggestion: (id: string) => {
+        this.collaboration.liveResolutions = new Map(this.collaboration.liveResolutions).set(
+          id,
+          false,
+        );
+      },
+      sessionSuggestionLiveResolutions: this.collaboration.liveResolutions,
+      sessionSuggestionRole: this.collaboration.role,
+      sessionSuggestionBusyIds: this.collaboration.resolutions,
+      sessionSuggestionsArchived: archived,
+      canResolveSessionSuggestions:
+        canWrite && isGatewayMethodAdvertised(snapshot, "session.suggestions.resolve") === true,
+      onResolveSessionSuggestion: this.resolveCurrentSessionSuggestion.bind(this),
+    };
+  }
+
   protected suggestionMatchesCurrentSession(
-    suggestion: Pick<TaskSuggestion | SessionSuggestion, "agentId" | "sessionKey">,
+    suggestion: Pick<SessionSuggestion, "agentId" | "sessionKey">,
   ): boolean {
     const state = this.state;
     return Boolean(
@@ -122,12 +158,20 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     return hasMultiplePresenceIdentities(this.presence.snapshot);
   }
 
+  protected get visibleSessionSuggestions(): SessionSuggestion[] {
+    const { suggestions, resolutions } = this.collaboration;
+    return resolutions.size
+      ? suggestions.filter((row) => !resolutions.get(row.id)?.hideRow)
+      : suggestions;
+  }
+
   protected resetSessionSuggestions(): void {
     this.sessionSuggestionsRequestVersion += 1;
     this.sessionSuggestionsRefreshQueued = false;
     this.collaboration.suggestions = [];
+    this.collaboration.liveResolutions = new Map();
     this.collaboration.role = undefined;
-    this.collaboration.busyIds = new Set();
+    this.collaboration.resolutions = new Map();
     this.collaboration.addOperation = undefined;
     this.collaboration.editOperation = undefined;
   }
@@ -137,7 +181,7 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     session: GatewaySessionRow | undefined,
   ): void {
     const signature = session
-      ? `${this.connectionGeneration}\0${agentId}\0${session.key}\0${session.sessionId ?? ""}\0${session.visibility ?? "shared"}\0${session.sharingRole ?? "owner"}`
+      ? `${this.connectionGeneration}\0${agentId}\0${session.key}\0${session.sessionId ?? ""}\0${session.visibility ?? "shared"}\0${session.sharingRole ?? "owner"}\0${session.invitedAccess ?? ""}`
       : "";
     if (signature === this.sessionSuggestionTargetSignature) {
       return;
@@ -182,7 +226,7 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     if (
       !scope ||
       !row ||
-      !this.hasMultipleIdentities() ||
+      (!this.hasMultipleIdentities() && row.invitedAccess === undefined) ||
       !isGatewayMethodAdvertised(scope.context.gateway.snapshot, "session.suggestions.list")
     ) {
       this.collaboration.suggestions = [];
@@ -221,7 +265,11 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
   }
 
   protected handleSessionSuggestionEvent(event: SessionSuggestionEvent): void {
-    if (!this.hasMultipleIdentities() || !this.suggestionMatchesCurrentSession(event.suggestion)) {
+    if (
+      (!this.hasMultipleIdentities() &&
+        (!this.state || selectedChatSessionRow(this.state)?.invitedAccess === undefined)) ||
+      !this.suggestionMatchesCurrentSession(event.suggestion)
+    ) {
       return;
     }
     const shouldRefresh =
@@ -230,6 +278,16 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     const selfId = this.context.gateway.snapshot.selfUser?.id;
     if (this.collaboration.role === "viewer" && event.suggestion.author.id !== selfId) {
       return;
+    }
+    if (
+      event.action === "resolved" &&
+      event.suggestion.author.id === selfId &&
+      !this.collaboration.liveResolutions.has(event.suggestion.id)
+    ) {
+      this.collaboration.liveResolutions = new Map(this.collaboration.liveResolutions).set(
+        event.suggestion.id,
+        true,
+      );
     }
     if (event.action === "added") {
       this.collaboration.suggestions = [
@@ -247,8 +305,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
         (item) => item.id !== event.suggestion.id,
       );
     }
-    this.collaboration.busyIds.delete(event.suggestion.id);
-    this.collaboration.busyIds = new Set(this.collaboration.busyIds);
     if (shouldRefresh) {
       void this.refreshSessionSuggestions();
     }
@@ -261,17 +317,19 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       !scope ||
       !text.trim() ||
       this.collaboration.addOperation ||
-      !this.hasMultipleIdentities()
+      (!this.hasMultipleIdentities() &&
+        selectedChatSessionRow(scope.state)?.invitedAccess !== "suggest")
     ) {
       return;
     }
     if (scope.state.chatMentions?.length || scope.state.chatAttachments.length > 0) {
-      scope.state.chatError = t(
-        scope.state.chatMentions?.length
-          ? "chat.mentions.unsupported"
-          : "chat.sessionSuggestions.attachmentsUnsupported",
+      scope.state.setRecoverableChatError(
+        t(
+          scope.state.chatMentions?.length
+            ? "chat.mentions.unsupported"
+            : "chat.sessionSuggestions.attachmentsUnsupported",
+        ),
       );
-      scope.state.lastError = scope.state.chatError;
       return;
     }
     const sessionKey = scope.state.sessionKey;
@@ -302,8 +360,7 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       ];
     } catch (error) {
       if (this.collaboration.addOperation === operation && this.isConnectionScopeCurrent(scope)) {
-        scope.state.chatError = formatUiError(error);
-        scope.state.lastError = scope.state.chatError;
+        scope.state.setRecoverableChatError(formatUiError(error), error);
       }
     } finally {
       if (this.collaboration.addOperation === operation) {
@@ -315,11 +372,12 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
   protected async resolveCurrentSessionSuggestion(
     suggestion: SessionSuggestion,
     resolution: SessionSuggestionResolution,
+    beforeHide?: (composer: HTMLTextAreaElement | null) => void,
   ): Promise<void> {
     const scope = this.captureConnectionScope();
     if (
       !scope ||
-      this.collaboration.busyIds.has(suggestion.id) ||
+      this.collaboration.resolutions.has(suggestion.id) ||
       (resolution === "edit" && this.collaboration.editOperation !== undefined) ||
       !this.suggestionMatchesCurrentSession(suggestion)
     ) {
@@ -330,7 +388,13 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     }
     const sessionKey = scope.state.sessionKey;
     const targetSignature = this.sessionSuggestionTargetSignature;
+    const selfId = this.context.gateway.snapshot.selfUser?.id;
+    // Keep the author's receipt authoritative, even when the author is now a moderator.
+    const operation = {
+      hideRow: resolution === "dismiss" && Boolean(selfId) && selfId !== suggestion.author.id,
+    };
     const isCurrentTarget = () =>
+      this.collaboration.resolutions.get(suggestion.id) === operation &&
       this.isConnectionScopeCurrent(scope) &&
       scope.state.sessionKey === sessionKey &&
       this.sessionSuggestionTargetSignature === targetSignature;
@@ -345,15 +409,18 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     if (editOperation) {
       this.collaboration.editOperation = editOperation;
     }
-    this.collaboration.busyIds = new Set(this.collaboration.busyIds).add(suggestion.id);
+    const composer = getChatComposerState(this.presentationId);
+    if (operation.hideRow) {
+      beforeHide?.(composer.composerTextarea);
+    }
+    this.collaboration.resolutions = new Map(this.collaboration.resolutions).set(
+      suggestion.id,
+      operation,
+    );
     if (resolution === "edit") {
       scope.state.handleChatDraftChange(suggestion.text, []);
       // The native pane hands focus to the composer renderer after publishing the draft.
-      queueMicrotask(() =>
-        getChatComposerState(this.presentationId).composerTextarea?.focus({
-          preventScroll: true,
-        }),
-      );
+      queueMicrotask(() => focusComposerInput(composer.composerTextarea, { preventScroll: true }));
     }
     try {
       const result = await scope.client.request<{ suggestion: SessionSuggestion }>(
@@ -367,6 +434,11 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       );
       if (!isCurrentTarget()) {
         return;
+      }
+      if (operation.hideRow && this.sessionSuggestionsRefreshPromise) {
+        // A list captured before dismissal cannot restore the row after the mask lifts.
+        this.sessionSuggestionsRequestVersion += 1;
+        void this.refreshSessionSuggestions();
       }
       const remaining = this.collaboration.suggestions.filter((item) => item.id !== suggestion.id);
       this.collaboration.suggestions =
@@ -389,16 +461,15 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
             previousEditDraft.mentions ?? [],
           );
         }
-        scope.state.chatError = formatUiError(error);
-        scope.state.lastError = scope.state.chatError;
+        scope.state.setRecoverableChatError(formatUiError(error), error);
       }
     } finally {
       if (isCurrentTarget()) {
         if (this.collaboration.editOperation === editOperation) {
           this.collaboration.editOperation = undefined;
         }
-        this.collaboration.busyIds.delete(suggestion.id);
-        this.collaboration.busyIds = new Set(this.collaboration.busyIds);
+        this.collaboration.resolutions.delete(suggestion.id);
+        this.collaboration.resolutions = new Map(this.collaboration.resolutions);
       }
     }
   }

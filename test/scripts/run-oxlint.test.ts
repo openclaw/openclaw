@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  compactExtensionOxlintShards,
   createOxlintShards,
   filterOxlintShards,
   parseShardRunnerArgs,
@@ -372,25 +373,73 @@ describe("run-oxlint", () => {
   });
 
   it("splits core oxlint shards when requested", () => {
-    const shards = createOxlintShards({
+    const reads: string[] = [];
+    const options = {
       cwd: "/repo",
       splitCore: true,
-      readDir: (target) =>
-        target.endsWith("/src")
+      env: { CI: "true" },
+      hostResources: CONSTRAINED_HOST,
+      readDir: (target: string) => {
+        reads.push(target);
+        return target.endsWith("/src")
           ? directoryEntries(["alpha"], ["zeta.ts", "omega.ts", "notes.md"])
-          : [],
-    });
+          : [];
+      },
+    };
 
-    expect(shards.slice(0, 4)).toEqual([
+    const expected = [
       oxlintShard("core:src:alpha", "core", "src/alpha"),
       oxlintShard("core:src:root", "core", "src/omega.ts", "src/zeta.ts"),
       oxlintShard("core:ui", "core", "ui"),
       oxlintShard("core:packages", "core", "packages"),
-    ]);
+    ];
+    expect(createOxlintShards(options).slice(0, 4)).toEqual(expected);
+    reads.length = 0;
+    expect(createOxlintShards({ ...options, only: new Set(["core"]) })).toEqual(expected);
+    expect(reads).toEqual(["/repo/src"]);
   });
 
-  it("preserves the published updater's automatic full-lint plan on constrained Linux CI", () => {
-    const env = { CI: "true" };
+  it.each([
+    {
+      name: "the published updater",
+      env: { CI: "true" },
+      targets: [
+        ["src/agents", "src/zeta"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["src/gateway", "ui", "packages"],
+        ["src/infra"],
+      ],
+    },
+    {
+      name: "Testbox full gates",
+      env: { CI: "1", OPENCLAW_TESTBOX_REMOTE_RUN: "1" },
+      targets: [
+        ["src/zeta"],
+        ["src/agents"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["packages"],
+        ["src/gateway"],
+        ["ui"],
+        ["src/infra"],
+      ],
+    },
+    {
+      name: "Crabbox full gates",
+      env: { CI: "1", CRABBOX_LEASE_ID: "cbx_fixture" },
+      targets: [
+        ["src/zeta"],
+        ["src/agents"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["packages"],
+        ["src/gateway"],
+        ["ui"],
+        ["src/infra"],
+      ],
+    },
+  ])("bounds the automatic full-lint plan for $name on constrained Linux", ({ env, targets }) => {
     const platform = "linux";
     const hostResources = CONSTRAINED_HOST;
     const directories = ["agents", "alpha", "beta", "gateway", "infra", "zeta"];
@@ -402,13 +451,7 @@ describe("run-oxlint", () => {
       hostResources,
     });
 
-    expect(shards.map((shard) => shard.args.slice(2))).toEqual([
-      ["src/agents", "src/zeta"],
-      ["src/alpha", "src/root.ts"],
-      ["src/beta", "ui"],
-      ["src/gateway", "packages"],
-      ["src/infra"],
-    ]);
+    expect(shards.map((shard) => shard.args.slice(2))).toEqual(targets);
     expect(shards.every((shard) => shard.args[1] === "config/tsconfig/oxlint.core.json")).toBe(
       true,
     );
@@ -438,14 +481,14 @@ describe("run-oxlint", () => {
     expect(parseShardRunnerArgs(args)).toMatchObject(expected);
   });
 
-  it("isolates large core targets while preserving disjoint stripe coverage", () => {
+  it.each([3, 5])("isolates large core targets while preserving %s-stripe coverage", (total) => {
     const shards = createOxlintShards({
       cwd: "/repo",
       splitCore: true,
       readDir: () => directoryEntries(["agents", "gateway", "infra", "misc"]),
     }).filter((shard) => shard.name.startsWith("core:"));
-    const stripes = [1, 2, 3].map((index) =>
-      selectCoreOxlintStripe(shards, { index, total: 3 }, { isolateLargeTargets: true }),
+    const stripes = Array.from({ length: total }, (_, index) =>
+      selectCoreOxlintStripe(shards, { index: index + 1, total }, { isolateLargeTargets: true }),
     );
 
     const programs = stripes.flat();
@@ -461,6 +504,62 @@ describe("run-oxlint", () => {
     expect(() =>
       selectCoreOxlintStripe(createOxlintShards({ cwd: "/repo" }), { index: 1, total: 2 }),
     ).toThrow("--core-stripe requires a non-empty core-only shard selection");
+  });
+
+  it("keeps native Gateway file coverage disjoint when splitting the full owner", () => {
+    const gateway = {
+      name: "core:gateway",
+      args: ["--tsconfig", "config/tsconfig/oxlint.core.json", "src/gateway"],
+    };
+    const inventory = (args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [join(process.cwd(), "node_modules/oxlint/bin/oxlint"), "--debug", "files", ...args],
+        { encoding: "utf8", maxBuffer: 4 * 1024 ** 2 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim().split(/\r?\n/u);
+    };
+    const files = inventory(gateway.args);
+    const parts = selectCoreOxlintStripe(
+      [gateway],
+      { index: 1, total: 1 },
+      { isolateLargeTargets: true, splitGateway: true },
+    ).map(({ args }) => inventory(args));
+    expect(parts.every((part) => part.length > 0 && part.length < files.length)).toBe(true);
+    expect(parts.flat().toSorted()).toEqual(files.toSorted());
+  });
+
+  it("keeps UI off the Gateway row without moving other five-stripe targets", () => {
+    const shards = [
+      "alpha",
+      "agents",
+      "infra",
+      "small",
+      "gateway",
+      "beta",
+      "gamma",
+      "delta",
+      "epsilon",
+      "ui",
+      "packages",
+    ].map((name) => ({
+      name: name === "ui" || name === "packages" ? `core:${name}` : `core:src:${name}`,
+      args: [
+        "--tsconfig",
+        "config/tsconfig/oxlint.core.json",
+        name === "ui" || name === "packages" ? name : `src/${name}`,
+      ],
+    }));
+    const targets = (index: number, total: number) =>
+      selectCoreOxlintStripe(shards, { index, total }, { isolateLargeTargets: true }).flatMap(
+        (shard) => shard.args.slice(2),
+      );
+    expect(targets(4, 5)).toEqual(["src/small", "src/epsilon", "ui"]);
+    expect(targets(5, 5)).toEqual(["src/gateway"]);
+    expect(targets(1, 5)).toEqual(["src/alpha", "src/beta", "packages"]);
+    expect(targets(1, 3)).toEqual(["src/alpha", "src/small", "src/gamma", "ui"]);
+    expect(targets(3, 7)).toEqual(["src/infra", "ui"]);
   });
 
   it("partitions explicit extension stripes on explicit parallel", () => {
@@ -492,6 +591,103 @@ describe("run-oxlint", () => {
       }),
     ).toThrow("--extension-stripe requires an extension-only shard selection");
   });
+
+  it("fills eight-target root-stripe Programs without changing target order", () => {
+    const first = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index}`);
+    const second = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index + 48}`);
+    const third = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index + 96}`);
+    const last = Array.from({ length: 4 }, (_, index) => `extensions/plugin-${index + 144}`);
+    const roots = [
+      "extensions/first.test.ts",
+      "extensions/second.test.ts",
+      "extensions/third.test.ts",
+    ];
+    const shards = [
+      oxlintShard("extensions:root", "extensions", ...roots),
+      oxlintShard("extensions:06", "extensions", ...first),
+      oxlintShard("extensions:12", "extensions", ...second),
+      oxlintShard("extensions:18", "extensions", ...third),
+      oxlintShard("extensions:24", "extensions", ...last),
+    ];
+    const combined = compactExtensionOxlintShards(shards, {
+      env: { CI: "true" },
+      platform: "linux",
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: 16 * 1024 ** 3,
+        logicalCpuCount: 4,
+      },
+    });
+    expect(combined.map(({ args }) => args.length - 2)).toEqual([8, 8, 8, 7]);
+    expect(combined.flatMap(({ args }) => args.slice(2))).toEqual([
+      ...roots,
+      ...first,
+      ...second,
+      ...third,
+      ...last,
+    ]);
+  });
+
+  it.each([
+    {
+      name: "unknown capacity",
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: null,
+        logicalCpuCount: 4,
+      },
+    },
+    { name: "small host", hostResources: CONSTRAINED_HOST },
+    {
+      name: "two CPUs",
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: 16 * 1024 ** 3,
+        logicalCpuCount: 2,
+      },
+    },
+    { name: "Windows", platform: "win32" as const },
+    { name: "local", env: {} },
+    { name: "explicit serial", env: { CI: "true", OPENCLAW_OXLINT_SHARDS_SERIAL: "1" } },
+    { name: "file projection", projected: true },
+  ])(
+    "keeps existing extension Programs for $name",
+    ({
+      name: _name,
+      projected,
+      ...overrides
+    }: { name: string; projected?: boolean } & NonNullable<
+      Parameters<typeof compactExtensionOxlintShards>[1]
+    >) => {
+      const shards = [
+        oxlintShard("extensions:root", "extensions", "extensions/root.test.ts"),
+        oxlintShard(
+          "extensions:01",
+          "extensions",
+          ...Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index}`),
+        ),
+        oxlintShard(
+          "extensions:07",
+          "extensions",
+          ...Array.from({ length: 4 }, (_, index) => `extensions/plugin-${index + 48}`),
+        ),
+      ].map((shard) => {
+        return projected ? Object.assign(shard, { canonicalTargets: shard.args.slice(2) }) : shard;
+      });
+      expect(
+        compactExtensionOxlintShards(shards, {
+          env: { CI: "true" },
+          platform: "linux",
+          hostResources: {
+            totalMemoryBytes: 16 * 1024 ** 3,
+            memoryCapacityBytes: 16 * 1024 ** 3,
+            logicalCpuCount: 4,
+          },
+          ...overrides,
+        }),
+      ).toBe(shards);
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "partitions explicit extension stripes through the CLI on nonserial hosts",

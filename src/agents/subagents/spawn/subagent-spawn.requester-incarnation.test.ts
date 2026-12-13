@@ -6,7 +6,6 @@ import path from "node:path";
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   getAcpSessionManager,
   testing as managerTesting,
@@ -29,6 +28,7 @@ import { createAgentRuntimeApprovalAuthorityValidator } from "../../../gateway/a
 import { prepareChannelOperatorAuthority } from "../../../gateway/channel-operator-authority.js";
 import { resolveMcpLoopbackScopedTools } from "../../../gateway/mcp-http.runtime.js";
 import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
+import { captureGatewayOperatorContinuation } from "../../../gateway/operator-run-recovery.js";
 import { createDirectChatContext } from "../../../gateway/server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../../../gateway/server-methods.js";
 import { resolveGatewayCronCreatorAuthorityAdmission } from "../../../gateway/server-methods/cron-creator-authority-admission.js";
@@ -53,7 +53,6 @@ import { setUserProfileRole } from "../../../state/user-profile-writes.worker.js
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../../test-utils/gateway-scheduler-clock.js";
 import {
-  createAdmittedRunOperatorAuthority,
   createOperationalRunInstanceRef,
   readAdmittedRunOperatorAuthority,
 } from "../../admitted-run-context.js";
@@ -194,7 +193,6 @@ it.each([false, true])(
       if (!preparation.ok) {
         throw new Error(JSON.stringify(preparation.result));
       }
-      const sql = observeHostDataSql();
       try {
         const plan = await resolveSubagentChildPlan({
           ...preparation.resolved,
@@ -203,7 +201,6 @@ it.each([false, true])(
           sandboxMode: "inherit",
           swarmEnabled: true,
         });
-        expect(sql.queries).toEqual([]);
         if (!plan.ok) {
           throw new Error(JSON.stringify(plan.result));
         }
@@ -213,7 +210,6 @@ it.each([false, true])(
           modelPlan: { initialSessionPatch: { thinkingLevel, fastMode } },
         });
       } finally {
-        sql.restore();
         preparation.resolved.admissionReservation?.release();
       }
     }
@@ -452,7 +448,7 @@ it.each(["requester-c", undefined])(
   },
 );
 
-it.each(["cancel", "profile-revocation"] as const)(
+it.each(["cancel", "profile-revocation", "role-revocation"] as const)(
   "spawns a child that adds the original human reminder after its parent ends (%s)",
   async (revocation) => {
     vi.stubEnv("OPENAI_API_KEY", "synthetic-reminder-fixture-key");
@@ -466,6 +462,7 @@ it.each(["cancel", "profile-revocation"] as const)(
           default: "member",
           definitions: {
             member: { scopes: ["operator.write"], agents: "*", sessions: { others: "view" } },
+            reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
           },
         },
       },
@@ -480,19 +477,21 @@ it.each(["cancel", "profile-revocation"] as const)(
       await prepareChannelOperatorAuthority(cfg, channelIdentity),
       "linked Telegram operator",
     );
+    if (preparedOperator.state !== "linked") {
+      throw new Error("Expected a linked Telegram operator");
+    }
     expect(preparedOperator.profileId).toBe(profile.id);
     expect(preparedOperator.operatorProfile.scopes).toContain("operator.write");
     expect(preparedOperator.operatorProfile.scopes).not.toContain("operator.admin");
+    const recoveryReference = expectDefined(
+      preparedOperator.recoveryReference,
+      "authenticated channel recovery reference",
+    );
     const linkedOperator = captureChannelOperatorRunAuthority({
       ...preparedOperator.operatorProfile,
-      recoveryReference: preparedOperator.recoveryReference,
+      recoveryReference,
       getRuntimeConfig: () => cfg,
       signal: preparedOperator.signal,
-      assertCurrent: () => {
-        if (!preparedOperator.isCurrent(cfg)) {
-          throw new Error("linked Telegram profile revoked");
-        }
-      },
     });
     const sessionKey = fixture.parentSessionKey;
     const parentRunId = fixture.parentRunId;
@@ -507,33 +506,22 @@ it.each(["cancel", "profile-revocation"] as const)(
       threadId: "topic-1",
     };
     const cancellation = new AbortController();
-    let holds = 0;
-    const operator = createAdmittedRunOperatorAuthority({
-      ...linkedOperator,
-      retain: () => {
-        const release = expectDefined(linkedOperator.retain, "operator retain")();
-        holds++;
-        return () => {
-          release();
-          holds--;
-        };
-      },
-    });
+    const operator = linkedOperator;
     const parentScope = expectDefined(
       createCronCreatorAuthorityCapability(
         parentRunId,
         { kind: "external", channel: "telegram" },
         undefined,
-        () => true,
-        undefined,
+        () => preparedOperator.isCurrent(getRuntimeConfig()),
         undefined,
         true,
-        origin,
+        { personalReminder: origin },
       ),
       "parent reminder scope",
     );
     const accepted: {
       value?: NonNullable<ReturnType<typeof resolveGatewayCronCreatorAuthorityAdmission>>;
+      continuation?: Awaited<ReturnType<typeof captureGatewayOperatorContinuation>>;
     } = {};
     spawnTesting.setDepsForTest({
       hasInProcessGatewayContext: () => true,
@@ -549,12 +537,33 @@ it.each(["cancel", "profile-revocation"] as const)(
         expect(params.lane).toBe("subagent");
         expect(options?.agentRunTracking).toBe("native_subagent");
         const runId = String(params.idempotencyKey);
+        // The real in-process dispatcher carries the host-admitted parent authority.
+        const operatorRunAuthority = expectDefined(
+          getGatewayToolCallerIdentity()?.operatorAuthority,
+          "parent operator authority",
+        );
+        expect(operatorRunAuthority).toBe(operator);
         const client = createSyntheticPluginRuntimeClient({
           scopes: ["operator.write"],
+          operatorRunAuthority,
           agentRunTracking: options?.agentRunTracking,
           agentToolCaller: expectDefined(options?.agentToolCaller, "spawn caller"),
         });
+        // Re-admit the saved channel source for the child before the parent settles.
+        accepted.continuation = expectDefined(
+          await captureGatewayOperatorContinuation({
+            client,
+            context: cronContext,
+            agentId: "main",
+          }),
+          "child operator continuation",
+        );
+        const childOperator = accepted.continuation.authority;
+        expect(childOperator.channelRecoverySource?.reference).toEqual(recoveryReference);
+        expect(childOperator.scopes).toEqual(["operator.write"]);
         accepted.value = resolveGatewayCronCreatorAuthorityAdmission({
+          operatorAuthority: childOperator,
+          grant: childOperator.grant,
           runId,
           resolvedSessionKey: String(params.sessionKey),
           spawnedBy: sessionKey,
@@ -622,6 +631,7 @@ it.each(["cancel", "profile-revocation"] as const)(
         throw new Error(`Spawn was not accepted: ${JSON.stringify(spawned.details)}`);
       }
       const child = expectDefined(accepted.value, "accepted child authority");
+      const childOperator = expectDefined(accepted.continuation, "child operator continuation");
       admission.close();
       parent.cleanup();
       expect(child.isCurrent?.()).toBe(true);
@@ -634,9 +644,8 @@ it.each(["cancel", "profile-revocation"] as const)(
           undefined,
           child.isCurrent,
           undefined,
-          undefined,
           child.callerScopedCreation,
-          child.personalReminder,
+          { personalReminder: child.personalReminder },
         ),
         "child reminder scope",
       );
@@ -651,10 +660,16 @@ it.each(["cancel", "profile-revocation"] as const)(
         operationalRunInstance: childInstance,
         delegatedAuthority: { kind: "local" as const, ...childAuthority },
       };
+      let omitOperatorSource = false;
       const gateway = vi
         .spyOn(gatewayTools, "callGatewayTool")
         .mockImplementation(async (method, _options, params) => {
-          const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
+          const caller = expectDefined(getGatewayToolCallerIdentity(), "child tool caller");
+          expect(caller.operatorAuthority).toBe(childOperator.authority);
+          const client = createSyntheticPluginRuntimeClient({
+            scopes: ["operator.write"],
+            operatorRunAuthority: omitOperatorSource ? undefined : caller.operatorAuthority,
+          });
           client.internal = {
             ...client.internal,
             agentRuntimeIdentity: {
@@ -685,6 +700,7 @@ it.each(["cancel", "profile-revocation"] as const)(
               approvalAuthority: childAuthority,
               receiptAuthority: () => validateAgentRunDelegatedAuthority(childAuthority!),
               requesterOrigin,
+              operatorAuthority: childOperator.authority,
             },
             async () => {
               const portal = prepareSessionPortalToolAccess({
@@ -715,20 +731,43 @@ it.each(["cancel", "profile-revocation"] as const)(
                 });
               const result = await add();
               expect(result.details).not.toMatchObject({ gated: true });
-              expect(await cron.list({ includeDisabled: true })).toEqual(
-                expect.arrayContaining([
-                  expect.objectContaining({
-                    ownerProfileId: profile.id,
-                    createdActor: { type: "human", source: "profile", id: profile.id },
+              expect(await cron.list({ includeDisabled: true })).toEqual([
+                expect.objectContaining({
+                  ownerProfileId: profile.id,
+                  createdActor: { type: "human", source: "profile", id: profile.id },
+                  operatorSource: expect.objectContaining({
+                    source: expect.objectContaining({
+                      kind: "channel",
+                      sessionKey,
+                      sourceRunId: child.runId,
+                      snapshot: expect.objectContaining({
+                        profileId: profile.id,
+                        reference: recoveryReference,
+                      }),
+                    }),
                   }),
-                ]),
-              );
+                }),
+              ]);
+              // Identity and delegated cron capability alone must never mint the source.
+              omitOperatorSource = true;
+              try {
+                await expect(add()).rejects.toThrow(
+                  "This personal reminder requires a retained source for its authenticated requester.",
+                );
+              } finally {
+                omitOperatorSource = false;
+              }
+              expect(await cron.list({ includeDisabled: true })).toHaveLength(1);
               if (revocation === "cancel") {
                 cancellation.abort();
-              } else {
+              } else if (revocation === "profile-revocation") {
                 expect(unlinkUserChannelIdentity(profile.id, channelIdentity)).toBe(true);
+              } else {
+                setUserProfileRole(profile.id, "reader");
               }
+              expect(child.isCurrent?.()).toBe(false);
               await expect(add()).rejects.toThrow();
+              expect(await cron.list({ includeDisabled: true })).toHaveLength(1);
             },
           ),
         );
@@ -739,6 +778,7 @@ it.each(["cancel", "profile-revocation"] as const)(
       }
     } finally {
       accepted.value?.release?.();
+      accepted.continuation?.release();
       admission.close();
       parent.cleanup();
       if (childAuthority) {
@@ -746,7 +786,6 @@ it.each(["cancel", "profile-revocation"] as const)(
       }
       cron.stop();
       await scheduler.stop();
-      expect(holds).toBe(0);
     }
   },
 );

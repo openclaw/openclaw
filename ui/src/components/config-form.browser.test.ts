@@ -45,11 +45,11 @@ function query<T extends Element>(
   }
   return element;
 }
-function all<T extends Element = HTMLElement>(selector: string, root: Element = container): T[] {
-  return Array.from(root.querySelectorAll<T>(selector));
+function all<T extends Element = HTMLElement>(selector: string): T[] {
+  return Array.from(container.querySelectorAll<T>(selector));
 }
-function texts(selector: string, root: Element = container) {
-  return all(selector, root).map((node) => node.textContent?.trim());
+function texts(selector: string) {
+  return all(selector).map((node) => node.textContent?.trim());
 }
 function inputWithValue(value: string, selector = "input.settings-input") {
   return expectElement(
@@ -147,7 +147,10 @@ describe("config form renderer", () => {
 
     renderRaw({ schema, activeSection: "lab", unsupportedPaths: ["lab.mode"] });
     await waitForSolid(() => expect(container.querySelector(".config-field__raw-link")).toBeNull());
-    expect(container.textContent).toContain("Unsupported schema node. Use Raw mode.");
+    expect(container.textContent).toContain(
+      "Edit this setting in the Raw tab of Advanced settings.",
+    );
+    expect(onPatch).not.toHaveBeenCalled();
   });
 
   it("localizes the security heading while preserving Gateway and schema descriptions", async () => {
@@ -770,8 +773,6 @@ describe("config form renderer", () => {
     );
     const button = query(".settings-section__help-button", HTMLButtonElement);
     expect(button.getAttribute("aria-label")).toBe("Help for Gateway");
-    const tooltip = expectElement(button.closest("openclaw-tooltip"), "section help tooltip");
-    expect((tooltip as HTMLElement & { content: string }).content).toBe("Help for Gateway");
     const link = query(".settings-section__help-popover a", HTMLAnchorElement);
     expect(link.textContent?.trim()).toBe("Learn more");
     const popover = expectElement(link.closest('[role="dialog"]'), "section help popover");

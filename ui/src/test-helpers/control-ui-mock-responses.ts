@@ -103,14 +103,19 @@ export function createControlUiMockResponses(
     if (Object.is(actual, expected)) {
       return true;
     }
-    if ((actual && typeof actual === "object") || (expected && typeof expected === "object")) {
-      try {
-        return JSON.stringify(actual) === JSON.stringify(expected);
-      } catch {
-        return false;
-      }
+    if (Array.isArray(expected)) {
+      return (
+        Array.isArray(actual) &&
+        actual.length === expected.length &&
+        expected.every((value, index) => valuesEqual(actual[index], value))
+      );
     }
-    return false;
+    return (
+      isRecord(expected) &&
+      isRecord(actual) &&
+      Object.keys(actual).length === Object.keys(expected).length &&
+      paramsMatch(actual, expected)
+    );
   }
 
   function paramsMatch(params: unknown, match: Record<string, unknown> | undefined): boolean {

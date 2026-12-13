@@ -382,6 +382,20 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       this.rotateExpiredSession();
       return;
     }
+    const providerError = event.type === "error" ? asOptionalObjectRecord(event.error) : undefined;
+    if (
+      providerError?.code === "conversation_already_has_active_response" &&
+      providerError.event_id == null &&
+      this.responseActive &&
+      this.manualResponseCreateEventId === null &&
+      this.standaloneSpeechEventId === null
+    ) {
+      // A relay can request another response after server turn detection already started one.
+      this.config.logger.debug?.(
+        "OpenAI realtime ignored a duplicate create for an active response",
+      );
+      return;
+    }
     if (event.type === "response.done") {
       this.handleResponseDone(event, connection, emitServerEvent);
       return;
@@ -514,15 +528,15 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
 
       case "error": {
         const detail = readRealtimeErrorDetail(event.error);
-        const error = isRecord(event.error) ? event.error : undefined;
         // Validation errors can omit event_id. The response parameter still belongs
         // to our single pending create; an explicit id always overrides that evidence.
+        const initiatingEventId = readStringField(providerError, "event_id");
         const rejectedEventId =
-          readStringField(asOptionalObjectRecord(event.error), "event_id") ??
+          initiatingEventId ??
           (this.responseCreateState === "in-flight" &&
-          error?.type === "invalid_request_error" &&
-          typeof error.param === "string" &&
-          (error.param === "response" || error.param.startsWith("response."))
+          providerError?.type === "invalid_request_error" &&
+          typeof providerError.param === "string" &&
+          (providerError.param === "response" || providerError.param.startsWith("response."))
             ? (this.manualResponseCreateEventId ?? this.standaloneSpeechEventId)
             : undefined);
         const rejectsStandaloneSpeech =
@@ -542,8 +556,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         }
         const rejectsManualResponseCancel =
           this.manualResponseCancelEventId !== null &&
-          readStringField(asOptionalObjectRecord(event.error), "event_id") ===
-            this.manualResponseCancelEventId;
+          initiatingEventId === this.manualResponseCancelEventId;
         if (detail === OPENAI_REALTIME_NO_ACTIVE_RESPONSE_CANCEL_ERROR) {
           if (!rejectsManualResponseCancel) {
             return;

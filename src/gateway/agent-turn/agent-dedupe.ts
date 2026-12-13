@@ -192,14 +192,7 @@ export function replayAgentTurnIfCached(params: {
     params.acceptedOnly &&
     isAcceptedAgentDedupePayload(cached.payload) &&
     !cached.payload.reservationId &&
-    !hasUnretiredRpcSource(
-      runId,
-      {
-        sessionKey: normalizeOptionalString(cached.payload.sessionKey),
-        agentId: normalizeOptionalString(cached.payload.agentId),
-      },
-      params.context.resolveGatewayContext,
-    )
+    !hasUnretiredRpcSource(runId, params.context.resolveGatewayContext)
   ) {
     // Durable private input owns recovery after the accepted controller is gone.
     return false;

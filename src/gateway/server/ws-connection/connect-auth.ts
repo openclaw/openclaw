@@ -12,7 +12,6 @@ import {
   deriveDeviceIdFromPublicKey,
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
-import { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
@@ -27,6 +26,8 @@ import {
   checkDeviceTokenPeer,
   openclawIdPeerKeyOf,
 } from "../../openclaw-id/device-token-binding.js";
+import { verifyGatewayDeviceToken } from "../../person-device-token.js";
+import { isPublicationTransportScope } from "../../publication-reader.js";
 import { withSerializedCredentialFallbackAttempt } from "../../rate-limit-attempt-serialization.js";
 import {
   GATEWAY_DELEGATION_DENIED,
@@ -36,7 +37,7 @@ import { formatForLog, formatPeerTextForLog } from "../../ws-log.js";
 import { truncateCloseReason } from "../close-reason.js";
 import { resolveSharedGatewaySessionGeneration } from "../ws-shared-generation.js";
 import { resolveConnectAuthDecision, resolveConnectAuthState } from "./auth-context.js";
-import { formatGatewayAuthFailureMessage } from "./auth-messages.js";
+import { formatGatewayAuthFailureMessage, trustedProxyRejectionReasons } from "./auth-messages.js";
 import {
   admitGatewayConnect,
   applyConnectionScopeCap,
@@ -122,6 +123,10 @@ async function authenticateGatewayConnectCore(
   } = context;
   const resolvedAuth = getResolvedAuth();
   const hasRequestedScopes = Array.isArray(connectParams.scopes);
+  // Unbound-scope clearing must not turn a reserved transport claim into owner admission.
+  const publicationTransportScopes = connectParams.scopes?.some(isPublicationTransportScope)
+    ? [...connectParams.scopes]
+    : undefined;
   const admission = await admitGatewayConnect(context);
   if (!admission) {
     return undefined;
@@ -315,12 +320,23 @@ async function authenticateGatewayConnectCore(
 
     if (decision.kind === "reject-control-ui-insecure-auth") {
       const errorMessage =
-        "control ui requires device identity (use HTTPS or localhost secure context)";
+        "web app requires device identity (use HTTPS or localhost secure context)";
+      const reasons =
+        !authOk && resolvedAuth.mode === "trusted-proxy"
+          ? trustedProxyRejectionReasons(
+              authResult.reason,
+              resolvedAuth.trustedProxy?.requiredHeaders,
+            )
+          : undefined;
       markHandshakeFailure("control-ui-insecure-auth", {
         insecureAuthConfigured: false,
+        ...(reasons ? { authReason: reasons.log } : {}),
       });
       sendHandshakeErrorResponse(ErrorCodes.INVALID_REQUEST, errorMessage, {
-        details: { code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED },
+        details: {
+          code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
+          ...(reasons ? { authReason: reasons.client } : {}),
+        },
       });
       close(1008, errorMessage);
       return false;
@@ -433,7 +449,7 @@ async function authenticateGatewayConnectCore(
         clientIp: browserRateLimitClientIp,
         verifyBootstrapToken: verifyDeviceBootstrapToken,
         async verifyDeviceToken(paramsLocal) {
-          const verified = await verifyDeviceToken({
+          const verified = await verifyGatewayDeviceToken({
             ...paramsLocal,
             requiredSharedGatewaySessionGeneration: getRequiredSharedGatewaySessionGeneration?.(),
           });
@@ -450,8 +466,19 @@ async function authenticateGatewayConnectCore(
         },
       });
   ({ authResult, authOk, authMethod } = authDecision);
-  const deviceTokenSharedGatewaySessionGeneration =
+  let deviceTokenSharedGatewaySessionGeneration =
     authDecision.deviceTokenSharedGatewaySessionGeneration;
+  if (
+    authOk &&
+    authMethod === "device-token" &&
+    authResult.method === "tailscale" &&
+    !authResult.deviceTokenPerson &&
+    role === "operator" &&
+    (admission.isBrowserOperatorUi || admission.isWebchat)
+  ) {
+    authMethod = "tailscale";
+    deviceTokenSharedGatewaySessionGeneration = undefined;
+  }
   ({ pairingLocality, skipLocalBackendSelfPairing } = resolvePairingContext());
   if (!authOk) {
     if (startupPending && bootstrapTokenCandidate) {
@@ -570,7 +597,7 @@ async function authenticateGatewayConnectCore(
   if (controlUiBuildMismatch) {
     // Build identity predates this rejection. Frozen clients recognize the shipped
     // protocol-mismatch signal and surface its literal reload guidance.
-    const message = "protocol mismatch: Control UI updated; reload this page to continue";
+    const message = "protocol mismatch: OpenClaw updated; reload this page to continue";
     markHandshakeFailure("control-ui-build-mismatch", {
       clientBuildId: controlUiBuildMismatch.clientBuildId ?? "legacy",
       gatewayBuildId: controlUiBuildMismatch.gatewayBuildId,
@@ -611,17 +638,20 @@ async function authenticateGatewayConnectCore(
   return {
     ...admission,
     remoteIngressPrincipal,
-    authPolicy: captureGatewayAuthPolicy(context.configSnapshot, {
-      role,
-      authMethod,
-      authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
-      verifiedIdentity: authResult.user,
-      delegation: authResult.delegation,
-      browserOrigin: context.browserOrigin,
-    }),
+    authPolicy:
+      authResult.deviceTokenPerson?.authPolicy ??
+      captureGatewayAuthPolicy(context.configSnapshot, {
+        role,
+        authMethod,
+        authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
+        verifiedIdentity: authResult.user,
+        delegation: authResult.delegation,
+        browserOrigin: context.browserOrigin,
+      }),
     resolvedAuth,
     scopes,
     hasRequestedScopes,
+    publicationTransportScopes,
     device,
     devicePublicKey,
     deviceAuthPayloadVersion,
@@ -629,6 +659,8 @@ async function authenticateGatewayConnectCore(
     hasPasswordAuth,
     bootstrapTokenCandidate,
     deviceTokenSharedGatewaySessionGeneration,
+    authenticatedDeviceToken:
+      authMethod === "device-token" ? connectAuthState.deviceTokenCandidate : undefined,
     authResult,
     authMethod,
     pairingLocality,

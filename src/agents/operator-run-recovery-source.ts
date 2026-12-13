@@ -1,5 +1,6 @@
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { RestartRecoveryOperatorSource } from "../gateway/operator-run-recovery-source.codec.js";
+import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import {
   isAcpSessionKey,
   isCronSessionKey,
@@ -32,29 +33,43 @@ export function captureScheduledOperatorSource(
     return undefined;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  authority.assertCurrent();
   const independent = Boolean(authority.openclawIdPrincipal || params.independent);
   const unavailable = () => {
-    if (independent) {
+    if (independent || authority.participationCeiling) {
       throw new Error(
         "The original authenticated authority could not be retained for this automation.",
       );
     }
     return undefined;
   };
-  const snapshot = authority.recoverySnapshot;
-  if (!snapshot) {
+  const queued = captureQueuedOperatorRecoverySource(authority);
+  const captured =
+    queued?.kind === "gateway" || queued?.kind === "channel"
+      ? queued
+      : authority.recoverySnapshot
+        ? {
+            kind: "gateway" as const,
+            snapshot: {
+              ...authority.recoverySnapshot,
+              scopes: intersectOperatorScopes(authority.recoverySnapshot.scopes, authority.scopes),
+            },
+          }
+        : undefined;
+  if (!captured) {
     return unavailable();
   }
   let source: RestartRecoveryOperatorSource;
   if (independent) {
+    if (captured.kind !== "gateway") {
+      return unavailable();
+    }
     // No conversation IDs or contents are needed to retain the authenticated device grant.
     source = {
       version: 1,
       kind: "gateway",
       agentId: params.agentId,
       sourceRunId: params.sourceRunId,
-      snapshot: { ...snapshot, scopes: intersectOperatorScopes(snapshot.scopes, authority.scopes) },
+      snapshot: captured.snapshot,
     };
   } else {
     if (
@@ -69,19 +84,19 @@ export function captureScheduledOperatorSource(
       isAcpSessionKey(sessionKey) ||
       isAgentHarnessSessionKey(sessionKey)
     ) {
-      return undefined;
+      return unavailable();
     }
-    source = {
-      version: 1,
+    const parent = {
+      version: 1 as const,
       agentId: params.agentId,
+      // The conversation is linked by key, so its edits and resets keep the source.
       sessionKey,
-      sessionId: entry.sessionId,
-      ...(entry.lifecycleRevision !== undefined
-        ? { lifecycleRevision: entry.lifecycleRevision }
-        : {}),
       sourceRunId: params.sourceRunId,
-      snapshot: { ...snapshot, scopes: intersectOperatorScopes(snapshot.scopes, authority.scopes) },
     };
+    source =
+      captured.kind === "channel"
+        ? { ...parent, kind: "channel", snapshot: captured.snapshot }
+        : { ...parent, snapshot: captured.snapshot };
   }
   return Buffer.byteLength(JSON.stringify(source), "utf8") <= 65_536
     ? freezeJsonSnapshot(source)

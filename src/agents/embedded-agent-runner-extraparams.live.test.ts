@@ -132,7 +132,7 @@ describeAnthropicLive("embedded agent extra params (anthropic live)", () => {
       headers,
       body: JSON.stringify({
         model: "claude-opus-5",
-        max_tokens: 32,
+        max_tokens: 128,
         fallbacks: "default",
         messages: [{ role: "user", content: "Reply with OK." }],
       }),

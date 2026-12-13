@@ -29,6 +29,7 @@ export function projectSessionEntryCapabilityFacts(entry: SessionEntryCurrentFac
     personalReminderSurface: entry.personalReminderSurface,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
+    delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource),
     delegatedToolPolicy: structuredClone(entry.delegatedToolPolicy),
     inheritedToolAllow: Array.isArray(entry.inheritedToolAllow)
       ? [...entry.inheritedToolAllow]

@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
@@ -13,6 +14,7 @@ import {
   createComposerContainer,
   createComposerProps,
   disposeComposer,
+  findComposerButton,
   findPrimaryButton,
   renderComposerInto,
   resetComposerFixture,
@@ -20,6 +22,7 @@ import {
 import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { keepVolatileQueuedMessage } from "./chat-queue.ts";
 import { clearSubmittedComposerState, cancelChatDelivery } from "./chat-send-composer.ts";
+import { createPasteEvent } from "./chat-view.test-helpers.ts";
 import { appendChatAttachmentFiles } from "./components/chat-attachments.ts";
 import { ComposerDictationSendAction } from "./components/chat-composer-controls.tsx";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -48,7 +51,7 @@ function mountComposer(initial: Partial<ChatComposerProps>) {
   };
 }
 
-function inputEvent(target: HTMLTextAreaElement, value: string, init: InputEventInit = {}) {
+function inputEvent(target: HTMLTextAreaElement, value: string, init: InputEventInit) {
   target.value = value;
   target.dispatchEvent(new InputEvent("input", { bubbles: true, ...init }));
 }
@@ -73,11 +76,7 @@ function mountOwnedComposer(overrides: Partial<ChatComposerProps> = {}) {
     getDraft: () => state.chatMessage,
     getMentions: () => state.chatMentions ?? [],
     onDraftChange: state.handleChatDraftChange,
-    onGoalDraftModeChange: (mode) => {
-      state.chatGoalDraftMode = mode;
-      state.handleChatDraftChange(state.chatMessage);
-      overrides.onGoalDraftModeChange?.(mode);
-    },
+    onGoalDraftModeChange: owner.setGoalDraftMode,
   });
   const input = (value: string) => {
     const textarea = view.textarea();
@@ -102,7 +101,7 @@ it("rebinds the native composer when its pane presentation changes", () => {
   expect(owner.composerDraft.read().draft).toBe("Describe this shell.");
 });
 
-it("updates edits and history from the draft owner without remounting the input", () => {
+it("updates edits and history from the draft owner without remounting the input", async () => {
   const { owner, state, view } = mountOwnedComposer();
   const textarea = view.textarea();
   inputEvent(textarea, "An ordinary edit", { inputType: "insertText" });
@@ -113,16 +112,10 @@ it("updates edits and history from the draft owner without remounting the input"
   flush();
   expect(textarea.value).toBe("@Alex restored");
   state.chatLocalInputHistoryBySession[state.sessionKey] = [{ text: "Earlier input", ts: 1 }];
-  state.handleChatInputHistoryKey({
+  await state.handleChatInputHistoryKey({
     key: "ArrowUp",
-    keyCode: 38,
     selectionStart: 0,
     selectionEnd: 0,
-    altKey: false,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    isComposing: false,
   });
   flush();
   expect(textarea.value).toBe("Earlier input");
@@ -247,6 +240,54 @@ it("publishes a restored persisted draft and queue after adopting their revision
   expect(view.textarea().value).toBe("Saved draft");
   expect(view.textarea()).toBe(textarea);
 });
+
+it.each(["mention", "recall", "reopen"])(
+  "restores the draft after a goal edit: %s",
+  async (scenario) => {
+    const goal = createSessionGoalFixture("goal", "Verify the deployment");
+    const { state, view } = mountOwnedComposer({
+      currentSessionId: "session",
+      selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+      onAttachmentsChange: vi.fn(),
+      onGoalAction: vi.fn(),
+      onGoalSubmit: vi.fn(async () => true),
+    });
+    const draft = "Ask @Alex tomorrow";
+    const mentions = [{ profileId: "alex", start: 4, end: 9 }];
+    state.handleChatDraftChange(draft, mentions);
+    const press = (key: "ArrowUp" | "ArrowDown") =>
+      state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
+    if (scenario === "recall") {
+      state.chatMessages = [{ role: "user", content: "Earlier prompt" }];
+      expect(await press("ArrowUp")).toBe(true);
+    }
+    const edit = () => findComposerButton(view.container, "Edit goal");
+    await waitForSolid(() => expect(edit().disabled).toBe(false));
+    edit().click();
+    await waitForSolid(() => expect(view.goal()?.textContent).toContain("Edit goal"));
+    const field = view.textarea();
+    expect(field.value).toBe(goal.objective);
+    const pasted = "x".repeat(1001);
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.dispatchEvent(createPasteEvent(pasted));
+    await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + pasted));
+    if (scenario === "reopen") {
+      edit().click();
+      expect(state.chatMessage).toBe(goal.objective + pasted);
+    }
+    findComposerButton(view.container, "Cancel goal entry").click();
+    flush();
+    expect(view.goal()).toBeNull();
+    if (scenario === "recall") {
+      expect(field.value).toBe("Earlier prompt");
+      expect(await press("ArrowDown")).toBe(true);
+      flush();
+    }
+    expect(field.value).toBe(draft);
+    expect(state.chatMentions).toEqual(mentions);
+  },
+);
 
 it("restores the conversation draft when a restored goal edit is cancelled", async () => {
   const { state, view } = mountOwnedComposer({
@@ -444,9 +485,10 @@ it("updates composer text on a live locale change without disturbing an IME draf
     expect(view.query(".chat-controls__permission-menu")?.matches(":popover-open")).toBe(true),
   );
   const textarea = view.textarea();
-  const heading = view.query(".chat-controls__permission-heading")!;
+  await vi.dynamicImportSettled();
+  const heading = view.query(".oc-menu-heading__label")!;
   const learnMore = () => view.query(".chat-controls__permission-learn-more")?.textContent?.trim();
-  expect(learnMore()).toBe("Learn more");
+  await waitForSolid(() => expect(learnMore()).toBe("Learn more"));
   expect(textarea.placeholder).toBe("Message Locale fixture");
 
   textarea.focus();
@@ -461,7 +503,7 @@ it("updates composer text on a live locale change without disturbing an IME draf
 
   expect(learnMore()).toBe("Mehr erfahren");
   expect(textarea.placeholder).toBe("Nachricht an Locale fixture");
-  expect(view.query(".chat-controls__permission-heading")).toBe(heading);
+  expect(view.query(".oc-menu-heading__label")).toBe(heading);
   expect(view.textarea()).toBe(textarea);
   expect(document.activeElement).toBe(textarea);
   expect(textarea.value).toBe("Unfinished 日本語");
@@ -618,7 +660,7 @@ it("keeps a pending dictation send bound to the action that started it", async (
   });
   vi.spyOn(controller, "active", "get").mockReturnValue(true);
   const finish = createDeferred<boolean>();
-  vi.spyOn(controller, "finishActive").mockReturnValue(finish.promise);
+  vi.spyOn(controller, "finishForSend").mockReturnValue(finish.promise);
   const firstSend = vi.fn();
   const laterSend = vi.fn();
   const view = mountComponent(ComposerDictationSendAction, {
@@ -632,4 +674,87 @@ it("keeps a pending dictation send bound to the action that started it", async (
   await Promise.resolve();
   expect(firstSend).toHaveBeenCalledOnce();
   expect(laterSend).not.toHaveBeenCalled();
+});
+
+it("keeps Enter from sending the replaced prompt while a recalled prompt loads", async () => {
+  const recall = createDeferred<boolean>();
+  const onSend = vi.fn();
+  const { view, input, enter } = mountOwnedComposer({
+    onSend,
+    onHistoryKeydown: () => recall.promise,
+  });
+  input("Previous short prompt");
+  const textarea = view.textarea();
+  textarea.setSelectionRange(0, 0);
+  textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+  );
+  enter();
+  expect(onSend).not.toHaveBeenCalled();
+  recall.resolve(true);
+  await recall.promise;
+  enter();
+  expect(onSend).toHaveBeenCalledOnce();
+});
+
+it("recalls each multiline prompt once per round and restores the unsent draft", () => {
+  const { input, state, view } = mountOwnedComposer();
+  view.update({
+    mentionDirectory: {
+      client: state.client!,
+      ownerKey: "owner",
+      params: { sessionKey: state.sessionKey },
+      members: [],
+    },
+    onHistoryKeydown: state.handleChatInputHistoryKey,
+  });
+  const press = (key: "ArrowUp" | "ArrowDown") => {
+    const textarea = view.textarea();
+    const caret = key === "ArrowUp" ? 0 : textarea.value.length;
+    textarea.setSelectionRange(caret, caret);
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    flush();
+    return textarea.value;
+  };
+
+  const seed = 0x208226;
+  let sample = seed;
+  const next = (bound: number) => {
+    sample = (Math.imul(sample, 1664525) + 1013904223) >>> 0;
+    return (sample >>> 16) % bound;
+  };
+  for (let round = 0; round < 12; round++) {
+    const lines = Array.from({ length: 2 + next(4) }, (_, index) => [
+      `Prompt ${index}: café ${next(1000)}`,
+      ...Array.from({ length: 1 + next(3) }, () => `  note ${next(1000)}`),
+    ]);
+    const expected = lines.map((prompt) => prompt.join("\n"));
+    state.chatMessages = lines
+      .map((prompt, index) => ({
+        role: "user",
+        content:
+          prompt[0] +
+          prompt
+            .slice(1)
+            .map((line, offset) => {
+              const crlf = (index === 0 && offset === 0) || next(2) === 1;
+              return (crlf ? "\r\n" : "\n") + line;
+            })
+            .join(""),
+        timestamp: 100 - 2 * index,
+      }))
+      .toReversed();
+    // The newest prompt is represented twice, with different newline encodings.
+    state.chatLocalInputHistoryBySession[state.sessionKey] = [
+      { text: expected[0]!, ts: next(2) === 0 ? 99 : 101 },
+    ];
+    const draft = `Keep this draft ${round}\n\n  next step ${next(1000)}  \n`;
+    input(draft);
+    const up = expected.map(() => press("ArrowUp"));
+    const down = expected.map(() => press("ArrowDown"));
+    expect({ up, down }, `seed ${seed}, round ${round}`).toEqual({
+      up: expected,
+      down: [...expected.slice(0, -1).toReversed(), draft],
+    });
+  }
 });

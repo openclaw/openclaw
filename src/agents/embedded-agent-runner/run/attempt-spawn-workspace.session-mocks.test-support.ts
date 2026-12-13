@@ -10,19 +10,11 @@ vi.mock("../../system-prompt-params.js", () => ({
 
 // mock-isolation: Session fixtures keep compaction policy deterministic without loading runtime settings.
 vi.mock("../../agent-settings.js", () => ({
-  applyAgentAutoCompactionGuard: () => {},
-  applyAgentCompactionSettingsFromConfig: () => ({
-    didOverride: false,
-    compaction: {
-      reserveTokens: 0,
-      keepRecentTokens: 40_000,
-    },
-  }),
-  isSilentOverflowProneModel: () => false,
-  resolveEffectiveCompactionMode: () => "default",
+  applyAgentCompactionSettingsFromConfig: () => {},
 }));
 
-vi.mock("../../transcript-policy.js", () => ({
+vi.mock("../../transcript-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../transcript-policy.js")>()),
   resolveTranscriptPolicy: () => ({
     allowSyntheticToolResults: false,
     repairToolUseResultPairing: true,

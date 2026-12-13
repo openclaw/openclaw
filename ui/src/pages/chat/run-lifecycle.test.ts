@@ -86,6 +86,51 @@ function completeLocalRun(host: ReconcileHost, publishRunStatus = true) {
 }
 
 describe("reconcileChatRunFromSessionRow transient projections", () => {
+  it.each(["done", "interrupted"] as const)(
+    "retires only the terminal run's live tail while retaining captured partials (%s)",
+    (outcome) => {
+      const host = makeHost({ chatRunId: "r1" });
+      for (const runId of ["r1", "r2"]) {
+        const liveOutput = { text: `latest ${runId}`, omittedChars: 12_000 };
+        const identity = buildToolStreamIdentity(runId, "command");
+        const message = {
+          content: [{ type: "toolresult", name: "exec", text: "older captured output" }],
+          __openclawToolStreamLiveOutput: liveOutput,
+        };
+        host.toolStreamById.set(identity, {
+          toolCallId: "command",
+          runId,
+          name: "exec",
+          startedAt: 1,
+          receivedAt: 1,
+          output: "captured beginning",
+          liveOutput,
+          message,
+          messageDirty: runId === "r1",
+        });
+        host.toolStreamOrder.push(identity);
+      }
+      const siblingMessage = host.toolStreamById.get(
+        buildToolStreamIdentity("r2", "command"),
+      )?.message;
+      reconcileChatRunLifecycle(host, { outcome, runId: "r1", clearLocalRun: true });
+      const terminal = host.toolStreamById.get(buildToolStreamIdentity("r1", "command"));
+      expect(terminal?.liveOutput).toBeUndefined();
+      expect(host.chatToolMessages[0]?.content).toContainEqual({
+        type: "toolresult",
+        name: "exec",
+        text: "captured beginning",
+      });
+      expect(host.chatToolMessages[0]).not.toHaveProperty("__openclawToolStreamLiveOutput");
+      expect(terminal?.output).toBe("captured beginning");
+      expect(host.chatToolMessages[1]).toBe(siblingMessage);
+      expect(host.chatToolMessages[1]?.["__openclawToolStreamLiveOutput"]).toEqual({
+        text: "latest r2",
+        omittedChars: 12_000,
+      });
+    },
+  );
+
   it("clears only the terminal run's tool stream", () => {
     const runId = "r1";
     const siblingRunId = "r2";
@@ -523,7 +568,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
     expect(host.chatStream).toBeNull();
   });
 
-  it("redacts a recovered session failure before showing it", () => {
+  it("shows and redacts a recovered rejection as plain text before the receipt arrives", () => {
     const host = makeHost({
       chatRunId: "r1",
       chatStream: "working",
@@ -533,19 +578,23 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
           hasActiveRun: false,
           lastRunId: "r1",
           status: "failed",
-          lastRunError: "Provider failed: password=synthetic-secret",
+          lastRunError: String.raw`LLM request rejected: example\/model\-2\: password\=synthetic\-secret`,
         },
       ]),
     });
     expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(true);
     expect(host.chatRunError).toEqual({
       runId: "r1",
-      summary: "Provider failed: password=[redacted]",
+      summary: "LLM request rejected: example/model-2: password=[redacted]",
     });
   });
 
   it("preserves an existing full same-run diagnostic and recovery kind", () => {
-    const diagnostic = { runId: "r1", summary: "Full diagnostic", kind: "auth_refresh" as const };
+    const diagnostic = {
+      runId: "r1",
+      summary: "Full diagnostic",
+      kind: "auth_refresh" as const,
+    };
     const host = makeHost({
       chatRunId: "r1",
       chatStream: "working",

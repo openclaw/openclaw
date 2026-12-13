@@ -2,8 +2,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { normalizeArchivePath } from "../infra/backup-archive-path-policy.js";
+import type { ReportBackupProgress } from "../infra/backup-progress.js";
 import {
   createBackupScratchDirectory,
   finishBackupScratch,
@@ -129,7 +130,6 @@ export async function prepareDatabaseArtifacts(
   if (missing.length) {
     await tar.x({
       file: archivePath,
-      gzip: true,
       maxDecompressionRatio: BACKUP_MAX_DECOMPRESSION_RATIO,
       cwd: tempDir,
       strict: true,
@@ -158,9 +158,12 @@ export async function prepareDatabaseArtifacts(
 
 /** Retain possible databases until a trailing manifest and legacy registry establish ownership. */
 export class BackupArchiveSpool {
+  constructor(private readonly onProgress?: ReportBackupProgress) {}
+
   private scratch: Promise<BackupScratch> | undefined;
   private disabled = false;
   private nextFileId = 0;
+  private capturedBytes = 0;
   private readonly files = new Map<string, string>();
   private readonly materialized = new Map<string, string>();
   readonly tempRoot = os.tmpdir();
@@ -193,7 +196,7 @@ export class BackupArchiveSpool {
         await fs.rm(filename, { force: true }).catch(() => undefined);
       }
     };
-    const write = async (bytes: Buffer) => {
+    const write = async (bytes: Uint8Array) => {
       if (!candidate || this.disabled) {
         return;
       }
@@ -215,13 +218,19 @@ export class BackupArchiveSpool {
           this.files.set(normalized, filename);
         }
         await output.writeFile(bytes);
+        this.capturedBytes += bytes.length;
+        this.onProgress?.({
+          stage: "verify-spool",
+          phase: "progress",
+          bytes: this.capturedBytes,
+        });
       } catch {
         // Required artifacts still surface storage failures through extraction.
         await abandon();
       }
     };
     try {
-      for await (const chunk of entry) {
+      for await (const chunk of entry.body) {
         let bytes = chunk;
         if (!decided) {
           const needed = 16 - prefix.length;
@@ -236,10 +245,6 @@ export class BackupArchiveSpool {
           }
         }
         await write(bytes);
-        // Minipass may be destroyed during the write, between iterator reads.
-        if (entry.destroyed) {
-          break;
-        }
       }
       if (declaredSize === 0) {
         await write(Buffer.alloc(0));
@@ -330,72 +335,49 @@ export async function listBackupArchiveEntries(
   const entries: ArchiveEntry[] = [];
   let invalidReason: string | undefined;
   let pathError: Error | undefined;
-  let manifestContent: Promise<string | Error> | undefined;
-  const active = new Map<tar.ReadEntry, Promise<unknown>>();
+  let manifestContent: string | Error | undefined;
   let consumeError: Error | undefined;
-  try {
-    await tar.t({
-      noResume: true,
-      file: archivePath,
-      gzip: true,
-      maxDecompressionRatio: BACKUP_MAX_DECOMPRESSION_RATIO,
-      onwarn: (code, message) => {
-        // tar skips invalid headers; a readable remainder is not a complete backup.
-        if (code === "TAR_BAD_ARCHIVE" || code === "TAR_ENTRY_INVALID") {
-          invalidReason ??= formatErrorMessage(message);
-        }
-      },
-      onReadEntry: (entry) => {
-        if (pathError) {
-          entry.resume();
-          return;
-        }
-        let normalized: string;
+  await tar.list({
+    file: archivePath,
+    maxDecompressionRatio: BACKUP_MAX_DECOMPRESSION_RATIO,
+    onwarn: (code, message) => {
+      // tar skips invalid headers; a readable remainder is not a complete backup.
+      if (code === "TAR_BAD_ARCHIVE" || code === "TAR_ENTRY_INVALID") {
+        invalidReason ??= formatErrorMessage(message);
+      }
+    },
+    async onEntry(entry) {
+      // tar 8 reads an entry body once, before the next entry, so consume it here.
+      // Disk writes still apply backpressure to the archive reader.
+      // Duplicate manifests are still rejected after the complete inventory drains.
+      if (pathError) {
+        return;
+      }
+      let normalized: string;
+      try {
+        normalized = normalizeArchivePath(entry.path, "Archive entry");
+      } catch (error) {
+        pathError ??= toStringifiedError(error);
+        return;
+      }
+      entries.push({
+        raw: entry.path,
+        normalized,
+        ...(entry.linkpath ? { linkpath: entry.linkpath } : {}),
+        ...(Number.isSafeInteger(entry.size) && entry.size >= 0 ? { size: entry.size } : {}),
+        ...(entry.type ? { type: entry.type } : {}),
+      });
+      if (manifestContent === undefined && isRootBackupManifestEntry(normalized)) {
+        manifestContent = await readBackupManifestEntry(entry);
+      } else if (consumeEntry && isRegularArchiveFile(entry.type)) {
         try {
-          normalized = normalizeArchivePath(entry.path, "Archive entry");
+          await consumeEntry(entry, normalized);
         } catch (error) {
-          pathError ??= toStringifiedError(error);
-          entry.resume();
-          return;
+          consumeError ??= toStringifiedError(error);
         }
-        entries.push({
-          raw: entry.path,
-          normalized,
-          ...(entry.linkpath ? { linkpath: entry.linkpath } : {}),
-          ...(Number.isSafeInteger(entry.size) && entry.size >= 0 ? { size: entry.size } : {}),
-          ...(entry.type ? { type: entry.type } : {}),
-        });
-        // Own consumption so disk writes apply backpressure to the archive reader.
-        // Duplicate manifests are still rejected after the complete inventory drains.
-        let work: Promise<unknown> | undefined;
-        if (!manifestContent && isRootBackupManifestEntry(normalized)) {
-          manifestContent = readBackupManifestEntry(entry);
-          work = manifestContent;
-        } else if (consumeEntry && isRegularArchiveFile(entry.type)) {
-          work = consumeEntry(entry, normalized).catch((error: unknown) => {
-            consumeError ??= toStringifiedError(error);
-          });
-        }
-        if (work) {
-          active.set(entry, work);
-          void work.finally(() => {
-            active.delete(entry);
-            entry.resume();
-          });
-        } else {
-          entry.resume();
-        }
-      },
-    });
-  } catch (error) {
-    for (const entry of active.keys()) {
-      // Consumers between reads have no error listener; cancel all before joining them.
-      entry.destroy();
-    }
-    throw error;
-  } finally {
-    await Promise.all(active.values());
-  }
+      }
+    },
+  });
   if (consumeError) {
     throw consumeError;
   }

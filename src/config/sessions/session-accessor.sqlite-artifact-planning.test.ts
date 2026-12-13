@@ -31,7 +31,7 @@ import { runExclusiveSqliteSessionWrite } from "./session-accessor.sqlite-scope.
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import * as workerReaders from "./session-transcript-worker-readers.js";
 import { promptReport } from "./system-prompt-report.test-support.js";
-import { prepareColdTranscriptPayload } from "./transcript-payload.js";
+import { prepareColdTranscriptPayload, prepareTranscriptPayload } from "./transcript-payload.js";
 import type { SessionEntry } from "./types.js";
 
 let state: OpenClawTestState;
@@ -314,16 +314,38 @@ it("pages orphan marker reads while protecting fresh and retained history", () =
       "INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, 1, 1)",
     );
     const transcript = transaction.db.prepare(
-      "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES (?, 0, ?, 1)",
+      "INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_zstd, event_utf8_bytes, navigation_json) VALUES (?, 0, ?, 1, ?, ?, ?)",
     );
+    const largePayload = prepareTranscriptPayload(
+      transaction.db,
+      JSON.stringify({
+        type: "message",
+        id: "large-marker",
+        message: { role: "user", content: marker + "x".repeat(2_000_000) },
+      }),
+    );
+    expect(largePayload.event_json).toBeNull();
+    expect(largePayload.event_zstd).not.toBeNull();
     for (const id of ids) {
       window.run(id, sessionKey);
+      const payload =
+        id === freshSessionId
+          ? largePayload
+          : {
+              event_json: JSON.stringify({
+                ...event,
+                runId: id === unrelatedSessionId ? "artifactXXplan-marker" : marker,
+              }),
+              event_zstd: null,
+              event_utf8_bytes: null,
+              navigation_json: null,
+            };
       transcript.run(
         id,
-        JSON.stringify({
-          ...event,
-          runId: id === unrelatedSessionId ? "artifactXXplan-marker" : marker,
-        }),
+        payload.event_json,
+        payload.event_zstd,
+        payload.event_utf8_bytes,
+        payload.navigation_json,
       );
     }
     window.run(coldSessionId, sessionKey);
@@ -360,6 +382,21 @@ it("pages orphan marker reads while protecting fresh and retained history", () =
         ? "transcriptSelection"
         : null,
   );
+  const nativeDatabase = requireNativeSqliteDatabase(database.db);
+  let largestDecodedBodyBytes = 0;
+  const registerFunction = nativeDatabase.function.bind(nativeDatabase);
+  nativeDatabase.function = ((
+    name: string,
+    functionOptions: object,
+    fn: (...args: unknown[]) => unknown,
+  ) =>
+    registerFunction(name, { ...functionOptions, varargs: true }, (...args: unknown[]) => {
+      const value = fn(...args);
+      if (name === "openclaw_transcript_payload_decode" && typeof value === "string") {
+        largestDecodedBodyBytes = Math.max(largestDecodedBodyBytes, Buffer.byteLength(value));
+      }
+      return value as never;
+    })) as typeof nativeDatabase.function;
   const nowMs = Date.now();
   const plan = () =>
     artifactPlanning.planSessionLifecycleArtifactCleanup(database, {
@@ -377,6 +414,7 @@ it("pages orphan marker reads while protecting fresh and retained history", () =
       ids.filter((id) => id !== unrelatedSessionId && id !== ids.at(-2)),
     );
     expect(reads.counts.transcriptSelection).toBe(2);
+    expect(largestDecodedBodyBytes).toBeLessThan(1_024);
 
     // A later event must invalidate eligibility even when its payload has no marker.
     runOpenClawAgentWriteTransaction((transaction) => {

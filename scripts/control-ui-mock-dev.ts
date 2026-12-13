@@ -40,11 +40,11 @@ import {
   createControlUiMockGatewayInitScript,
   createControlUiMockSameOriginGatewayScript,
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
+import { createControlUiMockSessionRow as sessionRow } from "../ui/src/test-helpers/control-ui-mock-session-row.ts";
 import {
   prepareNativePluginMockGatewayScenario,
   type NativeControlUiMockGatewayScenario,
 } from "../ui/src/test-helpers/control-ui-plugin-e2e.ts";
-import { createControlUiMockSessionRow as sessionRow } from "../ui/src/test-helpers/control-ui-session-fixtures.ts";
 import { workboardUi } from "../ui/src/test-helpers/control-ui-workboard-fixture.ts";
 import { buildWorkboardMocks } from "../ui/src/test-helpers/control-ui-workboard-fixtures.ts";
 import { installWorkboardBoardMock } from "../ui/src/test-helpers/control-ui-workboard-mocks.ts";
@@ -88,6 +88,11 @@ import {
   startSessionDesignSandbox,
   type SessionDesignSandbox,
 } from "./control-ui-mock-session-design.ts";
+import {
+  buildSessionsHubFixture,
+  SESSIONS_HUB_AVATAR_IMAGES,
+  SESSIONS_HUB_ROLES,
+} from "./control-ui-mock-sessions-hub.ts";
 import { skillLibraryMockInitScript } from "./control-ui-mock-skill-library.ts";
 import { skillWorkshopMockInitScript } from "./control-ui-mock-skill-workshop.js";
 import { buildProfileUsageMocks } from "./control-ui-mock-usage.ts";
@@ -109,6 +114,7 @@ const FIXTURES = [
   "plugins-dense",
   "reactions",
   "session-design",
+  "sessions-hub",
   "sidebar-roster",
   "startup-pending",
   "swarm",
@@ -1031,16 +1037,32 @@ const MCP_EFFECTIVE_TOOLS = {
  * snapshot with the hash `config.set`/`config.apply` are guarded by.
  */
 function buildConfigMocks(
-  options: { fullSchema?: boolean; swarmEnabled?: boolean; workboardEnabled?: boolean } = {},
+  options: {
+    fullSchema?: boolean;
+    swarmEnabled?: boolean;
+    workboardEnabled?: boolean;
+    uiTheme?: string;
+    roleDefinitions?: Record<string, unknown>;
+  } = {},
 ) {
   const config = {
     logging: { level: "info", consoleTimestamps: true },
     messages: { queueLimit: 5, responsePrefix: "" },
-    gateway: { port: 18789, bind: "127.0.0.1", publicOrigin: "https://gateway.example" },
+    gateway: {
+      port: 18789,
+      bind: "127.0.0.1",
+      publicOrigin: "https://gateway.example",
+      ...(options.roleDefinitions ? { roles: { definitions: options.roleDefinitions } } : {}),
+    },
     agents: { defaults: { thinkingDefault: "medium" } },
     commands: { native: "auto", nativeSkills: "auto" },
     models: { mode: "merge" },
-    ui: { prefs: { locale: "en" } },
+    ui: {
+      prefs: {
+        locale: "en",
+        ...(options.uiTheme ? { theme: options.uiTheme, themeMode: "system" } : {}),
+      },
+    },
     ...(options.swarmEnabled ? { tools: { swarm: true } } : {}),
     ...(options.workboardEnabled ? { plugins: { entries: { workboard: { enabled: true } } } } : {}),
     channels: {
@@ -2282,6 +2304,8 @@ async function createChatPickerScenario(
     fullSchema: fixture === "config-full",
     swarmEnabled: fixture === "swarm",
     workboardEnabled: fixture === "workboard" || fixture === "workboard-states",
+    uiTheme: process.env.MOCK_UI_THEME,
+    roleDefinitions: fixture === "sessions-hub" ? SESSIONS_HUB_ROLES : undefined,
   });
   const fixtureSessionKey =
     fixture === "approval"
@@ -2457,6 +2481,7 @@ async function createChatPickerScenario(
       "sessions.fork",
       "sessions.groups.delete",
       "sessions.groups.list",
+      "sessions.groups.create",
       "sessions.groups.put",
       "sessions.groups.rename",
       "sessions.patch",
@@ -2748,7 +2773,7 @@ async function createChatPickerScenario(
           },
         })),
       },
-      // Systems requests backup status on open; an empty status keeps its panel renderable.
+      // Settings › Agent defaults › Session requests backup status; an empty status keeps it renderable.
       "backup.status": { targets: [], schedules: [], locations: [] },
       "environments.list": {
         environments: [
@@ -3496,6 +3521,69 @@ async function createChatPickerScenario(
     scenario.repeatingSessionEvents = { events: [] };
     scenario.sessionGroups = [];
   }
+  if (fixture === "sessions-hub") {
+    const hub = buildSessionsHubFixture(Date.now());
+    scenario.sessions = hub.sessions;
+    scenario.models = [...modelProviders.models, ...hub.models];
+    scenario.featureMethods = [
+      ...(scenario.featureMethods ?? []),
+      "projects.add",
+      "projects.list",
+      "projects.register",
+      "projects.remove",
+      "projects.rename",
+    ];
+    scenario.repeatingSessionEvents = { events: [] };
+    scenario.sessionGroups = [...hub.groups];
+    scenario.bootstrapPreferences = {
+      profileId: selfProfile.id,
+      entries: { "ui.railShortcuts": hub.pins },
+    };
+    scenario.methodResponses = {
+      ...scenario.methodResponses,
+      "agents.list": {
+        agents: hub.agents.map((agent) => ({
+          id: agent.id,
+          name: agent.name,
+          identity: {
+            name: agent.name,
+            theme: agent.theme,
+            emoji: agent.emoji,
+            avatar: "avatar" in agent ? agent.avatar : undefined,
+          },
+          model: { primary: "example/model-small" },
+        })),
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+      },
+      "agent.identity.get": {
+        cases: hub.agents.map((agent) => ({
+          match: { agentId: agent.id },
+          response: {
+            agentId: agent.id,
+            name: agent.name,
+            theme: agent.theme,
+            emoji: agent.emoji,
+            ...("avatar" in agent
+              ? { avatar: agent.avatar, avatarStatus: "local" }
+              : { avatarStatus: "none" }),
+          },
+        })),
+      },
+      "sessions.list": { cases: buildSessionListCases(hub.sessions, {}, hub.owners) },
+      "worktrees.list": { worktrees: hub.worktrees },
+      "worktrees.sessionOwners": {
+        sessions: hub.sessions.map((row) => ({
+          requestedKey: row.key,
+          key: row.key,
+          agentId: row.key.split(":")[1] ?? "main",
+          label: row.label,
+        })),
+      },
+      "projects.list": { projects: hub.projects },
+    };
+  }
   if (fixture === "inbox") {
     const mentionSenders = [
       { id: "mock-mira", label: "Mira" },
@@ -3780,6 +3868,19 @@ async function createMockGatewayPlugin(
       : "";
   return {
     configureServer(server) {
+      if (fixture === "sessions-hub") {
+        server.middlewares.use((req, res, next) => {
+          const pathname = new URL(req.url ?? "/", "http://openclaw.invalid").pathname;
+          const image = SESSIONS_HUB_AVATAR_IMAGES[pathname];
+          if (!image) {
+            next();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader("content-type", "image/svg+xml");
+          res.end(image);
+        });
+      }
       if (fixture === "avatars") {
         const avatarFills = new Map(
           MOCK_AVATAR_PROFILES.map(({ fill, id }) => [`/api/users/${id}/avatar`, fill]),

@@ -14,10 +14,12 @@ import {
   runBuiltRuntime,
 } from "../../commands/doctor-config-preflight.process.test-support.js";
 import { withSecureTestNodeCommand } from "../../secrets/test-node-command.test-support.js";
+import { verifyMatchedPostgresBackup } from "../../snapshot/database-backup.operations.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { acquireTestPortBlock } from "../../test-utils/port-claims.js";
 import { listDirectoryTreeStrict } from "../directory-walk.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import { readBackupEngine } from "./physical-store.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -177,12 +179,27 @@ describe.skipIf(!connection)("PostgreSQL one-shot CLI", () => {
               .map((walkEntry) => walkEntry.relativePath)
               .filter((file) => file.endsWith(".sqlite"))
               .map((file) => path.join(stateDir, file));
-            expect(databases).toContain(resolveOpenClawStateSqlitePath(env));
+            const statePath = resolveOpenClawStateSqlitePath(env);
+            expect(databases).toContain(statePath);
             expect(databases).toContain(path.join(stateDir, credentialRelativePath));
             expect(databases.some((file) => path.basename(file) === "openclaw-agent.sqlite")).toBe(
               true,
             );
             for (const database of databases) {
+              const directory = path.dirname(database);
+              if (
+                args.includes("--fix") &&
+                path.basename(database) === "database.sqlite" &&
+                directory.startsWith(`${statePath}.doctor-cron-`) &&
+                directory.endsWith(".bak") &&
+                path.dirname(directory) === path.dirname(statePath)
+              ) {
+                // A verified pre-repair export contains the actual rows, not just an engine anchor.
+                const backup = await verifyMatchedPostgresBackup(directory, "exact");
+                expect(backup.artifacts["database.sqlite"]).toBeDefined();
+                expect(backup.source).toMatchObject(readBackupEngine(statePath));
+                continue;
+              }
               using anchor = openNodeSqliteDatabase(database, { readOnly: true });
               const relativePath = path.relative(stateDir, database);
               const localTables = localStores.get(relativePath);

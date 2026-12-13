@@ -1,4 +1,3 @@
-// Deepgram tests cover audio plugin behavior.
 import { spawnSync } from "node:child_process";
 import { runRealtimeSttLiveTest } from "openclaw/plugin-sdk/provider-test-contracts";
 import { createRealtimeTranscriptionWebSocketSession } from "openclaw/plugin-sdk/realtime-transcription-session";
@@ -80,6 +79,8 @@ describeLive("deepgram live", () => {
   it("streams realtime STT through the registered transcription provider", async () => {
     const provider = buildDeepgramRealtimeTranscriptionProvider({
       createRealtimeTranscriptionWebSocketSession,
+      isProviderAuthProfileConfiguredAsync: async () => false,
+      resolveProviderAuthProfileApiKey: async () => undefined,
     });
     const speech = convertWavToMulaw8k(await fetchSampleBuffer(SAMPLE_URL, 15_000));
     expect(speech.byteLength).toBeGreaterThan(0);

@@ -16,6 +16,7 @@ import {
   getTrustedChannelPluginCatalogEntry,
   listSetupDiscoveryChannelPluginCatalogEntries,
   listTrustedChannelPluginCatalogEntries,
+  resolveTrustedChannelCatalogInput,
 } from "./trusted-catalog.js";
 
 type MockCatalogOrigin = "bundled" | "config" | "global" | "workspace";
@@ -113,6 +114,29 @@ function mockTeamsConfigFallback() {
 describe("trusted-catalog load-path discovery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("resolves exact channel ids before aliases without losing alias lookup", () => {
+    const aliasOwner = createCatalogEntry({
+      id: "alias-owner",
+      pluginId: "alias-owner",
+      origin: "bundled",
+      label: "Alias owner",
+      localPath: "./bundled/alias-owner",
+    });
+    aliasOwner.meta.aliases = ["catalog-target", "catalog-short"];
+    const exact = createCatalogEntry({
+      id: "catalog-target",
+      pluginId: "catalog-target",
+      origin: "bundled",
+      label: "Exact target",
+      localPath: "./bundled/catalog-target",
+    });
+    listRawChannelPluginCatalogEntries.mockReturnValue([aliasOwner, exact]);
+    expect(resolveTrustedChannelCatalogInput("CATALOG-TARGET", { cfg: {} })?.id).toBe(
+      "catalog-target",
+    );
+    expect(resolveTrustedChannelCatalogInput("catalog-short", { cfg: {} })?.id).toBe("alias-owner");
   });
 
   it("passes normalized load paths into trusted single-entry resolution", () => {

@@ -1,14 +1,10 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getProviderRateLimitState } from "../llm/provider-rate-limit.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
-import { resolveConfiguredProviderConfig } from "./embedded-agent-runner/model.configured-overrides.js";
-import { normalizeConfiguredProviderModel } from "./embedded-agent-runner/model.registry-resolution.js";
-import {
-  resolveBundledStaticCatalogModel,
-  resolveManifestModelCatalogProviderAliasMetadata,
-} from "./embedded-agent-runner/model.static-catalog.js";
 import { isFailoverError } from "./failover-error.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
 import { isFallbackCandidateSkipped } from "./fallback-skip-cache.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
@@ -16,11 +12,18 @@ import {
   resolveConfigAwareEnvApiKey,
   resolveUsableCustomProviderApiKey,
 } from "./model-auth-provider-config.js";
+import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
+import { modelKey } from "./model-ref-shared.js";
+import {
+  getPreparedModelRuntimeBorrowedSnapshot,
+  getPreparedModelRuntimePluginGeneration,
+} from "./prepared-model-runtime-generation-scope.js";
+import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 
 type CandidateRateLimit = { eligible: boolean; retryAt?: number };
@@ -78,16 +81,38 @@ export function prepareModelFallbackRateLimit(
   candidates: ModelFallbackCandidate[],
   context: RateLimitContext,
 ) {
+  const generation = getPreparedModelRuntimePluginGeneration();
+  const prepared = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
+  const preparedModels =
+    prepared?.config === context.cfg ? prepared?.fallbackRateLimitModels : undefined;
   const snapshot: RateLimitSnapshot = new Map(
     candidates.length > 1
       ? candidates.map((candidate) => [
           candidate,
-          readFallbackCandidateRateLimit({ ...context, candidate }),
+          readFallbackCandidateRateLimit({ ...context, candidate, preparedModels }),
         ])
       : [],
   );
   return {
     ...orderFallbackCandidatesByRateLimit(candidates, snapshot),
+    cooldownReset: (candidate: ModelFallbackCandidate, authStore: AuthProfileStore) => {
+      try {
+        // A planned direct or usable attempt is not an account-wide cooldown refusal.
+        prepareFallbackCandidateAuth({ ...context, candidate, authStore, preparedModels }, false);
+      } catch (error) {
+        if (
+          isFailoverError(error) &&
+          error.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+          error.reason === "rate_limit"
+        ) {
+          return {
+            rateLimitResetAt: error.rateLimitResetAt,
+            rateLimitAccounts: error.rateLimitAccounts,
+          };
+        }
+      }
+      return {};
+    },
     isFinalAttempt(chain: ModelFallbackCandidate[], index: number, excluded: ReadonlySet<string>) {
       return !chain
         .slice(index + 1)
@@ -99,53 +124,81 @@ export function prepareModelFallbackRateLimit(
   };
 }
 
+type FallbackAuthContext = RateLimitContext & {
+  candidate: ModelFallbackCandidate;
+  preparedModels?: PreparedModelRuntimeSnapshot["fallbackRateLimitModels"];
+};
+
+function prepareFallbackCandidateAuth(
+  params: FallbackAuthContext,
+  allowTransientCooldownProbe: boolean,
+) {
+  const { candidate, cfg, authStore } = params;
+  const lookup = { provider: candidate.provider, modelId: candidate.model, cfg };
+  const routeKey = modelKey(candidate.provider, candidate.model);
+  const model = params.preparedModels?.has(routeKey)
+    ? params.preparedModels.get(routeKey)
+    : resolveFallbackRateLimitModel(lookup);
+  if (!model && allowTransientCooldownProbe) {
+    return undefined;
+  }
+  const runtime =
+    params.resolveAgentHarnessRuntimeOverride?.(candidate.provider, candidate.model) ??
+    resolveAgentHarnessPolicy({
+      ...lookup,
+      config: cfg,
+      modelApi: model?.api,
+      modelBaseUrl: model?.baseUrl,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+    }).runtime;
+  // Native harnesses select their own transport/account after admission.
+  if (allowTransientCooldownProbe && runtime !== "openclaw" && runtime !== "auto") {
+    return undefined;
+  }
+  const userProfileId = params.userLockedAuthProfileId;
+  const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
+  const authProfileId =
+    userProfileId &&
+    (!userProfile ||
+      isStoredCredentialCompatibleWithAuthProvider({
+        cfg,
+        provider: candidate.provider,
+        credential: userProfile,
+      }))
+      ? userProfileId
+      : candidate.configuredFallbackProfileId;
+  if (authProfileId && !authStore?.profiles[authProfileId]) {
+    return undefined;
+  }
+  const prepared = prepareAgentRuntimeAuth({
+    provider: candidate.provider,
+    modelId: candidate.model,
+    modelApi: model?.api,
+    modelBaseUrl: model?.baseUrl,
+    config: cfg,
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+    authProfileStore: authStore ?? { version: 1, profiles: {} },
+    sessionAuthProfileId: authProfileId,
+    sessionAuthProfileSource: authProfileId ? "user" : undefined,
+    allowTransientCooldownProbe,
+    harnessId: allowTransientCooldownProbe ? "openclaw" : runtime,
+  });
+
+  return { prepared, model };
+}
+
 /** Reads shared health only from routes and accounts the auth owner can already identify. */
-function readFallbackCandidateRateLimit(
-  params: RateLimitContext & {
-    candidate: ModelFallbackCandidate;
-  },
-): CandidateRateLimit {
+function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateRateLimit {
   const { candidate, cfg, authStore } = params;
   try {
-    const lookup = { provider: candidate.provider, modelId: candidate.model, cfg };
-    const model = normalizeConfiguredProviderModel({
-      ...lookup,
-      providerConfig: resolveConfiguredProviderConfig(cfg, candidate.provider),
-      discoveredModel: resolveBundledStaticCatalogModel(lookup),
-      manifestAlias: resolveManifestModelCatalogProviderAliasMetadata(lookup),
-    });
-    if (!model) {
+    const auth = prepareFallbackCandidateAuth(params, true);
+    if (!auth?.model) {
       return { eligible: true };
     }
-    const runtime =
-      params.resolveAgentHarnessRuntimeOverride?.(candidate.provider, candidate.model) ??
-      resolveAgentHarnessPolicy({
-        ...lookup,
-        config: cfg,
-        modelApi: model.api,
-        modelBaseUrl: model.baseUrl,
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-      }).runtime;
-    // Native harnesses select their own transport/account after admission.
-    if (runtime !== "openclaw" && runtime !== "auto") {
-      return { eligible: true };
-    }
-    const prepared = prepareAgentRuntimeAuth({
-      provider: candidate.provider,
-      modelId: candidate.model,
-      modelApi: model.api,
-      modelBaseUrl: model.baseUrl,
-      config: cfg,
-      agentId: params.agentId,
-      agentDir: params.agentDir,
-      authProfileStore: authStore ?? { version: 1, profiles: {} },
-      sessionAuthProfileId: params.userLockedAuthProfileId,
-      sessionAuthProfileSource: params.userLockedAuthProfileId ? "user" : undefined,
-      allowTransientCooldownProbe: true,
-      harnessId: "openclaw",
-    });
-    const authScope = params.userLockedAuthProfileId ?? prepared.plan.forwardedAuthProfileId;
+    const { model, prepared } = auth;
+    const authScope = prepared.plan.forwardedAuthProfileId;
     if (
       candidate.routeOrigin !== "requested" &&
       params.sessionId &&

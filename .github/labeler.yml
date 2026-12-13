@@ -425,7 +425,6 @@
       - any-glob-to-any-file:
           - "docs/**"
           - ".agents/skills/openclaw-update/**"
-          - ".agents/skills/update-team-server/**"
 
 "cli":
   - changed-files:
@@ -725,6 +724,11 @@
       - any-glob-to-any-file:
           - "extensions/litellm/**"
           - "docs/providers/litellm.md"
+"extensions: llmman":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/llmman/**"
+          - "docs/providers/llmman.md"
 "extensions: rerank":
   - changed-files:
       - any-glob-to-any-file:

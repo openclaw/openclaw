@@ -1,7 +1,6 @@
 import type { webhook } from "@line/bot-sdk";
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
-  buildChannelInboundEventContext,
   formatInboundMediaUnavailableText,
   formatInboundEnvelope,
   formatLocationText,
@@ -27,6 +26,7 @@ import {
   resolvePinnedMainDmOwnerFromAllowlist,
   resolveConfiguredBindingRoute,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import {
   parseAgentSessionKey,
@@ -44,6 +44,7 @@ import { normalizeLineAllowEntry } from "./bot-access.js";
 import { resolveLineGroupConfigEntry } from "./group-keys.js";
 import { resolveLineMentionStrippedText } from "./mentions.js";
 import { readLineQuoteToken, recordLineQuoteToken } from "./quote-tokens.js";
+import { getLineRuntime } from "./runtime.js";
 import { getLineGroupName, getUserProfile } from "./send.js";
 import type { ResolvedLineAccount } from "./types.js";
 
@@ -73,7 +74,6 @@ interface BuildLineMessageContextParams {
   ) => Promise<ResolvedChannelMessageIngress>;
   inboundHistory?: HistoryEntry[];
   mentions?: LineInboundMentionAccess;
-  buildContext?: typeof buildChannelInboundEventContext;
 }
 
 type LineSourceInfo = {
@@ -299,7 +299,6 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
   locationContext?: ReturnType<typeof toLocationContext>;
   inboundHistory?: Pick<HistoryEntry, "sender" | "body" | "timestamp">[];
   mentions?: LineInboundMentionAccess;
-  buildContext?: typeof buildChannelInboundEventContext;
 }) {
   // Conversation bindings can replace the base route; bind only to the final route.
   const channelIngress = await params.resolveChannelIngress?.({
@@ -374,7 +373,7 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
     envelope: envelopeOptions,
   });
 
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = getLineRuntime().channel.inbound.buildContext({
     channelIngress,
     channel: "line",
     accountId: params.route.accountId,
@@ -557,7 +556,6 @@ export async function buildLineMessageContext(params: BuildLineMessageContextPar
     messageSid: messageId,
     commandAuthorized,
     resolveChannelIngress: params.resolveChannelIngress,
-    buildContext: params.buildContext,
     media: mediaFacts,
     locationContext,
     inboundHistory,
@@ -572,7 +570,6 @@ export async function buildLinePostbackContext(params: {
   resolveChannelIngress?: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
-  buildContext?: typeof buildChannelInboundEventContext;
 }) {
   const { event, cfg, account, commandAuthorized } = params;
 
@@ -587,8 +584,8 @@ export async function buildLinePostbackContext(params: {
   if (!rawBody) {
     return null;
   }
-  let agentBody = rawBody;
-  if (rawBody.includes("line.action=")) {
+  let agentBody = agentControlText(rawBody) ?? rawBody;
+  if (agentBody === rawBody && rawBody.includes("line.action=")) {
     const searchParams = new URLSearchParams(rawBody);
     const action = searchParams.get("line.action") ?? "";
     const device = searchParams.get("line.device");
@@ -617,7 +614,6 @@ export async function buildLinePostbackContext(params: {
     messageSid,
     commandAuthorized,
     resolveChannelIngress: params.resolveChannelIngress,
-    buildContext: params.buildContext,
     media: [],
   });
 }

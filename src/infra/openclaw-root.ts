@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { openClawRootFs, openClawRootFsSync } from "./openclaw-root.fs.runtime.js";
+import { resolvePackageReleaseSlotForRootSync } from "./package-release-slot-path.js";
 import { runtimeProcessExternalPackageEntrypoints } from "./runtime-process-manifest.js";
 
 type PackageRootOptions = { cwd?: string; argv1?: string; moduleUrl?: string };
@@ -42,7 +43,9 @@ export function resolveOpenClawInstallationRootSync(
       // A missing or unrelated stable link cannot identify this installation.
     }
   }
-  return runningRoot;
+  // A start through the bin launcher reaches the release by its real path. The
+  // release link names this root only while it still selects this release.
+  return resolvePackageReleaseSlotForRootSync(runningRoot) ?? runningRoot;
 }
 
 function parsePackageName(raw: string): string | null {
@@ -200,7 +203,8 @@ export async function resolveOpenClawPackageRoot(
 // launcher via realpath first, then cwd). Callers that need a specific file under the root must
 // pick the first root that actually contains it: an installed package root can resolve first but
 // omit files the npm allowlist drops (e.g. scripts/), so stopping at root[0] would skip a valid
-// source-checkout cwd that still has them.
+// source-checkout cwd that still has them. This inventories name-matching roots, not trusted
+// executable sources. Execution callers should select their owning package root first.
 export function resolveOpenClawPackageRootsSync(opts: PackageRootOptions): string[] {
   const candidates = buildCandidates(opts);
   const cacheKey = candidates.join("\0");

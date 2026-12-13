@@ -23,16 +23,24 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import {
   claimAgentRunDelegatedAuthority,
   registerAgentRunContext,
   clearAgentRunContext,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { markDirectChannelUserMessage } from "../../sessions/channel-input-origin.js";
 import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
-import { bindRequesterProfile } from "../requester-profile.js";
+import {
+  bindRequesterProfile,
+  bindUnlinkedChannelRequester,
+  readAdmittedUnlinkedChannelRequester,
+} from "../requester-profile.js";
 import { runReplyAgent } from "./agent-runner-run.js";
+import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 import type { runPreparedReply } from "./get-reply-run.js";
+import { registerTelegramRequesterAuthorityCases } from "./get-reply-run.telegram-requester.test-support.js";
 import {
   baseParams,
   createProviderSurface,
@@ -52,6 +60,58 @@ export function registerPendingRequesterAuthorityCases({
   requireRunReplyAgentCall: () => Parameters<typeof runReplyAgent>[0];
   turn: typeof createPreparedReplyTurn;
 }): void {
+  registerTelegramRequesterAuthorityCases(runPrepared);
+  it.each([
+    { internal: false, revokeSource: false },
+    { internal: false, revokeSource: true },
+    { internal: true, revokeSource: false },
+  ])(
+    "carries only direct originally-unlinked requester facts into admission (internal=$internal, revokeSource=$revokeSource)",
+    async ({ internal, revokeSource }) => {
+      const params = turn("Create a session", {
+        ...createProviderSurface("discord"),
+        SenderId: "unlinked-sender",
+        AccountId: "default",
+        ...(internal ? { InputProvenance: { kind: "internal_system" as const } } : {}),
+      });
+      bindUnlinkedChannelRequester(params.ctx, () => true);
+      await runPrepared(params);
+      // prepareReplyAgentTurn clones this projection before run admission.
+      const sourceContext = { ...requireRunReplyAgentCall().followupRun.run };
+      const source = new AbortController();
+      const prepare = (runId: string) =>
+        prepareChannelRunAdmission({
+          cfg: {},
+          agentId: "default",
+          runId,
+          ingressKind: "channel",
+          boundary: "prepared-reply-test",
+          sourceContext,
+          assertSourceCurrent: () => source.signal.throwIfAborted(),
+        });
+      const admission = prepare("originally-unlinked");
+      const later = prepare("later-system-turn");
+      try {
+        const admitted = await admission.admit("embedded");
+        const requester = readAdmittedUnlinkedChannelRequester(admitted.operationalRunInstance);
+        expect(Boolean(requester)).toBe(!internal);
+        requester?.();
+        const next = await later.admit("embedded");
+        expect(readAdmittedUnlinkedChannelRequester(next.operationalRunInstance)).toBeUndefined();
+        if (requester) {
+          if (revokeSource) {
+            source.abort(new Error("unlinked request source revoked"));
+          } else {
+            admission.close();
+          }
+          expect(requester).toThrow(/no longer active/);
+        }
+      } finally {
+        admission.close();
+        later.close();
+      }
+    },
+  );
   it("admits a linked nonowner Telegram reminder through the real owner gate", async () => {
     const sessionKey = "agent:default:telegram:group:chat-1:topic:7";
     const runId = "personal-reminder-entrypoint";
@@ -72,12 +132,15 @@ export function registerPendingRequesterAuthorityCases({
     );
     const operatorAuthority = createAdmittedRunOperatorAuthority({
       profileId: "human-a-profile",
+      canonicalIdentity: { profileId: "human-a-profile" },
       scopes: ["operator.write"],
-      assertCurrent: () => {},
+      grant: decideTurnGrant(["operator.write"]),
     });
     bindRequesterProfile(params.ctx, {
       id: "human-a-profile",
       displayName: "A",
+      operatorAuthority,
+      operatorIsCurrent: () => true,
       isCurrent: () => true,
     });
     const instance = createTestAdmittedRunContext(runId).operationalRunInstance;
@@ -182,9 +245,14 @@ export function registerPendingRequesterAuthorityCases({
           chatType: "direct" as const,
         },
       };
+      if (!isBot) {
+        markDirectChannelUserMessage(params.ctx);
+      }
       await runPrepared(params);
 
       const message = requireRunReplyAgentCall().followupRun.userTurnTranscriptRecorder?.message;
+      expect(message?.provenance?.kind).toBe(isBot ? undefined : "external_user");
+      expect(requireRunReplyAgentCall().followupRun.run.inputProvenance).toBeUndefined();
       expect(message).toMatchObject({
         __openclaw: { senderId: "user-42", senderName: "Ada", senderUsername: "ada" },
       });
@@ -257,7 +325,7 @@ export function registerPendingRequesterAuthorityCases({
       const scope = createCronCreatorAuthorityCapability(
         originalRunId,
         { kind: "external", channel: "discord" },
-        { source: "channel-owner", isCurrent: () => true },
+        { source: "channel-owner" },
       )!;
       const params = baseParams();
       setRuntimeConfigSnapshot(params.cfg);

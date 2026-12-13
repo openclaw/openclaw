@@ -92,8 +92,7 @@ suite.define(() => {
           await ownRow.click({ button: "right" });
           await rename.waitFor();
         };
-        const listRow = (label: string) =>
-          page.locator(".session-data-row").filter({ hasText: label });
+        const listRow = (label: string) => page.locator(".session-row").filter({ hasText: label });
         const showSessions = async (suffix = "") => {
           await page.evaluate((url) => {
             history.pushState(null, "", url);
@@ -105,9 +104,64 @@ suite.define(() => {
           expect(await control.getAttribute("disabled")).not.toBeNull();
           await control.click({ force: true });
         };
-        const showDetails = async (label: string) => {
-          await listRow(label).locator(".session-details-toggle").click();
-          await detailsLabel.waitFor();
+        const openRowMenu = async (label: string) => {
+          await ui.button(listRow(label), "Open session menu", false).click();
+          await rename.waitFor();
+        };
+        const closeMenu = async () => {
+          // Roster updates can move keyboard focus; an outside click dismisses the whole menu.
+          await page.locator("#control-ui-main").click({ position: { x: 40, y: 20 } });
+          await expect.poll(() => page.getByRole("menu").count()).toBe(0);
+        };
+        const exerciseAppearance = async (
+          panel: import("playwright").Locator,
+          surface: string,
+          reopen: () => Promise<void>,
+        ) => {
+          await support.openSessionMenuSubmenu(page, "Advanced");
+          await support.openSessionMenuSubmenu(page, "Icon & color");
+          const red = ui.button(panel, "Red");
+          const rocket = panel.locator(".session-menu__icon-choice").filter({ hasText: /^🚀$/u });
+          await support.captureUiProof(suite, page, `${surface}-before.png`);
+          await red.click();
+          await ui.sessionPatch(gateway, own.key, { color: "red" });
+          await expect
+            .poll(() =>
+              ownRow.evaluate((element) => element.style.getPropertyValue("--session-color")),
+            )
+            .toBe("var(--session-color-red)");
+          await closeMenu();
+          await reopen();
+          await support.openSessionMenuSubmenu(page, "Advanced");
+          await support.openSessionMenuSubmenu(page, "Icon & color");
+          await expect.poll(() => red.getAttribute("aria-pressed")).toBe("true");
+          await rocket.waitFor({ state: "visible" });
+          await rocket.press("Space");
+          await ui.sessionPatch(gateway, own.key, { icon: "🚀" });
+          await ui.expectText(ownRow, "🚀");
+          await closeMenu();
+          await reopen();
+          await support.openSessionMenuSubmenu(page, "Advanced");
+          await support.openSessionMenuSubmenu(page, "Icon & color");
+          // Reopening reads the acknowledged session metadata, not picker-local state.
+          await expect.poll(() => red.getAttribute("aria-pressed")).toBe("true");
+          await expect.poll(() => rocket.getAttribute("aria-pressed")).toBe("true");
+          await support.captureUiProof(suite, page, `${surface}-after.png`);
+          await panel.locator(".session-menu__icon-remove").click();
+          await ui.sessionPatch(gateway, own.key, { icon: null, color: null });
+          await expect
+            .poll(async () => {
+              const row = await gateway.getSessionRow(own.key);
+              return { icon: row?.icon, color: row?.color };
+            })
+            .toEqual({ icon: null, color: null });
+          await closeMenu();
+          await reopen();
+          await support.openSessionMenuSubmenu(page, "Advanced");
+          await support.openSessionMenuSubmenu(page, "Icon & color");
+          await expect.poll(() => red.getAttribute("aria-pressed")).toBe("false");
+          await expect.poll(() => rocket.getAttribute("aria-pressed")).toBe("false");
+          await closeMenu();
         };
         await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, own.key));
         await historyText.waitFor();
@@ -117,26 +171,36 @@ suite.define(() => {
         await navigate(shared.key);
 
         await showSessions();
-        const detailsLabel = page.locator(".session-details-row").getByRole("textbox", {
-          name: "Label",
-          exact: true,
-        });
-        await showDetails("Shared notes");
-        expect(await detailsLabel.isDisabled()).toBe(true);
-        await showDetails("My workspace");
-
-        expect(await detailsLabel.isEditable()).toBe(canOrganize);
+        await openRowMenu("Shared notes");
+        expect(await rename.getAttribute("disabled")).not.toBeNull();
+        await support.openSessionMenuSubmenu(page, "Advanced");
+        await forceDisabled(ui.menuItem(menu, "Icon & color"));
+        await closeMenu();
+        await openRowMenu("My workspace");
+        expect((await rename.getAttribute("disabled")) === null).toBe(canOrganize);
+        if (!canOrganize) {
+          await support.openSessionMenuSubmenu(page, "Advanced");
+          await forceDisabled(ui.menuItem(menu, "Icon & color"));
+        }
+        await closeMenu();
         if (canOrganize) {
-          await detailsLabel.fill("List workspace");
-          await detailsLabel.press("Tab");
+          await openRowMenu("My workspace");
+          await rename.click();
+          const dialog = page.getByRole("dialog", { name: "Rename session", exact: true });
+          await dialog.getByRole("textbox", { name: "Rename session" }).fill("List workspace");
+          await ui.button(dialog, "Save").click();
           await ui.sessionPatch(gateway, own.key, { label: "List workspace" });
-          await ui.button(listRow("List workspace"), "Open session menu", false).click();
+          const openListMenu = () =>
+            ui.button(listRow("List workspace"), "Open session menu", false).click();
+          await openListMenu();
+          await exerciseAppearance(menu, "sessions", openListMenu);
+          await openListMenu();
           await ui.menuItem(menu, "Mark as unread").click();
           await ui.sessionPatch(gateway, own.key, { unread: true });
         }
         await navigate(shared.key);
         await expectChatAuthority(false);
-        const create = page.locator(".sidebar-rail .sidebar-new-session");
+        const create = page.locator(".sidebar-session-toolbar .sidebar-new-session");
         expect(await create.isDisabled()).toBe(!canOrganize);
         if (!canOrganize) {
           await create.click({ force: true });
@@ -150,7 +214,9 @@ suite.define(() => {
         expect(await menu.locator('[data-value="toggle-unread"]').isDisabled()).toBe(true);
         await rename.click({ force: true });
         await archive.click({ force: true });
-        await page.keyboard.press("Escape");
+        await support.openSessionMenuSubmenu(page, "Advanced");
+        await forceDisabled(ui.menuItem(menu, "Icon & color"));
+        await closeMenu();
 
         await navigate(own.key);
         const unreadBadge = ownRow.locator(".sidebar-session-indicator .session-unread-dot");
@@ -165,6 +231,12 @@ suite.define(() => {
           await model.click({ force: true });
           await permission.click({ force: true });
           expect(await activePane.locator(".chat-controls__model-picker[open]").count()).toBe(0);
+          await activePane.locator(".chat-header-session-menu__trigger").click();
+          await support.openSessionMenuSubmenu(page, "Advanced");
+          await forceDisabled(
+            ui.menuItem(activePane.locator("openclaw-chat-header-session-menu"), "Icon & color"),
+          );
+          await closeMenu();
         }
         const sharing = ui.button(activePane, "Session sharing");
         expect((await sharing.count()) > 0 && !(await sharing.isDisabled())).toBe(false);
@@ -183,14 +255,24 @@ suite.define(() => {
             .click();
           await activePane.locator(".chat-header-session-menu__panel").waitFor({ state: "hidden" });
           await unreadBadge.waitFor({ state: "hidden" });
+          const headerMenu = activePane.locator("openclaw-chat-header-session-menu");
+          const openHeaderMenu = () =>
+            activePane.locator(".chat-header-session-menu__trigger").click();
+          await openHeaderMenu();
+          await exerciseAppearance(headerMenu, "chat-header", openHeaderMenu);
           await openOwnMenu();
         } else {
           await unread.click({ force: true });
         }
         await forceDisabled(ui.menuItem(menu, "Move to group", false));
-        await support.openSessionMenuSubmenu(page, "Advanced");
-        await forceDisabled(ui.menuItem(menu, "Icon & color"));
-        await page.keyboard.press("ArrowLeft");
+        if (canOrganize) {
+          await exerciseAppearance(menu, "sidebar", openOwnMenu);
+          await openOwnMenu();
+        } else {
+          await support.openSessionMenuSubmenu(page, "Advanced");
+          await forceDisabled(ui.menuItem(menu, "Icon & color"));
+          await page.keyboard.press("ArrowLeft");
+        }
         if (canOrganize) {
           await rename.click();
           await support.submitInputDialog(page, "Organized workspace");
@@ -263,6 +345,7 @@ suite.define(() => {
           "sessions.fork",
           "sessions.catalog.continue",
           "sessions.catalog.startTerminal",
+          "sessions.groups.create",
           "sessions.groups.put",
           "sessions.assignOwner",
           // Narrow session scopes retain pins locally, without broader profile/config writes.
@@ -273,6 +356,17 @@ suite.define(() => {
         const patches = (await gateway.getRequests("sessions.patch")).map((request) =>
           support.requireRecord(request.params),
         );
+        for (const patch of patches) {
+          expect(patch.key).toBe(own.key);
+          if ("icon" in patch || "color" in patch) {
+            expect(patch.expectedSessionId).toBe(own.sessionId);
+          }
+        }
+        const appearancePatches = [
+          { key: own.key, color: "red" },
+          { key: own.key, icon: "🚀" },
+          { key: own.key, icon: null, color: null },
+        ];
         const envelopeKeys = new Set([
           "agentId",
           "expectedSessionId",
@@ -287,10 +381,13 @@ suite.define(() => {
           canOrganize
             ? [
                 { key: own.key, label: "List workspace" },
+                ...appearancePatches,
                 { key: own.key, unread: true },
                 { key: own.key, unread: false },
                 { key: own.key, unread: true },
                 { key: own.key, unread: false },
+                ...appearancePatches,
+                ...appearancePatches,
                 { key: own.key, label: "Organized workspace" },
                 { key: own.key, archived: true },
                 { key: own.key, archived: false },

@@ -17,7 +17,6 @@ function resolutionWarning(configPath: string) {
   expect(readCurrentConfigForResolution({ configPath }).config).toEqual({});
   return warn.mock.calls.map(([line]) => String(line)).join("\n");
 }
-const compaction = { mode: "safeguard" };
 
 afterEach(() => {
   closeOpenClawStateDatabaseForTest();
@@ -83,7 +82,7 @@ it("does not restore suspicious direct edits from .bak during ordinary reads", a
   );
 });
 
-it("materializes fresh-install defaults when the config file is missing", async () => {
+it("applies runtime overrides when the config file is missing", async () => {
   await withTempHome(async () => {
     const { loadConfig } = await import("./io.runtime.js");
     expect(setConfigOverride("logging.level", "warn").ok).toBe(true);
@@ -92,8 +91,6 @@ it("materializes fresh-install defaults when the config file is missing", async 
     const loaded = loadConfig({ pin: false, skipPluginValidation: true });
 
     expect(snapshot.exists).toBe(false);
-    expect(snapshot.config.agents?.defaults?.compaction).toMatchObject(compaction);
-    expect(loaded.agents?.defaults?.compaction).toMatchObject(compaction);
     expect(loaded.logging?.level).toBe("warn");
   });
 });
@@ -105,11 +102,9 @@ it("keeps authored source separate from materialized best-effort defaults", asyn
     const sourceBestEffort = await readSourceConfigBestEffort();
     expect(sourceBestEffort).toEqual(snapshot.sourceConfigBeforeMigrations);
     expect(sourceBestEffort.agents?.defaults?.contextPruning?.mode).toBeUndefined();
-    expect(sourceBestEffort.agents?.defaults?.compaction?.mode).toBeUndefined();
 
     const defaults = {
       contextPruning: { mode: "cache-ttl", ttl: "1h" },
-      compaction,
       models: { "anthropic/claude-opus-4-6": { params: { cacheRetention: "short" } } },
     };
     expect(snapshot.config.agents?.defaults).toMatchObject(defaults);

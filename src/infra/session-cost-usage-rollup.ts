@@ -1,4 +1,5 @@
 import { usageDailyModelIdentity, usageModelIdentity } from "../shared/usage-aggregates.js";
+import { includesUsageDay } from "../shared/usage-calendar.js";
 import {
   addCostUsageTotals,
   cloneCostUsageTotals,
@@ -16,9 +17,10 @@ import type {
   SessionUtcQuarterHourMessageCounts,
   SessionUtcQuarterHourTokenUsage,
   SessionToolUsage,
+  UsageCivilDays,
 } from "./session-cost-usage.types.js";
 
-const MAX_LATENCY_MS = 12 * 60 * 60 * 1000;
+export const MAX_LATENCY_MS = 12 * 60 * 60 * 1000;
 const MAX_LATENCY_CENTROIDS = 64;
 const ERROR_STOP_REASONS = new Set(["error", "aborted", "timeout"]);
 
@@ -35,6 +37,9 @@ type SessionUsageLatencyAggregate = {
   max: number;
   min?: number;
   sum: number;
+  timedMs?: number;
+  timedTokens?: number;
+  timedCost?: number;
 };
 
 export type SessionUsageRollupBucket = SessionUsageUntimestampedRollup & {
@@ -57,7 +62,7 @@ export type SessionUsageRollupData = {
   untimestamped: SessionUsageUntimestampedRollup;
 };
 
-type SessionUsageRollupContribution = {
+export type SessionUsageRollupContribution = {
   timestamp?: number;
   role?: "user" | "assistant";
   durationMs?: number;
@@ -67,6 +72,10 @@ type SessionUsageRollupContribution = {
   toolNames: string[];
   toolResultCounts: { total: number; errors: number };
   usageTotals?: CostUsageTotals;
+  /** True when this row already carries its timing, even without a user turn. */
+  navigated?: boolean;
+  /** This row's own user turn, resolved by navigation or the file-order cursor. */
+  userTimestamp?: number;
 };
 
 function emptyMessageCounts(): SessionMessageCounts {
@@ -103,10 +112,19 @@ function compressLatencyCentroids(aggregate: SessionUsageLatencyAggregate): void
   }
 }
 
-function addLatencyValue(aggregate: SessionUsageLatencyAggregate, value: number): void {
+function addLatencyValue(
+  aggregate: SessionUsageLatencyAggregate,
+  value: number,
+  usage: CostUsageTotals | undefined,
+): void {
   const wasEmpty = aggregate.count === 0;
   aggregate.count += 1;
   aggregate.sum += value;
+  if (usage && value > 0) {
+    aggregate.timedMs = (aggregate.timedMs ?? 0) + value;
+    aggregate.timedTokens = (aggregate.timedTokens ?? 0) + usage.totalTokens;
+    aggregate.timedCost = (aggregate.timedCost ?? 0) + usage.totalCost;
+  }
   aggregate.min = wasEmpty ? value : Math.min(aggregate.min ?? value, value);
   aggregate.max = Math.max(aggregate.max, value);
   aggregate.centroids.push({ count: 1, value });
@@ -124,6 +142,11 @@ function mergeLatencyAggregate(
   const sourceMin = source.min ?? source.max;
   target.count += source.count;
   target.sum += source.sum;
+  if (source.timedMs !== undefined) {
+    target.timedMs = (target.timedMs ?? 0) + source.timedMs;
+    target.timedTokens = (target.timedTokens ?? 0) + (source.timedTokens ?? 0);
+    target.timedCost = (target.timedCost ?? 0) + (source.timedCost ?? 0);
+  }
   target.min = targetWasEmpty ? sourceMin : Math.min(target.min ?? target.max, sourceMin);
   target.max = Math.max(target.max, source.max);
   target.centroids.push(
@@ -172,8 +195,22 @@ function mergeModels(target: Map<string, SessionModelUsage>, models: SessionMode
 export function appendSessionUsageRollupContribution(
   rollup: SessionUsageRollupData,
   contribution: SessionUsageRollupContribution,
+  sink?: (contribution: SessionUsageRollupContribution) => void,
 ): void {
   const timestamp = contribution.timestamp;
+  const userTimestamp = contribution.navigated
+    ? contribution.userTimestamp
+    : rollup.lastUserTimestamp;
+  if (!contribution.navigated && contribution.role === "user" && timestamp !== undefined) {
+    rollup.lastUserTimestamp = timestamp;
+  }
+  if (sink) {
+    // Resolve file-order timing before a sink filters or sorts the contributions.
+    contribution.navigated = true;
+    contribution.userTimestamp = userTimestamp;
+    sink(contribution);
+    return;
+  }
   const timedBucket =
     timestamp === undefined
       ? undefined
@@ -222,19 +259,14 @@ export function appendSessionUsageRollupContribution(
     return;
   }
   if (contribution.role === "assistant") {
-    const sourceUserTimestamp =
-      contribution.durationMs === undefined ? rollup.lastUserTimestamp : undefined;
     const latencyMs =
       contribution.durationMs ??
-      (sourceUserTimestamp !== undefined
-        ? Math.max(0, timedBucket.timestampMs - sourceUserTimestamp)
+      (userTimestamp !== undefined
+        ? Math.max(0, timedBucket.timestampMs - userTimestamp)
         : undefined);
     if (latencyMs !== undefined && Number.isFinite(latencyMs) && latencyMs <= MAX_LATENCY_MS) {
-      addLatencyValue(timedBucket.latency, latencyMs);
+      addLatencyValue(timedBucket.latency, latencyMs, contribution.usageTotals);
     }
-  }
-  if (contribution.role === "user") {
-    rollup.lastUserTimestamp = timedBucket.timestampMs;
   }
 }
 
@@ -286,6 +318,9 @@ export function computeLatencyStats(
     p95Ms,
     minMs: aggregate.min ?? aggregate.max,
     maxMs: aggregate.max,
+    timedMs: aggregate.timedMs,
+    timedTokens: aggregate.timedTokens,
+    timedCost: aggregate.timedCost,
   };
 }
 
@@ -414,10 +449,18 @@ function mergeMessageCountSummaries(
   return counts;
 }
 
+type LatencyFields = Omit<SessionLatencyStats, "p95Ms"> & { p95Ms?: number };
+
+// Daily rows carry no p95, so their merge has none either.
 function mergeLatencyStats(
   left: SessionLatencyStats | undefined,
   right: SessionLatencyStats | undefined,
-): SessionLatencyStats | undefined {
+): SessionLatencyStats | undefined;
+function mergeLatencyStats(left: LatencyFields, right: LatencyFields): LatencyFields;
+function mergeLatencyStats(
+  left: LatencyFields | undefined,
+  right: LatencyFields | undefined,
+): LatencyFields | undefined {
   if (!left && !right) {
     return undefined;
   }
@@ -428,12 +471,17 @@ function mergeLatencyStats(
     count,
     avgMs:
       count > 0 ? ((left?.avgMs ?? 0) * leftCount + (right?.avgMs ?? 0) * rightCount) / count : 0,
-    p95Ms: Math.max(left?.p95Ms ?? 0, right?.p95Ms ?? 0),
+    ...(left?.p95Ms === undefined && right?.p95Ms === undefined
+      ? {}
+      : { p95Ms: Math.max(left?.p95Ms ?? 0, right?.p95Ms ?? 0) }),
     minMs: Math.min(
       left?.minMs ?? Number.POSITIVE_INFINITY,
       right?.minMs ?? Number.POSITIVE_INFINITY,
     ),
     maxMs: Math.max(left?.maxMs ?? 0, right?.maxMs ?? 0),
+    timedMs: (left?.timedMs ?? 0) + (right?.timedMs ?? 0) || undefined,
+    timedTokens: (left?.timedTokens ?? 0) + (right?.timedTokens ?? 0) || undefined,
+    timedCost: (left?.timedCost ?? 0) + (right?.timedCost ?? 0) || undefined,
   };
 }
 
@@ -545,6 +593,7 @@ export function buildSessionCostSummaryFromRollup(params: {
   endMs: number;
   includeUntimestamped: boolean;
   formatDay: UsageDayKeyFormatter;
+  civilDays?: UsageCivilDays;
 }): SessionCostSummary {
   const totals = createEmptyCostUsageTotals();
   const messageCounts = emptyMessageCounts();
@@ -565,6 +614,9 @@ export function buildSessionCostSummaryFromRollup(params: {
   for (const bucket of usageBucketsInRange(params.rollup, params.startMs, params.endMs)) {
     const date = new Date(bucket.firstTimestampMs ?? bucket.timestampMs);
     const dayKey = params.formatDay(date);
+    if (!includesUsageDay(dayKey, params.civilDays)) {
+      continue;
+    }
     const quarter = getUtcQuarterHourBucketKey(date);
     firstActivity ??= bucket.firstTimestampMs ?? bucket.timestampMs;
     lastActivity = bucket.lastTimestampMs ?? bucket.timestampMs;
@@ -608,7 +660,11 @@ export function buildSessionCostSummaryFromRollup(params: {
 
   const dailyLatency = Array.from(dailyLatencies, ([date, aggregate]) => {
     const stats = computeLatencyStats(aggregate);
-    return stats ? Object.assign({ date }, stats) : null;
+    if (!stats) {
+      return null;
+    }
+    const { p95Ms: _p95Ms, ...daily } = stats;
+    return Object.assign({ date }, daily);
   })
     .filter((entry): entry is SessionDailyLatency => entry !== null)
     .toSorted((a, b) => a.date.localeCompare(b.date));
@@ -644,11 +700,15 @@ export function addRollupToCostUsageSummary(params: {
   startMs: number;
   endMs: number;
   formatDay: UsageDayKeyFormatter;
+  civilDays?: UsageCivilDays;
   daily: Map<string, CostUsageTotals>;
   totals: CostUsageTotals;
 }): void {
   for (const bucket of usageBucketsInRange(params.rollup, params.startMs, params.endMs)) {
     const dayKey = params.formatDay(new Date(bucket.firstTimestampMs ?? bucket.timestampMs));
+    if (!includesUsageDay(dayKey, params.civilDays)) {
+      continue;
+    }
     const daily = params.daily.get(dayKey) ?? createEmptyCostUsageTotals();
     addCostUsageTotals(daily, bucket.totals);
     params.daily.set(dayKey, daily);

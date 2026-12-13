@@ -1,10 +1,15 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql, type Generated, type InferResult } from "kysely";
+import {
+  expressionBuilder,
+  sql,
+  type Expression,
+  type Generated,
+  type InferResult,
+  type SqlBool,
+} from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
-  iterateSqliteQuerySync,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
@@ -18,6 +23,7 @@ import {
   createSessionTranscriptFtsInserter,
   deleteSessionTranscriptFtsRowsInTransaction,
 } from "./session-transcript-fts.js";
+import { readTranscriptNavigation } from "./session-transcript-navigation.js";
 import {
   extractTranscriptIndexEntry,
   hasTranscriptMessage,
@@ -28,8 +34,10 @@ import {
   type SessionTranscriptProjectionCursor,
   type TranscriptIndexEntry,
 } from "./session-transcript-projection-append.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
+import {
+  iterateTranscriptPayloadRows,
+  transcriptEventReadBytesSql,
+} from "./session-transcript-read-bytes.js";
 import {
   transcriptEventDependencyNavigationSql,
   transcriptEventJsonSql,
@@ -104,7 +112,7 @@ function getProjectionKysely(db: EngineConnection) {
   return getNodeSqliteKysely<TranscriptProjectionDatabase>(db);
 }
 
-function projectionFactsColumns(db: EngineConnection) {
+export function projectionFactsColumns(db: EngineConnection) {
   return [
     /* kysely-allow-raw: the projection retains the exact stored byte count and JSONL separator. */ sql<number>`${transcriptEventReadBytesSql()} + 1`.as(
       "serialized_bytes",
@@ -121,7 +129,13 @@ function projectionFactsColumns(db: EngineConnection) {
   ];
 }
 
-function projectionRowFacts(row: SessionTranscriptProjectionRow, contextEligible: 0 | 1) {
+export function projectionRowFacts(
+  row: Pick<
+    SessionTranscriptProjectionRow,
+    "serialized_bytes" | "dependency_navigation_json" | "navigation_type"
+  >,
+  contextEligible: 0 | 1,
+) {
   return row.serialized_bytes === undefined || row.dependency_navigation_json == null
     ? undefined
     : {
@@ -177,10 +191,15 @@ function readProjectionSource(
   if (!session) {
     return undefined;
   }
+  const payload = [
+    transcriptEventJsonSql(db).as("event_json"),
+    "created_at",
+    ...projectionFactsColumns(db),
+  ] as const;
   const query = kysely
     .selectFrom("transcript_events")
-    .select([transcriptEventJsonSql(db).as("event_json"), "seq", "created_at"])
-    .select(projectionFactsColumns(db))
+    .select("seq")
+    .select(payload)
     .where("session_id", "=", sessionId);
   const read = prepareSqliteQuerySync<number, InferResult<typeof query>[number]>(db, (parameter) =>
     query.where(
@@ -194,33 +213,34 @@ function readProjectionSource(
     transcriptGeneration: session.generation,
     transcriptUpdatedAt: session.transcript_updated_at,
     rows: (navigationOnly) =>
-      iterateSqliteQuerySync(
-        db,
-        (navigationOnly
-          ? query
-              .clearSelect()
-              .select([transcriptEventNavigationSql(db).as("event_json"), "seq", "created_at"])
-          : query
-        ).orderBy("seq", "asc"),
+      iterateTranscriptPayloadRows(db, sessionId, (page) =>
+        navigationOnly
+          ? page.select([transcriptEventNavigationSql(db).as("event_json"), "created_at"])
+          : page.select(payload),
       ),
     row: (seq) => read(seq).rows[0],
   };
 }
 
-function visitProjectionSource(
-  source: SessionTranscriptProjectionSource,
-  visitor: Parameters<typeof visitSessionTranscriptProjection>[2],
-): PreparedSessionTranscriptProjectionMetadata | undefined {
+export function selectSessionTranscriptProjectionReadSelection(
+  navigationRows: Iterable<{ event_json: string; seq: number }>,
+):
+  | {
+      sourceIndexedSeq: number;
+      visibleSeqs: number[] | undefined;
+      leafEventId: string | null;
+      sourceHasInvalidLeafControl: boolean;
+    }
+  | undefined {
   let sourceIndexedSeq = -1;
+  let sourceRowCount = 0;
   const tree = scanSessionTranscriptTree(
     (function* () {
-      for (const row of source.rows(true)) {
+      for (const row of navigationRows) {
         sourceIndexedSeq = row.seq;
-        const event: unknown = JSON.parse(row.event_json);
-        yield {
-          seq: row.seq,
-          ...(isRecord(event) ? projectTranscriptNavigationFields(event) : {}),
-        };
+        sourceRowCount += 1;
+        const navigation = readTranscriptNavigation(row.event_json);
+        yield { seq: row.seq, ...navigation };
       }
     })(),
   );
@@ -228,19 +248,41 @@ function visitProjectionSource(
     return undefined;
   }
   const visiblePath = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
+  return {
+    sourceIndexedSeq,
+    visibleSeqs:
+      visiblePath.length === 0
+        ? tree.hasLeafControl
+          ? []
+          : undefined
+        : visiblePath.length === sourceRowCount
+          ? undefined
+          : visiblePath.map((node) => node.entry.seq),
+    leafEventId: tree.appendParentId,
+    sourceHasInvalidLeafControl: tree.hasInvalidLeafControl,
+  };
+}
+
+function visitProjectionSource(
+  source: SessionTranscriptProjectionSource,
+  visitor: Parameters<typeof visitSessionTranscriptProjection>[2],
+): PreparedSessionTranscriptProjectionMetadata | undefined {
+  const selection = selectSessionTranscriptProjectionReadSelection(source.rows(true));
+  if (!selection) {
+    return undefined;
+  }
+  const visibleSeqs = selection.visibleSeqs;
   const rows =
-    visiblePath.length > 0
-      ? (function* () {
-          for (const node of visiblePath) {
-            const row = source.row(node.entry.seq);
+    visibleSeqs === undefined
+      ? source.rows()
+      : (function* () {
+          for (const seq of visibleSeqs) {
+            const row = source.row(seq);
             if (row) {
               yield row;
             }
           }
-        })()
-      : tree.hasLeafControl
-        ? []
-        : source.rows();
+        })();
   let activeEventCount = 0;
   let activeMessageCount = 0;
   for (const row of rows) {
@@ -265,10 +307,10 @@ function visitProjectionSource(
   return {
     activeEventCount,
     activeMessageCount,
-    leafEventId: tree.appendParentId,
+    leafEventId: selection.leafEventId,
     sessionId: source.sessionId,
-    sourceHasInvalidLeafControl: tree.hasInvalidLeafControl,
-    sourceIndexedSeq,
+    sourceHasInvalidLeafControl: selection.sourceHasInvalidLeafControl,
+    sourceIndexedSeq: selection.sourceIndexedSeq,
     sourceTranscriptGeneration: source.transcriptGeneration,
     sourceTranscriptUpdatedAt: source.transcriptUpdatedAt,
   };
@@ -439,11 +481,24 @@ export function claimPreparedSessionTranscriptProjectionInTransaction(
   return Number(result.numAffectedRows ?? 0n) > 0;
 }
 
+// A foreground repoint can retire a rebuild between any two chunk transactions.
+function projectionClaim(db: EngineConnection, sessionId: string, claimId: number) {
+  return expressionBuilder().exists(
+    getProjectionKysely(db)
+      .selectFrom("session_transcript_index_state")
+      .select("session_id")
+      .where("session_id", "=", sessionId)
+      .where("updated_at", "=", claimId)
+      .where("needs_rebuild", "!=", 0),
+  );
+}
+
 /** Deletes old rows in bounded rowid batches for the active rebuild. */
 export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
   db: EngineConnection,
-  params: { maxRowsPerTable: number; sessionId: string },
+  params: { claimId: number; maxRowsPerTable: number; sessionId: string },
 ): ProjectionDeleteChunkResult {
+  const claim = projectionClaim(db, params.sessionId, params.claimId);
   // Active rows use their session index; FTS deletion uses its indexed identity owner.
   const kysely = getProjectionKysely(db);
   const identity = isPostgresSqlConnection(db) ? "event_seq" : "rowid";
@@ -452,6 +507,7 @@ export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
       db,
       kysely
         .deleteFrom("session_transcript_active_events")
+        .where(claim)
         .$if(isPostgresSqlConnection(db), (query) =>
           query.where("session_id", "=", params.sessionId),
         )
@@ -468,6 +524,7 @@ export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
   );
   const fts = deleteSessionTranscriptFtsRowsInTransaction(db, params.sessionId, {
     maxRows: params.maxRowsPerTable,
+    condition: active === 0 ? claim : undefined,
   });
   return {
     hasMore: active === params.maxRowsPerTable || fts === params.maxRowsPerTable,
@@ -478,12 +535,17 @@ export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
 export function appendPreparedSessionTranscriptProjectionChunkInTransaction(
   db: EngineConnection,
   params: {
+    claimId: number;
     activeRows?: PreparedSessionTranscriptProjection["activeRows"];
     ftsRows?: TranscriptIndexEntry[];
     sessionId: string;
   },
 ): void {
-  insertPreparedSessionTranscriptProjectionRows(db, params);
+  insertPreparedSessionTranscriptProjectionRows(
+    db,
+    params,
+    projectionClaim(db, params.sessionId, params.claimId),
+  );
 }
 
 function insertPreparedSessionTranscriptProjectionRows(
@@ -493,27 +555,55 @@ function insertPreparedSessionTranscriptProjectionRows(
     ftsRows?: TranscriptIndexEntry[];
     sessionId: string;
   },
+  condition?: Expression<SqlBool>,
 ): void {
   const kysely = getProjectionKysely(db);
-  if (params.activeRows && params.activeRows.length > 0) {
-    executeSqliteQuerySync(
+  const activeRows = params.activeRows;
+  if (activeRows?.length) {
+    const result = executeSqliteQuerySync(
       db,
-      kysely.insertInto("session_transcript_active_events").values(
-        params.activeRows.map((row) => ({
-          active_position: row.activePosition,
-          context_eligible: row.contextEligible,
-          event_seq: row.eventSeq,
-          message_position: row.messagePosition,
-          session_id: params.sessionId,
-        })),
-      ),
+      kysely
+        .with(
+          "input(active_position, context_eligible, event_seq, message_position)",
+          () =>
+            /* kysely-allow-raw: bounded numeric projection rows form the VALUES input to the conditional insert. */
+            sql<
+              Omit<OpenClawAgentKyselyDatabase["session_transcript_active_events"], "session_id">
+            >`(values ${sql.join(activeRows.map((row) => sql`(${row.activePosition}, ${row.contextEligible}, ${row.eventSeq}, ${row.messagePosition})`))})`,
+        )
+        .insertInto("session_transcript_active_events")
+        .columns([
+          "session_id",
+          "active_position",
+          "context_eligible",
+          "event_seq",
+          "message_position",
+        ])
+        .expression((q) => {
+          const input = q
+            .selectFrom("input")
+            .select((eb) => [
+              eb.val(params.sessionId).as("session_id"),
+              eb.cast<number>("active_position", "bigint").as("active_position"),
+              eb.cast<number | null>("context_eligible", "bigint").as("context_eligible"),
+              eb.cast<number>("event_seq", "bigint").as("event_seq"),
+              eb.cast<number | null>("message_position", "bigint").as("message_position"),
+            ]);
+          return condition ? input.where(condition) : input;
+        }),
     );
-  }
-  if (params.activeRows && params.activeRows.length > 0) {
-    createSessionTranscriptActiveFactsInserter(db, params.sessionId)(params.activeRows);
+    if (!Number(result.numAffectedRows)) {
+      return;
+    }
+    createSessionTranscriptActiveFactsInserter(db, params.sessionId)(activeRows);
   }
   if (params.ftsRows && params.ftsRows.length > 0) {
-    const insertFts = createSessionTranscriptFtsInserter(db, params.sessionId);
+    // A successful active-row insert already admitted this transaction.
+    const insertFts = createSessionTranscriptFtsInserter(
+      db,
+      params.sessionId,
+      activeRows?.length ? undefined : condition,
+    );
     insertFts(params.ftsRows);
   }
 }
@@ -599,13 +689,6 @@ export function finalizePreparedSessionTranscriptProjectionInTransaction(
     return false;
   }
   const finalPlan = catchUpPlan ?? plan;
-  if (catchUpPlan) {
-    insertPreparedSessionTranscriptProjectionRows(db, {
-      activeRows: catchUpPlan.activeRows,
-      ftsRows: catchUpPlan.ftsRows,
-      sessionId: catchUpPlan.sessionId,
-    });
-  }
   const result = executeSqliteQuerySync(
     db,
     getProjectionKysely(db)
@@ -622,5 +705,11 @@ export function finalizePreparedSessionTranscriptProjectionInTransaction(
       .where("needs_rebuild", "!=", 0)
       .where("updated_at", "=", claimId),
   );
-  return Number(result.numAffectedRows ?? 0n) > 0;
+  if (!Number(result.numAffectedRows)) {
+    return false;
+  }
+  if (catchUpPlan) {
+    insertPreparedSessionTranscriptProjectionRows(db, catchUpPlan);
+  }
+  return true;
 }

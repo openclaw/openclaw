@@ -7,7 +7,11 @@ import type { detectInferenceBackends } from "../commands/onboard-inference.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../plugins/provider-auth-choices.js";
 import type { ProviderAppGuidedSetupCandidate, ProviderPlugin } from "../plugins/types.js";
-import { detectSetupInference } from "./setup-inference-detect.js";
+import {
+  detectSetupInference,
+  listManualSetupInferenceDetection,
+  listSavedSetupInferenceRetryCandidates,
+} from "./setup-inference-detect.js";
 
 const fixture = vi.hoisted(() => ({
   config: {} as OpenClawConfig,
@@ -165,6 +169,24 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("lists persisted retry choices without probing services, loading auth methods, or changing manual discovery", async () => {
+  fixture.resolveManifestProviderAuthChoices.mockReturnValue([
+    { ...choice, appGuidedDiscovery: false },
+  ]);
+  fixture.loadAuthProfileStore.mockClear();
+  await expect(listManualSetupInferenceDetection()).resolves.toMatchObject({ candidates: [] });
+  expect(fixture.loadAuthProfileStore).not.toHaveBeenCalled();
+  await expect(listSavedSetupInferenceRetryCandidates()).resolves.toEqual([
+    expect.objectContaining({
+      kind: "saved-auth:fixture%3Asaved",
+      modelRef: "fixture/saved-model",
+    }),
+  ]);
+  expect(fixture.detectInferenceBackends).not.toHaveBeenCalled();
+  expect(fixture.resolvePluginProvidersCore).not.toHaveBeenCalled();
+  expect(fixture.withSetupProviderAuthMethod).not.toHaveBeenCalled();
+});
+
 function nativeCandidate(
   kind: InferenceBackendCandidate["kind"],
   modelRef: string,
@@ -188,6 +210,32 @@ function pendingProbe<T>() {
 }
 
 describe("setup inference discovery concurrency", () => {
+  it("lists known choices and the configured model without running discovery", async () => {
+    fixture.config = {
+      agents: {
+        entries: { main: {} },
+        defaults: { workspace: "/fixture/workspace", model: "fixture/configured" },
+      },
+    };
+    // A scan that never answers must not delay choices known from config and manifests.
+    fixture.detectInferenceBackends.mockImplementation(() => new Promise(() => {}));
+    fixture.loadAuthProfileStore.mockImplementation(() => new Promise(() => {}));
+
+    const known = await listManualSetupInferenceDetection("main");
+
+    expect(known).toMatchObject({
+      candidates: [],
+      unavailableCandidates: [],
+      recommendedInstalls: [],
+      configuredModel: "fixture/configured",
+      setupComplete: true,
+      manualProviders: [expect.objectContaining({ id: choice.choiceId })],
+    });
+    expect(fixture.detectInferenceBackends).not.toHaveBeenCalled();
+    expect(fixture.loadAuthProfileStore).not.toHaveBeenCalled();
+    expect(fixture.resolvePluginProvidersCore).not.toHaveBeenCalled();
+  });
+
   it("probes provider services during CLI detection", async () => {
     const cli = pendingProbe<InferenceBackendCandidate[]>();
     const hook = pendingProbe<ProviderAppGuidedSetupCandidate | null>();

@@ -1,6 +1,6 @@
 import type { Model } from "@openclaw/llm-core";
-import { vi, type Mock } from "vitest";
-import { configureAiTransportHost, type AiTransportHost } from "../host.js";
+import { afterAll, beforeEach, vi, type Mock } from "vitest";
+import { configureAiTransportHost, getAiTransportHost, type AiTransportHost } from "../host.js";
 import { anthropicModel } from "../provider-transport-parity.test-support.js";
 
 export type AnthropicMessagesModel = Model<"anthropic-messages">;
@@ -84,4 +84,30 @@ export function installAnthropicTransportTestHost(params: {
       { type: "message_stop" },
     ]),
   );
+}
+
+export function createAnthropicTransportTestHostFixture(): {
+  guardedFetchMock: Mock;
+  registerHooks: () => void;
+} {
+  const buildModelFetch = vi.fn();
+  const guardedFetchMock = vi.fn();
+  const coreTransportHost = getAiTransportHost();
+
+  return {
+    guardedFetchMock,
+    // Capture at module evaluation, but let the caller register hooks in its original scope.
+    registerHooks: () => {
+      beforeEach(() => {
+        installAnthropicTransportTestHost({
+          coreTransportHost,
+          buildModelFetch,
+          guardedFetch: guardedFetchMock,
+        });
+      });
+      afterAll(() => {
+        configureAiTransportHost(coreTransportHost);
+      });
+    },
+  };
 }

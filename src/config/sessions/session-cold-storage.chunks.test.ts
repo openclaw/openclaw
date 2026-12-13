@@ -1,30 +1,52 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import path from "node:path";
 import zlib from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync.js";
+import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import * as sqliteTransactions from "../../infra/sqlite-transaction.js";
+import { copyColdArchives } from "../../infra/update-candidate-cold-archives.worker.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { applySessionEntryOperation } from "./session-accessor.sqlite-entry.js";
+import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import { resetSessionStore } from "./session-accessor.sqlite-reset.js";
+import * as sessionWrites from "./session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { embedSessionColdArchivesInSnapshot } from "./session-cold-storage-backup.js";
-import { hashSessionColdChunks, readSessionColdChunks } from "./session-cold-storage-chunks.js";
+import {
+  hashSessionColdChunks,
+  iterateSessionColdRecords,
+  readSessionColdChunks,
+} from "./session-cold-storage-chunks.js";
+import * as coldCodec from "./session-cold-storage-codec.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
+import { findSessionTranscriptEventInWorker } from "./session-cold-storage-read.worker.js";
+import { restoreSessionColdTranscriptInWorker } from "./session-cold-storage-restore.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
   mutateSessionColdTranscriptInWorker,
   prepareSessionColdRestoreInWorker,
 } from "./session-cold-storage-worker.js";
 import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "./session-cold-storage.js";
+import {
   createSessionColdStorageFixture,
   historicalId,
+  maintenanceConfig,
+  setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { searchSessionTranscriptsReadOnlySync } from "./session-transcript-search.worker.js";
 
 vi.mock("./session-cold-storage-codec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-cold-storage-codec.js")>()),
@@ -82,7 +104,7 @@ afterAll(async () => {
   await state.cleanup();
 });
 
-async function archive() {
+async function archive(maxBytes = 4096) {
   const batch = await prepareSessionColdBatchInWorker({
     databaseOptions: fixture.options,
     admissionIdentities: [],
@@ -90,7 +112,7 @@ async function archive() {
     cooledSessionIds: [],
     beforeMs: 100,
     maxTranscripts: 128,
-    maxBytes: 4096,
+    maxBytes,
   });
   return mutateSessionColdTranscriptInWorker(
     {
@@ -116,6 +138,242 @@ function restorationPlan(descriptor: NonNullable<ReturnType<typeof readSessionCo
   };
 }
 
+it("fails preparation without committing when a later chunk verification fails after the snapshot closes", async () => {
+  let snapshotDatabase:
+    | Parameters<typeof sqliteTransactions.runSqliteReadSnapshotSync>[0]
+    | undefined;
+  const readSnapshot = sqliteTransactions.runSqliteReadSnapshotSync;
+  const snapshot = vi
+    .spyOn(sqliteTransactions, "runSqliteReadSnapshotSync")
+    .mockImplementation((db, run, options) => {
+      if (options?.operationLabel === "cold transcript snapshot") {
+        snapshotDatabase = db;
+      }
+      return readSnapshot(db, run, options);
+    });
+  const decoding = vi.spyOn(coldCodec, "decodeSessionColdRecords");
+  const verify = coldCodec.verifyPublishedSessionColdArchive;
+  const failure = new Error("synthetic published chunk verification failure");
+  let verified = 0;
+  const verification = vi
+    .spyOn(coldCodec, "verifyPublishedSessionColdArchive")
+    .mockImplementation((...args) => {
+      verify(...args);
+      if (++verified === 2) {
+        expect(snapshotDatabase).toBeDefined();
+        expect(snapshotDatabase!.isTransaction).toBe(false);
+        throw failure;
+      }
+    });
+  try {
+    await expect(archive()).rejects.toThrow(failure);
+    expect(verified).toBe(2);
+    expect(decoding.mock.calls).toHaveLength(2);
+    for (const [bytes] of decoding.mock.calls) {
+      expect(bytes.buffer.byteLength).toBe(bytes.byteLength);
+    }
+    expect(fixture.snapshot()).toEqual(original);
+    for (const table of [
+      "session_transcript_cold_archives",
+      "session_transcript_cold_archive_chunks",
+    ]) {
+      expect(fixture.database().prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n).toBe(0);
+    }
+  } finally {
+    verification.mockRestore();
+    decoding.mockRestore();
+    snapshot.mockRestore();
+  }
+});
+
+it("publishes large compressed windows in order during preparation and restores every event", async () => {
+  await replaceTranscriptEvents(
+    fixture.scope,
+    Array.from({ length: 32 }, (_event, index) => {
+      const text = Array.from({ length: 8 }, (_block, part) =>
+        createHash("sha256").update(`event-${index}-${part}`).digest("base64"),
+      ).join("");
+      return {
+        type: "message",
+        id: `large-${index}`,
+        parentId: index === 0 ? null : `large-${index - 1}`,
+        message: { role: "user", content: [{ type: "text", text }] },
+      };
+    }),
+  );
+  await waitForSessionTranscriptIndexReconcile(fixture.options);
+  setTranscriptActivity(fixture.options, historicalId);
+  const expected = fixture.snapshot();
+  const compression = vi.spyOn(zlib, "zstdCompressSync");
+  const verification = vi.spyOn(coldCodec, "verifyPublishedSessionColdArchive");
+  const readSnapshot = sqliteTransactions.runSqliteReadSnapshotSync;
+  let lastCompressionInSnapshot: number | undefined;
+  let publishedBeforeClose = 0;
+  const snapshot = vi
+    .spyOn(sqliteTransactions, "runSqliteReadSnapshotSync")
+    .mockImplementation((db, run, options) =>
+      readSnapshot(
+        db,
+        () => {
+          const result = run();
+          if (options?.operationLabel === "cold transcript snapshot") {
+            lastCompressionInSnapshot = compression.mock.invocationCallOrder.at(-1);
+            publishedBeforeClose = verification.mock.calls.length;
+          }
+          return result;
+        },
+        options,
+      ),
+    );
+  try {
+    expect((await archive()).archivedTranscripts).toBe(1);
+    const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
+    const chunks = readSessionColdChunks(fixture.database(), descriptor);
+    expect(descriptor.archive_bytes).toBeGreaterThan(coldCodec.MAX_COLD_ARCHIVE_BYTES);
+    expect(verification.mock.invocationCallOrder[0]).toBeLessThan(lastCompressionInSnapshot!);
+    expect(publishedBeforeClose).toBe(chunks.length);
+    const names = chunks.map((chunk) => chunk.archive_name);
+    const verified = verification.mock.calls.map(([, chunk]) => chunk.archive_name);
+    expect(verified.slice(0, publishedBeforeClose)).toEqual(names);
+    expect(verified.slice(publishedBeforeClose)).toEqual(names);
+    await expect(
+      restoreSessionColdTranscriptInWorker(
+        restorationPlan(descriptor),
+        async (run) => run(),
+        () => {},
+      ),
+    ).resolves.toMatchObject({ restored: true });
+    expect(fixture.snapshot()).toEqual(expected);
+  } finally {
+    snapshot.mockRestore();
+    verification.mockRestore();
+    compression.mockRestore();
+  }
+});
+
+it("restores multi-chunk history archived by the maintenance worker", async () => {
+  const roundtrip = await createSessionColdStorageFixture(
+    state.statePath("maintenance-roundtrip.sqlite"),
+  );
+  // Cross the worker's 16 MiB sequence window with shared, highly compressible input.
+  const payload = "a".repeat(1024 * 1024);
+  await replaceTranscriptEvents(
+    roundtrip.scope,
+    Array.from({ length: 17 }, (_, index) => ({
+      type: "custom",
+      customType: "cold-roundtrip",
+      id: `roundtrip-${index}`,
+      data: { index, payload },
+    })),
+  );
+  await waitForSessionTranscriptIndexReconcile(roundtrip.options);
+  setTranscriptActivity(roundtrip.options, historicalId);
+  const digest = () => {
+    const hash = createHash("sha256");
+    for (const event of loadTranscriptEventsSync(roundtrip.scope)) {
+      hash.update(JSON.stringify(event)).update("\n");
+    }
+    return hash.digest("hex");
+  };
+  const expected = digest();
+  await expect(
+    runSessionColdStorageMaintenance({ config: maintenanceConfig(roundtrip.options.path) }),
+  ).resolves.toMatchObject({ archivedTranscripts: 1 });
+  const descriptor = readSessionColdTranscript(roundtrip.database(), historicalId)!;
+  expect(readSessionColdChunks(roundtrip.database(), descriptor).length).toBeGreaterThan(1);
+  await restoreSessionColdTranscript(roundtrip.scope);
+  expect(digest()).toBe(expected);
+});
+
+it.each(["restore", "maintenance"] as const)(
+  "recovers partial cold navigation and FTS cleanup through %s",
+  async (recovery) => {
+    await archive(); // Simulate losing the process after the atomic flip, before its sweep.
+    const remaining = () =>
+      fixture
+        .database()
+        .prepare("SELECT count(*) AS n FROM session_transcript_fts_rows WHERE session_id = ?")
+        .get(historicalId)!.n;
+    expect(remaining()).toBe(12);
+    for (const query of ["hello", "🦞"]) {
+      expect(
+        searchSessionTranscriptsReadOnlySync(
+          { agentId: "main", query, sessionId: historicalId },
+          fixture.options,
+        ),
+      ).toMatchObject({ hits: [], archivedTranscriptsExcluded: 1 });
+    }
+    const sweep = () =>
+      mutateSessionColdTranscriptInWorker(
+        {
+          kind: "cold-sweep",
+          databaseOptions: fixture.options,
+          sessionId: historicalId,
+          maxRows: 3,
+        },
+        undefined,
+        () => {},
+      );
+    const rollback = new Error("interrupted sweep");
+    expect(() =>
+      mutateSessionColdTranscriptInWorker(
+        {
+          kind: "cold-sweep",
+          databaseOptions: fixture.options,
+          sessionId: historicalId,
+          maxRows: 3,
+        },
+        undefined,
+        () => {
+          throw rollback;
+        },
+      ),
+    ).toThrow(rollback);
+    expect(remaining()).toBe(12);
+    expect(sweep().sweep?.rows).toBe(3);
+    expect(remaining()).toBe(9);
+    const navigation = mutateSessionColdTranscriptInWorker(
+      {
+        kind: "cold-sweep",
+        databaseOptions: fixture.options,
+        sessionId: historicalId,
+        afterSeq: -1,
+        maxRows: 3,
+      },
+      undefined,
+      () => {},
+    );
+    expect(navigation.sweep?.rows).toBe(3);
+    if (recovery === "maintenance") {
+      // Recovery must discover leftover bodies even after every FTS row was swept.
+      while (remaining() !== 0) {
+        sweep();
+      }
+      await closeOpenClawAgentDatabasesAsync();
+      await closeOpenClawStateDatabaseAsync();
+      await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
+      expect(remaining()).toBe(0);
+      expect(
+        fixture
+          .database()
+          .prepare(
+            "SELECT count(*) AS n FROM transcript_events WHERE session_id = ? AND navigation_json IS NOT NULL AND (event_json IS NOT NULL OR event_zstd IS NOT NULL)",
+          )
+          .get(historicalId)!.n,
+      ).toBe(0);
+    }
+    const plan = restorationPlan(readSessionColdTranscript(fixture.database(), historicalId)!);
+    await restoreSessionColdTranscriptInWorker(
+      plan,
+      async (run) => run(),
+      () => {},
+    );
+    expect(fixture.snapshot()).toEqual(original);
+    expect(sweep().sweep?.rows).toBe(0);
+    expect(remaining()).toBe(12);
+  },
+);
+
 it("archives a window larger than the per-file bound and restores all bytes and metadata", async () => {
   expect((await archive()).archivedTranscripts).toBe(1);
   const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
@@ -129,11 +387,7 @@ it("archives a window larger than the per-file bound and restores all bytes and 
     expect(zlib.zstdDecompressSync(bytes).byteLength).toBeLessThanOrEqual(4096);
   }
   const plan = restorationPlan(descriptor);
-  const tables = [
-    "transcript_events",
-    "transcript_event_identities",
-    "session_transcript_active_events",
-  ] as const;
+  const tables = ["transcript_events"] as const;
   const inserts = trackSqliteStatementExecutions(
     fixture.database(),
     tables,
@@ -141,9 +395,15 @@ it("archives a window larger than the per-file bound and restores all bytes and 
   );
   const decompress = vi.spyOn(zlib, "zstdDecompressSync");
   try {
-    const records = await prepareSessionColdRestoreInWorker(plan);
-    expect(decompress.mock.calls.length).toBe(0);
-    expect(mutateSessionColdTranscriptInWorker(plan, records, () => {}).restored).toBe(true);
+    expect(
+      (
+        await restoreSessionColdTranscriptInWorker(
+          plan,
+          async (run) => run(),
+          () => {},
+        )
+      ).restored,
+    ).toBe(true);
     expect(decompress).toHaveBeenCalledTimes(chunks.length);
     expect(chunks.length).toBeLessThan(descriptor.event_count);
     for (const table of tables) {
@@ -157,7 +417,7 @@ it("archives a window larger than the per-file bound and restores all bytes and 
   expect(fixture.snapshot()).toEqual(original);
 });
 
-it("rolls back streamed rows when a checksummed chunk fails its final metadata check", async () => {
+it("keeps the archive cold when a checksummed chunk fails its final metadata check", async () => {
   expect((await archive()).archivedTranscripts).toBe(1);
   const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
   const chunks = readSessionColdChunks(fixture.database(), descriptor);
@@ -180,13 +440,88 @@ it("rolls back streamed rows when a checksummed chunk fails its final metadata c
   const changedArchive = readSessionColdTranscript(fixture.database(), historicalId)!;
   const plan = restorationPlan(changedArchive);
   const before = fixture.snapshot();
-  const records = await prepareSessionColdRestoreInWorker(plan);
-  expect(() => mutateSessionColdTranscriptInWorker(plan, records, () => {})).toThrow(
-    "Cold transcript archive metadata does not match its contents",
-  );
-  expect(fixture.snapshot()).toEqual(before);
+  await expect(
+    restoreSessionColdTranscriptInWorker(
+      plan,
+      async (run) => run(),
+      () => {},
+    ),
+  ).rejects.toThrow("Cold transcript archive metadata does not match its contents");
+  expect(fixture.snapshot().events).toEqual(before.events);
   expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(changedArchive);
 });
+
+it.each(["retained", "legacy"])(
+  "retries interrupted %s restoration after reopening without publishing partial history",
+  async (layout) => {
+    await replaceTranscriptEvents(
+      fixture.scope,
+      Array.from({ length: 600 }, (_, index) => ({
+        type: "message",
+        id: `recovery-${index}`,
+        parentId: index ? `recovery-${index - 1}` : null,
+        message: { role: "user", content: "Recoverable synthetic history. ".repeat(40) },
+      })),
+    );
+    await waitForSessionTranscriptIndexReconcile(fixture.options);
+    fixture
+      .database()
+      .prepare(
+        "UPDATE session_windows SET updated_at=1, transcript_updated_at=1 WHERE session_id=?",
+      )
+      .run(historicalId);
+    const expected = fixture.snapshot();
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
+    const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
+    if (layout === "legacy") {
+      // Published pre-navigation archives have no hot navigation or derived projection.
+      fixture
+        .database()
+        .prepare("DELETE FROM transcript_events WHERE session_id=?")
+        .run(historicalId);
+      fixture
+        .database()
+        .prepare("DELETE FROM session_transcript_index_state WHERE session_id=?")
+        .run(historicalId);
+    }
+    let wrotePayloads = false;
+    await expect(
+      restoreSessionColdTranscriptInWorker(
+        restorationPlan(descriptor),
+        async (run) => {
+          if (wrotePayloads) {
+            throw new Error("interrupted before hot publication");
+          }
+          const result = run();
+          wrotePayloads = result.restorePending === true && result.restoreCleanupRows === undefined;
+          expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(descriptor);
+          return result;
+        },
+        () => {},
+      ),
+    ).rejects.toThrow("interrupted before hot publication");
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(descriptor);
+    expect(
+      [...iterateSessionColdRecords(fixture.database(), fixture.scope.storePath, descriptor)]
+        .filter((record) => record.kind === "event")
+        .map((record) => record.row.event_json),
+    ).toEqual(
+      expected.events.filter((row) => row.session_id === historicalId).map((row) => row.event_json),
+    );
+    expect(
+      (
+        await restoreSessionColdTranscriptInWorker(
+          restorationPlan(descriptor),
+          async (run) => run(),
+          () => {},
+        )
+      ).restored,
+    ).toBe(true);
+    expect(fixture.snapshot()).toEqual(expected);
+  },
+);
 
 it.each(["missing", "corrupt"])(
   "rolls back restoration when a middle chunk becomes %s",
@@ -198,7 +533,7 @@ it.each(["missing", "corrupt"])(
     const file = resolveSessionColdArchivePath(fixture.scope.storePath, middle.archive_name);
     const bytes = await fs.readFile(file);
     const plan = restorationPlan(descriptor);
-    const records = await prepareSessionColdRestoreInWorker(plan);
+    await prepareSessionColdRestoreInWorker(plan);
     const before = fixture.snapshot();
     try {
       if (failure === "missing") {
@@ -209,9 +544,13 @@ it.each(["missing", "corrupt"])(
       await expect(prepareSessionColdRestoreInWorker(plan)).rejects.toThrow(
         failure === "missing" ? "missing or unreadable" : "failed verification",
       );
-      expect(() => mutateSessionColdTranscriptInWorker(plan, records, () => {})).toThrow(
-        failure === "missing" ? "missing or unreadable" : "failed verification",
-      );
+      await expect(
+        restoreSessionColdTranscriptInWorker(
+          plan,
+          async (run) => run(),
+          () => {},
+        ),
+      ).rejects.toThrow(failure === "missing" ? "missing or unreadable" : "failed verification");
       expect(fixture.snapshot()).toEqual(before);
       expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(descriptor);
     } finally {
@@ -246,7 +585,20 @@ it("embeds every chunk for a self-contained backup and re-externalizes it", asyn
   const plan = restorationPlan(descriptor);
   // All original files are absent: successful verification depends on the embedded child blobs.
   await prepareSessionColdRestoreInWorker(plan);
-  expect((await archive()).externalizedTranscripts).toBe(1);
+  const decompress = vi.spyOn(zlib, "zstdDecompressSync");
+  try {
+    expect((await archive(1)).externalizedTranscripts).toBe(0);
+    expect(decompress).toHaveBeenCalledTimes(1);
+    decompress.mockClear();
+    expect((await archive()).externalizedTranscripts).toBe(1);
+    expect(decompress).toHaveBeenCalledTimes(chunks.length);
+  } finally {
+    decompress.mockRestore();
+  }
+  // Publication leaves child blobs for bounded, recoverable cleanup.
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
   expect(
     fixture
       .database()
@@ -255,9 +607,55 @@ it("embeds every chunk for a self-contained backup and re-externalizes it", asyn
       )
       .get()?.count,
   ).toBe(0);
-  const records = await prepareSessionColdRestoreInWorker(plan);
-  expect(mutateSessionColdTranscriptInWorker(plan, records, () => {}).restored).toBe(true);
+  expect(
+    (
+      await restoreSessionColdTranscriptInWorker(
+        plan,
+        async (run) => run(),
+        () => {},
+      )
+    ).restored,
+  ).toBe(true);
   expect(fixture.snapshot()).toEqual(original);
+});
+
+it("projects every file chunk and falls back to an independent copy across filesystems", async () => {
+  await archive();
+  const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
+  const chunks = readSessionColdChunks(fixture.database(), descriptor);
+  expect(chunks.length).toBeGreaterThan(1);
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  const target = state.statePath("rehearsal", "agent", "openclaw-agent.sqlite");
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.copyFile(fixture.scope.storePath, target);
+  using database = openNodeSqliteDatabase(target);
+  const link = vi
+    .spyOn(fs, "link")
+    .mockRejectedValueOnce(
+      Object.assign(new Error("synthetic cross-device link"), { code: "EXDEV" }),
+    );
+  try {
+    await copyColdArchives(database, fixture.scope.storePath, target);
+  } finally {
+    link.mockRestore();
+  }
+  expect(readSessionColdTranscript(database, historicalId)).toEqual(descriptor);
+  const source = resolveSessionColdArchivePath(fixture.scope.storePath, chunks[0]!.archive_name);
+  const copy = resolveSessionColdArchivePath(target, chunks[0]!.archive_name);
+  expect((await fs.stat(source, { bigint: true })).ino).not.toBe(
+    (await fs.stat(copy, { bigint: true })).ino,
+  );
+  for (const chunk of chunks) {
+    await fs.unlink(resolveSessionColdArchivePath(fixture.scope.storePath, chunk.archive_name));
+  }
+  expect(
+    [...iterateSessionColdRecords(database, target, descriptor)]
+      .filter((record) => record.kind === "event")
+      .map((record) => record.row.event_json),
+  ).toEqual(
+    original.events.filter((row) => row.session_id === historicalId).map((row) => row.event_json),
+  );
 });
 
 it("removes every chunk file and cascading child row on full-history deletion", async () => {
@@ -276,4 +674,145 @@ it("removes every chunk file and cascading child row on full-history deletion", 
       fs.stat(resolveSessionColdArchivePath(fixture.scope.storePath, chunk.archive_name)),
     ).rejects.toMatchObject({ code: "ENOENT" });
   }
+});
+
+it("admits an interactive entry patch between cold FTS sweep transactions", async () => {
+  await replaceTranscriptEvents(
+    fixture.scope,
+    Array.from({ length: 600 }, (_, index) => ({
+      type: "message",
+      id: `sweep-${index}`,
+      parentId: index ? `sweep-${index - 1}` : null,
+      message: { role: "user", content: [{ type: "text", text: `message ${index}` }] },
+    })),
+  );
+  await waitForSessionTranscriptIndexReconcile(fixture.options);
+  fixture
+    .database()
+    .prepare(
+      "UPDATE session_windows SET updated_at = 1, transcript_updated_at = 1 WHERE session_id = ?",
+    )
+    .run(historicalId);
+  const remaining = () =>
+    Number(
+      fixture
+        .database()
+        .prepare("SELECT count(*) AS n FROM session_transcript_fts_rows WHERE session_id = ?")
+        .get(historicalId)!.n,
+    );
+  expect(remaining()).toBe(600);
+  const originalWrite = sessionWrites.runExclusiveSqliteSessionWrite;
+  let sweeps = 0;
+  let patched = false;
+  vi.spyOn(sessionWrites, "runExclusiveSqliteSessionWrite").mockImplementation(async (...args) => {
+    if (args[2] === "session.cold.sweep" && sweeps > 0) {
+      expect(patched).toBe(true);
+    }
+    const result = await originalWrite(...args);
+    if (args[2] === "session.cold.sweep" && ++sweeps === 1) {
+      expect(remaining()).toBe(600); // Navigation yields before search cleanup starts.
+      await applySessionEntryOperation(fixture.scope, {
+        kind: "fields",
+        patch: { label: "interactive between sweeps" },
+      });
+      patched = true;
+    }
+    return result;
+  });
+  await expect(
+    runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) }),
+  ).resolves.toMatchObject({ archivedTranscripts: 1 });
+  expect(patched).toBe(true);
+  expect(sweeps).toBeGreaterThan(2);
+  expect(remaining()).toBe(0);
+});
+
+it("reports statement timing for transcript search and cold archive snapshots", async () => {
+  const snapshot = sqliteTransactions.runSqliteReadSnapshotSync;
+  const logger = { warn: vi.fn() };
+  using _ = vi
+    .spyOn(sqliteTransactions, "runSqliteReadSnapshotSync")
+    .mockImplementation((db, read, options) =>
+      snapshot(db, read, { ...options, logger, slowTransactionHoldMs: 0 }),
+    );
+
+  const search = searchSessionTranscriptsReadOnlySync(
+    { agentId: "main", query: "hello", sessionId: historicalId },
+    fixture.options,
+  );
+  expect(search.hits.length).toBeGreaterThan(0);
+  expect((await archive()).archivedTranscripts).toBe(1);
+  for (const operation of ["session transcript search", "cold transcript snapshot"]) {
+    expect(logger.warn).toHaveBeenCalledWith(
+      "slow SQLite transaction hold",
+      expect.objectContaining({
+        operation,
+        statementTiming: expect.objectContaining({
+          slowest: expect.objectContaining({ id: expect.stringMatching(/^[a-f0-9]{16}$/) }),
+        }),
+      }),
+    );
+  }
+});
+
+it("matches active events from archived navigation when the legacy hot index is absent", async () => {
+  const answer = {
+    type: "message",
+    id: "legacy-answer",
+    message: {
+      role: "assistant",
+      stopReason: "stop",
+      content: "Complete legacy answer",
+      __openclaw: { runId: "legacy-run" },
+    },
+  };
+  await replaceTranscriptEvents(fixture.scope, [
+    { type: "session", id: historicalId, version: 3 },
+    ...Array.from({ length: 8 }, (_, index) => ({
+      type: "message",
+      id: `legacy-tool-${index}`,
+      parentId: null,
+      timestamp: new Date(index + 2).toISOString(),
+      message: { role: "toolResult", content: "legacy payload ".repeat(80) },
+    })),
+    answer,
+  ]);
+  await waitForSessionTranscriptIndexReconcile(fixture.options);
+  fixture
+    .database()
+    .prepare("UPDATE session_windows SET updated_at=1, transcript_updated_at=1 WHERE session_id=?")
+    .run(historicalId);
+  await expect(archive(64 * 1024)).resolves.toMatchObject({ archivedTranscripts: 1 });
+
+  const database = fixture.database();
+  const coldArchive = readSessionColdTranscript(database, historicalId)!;
+  expect(readSessionColdChunks(database, coldArchive).length).toBeGreaterThan(1);
+  const records = [...iterateSessionColdRecords(database, fixture.scope.storePath, coldArchive)];
+  expect(records.some((record) => record.kind === "active")).toBe(true);
+  expect(records.some((record) => record.kind === "index")).toBe(true);
+  database.prepare("DELETE FROM transcript_events WHERE session_id=?").run(historicalId);
+  database
+    .prepare("DELETE FROM session_transcript_index_state WHERE session_id=?")
+    .run(historicalId);
+  database
+    .prepare("DELETE FROM session_transcript_active_events WHERE session_id=?")
+    .run(historicalId);
+
+  const matched = findSessionTranscriptEventInWorker(
+    { db: database, path: fixture.scope.storePath },
+    {
+      target: {
+        agentId: fixture.scope.agentId,
+        sessionId: historicalId,
+        sessionKey: fixture.scope.sessionKey,
+      },
+      match: { kind: "active-assistant", runId: "legacy-run" },
+    },
+  );
+  expect(matched).toEqual({ event: answer });
+  expect(readSessionColdTranscript(database, historicalId)).toEqual(coldArchive);
+  const hotEventCount = database
+    .prepare("SELECT COUNT(*) AS count FROM transcript_events WHERE session_id=?")
+    .get(historicalId) as { count: number };
+  expect(hotEventCount.count).toBe(0);
 });

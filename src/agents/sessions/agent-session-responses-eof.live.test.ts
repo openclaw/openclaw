@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import type { ResponseStreamEvent } from "openai/resources/responses/responses.js";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
@@ -94,7 +94,7 @@ describeLive("AgentSession Responses EOF live", () => {
       maxTokens: 1024,
     } satisfies Model<"openai-responses">;
     const root = tempDirs.make("openclaw-responses-eof-live-");
-    const receipt = `RECEIPT_${randomUUID()}`;
+    const receipt = `RECEIPT_${randomInt(100_000, 1_000_000)}`;
     const record = vi.fn(async () => ({
       content: [{ type: "text" as const, text: receipt }],
       details: {},

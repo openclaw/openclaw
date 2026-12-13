@@ -7,11 +7,13 @@ registerEnglishCatalog(registerOpenClawIdEnglish);
 /** The action supplies context where one protocol code covers several causes. */
 export type OpenClawIdErrorContext =
   | "setup"
+  | "unlink"
   | "signIn"
   | "linkCode"
   | "devices"
   | "remove"
   | "approval"
+  | "approvalRead"
   | "saveKit"
   | "signOut"
   | "open";
@@ -23,6 +25,9 @@ const CODE_KEYS: Record<string, string> = {
   not_prepared: "errorNotPrepared",
   already_linked: "errorAlreadyLinked",
   not_linked: "errorNotLinked",
+  binding_unpublished: "errorBindingUnpublished",
+  claw_changed: "errorClawChanged",
+  keys_refused: "keysRefusedDetail",
   issuer_unavailable: "errorIssuerUnavailable",
   issuer_invalid: "errorIssuerInvalid",
   id_token_invalid: "errorAccountInvalid",
@@ -50,6 +55,7 @@ const CODE_KEYS: Record<string, string> = {
   invalid_statement: "errorVerification",
   unauthorized: "errorNotOwner",
   not_owner: "errorNotOwner",
+  not_admin: "makeReachableAdminOnly",
   not_direct: "errorNotOwner",
   expired: "errorExpired",
   not_yet_valid: "errorNotYetValid",
@@ -89,6 +95,9 @@ export function openClawIdUiError(
 ): OpenClawIdUiError {
   const code = errorCode(error);
   let key = code && Object.hasOwn(CODE_KEYS, code) ? CODE_KEYS[code] : undefined;
+  if (code === "claw_changed" && context === "unlink") {
+    key = "errorUnlinkClawChanged";
+  }
   if (code === "not_local_operator") {
     key = context === "signIn" ? "signInLocalOnly" : "makeReachableLocalOnly";
   }
@@ -141,25 +150,9 @@ export function openClawIdUiError(
       "credential=[redacted]",
     )
     .slice(0, 2000);
-  return { message: t(`openclawId.${key ?? `error_${context}`}`), detail };
-}
-
-/** Build rich toast content with diagnostics collapsed until explicitly opened. */
-export function openClawIdErrorToast(error: unknown, context: OpenClawIdErrorContext): HTMLElement {
-  const value = openClawIdUiError(error, context);
-  const content = document.createElement("div");
-  const message = document.createElement("div");
-  message.textContent = value.message;
-  content.append(message);
-  if (value.detail) {
-    const details = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = t("openclawId.technicalDetails");
-    const diagnostic = document.createElement("div");
-    diagnostic.style.overflowWrap = "anywhere";
-    diagnostic.textContent = value.detail;
-    details.append(summary, diagnostic);
-    content.append(details);
-  }
-  return content;
+  key ??=
+    context === "approvalRead"
+      ? "errorIssuerUnavailable"
+      : `error_${context === "unlink" ? "setup" : context}`;
+  return { message: t(`openclawId.${key}`), detail };
 }

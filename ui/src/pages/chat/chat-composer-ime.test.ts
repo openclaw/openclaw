@@ -15,7 +15,7 @@ function keyEvent(type = "keydown", options: KeyboardEventInit = {}) {
   return new KeyboardEvent(type, { key: "Enter", bubbles: true, cancelable: true, ...options });
 }
 
-function timedEnter(end: Event, offset: number, options: KeyboardEventInit = {}): KeyboardEvent {
+function timedEnter(end: Event, offset: number, options: KeyboardEventInit): KeyboardEvent {
   return Object.defineProperty(keyEvent("keydown", options), "timeStamp", {
     value: end.timeStamp + offset,
   });
@@ -84,11 +84,7 @@ it.each([
 
 it("leaves active IME keys to the browser and recovers Enter-send after blur", () => {
   // A dropped compositionend must not leave Enter and history keys stuck after blur.
-  const onHistoryKeydown = vi.fn(() => ({
-    handled: true,
-    preventDefault: true,
-    restoreCaret: null,
-  }));
+  const onHistoryKeydown = vi.fn(() => true);
   const { container, props } = renderComposerFixture({ onHistoryKeydown, draft: "hello" });
   const textarea = getComposerTextarea(container);
 

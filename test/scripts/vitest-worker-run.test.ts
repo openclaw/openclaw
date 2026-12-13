@@ -1,4 +1,4 @@
-import { ChildProcess } from "node:child_process";
+import { ChildProcess, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,6 +7,48 @@ import { createVitestWorkerRun } from "../../scripts/lib/vitest-worker-run.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../helpers/promise.js";
 import { runVitestShutdownCommand } from "../helpers/vitest-shutdown-command.js";
+
+it.runIf(process.platform === "linux").for(["compiler", "tracer"])(
+  "preserves the compiler result when the %s crashes",
+  async (crash, { skip }) => {
+    if (spawnSync("strace", ["-k", "-o", "/dev/null", "true"]).status !== 0) {
+      skip("Requires strace with native stack unwinding");
+    }
+    const lifetime = createFixtureLifetime();
+    const directory = lifetime.createTempDir("compiler-crash-");
+    const compiler = path.join(directory, "compiler");
+    const script =
+      crash === "compiler"
+        ? "ulimit -c 0\nkill -SEGV $$"
+        : `tracer=$(awk '/^TracerPid:/ {print $2}' /proc/$$/status)
+test "$(cat /proc/$tracer/comm)" = strace
+kill -KILL "$tracer"
+exit 7`;
+    fs.writeFileSync(compiler, `#!/bin/sh -e\n${script}\n`, { mode: 0o700 });
+    const owner = createVitestWorkerRun(
+      { ...process.env, OPENCLAW_VITEST_COMPILER_TRACE_DIR: directory },
+      undefined,
+      "full",
+      compiler,
+    );
+    try {
+      await expect(owner.prepare()).rejects.toThrow(
+        `Compiled subprocess build failed with exit code ${crash === "compiler" ? 139 : 7}`,
+      );
+      const traces = fs.globSync("vitest-compiler-*.txt", { cwd: directory });
+      if (crash === "tracer") {
+        expect(traces).toEqual([]);
+        return;
+      }
+      expect(
+        traces.map((file) => fs.readFileSync(path.join(directory, file), "utf8")).join(""),
+      ).toMatch(/--- SIGSEGV[^\n]*\n\s*(?:\d+\s+)?\s*> \//);
+    } finally {
+      await owner.dispose().catch(() => {});
+      await lifetime.cleanup();
+    }
+  },
+);
 
 it.for(["before-ready", "success", "failure"] as const)(
   "joins a managed borrower through %s",
@@ -115,7 +157,7 @@ it.for(["before-ready", "success", "failure"] as const)(
 );
 
 it.for(["full", "runtime", "tooling"] as const)(
-  "preserves the %s preset through a private child bootstrap",
+  "preserves the %s preset through a private child bootstrap and native CLI shim",
   async (preset, { signal }) => {
     const lifetime = createFixtureLifetime();
     try {
@@ -129,11 +171,25 @@ it.for(["full", "runtime", "tooling"] as const)(
         `const { getVitestWorkerDescriptor } = await import(process.argv[2]);
 process.stdout.write(JSON.stringify({ descriptor: getVitestWorkerDescriptor(), args: process.argv.slice(3) }));`,
       );
+      const shim = path.join(path.dirname(fixture), "shim.mts");
+      fs.writeFileSync(
+        shim,
+        `import { runNodeCliShim } from ${JSON.stringify(new URL("../../scripts/lib/tsx-cli-shim.mjs", import.meta.url).href)};
+import { createVitestWorkerRun } from ${JSON.stringify(new URL("../../scripts/lib/vitest-worker-run.mts", import.meta.url).href)};
+import { getVitestWorkerDescriptor } from ${JSON.stringify(new URL("../../scripts/lib/vitest-worker-descriptor.mts", import.meta.url).href)};
+const workers = createVitestWorkerRun(process.env, getVitestWorkerDescriptor());
+let result;
+try {
+  result = await runNodeCliShim(import.meta.url, { implementation: "./descriptor.mts", workerRun: workers });
+} finally {
+  await workers.dispose({ interrupted: Boolean(result?.interrupted) });
+}`,
+      );
       const result = await lifetime.track(
         runVitestShutdownCommand({
           workerRun: owner,
           args: [
-            fixture,
+            shim,
             pathToFileURL(
               path.resolve(import.meta.dirname, "../../scripts/lib/vitest-worker-descriptor.mts"),
             ).href,

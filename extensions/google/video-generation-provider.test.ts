@@ -125,6 +125,17 @@ function fetchInputUrl(fetchMock: ReturnType<typeof vi.fn>, index: number): stri
 let ssrfMock: { mockRestore: () => void } | undefined;
 
 describe("google video generation provider", () => {
+  it("asks for a credential that may call the video API", async () => {
+    const resolveSpy = vi
+      .spyOn(providerAuthRuntime, "resolveApiKeyForProvider")
+      .mockRejectedValue(new Error("credential lookup stopped"));
+
+    await expect(generateVideo()).rejects.toThrow("credential lookup stopped");
+    expect(resolveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "google", capability: "video-generation" }),
+    );
+  });
+
   it("rejects a duration that rounds to zero before submission", async () => {
     mockGoogleApiKeyAuth();
     await expect(generateVideo({ durationSeconds: 0.4 })).rejects.toThrow(

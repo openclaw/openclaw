@@ -76,6 +76,58 @@ afterEach(() => {
   fixture.processListingBytes = undefined;
 });
 
+it("prepares a managed launch without filesystem mutations on the calling thread", async () => {
+  const executablePath = path.join(fixture.root, "chrome");
+  fs.writeFileSync(executablePath, "");
+  const resolved = resolveBrowserConfig({ executablePath });
+  const profile = resolveProfile(resolved, "openclaw")!;
+  const proc = Object.assign(new EventEmitter(), {
+    pid: 4242,
+    exitCode: null,
+    signalCode: null,
+    stderr: new EventEmitter(),
+    kill: vi.fn(),
+  });
+  fixture.spawn.mockReturnValue(proc);
+  const mutations: string[] = [];
+  for (const method of ["mkdirSync", "rmSync", "renameSync"] as const) {
+    const original = fs[method].bind(fs);
+    vi.spyOn(fs, method).mockImplementation((...args: unknown[]) => {
+      if (String(args[0]).startsWith(fixture.root)) {
+        mutations.push(method);
+      }
+      return Reflect.apply(original, fs, args);
+    });
+  }
+  for (const method of ["fchmodSync", "writeSync", "fsyncSync"] as const) {
+    const original = fs[method].bind(fs);
+    vi.spyOn(fs, method).mockImplementation((...args: unknown[]) => {
+      mutations.push(method);
+      return Reflect.apply(original, fs, args);
+    });
+  }
+  const running = await launchOpenClawChrome(resolved, profile);
+  expect(running.proc).toBe(proc);
+  expect(fixture.spawn).toHaveBeenCalledTimes(1);
+  expect(mutations).toEqual([]);
+  const userDataDir = resolveOpenClawUserDataDir(profile.name);
+  expect(
+    JSON.parse(fs.readFileSync(path.join(userDataDir, "Default", "Preferences"), "utf8")),
+  ).toMatchObject({ net: { network_prediction_options: 2 }, profile: { name: "openclaw" } });
+  expect(JSON.parse(fs.readFileSync(path.join(userDataDir, "Local State"), "utf8"))).toMatchObject({
+    profile: { info_cache: { Default: { name: "openclaw" } } },
+  });
+});
+
+it("preserves filesystem error codes when the lifecycle lock cannot be created", async () => {
+  fs.writeFileSync(path.join(fixture.root, "browser"), "not a directory");
+  const resolved = resolveBrowserConfig({});
+  await expect(
+    launchOpenClawChrome(resolved, resolveProfile(resolved, "openclaw")!),
+  ).rejects.toMatchObject({ code: expect.stringMatching(/^(ENOTDIR|EEXIST)$/) });
+  expect(fixture.spawn).not.toHaveBeenCalled();
+});
+
 it.each([
   {
     platform: "linux",
@@ -177,6 +229,60 @@ it("rejects an actual headed launch of an explicit headless-only executable", as
   ).rejects.toThrow("cannot open a headed window");
   expect(fixture.spawn).not.toHaveBeenCalled();
 });
+
+it.each([
+  { established: false, expected: true },
+  { established: true, expected: false },
+])(
+  "opts a headed macOS profile into the mock keychain only when new (established: $established)",
+  async ({ established, expected }) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const executablePath = path.join(fixture.root, "chrome");
+    fs.writeFileSync(executablePath, "");
+    const resolved = resolveBrowserConfig({ executablePath, headless: false });
+    const profile = resolveProfile(resolved, "openclaw")!;
+    const userDataDir = resolveOpenClawUserDataDir(profile.name);
+    const localStatePath = path.join(userDataDir, "Local State");
+    // Stands in for Chrome writing its profile files on first run.
+    const writeChromeProfile = () => {
+      if (fs.existsSync(localStatePath)) {
+        return;
+      }
+      fs.mkdirSync(path.join(userDataDir, "Default"), { recursive: true });
+      fs.writeFileSync(localStatePath, "{}");
+      fs.writeFileSync(path.join(userDataDir, "Default", "Preferences"), "{}");
+    };
+    if (established) {
+      writeChromeProfile();
+    }
+    const launches: string[][] = [];
+    fixture.spawn.mockImplementation((_command, args: string[]) => {
+      launches.push(args);
+      writeChromeProfile();
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 4242 + launches.length,
+        exitCode: null,
+        signalCode: null as NodeJS.Signals | null,
+        stderr: new EventEmitter(),
+        kill: vi.fn((signal: NodeJS.Signals) => {
+          proc.signalCode = signal;
+          proc.emit("exit", null, signal);
+          return true;
+        }),
+      });
+      return proc;
+    });
+
+    await launchOpenClawChrome(resolved, profile, { platform: "darwin" });
+    expect(launches).toHaveLength(established ? 1 : 2);
+    for (const args of launches) {
+      expect(args).not.toContain("--headless=new");
+      expect(args.includes("--use-mock-keychain")).toBe(expected);
+    }
+    const localState = JSON.parse(fs.readFileSync(localStatePath, "utf8"));
+    expect(localState.profile.info_cache.Default.openclaw_mock_keychain === true).toBe(expected);
+  },
+);
 
 it("refuses launch when the process listing exceeds the bounded capture", async () => {
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");

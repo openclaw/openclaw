@@ -32,6 +32,7 @@ function decodeSessionEntryCurrentFacts(
     return {
       ...(deviceFolder ? { deviceFolder } : {}),
       sessionId: value.sessionId,
+      lifecycleRevision: value.lifecycleRevision,
       createdVia: value.createdVia,
       clientCapabilities: Array.isArray(value.clientCapabilities)
         ? value.clientCapabilities.filter((cap): cap is string => typeof cap === "string")
@@ -44,6 +45,7 @@ function decodeSessionEntryCurrentFacts(
       personalReminderSurface: value.personalReminderSurface,
       inheritedToolPolicyVersion: value.inheritedToolPolicyVersion,
       inheritedToolPolicySource: value.inheritedToolPolicySource,
+      delegatedOperatorSource: value.delegatedOperatorSource,
       inheritedToolAllow: value.inheritedToolAllow,
       inheritedToolDeny: value.inheritedToolDeny,
       delegatedToolPolicy: value.delegatedToolPolicy,

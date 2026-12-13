@@ -1,9 +1,10 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
-import type {
-  ControlUiMockGatewayScenario,
-  MockGatewayControls,
+import {
+  type ControlUiMockGatewayScenario,
+  type MockGatewayControls,
+  pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import {
   createControlUiE2eContextOptions,
@@ -97,6 +98,7 @@ async function withFolder(
   run: (draft: Draft) => Promise<void>,
 ) {
   return suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+    await page.clock.install();
     const gateway = await installMockGateway(page, {
       workspace,
       workspaceGit: true,
@@ -192,7 +194,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}new`);
       const submit = page.getByRole("button", { name: "Start session" });
       await pollDisabled(submit).toBe(true);
-      expect(await tooltipTitleText(submit)).toContain("operator.sessions.write");
+      expect(await tooltipTitleText(submit)).toBe("You don’t have permission to create a session.");
       const picker = page.locator(".chat-controls__model-picker > summary");
       await picker.click();
       await page.locator(".chat-controls__model-search").waitFor();
@@ -220,7 +222,9 @@ suite.define(() => {
       expect(await summary.getByRole("meter").getAttribute("aria-valuenow")).toBe("50000");
       await summary.getByRole("button", { name: "View context", exact: true }).click();
       const panel = page.locator("openclaw-chat-context-panel");
-      await panel.getByText(/Ask an admin to grant read access\./).waitFor();
+      await panel
+        .getByText(/This connection doesn’t have read access to the context breakdown\./)
+        .waitFor();
       expect(await panel.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
       for (const method of [...forbidden, "sessions.create"]) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
@@ -230,7 +234,7 @@ suite.define(() => {
       );
       await captureUiProof(suite, page, "scoped-reader-context.png");
       await page.goto(`${suite.server.baseUrl}usage`);
-      await page.getByText(/Ask an admin to grant read access\./).waitFor();
+      await page.getByText(/This connection doesn’t have read access to usage\./).waitFor();
       for (const method of ["sessions.usage", "usage.status"]) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
       }
@@ -238,7 +242,8 @@ suite.define(() => {
       await page.locator("#settings-appearance-background").scrollIntoViewIfNeeded();
       expect(await page.locator("[data-background-upload]").isDisabled()).toBe(true);
       await page
-        .getByText("You need permission to edit your profile to upload images.", { exact: true })
+        .locator("#settings-appearance-background .settings-background-note")
+        .filter({ hasText: "You need permission to edit your profile to upload images." })
         .waitFor();
       await captureUiProof(suite, page, "scoped-reader-background.png");
       if (captureUiProofEnabled) {
@@ -249,7 +254,7 @@ suite.define(() => {
       }
       expect.soft(await gateway.getRequests("users.background.get")).toHaveLength(0);
       await page.goto(`${suite.server.baseUrl}automations`);
-      await page.getByText(/Ask an admin to grant read access\./).waitFor();
+      await page.getByText(/This connection doesn’t have read access to automations\./).waitFor();
       for (const method of forbidden) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
       }
@@ -270,7 +275,9 @@ suite.define(() => {
                 .poll(() => evaluateControlUiContext(page, (app) => app.gateway.snapshot.phase))
                 .toBe("reconnecting");
             } else {
-              await pollDisabled(page.locator(".sidebar-rail .sidebar-new-session")).toBe(true);
+              await pollDisabled(
+                page.locator(".sidebar-session-toolbar .sidebar-new-session"),
+              ).toBe(true);
             }
             const submit = page.getByRole("button", { name: "Start session" });
             await pollDisabled(submit).toBe(true);
@@ -278,7 +285,7 @@ suite.define(() => {
               const incognito = page.getByRole("switch", { name: "Incognito" });
               await pollDisabled(incognito).toBe(true);
               expect(await incognito.getAttribute("title")).toBe(
-                "This action requires operator.admin access.",
+                "You need admin access to start an Incognito session.",
               );
             }
             await submit.click({ force: true });
@@ -305,7 +312,7 @@ suite.define(() => {
       const submit = page.getByRole("button", { name: "Start session" });
       const incognito = page.getByRole("switch", { name: "Incognito" });
       const effort = page.locator('[data-chat-thinking-select="true"]');
-      await pollEnabled(page.locator(".sidebar-rail .sidebar-new-session")).toBe(true);
+      await pollEnabled(page.locator(".sidebar-session-toolbar .sidebar-new-session")).toBe(true);
       await pollEnabled(submit).toBe(true);
       await pollDisabled(incognito).toBe(true);
       await page.locator("#new-session-where-trigger").click();
@@ -398,7 +405,29 @@ suite.define(() => {
       await page.locator(".new-session-page__message").press("Enter");
       await pollLocatorText(
         page.locator('.new-session-page__blocked-submit[role="status"]'),
-      ).toContain("This action requires operator.admin access.");
+      ).toContain("You don’t have permission to turn on Full access.");
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
+
+  it("explains why a retained Incognito draft cannot start after losing admin scope", async () => {
+    await withDraft(adminScopes, async ({ gateway, page }) => {
+      const incognito = page.getByRole("switch", { name: "Incognito" });
+      await incognito.click();
+      await gateway.setOperatorScopes(writeScopes);
+      await gateway.closeLatest(1001, "permission scope downgraded");
+      await expect.poll(async () => (await gateway.getRequests("connect")).length).toBe(2);
+      const submit = page.getByRole("button", { name: "Start session" });
+      await pollDisabled(submit).toBe(true);
+      await pollDisabled(incognito).toBe(true);
+      await pollAttribute(incognito, "aria-checked").toBe("true");
+      await expect
+        .poll(() => tooltipTitleText(submit))
+        .toBe("You need admin access to start an Incognito session.");
+      await page.locator(".new-session-page__message").press("Enter");
+      await pollLocatorText(
+        page.locator('.new-session-page__blocked-submit[role="status"]'),
+      ).toContain("You need admin access to start an Incognito session.");
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     });
   });
@@ -435,41 +464,57 @@ suite.define(() => {
     );
   });
 
-  it("explains when browsing outside the workspace requires admin scope", async () => {
-    await withFolder(
-      { featureMethods: [...chatMethods, "fs.listDir", "worktrees.branches"] },
-      async ({ page, gateway }) => {
-        await expect(gateway.waitForRequest("fs.listDir")).resolves.toMatchObject({
-          params: { path: workspace },
-        });
-        const pathInput = page.locator("input.new-session-page__browser-path");
-        await pollValue(pathInput).toBe(workspace);
-        await page
-          .locator(".new-session-page__browser")
-          .getByText("No subfolders yet.", { exact: true })
-          .waitFor();
-        await gateway.deferNext("fs.listDir", { path: "/tmp" });
-        await pathInput.fill("/tmp");
-        await pathInput.press("Enter");
-        await expect.poll(async () => (await gateway.getRequests("fs.listDir")).length).toBe(2);
-        expect((await gateway.getRequests("fs.listDir"))[1]?.params).toEqual({ path: "/tmp" });
-        await gateway.rejectDeferred("fs.listDir", {
-          code: "FORBIDDEN",
-          message: "Folder access was denied.",
-          details: {
-            code: "MISSING_SCOPE",
-            missingScope: "operator.admin",
-            requiredScopes: ["operator.admin"],
-          },
-        });
-        await pollLocatorText(
-          page.locator(".new-session-page__browser .new-session-page__error"),
-        ).toContain("You need admin access to browse outside agent workspaces.");
-        expect(await pathInput.inputValue()).toBe("/tmp");
-        expect(await gateway.getRequests("fs.listDir")).toHaveLength(2);
-      },
-    );
-  });
+  it.each(["before", "after"] as const)(
+    "explains when browsing outside the workspace requires admin scope (Enter %s debounce)",
+    async (timing) => {
+      await withFolder(
+        { featureMethods: [...chatMethods, "fs.listDir", "worktrees.branches"] },
+        async ({ page, gateway }) => {
+          await expect(gateway.waitForRequest("fs.listDir")).resolves.toMatchObject({
+            params: { path: workspace },
+          });
+          const pathInput = page.locator("input.new-session-page__browser-path");
+          await pollValue(pathInput).toBe(workspace);
+          await page
+            .locator(".new-session-page__browser")
+            .getByText("No subfolders yet.", { exact: true })
+            .waitFor();
+          await pauseVirtualClock(page);
+          await gateway.deferNext("fs.listDir", { path: "/tmp" });
+          await pathInput.fill("/tmp");
+          const expectedRequests = [{ path: workspace }];
+          if (timing === "after") {
+            // Typing /tmp lists its parent for completion after the 300 ms debounce.
+            await page.clock.runFor(400);
+            expectedRequests.push({ path: "/" });
+          }
+          await pathInput.press("Enter");
+          // Enter must cancel a pending completion, not let it issue a trailing read.
+          await page.clock.runFor(400);
+          expectedRequests.push({ path: "/tmp" });
+          await expect
+            .poll(async () => (await gateway.getRequests("fs.listDir")).map(({ params }) => params))
+            .toEqual(expectedRequests);
+          await gateway.rejectDeferred("fs.listDir", {
+            code: "FORBIDDEN",
+            message: "Folder access was denied.",
+            details: {
+              code: "MISSING_SCOPE",
+              missingScope: "operator.admin",
+              requiredScopes: ["operator.admin"],
+            },
+          });
+          await pollLocatorText(
+            page.locator(".new-session-page__browser .new-session-page__error"),
+          ).toContain("You need admin access to browse outside agent workspaces.");
+          expect(await pathInput.inputValue()).toBe("/tmp");
+          expect((await gateway.getRequests("fs.listDir")).map(({ params }) => params)).toEqual(
+            expectedRequests,
+          );
+        },
+      );
+    },
+  );
 
   it("keeps a canonical browser selection submittable for a symlinked workspace alias", async () => {
     const workspaceAlias = "/var/folders/openclaw/workspace-alias";

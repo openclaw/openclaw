@@ -164,7 +164,7 @@ it.each(["group", "direct"] as const)(
               messageId === 9 ? "operator.read" : "operator.write",
             ]);
             expect(operator?.scopes).not.toContain("operator.admin");
-            expect(() => operator?.assertCurrent()).not.toThrow();
+            expect(getRequesterProfile(context)?.operatorIsCurrent?.()).toBe(true);
             const command = await resolveCommandAuthorizationAsync({
               ctx: context,
               cfg: testConfig,
@@ -204,6 +204,7 @@ it.each(["group", "direct"] as const)(
                 senderId: context.SenderId,
               },
               isCurrentChannelOwner: () => false,
+              isCurrentPersonalRequester: getRequesterProfile(context)?.operatorIsCurrent,
               personalReminder,
               operator,
             });

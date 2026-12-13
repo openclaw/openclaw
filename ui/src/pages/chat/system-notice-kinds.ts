@@ -1,3 +1,4 @@
+import type { IconName } from "../../components/icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 
@@ -10,13 +11,13 @@ export type PendingInputStatus =
   | "cancelled";
 
 type SystemNoticeKind = {
-  labelKey: string;
+  // Plugin steering omits this: the plugin's own name is the label.
+  labelKey?: string;
+  icon?: IconName;
   // Explicit status copy, never the model-facing instruction. Other kinds retain
   // their detailed context or actionable update outcomes unchanged.
   summaryKey?: string;
-  // Collapse the variable body behind a disclosure. For bulky injected context
-  // (skill instructions, continuation summaries) the label stays visible while
-  // the payload opens on demand.
+  // Show the label and leave the variable body behind a disclosure.
   collapsedBody?: true;
   showTimestamp?: true;
   // Injected mid-run context does not begin a new operator turn; kinds that do
@@ -37,11 +38,6 @@ const systemNoticeKinds: Readonly<Record<string, SystemNoticeKind>> = {
   "restart-sentinel": {
     labelKey: "chat.systemNotice.gatewayRestarted.label",
   },
-  cli_harness_context: {
-    labelKey: "chat.systemNotice.cliHarnessContext.label",
-    collapsedBody: true,
-    startsTurn: false,
-  },
   claude_cli_task_notification: {
     labelKey: "chat.systemNotice.claudeCliTaskNotification.label",
     collapsedBody: true,
@@ -50,7 +46,7 @@ const systemNoticeKinds: Readonly<Record<string, SystemNoticeKind>> = {
 };
 
 const pluginSteeringNotice: SystemNoticeKind = {
-  labelKey: "chat.systemNotice.pluginSteering.label",
+  icon: "compass",
   collapsedBody: true,
   showTimestamp: true,
   startsTurn: false,

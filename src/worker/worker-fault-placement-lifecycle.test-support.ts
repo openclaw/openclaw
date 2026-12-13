@@ -20,6 +20,7 @@ export async function seedFaultAttachedEnvironment(
     sessionId: string;
     credential: string;
     sshEndpoint: NonNullable<WorkerEnvironmentRecord["sshEndpoint"]>;
+    nodeDeviceId?: string;
     handshake: NonNullable<WorkerEnvironmentRecord["bootstrapReceipt"]>;
     rpcSetVersion: number;
   },
@@ -40,10 +41,14 @@ export async function seedFaultAttachedEnvironment(
   });
   const transitions = [
     { to: "provisioning", patch: {} },
-    { to: "bootstrapping", patch: { leaseId: "lease-fault", sshEndpoint } },
+    {
+      to: "bootstrapping",
+      patch: { leaseId: "lease-fault", sshEndpoint },
+    },
     {
       to: "ready",
       patch: {
+        ...(params.nodeDeviceId ? { nodeDeviceId: params.nodeDeviceId, sshEndpoint: null } : {}),
         bootstrapReceipt: handshake,
         credential: makeCredential(`${credential}-ready`, null),
       },

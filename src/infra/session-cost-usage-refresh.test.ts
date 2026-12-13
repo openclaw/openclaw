@@ -182,6 +182,51 @@ function makeRefreshFixture(agentId: string, files: [string, string]) {
   };
 }
 
+it("backs off a refresh that exhausted its worker without delaying a different session", async () => {
+  await withRefreshFixture(async ({ files: [first, second], refresh, request }) => {
+    refresh.mockRejectedValueOnce(
+      Object.assign(new Error("Worker terminated due to reaching memory limit"), {
+        code: "ERR_WORKER_OUT_OF_MEMORY",
+      }),
+    );
+    refresh.mockResolvedValue("refreshed");
+    request({ sessionFiles: [first] });
+    await tick(0, 1);
+
+    request({ sessionFiles: [first] });
+    request();
+    await tick(60_000, 1);
+    request({ sessionFiles: [second] });
+    await tick(0, 2);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([second]);
+
+    await tick(4 * 60_000, 2);
+    request({ sessionFiles: [first] });
+    await tick(0, 3);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([first]);
+  });
+});
+
+it("keeps targeted refreshes paused after a full refresh exhausts its worker", async () => {
+  await withRefreshFixture(async ({ files: [first], refresh, request }) => {
+    refresh.mockRejectedValueOnce(
+      Object.assign(new Error("Worker terminated due to reaching memory limit"), {
+        code: "ERR_WORKER_OUT_OF_MEMORY",
+      }),
+    );
+    refresh.mockResolvedValue("refreshed");
+    request();
+    await tick(0, 1);
+    request({ sessionFiles: [first] });
+    await tick(60_000, 1);
+
+    await tick(4 * 60_000, 1);
+    request({ sessionFiles: [first] });
+    await tick(0, 2);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([first]);
+  });
+});
+
 async function withRefreshFixture(
   run: (fixture: ReturnType<typeof makeRefreshFixture>) => Promise<void>,
   { fileCount = 2, fakeTimers = true, firstRecord = userLine } = {},
@@ -438,8 +483,8 @@ it.for([false, true])(
   },
 );
 
-test.for(["completes", "slow", "cancelled", "rollback"] as const)(
-  "bounds publication waiting when the request is %s without adopting background work",
+test.for(["completes", "slow", "cancelled", "rollback", "publisher closes"] as const)(
+  "keeps reader and publisher lifetimes separate during a bounded wait (%s)",
   async (phase, { usage: { agentId, files, refresh, hold, dirty, read, newScope } }) => {
     const refreshOwner = newScope();
     const requestOwner = newScope();
@@ -464,7 +509,10 @@ test.for(["completes", "slow", "cancelled", "rollback"] as const)(
       await vi.advanceTimersByTimeAsync(10_000);
       await vi.waitFor(() => expect(settled).toHaveBeenCalled(), { timeout: 1_000 });
     }
-    if (phase === "completes") {
+    if (phase === "publisher closes") {
+      refreshOwner.beginClose();
+      release.resolve("refreshed");
+    } else if (phase === "completes") {
       release.resolve("refreshed");
     } else if (phase === "cancelled") {
       requestOwner.beginClose(reason);
@@ -483,7 +531,7 @@ test.for(["completes", "slow", "cancelled", "rollback"] as const)(
             : { summaries: [null], cacheStatus: { status: "stale" } },
       });
     }
-    if (phase !== "completes") {
+    if (phase !== "completes" && phase !== "publisher closes") {
       expect(refreshOwner.hasPendingWork).toBe(true);
       expect(refreshOwner.signal.aborted).toBe(false);
     }
@@ -492,6 +540,7 @@ test.for(["completes", "slow", "cancelled", "rollback"] as const)(
 );
 
 test("returns the committed overview while its refresh is still pending", async ({
+  signal,
   usage: { agentId, files, refresh, hold, request, newScope },
 }) => {
   const refreshOwner = newScope();
@@ -499,7 +548,6 @@ test("returns the committed overview while its refresh is still pending", async 
   refresh.mockReturnValue(release.promise);
   request({ sessionFiles: [files[0]] }, refreshOwner);
   await tick(0, 1);
-  const settled = vi.fn();
   const reading = newScope().track(() =>
     loadOverview({
       config,
@@ -509,10 +557,7 @@ test("returns the committed overview while its refresh is still pending", async 
       endMs: Date.UTC(2026, 8, 19) - 1,
     }),
   );
-  void reading.then(settled, settled);
-  // A report must return its explicit partial state without waiting for a transcript scan.
-  await vi.waitFor(() => expect(settled).toHaveBeenCalled(), { timeout: 1_000 });
-  expect(await reading).toMatchObject({
+  expect(await withinTest(reading, signal)).toMatchObject({
     computing: [true],
     summarizing: 1,
     cacheStatus: { status: "refreshing", pendingFiles: 1 },
@@ -619,11 +664,12 @@ test.for(["refreshed", "busy"] as const)(
 test.for([
   { failure: "abort", closing: true, level: "silent" },
   { failure: "abort", closing: false, level: "warn" },
+  { failure: "memory", closing: true, level: "warn" },
   { failure: "write", closing: true, level: "warn" },
   { failure: "cleanup", closing: true, level: "warn" },
 ] as const)(
   "settles $failure with $level logging when closing=$closing",
-  async ({ failure, closing, level }, { usage: { scope, refresh, hold, request } }) => {
+  async ({ failure, closing, level }, { usage: { scope, refresh, hold, request, read } }) => {
     const release = hold("refreshed");
     refresh.mockReturnValue(release.promise);
     const previousLogging = {
@@ -641,19 +687,25 @@ test.for([
     try {
       request();
       await tick(0, 1);
+      const reader = closing ? read().catch((cause: unknown) => cause) : undefined;
       if (closing) {
         scope.beginClose();
       }
       const aborted = new DOMException("This operation was aborted", "AbortError");
       const writeFailure = new Error("usage checkpoint write failed");
-      release.reject(
-        failure === "abort"
-          ? aborted
-          : failure === "write"
-            ? writeFailure
-            : new AggregateError([aborted, writeFailure], aborted.message),
-      );
+      const error = {
+        abort: aborted,
+        memory: Object.assign(new Error("worker exhausted"), { code: "ERR_WORKER_OUT_OF_MEMORY" }),
+        write: writeFailure,
+        cleanup: new AggregateError([aborted, writeFailure], aborted.message),
+      }[failure];
+      release.reject(error);
       await scope.runWhenIdle(() => {});
+      if (reader && (failure === "abort" || failure === "memory")) {
+        expect(await reader).toMatchObject({ summaries: [null] });
+      } else if (reader) {
+        expect(await reader).toBe(error);
+      }
       if (level === "silent") {
         expect(write).not.toHaveBeenCalled();
       } else {

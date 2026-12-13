@@ -5,30 +5,31 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { readRuntimePromptMediaFacts } from "../../media/media-facts.js";
+import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import {
-  annotateInterSessionPromptText,
-  buildInterSessionPromptContext,
-} from "../../sessions/input-provenance.js";
-import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+  createUserTurnTranscriptRecorder,
+  type UserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   sanitizeSessionHistory,
   validateReplayTurns,
 } from "../embedded-agent-runner/replay-history.js";
-import { normalizeMessagesForLlmBoundary } from "../embedded-agent-runner/run/attempt-llm-boundary.js";
+import {
+  installModelPromptProjection,
+  normalizeMessagesForLlmBoundary,
+} from "../embedded-agent-runner/run/attempt-llm-boundary.js";
 import { installAttemptPermissionPrompt } from "../embedded-agent-runner/run/attempt-permission-prompt.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
 import { createUserTranscriptContextRegistry } from "../embedded-agent-runner/run/attempt-user-transcript-context-registry.js";
-import {
-  buildSystemUpdateMessage,
-  setSteeringRuntimeContextRetention,
-} from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { buildSystemUpdateMessage } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
-  projectRuntimeContextFragments,
 } from "../internal-runtime-context.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import {
@@ -42,6 +43,7 @@ import {
 } from "./agent-session-loop-correctness.test-support.js";
 import { createResourceLoader } from "./agent-session-loop-resource-loader.test-support.js";
 import { agentSessionQueuePromptContext } from "./agent-session-prompting.js";
+import { SessionManager } from "./session-manager.js";
 
 registerAgentSessionLoopTestLifecycle();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -63,20 +65,25 @@ function installBoundary(session: Session, options: () => BoundaryOptions) {
 
 function installTranscriptBoundary(session: Session, options: BoundaryOptions) {
   const registry = createUserTranscriptContextRegistry();
+  let recorder: UserTurnTranscriptRecorder | undefined;
   guardSessionManager(session.sessionManager, {
+    onUserMessagePreparingForPersistence: (_runtime, current) => {
+      recorder = current;
+    },
     onUserMessagePersisted: (persisted, runtime) => {
       if (runtime) {
-        registry.record(runtime, persisted);
+        registry.record(runtime, persisted, recorder);
       }
     },
   });
   installBoundary(session, () => ({ ...options, userTranscriptContexts: registry.list() }));
+  return registry;
 }
 
-function installPermissionPrompt(session: Session, api: Model["api"] = "anthropic-messages") {
+function installPermissionPrompt(session: Session) {
   installAttemptPermissionPrompt({
     activeSession: session,
-    attempt: { model: { api } },
+    attempt: {},
     runAbortSignal: new AbortController().signal,
     setActiveSessionSystemPrompt: (systemPrompt) => {
       session.setBaseSystemPrompt(systemPrompt);
@@ -173,7 +180,7 @@ async function withHeldPrompt(
   }
 }
 
-it("orders operator context and renews runtime facts after a later extension message", async () => {
+it("preserves operator context and runtime facts after a later extension message", async () => {
   const requests = captureResponses();
   const extensionMessage = extension("Hook context");
   const { session, sessionManager } = await createTestSession({
@@ -192,7 +199,7 @@ it("orders operator context and renews runtime facts after a later extension mes
       );
     }
   });
-  installBoundary(session, () => ({ inHistorySystemUpdates: true }));
+  installBoundary(session, () => ({}));
   queueUpdate(session, "Rules changed");
   await session.sendCustomMessage(
     { ...extensionMessage, content: "Queued context" },
@@ -207,15 +214,14 @@ it("orders operator context and renews runtime facts after a later extension mes
     { role: "user", content: [textBlock("Queued context")] },
     { role: "user", content: [textBlock("Hook context")] },
     { role: "user", content: "Rules changed", operatorMessage: { turnScoped: false } },
-    { role: "user", content: "Current facts", operatorMessage: { turnScoped: true } },
+    { role: "user", content: expect.stringContaining("Current facts"), runtimeContext: {} },
   ]);
   expect(requests).toHaveLength(2);
   expect(requests[1]?.messages.slice(0, requests[0]!.messages.length)).toEqual(
     requests[0]?.messages,
   );
-  expect(requests[1]?.messages.slice(-2)).toMatchObject([
+  expect(requests[1]?.messages.slice(-1)).toMatchObject([
     { role: "user", content: [textBlock("Later extension context")] },
-    { role: "user", content: "Current facts", operatorMessage: { turnScoped: true } },
   ]);
   expect(sessionManager.buildSessionContext().messages.slice(1, 5)).toMatchObject([
     { customType: "extension.context", content: "Queued context" },
@@ -226,7 +232,7 @@ it("orders operator context and renews runtime facts after a later extension mes
 });
 
 it.each([false, true])(
-  "renews runtime facts after tool results without crossing a new user: %s",
+  "preserves runtime facts through tool results and steering: %s",
   async (newUser) => {
     const requests = captureResponses(1);
     const { session } = await createTestSession({
@@ -246,7 +252,7 @@ it.each([false, true])(
         }),
       ],
     });
-    installBoundary(session, () => ({ inHistorySystemUpdates: true }));
+    installBoundary(session, () => ({}));
     session.agent.steeringMode = "all";
     session.agent.prepareNextTurn = () => {
       if (session.messages.at(-1)?.role !== "toolResult") {
@@ -271,9 +277,6 @@ it.each([false, true])(
       { role: "user", content: [textBlock("First extension context")] },
       { role: "user", content: [textBlock("Second extension context")] },
       { role: "user", content: "Permissions changed", operatorMessage: { turnScoped: false } },
-      ...(newUser
-        ? []
-        : [{ role: "user", content: "Initial facts", operatorMessage: { turnScoped: true } }]),
     ]);
     expect(session.messages.at(-1)).toMatchObject({
       role: "assistant",
@@ -284,50 +287,10 @@ it.each([false, true])(
       session.messages.filter(
         (message) => message.role === "custom" && message.content === "Initial facts",
       ),
-    ).toHaveLength(newUser ? 1 : 2);
+    ).toHaveLength(1);
   },
 );
 
-it("keeps one Responses runtime-context carrier visible across three tool rounds", async () => {
-  const requests = captureResponses(3, (round) => `refresh-${round}`);
-  const { session } = await createTestSession({
-    customTools: [refreshTool("Refresh current facts")],
-  });
-  installBoundary(session, () => ({ inHistorySystemUpdates: true }));
-  installPermissionPrompt(session, "openai-responses");
-  const carrierText = projectRuntimeContextFragments(
-    buildInterSessionPromptContext({
-      kind: "inter_session",
-      sourceSessionKey: "agent:main:dashboard:parent",
-      sourceChannel: "webchat",
-      sourceTool: "sessions_send",
-    }).fragments,
-  );
-  queueUpdate(session, carrierText, true);
-
-  await session.prompt("Refresh the facts three times.");
-
-  expect(requests).toHaveLength(4);
-  expect(
-    requests.map(
-      (request) =>
-        request.messages.filter(
-          (message) =>
-            message.role === "user" &&
-            message.operatorMessage?.turnScoped === true &&
-            message.content === carrierText,
-        ).length,
-    ),
-  ).toEqual([1, 1, 1, 1]);
-  expect(
-    session.messages.filter(
-      (message) =>
-        message.role === "custom" &&
-        message.customType === "openclaw.system-update" &&
-        message.content === carrierText,
-    ),
-  ).toHaveLength(1);
-});
 it("keeps every context when all steering messages drain together", async () => {
   const held = holdInitialRequest("Steering received");
   const { session } = await createTestSession();
@@ -360,8 +323,7 @@ it("persists retained steering context through session reopen", async () => {
     { type: "thinking", thinking: "signed thought", thinkingSignature: "signature" },
   ]);
   const { session, sessionManager } = await createTestSession({ model: claudeModel });
-  setSteeringRuntimeContextRetention(session, true);
-  const retainedBoundary = () => ({ appendOnlyRuntimeContext: true, sessionVersion: 4 });
+  const retainedBoundary = () => ({ sessionVersion: 4 });
   installBoundary(session, retainedBoundary);
   await withHeldPrompt(session, held, async (queue) => {
     const contextText = "Replied message (untrusted, for context): keep violet";
@@ -399,12 +361,9 @@ it.each(["sessions_send", "subagent_settle"] as const)(
     const held = holdInitialRequest("Completion received");
     const { session, sessionManager } = await createTestSession();
     const boundaryOptions = {
-      appendOnlyRuntimeContext: true,
-      inHistorySystemUpdates: true,
       sessionVersion: 4,
       timezone: "UTC",
     };
-    setSteeringRuntimeContextRetention(session, true);
     installTranscriptBoundary(session, boundaryOptions);
     await withHeldPrompt(session, held, async (queue) => {
       await queue(delivered, {
@@ -458,6 +417,62 @@ it.each(["sessions_send", "subagent_settle"] as const)(
     expect(JSON.stringify(before)).toContain(`sourceTool=${sourceTool}`);
   },
 );
+
+it("replays a steered document attachment with the bytes the model first saw", async () => {
+  await withOpenClawTestState({ label: "steered-document-projection" }, async (state) => {
+    const target = {
+      agentId: "main",
+      sessionId: "steered-document",
+      sessionKey: "agent:main:steered-document",
+      storePath: join(state.agentDir("main"), "openclaw-agent.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    // The model gets expanded attachment context; the display row keeps the user's own text.
+    const shown = "Summarize the attached notes.";
+    const steered = `[media attached: notes.txt (text/plain)]\n\n${shown}\n\n<file name="notes.txt">steered document body</file>`;
+    const held = holdInitialRequest("Summary sent");
+    const { session } = await createTestSession({
+      sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
+    });
+    const boundaryOptions = { sessionVersion: 4, timezone: "UTC" };
+    const contexts = installTranscriptBoundary(session, boundaryOptions);
+    installModelPromptProjection({
+      session,
+      transcriptPrompt: "",
+      shouldCapturePrompt: () => true,
+      getUserTranscriptContexts: () => contexts.list(),
+    });
+    await withHeldPrompt(session, held, async (queue) => {
+      await queue(steered, {
+        waitForTranscriptCommit: true,
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          input: {
+            text: shown,
+            idempotencyKey: "steer-document:user",
+            timestamp: 1_700_000_000_000,
+          },
+          target: { ...target, sessionEntry: { sessionId: target.sessionId, updatedAt: 1 } },
+        }),
+      });
+    });
+    expect(session.getLastAssistantText()).toBe("Summary sent");
+    expect(held.requests).toHaveLength(2);
+    const first = held.requests[1]!;
+    session.dispose();
+
+    const replayRequests = captureResponses();
+    const { session: reopened } = await createTestSession({
+      sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
+    });
+    installBoundary(reopened, () => boundaryOptions);
+    await reopened.prompt("Continue.");
+    expect(replayRequests).toHaveLength(1);
+    const firstMessages = JSON.stringify(first.messages);
+    expect(firstMessages).toContain("steered document body");
+    const replayed = JSON.stringify(replayRequests[0]!.messages);
+    expect(replayed.slice(0, firstMessages.length - 1)).toBe(firstMessages.slice(0, -1));
+  });
+});
 
 it.each(
   [3, 4].flatMap((sessionVersion) =>
@@ -530,7 +545,7 @@ it.each(
 
     expect(requests).toHaveLength(3);
     for (const [index, request] of requests.slice(1).entries()) {
-      const runtimeContext = request.messages.find(
+      const runtimeContext = request.messages.findLast(
         (message) => message.role === "user" && message.runtimeContext !== undefined,
       );
       const activeUser = request.messages.findLast(

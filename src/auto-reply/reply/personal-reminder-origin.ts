@@ -1,4 +1,7 @@
-import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import {
+  assertAdmittedRunOperatorAuthority,
+  type AdmittedRunOperatorAuthority,
+} from "../../agents/admitted-run-context.js";
 import { createCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
 import type { PersonalReminderOrigin } from "../../gateway/cron-creator-authority-grant.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
@@ -58,6 +61,7 @@ export function createChannelReminderAuthorityFactory(params: {
   accountId?: string;
   cronOwner: { channel?: string; accountId?: string; senderId?: string };
   isCurrentChannelOwner: () => boolean;
+  isCurrentPersonalRequester?: () => boolean;
   personalReminder?: PersonalReminderOrigin;
   operator?: AdmittedRunOperatorAuthority;
 }) {
@@ -76,9 +80,14 @@ export function createChannelReminderAuthorityFactory(params: {
       : undefined;
   const isCurrentPersonalRequester = () => {
     try {
-      operator?.assertCurrent();
-      return Boolean(
-        operator && personalReminder && operatorScopeSatisfied("operator.cron", operator.scopes),
+      if (!operator || !personalReminder || !params.isCurrentPersonalRequester) {
+        return false;
+      }
+      assertAdmittedRunOperatorAuthority(operator);
+      return (
+        !operator.signal?.aborted &&
+        operatorScopeSatisfied("operator.cron", operator.scopes) &&
+        params.isCurrentPersonalRequester()
       );
     } catch {
       return false;
@@ -88,11 +97,10 @@ export function createChannelReminderAuthorityFactory(params: {
     createCronCreatorAuthorityCapability(
       runId,
       { kind: "external", channel: messageProvider },
-      personalReminder ? undefined : { source: "channel-owner", isCurrent: isCurrentOwner },
-      personalReminder ? isCurrentPersonalRequester : undefined,
+      personalReminder ? undefined : { source: "channel-owner" },
+      personalReminder ? isCurrentPersonalRequester : isCurrentOwner,
       channelRequester,
-      personalReminder ? undefined : { isCurrent: isCurrentOwner, ...params.cronOwner },
       personalReminder ? true : undefined,
-      personalReminder,
+      personalReminder ? { personalReminder } : undefined,
     );
 }

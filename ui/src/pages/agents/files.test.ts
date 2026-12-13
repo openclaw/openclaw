@@ -1,15 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { startConnect } from "../../api/gateway-handshake.test-support.ts";
+import { MockWebSocket } from "../../api/gateway-socket.test-support.ts";
+import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   AgentsFilesGetResult,
   AgentsFilesListResult,
   AgentsFilesSetResult,
 } from "../../api/types.ts";
+import { showToast } from "../../lib/toast.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { agentFileValues, setAgentFileValues } from "./agent-file-state.test-helpers.ts";
 import { createAgentFilePanel } from "./files.ts";
+
+vi.mock(import("../../lib/toast.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  showToast: vi.fn(() => true),
+}));
 
 type FilesState = Parameters<typeof createAgentFilePanel>[0];
 
@@ -95,6 +104,70 @@ const setCall = (
 ];
 
 describe("agent file requests", () => {
+  it("toasts only a correlated start refusal for a still-editable ordinary Save", async () => {
+    const name = "AGENTS.md";
+    const message = "The server could not start the request within 30 seconds. Please try again.";
+    const error = {
+      code: "UNAVAILABLE",
+      message,
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+    };
+    vi.mocked(showToast).mockClear();
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const transport = new GatewayBrowserClient({ url: "ws://127.0.0.1:18789" });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult("original", loadedHash))
+      .mockImplementationOnce((method, params) => transport.request(method, params))
+      .mockRejectedValueOnce(new GatewayRequestError(error))
+      .mockImplementationOnce((method, params) => transport.request(method, params));
+    const { state, actions, editor } = createFixture(request);
+    try {
+      const { ws, connectFrame } = await startConnect(transport);
+      ws.emitMessage({
+        type: "res",
+        id: connectFrame.id,
+        ok: true,
+        payload: gatewayHelloForMethods(["agents.files.set"]),
+      });
+      await vi.waitFor(() => expect(transport.connected).toBe(true));
+      const rejectOnWire = () => {
+        const frame = JSON.parse(ws.sent.at(-1) ?? "null") as { id: string; method: string };
+        expect(frame.method).toBe("agents.files.set");
+        ws.emitMessage({ type: "res", id: frame.id, ok: false, error });
+      };
+      await actions.onSelectFile(name);
+      actions.onFileDraftChange(name, operatorDraft);
+      const save = actions.onFileSave(name);
+      expect(state.agentFileSaving).toBe(true);
+      rejectOnWire();
+      expect(await save).toBe(false);
+      expect(showToast).toHaveBeenCalledExactlyOnceWith({ severity: "error", message });
+      expect(await state.agentFileOutcome).toEqual({ result: false });
+      expect(state.agentFileSaving).toBe(false);
+      expect(editor()).toMatchObject({ draft: operatorDraft, version: { hash: loadedHash } });
+      expect(request).toHaveBeenCalledTimes(2);
+
+      expect(await actions.onFileSave(name)).toBe(false);
+      expect(await state.agentFileOutcome).toEqual({ error: message });
+
+      const saveBeforeReset = actions.onFileSave(name);
+      actions.onFileReset(name);
+      rejectOnWire();
+      expect(await saveBeforeReset).toBe(false);
+      expect(await state.agentFileOutcome).toEqual({ error: message });
+      expect(editor()?.draft).toBe("original");
+      expect(showToast).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls.slice(1)).toEqual(
+        Array.from({ length: 3 }, () => setCall(operatorDraft)),
+      );
+    } finally {
+      transport.stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["pending", "failed"] as const)(
     "does not replace an unread file while its initial read is %s, then accepts a loaded empty file",
     async (phase) => {

@@ -325,23 +325,6 @@ describe("release:stable CLI", () => {
     },
   );
 
-  it.each(["stableSoakWaiver", "laneWaiver"])("preserves rejected %s state", (field) => {
-    const state = phaseState("validate");
-    const release = fixture(state);
-    const invalid = JSON.stringify({
-      ...state,
-      capabilities: legacyCapabilities(true),
-      validate: { ...state.validate, continues: 2, [field]: "retained legacy value" },
-    });
-    writeFileSync(release.stateFile, invalid);
-    const result = release.run([]);
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain("Invalid state file");
-    expect(result.stderr).toContain("Move the file aside before retrying.");
-    expect(result.stderr).toContain(`pnpm release:stable ${RELEASE}`);
-    expect(readFileSync(release.stateFile, "utf8")).toBe(invalid);
-  });
-
   it("refuses a live process lock before touching state and replaces a stale lock", () => {
     const release = fixture(phaseState("cut"));
     const before = readFileSync(release.stateFile, "utf8");
@@ -411,6 +394,26 @@ describe("release:stable CLI", () => {
     ]);
   });
 
+  it("does not sign an untagged candidate when its final notes audit is stale", () => {
+    const release = publishing(publishState());
+    const result = release.run([
+      step("pnpm", ["release:candidate", "--", "--tag", `v${RELEASE}`]),
+      step("git", ["ls-remote", "--tags", "origin", `v${RELEASE}`, `v${RELEASE}^{}`]),
+      step(
+        "node",
+        ["scripts/check-release-notes-range.mts", `v${RELEASE}`, CUT_SHA, REPOSITORY],
+        "",
+        {
+          exit: 1,
+          stderr: "A late product change needs a decision.",
+        },
+      ),
+    ]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("A late product change needs a decision.");
+    expect(result.calls.some((call) => call.args[0] === "tag")).toBe(false);
+  });
+
   it.each([false, true])("requires a signed local final tag (resigned=%s)", (resigned) => {
     const state = publishState();
     state.operator.publicationApproved = null;
@@ -418,6 +421,7 @@ describe("release:stable CLI", () => {
     const result = release.run([
       step("pnpm", ["release:candidate", "--", "--tag", `v${RELEASE}`]),
       step("git", ["ls-remote", "--tags", "origin", `v${RELEASE}`, `v${RELEASE}^{}`]),
+      step("node", ["scripts/check-release-notes-range.mts", `v${RELEASE}`, CUT_SHA, REPOSITORY]),
       step("git", ["tag", "-s", `v${RELEASE}`, CUT_SHA, "-m", `OpenClaw ${RELEASE}`], "", {
         exit: 1,
       }),
@@ -530,7 +534,6 @@ describe("release:stable CLI", () => {
     const dispatches = resumed.calls.filter((call) => call.args[0] === "workflow");
     expect(dispatches).toHaveLength(1);
     const helper = resumed.calls.find((call) => call.bin === "pnpm");
-    expect(helper?.args).not.toContain("--stable-soak-waiver");
     expect(helper?.args).toContain("--skip-dispatch");
     expect(resumed.calls.filter((call) => call.args.includes("POST"))).toEqual([
       { bin: "gh", args: gateApproval(301, 71).match },

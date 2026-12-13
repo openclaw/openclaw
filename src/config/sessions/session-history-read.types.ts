@@ -99,7 +99,7 @@ export type PreparedSessionTranscriptHydration =
       snapshot: SessionTranscriptBoundedActiveContext;
       transcript?: SessionTranscriptAnchorFacts;
       /** Byte and sequence facts for the actor's bounded context residency. */
-      residentRows?: Array<{ rawSeq: number; serializedBytes: number }>;
+      residentRows?: readonly Readonly<{ rawSeq: number; serializedBytes: number }>[];
       /** Compaction reads its session facts in the same snapshot as its bounded view. */
       compaction?: SessionCompactionPreparation;
     };
@@ -110,6 +110,7 @@ export type SessionPendingInputReceipt =
 
 export type SessionTranscriptEventMatch =
   | { kind: "latest" }
+  | { kind: "custom-entry"; customType: string }
   | { kind: "canvas-widget"; docId: string }
   | { kind: "visible-final"; runId: string }
   | {

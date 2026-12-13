@@ -144,7 +144,7 @@ function fakeAnimationFrames() {
 
 function mobilePanelHost(region: Region) {
   const { pane } = createMountedPanes([]);
-  getPaneTestRuntime(pane).mergedChrome = true;
+  getPaneTestRuntime(pane).viewport = { mergedChrome: true };
   const host = () => pane.render().layout!.region.mobileHost!;
   host().navigate({ area: "panels" });
   Object.assign(region, { mobileHost: host(), presentation: "mobile" });
@@ -206,6 +206,7 @@ describe("chat sidebar region", () => {
       update(region, { conversationTab: { label: name, avatar: { id, textAvatar } } });
     await rename("Research assistant", "research-assistant", "🦉");
     expect(label()).toBe("Research assistant");
+    expect(query(region, tab)?.title).toBe("Research assistant");
     const avatar = () =>
       query(region, `${tab} .identity-avatar__text`)?.getAttribute("data-avatar");
     expect(avatar()).toBe("🦉");
@@ -216,7 +217,7 @@ describe("chat sidebar region", () => {
 
     await rename("", "research-assistant", "🦉");
     expect(label()).toBe("Chat");
-    expect(query(region, tab)?.querySelector("openclaw-tooltip")?.content).toBe("Chat");
+    expect(query(region, tab)?.title).toBe("Chat");
 
     await rename("Planning assistant", "planning-assistant", "🦊");
     expect(label()).toBe("Planning assistant");
@@ -449,6 +450,7 @@ describe("chat sidebar region", () => {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
       },
       selections: new Map(),
     };

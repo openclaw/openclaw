@@ -423,7 +423,7 @@ describe("searchVector sqlite-vec KNN", () => {
   });
 
   it("picks up rows inserted during the inter-batch event-loop yield (rowid cursor)", async () => {
-    // Regression #81172: a synchronous scan cannot observe these scheduled inserts.
+    // A synchronous scan cannot observe these scheduled inserts.
     using db = createFallbackDb();
     // 257 baseline rows: first batch sees 256 (score 0 vs. query), second
     // batch would have seen just 1 until our setImmediate insert lands.

@@ -2,7 +2,7 @@ import type { ImageLightboxItem } from "../../../components/image-lightbox.types
 import type { SessionLinkTarget } from "../../../components/markdown-session-links.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import type { SolidBridgeElement } from "../../../lib/solid-bridge.ts";
-import type { createSessionWorkspaceProps } from "./chat-session-workspace.ts";
+import type { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import type {
   MobileFileBack,
   ImageSidebarContent,
@@ -15,6 +15,7 @@ import type {
   FileReaderDraftState,
   WorkspaceFileLinkTarget,
 } from "./chat-sidebar-content-types.ts";
+import type { SidebarPanelHostRegistration } from "./chat-sidebar-panel-host.ts";
 
 type SessionWorkspaceView = ReturnType<typeof createSessionWorkspaceProps>;
 type SessionWorkspaceOptionalKey =
@@ -55,6 +56,7 @@ export type FileReaderWorkspace = {
 };
 
 export type ChatDetailPanelProps = {
+  registerPanelHost?: SidebarPanelHostRegistration;
   attachmentChat?: import("./chat-composer-types.ts").ChatComposerProps;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
   panelPresentation?: "desktop" | "mobile";

@@ -1,3 +1,4 @@
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../types.js";
 import type { QueueSettings } from "./queue/types.js";
 
@@ -5,6 +6,21 @@ export const REPLY_RUN_STILL_SHUTTING_DOWN_TEXT =
   "⚠️ Previous run is still shutting down. Please try again in a moment.";
 const REPLY_RUN_WRITER_FENCE_BLOCKED_TEXT =
   "⚠️ Previous run could not be safely retired because its writer is still active. Start a separate session or restart the Gateway before retrying this session.";
+
+export function prepareQueuedOriginDelivery(opts: GetReplyOptions | undefined) {
+  return {
+    deliveryCorrelations: opts?.queuedDeliveryCorrelations,
+    prepareQueuedOriginReply: opts?.prepareQueuedOriginReply,
+    queuedOriginReply: opts?.queuedOriginReply,
+    ...(opts && "onQueuedFollowupReplyBatch" in opts
+      ? {
+          queuedFollowupReplyDisposition: opts.onQueuedFollowupReplyBatch
+            ? { kind: "deliver" as const, deliver: opts.onQueuedFollowupReplyBatch }
+            : { kind: "drop" as const, reason: "source-unavailable" as const },
+        }
+      : {}),
+  };
+}
 
 /** Waits for admitted active work and returns guidance if it still has not settled. */
 export async function waitForPreparedReplyQueue(params: {

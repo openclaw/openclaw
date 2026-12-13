@@ -28,6 +28,28 @@ const ARGUMENT_PRESERVING_COMMAND_KEYS = new Set([
 const TARGETED_COMMAND_BODY_RE =
   /^\/([^\s@]+)@([A-Za-z0-9_]+)(?=$|\s|[.!?！？…,，。;；:：'"’”)\]}])([\s\S]*)$/u;
 
+/** Source offsets of a transport command target removed by the canonical normalizer. */
+export function resolveCommandTargetRange(
+  raw: string,
+  options?: CommandNormalizeOptions,
+): { start: number; end: number } | undefined {
+  const start = raw.length - raw.trimStart().length;
+  const match = TARGETED_COMMAND_BODY_RE.exec(raw.slice(start));
+  const target = match?.[2]?.toLowerCase();
+  const username = normalizeOptionalLowercaseString(options?.botUsername);
+  if (
+    !match ||
+    !(
+      (username !== undefined && target === username) ||
+      (username === undefined && options?.targetedCommandMode === "pre-identity")
+    )
+  ) {
+    return undefined;
+  }
+  const at = start + 1 + match[1]!.length;
+  return { start: at, end: at + 1 + match[2]!.length };
+}
+
 function appendMultilineTail(head: string, tail: string | undefined, spec?: TextAliasSpec): string {
   if (!tail) {
     return head;
@@ -94,17 +116,10 @@ export function normalizeCommandBody(raw: string, options?: CommandNormalizeOpti
     },
   );
 
-  const normalizedBotUsername = normalizeOptionalLowercaseString(options?.botUsername);
-  const mentionMatch = normalized.match(TARGETED_COMMAND_BODY_RE);
-  const targetBotUsername = mentionMatch?.[2]?.toLowerCase();
-  const targetMatchesBot =
-    normalizedBotUsername !== undefined && targetBotUsername === normalizedBotUsername;
-  const resolveBeforeIdentity =
-    normalizedBotUsername === undefined && options?.targetedCommandMode === "pre-identity";
-  const commandBody =
-    mentionMatch && (targetMatchesBot || resolveBeforeIdentity)
-      ? `/${mentionMatch[1]}${mentionMatch[3] ?? ""}`
-      : normalized;
+  const targetRange = resolveCommandTargetRange(normalized, options);
+  const commandBody = targetRange
+    ? normalized.slice(0, targetRange.start) + normalized.slice(targetRange.end)
+    : normalized;
 
   const lowered = normalizeLowercaseStringOrEmpty(commandBody);
   const textAliasMap = getTextAliases();
@@ -133,6 +148,25 @@ export function normalizeCommandBody(raw: string, options?: CommandNormalizeOpti
       ? `${tokenSpec.canonical} ${normalizedRest}`
       : tokenSpec.canonical;
   return appendMultilineTail(normalizedHead, multilineTail, tokenSpec);
+}
+
+export function matchesNormalizedTextAlias(
+  normalizedBody: string,
+  commands: ReadonlyArray<{ textAliases?: readonly string[]; acceptsArgs?: boolean }>,
+): boolean {
+  const lowered = normalizeLowercaseStringOrEmpty(normalizedBody);
+  return commands.some((command) =>
+    command.textAliases?.some((alias) => {
+      const normalized = normalizeOptionalLowercaseString(alias);
+      return Boolean(
+        normalized &&
+        (lowered === normalized ||
+          (command.acceptsArgs &&
+            lowered.startsWith(normalized) &&
+            /\s/.test(normalizedBody.charAt(normalized.length)))),
+      );
+    }),
+  );
 }
 
 /** Resolves a raw text command to the matching normalized alias when known. */

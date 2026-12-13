@@ -65,7 +65,7 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const nativeRoot = process.env.CLAUDE_CONFIG_DIR;
 const nativeLogin = existsSync(join(nativeRoot, ".credentials.json"));
 if (process.argv.includes("--version")) {
-  process.stdout.write("2.1.226 (Claude Code fixture)\n");
+  process.stdout.write("2.1.299 (Claude Code)\n");
   process.exit(0);
 }
 if (process.argv.includes("auth")) {

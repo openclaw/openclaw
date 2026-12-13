@@ -11,6 +11,7 @@ import {
   isDeeplyFrozenPlainData,
 } from "../shared/immutable-data.js";
 import { resolveConfiguredAgentId, resolveAmbientOwnerAgentId } from "./agent-scope-config.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { ModelManifestNormalizationContext, ModelRef } from "./model-ref-shared.js";
 import { normalizeProviderId } from "./model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
@@ -47,21 +48,30 @@ export function restoreOperatorModelPolicySnapshot(
   const captured = freezeJsonSnapshot(structuredClone(snapshot));
   const allowed = prepare(captured.allowed);
   const denied = prepare(captured.denied);
-  return recordPreparedPolicy(captured, (ref) => matches(allowed, ref) && !matches(denied, ref));
+  // The snapshot does not record a missing allow list, so a restored ceiling admits only its
+  // recorded set: recovered work uses configured defaults only when that set includes them.
+  return recordPreparedPolicy(
+    captured,
+    (ref) => matches(allowed, ref) && !matches(denied, ref),
+    true,
+  );
 }
 
 function recordPreparedPolicy(
   captured: OperatorModelPolicySnapshot,
   allows: PreparedOperatorModelPolicy["allows"],
+  allowList: boolean,
 ): PreparedOperatorModelPolicy {
   const policy = Object.freeze({ models: captured.models, allows });
   modelPolicySnapshots.set(policy, {
     snapshot: captured,
+    // An explicit allow list refuses configured defaults that a policy without one admits.
     membership: JSON.stringify([
       captured.allowed.exact,
       captured.allowed.wildcards,
       captured.denied.exact,
       captured.denied.wildcards,
+      ...(allowList ? ["allow"] : []),
     ]),
   });
   return policy;
@@ -80,11 +90,12 @@ export function resolveOperatorModelDefault(
     cfg: OpenClawConfig;
     agentId?: string;
     policy: PreparedOperatorModelPolicy | undefined;
-    model: ModelRef;
+    /** The configured or selected model; undefined when none is configured. */
+    model: ModelRef | undefined;
     allows: (ref: ModelRef) => boolean;
   } & ModelManifestNormalizationContext,
 ): ModelRef | undefined {
-  if (!params.policy || params.policy.allows(params.model)) {
+  if (!params.policy || (params.model && params.policy.allows(params.model))) {
     return params.model;
   }
   const automatic = new Set(
@@ -162,11 +173,11 @@ function prepareAgentModels(
     allowPluginNormalization: false,
   };
   const primary = resolveDefaultModelForAgent(normalization);
-  const selection = { ...normalization, defaultProvider: primary.provider };
+  const selection = { ...normalization, defaultProvider: primary?.provider ?? DEFAULT_PROVIDER };
   const aliasIndex = buildModelAliasIndex(selection);
   const resolve = (raw: string) =>
     resolveModelRefFromString({ ...selection, raw, aliasIndex })?.ref;
-  const models = [primary];
+  const models = primary ? [primary] : [];
   for (const raw of resolveConfiguredModelFallbacks(params)) {
     const ref = resolve(raw);
     if (ref) {
@@ -244,7 +255,10 @@ export function prepareOperatorModelPolicy(
         }
       : prepareRefs(policy.allow, resolve);
   const denied = prepareRefs(policy.deny ?? [], resolve);
-  const allows = (ref: ModelRef) => matches(allowed, ref) && !matches(denied, ref);
+  // Without an allow list, models the caller took from config pass unless denied.
+  const allows: PreparedOperatorModelPolicy["allows"] = (ref) =>
+    ((policy.allow === undefined && ref.configuredDefault === true) || matches(allowed, ref)) &&
+    !matches(denied, ref);
   const models = [
     ...new Map(
       [...sourceModels, ...allowed.exact.values()].map((ref) => [identity(ref), ref]),
@@ -257,9 +271,27 @@ export function prepareOperatorModelPolicy(
       denied: { exact: [...denied.exact.keys()].toSorted(), wildcards: denied.wildcards },
     }),
     allows,
+    policy.allow !== undefined,
   );
   if (cached?.byPolicy.has(policy)) {
     cached.byPolicy.set(policy, result);
   }
   return result;
+}
+
+export function intersectOperatorModelPolicy(
+  original: PreparedOperatorModelPolicy | undefined,
+  current: PreparedOperatorModelPolicy | undefined,
+): PreparedOperatorModelPolicy | undefined {
+  const membership = readOperatorModelPolicyMembership(original);
+  return original &&
+    current &&
+    original !== current &&
+    (membership === undefined || membership !== readOperatorModelPolicyMembership(current))
+    ? Object.freeze({
+        models: Object.freeze(current.models.filter(original.allows)),
+        allows: (ref: Parameters<typeof original.allows>[0]) =>
+          original.allows(ref) && current.allows(ref),
+      })
+    : (current ?? original);
 }

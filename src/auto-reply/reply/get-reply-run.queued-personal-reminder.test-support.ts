@@ -4,6 +4,7 @@ import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-co
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import { bindRequesterProfile } from "../requester-profile.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import {
@@ -128,15 +129,18 @@ export function registerQueuedPersonalReminderCase({
           {},
           { InboundAccessAuthorized: true },
         );
+        const operatorAuthority = createAdmittedRunOperatorAuthority({
+          profileId,
+          canonicalIdentity: { profileId },
+          scopes: ["operator.write"],
+          grant: decideTurnGrant(["operator.write"]),
+        });
         bindRequesterProfile(source.ctx, {
           id: profileId,
           displayName: human,
+          operatorAuthority,
+          operatorIsCurrent: () => true,
           isCurrent: () => true,
-        });
-        const operatorAuthority = createAdmittedRunOperatorAuthority({
-          profileId,
-          scopes: ["operator.write"],
-          assertCurrent: () => {},
         });
         await runPrepared({
           ...params,

@@ -158,7 +158,7 @@ describe("config form and navigation", () => {
       [...groups[0]!.querySelectorAll(".settings-row__title")].map((node) =>
         node.textContent?.trim(),
       ),
-    ).toEqual(["Open links in Control UI browser", "Enabled"]);
+    ).toEqual(["Open links in the built-in browser", "Enabled"]);
   });
 
   it("honors advanced disclosure overrides and subsection scope", () => {
@@ -356,7 +356,8 @@ describe("config form and navigation", () => {
   });
 
   it("exposes a Web Push subscription error as an alert on the shipped Settings page", () => {
-    const error = "This browser push subscription belongs to another Gateway.";
+    const error =
+      "This browser’s notification subscription doesn’t match this Gateway. Use this Gateway’s own Control UI address, or ask whoever runs the mutually trusted Gateways to use matching notification keys.";
     const { container, props } = renderConfigView({
       navRootLabel: "Notifications",
       includeSections: ["__notifications__"],

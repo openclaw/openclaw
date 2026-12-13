@@ -22,6 +22,7 @@ import type { InternalSessionEntry, SessionEntry } from "../../../config/session
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { buildDashboardSessionTitleSource } from "../../../gateway/dashboard-session-title.js";
 import type { FreshChildSession } from "../../../gateway/in-process-session-run.js";
+import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { ProjectRequester } from "../../../gateway/project-access.js";
 import {
   normalizeTrustedGroupMetadata,
@@ -45,8 +46,11 @@ import {
   normalizeSessionDeliveryState,
   type DeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
+import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { captureDelegatedToolPolicyAssertion } from "../../delegated-tool-policy.js";
+import { getSessionToolUsageRanking } from "../../embedded-agent-runner/session-prompt-state.js";
 import { inheritedToolAllowPatch, inheritedToolDenyPatch } from "../../inherited-tool-deny.js";
+import { readSessionToolUsageRankingSnapshot } from "../../session-tool-usage-snapshot.js";
 import type { resolveSpawnAdmission } from "../../spawn-plan.js";
 import type { PreparedSessionPermissionPolicy } from "../../tool-fs-policy.types.js";
 import { captureSpawnParentLineage } from "./spawn-parent-lineage.js";
@@ -98,7 +102,8 @@ export async function createInitialSubagentSession(input: {
   personalReminderSurface?: boolean;
   inheritedToolAllowlist?: string[];
   inheritedToolDenylist?: string[];
-  inheritedToolPolicySource?: "sender";
+  inheritedToolPolicySource?: SessionEntry["inheritedToolPolicySource"];
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   delegatedToolPolicy?: SessionEntry["delegatedToolPolicy"];
   modelPatch: Partial<
     Extract<
@@ -134,6 +139,9 @@ export async function createInitialSubagentSession(input: {
     ...inheritedToolAllowPatch(params.inheritedToolAllowlist),
     ...inheritedToolDenyPatch(params.inheritedToolDenylist),
     ...params.modelPatch,
+    ...(params.operatorAuthority?.participationCeiling
+      ? { delegatedOperatorSource: captureQueuedOperatorRecoverySource(params.operatorAuthority) }
+      : {}),
     ...(params.collect ? { swarmCollector: true } : {}),
     ...(params.outputSchema ? { swarmOutputSchema: params.outputSchema } : {}),
     ...(params.incognito ? { incognito: true } : {}),
@@ -166,6 +174,16 @@ export async function createInitialSubagentSession(input: {
           const parentTarget = params.parentTarget;
           // Request preparation joined participant writes and captured this complete row.
           const parentEntry = parentTarget.store[parentTarget.canonicalKey];
+          const toolUsageRankingSeed =
+            params.cfg.agents?.defaults?.experimental?.usageRankedToolIndex === true && parentEntry
+              ? (getSessionToolUsageRanking(parentEntry.sessionId) ??
+                (await readSessionToolUsageRankingSnapshot({
+                  agentId: params.requesterAgentId,
+                  sessionKey: params.requesterInternalKey,
+                  config: params.cfg,
+                  assertCurrent: () => params.assertActive?.(),
+                })))
+              : undefined;
           const assertDraftCreationAllowed = () => {
             if (
               parentEntry?.visibility === "draft" &&
@@ -293,7 +311,7 @@ export async function createInitialSubagentSession(input: {
               throw new Error(prepared.error.message);
             }
             preparedWorktree = prepared.value;
-            initialChildSessionPatch.projectId = projectId;
+            initialChildSessionPatch.projectId = projectId ?? preparedWorktree.projectId;
             initialChildSessionPatch.pendingWorktree = preparedWorktree.pendingWorktree;
           }
           const commit = async (assertSourceCurrent?: SessionSourceAssertion) => {
@@ -313,16 +331,18 @@ export async function createInitialSubagentSession(input: {
                         ...(!params.worktree
                           ? {
                               sessionRoot: resolveUserPath(
-                                params.inheritedToolPolicySource === "sender"
-                                  ? params.sessionPermissionPolicy.root
-                                  : (params.spawnedWorkspaceDir ??
-                                      params.sessionPermissionPolicy.root),
+                                params.operatorAuthority?.participationCeiling?.source.root ??
+                                  (params.inheritedToolPolicySource === "sender"
+                                    ? params.sessionPermissionPolicy.root
+                                    : (params.spawnedWorkspaceDir ??
+                                      params.sessionPermissionPolicy.root)),
                               ),
                             }
                           : {}),
                       }
                     : {}),
                   ...childSessionIdentity,
+                  ...(toolUsageRankingSeed ? { toolUsageRankingSeed } : {}),
                   // Stamp after all request patches so model input cannot create a grant.
                   ...parentLineage,
                   ...(parentEntry?.visibility === "draft" ? { visibility: "draft" as const } : {}),

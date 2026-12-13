@@ -34,18 +34,29 @@ Node execution still checks the target policy before dispatch: caller
 requires approval even when the caller requests `full` / `off`.
 </Note>
 
+## Who can review session approvals
+
+A noncreator collaborator whose resolved Gateway role has
+`sessions.others: "invited"` and who holds a session membership can list or resolve
+only approvals raised by their own profile's turns, while the session remains
+readable. This restriction does not apply to creators, administrators, role-wide
+`view`, `suggest`, or `write` teammates, or legacy device-based approvers. Existing
+approval scopes and reviewer/device bindings still govern every caller.
+
+The Gateway records the initiating profile from authenticated turn authority,
+not tool arguments or an approval request payload. Older or unattributed
+approvals do not qualify as an invitee's own requests; their visibility to other
+callers is unchanged. The restriction covers exec, plugin, and system-agent
+requests, generic lookup and history, session events and replay, and approval
+notifications. Server-authenticated channel routes retain their separate
+reviewer custody checks; an invitation never lets an agent approve its own action.
+
 ## Where it applies
 
 Exec approvals are enforced locally on the execution host:
 
 - **Gateway host** -> `openclaw` process on the gateway machine.
 - **Node host** -> node runner (macOS companion app or headless node host).
-
-The `claude-cli` backend also checks native Bash commands against the agent's
-exec allowlist when `ask: "on-miss"`. This authorizes command arguments while
-Claude Code owns execution. It does not provide OpenClaw sandboxing. See
-[Native Bash and the exec allowlist](/gateway/cli-backends#native-bash-and-the-exec-allowlist)
-for matching, prompting, and binding restrictions.
 
 ### Trust model
 
@@ -115,13 +126,17 @@ not that the command may have run.
 ## Settings and storage
 
 Approval policy lives in the selected shared state database on the execution host.
-For SQLite, `OPENCLAW_STATE_DIR` selects the state directory; otherwise the default
-OpenClaw state directory is used:
+For SQLite, `OPENCLAW_STATE_DIR` selects the state directory. When it is unset,
+OpenClaw uses the active profile's state directory (`~/.openclaw` for the default
+profile or `~/.openclaw-<profile>` for a named profile such as
+`OPENCLAW_PROFILE=work`).
 
 ```text
 $OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config
-# otherwise
+# Default profile without an override
 ~/.openclaw/state/openclaw.sqlite#exec_approvals_config
+# Named profile without an override
+~/.openclaw-<profile>/state/openclaw.sqlite#exec_approvals_config
 ```
 
 The `#exec_approvals_config` suffix is a display locator for the singleton row,
@@ -131,7 +146,11 @@ engine anchor and contains no approval policy. The row keeps the JSON document
 shown below as its authoritative value.
 
 The macOS app reads and edits this policy through bounded operations in the
-local OpenClaw CLI on both engines. The CLI routes to the running shared-state
+local OpenClaw CLI on both engines. Packaged apps use their matching bundled CLI,
+including on remote-only Macs that have never prepared a local Gateway runtime.
+An older CLI on `PATH` does not replace this private approval operation. The
+selected profile, state directory, and explicit config path still select the
+local policy owner. The CLI routes to the running shared-state
 owner, or acquires exclusive offline custody when no owner is running. It never
 falls back to opening the shared database from Swift. Saving a policy requires
 the last observed hash; a stale save fails and must be reloaded. Gateway and
@@ -143,17 +162,18 @@ allowed do not deny it; execution does not require an unchanged policy hash.
 
 An unavailable owner or PostgreSQL database denies native execution with an
 `Exec policy unavailable` diagnostic. Inspect `openclaw gateway status` and the
-selected database, or update the app and CLI if the required operation is
-missing. Stopping the Gateway permits offline policy operations only when the
+selected database, or update the app if its bundled operation is missing.
+Unbundled development builds need a matching local CLI. Stopping the Gateway
+permits offline policy operations only when the
 selected database remains reachable. A policy snapshot shown in the UI is for
 display; it cannot authorize execution.
 
 Socket paths and authentication tokens live separately in the local
 `client/credentials.sqlite` store under the resolved client state root. They never
 enter the shared policy row or its compare-and-swap hash. The default approval
-socket follows that local root:
-`$OPENCLAW_STATE_DIR/exec-approvals.sock`, or
-`~/.openclaw/exec-approvals.sock` when the variable is unset.
+socket is `$OPENCLAW_STATE_DIR/exec-approvals.sock` when the variable is set.
+Otherwise, `exec-approvals.sock` is in the active profile's state directory
+(`~/.openclaw` or `~/.openclaw-<profile>`).
 
 The native policy cutover does not change the shared schema or move policy data.
 Keep the app and local CLI compatible when updating or rolling back. An older
@@ -180,7 +200,8 @@ import, including when the config still needs repair. This does not relax
 validation of the current policy: other malformed fields or conflicting legacy
 policies remain preserved for operator recovery. The Gateway and node host start
 degraded with canonical SQLite approvals still authoritative; they never import
-conflicting policy or socket credentials. Without canonical policy, exec approvals
+conflicting policy or socket credentials. Doctor and updates report a retained
+conflict as a warning and continue their other repairs. Without canonical policy, exec approvals
 remain unavailable until migration succeeds. Status and Doctor report the retained
 startup warning, including the possibility that an older node host or external
 writer is still changing the legacy file. Stop those writers and reconcile the
@@ -217,7 +238,7 @@ Example shared policy (socket credentials are held by the local client owner):
           "lastResolvedPath": "/Users/user/Projects/.../bin/rg"
         },
         {
-          "pattern": "~/path/to/**/bin/git"
+          "pattern": "~/path/to/**/bin/ls"
         }
       ],
       "mcpTools": [
@@ -373,7 +394,7 @@ explicitly when a no-UI approval prompt should fall back to allow.
 
 - `tools.exec.host=auto` chooses **where** exec runs: sandbox when available, otherwise gateway.
 - YOLO chooses **how** host exec is approved: `security=full` plus `ask=off`.
-- YOLO does **not** add a separate heuristic command-obfuscation approval gate or script-preflight rejection layer on top of the configured host exec policy. Node preparation still reads the target policy and resolves the working directory once. If both sides allow full/off and strict inline eval is disabled, ordinary path aliases and inline scripts do not require approval binding. Restrictive policy and later policy changes remain enforced.
+- YOLO does **not** add a separate heuristic command-obfuscation approval gate on top of the configured host exec policy. Exec has no script-preflight rejection layer in any mode. Node preparation still reads the target policy and resolves the working directory once. If both sides allow full/off and strict inline eval is disabled, ordinary path aliases and inline scripts do not require approval binding. Restrictive policy and later policy changes remain enforced.
 - `auto` does not make node or gateway routing a free override from a sandboxed session. Per-call `host=node` and `host=gateway` requests are allowed from `auto` only when no sandbox runtime is active. For a stable non-auto default, set `tools.exec.host` or use `/exec host=...` explicitly.
 
 </Warning>
@@ -489,13 +510,19 @@ Patterns can be resolved binary path globs or bare command-name globs.
 Bare names match only commands invoked through `PATH`, so `rg` can match
 `/opt/homebrew/bin/rg` when the command is `rg`, but **not** `./rg` or
 `/tmp/rg`. Use a path glob to trust one specific binary location.
+For `host=node`, the Gateway checks node allowlists without its own `PATH`, so a
+bare command such as `git push` never matches a node allowlist entry. Have the agent
+invoke the binary by its path, for example `/opt/homebrew/bin/git push`, or
+choose **Always allow here** on the approval card.
 
-Saved policies that still use the legacy `agents.default` key or `commandText`
-fields are not converted on load. OpenClaw refuses them until
-`openclaw doctor --fix` moves `agents.default` to `agents.main` and drops
-`commandText`; `openclaw update` runs the same Doctor pass. Plugin and operator
-APIs still accept the legacy shape as input and normalize it before saving. See
-[Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+Use `agents.main` when submitting an exec approval policy. The Gateway, node host,
+and local CLI reject writes that include `agents.default`.
+
+OpenClaw refuses to load saved policies that still use `agents.default` or
+`commandText`. Run `openclaw doctor --fix` to move `agents.default` to `agents.main`
+and drop `commandText` from saved policy. `openclaw update` runs the same migration.
+See [Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+
 Shell chains such as `echo ok && pwd` still need every top-level segment
 to satisfy allowlist rules.
 
@@ -505,6 +532,13 @@ Examples:
 - `~/path/to/**/bin/peekaboo`
 - `~/.local/bin/*`
 - `/opt/homebrew/bin/rg`
+
+Ordinary spaces, tabs, and line feeds remain eligible for automatic allowlist
+matching. Commands with syntax the parser cannot fully analyze cannot satisfy
+automatic allowlist matching, but OpenClaw still checks the commands it recovers
+for protected operations before normal approval handling. Some commands are
+rejected before allowlist matching in every security mode; see
+[Exec tool](/tools/exec#parameters).
 
 ### Restricting arguments with argPattern
 
@@ -572,6 +606,8 @@ MCP tool on a server configured in `mcp.servers`. The Gateway writes the grant
 to `agents.<agentId>.mcpTools` in this same approvals document. It covers the
 exact agent, configured server name, and tool name, **with any arguments**.
 It does not grant access to other agents, servers, or tools.
+For an agent literally named `default`, OpenClaw offers only `allow-once` or
+`deny` on approval prompts and saves no durable allowlist or MCP grants.
 
 Each entry has `server`, `tool`, `source: "allow-always"`, and `addedAt`
 (Unix milliseconds). `lastUsedAt` is optional. Codex apps, native plugin
@@ -717,9 +753,14 @@ native approval clients), see
 ## Control UI editing
 
 Use the **Control UI → Devices → Command approvals** card to edit defaults,
-per-agent overrides, and allowlists. Pick a scope (Defaults or an agent),
+per-agent overrides, and allowlists. Pick a scope (Host defaults or an agent),
 tweak the policy, add/remove allowlist patterns, then **Save**. The UI
 shows last-used metadata per pattern so you can keep the list tidy.
+
+With the Gateway selected, **Gateway command defaults** combines the saved
+Gateway configuration with the host’s saved approval defaults. It does not
+include agent or session overrides. Setting host security to **Full** does not
+allow commands that the Gateway configuration denies.
 
 The target selector chooses **Gateway** (local approvals) or a **Node**.
 Nodes must advertise `system.execApprovals.get/set` (macOS app or headless

@@ -177,28 +177,47 @@ async function finishRunAndSettle(
   page: Page,
   gateway: MockGatewayControls,
   runId: string,
-  userEcho: Record<string, unknown>,
+  userEcho: { __openclaw: { id: string } },
+  options?: { releaseHeldHistory: true },
 ): Promise<FrameSample[]> {
-  const finalMessage = historyMessage("assistant", "Run complete.", { seq: 3 }, Date.now() + 1);
+  const finalMessageId = "pending-handoff-final-1";
+  const finalMessage = historyMessage(
+    "assistant",
+    "Run complete.",
+    { id: finalMessageId, seq: 3 },
+    Date.now() + 1,
+  );
   await gateway.setHistoryMessages([...BASE_HISTORY, userEcho, finalMessage]);
   // Count either terminal trigger's authoritative history read.
   const historyRequestsBeforeTerminal = (await gateway.getRequests("chat.history")).length;
-  await gateway.emitChatFinal({ runId, text: "Run complete." });
+  await gateway.emitGatewayEvent("chat", {
+    message: finalMessage,
+    runId,
+    sessionKey: "main",
+    state: "final",
+  });
+  if (options?.releaseHeldHistory) {
+    await gateway.waitForRequest("chat.history");
+    await gateway.resolveDeferred("chat.history");
+  }
   await page
     .locator(".chat-bubble")
     .getByText("Run complete.", { exact: true })
     .waitFor({ timeout: 10_000 });
-  await emitSessionMessage(gateway, finalMessage, "pending-handoff-final-1", 3, [], {
+  await emitSessionMessage(gateway, finalMessage, finalMessageId, 3, [], {
     clientRunId: runId,
   });
-  // Only loaded history can supply the authoritative data-entry-id.
+  // The persisted turn must still occupy exactly one row after the history read.
   await expect
     .poll(async () => (await gateway.getRequests("chat.history")).length, { timeout: 10_000 })
     .toBeGreaterThan(historyRequestsBeforeTerminal);
   await expect
-    .poll(() => page.locator(`.chat-bubble[data-entry-id="${USER_ECHO_ENTRY_ID}"]`).count(), {
-      timeout: 10_000,
-    })
+    .poll(
+      () => page.locator(`.chat-bubble[data-entry-id="${userEcho["__openclaw"].id}"]`).count(),
+      {
+        timeout: 10_000,
+      },
+    )
     .toBe(1);
   // Let a few more frames elapse so trailing samples cover the settled state.
   await page.waitForTimeout(500);
@@ -563,7 +582,10 @@ suite.define(() => {
         await expect
           .poll(async () => (await gateway.getRequests("chat.history")).length)
           .toBeGreaterThan(historyRequestsBefore);
-        await page.getByText("Later history window.", { exact: true }).waitFor();
+        await page
+          .locator(".chat-bubble")
+          .getByText("Later history window.", { exact: true })
+          .waitFor();
         const probe = page.locator(".chat-bubble").getByText(PROBE_TEXT, { exact: true });
         await expect.poll(() => probe.count()).toBe(0);
         await capture("03-later-page.png");
@@ -593,6 +615,7 @@ suite.define(() => {
           deferSend: true,
           probeText: image ? IMAGE_PROBE_TEXT : PROBE_TEXT,
         });
+        const imageEntryId = `mock-user:${runId}`;
         const echo = userMessage(runId);
         if (image) {
           expect(sendParams.attachments?.[0]).toMatchObject({
@@ -605,11 +628,12 @@ suite.define(() => {
           expect((await readFrames(page)).some((frame) => frame.enteringBubbleCount === 1)).toBe(
             true,
           );
+          await gateway.deferNext("chat.history");
         } else {
           // The persisted user echo arrives before the send acknowledgement.
           await gateway.setHistoryMessages([...BASE_HISTORY, echo]);
           const historyCount = (await gateway.getRequests("chat.history")).length;
-          await emitSessionMessage(gateway, echo, "pending-handoff-echo-1", 2, [runId], {
+          await emitSessionMessage(gateway, echo, echo["__openclaw"].id, 2, [runId], {
             clientRunId: runId,
           });
           await expect
@@ -620,6 +644,10 @@ suite.define(() => {
           await page.waitForTimeout(300);
         }
         await gateway.resolveDeferred("chat.send");
+        if (image) {
+          // Let the live receipt land before history returns the same turn.
+          await page.locator(`.chat-bubble[data-entry-id="${imageEntryId}"]`).waitFor();
+        }
         const userEcho = image
           ? {
               ...echo,
@@ -632,10 +660,17 @@ suite.define(() => {
                   source: { type: "url", url: ONE_PIXEL_PNG_DATA_URL },
                 },
               ],
-              __openclaw: { ...echo["__openclaw"], runId: "queued-execution" },
+              // The default image ACK publishes this same persisted turn live.
+              __openclaw: { ...echo["__openclaw"], id: imageEntryId, runId: "queued-execution" },
             }
           : echo;
-        const frames = await finishRunAndSettle(page, gateway, runId, userEcho);
+        const frames = await finishRunAndSettle(
+          page,
+          gateway,
+          runId,
+          userEcho,
+          image ? { releaseHeldHistory: true } : undefined,
+        );
         expect(
           new Set(analyzeFrameContinuity(frames, image ? isHealthyImageFrame : undefined)).size,
         ).toBe(1);
