@@ -1,6 +1,7 @@
 import { findMarkdownLinkSourceSpans } from "../../packages/markdown-core/src/link-spans.js";
 import { decodeResponseBytes } from "../agents/tools/web-shared.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { normalizeInboundTextNewlines } from "../auto-reply/reply/inbound-text.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { applyTemplate } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -224,7 +225,8 @@ export async function applyLinkUnderstanding(params: {
     if (params.signal?.aborted) {
       break;
     }
-    const text = output || fetched.content;
+    const raw = output || fetched.content;
+    const text = byUrl ? normalizeInboundTextNewlines(raw) : raw;
     outputs.push(text);
     byUrl?.set(url, text);
   }

@@ -194,9 +194,10 @@ it("keeps link enrichment in the video transcript without copying the model-only
 
 it("keeps only the queued link outputs still requested after an edit", async () => {
   const keep = "https://example.com/keep";
-  const ctx: MsgContext = { Body: [source, keep].join(" ") };
-  mockGuardedFetch("old");
-  mockGuardedFetch("kept");
+  const body = [source, keep].join(" ");
+  const ctx: MsgContext = { Body: body, MediaUnderstandingTranscriptText: body };
+  mockGuardedFetch("old\r\npage");
+  mockGuardedFetch("kept\rpage");
   let links: PreparedLinkOutputs | undefined;
   await applyLinkUnderstanding({
     ctx,
@@ -205,8 +206,10 @@ it("keeps only the queued link outputs still requested after an edit", async () 
       links = prepared;
     },
   });
-  expect(links?.suffix).toBe("\n\nold\nkept");
-  expect(links?.render("replace https://example.com/page2 " + keep)).toBe("\n\nkept");
+  expect(links?.suffix).toBe("\n\nold\npage\nkept\npage");
+  expect(ctx.agentText?.slice(body.length)).toBe(links?.suffix);
+  expect(ctx.MediaUnderstandingTranscriptText).toBe(ctx.agentText);
+  expect(links?.render("replace https://example.com/page2 " + keep)).toBe("\n\nkept\npage");
   expect(links?.render("no links")).toBe("");
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
