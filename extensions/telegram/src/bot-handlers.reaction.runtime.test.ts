@@ -109,7 +109,6 @@ function registerHandler(
       },
     } as RegisterTelegramHandlerParams["bot"],
     cfg,
-    mediaMaxBytes: 1,
     opts: { token: "tok" },
     telegramCfg: {},
     logger: getChildLogger({ module: "telegram/reaction-test" }),

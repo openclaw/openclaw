@@ -48,7 +48,6 @@ it.each([
         ownerAgentId: "main",
         bot: {} as RegisterTelegramHandlerParams["bot"],
         cfg,
-        mediaMaxBytes: 1,
         opts: { token: "test-token" },
         runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
         telegramCfg: telegram,
