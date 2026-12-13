@@ -114,9 +114,12 @@ import { feishuThreading } from "./threading.js";
 import { resolveFeishuTopicAutoThreadAnchor } from "./topic-anchors.js";
 import type { FeishuConfig, FeishuProbeResult, ResolvedFeishuAccount } from "./types.js";
 
-function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): string | undefined {
+function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): {
+  mediaUrl?: string;
+  fileName?: string;
+} {
   const sourceKeys = ["media", "mediaUrl", "path", "filePath", "fileUrl", "image"];
-  const candidates: string[] = [];
+  const candidates: Array<{ url: string; fileName?: string }> = [];
   let unsupportedPayload = false;
   let unsupportedFile = false;
   let malformed = false;
@@ -132,31 +135,32 @@ function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): stri
     return snakeKey !== key && Object.hasOwn(record, snakeKey) ? record[snakeKey] : undefined;
   };
 
-  const addCandidate = (value: unknown): void => {
+  const addCandidate = (value: unknown, fileName?: string): void => {
     if (typeof value !== "string") {
       malformed = true;
       return;
     }
     const normalized = normalizeOptionalString(value);
     if (normalized) {
-      candidates.push(normalized);
+      candidates.push({ url: normalized, ...(fileName ? { fileName } : {}) });
     }
   };
 
   const inspect = (record: Record<string, unknown>, nested = false): void => {
     const keys = nested ? [...sourceKeys.slice(0, -1), "url", "image"] : sourceKeys;
+    const fileName = nested ? readFirstString(record, ["name", "filename", "fileName"]) : undefined;
     for (const key of keys) {
       const value = read(record, key);
       if (value === undefined) {
         continue;
       }
-      addCandidate(value);
+      addCandidate(value, fileName);
     }
 
     const multiple = read(record, "mediaUrls");
     if (multiple !== undefined) {
       for (const value of Array.isArray(multiple) ? multiple : [multiple]) {
-        addCandidate(value);
+        addCandidate(value, fileName);
       }
     }
 
@@ -200,11 +204,16 @@ function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): stri
       "Feishu send supports media attachments through media, mediaUrl, path, filePath, fileUrl, image, mediaUrls, or attachments[] with one of those fields; the `file` attachment-intent parameter is not supported — use one of the supported media sources instead.",
     );
   }
-  const urls = [...new Set(candidates)];
+  const urls = [...new Set(candidates.map((candidate) => candidate.url))];
   if (urls.length > 1) {
     throw new Error("Feishu send supports a single media attachment.");
   }
-  return urls[0];
+  const mediaUrl = urls[0];
+  return {
+    ...(mediaUrl ? { mediaUrl } : {}),
+    fileName: candidates.find((candidate) => candidate.url === mediaUrl && candidate.fileName)
+      ?.fileName,
+  };
 }
 
 function readBooleanParam(params: Record<string, unknown>, keys: string[]): boolean | undefined {
@@ -885,12 +894,12 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
               responsePrefix: resolveFeishuMessageActionResponsePrefix(ctx),
             });
             const { interactive, presentation } = resolveFeishuRichReply(ctx.params);
-            const mediaUrl = resolveFeishuSendAttachmentMedia(ctx.params);
-            // The message tool's `filename` override (or an attachment's
-            // `name`) is the display name for the upload; without it the
-            // Feishu upload falls back to the media path basename (#205246).
+            const { mediaUrl, fileName: attachmentFileName } = resolveFeishuSendAttachmentMedia(
+              ctx.params,
+            );
             const fileName =
               readFirstString(ctx.params, ["filename", "fileName"]) ??
+              attachmentFileName ??
               (Array.isArray(ctx.params.attachments)
                 ? ctx.params.attachments
                     .filter(isRecord)

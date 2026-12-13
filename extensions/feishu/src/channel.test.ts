@@ -847,6 +847,17 @@ describe("Feishu attachment intent", () => {
       expect(sendMessageFeishuMock).not.toHaveBeenCalled();
     },
   );
+  it("names the upload from the attachment row that supplied the media source", async () => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await sendAttachment({
+      attachments: [{ name: "Other.pdf" }, { path: "/tmp/b.pdf", name: "B-report.pdf" }],
+    });
+    expect(feishuOutboundSendMediaMock).toHaveBeenCalledOnce();
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      mediaUrl: "/tmp/b.pdf",
+      filename: "B-report.pdf",
+    });
+  });
   it.each([
     { params: { buffer: {} }, error: "buffer/base64 payloads are not supported" },
     {
