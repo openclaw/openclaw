@@ -360,6 +360,31 @@ describe("GitHub publication branch history", () => {
     await f.unchanged(() => f.published("markdown-separator", { headCommit: valid }));
   });
 
+  it("reuses an existing Gateway marker with UTF-8 credit despite its legacy encoding header", async () => {
+    const credit = "Co-authored-by: José <jose@example.test>";
+    mocks.attribution.mockReturnValue({ trailers: [credit], logins: ["jose"], prompt: "" });
+    await f.git("config", "i18n.commitEncoding", "ISO-8859-1");
+    await f.published("initial");
+    const head = await f.publishMessage(
+      ["Publish", "", credit, `Signed-off-by: ${publisher}`, marker].join("\n"),
+    );
+    expect(await f.git("cat-file", "commit", head)).toContain("encoding ISO-8859-1\n");
+    await f.unchanged(() => f.published("reuse-gateway-marker", { headCommit: head }));
+  });
+
+  it("writes UTF-8 publisher credit regardless of the worktree commit encoding", async () => {
+    const credit = "Co-authored-by: José <jose@example.test>";
+    mocks.attribution.mockReturnValue({ trailers: [credit], logins: ["jose"], prompt: "" });
+    await f.git("config", "i18n.commitEncoding", "ISO-8859-1");
+    await f.git("commit", "-am", "Original contribution", "--signoff");
+    await f.published("empty-marker");
+    const head = await f.head();
+    const message = await f.git("log", "-1", "--encoding=UTF-8", "--format=%B", head);
+    expect(message).toContain(`${credit}\nSigned-off-by: ${publisher}\n`);
+    expect(await f.git("config", "i18n.commitEncoding")).toBe("ISO-8859-1");
+    await f.unchanged(() => f.published("reuse-empty-marker", { headCommit: head }));
+  });
+
   it.each(["UTF-8", "ISO-8859-1"])(
     "reuses a published Latin-1 marker with Git log output set to %s",
     async (encoding) => {

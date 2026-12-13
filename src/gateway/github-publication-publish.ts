@@ -294,7 +294,16 @@ export async function publishGitHubWorktree(params: {
       }
       return true;
     }
-    const headMessage = await git([
+    const matchesMarker = (message: string) => {
+      const marker = message.trimEnd().split("\n").at(-1) ?? "";
+      return (
+        marker.startsWith("OpenClaw-Publication: ") &&
+        (content.trailers.length === 0 ||
+          hasGitHubPublicationMessageFooter(message, content.trailers, marker) ||
+          hasGitHubPublicationMessageFooter(message, [...content.trailers, signoff], marker))
+      );
+    };
+    const message = await git([
       "log",
       "-1",
       "--no-show-signature",
@@ -302,25 +311,33 @@ export async function publishGitHubWorktree(params: {
       "--format=%B",
       headCommit,
     ]);
-    const headMarker = headMessage.trimEnd().split("\n").at(-1) ?? "";
     return (
-      headMarker.startsWith("OpenClaw-Publication: ") &&
-      (content.trailers.length === 0 ||
-        hasGitHubPublicationMessageFooter(headMessage, content.trailers, headMarker) ||
-        hasGitHubPublicationMessageFooter(headMessage, [...content.trailers, signoff], headMarker))
+      matchesMarker(message) ||
+      (/^encoding /mu.test(headers) && matchesMarker(raw.slice(separator + 2)))
     );
   };
   const commit =
     treeChanged || !(await canReuseHead())
-      ? await git(["commit-tree", "--no-gpg-sign", snapshot.workspaceTree, "-p", headCommit], {
-          input: content.commitMessage,
-          env: {
-            GIT_AUTHOR_NAME: login,
-            GIT_COMMITTER_NAME: login,
-            GIT_AUTHOR_EMAIL: email,
-            GIT_COMMITTER_EMAIL: email,
+      ? await git(
+          [
+            "-c",
+            "i18n.commitEncoding=UTF-8",
+            "commit-tree",
+            "--no-gpg-sign",
+            snapshot.workspaceTree,
+            "-p",
+            headCommit,
+          ],
+          {
+            input: content.commitMessage,
+            env: {
+              GIT_AUTHOR_NAME: login,
+              GIT_COMMITTER_NAME: login,
+              GIT_AUTHOR_EMAIL: email,
+              GIT_COMMITTER_EMAIL: email,
+            },
           },
-        })
+        )
       : headCommit;
   await params.recordHead?.({
     sourceHeadCommit: snapshot.sourceHeadCommit,
