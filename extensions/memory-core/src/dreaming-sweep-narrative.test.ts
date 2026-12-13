@@ -973,7 +973,7 @@ describe("dreaming sweep diary publication", () => {
     const sweep = await createSweep({ remLookbackDays: 20 });
     const memory = path.join(sweep.workspaceDir, "memory");
     await fs.writeFile(path.join(memory, "2026-04-04.md"), Buffer.of(0x93));
-    const older = path.join(memory, "2026-03-26.md");
+    const older = path.join(memory, "2026-03-19.md");
     await fs.writeFile(older, "Older daily note");
     const broken = await fs.realpath(older);
     const read = memoryWorkspaceFiles.readWorkspaceFile;
