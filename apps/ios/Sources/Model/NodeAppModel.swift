@@ -3633,9 +3633,9 @@ extension NodeAppModel {
         self.chatSessionPreview = preview.map {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
-        self.focusChatSession(sessionKey)
-        // Start loading the selected chat before the drawer redraws. Cold routing still restores first.
-        if let current = self.chatPresentation.viewModel, current.sessionKey != self.chatSessionKey,
+        let focusChanged = self.focusChatSession(sessionKey)
+        if let current = self.chatPresentation.viewModel,
+           focusChanged || current.sessionKey != self.chatSessionKey,
            self.chatSessionRoutingContract != nil
         {
             self.chatPresentation.sync(appModel: self)
@@ -3716,12 +3716,14 @@ extension NodeAppModel {
         return true
     }
 
-    func focusChatSession(_ sessionKey: String?) {
+    @discardableResult
+    func focusChatSession(_ sessionKey: String?) -> Bool {
         let previousSessionKey = self.chatSessionKey
         let nextSessionKey = Self.trimmedOrNil(sessionKey)
         // Talk can temporarily target a Watch-selected chat. Wake still belongs
         // to phone focus, even when Talk already has the destination key.
-        if previousSessionKey != (nextSessionKey ?? self.mainSessionKey) {
+        let changed = previousSessionKey != (nextSessionKey ?? self.mainSessionKey)
+        if changed {
             self.voiceWake.discardCaptureForRouteChange()
         }
         self.focusedChatSessionKey = nextSessionKey
@@ -3730,6 +3732,7 @@ extension NodeAppModel {
                 stableID: stableID, sessionKey: self.focusedChatSessionKey)
         }
         self.synchronizeTalkSessionKey()
+        return changed
     }
 
     /// Session changes invalidate queued PTT admission before Talk cancels any
