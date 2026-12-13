@@ -2,6 +2,7 @@
 export const BOARD_WIDGET_PUT_CANVAS_DOC = "board-widget-put-canvas-doc";
 export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
+export const SYSTEM_INFO_SESSION_HEALTH = "system-info-session-health";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
 /** Stable feature names advertised in Gateway hello responses. */
@@ -63,6 +64,7 @@ export const GATEWAY_SERVER_CAPS = {
   SESSION_SETTINGS_CAS: "session-settings-cas-v1",
   SENDER_RESTRICTED_HIDDEN_HELPERS: "sender-restricted-hidden-helpers-v1",
   SYSTEM_AGENT_WIZARD_CANCEL,
+  SYSTEM_INFO_SESSION_HEALTH,
   SYSTEM_AGENT_SETUP_MODEL_REF: "openclaw-setup-model-ref",
   TASK_SUGGESTIONS_ACCEPT_MODES: "taskSuggestions.acceptModes",
   TALK_CHAT_SETTINGS: "talk-chat-settings",

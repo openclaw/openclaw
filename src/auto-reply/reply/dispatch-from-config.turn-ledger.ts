@@ -7,7 +7,11 @@ import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
-import { isReplyPayloadTerminalContent, type ReplyPayload } from "../reply-payload.js";
+import {
+  isAnswerPayload,
+  isReplyPayloadTerminalContent,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
   ReplyDispatchDeliveryError,
@@ -70,6 +74,7 @@ export async function requireQueuedReplyDelivery(params: {
 export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
   const outcomes = new Set<ReplyDispatchDeliveryOutcome>();
   let pendingDelivery = false;
+  let answerDelivered = false;
   let terminalDelivery: ReplyDeliveryState = "missing";
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
   const recordDelivery = (
@@ -77,6 +82,7 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     payload: ReplyPayload,
     outcome: ReplyDispatchDeliveryOutcome,
     pending: boolean,
+    settledPayload = payload,
   ) => {
     pendingDelivery ||= pending;
     if (!hasOutboundReplyContent(payload, { trimText: true })) {
@@ -90,6 +96,7 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     }
     if (outcome === "delivered" && !pending) {
       terminalDelivery = "delivered";
+      answerDelivered ||= isAnswerPayload(payload) && isAnswerPayload(settledPayload);
     } else if (
       terminalDelivery !== "delivered" &&
       (pending || outcome === "failed-deliver" || outcome === "recovery-owned")
@@ -120,7 +127,13 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       return { queued: true };
     }
     const outcome = capture.promise.then((settled) => {
-      recordDelivery(kind, payload, settled, capture.hasPendingDelivery());
+      recordDelivery(
+        kind,
+        payload,
+        settled,
+        capture.hasPendingDelivery(),
+        capture.getDeliveredPayload(),
+      );
       return settled;
     });
     return { queued: true, outcome, hasPendingDelivery: capture.hasPendingDelivery };
@@ -174,6 +187,7 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       return "settled";
     },
     mayHaveDelivered,
+    hasDeliveredAnswer: () => answerDelivered,
     hasObservedDelivery: () => outcomes.has("delivered"),
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),

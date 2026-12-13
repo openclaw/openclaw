@@ -4,8 +4,9 @@ import { closedObject } from "./closed-object.js";
 import { GatewayCompletionRouteSchema } from "./model-runtime-options.js";
 import { GatewayEventLoopHealthSchema, GatewayProcessMemorySchema } from "./runtime-vitals.js";
 
-/** Empty request payload for Gateway host system information. */
-export const SystemInfoParamsSchema = closedObject({});
+export const SystemInfoParamsSchema = closedObject({
+  includeSessionHealth: Type.Optional(Type.Boolean()),
+});
 
 /** Where utility completions execute; absent when no owner can serve them. */
 const UtilityModelRuntimeSchema = Type.Optional(GatewayCompletionRouteSchema);

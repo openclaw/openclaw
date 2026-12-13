@@ -17,14 +17,16 @@ afterEach(() => {
 function createDiagnosticsContext(
   request: (method: string) => Promise<unknown>,
   scopes: readonly string[],
+  capabilities?: string[],
 ): ApplicationContext {
   const { gateway, publish } = createApplicationGateway();
+  const hello = gatewayHelloForMethods(["system.info"], scopes);
   publish({
     ...gateway.snapshot,
     phase: "connected",
     // SAFETY: Diagnostics only use the request method on this client fixture.
     client: { request } as unknown as GatewayBrowserClient,
-    hello: gatewayHelloForMethods(["system.info"], scopes),
+    hello: { ...hello, features: { ...hello.features, capabilities } },
   });
   Object.assign(gateway, { eventLog: [], subscribeEventLog: () => () => undefined });
   // SAFETY: This renderer only consumes the Gateway context capability.
@@ -171,9 +173,11 @@ it.each([
           ? { sessions: [] }
           : { lanes: [], dynamic: null },
     );
-    const context = createDiagnosticsContext(request, [
-      kind === "admin with samples" ? "operator.admin" : "operator.read",
-    ]);
+    const context = createDiagnosticsContext(
+      request,
+      [kind === "admin with samples" ? "operator.admin" : "operator.read"],
+      kind === "older Gateway" ? undefined : ["system-info-session-health"],
+    );
     const { container } = mountSolid(() => (
       <DebugOverlayContent context={context} minimized={false} />
     ));
@@ -201,5 +205,10 @@ it.each([
         ?.textContent?.includes("agent:demo:chat") ?? false,
     ).toBe(kind === "admin with samples");
     expect(request.mock.calls.filter(([m]) => m === "system.info")).toHaveLength(1);
+    expect(request).toHaveBeenCalledWith(
+      "system.info",
+      kind === "older Gateway" ? {} : { includeSessionHealth: true },
+      expect.anything(),
+    );
   },
 );

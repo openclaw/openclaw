@@ -25,6 +25,12 @@ import {
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
+import {
+  readSessionTurnHealth,
+  recordResolvedSessionTurn,
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
 import type { PluginTargetedInboundClaimOutcome } from "../../plugins/hooks.test-fixtures.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
@@ -186,6 +192,50 @@ describe("dispatchReplyFromConfig", () => {
     expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
   });
+
+  it.each(["no_visible_result", "host notice", "delivered sibling"] as const)(
+    "keeps a processed turn's latency only for a delivered answer: %s",
+    async (scenario) => {
+      setNoAbort();
+      const runId = "delivery-health";
+      using resources = new DisposableStack();
+      startSessionTurnHealth();
+      resources.defer(stopSessionTurnHealth);
+      diagnosticMocks.forwardToRealPipeline = true;
+      resources.defer(() => {
+        diagnosticMocks.forwardToRealPipeline = false;
+      });
+      const delivered = vi.fn(async (payload: ReplyPayload) =>
+        payload.text === "invisible" || scenario === "no_visible_result"
+          ? { visibleReplySent: false, suppression: { reason: "no_visible_result" as const } }
+          : undefined,
+      );
+      const dispatcher = createReplyDispatcher({ deliver: delivered });
+      await dispatchReplyFromConfig({
+        ctx: buildTestCtx({ Provider: "discord", Surface: "discord", CommandSource: "native" }),
+        cfg: { ...emptyConfig, diagnostics: { enabled: true } },
+        dispatcher,
+        replyOptions: { runId },
+        replyResolver: async () => {
+          recordResolvedSessionTurn(runId, "completed", 90);
+          return scenario === "delivered sibling"
+            ? [{ text: "invisible" }, { text: "real answer" }]
+            : { text: "invisible" };
+        },
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+      expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
+        expect.objectContaining({ runId, outcome: "completed" }),
+      );
+      expect(delivered.mock.calls.map(([p]) => p.text)).toContain(
+        scenario === "delivered sibling" ? "real answer" : NO_VISIBLE_REPLY_FALLBACK_TEXT,
+      );
+      expect(readSessionTurnHealth().replyLatency.sampleCount).toBe(
+        scenario === "delivered sibling" ? 1 : 0,
+      );
+    },
+  );
 
   it.each([
     { name: "channel-owned final", outcomes: ["channel_transform"], fallback: false },

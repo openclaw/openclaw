@@ -315,6 +315,7 @@ export async function tryDispatchAcpReplyCore(
       ? undefined
       : delivery.getDeliverySuppressionReason();
     params.recordProcessed("completed", {
+      answerDelivered: delivery.hasDeliveredAnswer(),
       reason: error
         ? `acp_error:${normalizeLowercaseStringOrEmpty(error.code)}`
         : (suppressionReason ?? "acp_dispatch"),

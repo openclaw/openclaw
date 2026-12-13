@@ -2,8 +2,10 @@
 
 import os from "node:os";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Ajv } from "ajv";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { validateSystemInfoResult } from "../../../packages/gateway-protocol/src/index.js";
+import releasedSystemInfoResult from "../../../test/fixtures/gateway-protocol/system-info-result.v2026.12.10.json" with { type: "json" };
 import * as diskSpace from "../../infra/disk-space.js";
 import {
   getDiagnosticSessionState,
@@ -73,9 +75,9 @@ import { systemHandlers } from "./system.js";
 
 const adminClient = { connect: { scopes: ["operator.admin"] } };
 const systemInfoHandler = expectDefined(systemHandlers["system.info"], "system.info handler");
-const requestSystemInfo = (respond: Mock, context = {}, client = adminClient) =>
+const requestSystemInfo = (respond: Mock, context = {}, client = adminClient, params = {}) =>
   systemInfoHandler({
-    params: {},
+    params,
     respond,
     client,
     context: { ...createModelsListTestContext({ cfg: {}, catalog: [] }), ...context },
@@ -159,13 +161,6 @@ describe("system.info", () => {
     expect(payload.processInstanceId).toBe(getGatewayProcessInstanceId());
     expect(payload.uptimeMs).toBeGreaterThanOrEqual(0);
     expect(payload.defaultAgentUtilityModel).toEqual({ status: "unavailable" });
-    expect(payload.sessionHealth).toEqual({
-      stuckCount: 0,
-      stuckSamples: [],
-      turnErrors: 0,
-      replyLatency: { p95Ms: null, sampleCount: 0 },
-      pendingQueue: { depth: 0, maxWaitMs: 0 },
-    });
     expect(payload.eventLoop?.cpuCoreRatio).toBe(0.3);
     expect(payload.eventLoop?.cpuBreakdown).toEqual(eventLoop.cpuBreakdown);
     expect(payload.processMemory?.rssBytes).toBeGreaterThan(0);
@@ -198,6 +193,27 @@ describe("system.info", () => {
     });
   });
 
+  it("returns the released v2026.12.10 host snapshot by default and session health only on request", async () => {
+    const validateReleased = new Ajv().compile(releasedSystemInfoResult);
+    const respond = vi.fn();
+    await requestSystemInfo(respond);
+    const legacy = respond.mock.lastCall?.[1];
+    expect(validateReleased(legacy)).toBe(true);
+    expect(legacy).not.toHaveProperty("sessionHealth");
+    await requestSystemInfo(respond, {}, adminClient, { includeSessionHealth: true });
+    const [ok, payload] = respond.mock.lastCall ?? [];
+    expect(ok).toBe(true);
+    expect(validateSystemInfoResult(payload)).toBe(true);
+    expect(payload.sessionHealth).toEqual({
+      stuckCount: 0,
+      stuckSamples: [],
+      turnErrors: 0,
+      replyLatency: { p95Ms: null, sampleCount: 0 },
+      pendingQueue: { depth: 0, maxWaitMs: 0 },
+    });
+    expect(validateReleased(payload)).toBe(false);
+  });
+
   it("serves integer ages for public stuck samples only to admins, and counts both sessions for readers", async () => {
     const publicKey = "agent:demo:dashboard:public";
     const privateKey = "agent:demo:dashboard:incognito-private";
@@ -209,7 +225,12 @@ describe("system.info", () => {
       }
       for (const scopes of [["operator.admin"], ["operator.read"]]) {
         const respond = vi.fn();
-        await requestSystemInfo(respond, {}, { connect: { scopes } });
+        await requestSystemInfo(
+          respond,
+          {},
+          { connect: { scopes } },
+          { includeSessionHealth: true },
+        );
         const [ok, payload] = respond.mock.lastCall ?? [];
         expect(ok).toBe(true);
         expect(validateSystemInfoResult(payload)).toBe(true);
@@ -232,9 +253,14 @@ describe("system.info", () => {
 
   it("omits session metrics rather than reporting healthy zeros when diagnostics are disabled", async () => {
     const respond = vi.fn();
-    await requestSystemInfo(respond, {
-      getRuntimeConfig: () => ({ diagnostics: { enabled: false } }),
-    });
+    await requestSystemInfo(
+      respond,
+      {
+        getRuntimeConfig: () => ({ diagnostics: { enabled: false } }),
+      },
+      adminClient,
+      { includeSessionHealth: true },
+    );
     expect(respond.mock.lastCall?.[0]).toBe(true);
     expect(respond.mock.lastCall?.[1]).not.toHaveProperty("sessionHealth");
   });
@@ -405,7 +431,7 @@ describe("system.info", () => {
     // Unavailable native discovery exercises the state-directory fallback entry too.
     mocks.runCommandWithTimeout.mockRejectedValueOnce(new Error("unavailable"));
     for (const scopes of [["operator.read"], ["operator.read", "operator.admin"]]) {
-      await requestSystemInfo(respond, {}, { connect: { scopes } });
+      await requestSystemInfo(respond, {}, { connect: { scopes } }, { includeSessionHealth: true });
     }
 
     const payloads = respond.mock.calls.map(([ok, payload]) => {

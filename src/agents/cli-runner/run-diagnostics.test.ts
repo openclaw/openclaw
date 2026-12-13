@@ -167,6 +167,7 @@ describe("Claude CLI run diagnostics", () => {
     const processed = (runId: string, durationMs: number) =>
       emitInternalDiagnosticEvent({
         type: "message.processed",
+        answerDelivered: true,
         channel: "webchat",
         runId,
         outcome: "completed",

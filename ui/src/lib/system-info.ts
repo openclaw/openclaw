@@ -1,6 +1,7 @@
 import type { SystemInfoResult } from "../../../packages/gateway-protocol/src/index.js";
+import { SYSTEM_INFO_SESSION_HEALTH } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ApplicationGateway, ApplicationGatewaySnapshot } from "../app/gateway.ts";
-import { canCallGatewayMethod } from "./gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayCapabilityAdvertised } from "./gateway-methods.ts";
 import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
 
 export const SYSTEM_INFO_POLL_INTERVAL_MS = 10_000;
@@ -61,7 +62,9 @@ export async function readSystemInfo(
     const promise = client
       .request<SystemInfoResult>(
         "system.info",
-        {},
+        isGatewayCapabilityAdvertised({ hello }, SYSTEM_INFO_SESSION_HEALTH)
+          ? { includeSessionHealth: true }
+          : {},
         {
           signal: controller.signal,
           timeoutMs: SYSTEM_INFO_POLL_INTERVAL_MS,

@@ -600,6 +600,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   // output.value is model-authored text only; delivered text is never a substitute.
   state.recordProcessed(dispatchOutcome, {
     ...dispatchDetails,
+    answerDelivered:
+      turnLedger.hasDeliveredAnswer() ||
+      state.replyOperationRunState.replyCompletion?.outcome === "delivered",
     ...(rawLlmResponse !== undefined ? { finalResponse: rawLlmResponse } : {}),
   });
   state.markIdle(

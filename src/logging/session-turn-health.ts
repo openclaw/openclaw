@@ -68,7 +68,7 @@ export class SessionTurnHealthWindow {
       seq: event.seq,
       outcome,
       durationMs:
-        event.type === "message.processed" && event.reason === "channel_transform"
+        event.type === "message.processed" && !event.answerDelivered
           ? undefined
           : (event.durationMs ?? prior?.durationMs),
     });

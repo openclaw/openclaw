@@ -44,6 +44,7 @@ describe("session turn health", () => {
       channel: "web",
       runId: "retry",
       outcome: "completed",
+      answerDelivered: true,
       ts: 1001,
       durationMs: 100,
       seq: 7,
@@ -91,7 +92,13 @@ describe("session turn health", () => {
       ts: 200,
     } as const;
     window.record({ ...run, runId: "delivered", seq: 1 });
-    window.record({ ...receipt, runId: "delivered", durationMs: 75, seq: 2 });
+    window.record({
+      ...receipt,
+      answerDelivered: true,
+      runId: "delivered",
+      durationMs: 75,
+      seq: 2,
+    });
     window.record({ ...run, runId: "suppressed", seq: 3 });
     expect(window.snapshot(200).replyLatency.sampleCount).toBe(2);
     window.record({

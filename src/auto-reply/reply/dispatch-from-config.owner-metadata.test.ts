@@ -125,7 +125,7 @@ it("preserves failed resolutions and replaces run duration with successful end-t
     startSessionTurnHealth();
     const elapsed = runId === "prepared" ? 250 : 175;
     clock.mockReturnValue(at + elapsed);
-    dispatch.recordProcessed("completed");
+    dispatch.recordProcessed("completed", { answerDelivered: true });
     expect(readSessionTurnHealth()).toEqual({
       turnErrors: 1,
       replyLatency: failed

@@ -92,6 +92,7 @@ function resolveCachedAdvertisedLanHost(): Promise<string | null> {
 async function collectSystemInfo(
   context: GatewayRequestContext,
   includeAdminDetails: boolean,
+  includeSessionHealth: boolean,
 ): Promise<SystemInfoResult> {
   const { cpuCount, cpuModel } = cpuInfoSnapshot;
   const [oneMinute = 0, fiveMinutes = 0, fifteenMinutes = 0] = os.loadavg();
@@ -189,7 +190,7 @@ async function collectSystemInfo(
     memoryTotalBytes: os.totalmem(),
     memoryFreeBytes: readHostFreeMemoryBytes(),
     ...readGatewayProcessVitals(context.getEventLoopHealth),
-    ...(areDiagnosticsEnabledForProcess() && isDiagnosticsEnabled(config)
+    ...(includeSessionHealth && areDiagnosticsEnabledForProcess() && isDiagnosticsEnabled(config)
       ? {
           sessionHealth: {
             ...readStuckSessionHealth(includeAdminDetails),
@@ -291,7 +292,15 @@ export const systemHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSystemInfoParams, "system.info", respond)) {
       return;
     }
-    respond(true, await collectSystemInfo(context, hasGatewayAdminScope(client)), undefined);
+    respond(
+      true,
+      await collectSystemInfo(
+        context,
+        hasGatewayAdminScope(client),
+        params.includeSessionHealth === true,
+      ),
+      undefined,
+    );
   },
   "system-event": async (options) => {
     const { params, respond, context, client } = options;

@@ -78,6 +78,7 @@ export function createDiagnosticMessageLifecycle(
     markProcessed(
       outcome: "completed" | "skipped" | "error",
       options?: MessageLifecycleRef & {
+        answerDelivered?: boolean;
         durationMs?: number;
         reason?: string;
         error?: string;
@@ -99,6 +100,7 @@ export function createDiagnosticMessageLifecycle(
         agentId: params.agentId,
         durationMs: options?.durationMs ?? Date.now() - startedAtMs,
         outcome,
+        answerDelivered: options?.answerDelivered,
         reason: options?.reason,
         error: options?.error,
         userPrompt: options?.userPrompt ?? params.userPrompt,

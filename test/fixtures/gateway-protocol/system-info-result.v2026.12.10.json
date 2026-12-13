@@ -1,0 +1,382 @@
+{
+  "type": "object",
+  "required": [
+    "machineName",
+    "hostname",
+    "platform",
+    "release",
+    "arch",
+    "osLabel",
+    "nodeVersion",
+    "pid",
+    "uptimeMs",
+    "cpuCount",
+    "memoryTotalBytes",
+    "memoryFreeBytes"
+  ],
+  "properties": {
+    "machineName": {
+      "type": "string"
+    },
+    "hostname": {
+      "type": "string"
+    },
+    "platform": {
+      "type": "string"
+    },
+    "release": {
+      "type": "string"
+    },
+    "arch": {
+      "type": "string"
+    },
+    "osLabel": {
+      "type": "string"
+    },
+    "lanAddress": {
+      "type": "string"
+    },
+    "port": {
+      "type": "integer"
+    },
+    "nodeVersion": {
+      "type": "string"
+    },
+    "pid": {
+      "type": "integer"
+    },
+    "processInstanceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "uptimeMs": {
+      "type": "integer"
+    },
+    "cpuCount": {
+      "type": "integer"
+    },
+    "cpuModel": {
+      "type": "string"
+    },
+    "loadAverage": {
+      "type": "array",
+      "additionalItems": false,
+      "items": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        }
+      ],
+      "minItems": 3
+    },
+    "memoryTotalBytes": {
+      "type": "integer"
+    },
+    "memoryFreeBytes": {
+      "type": "integer"
+    },
+    "eventLoop": {
+      "type": "object",
+      "required": [
+        "degraded",
+        "reasons",
+        "intervalMs",
+        "delayP99Ms",
+        "delayMaxMs",
+        "utilization",
+        "cpuCoreRatio"
+      ],
+      "properties": {
+        "degraded": {
+          "type": "boolean"
+        },
+        "degradedSinceMs": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "event_loop_delay"
+              },
+              {
+                "type": "string",
+                "const": "event_loop_utilization"
+              },
+              {
+                "type": "string",
+                "const": "cpu"
+              }
+            ]
+          }
+        },
+        "intervalMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "delayP99Ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "delayMaxMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "utilization": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cpuCoreRatio": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cpuBreakdown": {
+          "type": "object",
+          "properties": {
+            "mainThreadCoreRatio": {
+              "type": "number",
+              "minimum": 0
+            },
+            "workerCoreRatio": {
+              "type": "number",
+              "minimum": 0
+            },
+            "otherThreadsCoreRatio": {
+              "type": "number",
+              "minimum": 0
+            },
+            "hostUtilization": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "hostCpuCount": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "processMemory": {
+      "type": "object",
+      "required": [
+        "rssBytes",
+        "heapUsedBytes",
+        "heapTotalBytes"
+      ],
+      "properties": {
+        "rssBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "heapUsedBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "heapTotalBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "externalBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "arrayBuffersBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "diskTotalBytes": {
+      "type": "integer"
+    },
+    "diskAvailableBytes": {
+      "type": "integer"
+    },
+    "diskPath": {
+      "type": "string"
+    },
+    "disks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "totalBytes",
+          "availableBytes"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "totalBytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "availableBytes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "defaultAgentUtilityModel": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "model"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "auto"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "runtime": {
+              "type": "object",
+              "required": [
+                "id",
+                "kind",
+                "label"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "api"
+                    },
+                    {
+                      "type": "string",
+                      "const": "cli"
+                    },
+                    {
+                      "type": "string",
+                      "const": "harness"
+                    }
+                  ]
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "model"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "configured"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "runtime": {
+              "type": "object",
+              "required": [
+                "id",
+                "kind",
+                "label"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "api"
+                    },
+                    {
+                      "type": "string",
+                      "const": "cli"
+                    },
+                    {
+                      "type": "string",
+                      "const": "harness"
+                    }
+                  ]
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "disabled"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "unavailable"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "additionalProperties": false
+}

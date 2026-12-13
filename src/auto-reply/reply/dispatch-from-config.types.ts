@@ -16,6 +16,7 @@ import type {
 export type DispatchProcessedOutcome = "completed" | "skipped" | "error";
 
 export type DispatchProcessedOptions = {
+  answerDelivered?: boolean;
   reason?: string;
   error?: string;
   userPrompt?: string;
