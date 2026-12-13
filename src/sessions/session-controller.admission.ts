@@ -143,7 +143,7 @@ export async function withSessionTurn<T>(
     if (!params.sessionId?.trim()) {
       return undefined;
     }
-    return createReplyOperation({
+    const operation = createReplyOperation({
       sessionKey,
       sessionId: params.sessionId,
       agentId: params.agentId,
@@ -153,6 +153,8 @@ export async function withSessionTurn<T>(
       mailboxClaim: claim,
       target,
     });
+    void operation.ownerSettlement.then(() => releaseSessionControllerClaim(claim));
+    return operation;
   };
   const invoke = async (claim: SessionControllerMailboxClaim) => {
     const operation = materialize(claim);
@@ -212,7 +214,6 @@ export async function withSessionTurn<T>(
         });
     // A queued claim can start after its dispatcher's work scope retired; the mailbox owns it now.
     const admitted = claim;
-    void admitted.operation?.ownerSettlement.then(() => releaseSessionControllerClaim(admitted));
     return await runOutsideRetiredAsyncWorkScope(() => invoke(admitted));
   } catch (error) {
     if (claim?.operation && !claim.operation.result) {
