@@ -1031,7 +1031,7 @@ export function assertCompatibleKilocodeOAuthConfig(
     const pinnedToApiKey =
       options.credentialOnly === true &&
       primaryProfile !== undefined &&
-      config.auth?.profiles?.[primaryProfile]?.mode === "api_key";
+      config.auth?.profiles?.[primaryProfile]?.mode !== "oauth";
     if (!pinnedToApiKey) {
       const resolved = resolveModelRefFromString({
         raw: primaryRef,
