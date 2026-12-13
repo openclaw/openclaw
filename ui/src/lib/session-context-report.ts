@@ -124,7 +124,21 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       connection.isCurrent(receipt) &&
       canRead() &&
       gatewayPresentationScope(gateway).key === requestScope;
-    const current = () => entry.target === target && ownsRequest();
+    const settle = (retryAfterMs?: number) => {
+      entry.resolved = true;
+      if (retryAfterMs === undefined) {
+        entry.retry.reset();
+        return;
+      }
+      entry.retry.schedule(() => {
+        if (entries.get(key) === entry && demanded(key) && visible()) {
+          void load(key, entry);
+        }
+      }, retryAfterMs);
+      if (!visible()) {
+        entry.retry.pause();
+      }
+    };
     // Usage accepts the stored key and agent separately; raw and literal rows can coexist.
     const sessionKey = target.sessionKey.trim();
     // One whole-history read serves the context breakdown and the session's total cost.
@@ -153,7 +167,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         const own = sameInstance ? row?.usage : undefined;
         const source = target.movedFrom;
         const moved =
-          sameInstance && source && current()
+          sameInstance && source && entry.target === target && ownsRequest()
             ? await retryControlUiImport(
                 () => import("./sessions/moved-usage.runtime.ts"),
                 controller.signal,
@@ -176,14 +190,20 @@ function createSessionContextReports(gateway: ApplicationGateway) {
                 ),
               )
             : undefined;
-        if (!current()) {
+        if (!ownsRequest()) {
           return "retired";
         }
         if (!moved?.watching) {
           entry.stopEarlier?.();
           delete entry.stopEarlier;
         }
-        entry.retry.reset();
+        if (entry.target !== target) {
+          if (moved?.retryAfterMs !== undefined) {
+            entry.snapshot = { ...entry.snapshot, loading: false };
+            settle(moved.retryAfterMs);
+          }
+          return "retired";
+        }
         const usage = moved?.usage ?? own;
         const countersIncomplete = Boolean(response.partial || row?.computing || moved?.partial);
         const report = row?.contextWeight;
@@ -210,7 +230,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           failed: false,
           offline: false,
         };
-        entry.resolved = true;
+        settle(moved?.retryAfterMs);
         return "ready";
       })
       .catch((error: unknown): SessionContextReportOutcome => {
@@ -225,22 +245,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           failed: true,
           offline: false,
         };
-        entry.resolved = true;
-        if (transient) {
-          entry.retry.schedule(
-            () => {
-              if (entries.get(key) === entry && demanded(key) && visible()) {
-                void load(key, entry);
-              }
-            },
-            error instanceof GatewayProtocolRequestError ? error.retryAfterMs : undefined,
-          );
-          if (!visible()) {
-            entry.retry.pause();
-          }
-        } else {
-          entry.retry.reset();
-        }
+        const hint = error instanceof GatewayProtocolRequestError ? error.retryAfterMs : undefined;
+        settle(transient ? (hint ?? 0) : undefined);
         return "failed";
       })
       .finally(() => {

@@ -181,8 +181,8 @@ export async function runHeaderSessionOperation(
     case "fork":
       return createChildSession(host, session, scope, {
         fork: true,
-        title: action.background ? session.label : action.title,
-        background: action.background,
+        title: action.backgroundRunId ? session.label : action.title,
+        backgroundRunId: action.backgroundRunId,
       });
     case "move-to-top-level":
       await promoteSession(host, session, scope);

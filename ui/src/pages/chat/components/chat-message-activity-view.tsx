@@ -316,7 +316,7 @@ function ActivityGroupBody(props: {
   const exposed = () => soleStep() || props.inline;
   const compact = () => Boolean(props.options.bubbleMode);
   const moveToBackground = () =>
-    !exposed() && state().activeGroup ? props.options.onMoveToBackground : undefined;
+    state().activeGroup ? props.options.onMoveToBackground : undefined;
   const liveBubble = () =>
     compact() &&
     (props.liveBubble ??

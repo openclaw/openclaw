@@ -87,8 +87,19 @@ describe("persistent child-session creation", () => {
       return { ok: true, key };
     });
     expect(
-      await createChildSession(h.host, sessionRow(1), h.scope, { fork: true, background: true }),
+      await createChildSession(h.host, sessionRow(1), h.scope, {
+        fork: true,
+        backgroundRunId: "stock-run",
+      }),
     ).toBe("stale");
+    expect(h.scope.sessions.createResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fork: true,
+        forkFrom: "last-completed",
+        backgroundRunId: "stock-run",
+      }),
+      expect.anything(),
+    );
     expect(h.selectSession).not.toHaveBeenCalled();
   });
 
@@ -106,7 +117,10 @@ describe("persistent child-session creation", () => {
       }
       h.patch.mockRejectedValueOnce(new Error("Placement refused"));
       expect(
-        await createChildSession(h.host, parent, h.scope, { fork: true, background: true }),
+        await createChildSession(h.host, parent, h.scope, {
+          fork: true,
+          backgroundRunId: "stock-run",
+        }),
       ).toBe("failed");
       expect(h.patch).toHaveBeenCalledTimes(step === "source" ? 2 : 1);
       expect(h.publishSessionMutationError).toHaveBeenCalledWith(
@@ -127,7 +141,10 @@ describe("persistent child-session creation", () => {
       }),
     });
     expect(
-      await createChildSession(h.host, sessionRow(1), h.scope, { fork: true, background: true }),
+      await createChildSession(h.host, sessionRow(1), h.scope, {
+        fork: true,
+        backgroundRunId: "stock-run",
+      }),
     ).toBe("failed");
     expect(h.patch).not.toHaveBeenCalled();
     expect(h.selectSession).not.toHaveBeenCalled();

@@ -168,16 +168,17 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     return result.command;
   }
 
-  protected readonly moveToBackground = () => void this.forkConversation(undefined, true);
-
-  async forkConversation(title?: string, background?: true): Promise<ChatCommandDispatchResult> {
+  async forkConversation(
+    title?: string,
+    backgroundRunId?: string,
+  ): Promise<ChatCommandDispatchResult> {
     const state = this.state;
     const row = state && selectedChatSessionRow(state);
     if (!state || !row || state.sessionsLoading || row.modelSelectionLocked === true) {
       this.publishHeaderError(t("common.refresh"));
       return "failed";
     }
-    return this.runSessionShortcut(row, { kind: "fork", title, background });
+    return this.runSessionShortcut(row, { kind: "fork", title, backgroundRunId });
   }
 
   private async runSessionShortcut(

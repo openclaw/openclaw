@@ -536,8 +536,18 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   /** Opens the Subagents panel on one subagent, or on its list. */
-  protected showSubagents(subagentKey: string | null, focus = false): void {
-    const sessionKey = this.state?.sessionKey;
+  protected showSubagents(subagentKey: string | null, focus = false): boolean {
+    const state = this.state;
+    const sessionKey = state?.sessionKey;
+    const selected = state && selectedChatSessionRow(state);
+    if (
+      selected?.movedRunId &&
+      selected.forkSource &&
+      subagentKey === selected.forkSource.sessionKey
+    ) {
+      this.onPaneSessionChange?.(this.paneId, subagentKey);
+      return false;
+    }
     // The pane owns the intent across the panel's lazy mount; the panel takes
     // it once, and only for the session that asked.
     const take = () => {
@@ -551,6 +561,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (focus) {
       void this.focusSidePanel("subagents");
     }
+    return true;
   }
 
   protected readonly openContextPanel = (): void => {

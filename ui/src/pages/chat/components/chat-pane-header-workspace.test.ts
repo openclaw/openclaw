@@ -21,6 +21,11 @@ it("omits unresolved, self-referential and mutual parents", () => {
   const moved = { ...child, parentSessionKey: original.key };
   expect(resolveChatPaneParentSession(moved, [moved, original])).toBeNull();
   expect(resolveChatPaneParentSession(original, [moved, original])).toBeNull();
+
+  const prior = row({ key: "agent:main:prior", displayName: "Notes" });
+  const nested = { ...original, parentSessionKey: prior.key, displayName: prior.displayName };
+  expect(resolveChatPaneParentSession(moved, [nested, prior])).toBeNull();
+  expect(resolveChatPaneParentSession(nested, [moved, prior])?.key).toBe(prior.key);
 });
 
 const repo = "/src/openclaw";

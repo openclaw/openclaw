@@ -40,6 +40,7 @@ async function moveWorkflow(
   fields: Partial<SessionEntry>,
   key?: string,
   existing?: SessionEntry,
+  clickedRunId = "warehouse-check",
 ) {
   const { storePath } = await createSessionStoreDir();
   const runId = "warehouse-check";
@@ -71,7 +72,7 @@ async function moveWorkflow(
       parentSessionKey: sessionKey,
       fork: true,
       forkFrom: "last-completed",
-      backgroundActiveTurn: true,
+      backgroundRunId: clickedRunId,
     });
     return {
       copy,
@@ -88,6 +89,21 @@ async function moveWorkflow(
   }
 }
 
+test("a stale move cannot take the next workflow in the same chat", async () => {
+  const target = "agent:main:dashboard:stale";
+  const { copy, storePath, registration, source } = await moveWorkflow(
+    "agent:main:dashboard:warehouse",
+    {},
+    target,
+    undefined,
+    "finished-run",
+  );
+  expect(copy).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+  expect(loadSessionEntry({ sessionKey: target, storePath })).toBeUndefined();
+  expect(registration).toBeUndefined();
+  expect(source?.spawnedBy).toBeUndefined();
+});
+
 test("sessions.create attaches the running workflow before replying to the fork", async () => {
   const forkSource = { sessionKey: "agent:main:dashboard:older", sessionId: "older" };
   const { copy, runId, storePath, registration, source } = await moveWorkflow(
@@ -99,6 +115,7 @@ test("sessions.create attaches the running workflow before replying to the fork"
   );
   expect(copy.ok, JSON.stringify(copy.error)).toBe(true);
   expect(copy.payload).not.toHaveProperty("runError");
+  expect(copy.payload).toMatchObject({ entry: { movedRunId: runId } });
   const key = requireNonEmptyString(copy.payload?.key, "copy key");
   expect(loadSessionEntry({ sessionKey: key, storePath })?.movedRunId).toBe(runId);
   expect(registration?.requesterSessionKey).toBe(key);

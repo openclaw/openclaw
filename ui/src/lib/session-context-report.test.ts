@@ -412,6 +412,7 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   const earlier = { sessionKey: "agent:main:earlier", sessionId: "earlier-instance" };
   const payload = { ...earlier, runId: "stock-check" };
   let settleDuringRead = false;
+  let failOnce: string | undefined;
   const earlierRow = {
     key: earlier.sessionKey,
     sessionId: earlier.sessionId,
@@ -435,6 +436,15 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
     request.mockImplementation((method, params) => {
       const query = asNullableObjectRecord(params);
       const row = rows.find((item) => item.key === query?.key);
+      if (row?.key === original.sessionKey && method === failOnce) {
+        failOnce = undefined;
+        throw new GatewayProtocolRequestError({
+          code: "UNAVAILABLE",
+          details: { method },
+          retryable: true,
+          retryAfterMs: 45_000,
+        });
+      }
       if (method === "sessions.describe") {
         return { session: row };
       }
@@ -466,6 +476,30 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
     partial: false,
     cacheHitRate: 0.75,
   });
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  try {
+    for (const method of ["sessions.usage", "sessions.describe"]) {
+      failOnce = method;
+      expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({ partial: true });
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(store.get(moved).cost?.partial).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.get(moved).cost).toMatchObject({ usd: 3.5, partial: false });
+    }
+    await readMoved({ usage: usage(0.25), computing: true }, true);
+    request.mockClear();
+    settleDuringRead = true;
+    failOnce = "sessions.usage";
+    await readMoved({ usage: usage(2) }, true);
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(store.get(moved)).toMatchObject({ loading: false, cost: { usd: 1.75, partial: true } });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(10);
+    expect(store.get(moved).cost).toMatchObject({ usd: 3.5, partial: false });
+  } finally {
+    vi.useRealTimers();
+  }
   earlierRow.computing = true;
   expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({ usd: 3.5, partial: true });
   earlierRow.usage = usage(1);

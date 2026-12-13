@@ -77,10 +77,11 @@ export const SessionsCreateParamsSchema = closedObject({
         "Fork through the parent's last completed assistant message; requires fork=true.",
     }),
   ),
-  backgroundActiveTurn: Type.Optional(
-    Type.Literal(true, {
+  backgroundRunId: Type.Optional(
+    Type.String({
+      minLength: 1,
       description:
-        "Move the parent's running workflow-skill turn to the background: it keeps running in the parent, and its result returns to this fork. Requires forkFrom=last-completed.",
+        "Move this exact running workflow-skill turn to the background: it keeps running in the parent, and its result returns to this fork. Requires forkFrom=last-completed.",
     }),
   ),
   emitCommandHooks: Type.Optional(Type.Boolean()),

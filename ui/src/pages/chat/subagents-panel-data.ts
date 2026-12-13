@@ -21,7 +21,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { SessionConnectionScope } from "../../lib/sessions/session-types.ts";
-import { readSubagentStop } from "./chat-abort-request.ts";
+import { readSubagentStop, takeStoppedReplyWarning } from "./chat-abort-request.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
 import { historySessionId, isHistoryCursor } from "./chat-history-snapshot.ts";
 import { selectActivityHeadline } from "./components/chat-activity-headline-selection.ts";
@@ -104,7 +104,7 @@ export class SubagentsPanelData {
   private failure: { kind: "read" | "stop"; message: string } | null = null;
   // A stopped child's partial is saved after the Stop answers; a failed save arrives as its event.
   private saveFailure: string | null = null;
-  private readonly stoppedRunIds = new Set<string>();
+  private readonly stoppedRuns = new Map<string, string>();
   get error(): string | null {
     return this.failure?.message ?? this.saveFailure;
   }
@@ -623,15 +623,9 @@ export class SubagentsPanelData {
     }
     this.selection.handleEvent(event);
     if (event.event === "chat") {
-      const payload = asOptionalRecord(event.payload);
-      if (
-        payload?.state === "error" &&
-        payload.stopReason === "aborted-partial-persistence-failed" &&
-        typeof payload.runId === "string" &&
-        typeof payload.errorMessage === "string" &&
-        this.stoppedRunIds.delete(payload.runId)
-      ) {
-        this.saveFailure = payload.errorMessage;
+      const warning = takeStoppedReplyWarning(this.stoppedRuns, event.payload);
+      if (warning) {
+        this.saveFailure = warning;
         this.publish();
       }
       return;
@@ -822,13 +816,12 @@ export class SubagentsPanelData {
     const generation = this.generation;
     this.stopping.add(session.key);
     this.saveFailure = null;
-    this.stoppedRunIds.add(runId);
     this.publish();
     const result = await stop(() => {
       if (this.current(generation)) {
         void this.refresh();
       }
-    });
+    }, this.stoppedRuns);
     if (!this.current(generation)) {
       return;
     }
@@ -902,7 +895,7 @@ export class SubagentsPanelData {
     this.sessions = [];
     this.metrics.clear();
     this.stopping.clear();
-    this.stoppedRunIds.clear();
+    this.stoppedRuns.clear();
     this.saveFailure = null;
     this.messageSubscriptions.clear();
     this.loading = false;

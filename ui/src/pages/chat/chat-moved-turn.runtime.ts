@@ -1,7 +1,10 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
+import {
+  readChatThreadMessageIdentity,
+  userTurnRunId,
+} from "../../lib/chat/history-message-identity.ts";
 import { sessionContextReportsForGateway } from "../../lib/session-context-report.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -18,6 +21,25 @@ import type { ToolStreamHost } from "./tool-stream-contract.ts";
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
+
+function readOnlyProjection(message: unknown) {
+  const row = asRecord(message);
+  if (!row || !readChatThreadMessageIdentity(row)?.id) {
+    return message;
+  }
+  const copy = { ...row };
+  delete copy.id;
+  delete copy.messageId;
+  const metadata = asRecord(row["__openclaw"]);
+  if (metadata) {
+    const projected = { ...metadata };
+    delete projected.id;
+    delete projected.seq;
+    delete projected.transcriptPosition;
+    copy["__openclaw"] = projected;
+  }
+  return copy;
+}
 
 export function observeMovedTurn(
   context: ApplicationContext,
@@ -49,7 +71,7 @@ export function observeMovedTurn(
     if (!currentPane()) {
       return;
     }
-    const moved = messages;
+    const moved = messages.map(readOnlyProjection);
     const start = Number(asRecord(moved[0])?.timestamp ?? 0);
     state.followedTurn = {
       movedRunId,
@@ -96,31 +118,24 @@ export function observeMovedTurn(
         ...selector,
       })
       .catch(() => null);
-    return page &&
-      !isHistoryCursor(page) &&
-      page.sessionId === sessionId &&
-      (!page.inFlightRun || page.inFlightRun.runId === movedRunId)
-      ? page
-      : null;
+    return page && !isHistoryCursor(page) && page.sessionId === sessionId ? page : null;
   };
   const startsTurn = (message: unknown) =>
     asRecord(message)?.role === "user" && !persistedSteerTargetRunId(message);
-  const findOpening = async (page: ChatHistoryResult) => {
-    const subscription = stopEvents;
+  const matchesRequest = (message: unknown) =>
+    startsTurn(message) && userTurnRunId(message) === movedRunId;
+  const findOpening = async (page: ChatHistoryResult, live: boolean, current: () => boolean) => {
     const seen = new Set<string | number>();
     let before = page.olderCursor || page.nextOffset;
-    while (before && !seen.has(before)) {
-      if (!subscription || stopEvents !== subscription || !currentPane()) {
-        break;
-      }
+    while (before && !seen.has(before) && current()) {
       seen.add(before);
       const older = await readPage(
         typeof before === "string" ? { cursor: before } : { offset: before },
       );
-      if (!older) {
+      if (!older || (live && older.inFlightRun && older.inFlightRun.runId !== movedRunId)) {
         break;
       }
-      const request = older.messages?.findLast(startsTurn);
+      const request = older.messages?.findLast(live ? startsTurn : matchesRequest);
       if (request) {
         return (userTurnRunId(request) ?? movedRunId) === movedRunId ? request : undefined;
       }
@@ -128,42 +143,51 @@ export function observeMovedTurn(
     }
     return undefined;
   };
-  const load = async () => {
+  let settled = false;
+  const load = async (live = true) => {
     timer = undefined;
     if (!client || !currentPane()) {
       return;
     }
     const current = ++sequence;
+    const active = () => current === sequence && currentPane();
     const history = await readPage();
-    if (current !== sequence || !currentPane() || !history?.inFlightRun) {
+    if (!active() || !history || (live && history.inFlightRun?.runId !== movedRunId)) {
       return;
     }
-    const run = history.inFlightRun;
     const all = history.messages ?? [];
-    const start = all.findLastIndex(startsTurn);
+    const start = all.findLastIndex(live ? startsTurn : matchesRequest);
     if (start >= 0 && (userTurnRunId(all[start]) ?? movedRunId) !== movedRunId) {
       return;
     }
-    const tail = all.slice(Math.max(start, 0));
-    if (start >= 0) {
-      opening = Promise.resolve(all[start]);
-    } else {
-      const request = await (opening ??= findOpening(history));
-      if (current !== sequence || !currentPane()) {
-        return;
-      }
-      if (request) {
-        tail.unshift(request);
-      } else {
-        opening = undefined;
-      }
+    const subscription = stopEvents;
+    const request =
+      start >= 0
+        ? all[start]
+        : await (opening ??= findOpening(
+            history,
+            live,
+            () => stopEvents === subscription && currentPane() && (live || active()),
+          ));
+    if (!active()) {
+      return;
     }
-    messages = tail.filter(
-      (message) =>
-        asRecord(message)?.role !== "assistant" || asRecord(message)?.stopReason === "toolUse",
+    opening = request ? Promise.resolve(request) : undefined;
+    messages = request ? [request] : [];
+    if (!live) {
+      publish();
+      return;
+    }
+    messages.push(
+      ...all
+        .slice(start + 1)
+        .filter(
+          (message) =>
+            asRecord(message)?.role !== "assistant" || asRecord(message)?.stopReason === "toolUse",
+        ),
     );
     holder.chatRunId = movedRunId;
-    for (const event of run.events ?? []) {
+    for (const event of history.inFlightRun?.events ?? []) {
       if (event.runId === movedRunId) {
         handleAgentEvent(holder, event, "history");
       }
@@ -191,15 +215,32 @@ export function observeMovedTurn(
       !row ||
       row.sessionId !== sessionId ||
       !areUiSessionKeysEquivalent(row.spawnedBy, state.sessionKey) ||
-      !areUiSessionKeysEquivalent(row.key, sessionKey) ||
-      !isSessionRunStateActive(row) ||
-      !row.activeRunIds?.includes(movedRunId)
+      !areUiSessionKeysEquivalent(row.key, sessionKey)
     ) {
-      if (stopEvents) {
+      if (stopEvents || settled) {
+        settled = false;
+        messages = [];
         stop();
-        refreshCost();
       }
       return;
+    }
+    if (!isSessionRunStateActive(row) || !row.activeRunIds?.includes(movedRunId)) {
+      if (!settled) {
+        settled = true;
+        if (stopEvents) {
+          messages = messages.filter(startsTurn).slice(0, 1);
+          stop();
+          refreshCost();
+        }
+        if (!messages.length) {
+          void load(false);
+        }
+      }
+      return;
+    }
+    if (settled) {
+      settled = false;
+      opening = undefined;
     }
     if (stopEvents) {
       read();

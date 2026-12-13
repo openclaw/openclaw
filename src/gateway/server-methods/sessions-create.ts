@@ -34,6 +34,7 @@ import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
 import {
   findBackgroundableTurn,
   registerBackgroundTurn,
+  reportsToCopy,
   type BackgroundTurn,
 } from "../session-background-turn.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
@@ -273,7 +274,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
     let backgroundTurn: BackgroundTurn | undefined;
-    if (p.backgroundActiveTurn) {
+    let attachedRunId: string | undefined;
+    if (p.backgroundRunId) {
       if (
         !parentSessionKey ||
         p.fork !== true ||
@@ -283,10 +285,10 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         return respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
-          "backgroundActiveTurn requires parentSessionKey, fork=true, forkFrom=last-completed and no initial turn",
+          "backgroundRunId requires parentSessionKey, fork=true, forkFrom=last-completed and no initial turn",
         );
       }
-      backgroundTurn = findBackgroundableTurn(cfg, parentSessionKey);
+      backgroundTurn = findBackgroundableTurn(cfg, parentSessionKey, p.backgroundRunId);
       if (!backgroundTurn) {
         return respondError(
           respond,
@@ -695,11 +697,11 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         });
         await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
         if (backgroundTurn) {
-          await registerBackgroundTurn({
+          attachedRunId = await registerBackgroundTurn({
             turn: backgroundTurn,
             cfg,
-            foregroundSessionKey: session.key,
-            foregroundAgentId: session.agentId,
+            copy: session,
+            assertCurrent: assertSessionCreateCurrent,
             resolveGatewayContext: context.resolveGatewayContext,
           });
         }
@@ -747,7 +749,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, created.error);
     }
     if (created.postCommit.status === "failed") {
-      runError = errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(created.postCommit.error));
+      runError = errorShape(
+        ErrorCodes.UNAVAILABLE,
+        backgroundTurn && reportsToCopy(backgroundTurn, created.key)
+          ? "The workflow will send its result to the copy, but setup was interrupted. Open the copy to check it."
+          : formatErrorMessage(created.postCommit.error),
+      );
     }
     const createdWorktree = preparedWorktree?.worktree
       ? {
@@ -757,7 +764,11 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         }
       : undefined;
     const responseEntry = sessionEntryForkedFromParent(created.entry)
-      ? { ...created.entry, forkedFromParent: true as const }
+      ? {
+          ...created.entry,
+          forkedFromParent: true as const,
+          ...(attachedRunId ? { movedRunId: attachedRunId } : {}),
+        }
       : created.entry;
     const freshSession = !created.resetExisting;
     const runStarted =

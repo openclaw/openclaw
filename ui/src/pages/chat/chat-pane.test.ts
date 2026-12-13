@@ -47,7 +47,8 @@ import {
 } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { listSubagents } from "./chat-subagent-wait.ts";
+import { countRunningSubagents, listSubagents } from "./chat-subagent-wait.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import { openSessionWorkspacePreview } from "./components/chat-session-workspace-state.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import { cacheChatSessionSnapshot, type ChatMessageCache } from "./session-message-cache.ts";
@@ -85,43 +86,65 @@ function observeErrors(state: ChatPageHost) {
   });
 }
 
-it("restores the moved request outside the activity tail when opening a copy", async () => {
-  const source = { sessionKey: "agent:main:dashboard:stock", sessionId: "warehouse" };
-  const message = { role: "user", content: "Count bolts", idempotencyKey: "inventory:user" };
-  const tail = Array.from({ length: 100 }, (_, timestamp) => ({ role: "toolResult", timestamp }));
-  const { pane, state } = createTestChatPane({
-    client: createGatewayBrowserClientFixture({
-      request: (_, params) => ({
-        sessionId: source.sessionId,
-        ...(asNullableRecord(params)?.cursor === "previous"
-          ? { messages: [{ role: "user", content: "Earlier" }, message, { role: "toolResult" }] }
-          : { messages: tail, olderCursor: "previous", inFlightRun: { runId: "inventory" } }),
+it.each([true, false])(
+  "restores a read-only moved request past the tail (active=%s)",
+  async (active) => {
+    const source = { sessionKey: "agent:main:dashboard:stock", sessionId: "warehouse" };
+    const message = {
+      role: "user",
+      content: "Count bolts",
+      idempotencyKey: "inventory:user",
+      __openclaw: { id: "source-only" },
+    };
+    const tail = Array.from({ length: 100 }, (_, timestamp) => ({ role: "toolResult", timestamp }));
+    const { pane, state } = createTestChatPane({
+      client: createGatewayBrowserClientFixture({
+        request: (_, params) => ({
+          sessionId: source.sessionId,
+          ...(asNullableRecord(params)?.cursor === "previous"
+            ? { messages: [{ role: "user", content: "Earlier" }, message, { role: "toolResult" }] }
+            : {
+                messages: tail,
+                olderCursor: "previous",
+                inFlightRun: active ? { runId: "inventory" } : undefined,
+              }),
+        }),
       }),
-    }),
-    sessions: createSessionCapabilityFixture({
-      subscribeMessages: async () => ({ key: source.sessionKey, agentId: "main" }),
-      unsubscribeMessages: vi.fn(),
-    }),
-  });
-  const observer = observeMovedTurn(
-    pane.context,
-    state,
-    source,
-    "inventory",
-    "main",
-    () => true,
-    () => ({
-      key: source.sessionKey,
-      sessionId: source.sessionId,
-      kind: "direct",
-      spawnedBy: state.sessionKey,
-      hasActiveRun: true,
-      activeRunIds: ["inventory"],
-    }),
-  );
-  onTestFinished(observer.stop);
-  await vi.waitFor(() => expect(state.followedTurn?.merge([])).toEqual([message, ...tail]));
-});
+      sessions: createSessionCapabilityFixture({
+        subscribeMessages: async () => ({ key: source.sessionKey, agentId: "main" }),
+        unsubscribeMessages: vi.fn(),
+      }),
+    });
+    const observer = observeMovedTurn(
+      pane.context,
+      state,
+      source,
+      "inventory",
+      "main",
+      () => true,
+      () => ({
+        key: source.sessionKey,
+        sessionId: source.sessionId,
+        kind: "direct",
+        spawnedBy: state.sessionKey,
+        hasActiveRun: active,
+        activeRunIds: active ? ["inventory"] : [],
+        lastRunId: "inventory",
+      }),
+    );
+    onTestFinished(observer.stop);
+    await vi.waitFor(() =>
+      expect(state.followedTurn?.merge([])[0]).toMatchObject({
+        role: "user",
+        content: message.content,
+      }),
+    );
+    const projected = state.followedTurn!.merge([]);
+    expect(projected.slice(1)).toEqual(active ? tail : []);
+    expect(persistedMessageEntryId(projected[0])).toBeNull();
+    expect(persistedMessageEntryId(message)).toBe("source-only");
+  },
+);
 
 it("follows only the workflow moved to this copy when the original chat is reused", async () => {
   const source = { sessionKey: "agent:main:dashboard:stock", sessionId: "warehouse" };
@@ -166,17 +189,19 @@ it("follows only the workflow moved to this copy when the original chat is reuse
     sessions: createSessionCapabilityFixture({ subscribeMessages, unsubscribeMessages: vi.fn() }),
   });
   row.spawnedBy = state.sessionKey;
-  const children = () =>
-    listSubagents({
-      selectedSession: {
-        kind: "direct",
-        key: state.sessionKey,
-        forkSource: source,
-        movedRunId: "inventory",
-      },
-      subagentSessions: [row],
-      subagentSessionsHydrated: true,
-    });
+  const roster = {
+    selectedSession: {
+      kind: "direct" as const,
+      key: state.sessionKey,
+      hasActiveSubagentRun: true,
+      forkSource: source,
+      movedRunId: "inventory",
+    },
+    subagentSessions: [row],
+    subagentSessionsHydrated: true,
+  };
+  const children = () => listSubagents(roster);
+  expect(countRunningSubagents(roster)).toBe(1);
   expect(children()).toMatchObject([{ listed: true, status: "running" }]);
   const observer = observeMovedTurn(
     pane.context,

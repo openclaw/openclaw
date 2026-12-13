@@ -72,12 +72,12 @@ describe("findBackgroundableTurn", () => {
         })?.workflow,
       ).toBe(match.workflow);
     }
-    expect(findBackgroundableTurn({}, "dashboard:a")).toEqual({
+    expect(findBackgroundableTurn({}, "dashboard:a", "run-workflow")).toEqual({
       runId: "run-workflow",
       skillName: "stock-check",
       sessionKey: "agent:main:dashboard:a",
     });
-    expect(findBackgroundableTurn({}, "agent:main:dashboard:b")).toBeUndefined();
+    expect(findBackgroundableTurn({}, "agent:main:dashboard:b", "run-instruction")).toBeUndefined();
   });
 
   it("does not move a turn that already reports to another chat", () => {
@@ -93,7 +93,8 @@ describe("findBackgroundableTurn", () => {
       activation: "read",
       workflow: true,
     });
-    expect(findBackgroundableTurn({}, "dashboard:a")?.runId).toBe("run-workflow");
+    expect(findBackgroundableTurn({}, "dashboard:a", "finished-run")).toBeUndefined();
+    expect(findBackgroundableTurn({}, "dashboard:a", "run-workflow")?.runId).toBe("run-workflow");
     seedSubagentRunForReadTest({
       runId: "run-workflow",
       childSessionKey: "agent:main:dashboard:a",
@@ -102,6 +103,6 @@ describe("findBackgroundableTurn", () => {
       controllerStorePath: dir,
     });
 
-    expect(findBackgroundableTurn({}, "agent:main:dashboard:a")).toBeUndefined();
+    expect(findBackgroundableTurn({}, "agent:main:dashboard:a", "run-workflow")).toBeUndefined();
   });
 });

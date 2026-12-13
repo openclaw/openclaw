@@ -263,13 +263,15 @@ function unfinishedChildren(input: SubagentSession) {
  * Running counts match Details' Working count: a queued child is still waiting
  * for a concurrency slot, and dashboard children are sessions in their own right.
  */
-function isWorkingSubagent(row: GatewaySessionRow) {
-  return row.status !== "queued" && !isDashboardSessionKey(row.key);
+function isCountedChild(session: GatewaySessionRow | undefined, row: GatewaySessionRow) {
+  return !isDashboardSessionKey(row.key) || Boolean(session && movedSkillRunId(session, row));
 }
 
 /** Header counts need child membership, not transcript handoffs or activity presentation. */
 export function countRunningSubagents(input: SubagentSession): number {
-  return unfinishedChildren(input).filter(isWorkingSubagent).length;
+  return unfinishedChildren(input).filter(
+    (row) => row.status !== "queued" && isCountedChild(input.selectedSession, row),
+  ).length;
 }
 
 // Launch order stays stable as activity updates reorder the source roster.
@@ -309,7 +311,7 @@ export function listSubagents(input: SubagentSession): ChatSubagentActivity[] {
     return [];
   }
   return directChildren(session, input)
-    .filter((row) => !isDashboardSessionKey(row.key) || Boolean(movedSkillRunId(session, row)))
+    .filter((row) => isCountedChild(session, row))
     .toSorted(byLaunch)
     .map((row): ChatSubagentActivity => {
       const status =
@@ -393,9 +395,9 @@ export function projectSubagentStatus(
   const unfinished = unfinishedChildren(input);
   // Dashboard children count as sessions in the Subagents count; the waiting
   // line names every child the handoff waits on.
-  const children = unfinished.filter((row) => !isDashboardSessionKey(row.key));
+  const children = unfinished.filter((row) => isCountedChild(session, row));
   const running = children.length;
-  const working = children.filter(isWorkingSubagent).length;
+  const working = children.filter((row) => row.status !== "queued").length;
   // Paused children alone keep the wait. Once the parent has resumed (its latest
   // turn is not the loaded handoff), nothing is running: they read as a note.
   // A yielded child's running background job is work, so the clock keeps going.

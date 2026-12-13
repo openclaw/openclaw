@@ -52,6 +52,7 @@ import {
   refreshSessionPatchQueuedSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
 import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
+import { findBackgroundableTurn } from "./session-background-turn.js";
 import { resolveActiveParentSessionCreate } from "./session-create-active-parent.js";
 import {
   completeGatewaySessionCreation,
@@ -474,7 +475,13 @@ async function createGatewaySessionInScope(
       }
       if (
         params.movedRunId &&
-        (resolveProtectedSessionVisibilityError(params.cfg, canonicalParentSessionKey, "snooze") ||
+        (!findBackgroundableTurn(
+          params.cfg,
+          canonicalParentSessionKey,
+          params.movedRunId,
+          currentParentEntry.sessionId,
+        ) ||
+          resolveProtectedSessionVisibilityError(params.cfg, canonicalParentSessionKey, "snooze") ||
           currentParentEntry.createdVia === "channel" ||
           currentParentEntry.delivery?.kind === "external" ||
           parseSessionDeliveryRoute(canonicalParentSessionKey) ||

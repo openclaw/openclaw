@@ -122,7 +122,7 @@ it.each([false, true])("releases pending Stop after the Gateway answers (ok=%s)"
         return (
           stop &&
           (async () => {
-            await stop(refresh);
+            await stop(refresh, new Map());
           })
         );
       }}

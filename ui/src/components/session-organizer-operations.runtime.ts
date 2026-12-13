@@ -497,7 +497,7 @@ export async function createChildSession(
   deps: SessionActionHost,
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
-  options: { fork: boolean; title?: string; background?: true },
+  options: { fork: boolean; title?: string; backgroundRunId?: string },
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
@@ -505,7 +505,7 @@ export async function createChildSession(
   const agentId = resolveUiSessionRowAgentId(session, scope.selectedAgentId);
   const createParams = {
     parentSessionKey: session.key,
-    ...(options.background
+    ...(options.backgroundRunId
       ? {
           ...(options.title?.trim() ? { displayName: options.title.trim() } : {}),
           ...(session.category ? { category: session.category } : {}),
@@ -516,8 +516,8 @@ export async function createChildSession(
     ...(options.fork
       ? {
           fork: true,
-          ...(options.background
-            ? { forkFrom: "last-completed" as const, backgroundActiveTurn: true as const }
+          ...(options.backgroundRunId
+            ? { forkFrom: "last-completed" as const, backgroundRunId: options.backgroundRunId }
             : (session.gatewayHasActiveRun ?? session.hasActiveRun)
               ? { forkFrom: "last-completed" as const }
               : {}),
@@ -536,10 +536,10 @@ export async function createChildSession(
     return "failed";
   }
   try {
-    const created = options.background
+    const created = options.backgroundRunId
       ? await scope.sessions.createResult(createParams, { signal: scope.signal })
       : null;
-    const key = options.background
+    const key = options.backgroundRunId
       ? created?.key
       : await scope.sessions.create(createParams, { signal: scope.signal });
     if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
@@ -549,7 +549,7 @@ export async function createChildSession(
       deps.sessionData.publishSessionMutationError(scope, created.initialRun.error);
       return "failed";
     }
-    if (key && options.background) {
+    if (key && options.backgroundRunId) {
       const copy = await scope.sessions
         .patch(
           key,

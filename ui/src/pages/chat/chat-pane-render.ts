@@ -116,7 +116,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       areUiSessionKeysEquivalent(workflowRun.sessionKey, state.sessionKey) &&
       (workflowRun.runId === state.chatRunId ||
         selectedSession.activeRunIds?.includes(workflowRun.runId))
-        ? this.moveToBackground
+        ? () => void this.forkConversation(undefined, workflowRun.runId)
         : undefined;
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());
     const isHomeDock = this.inputRegion === "dock" && !this.subagentReader;

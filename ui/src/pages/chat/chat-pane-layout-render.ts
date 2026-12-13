@@ -291,7 +291,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
                 if (this.ownsHeaderOutcome(owner) && this.swarm.hydrator === roster) {
                   roster.refreshChildren();
                 }
-              });
+              }, this.stoppedSubagents);
               if (!result.ok) {
                 this.publishHeaderError(result.error, owner);
               }

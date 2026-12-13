@@ -914,7 +914,7 @@ function mergeSessionEntryWithPolicy(
   }
   if (existing.forkSource !== undefined) {
     next.forkSource = existing.forkSource;
-    next.movedRunId = existing.movedRunId;
+    next.movedRunId = existing.movedRunId ?? patch.movedRunId;
   }
 
   // Guard against stale provider carry-over when callers patch runtime model

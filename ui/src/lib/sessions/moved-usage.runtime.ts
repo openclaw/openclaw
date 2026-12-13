@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   addCostUsageTotals,
@@ -6,6 +7,7 @@ import {
 import type { SessionUsageEntry, SessionsUsageResult } from "../../../../src/shared/usage-types.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { areUiSessionKeysEquivalent } from "./session-key.ts";
 import { parseSessionChangedEvent } from "./session-row-reconcile.ts";
 import type { SessionRequestClient } from "./session-types.ts";
@@ -27,10 +29,15 @@ export async function readMovedUsage(
   if (own) {
     addCostUsageTotals(usage, own);
   }
-  const unavailable = (error: unknown) => {
+  let retryAfterMs: number | undefined;
+  const unavailable = (method: string) => (error: unknown) => {
     signal.throwIfAborted();
     if (error instanceof Error && error.name === "AbortError") {
       throw error;
+    }
+    if (isRetryableGatewayReadError(error, method)) {
+      const hint = error instanceof GatewayProtocolRequestError ? error.retryAfterMs : undefined;
+      retryAfterMs = Math.max(retryAfterMs ?? 0, hint ?? 0);
     }
     return undefined;
   };
@@ -48,14 +55,14 @@ export async function readMovedUsage(
       earlier.set(sessionId, next);
     }
     const [response, description] = await Promise.all([
-      read(key, throughMovedRunId).catch(unavailable),
+      read(key, throughMovedRunId).catch(unavailable("sessions.usage")),
       client
         .request<{ session: GatewaySessionRow | null }>(
           "sessions.describe",
           { key, agentId: target.agentId },
           { signal },
         )
-        .catch(unavailable),
+        .catch(unavailable("sessions.describe")),
     ]);
     signal.throwIfAborted();
     const session = description?.session;
@@ -115,6 +122,7 @@ export async function readMovedUsage(
   return {
     usage: measured ? usage : undefined,
     partial,
+    retryAfterMs,
     watching: earlier.size > 0,
   };
 }
