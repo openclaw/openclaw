@@ -1,7 +1,3 @@
-// Pending invite redemptions expire after seven days without an owner decision
-// (spec section 6.3). The protocol's reference authority does not model time
-// passing, so the Gateway sweeps expired redemptions before every write and
-// derives the same answer when it only reads.
 import {
   PENDING_REDEMPTION_TTL_SECONDS,
   nextOwnerExpiry,
@@ -12,7 +8,6 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
 
-/** True when a pending redemption has waited longer than the pending window. */
 export function isPendingExpired(
   invite: InviteRecord | NodeInviteRecord,
   now: UnixSeconds,
@@ -24,10 +19,6 @@ export function isPendingExpired(
   );
 }
 
-/**
- * Consumes every expired pending redemption. The invite is used up and nothing
- * is admitted, exactly as if an owner had denied it. Returns the expired ids.
- */
 export function expirePendingRedemptions(
   state: AuthorityState,
   now: UnixSeconds,
@@ -50,7 +41,6 @@ export function expirePendingRedemptions(
   return { state: { ...state, invites, node_invites }, expired };
 }
 
-/** Next visible invite deadline; a one-shot timer, never a polling interval. */
 function nextInviteExpiry(
   state: AuthorityState | null | undefined,
   now: number,
@@ -70,7 +60,6 @@ function nextInviteExpiry(
   return deadlines.length > 0 ? Math.min(...deadlines) : undefined;
 }
 
-/** Earliest visible invite, browser request or owner-device expiry in the loaded claw. */
 export function nextPeopleExpiry(record: StoredClaw | undefined, now: number): number | undefined {
   const state = record?.authority;
   const deadlines = [

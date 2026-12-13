@@ -1,9 +1,3 @@
-// Owner microbenchmark: 65 recipients and watches, five interleaved authorization audiences.
-// Run: node --import ./scripts/tsx.mjs scripts/perf/presence-projection-measure.ts
-// --owner <saved-presence-projection.ts> selects the exact baseline owner with the same fixture.
-// --allocations runs a separate sampled-allocation pass; its timing is diagnostic only.
-// --distinct-profiles gives each named recipient a unique identity to measure the no-sharing case.
-// Wire hashing and authority-change assertions run outside measurement. No Gateway or stores.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -122,7 +116,6 @@ function fixture() {
     }
     return client;
   });
-  // Only the resident target adapter is synthetic; routing and all recipient policy are real.
   const projection = {
     getPolicyConfig: () => cfg,
     get sharingRevision() {
@@ -200,7 +193,6 @@ assert.equal(visible(proof.clients[2]!).length, 48);
 assert.equal(visible(proof.clients[3]!).length, 0);
 assert.equal(projectProof(proof.clients[4]!).length, 0);
 recordFrames();
-// Reusing the same projector must still reflect in-place scope revocation and restoration.
 proof.clients[0]!.connect.scopes![0] = "operator.pairing";
 assert.equal(projectProof(proof.clients[0]!).length, 0);
 recordFrames();

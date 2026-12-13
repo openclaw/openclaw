@@ -338,8 +338,6 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
   id: string;
   consume?: boolean;
 }): Promise<DiscordComponentEntry | null> {
-  // Group membership may only be known after lookup. Keep fallback reads behind
-  // the winning consume until every sibling's persistent deletion has settled.
   return discordComponentRegistryState.withRegistryLock(async () => {
     const entries = discordComponentRegistryState.componentEntries;
     const entry = await resolveRegistryEntry({

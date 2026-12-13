@@ -141,7 +141,6 @@ function readPluginBlob(command: PluginBlobReadCommand, { env, assertActive }: H
   assertActive?.();
   const databasePath = resolveOpenClawStateSqlitePath(env ?? process.env);
   const operation = command.type === "pluginBlob.lookup" ? "lookup" : "entries";
-  // This call captures and retains the selected source before any await.
   return executeExistingOpenClawStateRead({ path: databasePath, env }, command, {
     mapError: (error, phase) =>
       wrapPluginBlobError(

@@ -1,4 +1,3 @@
-// Byte accounting is shared; callers own decoding, deadlines, and reader cleanup.
 export async function consumeResponseBytes(options: {
   maxBytes: number;
   stopAtLimit?: boolean;

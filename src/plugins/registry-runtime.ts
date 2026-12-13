@@ -39,7 +39,6 @@ import type { PluginRuntime } from "./runtime/types.js";
 import { normalizePluginToolContractNames } from "./tool-contracts.js";
 import type { PluginRegistrationMode } from "./types.js";
 
-// A completed reaction must retain only the emptied holder, not the caller's registry closure.
 function createRuntimeRegistryRelease(held: PluginRegistry[]) {
   return () => {
     held.length = 0;
@@ -101,8 +100,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
     const currentDecisionRegistry = (candidate?: PluginRegistry) => {
       const owner = currentRegistry();
       const invocationView = currentInvocationRegistry(candidate);
-      // An admitted prepared view may borrow a Gateway provider. Keep that exact
-      // composition without accepting an unrelated ambient registry or global owner.
       return invocationView.plugins.includes(record) &&
         getPluginRegistryResourceOwner(invocationView) === owner
         ? invocationView
@@ -164,7 +161,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         throw new Error(`Plugin "${pluginId}" native subagents require full registration mode.`);
       }
     };
-    // Cache checks, not config or row facts; actions resolve ownership after the import settles.
     const loadSessionOwnership = createLazyRuntimeSurface(
       () => import("./registry-runtime-session-ownership.js"),
       (module) =>
@@ -191,7 +187,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           if (!isPromiseLike(result)) {
             return result;
           }
-          // Lazy runtime imports can suspend before the operation acquires its own custody.
           return Promise.resolve(result).finally(
             createRuntimeRegistryRelease([scopedRegistry]),
           ) as T; // SAFETY: Preserve the host operation's resolved value and rejection reason.
@@ -527,15 +522,11 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
                   ? resolveDelegatedRuntime(ownerPluginId).agent.session
                   : session;
                 return await admissionSession.runWithWorkAdmission(params, async (signal) => {
-                  // Admission can wait behind another run that changes ownership.
-                  // Recheck delegation inside the admitted callback before plugin work starts.
                   if ((await resolveCurrentExecutionOwner()) !== ownerPluginId) {
                     throw new Error(
                       `Session "${params.sessionKey}" changed execution ownership while starting work.`,
                     );
                   }
-                  // The owner supplies the admission primitive, but the caller's
-                  // callback must not inherit the owner's plugin identity.
                   return await runWithPluginScope(() => run(signal));
                 });
               });
@@ -562,8 +553,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
                   runParams,
                 );
               }
-              // The public runtime adapter owns admission preparation. Passing
-              // host authority through this plugin wrapper is rejected by design.
               return await agent.runEmbeddedAgent(runParams);
             });
           };
@@ -572,10 +561,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             commandRuntime,
           ) => {
             const { senderIsOwner, messageChannel, toolBindings, ...remainingParams } = params;
-            // The host resolves named-channel owner identity from its sender. A channel-less
-            // bridge may claim owner only when the plugin has trusted official provenance.
             const claimsBridgeOwner = messageChannel === undefined && senderIsOwner === true;
-            // Validate and dispatch the same plugin-owned values; never re-read them later.
             const ingressParams = {
               ...remainingParams,
               senderIsOwner: senderIsOwner === true,
@@ -601,7 +587,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             if (
               currentRegistry().plugins.find((entry) => entry.id === pluginId) !== record ||
               !isPluginRecordActive(registry, record) ||
-              // Without a channel the turn runs on the plugin's own surface (a phone or meeting bridge).
               (messageChannel !== undefined &&
                 !currentRegistry().channels.some(
                   (channel) =>

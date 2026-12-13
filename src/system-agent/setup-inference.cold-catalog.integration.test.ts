@@ -15,8 +15,6 @@ import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { verifySetupInferenceConfig } from "./setup-inference-turn.js";
 import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
 
-// Real setup gate, runtime, discovery worker, model resolution and HTTP inference.
-// Only the external provider is synthetic; no preseeded catalog or model row.
 it.each([
   { name: "runtime pin", pinned: true, listing: "ready", succeeds: true },
   { name: "implicit runtime", pinned: false, listing: "ready", succeeds: true },

@@ -1,6 +1,5 @@
 import type { HealthFinding } from "../../flows/health-checks.js";
 
-/** Preserve migration receipts while reporting the producer's current or historical outcome. */
 export function createAuthMigrationWarningRecorder(
   warnings: string[],
   findings: HealthFinding[],

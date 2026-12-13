@@ -1,4 +1,3 @@
-/** Channel notifications share outbound's durable send and conversation-write owner. */
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
@@ -57,7 +56,6 @@ type CronAnnounceResult =
   | { status: "sent"; payloads: ReplyPayload[]; diagnostics?: CronRunDiagnostics }
   | { status: "suppressed"; reason: string; skipReason?: NormalizeReplySkipReason };
 
-/** Sends the configured notification through the outbound conversation owner. */
 export async function sendCronAnnouncePayloadStrict(params: {
   deps: CliDeps;
   cfg: OpenClawConfig;
@@ -65,7 +63,6 @@ export async function sendCronAnnouncePayloadStrict(params: {
   jobId: string;
   target: CronAnnounceTarget;
   payload: ReplyPayload | ReplyPayload[];
-  /** The isolated finalizer already selected the visible reply lanes. */
   admittedReasoning?: true;
   abortSignal: AbortSignal;
   bestEffort?: boolean;
@@ -213,7 +210,6 @@ export async function sendCronAnnouncePayloadStrict(params: {
           session,
           transcriptRoute: params.transcriptRoute,
           onTranscriptDiagnostic: params.onTranscriptDiagnostic,
-          // Completion rows name the run that produced them; alerts have no run result.
           ...(params.completion
             ? {
                 transcriptProvenance: {

@@ -56,7 +56,6 @@ export function sendGatewayHttpAuthFailure(
   });
 }
 
-/** The listener belongs to this response, never to a reusable keep-alive socket. */
 export function bindHttpOperatorAccessAuthority(
   res: ServerResponse,
   authority: PluginGatewayAccessAuthority | null | undefined,

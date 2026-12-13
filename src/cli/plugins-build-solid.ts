@@ -26,7 +26,6 @@ export function createSolidControlUiBuildPlugin(rootDir: string): Plugin {
         const importSource =
           comments.match(/@jsxImportSource\s+([^\s*]+)/u)?.[1] ??
           build.initialOptions.jsxImportSource;
-        // Other JSX runtimes retain esbuild's existing compiler and semantics.
         if (importSource !== "@solidjs/web") {
           return undefined;
         }
@@ -50,7 +49,6 @@ export function createSolidControlUiBuildPlugin(rootDir: string): Plugin {
         });
         return {
           contents: result.code,
-          // The native JSX transform preserves TypeScript for esbuild to strip.
           loader: "ts",
           resolveDir: path.dirname(sourcePath),
         };

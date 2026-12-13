@@ -17,7 +17,6 @@ type Admission = Pick<Parameters<typeof snapshot>[0], "pluginPlanPath" | "databa
 type Input = Omit<Parameters<typeof snapshot>[0], keyof Admission>;
 const entrypoint = runtimeProcessEntrypoints.updateCandidateState;
 
-/** Wake the inspection deadline without replacing native process-cleanup timers. */
 export function captureUpdateCandidateDeadline(): () => void {
   const deadlines = vi.spyOn(absoluteDeadline, "scheduleAbsoluteDeadline");
   return () => {
@@ -51,7 +50,6 @@ export async function materializeUpdateCandidateStateWorker(candidateRoot: strin
 }
 
 async function runWorker(input: Input, mode: "inventory" | "snapshot", admitted?: Admission) {
-  // Backup/VACUUM cannot be cancelled in-process; join the worker before fixture cleanup.
   const worker = resolveRuntimeWorkerUrl(entrypoint);
   const result = await runCommandBuffered([process.execPath, ...resolveRuntimeWorkerArgv(worker)], {
     input: JSON.stringify({

@@ -2,11 +2,50 @@ import Observation
 import SwiftUI
 import Testing
 import UIKit
+@testable import OpenClaw
 @testable import OpenClawChatUI
 
 @Suite("iOS completed chat bubble render gate")
 @MainActor
 struct ChatMessageBubbleEquatableTests {
+    @Test(.timeLimit(.minutes(1)))
+    func `reply keeps its reading block across turns`() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        let question = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "How far?")], timestamp: 1, transcriptRunID: "route")
+        var reply = Self.message(text: "Ten miles.")
+        reply.transcriptRunID = "route"
+        let next = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "And back?")], timestamp: 3, transcriptRunID: "next")
+        model.replaceMessages([question, reply])
+        let window = Self.host(OpenClawChatView(viewModel: model, loadsOnAppear: false, showsComposer: false)
+            .transaction { $0.disablesAnimations = true })
+        defer { window.isHidden = true }
+        func markers(in view: UIView) -> [ChatReadingPosition.Marker] {
+            if let marker = view as? ChatReadingPosition.Marker, marker.owner != nil { return [marker] }
+            return view.subviews.flatMap { markers(in: $0) }
+        }
+        func answerBlock() -> ChatReadingPosition.Marker? {
+            markers(in: window).first {
+                if case .answerBlock("route", _)? = $0.key { return true }
+                return false
+            }
+        }
+        try await TestWait.state("answer on screen") { answerBlock() != nil }
+        let original = try #require(answerBlock())
+        let key = try #require(original.key)
+        model.replaceMessages([question, reply, next])
+        try await TestWait.state("next question on screen") {
+            markers(in: window).contains { $0.key == .cell(.row(next.id)) }
+        }
+        #expect(answerBlock() === original)
+        reply.content = [.init(type: "text", text: "Eleven miles.")]
+        model.replaceMessages([question, reply, next])
+        try await TestWait.state("edited reply on screen") { answerBlock()?.key.map { $0 != key } == true }
+    }
+
     @Test func `identical render inputs compare equal`() {
         let message = Self.message(text: "A completed answer with **reasoning**.")
 

@@ -149,7 +149,6 @@ it.each(["Yes", "No", "cancel"] as const)(
       expect(rendered.join("")).toContain("Repair fixture?");
       expect(rendered.join("")).toMatch(/Yes.*No/su);
       stderr.mockClear();
-      // Another check may start and finish without appending its label to the prompt.
       await expect(withDoctorProgress("independent", () => 42, true)).resolves.toBe(42);
       await vi.advanceTimersByTimeAsync(20_000);
       expect.soft(stderr).not.toHaveBeenCalled();

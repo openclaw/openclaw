@@ -9,7 +9,6 @@ import { captureRuntimeWorkerSource } from "./runtime-worker-generation.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { WorkerTaskPool } from "./worker-task-pool.js";
 
-/** Plugin discovery may read shared state, so PostgreSQL discovery belongs in a worker. */
 export async function preparePostgresBackupDiscovery(input: BackupDatabaseDiscoveryInput) {
   if (Object.values(resolveDatabaseFamilyEngines(input.config)).includes("postgres")) {
     getPostgresPool();

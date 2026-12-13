@@ -481,7 +481,6 @@ describe("maybeRepairGatewayDaemon", () => {
       "doctor:gateway-daemon",
     ]);
 
-    // The real Gateway call rejects a missing remote URL before opening a socket.
     await runDoctorHealthContributionList(ctx, contributions);
 
     expect(ctx).toMatchObject({ healthOk: false, gatewayHealthSkipped: false });
@@ -596,7 +595,6 @@ describe("maybeRepairGatewayDaemon", () => {
       mockGatewayInstall(service, managedDefinition.programArguments, { NODE_OPTIONS: "" });
       const prompter = createPrompter(() => true);
       if (choice === "fallback") {
-        // Keep install consent in the fixture; exercise Doctor's real --fix runtime fallback.
         const nonInteractive = createDoctorPrompter({
           runtime: makeRuntime(),
           options: { repair: true, nonInteractive: true },

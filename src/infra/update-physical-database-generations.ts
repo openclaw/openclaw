@@ -68,8 +68,6 @@ export function readUpdatePhysicalDatabaseObservation(
     ) {
       throw error;
     }
-    // The coherent private image already established the engine. A later generation
-    // failure removes rollback authority, but does not require another engine image.
     return { engine, generation: err(error) };
   }
 }
@@ -116,13 +114,11 @@ export async function readUpdatePhysicalDatabaseGenerations(
   return Object.assign(result, await readUpdatePostgresDatabaseGenerations(postgres, pluginOwners));
 }
 
-/** Re-reads after capture; a matching receipt avoids a private image. */
 export async function rereadUpdatePhysicalDatabaseGeneration(
   pathname: string,
   receipt?: SqliteDatabaseGenerationReceipt,
   pluginOwners?: DatabasePortPluginOwners,
 ): Promise<{ generation?: string; emptyReaderAlternate?: string }> {
-  // A failed reuse propagates: the caller keeps manual recovery instead of copying again.
   const unchanged = receipt && readUnchangedUpdateDatabaseGeneration(pathname, receipt);
   if (unchanged) {
     return { generation: unchanged };
@@ -145,9 +141,7 @@ export async function readUpdatePhysicalDatabaseGenerationPair(
   inspectEngine = readBackupEngineImage,
   digests?: Parameters<typeof readUpdateDatabaseGenerationPair>[2],
 ) {
-  // A drained source's failed observation classifies again from its private copy.
   const postgres = new Set<string>();
-  // Classify the captured image without reacquiring the live source family.
   const result = readUpdateDatabaseGenerationPair(
     paths,
     (imagePath, sourcePath) => {
@@ -163,11 +157,6 @@ export async function readUpdatePhysicalDatabaseGenerationPair(
   return result;
 }
 
-/**
- * Released parents send the same unmarked request for physical generations in
- * 2026.9.7–2026.9.9 and 2026.9.33–2026.9.37 and committed generations in
- * 2026.10.x and 2026.11.1–2026.11.4.
- */
 export async function readUnmarkedUpdatePhysicalDatabaseGenerations(input: {
   paths: readonly string[];
   stateDir: string;
@@ -184,7 +173,6 @@ export async function readUnmarkedUpdatePhysicalDatabaseGenerations(input: {
     if (!parent || resolvePathViaExistingAncestorSync(sourcePath) !== shared) {
       return readBackupEngineImage(imagePath, sourcePath);
     }
-    // The rollback parent holds offline maintenance. Read its ledger from the inspected image.
     using db = openNodeSqliteDatabase(imagePath, { readOnly: true });
     const engine = readEngineAnchorIdentity(db, sourcePath);
     const run = engine.engine === "sqlite" && readActiveUpdateRun(db);
@@ -203,7 +191,6 @@ export async function readUnmarkedUpdatePhysicalDatabaseGenerations(input: {
     inspectEngine,
   );
   if (parent && physical === undefined) {
-    // A scoped inventory can omit the ledger. Inspect it without adding it to the reply.
     readUpdateDatabaseGeneration(shared, inspectEngine);
   }
   return physical ? pair.physical : pair.committed;

@@ -138,7 +138,6 @@ it.each([false, true])(
       async (state) => {
         const f = await fixture(state);
         f.begin();
-        // In-memory install closures already compensated their own fresh artifacts.
         fs.rmSync(f.middle.npmRoot, { recursive: true });
         if (removeLatest) {
           fs.rmSync(f.latest.npmRoot, { recursive: true });
@@ -378,7 +377,6 @@ it.each(["records", "same-record", "successor"] as const)(
               },
             ],
           });
-          // The later snapshot owns the plugin: its record and snapshot both stay.
           await f.settle();
           expect(
             (await readPersistedInstalledPluginIndex({ env: state.env }))?.plugins.find(
@@ -426,7 +424,6 @@ it("refuses a corrupt publication chain before cumulative index restore", async 
     { label: "cohort-conflicting-records", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
     async (state) => {
       const f = await fixture(state);
-      // Journal corruption, not a later writer: the chain itself disagrees.
       f.cohort.publications[1] = {
         kind: "records",
         records: [
@@ -468,7 +465,6 @@ it.each(["install record", "package files"] as const)(
           records: [{ pluginId: "local", before: localBefore, after: localAfter }],
         });
         f.begin();
-        // A later install replaced the fixture's record, or its published payload.
         const independent =
           laterChange === "install record"
             ? { ...f.latest.record, version: "independent" }
@@ -774,7 +770,6 @@ it.each(["replacement-active", "database-restored", "later-payload"] as const)(
             path.join(original.packageDir, "package.json"),
             '{"version":"independent"}',
           );
-          // A later payload at the originally absent path keeps the repaired record.
           await settleUpdatePluginCohort({ runId, env: state.env, fence, action: "rollback" });
           expect(
             await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),

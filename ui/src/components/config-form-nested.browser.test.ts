@@ -1,4 +1,3 @@
-// Control UI tests cover how nested config objects read: in place, as one setting, or as a group.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectElement, renderAnalyzedFormFixture } from "../test-helpers/config-form-fixtures.tsx";
 import { flush } from "../test-helpers/solid-settle.ts";
@@ -39,8 +38,22 @@ const modelUnion: JsonSchema = {
   ],
 };
 
+function openGroup() {
+  const group = expectElement(
+    container.querySelector<HTMLDetailsElement>("details.cfg-object"),
+    "group",
+  );
+  group.open = true;
+  group.dispatchEvent(new Event("toggle"));
+  flush();
+  return group;
+}
+
+function renderModel(value: Record<string, unknown>) {
+  return render({ type: "object", properties: { mode: string("Mode"), model: modelUnion } }, value);
+}
+
 function titles() {
-  // The form's Advanced settings row is not one of the settings under test.
   const rows = ".settings-row:not(.settings-disclosure__summary) .settings-row__title";
   return [...container.querySelectorAll(rows)].map((title) => title.textContent?.trim());
 }
@@ -112,24 +125,15 @@ describe("config form nested objects", () => {
     ["written as an object", { model: { primary: "provider/a" } }],
     ["written as a string", { model: "provider/a" }],
   ])("shows a string-or-object setting %s as its named fields", (_state, value) => {
-    render({ type: "object", properties: { mode: string("Mode"), model: modelUnion } }, value);
+    renderModel(value);
     expect(container.querySelector("textarea")).toBeNull();
     expect(titles()).toEqual(["Mode", "Model"]);
     expect(container.querySelector("details.cfg-object")).not.toBeNull();
   });
 
   it("reads a string as the primary field and keeps it when adding the other fields", () => {
-    const onPatch = render(
-      { type: "object", properties: { mode: string("Mode"), model: modelUnion } },
-      { model: "provider/a" },
-    );
-    const group = expectElement(
-      container.querySelector<HTMLDetailsElement>("details.cfg-object"),
-      "model group",
-    );
-    group.open = true;
-    group.dispatchEvent(new Event("toggle"));
-    flush();
+    const onPatch = renderModel({ model: "provider/a" });
+    const group = openGroup();
     const add = [...group.querySelectorAll("button")].find(
       (button) => button.getAttribute("aria-label") === "Add",
     );
@@ -151,26 +155,16 @@ describe("config form nested objects", () => {
   });
 
   it.each([
-    ["a string", "provider/a", ["lab", "model"], undefined],
-    ["an object", { primary: "provider/a" }, ["lab", "model"], undefined],
+    ["a string", "provider/a", ["lab", "model"]],
+    ["an object", { primary: "provider/a" }, ["lab", "model"]],
     [
       "an object with fallbacks",
       { primary: "provider/a", fallbacks: ["provider/b"] },
       ["lab", "model", "primary"],
-      undefined,
     ],
-  ])("unsets the primary field when it is cleared on %s", (_state, model, path, value) => {
-    const onPatch = render(
-      { type: "object", properties: { mode: string("Mode"), model: modelUnion } },
-      { model },
-    );
-    const group = expectElement(
-      container.querySelector<HTMLDetailsElement>("details.cfg-object"),
-      "model group",
-    );
-    group.open = true;
-    group.dispatchEvent(new Event("toggle"));
-    flush();
+  ])("unsets the primary field when it is cleared on %s", (_state, model, path) => {
+    const onPatch = renderModel({ model });
+    const group = openGroup();
     const input = expectElement(
       group.querySelector<HTMLInputElement>('input[aria-label="Primary model"]'),
       "primary input",
@@ -178,7 +172,7 @@ describe("config form nested objects", () => {
     input.value = "";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     expect(onPatch).toHaveBeenCalledTimes(1);
-    expect(onPatch).toHaveBeenCalledWith(path, value);
+    expect(onPatch).toHaveBeenCalledWith(path, undefined);
   });
 
   it("keeps a plain object's cleared text field as an empty string", () => {
@@ -196,13 +190,7 @@ describe("config form nested objects", () => {
       },
       { group: { first: "a" } },
     );
-    const group = expectElement(
-      container.querySelector<HTMLDetailsElement>("details.cfg-object"),
-      "group",
-    );
-    group.open = true;
-    group.dispatchEvent(new Event("toggle"));
-    flush();
+    const group = openGroup();
     const input = expectElement(
       group.querySelector<HTMLInputElement>('input[aria-label="First"]'),
       "first input",

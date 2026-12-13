@@ -37,7 +37,6 @@ export function seedInterruptedPostCoreRun(): UpdateRunRecord {
   }
 }
 
-/** Parent and fresh Doctor observe the same fixture-owned service, never a live Gateway. */
 async function mockRepairManagedService(
   state: OpenClawTestState,
   entrypoint: string,
