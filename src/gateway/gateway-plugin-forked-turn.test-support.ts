@@ -81,6 +81,7 @@ const FORK_PROOF_SOURCE = `module.exports = { id: "fork-proof", register(api) {
         through: params.through,
         prompt: "Record one note about this conversation.",
         tools: params.tools,
+        trimHistory: params.trimHistory,
         ...(params.runId ? { runId: params.runId } : {}),
         ...(params.provider ? { provider: params.provider, model: params.model } : {}),
         onSettled: async (outcome) => {

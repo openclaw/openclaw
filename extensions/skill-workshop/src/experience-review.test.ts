@@ -87,6 +87,7 @@ it("forks the finished turn with only skill_workshop and the agent's run timeout
     sessionKey: candidate.source.sessionKey,
     through: { sessionId: "session-1", entryId: "entry-1" },
     tools: ["skill_workshop"],
+    trimHistory: true,
     timeoutMs: 600_000,
   });
   expect(forks[0]?.runId).toMatch(/^skill-workshop-review:/);
