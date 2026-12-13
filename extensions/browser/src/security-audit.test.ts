@@ -51,6 +51,23 @@ it("does not flag trusted-proxy browser control, which gets a process-local pass
   ).toBeUndefined();
 });
 
+const cdpMarkers = {
+  username: "fixture-cdp-username",
+  password: "fixture-cdp-password",
+  path: "fixture-cdp-path-bearer",
+  query: "fixture-cdp-query-secret",
+  fragment: "fixture-cdp-fragment",
+};
+
+function cdpUrlWithMarkers(scheme: string, host: string): string {
+  const url = new URL(`${scheme}://${host}:9222/session/${cdpMarkers.path}/devtools/browser/abc`);
+  url.username = cdpMarkers.username;
+  url.password = cdpMarkers.password;
+  url.searchParams.set("token", cdpMarkers.query);
+  url.hash = cdpMarkers.fragment;
+  return url.href;
+}
+
 it.each([
   ["ws", "203.0.113.10", true],
   ["wss", "203.0.113.10", false],
@@ -58,31 +75,41 @@ it.each([
   ["https", "203.0.113.10", false],
   ["ws", "127.0.0.1", false],
 ])("flags unencrypted remote CDP over %s at %s: %s", (scheme, host, warns) => {
-  const cdpUrl = `${scheme}://${host}:9222/devtools/browser/abc`;
+  const cdpUrl = cdpUrlWithMarkers(scheme, host);
   const result = finding({ browser: { profiles: { remote: { cdpUrl } } } }, "remote_cdp_http");
   if (warns) {
+    for (const marker of Object.values(cdpMarkers)) {
+      expect(JSON.stringify(result).includes(marker)).toBe(false);
+    }
     expect(result).toMatchObject({
       severity: "warn",
-      detail: expect.stringContaining(`uses ${scheme} CDP (${cdpUrl})`),
+      detail: expect.stringContaining(`uses ${scheme} CDP (${scheme}://${host}:9222)`),
     });
   } else {
     expect(result).toBeUndefined();
   }
 });
 
-it("warns about a private CDP host without exposing secrets", () => {
-  const cdpUrl = "http://169.254.169.254:9222/json/version?token=supersecrettokenvalue1234567890";
-  const result = finding(
-    {
-      browser: {
-        ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
-        profiles: { remote: { cdpUrl } },
+it.each(["http", "ws"])(
+  "warns about a private CDP host over %s without exposing secrets",
+  (scheme) => {
+    const host = "169.254.169.254";
+    const cdpUrl = cdpUrlWithMarkers(scheme, host);
+    const result = finding(
+      {
+        browser: {
+          ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
+          profiles: { remote: { cdpUrl } },
+        },
       },
-    },
-    "remote_cdp_private_host",
-  );
-  expect(result).toMatchObject({
-    severity: "warn",
-    detail: expect.stringContaining("token=supers…7890"),
-  });
-});
+      "remote_cdp_private_host",
+    );
+    for (const marker of Object.values(cdpMarkers)) {
+      expect(JSON.stringify(result).includes(marker)).toBe(false);
+    }
+    expect(result).toMatchObject({
+      severity: "warn",
+      detail: expect.stringContaining(`private/internal CDP host (${scheme}://${host}:9222)`),
+    });
+  },
+);
