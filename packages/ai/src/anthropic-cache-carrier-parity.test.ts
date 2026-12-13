@@ -384,7 +384,6 @@ describe("Anthropic runtime-context cache lifecycle", () => {
                   }),
                 ],
           );
-          // String content is Anthropic's shorthand for one text block; markers may move.
           const prefix = JSON.parse(
             JSON.stringify(wire, (key, value) => {
               if (key === "cache_control") {
