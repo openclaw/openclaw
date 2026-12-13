@@ -4,6 +4,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { App } from "@slack/bolt";
 import { WebClient } from "@slack/web-api";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
@@ -241,6 +242,22 @@ describe("Slack platform-authoritative automatic room history", () => {
       }
     },
   );
+
+  it("keeps a caption edit received while downloading the history image", async () => {
+    const f = fixture();
+    f.setHistory([{ ts: "19.000", user: "U1", text: "Thursday", files: [imageFile("F1")] }]);
+    mediaFetchMock.mockImplementation(async () => {
+      createChannelHistoryWindow({
+        owner: f.ctx.app,
+        historyKey: JSON.stringify([f.ctx.accountId, f.ctx.teamId, "C1"]),
+      }).edit("19.000", "U1", "Friday");
+      return imageResponse();
+    });
+    const prepared = await f.prepare();
+    expect(prepared?.InboundHistory).toMatchObject([
+      { body: "Friday", media: [{ messageId: "19.000" }] },
+    ]);
+  });
 
   it("shares the history media budget across direct files, forwarded images and later messages", async () => {
     const f = fixture();

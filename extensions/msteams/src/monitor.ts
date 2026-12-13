@@ -315,6 +315,7 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   const ingress = createMSTeamsIngress({
     accountId: appId,
     runtime,
+    trackHistory: (activity) => trackMSTeamsPendingHistory(handlerDeps, activity),
     dispatch: async (activity, lifecycle, liveContext) => {
       if (liveContext) {
         liveContext.activity = activity;
@@ -512,7 +513,6 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
       }
     }
     if (activity?.type === "message") {
-      trackMSTeamsPendingHistory(handlerDeps, adaptedCtx);
       await ingress.accept(activity, adaptedCtx);
       return;
     }

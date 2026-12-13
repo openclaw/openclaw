@@ -14,7 +14,6 @@ import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildHistoryContextFromEntries,
   buildInboundHistoryFromEntries,
-  channelHistoryEdits,
   createChannelHistoryWindow,
 } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
@@ -580,7 +579,10 @@ export async function buildDiscordMessageProcessContext(params: {
     await channelHistory.recordWithMedia({
       historyKey: messageChannelId,
       limit: historyLimit,
-      entry: channelHistoryEdits(guildHistories, messageChannelId).track(entry, author.id),
+      entry: createChannelHistoryWindow({
+        owner: guildHistories,
+        historyKey: messageChannelId,
+      }).track(entry, author.id),
       media: toHistoryMediaEntries(
         mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
         { messageId: message.id },

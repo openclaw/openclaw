@@ -5,7 +5,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { mimeTypeFromFilePath, normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
 import {
-  channelHistoryEdits,
+  createChannelHistoryWindow,
   DEFAULT_GROUP_HISTORY_LIMIT,
   type HistoryEntry,
 } from "openclaw/plugin-sdk/reply-history";
@@ -76,11 +76,32 @@ export async function resolveSlackRoomHistory(params: {
         })
       : await resolveSlackChannelHistory(request);
     params.assertCurrent();
-    const history = messages.filter(
-      (message) => !isSlackThreadAuthorCurrentBot({ identity: params.ctx, author: message }),
-    );
+    const edits = createChannelHistoryWindow({
+      owner: params.ctx.app,
+      historyKey: JSON.stringify([
+        params.ctx.accountId,
+        params.eventScope?.teamId ?? params.ctx.teamId,
+        params.message.channel,
+      ]),
+    });
+    const history = messages
+      .filter(
+        (message) => !isSlackThreadAuthorCurrentBot({ identity: params.ctx, author: message }),
+      )
+      .map((message) => ({
+        message,
+        entry: edits.track<HistoryEntry>(
+          {
+            sender: message.userId ?? `Bot (${message.botId ?? "unknown"})`,
+            body: message.text,
+            timestamp: resolveSlackTimestampMs(message.ts),
+            messageId: message.ts,
+          },
+          message.userId ?? message.botId,
+        ),
+      }));
     const userIds = [
-      ...new Set(history.flatMap((message) => (message.userId ? [message.userId] : []))),
+      ...new Set(history.flatMap(({ message }) => (message.userId ? [message.userId] : []))),
     ];
     const users = await runTasksWithConcurrency({
       tasks: userIds.map((userId) => async () => {
@@ -96,8 +117,8 @@ export async function resolveSlackRoomHistory(params: {
       throw users.firstError;
     }
     const userNames = new Map(users.results);
-    const permitted: Array<{ message: (typeof messages)[number]; sender: string }> = [];
-    for (const message of history) {
+    const permitted: typeof history = [];
+    for (const { message, entry } of history) {
       const user = message.userId ? userNames.get(message.userId) : undefined;
       params.assertCurrent();
       const senderAllowed = resolveSlackUserAllowed({
@@ -116,22 +137,12 @@ export async function resolveSlackRoomHistory(params: {
       ) {
         continue;
       }
-      permitted.push({
-        message,
-        sender: user?.name ?? message.userId ?? `Bot (${message.botId ?? "unknown"})`,
-      });
+      entry.sender = user?.name ?? entry.sender;
+      permitted.push({ message, entry });
     }
     const entries: HistoryEntry[] = [];
     const resolveHistoryMedia = createSlackHistoryMediaResolver(params);
-    const edits = channelHistoryEdits(
-      params.ctx.app,
-      JSON.stringify([
-        params.ctx.accountId,
-        params.eventScope?.teamId ?? params.ctx.teamId,
-        params.message.channel,
-      ]),
-    );
-    for (const { message, sender } of permitted.slice(-params.ctx.historyLimit)) {
+    for (const { message, entry } of permitted.slice(-params.ctx.historyLimit)) {
       const media = await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {
         kind: "image",
         messageId: message.ts,
@@ -141,18 +152,13 @@ export async function resolveSlackRoomHistory(params: {
         params.ctx.resolveUserName(id, params.eventScope, "cache-only"),
       );
       params.assertCurrent();
-      entries.push(
-        edits.track(
-          {
-            sender,
-            body: render(message.text),
-            timestamp: resolveSlackTimestampMs(message.ts),
-            messageId: message.ts,
-            ...(media.length > 0 ? { media } : {}),
-          },
-          message.userId ?? message.botId,
-        ),
-      );
+      if (entry.body === message.text) {
+        entry.body = render(message.text);
+      }
+      if (media.length) {
+        entry.media = media;
+      }
+      entries.push(entry);
     }
     return entries;
   } catch (error) {

@@ -4,7 +4,7 @@ import { formatMediaPlaceholderText } from "openclaw/plugin-sdk/channel-inbound"
 import { resolveStoredModelOverrideAsync } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
-import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import {
   getSessionEntryAsync,
   readAmbientTranscriptWatermarkAsync,
@@ -277,7 +277,7 @@ export function createTelegramMessageContextRuntime({
       ...(providerObservedThread?.id != null ? { threadId: providerObservedThread.id } : {}),
     });
     if (msg.edit_date != null && node.body !== undefined) {
-      channelHistoryEdits(messageCache, String(msg.chat.id)).edit(
+      createChannelHistoryWindow({ owner: messageCache, historyKey: String(msg.chat.id) }).edit(
         node.messageId,
         node.senderId,
         node.body,
@@ -487,7 +487,10 @@ export function createTelegramMessageContextRuntime({
     const completeProjectionIds = resolveCompleteTelegramPromptContextProjectionIds(
       cacheEntries.map((entry) => entry.node.promptContextProjectionMarker),
     );
-    const edits = channelHistoryEdits(messageCache, String(msg.chat.id));
+    const edits = createChannelHistoryWindow({
+      owner: messageCache,
+      historyKey: String(msg.chat.id),
+    });
     const messages = cacheEntries.map(({ message }) =>
       isGroup && typeof message.body === "string"
         ? edits.track({ ...message, body: message.body }, message.sender_id)

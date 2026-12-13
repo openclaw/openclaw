@@ -1,6 +1,7 @@
 import {
   buildChannelInboundHistory,
   buildChannelPendingHistoryContext,
+  channelHistoryEdits,
   clearChannelHistoryIfEnabled,
   recordChannelHistoryEntryIfEnabled,
   recordChannelHistoryEntryWithMedia,
@@ -26,9 +27,19 @@ export type ChannelHistoryWindow<T extends HistoryEntry = HistoryEntry> = {
   clear: (params: { historyKey: string; limit: number }) => void;
 };
 
+export function createChannelHistoryWindow(params: {
+  owner: object;
+  historyKey: string;
+}): ReturnType<typeof channelHistoryEdits>;
 export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
   historyMap: Map<string, T[]>;
-}): ChannelHistoryWindow<T> {
+}): ChannelHistoryWindow<T>;
+export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(
+  params: { historyMap: Map<string, T[]> } | { owner: object; historyKey: string },
+): ChannelHistoryWindow<T> | ReturnType<typeof channelHistoryEdits> {
+  if (!("historyMap" in params)) {
+    return channelHistoryEdits(params.owner, params.historyKey);
+  }
   const { historyMap } = params;
   return {
     record: (recordParams) => recordChannelHistoryEntryIfEnabled({ ...recordParams, historyMap }),

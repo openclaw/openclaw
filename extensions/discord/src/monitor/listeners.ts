@@ -2,7 +2,7 @@ import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -97,7 +97,11 @@ export class DiscordMessageUpdateListener {
     const body = resolveDiscordMessageHistoryText(new Message(client, data), {
       includeForwarded: true,
     });
-    channelHistoryEdits(this.guildHistories, data.channel_id).edit(data.id, data.author.id, body);
+    createChannelHistoryWindow({ owner: this.guildHistories, historyKey: data.channel_id }).edit(
+      data.id,
+      data.author.id,
+      body,
+    );
   }
 }
 

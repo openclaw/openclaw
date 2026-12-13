@@ -62,8 +62,7 @@ import { registerSteeringReceiptCases } from "./agent-runner.runreplyagent.steer
 import { registerWaitingStatusCases } from "./agent-runner.runreplyagent.waiting-status.cases.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
-import { channelHistoryEdits } from "./history-edits.js";
-import { buildInboundHistoryFromEntries } from "./history.js";
+import { buildInboundHistoryFromEntries, channelHistoryEdits } from "./history.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import {
   enqueueFollowupRun,

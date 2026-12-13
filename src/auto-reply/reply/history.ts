@@ -1,5 +1,4 @@
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
-import { copyHistoryBinding } from "./history-edits.js";
 import type { HistoryEntry, HistoryMediaEntry } from "./history.types.js";
 
 export const HISTORY_CONTEXT_MARKER = "[Chat messages since your last reply - for context]";
@@ -8,6 +7,85 @@ export const CURRENT_MESSAGE_MARKER = "[Current message - respond to this]";
 export { DEFAULT_GROUP_HISTORY_LIMIT } from "./history-limit.js";
 
 const MAX_HISTORY_KEYS = 1000;
+
+type EditableHistoryRow = { body: string; messageId?: string; message_id?: string };
+type HistoryReaders = Map<string, Set<WeakRef<EditableHistoryRow>>>;
+const historyOwners = new WeakMap<object, HistoryReaders>();
+const historySource = Symbol.for("openclaw.history.editSource");
+const releasedHistoryRows = new FinalizationRegistry<{
+  readers: HistoryReaders;
+  key: string;
+  ref: WeakRef<EditableHistoryRow>;
+}>(({ readers, key, ref }) => {
+  const rows = readers.get(key);
+  if (rows?.delete(ref) && !rows.size) {
+    readers.delete(key);
+  }
+});
+
+export function channelHistoryEdits(owner: object, scope: string) {
+  function track<T extends EditableHistoryRow>(
+    entry: T,
+    senderId: string | undefined,
+    parts?: readonly EditableHistoryRow[],
+  ): T {
+    if (parts?.length) {
+      for (const part of parts) {
+        track(part, senderId);
+      }
+      const read = () =>
+        parts
+          .map((part) => part.body)
+          .filter(Boolean)
+          .join("\n");
+      Object.defineProperty(entry, "body", { get: read });
+      Object.defineProperty(entry, historySource, { value: read });
+      return entry;
+    }
+    const id = entry.messageId ?? entry.message_id;
+    if (!id || !senderId || !scope) {
+      return entry;
+    }
+    const readers = historyOwners.get(owner) ?? new Map<string, Set<WeakRef<EditableHistoryRow>>>();
+    historyOwners.set(owner, readers);
+    const key = JSON.stringify([scope, id, senderId]);
+    const rows = readers.get(key) ?? new Set<WeakRef<EditableHistoryRow>>();
+    readers.set(key, rows);
+    const ref = new WeakRef(entry);
+    rows.add(ref);
+    releasedHistoryRows.register(entry, { readers, key, ref });
+    Object.defineProperty(entry, historySource, { value: () => entry.body });
+    return entry;
+  }
+  return {
+    track,
+    edit(messageId: string | undefined, senderId: string | undefined, body: string): boolean {
+      const rows = historyOwners.get(owner)?.get(JSON.stringify([scope, messageId, senderId]));
+      let changed = false;
+      for (const ref of rows ?? []) {
+        const row = ref.deref();
+        if (row) {
+          row.body = body;
+          changed = true;
+        }
+      }
+      return changed;
+    },
+  };
+}
+
+export function historyBodyReader(entry: object): (() => string) | undefined {
+  return Reflect.get(entry, historySource);
+}
+
+function copyHistoryBinding<T extends EditableHistoryRow>(from: object, to: T): T {
+  const read = historyBodyReader(from);
+  if (read) {
+    to.body = read();
+    Object.defineProperty(to, historySource, { value: read });
+  }
+  return to;
+}
 
 export function evictOldHistoryKeys<T>(
   historyMap: Map<string, T[]>,

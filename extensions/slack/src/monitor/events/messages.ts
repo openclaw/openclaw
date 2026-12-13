@@ -1,6 +1,6 @@
 import type { AllMiddlewareArgs, SlackEventMiddlewareArgs } from "@slack/bolt";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { danger, logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   asOptionalRecord as asRecord,
@@ -211,14 +211,14 @@ export function registerSlackMessageEvents(params: {
                   const { render } = await resolveSlackUserMentions([edited.text], (id) =>
                     ctx.resolveUserName(id, eventScope, "cache-only"),
                   );
-                  channelHistoryEdits(
-                    ctx.app,
-                    JSON.stringify([
+                  createChannelHistoryWindow({
+                    owner: ctx.app,
+                    historyKey: JSON.stringify([
                       ctx.accountId,
                       eventScope?.teamId ?? ctx.teamId,
                       message.channel,
                     ]),
-                  ).edit(edited.ts, subtypeHandler.senderId, render(edited.text));
+                  }).edit(edited.ts, subtypeHandler.senderId, render(edited.text));
                 }
               }
               enqueueRoutedSystemEvent(

@@ -45,7 +45,7 @@ import {
   triggerInternalHook,
 } from "openclaw/plugin-sdk/hook-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
-import { channelHistoryEdits, createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -923,7 +923,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       return { contentType, kind: kindFromMime(contentType) ?? "unknown" };
     });
     if (groupId && (shouldSkip || envelope.editMessage)) {
-      const edits = channelHistoryEdits(deps.groupHistories, groupId);
+      const edits = createChannelHistoryWindow({ owner: deps.groupHistories, historyKey: groupId });
       const uuid = envelope.sourceUuid?.trim().toLowerCase();
       const authorId = uuid ? `uuid:${uuid}` : senderAllowId;
       const body = messageText || visibleQuoteText;

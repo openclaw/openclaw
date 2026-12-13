@@ -20,9 +20,8 @@ import {
   formatContextJsonBlock,
   selectInboundHistoryContext,
 } from "./channel-prompt-context.js";
-import { historyBodyReader } from "./history-edits.js";
 import { resolvePromptHistoryLimit } from "./history-limit.js";
-import { CURRENT_MESSAGE_MARKER } from "./history.js";
+import { CURRENT_MESSAGE_MARKER, historyBodyReader } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
 import {

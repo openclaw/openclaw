@@ -7,7 +7,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { getMattermostRuntime } from "../runtime.js";
 import type { MattermostPost } from "./client.js";
@@ -126,7 +126,10 @@ export function createMattermostIngressMonitor(options: {
 }) {
   const pendingEdits = new Map<string, HistoryEdit>();
   const track = (channelId: string, messageId: string, senderId: string) =>
-    channelHistoryEdits(options.historyOwner, channelId).track({ messageId, body: "" }, senderId);
+    createChannelHistoryWindow({ owner: options.historyOwner, historyKey: channelId }).track(
+      { messageId, body: "" },
+      senderId,
+    );
   const monitor = createChannelIngressMonitor<
     { rawEvent: string; historyEdit?: HistoryEdit },
     Omit<MattermostIngressPayload, "version">,
@@ -183,33 +186,19 @@ export function createMattermostIngressMonitor(options: {
       }
       const historyEdit = pendingEdits.get(claim.id) ?? track(claimedChannelId, post.id, senderId);
       pendingEdits.set(claim.id, historyEdit);
-      const result = await options.dispatch(
+      return await options.dispatch(
         { ...post, user_id: senderId },
         payload,
-        {
-          ...lifecycle,
-          onAdopted: async () => {
-            await lifecycle.onAdopted();
-            pendingEdits.delete(claim.id);
-          },
-          onDropped: async (reason) => {
-            await lifecycle.onDropped?.(reason);
-            pendingEdits.delete(claim.id);
-          },
-        },
+        lifecycle,
         historyEdit,
       );
-      if (!result || result.kind === "completed" || result.kind === "transferred") {
-        pendingEdits.delete(claim.id);
-      }
-      return result;
     },
     pollIntervalMs: options.pollIntervalMs ?? MATTERMOST_INGRESS_POLL_INTERVAL_MS,
     retention: "standard",
     drain: {
       deferredLaneOccupancy: "release",
-      onDeadLetter: (claim) => {
-        pendingEdits.delete(claim.id);
+      onClaimCommitted: (id) => {
+        pendingEdits.delete(id);
       },
       resolveNonRetryableFailure: resolveMattermostIngressNonRetryableFailure,
       adoptionStallTimeoutMs: options.adoptionStallTimeoutMs,

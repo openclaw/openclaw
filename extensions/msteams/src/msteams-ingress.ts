@@ -27,13 +27,18 @@ type MSTeamsIngressPayload = {
   rawActivity: string;
 };
 
-export type MSTeamsIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">;
+type HistoryEdit = { body: string };
+
+export type MSTeamsIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> & {
+  historyEdit?: HistoryEdit;
+};
 
 export type MSTeamsIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
 
 type MSTeamsIngressOptions = {
   accountId: string;
   runtime: Pick<RuntimeEnv, "error" | "log">;
+  trackHistory?: (activity: MSTeamsIngressActivity) => HistoryEdit | undefined;
   dispatch: (
     activity: MSTeamsIngressActivity,
     lifecycle: MSTeamsIngressLifecycle,
@@ -131,20 +136,28 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
       accountId: options.accountId,
     });
   const liveContexts = new Map<string, MSTeamsTurnContext>();
+  const pendingEdits = new Map<string, HistoryEdit>();
   const monitor = createChannelIngressMonitor<
-    MSTeamsIngressActivity,
+    { activity: MSTeamsIngressActivity; historyEdit?: HistoryEdit },
     Omit<MSTeamsIngressPayload, "version">,
     MSTeamsIngressPayload
   >({
     queue,
-    inspect: (activity) => inspectMSTeamsIngressActivity(activity),
+    inspect: ({ activity }) => inspectMSTeamsIngressActivity(activity),
+    onDurableAdmission: ({ historyEdit }, { facts, isNew }) => {
+      if (isNew && historyEdit) {
+        pendingEdits.set(facts.eventId, historyEdit);
+      }
+    },
     payload: {
       version: MSTEAMS_INGRESS_VERSION,
-      serialize: (activity, { receivedAt }) => ({
+      serialize: ({ activity }, { receivedAt }) => ({
         receivedAt,
         rawActivity: JSON.stringify(activity),
       }),
-      deserialize: (_body, { claim }) => parseClaimedActivity(claim.payload, claim.id),
+      deserialize: (_body, { claim }) => ({
+        activity: parseClaimedActivity(claim.payload, claim.id),
+      }),
       encode: ({ body }) => ({ version: MSTEAMS_INGRESS_VERSION, ...body }),
       decode: (payload) => ({
         version: payload.version,
@@ -158,10 +171,14 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
             : `Microsoft Teams ingress row ${claim.id} changed activity identity.`,
         ),
     },
-    deliver: (activity, lifecycle, claim) => {
+    deliver: ({ activity }, lifecycle, claim) => {
       const liveContext = liveContexts.get(claim.id);
       liveContexts.delete(claim.id);
-      return options.dispatch(activity, lifecycle, liveContext);
+      const historyEdit = pendingEdits.get(claim.id) ?? options.trackHistory?.(activity);
+      if (historyEdit) {
+        pendingEdits.set(claim.id, historyEdit);
+      }
+      return options.dispatch(activity, { ...lifecycle, historyEdit }, liveContext);
     },
     pollIntervalMs: MSTEAMS_INGRESS_DRAIN_INTERVAL_MS,
     retention: {
@@ -172,6 +189,9 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     waitForDeliveryIdleBeforeRepump: false,
     waitForDeliveryIdleOnStop: false,
     drain: {
+      onClaimCommitted: (id) => {
+        pendingEdits.delete(id);
+      },
       orderBy: "received",
       scanLimit: MSTEAMS_INGRESS_SCAN_LIMIT,
       startLimit: MSTEAMS_INGRESS_MAX_CONCURRENT_DELIVERIES,
@@ -209,7 +229,8 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
       };
       let result: Awaited<ReturnType<typeof monitor.admit>>;
       try {
-        result = await monitor.admit(activity, { facts });
+        const historyEdit = options.trackHistory?.(activity);
+        result = await monitor.admit({ activity, historyEdit }, { facts });
       } catch (error) {
         uninstallLiveContext();
         throw error;
@@ -241,6 +262,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
         } finally {
           await monitor.stop();
           liveContexts.clear();
+          pendingEdits.clear();
         }
       })();
       return stopTask;

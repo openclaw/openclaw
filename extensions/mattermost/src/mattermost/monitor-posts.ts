@@ -15,7 +15,6 @@ import {
 } from "openclaw/plugin-sdk/channel-policy";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
-import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
   normalizeOptionalString,
@@ -84,7 +83,11 @@ export function editMattermostPostHistory(
   }
   const body = pendingPostBody(post);
   if (body) {
-    channelHistoryEdits(monitor, channelId).edit(post.id, senderId, body);
+    createChannelHistoryWindow({ owner: monitor, historyKey: channelId }).edit(
+      post.id,
+      senderId,
+      body,
+    );
   }
 }
 
@@ -186,7 +189,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
         messageId: post.id,
       };
       if (kind !== "direct") {
-        channelHistoryEdits(monitor, channelId).track(
+        createChannelHistoryWindow({ owner: monitor, historyKey: channelId }).track(
           entry,
           senderId,
           batch?.map(({ post: part, historyEdit }) => ({

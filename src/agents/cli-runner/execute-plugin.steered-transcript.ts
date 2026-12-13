@@ -115,7 +115,7 @@ export function createSteeredCliMessageInjection(params: {
                 const current = projectContext(inbound.consumeForSubmission());
                 if (preview && current.prependContext !== preview.prependContext) {
                   throw new MessageInjectionTargetUnavailableError(
-                    "Group history changed before CLI submission.",
+                    "CLI input needs a fresh group history snapshot.",
                     "turn_not_steerable",
                   );
                 }

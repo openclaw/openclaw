@@ -6,7 +6,7 @@ import {
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMattermostIngressMonitor } from "./monitor-ingress.js";
 
@@ -288,7 +288,11 @@ it("keeps a history correction across a retry without rewriting the posted event
   const retried = createDeferred<{ original?: string | null; history?: string }>();
   defaultDispatch
     .mockImplementationOnce(async () => {
-      channelHistoryEdits(queue, "channel-1").edit("post-1", "user-1", "corrected");
+      createChannelHistoryWindow({ owner: queue, historyKey: "channel-1" }).edit(
+        "post-1",
+        "user-1",
+        "corrected",
+      );
       throw new Error("temporary delivery failure");
     })
     .mockImplementationOnce(async (post, _payload, lifecycle, edit) => {

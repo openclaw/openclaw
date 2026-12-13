@@ -4,7 +4,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import {
   buildInboundHistoryFromEntries,
-  channelHistoryEdits,
+  createChannelHistoryWindow,
 } from "openclaw/plugin-sdk/reply-history";
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
 import {
@@ -292,7 +292,7 @@ export async function resolveMatrixIngressContent(config: {
   }
   if (replacedEventId) {
     if (pendingHistoryText) {
-      channelHistoryEdits(roomHistoryTracker, roomId).edit(
+      createChannelHistoryWindow({ owner: roomHistoryTracker, historyKey: roomId }).edit(
         replacedEventId,
         senderId,
         pendingHistoryText,
@@ -339,7 +339,10 @@ export async function resolveMatrixIngressContent(config: {
   const historyEntry = (sender: string, body: string): HistoryEntry => {
     const entry = { sender, body, timestamp: eventTs, messageId };
     return eventType === EventType.RoomMessage && event.state_key === undefined
-      ? channelHistoryEdits(roomHistoryTracker, roomId).track(entry, senderId)
+      ? createChannelHistoryWindow({ owner: roomHistoryTracker, historyKey: roomId }).track(
+          entry,
+          senderId,
+        )
       : entry;
   };
   if (mentionDecision.shouldSkip) {

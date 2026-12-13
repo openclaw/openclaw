@@ -3,7 +3,7 @@ import { ChannelType, type APIMessage } from "discord-api-types/v10";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import {
   buildInboundHistoryFromEntries,
-  channelHistoryEdits,
+  createChannelHistoryWindow,
 } from "openclaw/plugin-sdk/reply-history";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
@@ -267,7 +267,11 @@ describe("Discord native recent history through process context", () => {
         expect(result?.InboundHistory?.[0]?.media).toBeUndefined();
         expect(result?.Body).toContain("historical attachment unavailable");
       }
-      channelHistoryEdits(ctx.guildHistories, "c1").edit("900", "111", "new caption");
+      createChannelHistoryWindow({ owner: ctx.guildHistories, historyKey: "c1" }).edit(
+        "900",
+        "111",
+        "new caption",
+      );
       const refreshed = buildInboundHistoryFromEntries({
         entries: result?.InboundHistory ?? [],
         limit: 1,

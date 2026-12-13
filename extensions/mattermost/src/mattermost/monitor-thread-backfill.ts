@@ -1,4 +1,3 @@
-import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
@@ -167,7 +166,10 @@ export function createMattermostThreadBackfill(params: {
       ),
     );
     signal.throwIfAborted();
-    const edits = turn.kind === "direct" ? undefined : channelHistoryEdits(monitor, turn.channelId);
+    const edits =
+      turn.kind === "direct"
+        ? undefined
+        : createChannelHistoryWindow({ owner: monitor, historyKey: turn.channelId });
     return candidates
       .filter((post) => allowed.get(post.user_id!))
       .toSorted((a, b) => a.create_at! - b.create_at! || a.id.localeCompare(b.id))
