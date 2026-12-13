@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
-import { createTurnObjectCensus } from "./turn-object-census.js";
+import {
+  createTurnObjectCensus,
+  enableTurnObjectCensus,
+  readTurnObjectCensus,
+  runWithTurnObjectCensus,
+} from "./turn-object-census.js";
 
 const gc = globalThis.gc;
 assert.ok(gc);
@@ -71,6 +76,7 @@ const agedWitness = new WeakRef(retained);
 retained = undefined;
 await collect(
   () =>
+    retained === undefined &&
     agedWitness.deref() === undefined &&
     measured.snapshot().every((row) => row.live === 0 && row.liveSettled === 0),
 );
@@ -91,3 +97,28 @@ assert.equal(
   1,
 );
 assert.equal(Object.keys(latePatch).length, 0);
+
+enableTurnObjectCensus();
+await runWithTurnObjectCensus(
+  undefined,
+  "chat",
+  {},
+  () =>
+    runWithTurnObjectCensus(
+      "codex",
+      "subagent",
+      {},
+      async () => {},
+      () => "ok",
+    ),
+  () => "ok",
+);
+assert.deepEqual(
+  readTurnObjectCensus()
+    .filter((row) => row.created > 0)
+    .map(({ harness, trigger, outcome }) => ({ harness, trigger, outcome })),
+  [
+    { harness: "codex", trigger: "subagent", outcome: "ok" },
+    { harness: undefined, trigger: "chat", outcome: "ok" },
+  ],
+);

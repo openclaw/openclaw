@@ -203,14 +203,13 @@ export function registerTurnObject(kind: CensusKind, target: object | undefined)
 }
 
 export function registerSessionPatchEntry(target: object | undefined, standalone?: Scope) {
-  if (target) {
-    const current = storage.getStore();
-    if (!current) {
-      standalone ??= census.createScope(undefined, "other");
-    }
-    census.register(current ?? standalone, "session_patch_entry", target);
+  if (!target) {
+    return standalone;
   }
-  return standalone;
+  const current = storage.getStore();
+  const patchScope = standalone ?? (current ? undefined : census.createScope(undefined, "other"));
+  census.register(current ?? patchScope, "session_patch_entry", target);
+  return patchScope;
 }
 
 export function registerTurnObjectOwner(
@@ -241,13 +240,38 @@ export function registerReplyTurnStore(operation: object, store: object) {
   census.register(owners.get(operation), "turn_async_store", store);
 }
 
+function classifyReplyScope(
+  scope: Scope | undefined,
+  harness: CensusHarness | undefined,
+  trigger: CensusTrigger,
+) {
+  if (scope && scope.harness === undefined && scope.counts.has("reply_operation")) {
+    census.classify(scope, harness, trigger === "other" ? scope.trigger : trigger);
+  }
+}
+
+export function classifyReplyTurnObjectOwner(
+  operation: object | undefined,
+  harness: CensusHarness,
+  trigger: CensusTrigger,
+) {
+  if (operation) {
+    classifyReplyScope(owners.get(operation), harness, trigger);
+  }
+}
+
+export function isCurrentReplyTurnObjectOwner(operation: object | undefined) {
+  const scope = storage.getStore();
+  return scope !== undefined && operation !== undefined && owners.get(operation) === scope;
+}
+
 export function runWithTurnObjectOwner<T>(operation: object, run: () => T): T {
   const scope = owners.get(operation);
   return scope ? storage.run(scope, run) : run();
 }
 
 export function runWithTurnObjectCensus<T>(
-  harness: CensusHarness,
+  harness: CensusHarness | undefined,
   trigger: CensusTrigger,
   context: object | undefined,
   execute: () => Promise<T>,
@@ -261,8 +285,8 @@ export function runWithTurnObjectCensus<T>(
   const parent = storage.getStore();
   const effectiveTrigger = trigger === "other" ? (parent?.trigger ?? trigger) : trigger;
   census.classify(scope, harness, effectiveTrigger);
-  if (parent && parent.harness === undefined) {
-    census.classify(parent, harness, effectiveTrigger);
+  if (harness !== "acp") {
+    classifyReplyScope(parent, harness, effectiveTrigger);
   }
   census.register(scope, "attempt_context", context);
   return storage.run(scope, async () => {

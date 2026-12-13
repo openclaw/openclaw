@@ -533,7 +533,7 @@ export async function runAgentHarnessAttempt(
         }),
       );
     ({ result, assembly } = await runWithTurnObjectCensus(
-      harness.id === "codex" ? "codex" : "embedded",
+      harness.id === "codex" ? "codex" : selection.builtIn ? "embedded" : undefined,
       resolveRunCensusTrigger(internalParams),
       undefined,
       () => {
@@ -542,16 +542,18 @@ export async function runAgentHarnessAttempt(
         }
         return runWithContextEngineAssemblyAttempt(run);
       },
-      ({ result }) => {
-        const terminal = projectAgentRunAttemptTerminal(result.terminal);
+      ({ result: attemptResult }) => {
+        const terminal = projectAgentRunAttemptTerminal(attemptResult.terminal);
         if (
           terminal.aborted ||
           terminal.timedOut ||
-          (!terminal.cleanupYieldAborted && result.lastAssistant?.stopReason === "aborted")
+          (!terminal.cleanupYieldAborted && attemptResult.lastAssistant?.stopReason === "aborted")
         ) {
           return "aborted";
         }
-        return terminal.failed || result.lastAssistant?.stopReason === "error" ? "error" : "ok";
+        return terminal.failed || attemptResult.lastAssistant?.stopReason === "error"
+          ? "error"
+          : "ok";
       },
       internalParams.abortSignal,
     ));

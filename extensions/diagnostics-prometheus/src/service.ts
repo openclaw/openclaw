@@ -584,7 +584,7 @@ type PrometheusExporterHealthUpdate = {
 };
 type TrustedExporterDiagnosticsBridge = Pick<
   NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>,
-  "emit" | "collectOutboundHttpBodyMetrics"
+  "emit" | "collectOutboundHttpBodyMetrics" | "readTurnObjectCensus"
 > & {
   reportExporterHealth?: (update: PrometheusExporterHealthUpdate) => void;
 };
