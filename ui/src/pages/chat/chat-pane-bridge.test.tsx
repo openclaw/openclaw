@@ -157,6 +157,11 @@ const sidebarScenarios = [
   "unrelated-emoji",
   "selection",
   "before-mount",
+  "cancel-return",
+  "parked-cancel-preedit",
+  "parked-cancel-return",
+  "first-Process",
+  "first-Unidentified",
   "retained-before-mount",
   "parked-direct-return",
   "parked-identical-selection",
@@ -179,7 +184,7 @@ it.each(sidebarScenarios)(
     onTestFinished(() => {
       vi.unstubAllGlobals();
     });
-    const id = `sidebar-hydration-${scenario}`;
+    const id = `sidebar-hydration-${scenario.toLowerCase()}`;
     const sessionKey = `agent:main:${id}`;
     const row = { key: sessionKey, kind: "direct" as const, sessionId: id, updatedAt: 1 };
     const historyGate = createDeferred();
@@ -206,6 +211,8 @@ it.each(sidebarScenarios)(
     const unrelatedEmoji = scenario === "unrelated-emoji";
     const savedAppend = scenario === "saved-early-append";
     const parkedDirect = scenario.startsWith("parked-");
+    const cancelReturn = scenario === "parked-cancel-return";
+    const cancelPreedit = scenario === "parked-cancel-preedit";
     const identical = scenario === "parked-identical-selection";
     const alreadyFocused = scenario === "parked-focused-input-only";
     const tabDraft =
@@ -303,15 +310,45 @@ it.each(sidebarScenarios)(
       publish("agent:main:c");
       navigate(sessionKey);
     }
-    if (savedAppend) {
+    if (scenario.startsWith("first-")) {
+      const key = scenario.slice("first-".length);
+      const start = new KeyboardEvent("keydown", {
+        key,
+        keyCode: 229,
+        isComposing: key === "Unidentified",
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(link.dispatchEvent(start)).toBe(true);
+      const field = expectDefined(host.querySelector(":scope > textarea"), "first IME target");
+      expect(document.activeElement).toBe(field);
+      if (!(field instanceof HTMLTextAreaElement)) {
+        throw new Error("Expected native IME target");
+      }
+      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      field.value = "語";
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "語" }));
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    } else if (savedAppend) {
       type("X");
     } else if (scenario !== "suspend-before-edit" && !tabDraft && !parkedDirect) {
       type("ab");
     }
-    if (scenario === "before-mount") {
+    if (scenario === "before-mount" || scenario === "cancel-return") {
       navigate("agent:main:c");
       publish("agent:main:c");
+      const previous = location.href;
       navigate(sessionKey);
+      if (scenario === "cancel-return") {
+        type("discard");
+        history.replaceState(null, "", previous);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+        publish("agent:main:c");
+        navigate(sessionKey);
+      }
     }
     publish(sessionKey);
     const pane = Object.assign(document.createElement("openclaw-chat-pane"), {
@@ -358,14 +395,40 @@ it.each(sidebarScenarios)(
       input.focus();
       type("ab");
       expect(input.value).toBe("ab");
-      if (identical) {
+      const selected = identical || cancelPreedit || cancelReturn;
+      if (selected) {
         input.setSelectionRange(0, 2);
       }
       navigate("agent:main:c");
       pane.presented = false;
       publish("agent:main:c");
+      const previous = location.href;
       navigate(sessionKey);
-      type(identical ? "ab" : "cd");
+      if (cancelReturn) {
+        pane.presented = true;
+        publish(sessionKey);
+        input.focus();
+        type("discard");
+        expect(input.value).toBe("discard");
+        history.replaceState(null, "", previous);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+        pane.presented = false;
+        publish("agent:main:c");
+        navigate(sessionKey);
+      } else if (cancelPreedit) {
+        // No default action: isolate preedit cancellation from IME-first routing.
+        link.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+        const field = document.activeElement;
+        if (!(field instanceof HTMLTextAreaElement) || field === input) {
+          throw new Error("Expected temporary capture");
+        }
+        field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        field.value = "preedit";
+        field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+        field.blur();
+      } else {
+        type(identical ? "ab" : "cd");
+      }
       pane.presented = true;
       if (alreadyFocused) {
         input.focus();
@@ -375,7 +438,12 @@ it.each(sidebarScenarios)(
       if (!alreadyFocused) {
         input.focus();
       }
-      const caret = identical ? 2 : 4;
+      if (cancelPreedit || cancelReturn) {
+        expect(input.value).toBe("ab");
+        expect([input.selectionStart, input.selectionEnd]).toEqual([0, 2]);
+        input.setSelectionRange(2, 2);
+      }
+      const caret = selected ? 2 : 4;
       expect([input.selectionStart, input.selectionEnd]).toEqual([caret, caret]);
       if (alreadyFocused) {
         input.setRangeText("ef", input.selectionStart, input.selectionEnd, "end");
@@ -383,7 +451,7 @@ it.each(sidebarScenarios)(
       } else {
         type("ef");
       }
-      expect(input.value).toBe(identical ? "abef" : "abcdef");
+      expect(input.value).toBe(selected ? "abef" : "abcdef");
     }
     if (scenario === "reentry") {
       navigate("agent:main:c");
@@ -539,6 +607,10 @@ it.each(sidebarScenarios)(
       "input-only": "abcdX!",
       "saved-early-append": "abcdXY",
       "parked-direct-return": "saved: abcdef",
+      "first-Process": "saved: 語",
+      "first-Unidentified": "saved: 語",
+      "parked-cancel-preedit": "saved: abef",
+      "parked-cancel-return": "saved: abef",
       "parked-identical-selection": "saved: abef",
       "parked-focused-input-only": "saved: abcdef",
       selection: "saved: abxd",

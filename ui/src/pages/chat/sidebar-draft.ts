@@ -65,13 +65,31 @@ function sidebarComposition(input: HTMLTextAreaElement) {
 export function watchSidebarComposition(input: HTMLTextAreaElement) {
   const composition = sidebarComposition(input);
   const start = listen(input, "compositionstart", composition.start);
-  const end = listen(input, "compositionend", composition.commit);
+  let edited = false;
+  const change = listen(input, "input", (event) => {
+    if (!composition.pending && !(event instanceof InputEvent && event.isComposing)) {
+      // An intentional edit can end with an empty value (type, then erase).
+      edited = true;
+    }
+  });
+  const end = listen(input, "compositionend", (event) => {
+    if (!event.data) {
+      composition.cancel();
+      return;
+    }
+    edited = true;
+    composition.commit();
+  });
   const blur = listen(input, "blur", composition.cancel);
   return {
     get pending() {
       return composition.pending;
     },
+    get edited() {
+      return edited;
+    },
     stop() {
+      change();
       start();
       end();
       blur();
@@ -94,7 +112,7 @@ export class SidebarDraft {
     readonly paneId: string,
     readonly sessionKey: string,
     readonly agentId: string | undefined,
-    context: () => ApplicationContext | undefined,
+    private readonly context: () => ApplicationContext | undefined,
   ) {
     const owner = context();
     const { client, hello } = owner?.gateway.snapshot ?? {};
@@ -104,6 +122,15 @@ export class SidebarDraft {
       owner?.gateway.snapshot.client === client &&
       owner?.gateway.snapshot.hello === hello &&
       readOfflineStorageScope({ client }) === recovery;
+  }
+
+  /** Resume only the accepted text and selection, never an old editor or IME. */
+  resume(): SidebarDraft {
+    const next = new SidebarDraft(this.paneId, this.sessionKey, this.agentId, this.context);
+    next.prefix = this.prefix;
+    next.caret = this.caret;
+    next.direct = this.direct && { ...this.direct };
+    return next;
   }
 
   matches(paneId: string, key: string, agentId?: string): boolean {

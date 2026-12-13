@@ -65,6 +65,7 @@ it.each([
   ["a", "before a語 after", 9, false],
   ["a{Shift>}{Enter}{/Shift}b", "before a\nb after", 10, false],
   ["ab", "@Alex ab", 8, true],
+  ["cancel-preedit", "before old after", 7, false],
   ["x{Backspace}", "before  after", 7, false],
 ] as const)(
   "hands sidebar edits (%s) only to the settled retained composer",
@@ -102,6 +103,21 @@ it.each([
     preview();
     await userEvent.keyboard("x");
     preview();
+    if (keys === "cancel-preedit") {
+      link.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      const field = document.activeElement;
+      if (!(field instanceof HTMLTextAreaElement) || field === target) {
+        throw new Error("Expected retained capture field");
+      }
+      startPreedit(field);
+      field.blur();
+      settle("agent:main:b");
+      expect(target.value).toBe(original);
+      expect([target.selectionStart, target.selectionEnd]).toEqual([7, 10]);
+      expect(composerInputHasFocus(target)).toBe(false);
+      expect(source.value).toBe("origin");
+      return;
+    }
     await userEvent.keyboard(keys);
     expect(target.value).toBe(original);
     if (keys === "a") {
@@ -296,6 +312,25 @@ function startPreedit(input: HTMLTextAreaElement) {
     }),
   );
 }
+
+it("leaves unrelated keys and focused editors alone during IME-first capture", () => {
+  const { navigate, origin, link } = coldSidebarFixture();
+  navigate("agent:main:b");
+  for (const init of [
+    { key: "Unidentified" },
+    { key: "ArrowDown", keyCode: 229 },
+    { key: "Process", keyCode: 229, ctrlKey: true },
+  ]) {
+    link.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true }));
+    expect(document.activeElement).toBe(link);
+  }
+  origin.focus();
+  origin.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Process", keyCode: 229, bubbles: true }),
+  );
+  expect(document.activeElement).toBe(origin);
+  expect(origin.value).toBe("origin");
+});
 
 it.each(["commit", "blur", "back"])(
   "waits for temporary field composition through cold restoration: %s",

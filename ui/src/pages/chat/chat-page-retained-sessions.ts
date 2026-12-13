@@ -69,6 +69,7 @@ export class ChatPageRetainedSessions {
     committedHref?: string;
     visual?: boolean;
     draft?: SidebarDraft;
+    previous?: SidebarDraft;
   } | null = null;
   private stopReady?: () => void;
   private stopScope?: () => void;
@@ -168,6 +169,9 @@ export class ChatPageRetainedSessions {
       // A bound editor still needs protection on return even if its first
       // edit arrives only after resuming, before the pending read finishes.
       if (preview.draft.bound || preview.draft.edited) {
+        if (preview.previous) {
+          this.parked.delete(preview.previous);
+        }
         this.parked.set(preview.draft, preview.token);
       }
     }
@@ -199,15 +203,17 @@ export class ChatPageRetainedSessions {
         entry.matches(paneId, data.sessionKey, data.agentId),
       );
       if (draft && this.ownsDraft(draft)) {
-        this.parked.delete(draft);
+        const token = Symbol("sidebar-draft");
+        this.parked.set(draft, token);
         this.preview = {
           paneId,
           sessionKey: data.sessionKey,
           agentId: data.agentId,
-          token: Symbol("sidebar-draft"),
+          token,
           committedHref: window.location.href,
           href: window.location.href,
-          draft,
+          previous: draft,
+          draft: draft.resume(),
         };
         this.finishTyping = this.captureTyping(paneId, data.sessionKey);
       }
@@ -307,7 +313,7 @@ export class ChatPageRetainedSessions {
       draft.unbind();
       const caret = draft.apply(insert);
       if (!draft.edited) {
-        this.parked.delete(draft);
+        this.parked.delete(active && preview.previous ? preview.previous : draft);
       }
       if (!active || this.preview !== preview) {
         return;
@@ -402,8 +408,8 @@ export class ChatPageRetainedSessions {
             !original.readOnly))
       );
     };
+    const initialFocus = document.activeElement;
     let field: HTMLTextAreaElement | undefined;
-    let edited = false;
     const selection = original && {
       value: original.value,
       start: original.selectionStart,
@@ -429,7 +435,17 @@ export class ChatPageRetainedSessions {
             return;
           }
         }
-        if (event.key.length !== 1) {
+        const imeStart =
+          event.key === "Process" ||
+          (event.key === "Unidentified" && (event.isComposing || event.keyCode === 229));
+        if (
+          imeStart &&
+          document.activeElement !== initialFocus &&
+          document.activeElement !== document.body
+        ) {
+          return;
+        }
+        if (event.key.length !== 1 && !imeStart) {
           return;
         }
         if (!ownsInput() || this.preview?.draft?.isCurrent() === false) {
@@ -448,21 +464,14 @@ export class ChatPageRetainedSessions {
           this.host.append(field);
           this.captureComposition = watchSidebarComposition(field);
           listen(field, "compositionend", recordCompositionEnd);
-          listen(
-            field,
-            "input",
-            () => {
-              edited = true;
-            },
-            { once: true },
-          );
         }
-        focusChatComposerFromKeydown(this.host, event, field);
+        focusChatComposerFromKeydown(this.host, event, field, { imeStart });
       },
       true,
     );
     return () => {
       stop();
+      const edited = this.captureComposition?.edited;
       this.captureComposition?.stop();
       this.captureComposition = undefined;
       const draft = field;
@@ -746,8 +755,9 @@ export class ChatPageRetainedSessions {
       sessionKey: retainedKey ?? intent.sessionKey,
       token: Symbol("sidebar-draft"),
       visual: Boolean(retained),
+      previous: pending,
       draft:
-        pending ??
+        pending?.resume() ??
         (needsDraft
           ? new SidebarDraft(
               activePane.id,
@@ -780,7 +790,9 @@ export class ChatPageRetainedSessions {
         return;
       }
       if (pending) {
-        this.parked.delete(pending);
+        // Fence the previous restore, but keep its accepted edits until this
+        // visit applies or parks. Back drops only the working copy.
+        this.parked.set(pending, preview.token);
       }
       // History advances before the page publishes route data. Only this
       // exact committed URL may extend the page's custody to the next click.

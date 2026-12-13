@@ -233,7 +233,7 @@ export function focusChatComposerFromKeydown(
   root: HTMLElement,
   event: KeyboardEvent,
   composer: HTMLTextAreaElement | null,
-  options: { allowPaste?: boolean } = {},
+  options: { allowPaste?: boolean; imeStart?: boolean } = {},
 ): void {
   const nativePaste =
     options.allowPaste === true &&
@@ -246,8 +246,12 @@ export function focusChatComposerFromKeydown(
   // Native callers cross modal and composer renderer boundaries to transfer keyboard ownership.
   if (
     event.defaultPrevented ||
-    event.isComposing ||
-    (!nativePaste && (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1)) ||
+    (!options.imeStart && event.isComposing) ||
+    (!nativePaste &&
+      (event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        (!options.imeStart && event.key.length !== 1))) ||
     openDropdownOwnsKey(root, event.key) ||
     keyboardEventPathHasInteractiveTarget(event) ||
     root.closest("[inert]") ||
