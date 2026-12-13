@@ -1,10 +1,5 @@
-import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it } from "vitest";
-import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry.js";
-import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import {
   releaseSessionControllerClaim,
@@ -13,13 +8,8 @@ import {
   tryClaimSessionControllerTask,
   type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
-import { bindSessionControllerEntryTarget } from "../../../sessions/session-controller.state.js";
 import { resetSessionControllerStateForTest } from "../../../sessions/session-lifecycle-admission.test-support.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
-import { createAgentDatabaseStartupObservation } from "../../../state/agent-database-startup-observation.js";
-import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
-import { reserveSubagentCompletionControllerSource as reserveCompletion } from "../announce/subagent-announce-controller-source.js";
 import {
   hasSubagentControllerInput as hasInput,
   retireSubagentControllerInputs as retireInputs,
@@ -103,85 +93,6 @@ it("retires only the exact legacy completion source in its physical requester", 
 
   const exact = reserve(completionId);
   expectRetired(entry, exact, ...unrelated);
-});
-
-it.each(["default", "custom", "memory"] as const)(
-  "retires a real completion reservation with its %s requester store",
-  async (layout) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const sessionKey =
-        layout === "memory" ? "agent:main:dashboard:incognito-completion" : "agent:main:main";
-      const logicalStore =
-        layout === "custom"
-          ? state.path("custom", "sessions.json")
-          : path.join(state.sessionsDir(), "sessions.json");
-      const directory =
-        layout === "custom" ? state.path("custom") : state.statePath("agents", "main", "agent");
-      const databaseName =
-        layout === "memory" ? "incognito-openclaw-agent.sqlite" : "openclaw-agent.sqlite";
-      const physicalStore = path.join(directory, databaseName);
-      setRuntimeConfigSnapshot(layout === "custom" ? { session: { store: logicalStore } } : {});
-      await replaceSessionEntry(
-        { agentId: "main", sessionKey, storePath: logicalStore },
-        {
-          sessionId: "requester-session",
-          updatedAt: 1,
-          ...(layout === "memory" ? { incognito: true } : {}),
-        },
-      );
-      const entry = child({ requesterSessionKey: sessionKey, requesterStorePath: physicalStore });
-      const input = expectDefined(await reserveCompletion(entry), "Requester reservation");
-      inputs.push(input);
-      try {
-        expect(input.target?.storeScope).toBe(layout === "memory" ? physicalStore : logicalStore);
-        expect(hasInput(entry)).toBe(true);
-        const target = expectDefined(input.target, "Requester reservation target");
-        // A later binding can change the mailbox observation, but not this source's store.
-        bindSessionControllerEntryTarget(
-          input.mailbox.owner,
-          captureSessionTarget({ ...target, physicalStorePath: physicalStore + ".other" }),
-        );
-        expect(hasInput({ ...entry, requesterStorePath: physicalStore + ".other" })).toBe(false);
-        expectRetired(entry, input);
-      } finally {
-        retireSessionControllerInput(input);
-        await input.settlement.promise;
-      }
-    });
-  },
-);
-
-it("lets a restart resume claim the requester ahead of a competing child completion", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const sessionKey = "agent:main:main";
-    const requesterStore = path.join(state.sessionsDir(), "sessions.json");
-    const recovered = createDeferredCore();
-    const context = createGatewayContext();
-    const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
-    context.agentDatabaseStartup = owner;
-    owner.registerInputRecovery("main", {
-      sessions: new Map([[sessionKey, recovered.promise]]),
-      completion: recovered.promise,
-    });
-    const entry = child({ requesterSessionKey: sessionKey, requesterStorePath: requesterStore });
-    bindGatewayContextResolver(entry, () => context);
-    const completion = reserveCompletion(entry, undefined, {
-      requester: {
-        cfg: {},
-        agentId: "main",
-        canonicalKey: sessionKey,
-        storePath: requesterStore,
-        entry: { sessionId: `requester-session:${sessionKey}`, updatedAt: 1 },
-      },
-    });
-    const resume = reserve("restart", { sessionKey, storePath: requesterStore });
-    try {
-      expect(tryClaimSessionControllerTask(resume)).toBeDefined();
-    } finally {
-      recovered.resolve();
-      inputs.push(expectDefined(await completion, "Child completion reservation"));
-    }
-  });
 });
 
 const batchIds = ["child-a", "child-b", "child-c"];

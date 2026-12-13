@@ -11,7 +11,7 @@ import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 const SUBAGENT_COMPLETION_SOURCE_PREFIX = "subagent-completion:";
 
 /** The stable reservation ID of a run's individual completion input. */
-export const subagentCompletionSourceId = (entry: SubagentRunRecord) =>
+const subagentCompletionSourceId = (entry: SubagentRunRecord) =>
   `${SUBAGENT_COMPLETION_SOURCE_PREFIX}${entry.runId}:${entry.generation ?? 0}`;
 
 /** Classify a reserved input before its FollowupRun carries completion provenance. */

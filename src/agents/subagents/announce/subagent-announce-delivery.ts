@@ -1,6 +1,7 @@
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { scheduleSessionDelivery } from "../../../infra/session-delivery-queue-runtime.js";
 import {
   enqueueClaimedSessionDelivery,
@@ -11,6 +12,7 @@ import {
   type SessionDeliveryRequesterBinding,
 } from "../../../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { defaultRuntime } from "../../../runtime.js";
 import {
   INTERNAL_PROVENANCE_SOURCE_CHANNEL,
@@ -26,6 +28,10 @@ import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-tr
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import {
+  normalizeDeliveryContext,
+  type DeliveryContext,
+} from "../../../utils/delivery-context.shared.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel.js";
 import { hasGeneratedMediaCompletionEvent } from "../../internal-event-contract.js";
 import {
@@ -36,14 +42,16 @@ import {
 } from "../../internal-events.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../../internal-runtime-context.js";
 import { admitCorrelatedSubagentSessionDelivery } from "../completion/subagent-completion-delivery.js";
-import { getSubagentDepthFromSessionStore } from "../spawn/subagent-depth.js";
+import {
+  getSubagentDepthFromSessionStore,
+  getSubagentDepthFromSessionStoreInWorker,
+} from "../spawn/subagent-depth.js";
 import {
   resolveSubagentAnnounceTimeoutMs,
   summarizeDeliveryError,
 } from "./subagent-announce-delivery-retry.js";
 import {
   loadRequesterSessionEntry,
-  loadSessionEntryByKey,
   withSubagentRequesterDelivery,
 } from "./subagent-announce-delivery.runtime.js";
 import { sendSubagentAnnounceDirectly } from "./subagent-announce-direct-delivery.js";
@@ -52,6 +60,7 @@ import type {
   SubagentAnnounceDirectParams,
 } from "./subagent-announce-dispatch.js";
 import {
+  resolveAnnounceOrigin,
   resolveCompletionDeliveryOrigins,
   resolveGeneratedMediaSessionDeliveryRoute,
 } from "./subagent-announce-origin.js";
@@ -59,7 +68,7 @@ import { resolveRequesterStoreKey } from "./subagent-requester-store-key.js";
 
 const log = createSubsystemLogger("agents/subagent-announce");
 
-export { loadRequesterSessionEntry, loadSessionEntryByKey, resolveSubagentAnnounceTimeoutMs };
+export { loadRequesterSessionEntry };
 
 export function isInternalAnnounceRequesterSession(sessionKey: string | undefined): boolean {
   return getSubagentDepthFromSessionStore(sessionKey) >= 1 || isCronSessionKey(sessionKey);
@@ -343,4 +352,44 @@ async function deliverSubagentAnnouncementBound(
       },
     ],
   };
+}
+
+/** A queued-too-long notice; it changes nothing, so its requester turn decides what to do. */
+export async function deliverSubagentStallNotice(params: {
+  requesterSessionKey: string;
+  requesterAgentId?: string;
+  requesterOrigin?: DeliveryContext;
+  sourceSessionKey: string;
+  noticeId: string;
+  text: string;
+  resolveGatewayContext: GatewayContextResolver;
+}): Promise<SubagentAnnounceDeliveryResult> {
+  return await withPluginRuntimeGatewayContextResolver(params.resolveGatewayContext, async () => {
+    const { requesterSessionKey, requesterAgentId } = params;
+    const requesterIsSubagent =
+      (await getSubagentDepthFromSessionStoreInWorker(requesterSessionKey, {
+        cfg: getSubagentAnnounceRuntimeConfig(),
+        agentId: requesterAgentId,
+      })) >= 1 || isCronSessionKey(requesterSessionKey);
+    const requesterSessionOrigin = normalizeDeliveryContext(params.requesterOrigin);
+    return await deliverSubagentAnnouncement({
+      requesterSessionKey,
+      requesterAgentId,
+      targetRequesterSessionKey: requesterSessionKey,
+      triggerMessage: params.text,
+      requesterSessionOrigin,
+      directOrigin: requesterIsSubagent
+        ? requesterSessionOrigin
+        : resolveAnnounceOrigin(
+            (await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId)).entry,
+            requesterSessionOrigin,
+          ),
+      sourceSessionKey: params.sourceSessionKey,
+      sourceTool: "subagent_stall",
+      requesterIsSubagent,
+      expectsCompletionMessage: false,
+      directIdempotencyKey: params.noticeId,
+      resolveGatewayContext: params.resolveGatewayContext,
+    });
+  });
 }

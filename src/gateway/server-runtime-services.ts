@@ -498,6 +498,11 @@ function startPendingSessionDeliveryRuntime(params: {
               await schedulePendingSessionDeliveries();
             }
           }
+          if (!signal.aborted) {
+            await import("../agents/subagents/subagent-completion-inbox.js");
+            const { drainAllSessionInboxes } = await import("../sessions/session-inbox.js");
+            await runDelivery(drainAllSessionInboxes);
+          }
         },
         "runtime:session-delivery-recovery",
         signal,

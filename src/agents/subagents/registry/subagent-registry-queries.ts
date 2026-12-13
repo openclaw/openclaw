@@ -93,56 +93,6 @@ export function listRunsForRequesterFromRuns(
   );
 }
 
-export function selectConnectedSettledSubagentWave(
-  candidates: readonly SubagentRunRecord[],
-  settledEntry: SubagentRunRecord,
-): SubagentRunRecord[] {
-  const targetIndex = candidates.findIndex((entry) => entry.runId === settledEntry.runId);
-  const target = candidates[targetIndex];
-  if (!target) {
-    return [];
-  }
-
-  const sorted = candidates
-    .map((entry, originalIndex) => ({
-      entry,
-      originalIndex,
-      endedAt:
-        typeof entry.execution.endedAt === "number"
-          ? entry.execution.endedAt
-          : Number.MAX_SAFE_INTEGER,
-    }))
-    .toSorted(
-      (a, b) =>
-        a.entry.createdAt - b.entry.createdAt ||
-        a.endedAt - b.endedAt ||
-        a.originalIndex - b.originalIndex,
-    );
-  let componentStart = 0;
-  let componentLength = 0;
-  let componentEnd = 0;
-  let containsTarget = false;
-  for (const next of sorted) {
-    // Interval-graph components are contiguous after sorting by spawn time.
-    // Spawn time, rather than execution admission, keeps capacity-queued siblings together.
-    if (componentLength > 0 && next.entry.createdAt > componentEnd) {
-      if (containsTarget) {
-        break;
-      }
-      componentStart += componentLength;
-      componentLength = 0;
-    }
-    componentEnd = componentLength === 0 ? next.endedAt : Math.max(componentEnd, next.endedAt);
-    componentLength += 1;
-    containsTarget ||= next.originalIndex === targetIndex;
-  }
-  const component = sorted
-    .slice(componentStart, componentStart + componentLength)
-    .filter((item) => item.originalIndex !== targetIndex)
-    .toSorted((a, b) => a.originalIndex - b.originalIndex);
-  return [target, ...component.map((item) => item.entry)];
-}
-
 export function listRunsForControllerFromRuns<T extends SubagentRunReadRecord>(
   runs: ReadonlyMap<string, T> & {
     readLookup?: Pick<SubagentSessionReadLookup, "selectControllers">;

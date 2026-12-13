@@ -1,4 +1,3 @@
-import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
@@ -13,11 +12,9 @@ import {
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../../process/gateway-work-admission.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
 import { adoptCliMcpStartup } from "../../cli-runner/completion-mcp-startup.js";
 import { removeInternalSessionEffectsSession } from "../../internal-session-effects.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
-import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import { replaceRequesterCronAuthorityEntry } from "../requester-cron-authority.js";
 import {
   matchesSubagentChildSessionOwner,
@@ -27,7 +24,6 @@ import { assertRequiredCompletionCustody } from "./subagent-completion-batch-aut
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
 import {
   clearDeliveryState,
-  hasConsumedRequesterInput,
   normalizeSubagentRunState,
   resetRequesterSettleWakeRetry,
 } from "./subagent-delivery-state.js";
@@ -335,78 +331,6 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       });
       return false;
     }
-  };
-
-  readonly adoptDescendantReview = async (
-    child: SubagentRunRecord,
-    review: CompletedRequesterReview,
-    assertChildCurrent: () => void,
-  ): Promise<void> => {
-    const instance = subagentRuns.getRequesterRunInstance(child);
-    const parent = instance && this.options.runs.get(instance.runId);
-    const receipt = child.delivery?.requesterDelivery;
-    const requester = subagentRuns.getRequesterCompletion(child);
-    const admitted = {
-      sessionId: review.sessionId,
-      lifecycleRevision: review.lifecycleRevision ?? undefined,
-    };
-    if (
-      !parent ||
-      !instance ||
-      (requester && !isSameSubagentRunOwner(this.options.runs.get(requester.runId), parent)) ||
-      (parent.execution.startedAt ?? parent.createdAt) >= child.createdAt ||
-      (child.completionTarget === "parent" && parent.completionTarget !== "parent") ||
-      review.sessionKey !== child.requesterSessionKey ||
-      !matchesSubagentChildSessionOwner(parent, review.sessionKey, child.requesterAgentId) ||
-      resolveSubagentChildAuthority(parent, admitted).status !== "verified" ||
-      receipt?.state !== "consumed" ||
-      !receipt.runId ||
-      !matchesPersistedClientRunId(receipt.runId, review.runId)
-    ) {
-      return;
-    }
-    // Completion custody binds this child to the spawning attempt across resumes.
-    // An individual review cannot speak for a multi-child cohort, including a sibling
-    // already cleaned up. Count the attempt's accepted receipts, not session history.
-    const [spawn, sibling] = mergeAcceptedSessionSpawnsForRun(instance);
-    if (!spawn || sibling || spawn.childSessionKey !== child.childSessionKey) {
-      return;
-    }
-    const stillWaiting = () => {
-      const current = this.options.runs.get(parent.runId);
-      return (
-        current?.wakeOnDescendantSettle === true &&
-        current.execution.outcome?.status === "ok" &&
-        !current.suppressCompletionDelivery &&
-        !current.suppressAnnounceReason &&
-        !current.cleanupCompletedAt &&
-        current.delivery?.status === "pending" &&
-        !hasConsumedRequesterInput(current) &&
-        this.currentRunOwnsSession(parent)
-      );
-    };
-    if (!stillWaiting()) {
-      return;
-    }
-    await this.replaceSubagentRunAfterSteer({
-      previousRunId: parent.runId,
-      nextRunId: review.runId,
-      reviewedFinal: !review.spawnedChildren,
-      expected: parent,
-      onPublished: (next) => adoptCliMcpStartup(parent, next, admitted),
-      allowEndedSource: true,
-      preserveRequesterSettleWake: true,
-      lifecycleGeneration:
-        child.execution.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
-      assertCurrent: () => {
-        assertChildCurrent();
-        if (!stillWaiting()) {
-          throw new SubagentRegistryMutationRejectedError(
-            "Descendant review lost its waiting parent",
-          );
-        }
-      },
-    });
   };
 
   readonly replaceSubagentRunAfterSteer = async (replaceParams: {

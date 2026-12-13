@@ -22,6 +22,7 @@ import {
 } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../../state/openclaw-state-worker-store.js";
+import { collectSubagentCompletionInboxRows } from "../subagent-completion-inbox.kernel.js";
 import {
   bindImmutableSubagentRun,
   compactSubagentRunForMemory,
@@ -370,6 +371,7 @@ async function commitRows<T>(
     deleteRunIds: [...postimages].flatMap(([id, row]) => (row ? [] : [id])),
     removalReason: planned.removalReason,
     terminalRows: planned.terminalRows,
+    inboxRows: collectSubagentCompletionInboxRows(postimages, runs),
     terminalEvents: planned.terminalEvents?.map(({ input }) => structuredClone(input)),
   };
   if (!values.length && !write.deleteRunIds.length && !write.terminalEvents?.length) {

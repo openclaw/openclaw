@@ -28,6 +28,10 @@ const loaders = {
     import("../sessions/session-upstream-links.worker.js").then((m) => m.sessionUpstreamOperations),
   sessionInbox: () =>
     import("../sessions/session-inbox.worker.js").then((m) => m.sessionInboxOperations),
+  subagentInbox: () =>
+    import("../agents/subagents/subagent-completion-inbox.worker.js").then(
+      (m) => m.subagentInboxOperations,
+    ),
   subagents: () =>
     import("../agents/subagents/registry/subagent-registry.store.worker.js").then(
       (m) => m.subagentRegistryOperations,

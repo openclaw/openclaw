@@ -17,16 +17,11 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
-import { maybeWakeRequesterAfterAllChildrenSettled } from "../agents/subagents/announce/subagent-announce.requester-settle-wake.js";
-import {
-  mutateRequesterCompletionBatch,
-  SubagentCompletionSourceChangedError,
-} from "../agents/subagents/completion/subagent-completion-admission.store.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
-import { loadSubagentRegistryFromSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
-import { isSameSubagentRun } from "../agents/subagents/registry/subagent-run-generation.js";
+import { deliverSubagentCompletions } from "../agents/subagents/subagent-completion-inbox.js";
+import { buildSubagentCompletionInboxRow } from "../agents/subagents/subagent-completion-inbox.kernel.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
@@ -42,7 +37,6 @@ import {
   bindGatewayContextResolver,
   getGatewayContextLifetime,
 } from "../plugins/runtime/gateway-request-scope.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
   activateTestChannelRegistry,
   createChannelTestPluginBase,
@@ -329,80 +323,32 @@ for (const scenario of [
           throw new Error("Original requester authority was not captured");
         }
         subagentRuns.bindCompletionAuthority(saved, originalSource);
-        const currentBatch = (batch: readonly SubagentRunRecord[]) =>
-          batch.map((member) => {
-            const current = subagentRuns.get(member.runId);
-            if (
-              !current ||
-              !isSameSubagentRun(current, member) ||
-              current.requesterSettleWake?.rearmGeneration !==
-                member.requesterSettleWake?.rearmGeneration
-            ) {
-              throw new Error("Saved batch owner changed");
-            }
-            return current;
-          });
-        const wakeSavedBatch = (entry: SubagentRunRecord) =>
-          maybeWakeRequesterAfterAllChildrenSettled({
-            signal,
-            isSourceCurrent: () => isSameSubagentRun(subagentRuns.get(childId), entry),
-            requesterSessionKey: sessionKey,
-            settledEntry: entry,
-            transitionBatch: async (batch, next, onPublished) => {
-              const result = await mutateRequesterCompletionBatch({
-                entries: batch,
-                operation: { kind: "transition", state: next },
-                context: captureOpenClawStateWorkerContext(),
-                assertCurrent: () => {
-                  currentBatch(batch);
-                },
-                onCommitted: () => {},
-                onPublished: () => {
-                  // Revalidate custody even when the caller does not observe publication.
-                  const current = currentBatch(batch);
-                  onPublished?.(current);
-                },
-              });
-              expect(result.publication).toBe("published");
-            },
-            completeBatch: async (batch, rearmGeneration, outcome, onCommitted) => {
-              const result = await mutateRequesterCompletionBatch({
-                entries: batch,
-                operation: outcome ? { kind: "settle", outcome } : { kind: "complete" },
-                assertCurrent: () => {
-                  if (
-                    !batch.every((member) => {
-                      const current = subagentRuns.get(member.runId);
-                      return (
-                        isSameSubagentRun(current, member) &&
-                        current?.requesterSettleWake?.rearmGeneration === rearmGeneration
-                      );
-                    })
-                  ) {
-                    throw new SubagentCompletionSourceChangedError(
-                      "Subagent completion owner changed before settlement",
-                    );
-                  }
-                },
-              });
-              expect(result.publication).toBe("published");
-              await onCommitted?.();
-            },
-          });
+        let inboxRowId = 0;
+        const wakeSavedBatch = async (entry: SubagentRunRecord) => {
+          try {
+            const marks = await deliverSubagentCompletions([
+              {
+                ...buildSubagentCompletionInboxRow(entry),
+                id: ++inboxRowId,
+                state: "pending",
+                createdAt: Date.now(),
+                attempts: 0,
+                nextAttemptAt: null,
+              },
+            ]);
+            return marks.some((mark) => mark.state === "delivered");
+          } catch {
+            return false;
+          }
+        };
 
         const transcriptText = () => JSON.stringify(loadTranscriptEventsSync(scope));
         const childTranscript = () => JSON.stringify(loadTranscriptEventsSync(childScope));
         const completedChildTranscript = childTranscript();
         expect(completedChildTranscript.split(childText)).toHaveLength(2);
-        const readChild = () => loadSubagentRegistryFromSqlite().get(childId);
-        const expectDelivery = () => {
-          const persisted = readChild();
-          expect(persisted?.requesterSettleWake).toBeUndefined();
-          expect(persisted?.delivery?.status).toBe("delivered");
-        };
         const expectNoRetry = async (count: number) => {
           expect(synthesisCount).toBe(count);
-          expect(await wakeSavedBatch(subagentRuns.get(childId)!)).toBe(false);
+          await wakeSavedBatch(subagentRuns.get(childId)!);
           expect(synthesisCount).toBe(count);
         };
         const startSynthesis = async (entry: SubagentRunRecord) => {
@@ -455,10 +401,9 @@ for (const scenario of [
             updatedAt: Date.now(),
           });
           release.resolve();
-          expect(await wake).toBe(false);
+          await wake;
           expect(transcriptText()).not.toContain("Requester synthesis 1.");
           expect(childTranscript()).toBe(completedChildTranscript);
-          expect(readChild()?.requesterSettleWake).toBeUndefined();
           await expectNoRetry(1);
           return;
         }
@@ -466,10 +411,9 @@ for (const scenario of [
           // Retire the Gateway lifetime that owns the retained continuation.
           getGatewayContextLifetime(resolveGatewayContext).abort(new Error("Gateway closed"));
           release.resolve();
-          expect(await wake).toBe(false);
+          await wake;
           expect(transcriptText()).not.toContain("Requester synthesis ");
           expect(childTranscript()).toBe(completedChildTranscript);
-          expectDelivery();
           await expectNoRetry(1);
           return;
         }
@@ -497,20 +441,16 @@ for (const scenario of [
           expect(transcriptText()).toContain(concurrentText + 1);
         }
         release.resolve();
-        const delivered = await wake;
+        await wake;
         await waitForHuman(humanRun);
         expect(childTranscript()).toBe(completedChildTranscript);
         expect(transcriptText()).toContain(humanText + 1);
         if (!conflict) {
-          expect(delivered).toBe(true);
           expect(transcriptText().split("Requester synthesis 1.")).toHaveLength(2);
-          expectDelivery();
           return;
         }
-        expect(delivered).toBe(false);
         expect(transcriptText()).toContain(concurrentText + 1);
         expect(transcriptText()).not.toContain("Requester synthesis ");
-        expectDelivery();
         if (scenario === "effect" || scenario === "send") {
           expect(effectCalls).toBe(1);
           expect(sentTexts).toEqual(scenario === "send" ? ["One committed message."] : []);

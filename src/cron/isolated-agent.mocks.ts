@@ -79,10 +79,6 @@ vi.mock("../agents/runtime-plugins.js", async () => {
   };
 });
 
-vi.mock("../agents/subagents/announce/subagent-announce.js", () => ({
-  runSubagentAnnounceFlow: vi.fn(),
-}));
-
 vi.mock("../gateway/call.js", () => ({
   callGateway: vi.fn(),
 }));

@@ -16,6 +16,7 @@ import {
   registerSubagentRun,
 } from "../agents/subagents/registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { completionDelivery } from "../agents/subagents/subagent-completion-inbox.test-support.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createSessionsSendTool } from "../agents/tools/sessions-send-tool.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -73,13 +74,18 @@ afterAll(async () => {
   await server.close();
 });
 
-async function mockSubagentAnnounce() {
-  return vi
-    .spyOn(
-      await import("../agents/subagents/announce/subagent-announce.js"),
-      "runSubagentAnnounceFlow",
-    )
-    .mockResolvedValue("delivered");
+// mock-isolation: Records completion delivery instead of waking a real requester model.
+vi.mock("../sessions/session-inbox.js", async (importOriginal) =>
+  (
+    await import("../agents/subagents/subagent-completion-inbox.test-support.js")
+  ).interceptSubagentCompletionDelivery(await importOriginal()),
+);
+
+function mockSubagentAnnounce() {
+  completionDelivery.mockReset().mockResolvedValue(undefined);
+  return Object.assign(completionDelivery, {
+    [Symbol.dispose]: () => completionDelivery.mockReset(),
+  });
 }
 
 // Each case owns distinct durable identities while sharing the isolated Gateway.
@@ -199,7 +205,7 @@ it.each([
     error: "Task resume requires a child with task-owned completion.",
   },
 ] as const)("rejects $scenario before input or execution", async ({ scenario, error }) => {
-  using announce = await mockSubagentAnnounce();
+  using announce = mockSubagentAnnounce();
   const proof = await arrangeAuthorityProof(
     scenario,
     undefined,
@@ -240,7 +246,7 @@ it.for([
         await release.promise;
         return input;
       });
-    using announce = await mockSubagentAnnounce();
+    using announce = mockSubagentAnnounce();
     let refusedFinish: ReturnType<typeof refusePendingInputCommit> | undefined;
     let sending: ReturnType<Awaited<ReturnType<typeof arrangeAuthorityProof>>["send"]> | undefined;
     try {
@@ -324,7 +330,7 @@ it.for(resumeChanges)("checks resume input custody after %s", async (scenario, {
       );
       return executionCompletion;
     });
-  using announce = await mockSubagentAnnounce();
+  using announce = mockSubagentAnnounce();
   try {
     const proof = await arrangeAuthorityProof(scenario);
     const result = await proof.send();
@@ -408,7 +414,7 @@ it.each(["explicit", "automatic"] as const)(
     const root = tempDirs.make("openclaw-parent-resume-gateway-");
     const release = createDeferred();
     const started = createDeferred();
-    using announce = await mockSubagentAnnounce();
+    using announce = mockSubagentAnnounce();
     const text = `${"Completed child task detail. ".repeat(200)}Resumed child finished.`;
     const { terminalReply } = prepareAgentRunTerminalReply({ rawText: text });
     try {
@@ -475,7 +481,6 @@ it.each(["explicit", "automatic"] as const)(
         expect.objectContaining({
           requesterSessionKey: parent,
           childSessionKey: child,
-          terminalReply,
         }),
       );
       const completed = expectDefined(

@@ -18,11 +18,7 @@ import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import { createOpenClawToolsAsync } from "../openclaw-tools.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../runtime-plugins.js";
 import { configureMockSubagentRegistryPersistence } from "../subagent-test-fixtures.test-helpers.js";
-import {
-  captureSubagentCompletionReply,
-  runSubagentAnnounceFlow,
-} from "../subagents/announce/subagent-announce.js";
-import { maybeWakeRequesterAfterAllChildrenSettled } from "../subagents/announce/subagent-announce.requester-settle-wake.js";
+import { captureSubagentCompletionReply } from "../subagents/announce/subagent-announce-output.js";
 import { restoreSubagentRunsFromDisk } from "../subagents/registry/subagent-registry-persistence.js";
 import { saveSubagentRegistryChangesToSqlite } from "../subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { observeRootWork } from "../subagents/registry/subagent-registry.browser-cleanup.test-support.js";
@@ -46,8 +42,7 @@ vi.mock("../runtime-plugins.js", () => ({
     vi.fn<typeof import("../runtime-plugins.js").loadAgentRuntimePluginRegistryHandle>(),
 }));
 vi.mock("../timeout.js", { spy: true });
-vi.mock("../subagents/announce/subagent-announce.js", { spy: true });
-vi.mock("../subagents/announce/subagent-announce.requester-settle-wake.js", { spy: true });
+vi.mock("../subagents/announce/subagent-announce-output.js", { spy: true });
 vi.mock("../subagents/registry/subagent-registry-persistence.js", { spy: true });
 
 const config: OpenClawConfig = {
@@ -180,13 +175,11 @@ it("spawns text and structured collectors with explicit collection guidance and 
     },
   );
   vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockResolvedValue(undefined);
-  vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockResolvedValue(false);
   await configureMockSubagentRegistryPersistence({
     persistRegistryRows: saveSubagentRegistryChangesToSqlite,
   });
   vi.mocked(resolveAgentTimeoutMs).mockReturnValue(1_000);
   vi.mocked(restoreSubagentRunsFromDisk).mockResolvedValue(0);
-  vi.mocked(runSubagentAnnounceFlow).mockResolvedValue("delivered");
   vi.mocked(ensureContextEnginesInitialized).mockResolvedValue(undefined);
   vi.mocked(loadAgentRuntimePluginRegistryHandle).mockReturnValue(createTestRegistry([]));
   vi.mocked(resolveContextEngine).mockImplementation(testContextEngine);

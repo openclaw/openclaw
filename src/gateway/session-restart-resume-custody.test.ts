@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import * as announceDelivery from "../agents/subagents/announce/subagent-announce-delivery.js";
 import { createLifecycleControllerFixture } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
@@ -41,6 +42,8 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import { prepareRestartStores } from "./session-restart-resume-discovery.js";
+
+vi.mock("../agents/subagents/announce/subagent-announce-delivery.js", { spy: true });
 
 type WokenAs = { profileId?: string; scopes?: readonly string[] };
 
@@ -332,23 +335,21 @@ async function deliverOwedNoticeAfterRestart(params: {
     };
     const received: string[] = [];
     let wokenAs: WokenAs | undefined;
+    vi.mocked(announceDelivery.deliverSubagentAnnouncement).mockImplementation(async (notice) => {
+      const client = getPluginRuntimeGatewayRequestScope()?.client;
+      wokenAs = {
+        profileId: client?.internal?.operatorRunAuthority?.profileId,
+        scopes: client?.connect.scopes,
+      };
+      received.push(notice.triggerMessage);
+      notice.onAccepted?.(undefined);
+      return { delivered: true, path: "direct" };
+    });
     const controller = createLifecycleControllerFixture(
       {
         entry: child,
         runs: subagentRuns,
         realWorker: true,
-        runSubagentAnnounceFlow: async (notice) => {
-          const client = getPluginRuntimeGatewayRequestScope()?.client;
-          wokenAs = {
-            profileId: client?.internal?.operatorRunAuthority?.profileId,
-            scopes: client?.connect.scopes,
-          };
-          if (notice.outcome?.status !== "error") {
-            throw new Error("Missing interrupted outcome");
-          }
-          received.push(notice.outcome.error!);
-          return "delivered";
-        },
       },
       {
         callGateway: vi.fn(),
@@ -373,11 +374,14 @@ async function deliverOwedNoticeAfterRestart(params: {
     await recover();
     await settle();
     expect(received).toEqual([
-      "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.",
+      expect.stringContaining(
+        "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.",
+      ),
     ]);
-    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
+    expect(subagentRuns.get(child.runId)?.cleanupCompletedAt).toBeDefined();
     return wokenAs;
   } finally {
+    vi.mocked(announceDelivery.deliverSubagentAnnouncement).mockReset();
     subagentRuns.delete(child.runId);
   }
 }

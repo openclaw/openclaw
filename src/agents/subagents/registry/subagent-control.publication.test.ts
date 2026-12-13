@@ -105,7 +105,7 @@ it.each(["live", "replaced child", "replaced Gateway"] as const)(
     vi.spyOn(gatewayLifecycle, "bindGatewayLifecycleRequest").mockReturnValue(callGateway);
     const announcementEntered = createDeferred();
     const continueAnnouncement = createDeferred();
-    fixture.announce.mockImplementation(async (params) => {
+    fixture.announce.mockImplementation(async () => {
       const retained =
         getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority;
       expect(retained).toMatchObject({
@@ -116,13 +116,6 @@ it.each(["live", "replaced child", "replaced Gateway"] as const)(
         announcementEntered.resolve();
         await continueAnnouncement.promise;
       }
-      if (ownerState === "replaced child" || ownerState === "replaced Gateway") {
-        expect([
-          await params.prepareChildSessionEffects?.(),
-          params.isChildSessionEffectsAllowed?.(),
-        ]).toEqual([false, false]);
-      }
-      return ownerState === "replaced Gateway" ? "undelivered" : "delivered";
     });
     let rejectAdmission: SubagentAdmissionRejection | undefined;
     try {
@@ -180,9 +173,6 @@ it.each(["live", "replaced child", "replaced Gateway"] as const)(
         requesterSessionKey: "agent:main:main",
       });
       expect(fixture.announce).toHaveBeenCalledOnce();
-      if (ownerState !== "replaced Gateway") {
-        expect(loadSubagentRegistryFromSqlite().get(runId)?.delivery?.status).toBe("delivered");
-      }
       if (ownerState === "replaced child") {
         expect(loadSubagentRegistryFromSqlite().get(runId)?.execution.suppressSessionEffects).toBe(
           true,

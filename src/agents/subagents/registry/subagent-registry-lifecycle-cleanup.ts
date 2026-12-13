@@ -8,15 +8,10 @@ import { defaultRuntime } from "../../../runtime.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
-import { isDeliverySuspended } from "./subagent-delivery-state.js";
-import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
-import type {
-  SubagentLifecycleAnnounceCleanupContext,
-  SubagentLifecycleCleanupContext,
-} from "./subagent-registry-lifecycle-context.js";
+import type { SubagentLifecycleCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
-import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
+import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
@@ -25,38 +20,6 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
-export function isSubagentCompletionDeliveryAllowed(
-  context: SubagentLifecycleAnnounceCleanupContext,
-  observedEntry: SubagentRunRecord,
-  cleanupGeneration: number,
-  committedDeliveryOwner: SubagentRunRecord | undefined,
-): boolean {
-  const entry = getCurrentSubagentRunOwner(context.options.runs, observedEntry);
-  if (!entry) {
-    return false;
-  }
-  const committedDelivery = committedDeliveryOwner?.delivery;
-  const ownsCommittedDelivery =
-    committedDeliveryOwner !== undefined &&
-    entry.requesterTurnRunId === committedDeliveryOwner.requesterTurnRunId &&
-    entry.requesterTurnYielded === committedDeliveryOwner.requesterTurnYielded &&
-    entry.requesterSettleWake?.rearmGeneration ===
-      committedDeliveryOwner.requesterSettleWake?.rearmGeneration &&
-    entry.requesterSettleWake?.batchRunIds?.toSorted().join("\0") ===
-      committedDeliveryOwner.requesterSettleWake?.batchRunIds?.toSorted().join("\0");
-  return (
-    !subagentRuns.isCompletionAuthorityRetired(entry) &&
-    entry.suppressCompletionDelivery !== true &&
-    !isDeliverySuspended(entry) &&
-    (entry.delivery?.status !== "delivered" ||
-      (ownsCommittedDelivery &&
-        committedDelivery?.status === "delivered" &&
-        committedDelivery.generation === entry.delivery.generation &&
-        committedDelivery.deliveredAt === entry.delivery.deliveredAt)) &&
-    context.isCleanupAttemptCurrent(entry, cleanupGeneration)
-  );
-}
-
 const MAX_DETACHED_CLEANUP_RETRIES = 3;
 
 type SubagentCleanupAttempt = {
@@ -64,7 +27,7 @@ type SubagentCleanupAttempt = {
   stateContext: OpenClawStateWorkerContext;
 };
 
-export function runWithSubagentCleanupWorkAdmission<T>(run: () => Promise<T>): Promise<T> {
+function runWithSubagentCleanupWorkAdmission<T>(run: () => Promise<T>): Promise<T> {
   // Required cleanup continues under its admitted owner after ingress closes.
   return withoutGatewayToolCallerIdentity(() =>
     runWithGatewayDetachedWorkContinuation(run, "subagents:lifecycle-cleanup"),
@@ -226,19 +189,12 @@ export function runDetachedCleanupAttempt(
           releaseReservation();
         }
         const failureCount = context.incrementCleanupFailureCount(current);
-        const requiredDeliveryPending =
-          current.expectsCompletionMessage === true && current.delivery?.status === "pending";
-        const remainingDeliveryMs = requiredDeliveryPending
-          ? resolveAnnounceDeliveryDeadline(current, Date.now()) - Date.now()
-          : 0;
-        // Expiry closes sending, not the pending obligation to record its disposition.
-        if (requiredDeliveryPending || failureCount <= MAX_DETACHED_CLEANUP_RETRIES) {
+        // The session inbox owns completion retries; cleanup retries stay bounded.
+        if (failureCount <= MAX_DETACHED_CLEANUP_RETRIES) {
           scheduleResumeSubagentRun(
             context,
             current,
-            remainingDeliveryMs > 0
-              ? Math.min(remainingDeliveryMs, resolveAnnounceRetryDelayMs(failureCount))
-              : resolveAnnounceRetryDelayMs(failureCount),
+            resolveAnnounceRetryDelayMs(failureCount),
             cleanupGeneration,
             stateContext,
           );

@@ -14,20 +14,19 @@ import { listOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent
 import { closeOpenClawStateDatabaseForTest } from "../../../state/openclaw-state-db.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
+import { completionDelivery } from "../subagent-completion-inbox.test-support.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import { settleSubagentRegistryPersistenceWork } from "./subagent-registry.persistence.test-support.js";
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
 
-const { announceSpy } = vi.hoisted(() => ({
-  announceSpy: vi.fn(async (): Promise<"delivered" | "undelivered"> => "delivered"),
-}));
+// mock-isolation: Records completion delivery instead of waking a real requester model.
+vi.mock("../../../sessions/session-inbox.js", async (importOriginal) =>
+  (
+    await import("../subagent-completion-inbox.test-support.js")
+  ).interceptSubagentCompletionDelivery(await importOriginal()),
+);
 
-vi.mock("../announce/subagent-announce.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../announce/subagent-announce.js")>()),
-  runSubagentAnnounceFlow: announceSpy,
-  captureSubagentCompletionReply: vi.fn(async () => undefined),
-}));
-
+const announceSpy = completionDelivery;
 export { announceSpy };
 
 export function createSubagentPersistenceRuntime(
@@ -97,7 +96,7 @@ export function useSubagentPersistenceFixture() {
     // Failed cleanup retains this case's stores and capture until its work retires.
     expect(tempStateDir, "Previous persistence fixture cleanup is incomplete").toBeNull();
     setRuntimeConfigSnapshot({});
-    announceSpy.mockReset().mockResolvedValue("delivered");
+    announceSpy.mockReset().mockResolvedValue(undefined);
     resetSubagentPersistenceGatewayCalls(callGateway);
     vi.mocked(onAgentEvent)
       .mockReset()

@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { AgentWaitResult } from "../../agents/run-wait.types.js";
-import { readSubagentRunAnnounceResult } from "../../agents/subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
 import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -167,7 +166,10 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
     ),
   )(
     "handles $sourceTool followups (resume=$resume, inputFailure=$inputFailure) to a yielded orchestrator for its $parent parent",
-    async ({ requesterSessionKey, sourceTool, continuesRun, resume, inputFailure }, { signal }) => {
+    async (
+      { parent, requesterSessionKey, sourceTool, continuesRun, resume, inputFailure },
+      { signal },
+    ) => {
       await withPluginSubagentTestState(
         "openclaw-gateway-yield-completion-",
         async ({ stateDir: root }) => {
@@ -188,7 +190,7 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
           const result = `${"Completed worker detail. ".repeat(200)}All worker results are ready.`;
           const { terminalReply } = prepareAgentRunTerminalReply({ rawText: result });
           const completion = createDeferred<AgentWaitResult>();
-          const announce = mocks.registryAnnounce.mockResolvedValue("delivered");
+          const announce = mocks.registryAnnounce.mockResolvedValue(undefined);
           mocks.registryCallGateway.mockReturnValue(completion.promise);
           await seedPersistedSubagentRunForAgentTest({
             runId: previousRunId,
@@ -322,28 +324,22 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
             pauseReason: undefined,
           });
           await racePromiseWithAbortSignal(cleanup.cleanupCompleted, signal);
-          expect(announce).toHaveBeenCalledTimes(1);
+          // A cron run reads its children's rows itself; nothing is pushed to its session.
+          expect(announce).toHaveBeenCalledTimes(parent === "cron" ? 0 : 1);
           const completed = requireValue(
             await getSubagentRunByChildSessionKey(childSessionKey),
             "expected the orchestrator's completed run",
           );
           expectRecordFields(completed, { cleanupCompletedAt: expect.any(Number) });
-          expectRecordFields(completed.delivery, { status: "delivered" });
-          expect(announce).toHaveBeenCalledWith(
-            expect.objectContaining({
-              childSessionKey,
-              childRunId: runId,
-              requesterSessionKey,
-              terminalReply,
-              outcome: expect.objectContaining({ status: "ok" }),
-            }),
-          );
-          // Keep the live owner read independent of post-cleanup payload compaction.
-          const prepared = await readSubagentRunAnnounceResult(completed, (id) =>
-            subagentRuns.get(id),
-          );
-          expect(prepared.text).toBe(result);
-          expect(prepared.isCurrent()).toBe(true);
+          if (parent !== "cron") {
+            expect(announce).toHaveBeenCalledWith(
+              expect.objectContaining({
+                sourceSessionKey: childSessionKey,
+                requesterSessionKey,
+                triggerMessage: expect.stringContaining(result),
+              }),
+            );
+          }
 
           const commandCallCount = mocks.agentCommand.mock.calls.length;
           await invokeAgent(request, {
@@ -352,7 +348,7 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
             client,
           });
           expect(mocks.agentCommand).toHaveBeenCalledTimes(commandCallCount);
-          expect(announce).toHaveBeenCalledTimes(1);
+          expect(announce).toHaveBeenCalledTimes(parent === "cron" ? 0 : 1);
           expect(
             listSubagentRunsForRequester(requesterSessionKey).map((entry) => entry.runId),
           ).toEqual([runId]);

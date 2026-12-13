@@ -12,7 +12,10 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import "./subagent-registry.mocks.shared.js";
+import { listOpenSessionInboxRowsInDatabase } from "../../../sessions/session-inbox.kernel.js";
+import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { subagentCompletionInboxTarget } from "../subagent-completion-inbox.kernel.js";
 import {
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryToSqlite,
@@ -140,32 +143,31 @@ describe("subagent registry metadata hydration", () => {
     });
   });
 
-  it.each([
-    { status: "suspended" as const, disposition: undefined, queueId: undefined },
-    { status: "in_progress" as const, disposition: "session_queued" as const, queueId: "queue-1" },
-  ])("retains $status required delivery with its owner after restart", async (expected) => {
-    await withRegistryState(async () => {
-      const run = createOrphanedRequiredDelivery(expected.status);
-      run.completion = {
-        ...run.completion,
-        required: true,
-        resultText: "retained result ".repeat(2_048),
-      };
-      saveRuns(run);
+  it.each(["suspended", "in_progress"] as const)(
+    "moves %s required delivery into the requester inbox after restart",
+    async (status) => {
+      await withRegistryState(async () => {
+        const run = createOrphanedRequiredDelivery(status);
+        run.completion = {
+          ...run.completion,
+          required: true,
+          resultText: "retained result ".repeat(2_048),
+        };
+        saveRuns(run);
 
-      await restoreRegistry();
-      await nextTask();
+        await restoreRegistry();
+        await nextTask();
 
-      expect(announceSpy).not.toHaveBeenCalled();
-      expect(mod.getSubagentRunByRunId(run.runId)?.completion).toEqual(run.completion);
-      expect(readPersistedRun(run.runId)?.completion).toEqual(run.completion);
-      expect(readPersistedRun(run.runId)?.delivery).toMatchObject({
-        status: expected.status,
-        ...(expected.disposition ? { disposition: expected.disposition } : {}),
-        ...(expected.queueId ? { queueId: expected.queueId } : {}),
+        expect(mod.getSubagentRunByRunId(run.runId)?.completion).toEqual(run.completion);
+        expect(readPersistedRun(run.runId)?.delivery).toEqual({ status: "not_required" });
+        const inbox = listOpenSessionInboxRowsInDatabase(
+          openOpenClawStateDatabase().db,
+          subagentCompletionInboxTarget(run),
+        );
+        expect(inbox.map((row) => row.idempotencyKey)).toContain(`subagent:${run.runId}:1`);
       });
-    });
-  });
+    },
+  );
 
   registerSubagentDismissedRetentionCases({
     getRegistry: () => mod,

@@ -30,10 +30,7 @@ import type {
   RequesterSettleWakeWait,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
-import {
-  finalizeResumedAnnounceGiveUp,
-  resumeSubagentAfterDrain,
-} from "./subagent-registry-lifecycle-finalize-cleanup.js";
+import { resumeSubagentAfterDrain } from "./subagent-registry-lifecycle-finalize-cleanup.js";
 import {
   retireSubagentObligationsInContext,
   scheduleRequesterSettleWake,
@@ -457,9 +454,6 @@ export class SubagentLifecycleController {
 
   resumeAncestorCleanup = (settledEntry: SubagentRunRecord): void =>
     resumeAncestorCleanup(this, settledEntry);
-
-  finalizeResumedAnnounceGiveUp = (params: Parameters<typeof finalizeResumedAnnounceGiveUp>[1]) =>
-    finalizeResumedAnnounceGiveUp(this, params);
 
   resumeAfterDrain = (
     runId: string,

@@ -10,6 +10,9 @@ import {
 } from "../../../process/gateway-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { executeOpenClawStateWorker } from "../../../state/openclaw-state-worker-store.js";
+import { captureSubagentCompletionReply } from "../announce/subagent-announce-output.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
@@ -20,7 +23,6 @@ import { createSubagentRegistryContextCleanup } from "./subagent-registry-contex
 import {
   callSubagentRegistryGateway,
   createSubagentRegistryGatewayCaller,
-  loadSubagentAnnounceModule,
   loadSubagentBrowserCleanupModule,
 } from "./subagent-registry-deps.js";
 import { stopEndedSubagentProcesses } from "./subagent-registry-execution-cleanup.js";
@@ -143,21 +145,12 @@ const subagentLifecycleController = new SubagentLifecycleController({
   getLatestRunForChildSession: getLatestLiveSubagentRunByChildSessionKey,
   emitSubagentProgressEndedForRun: emitSubagentProgressEndedHook,
   retireSupersededRun: retireSupersededSubagentRun,
-  adoptDescendantReview: (...args): Promise<void> =>
-    subagentRunManager.adoptDescendantReview(...args),
   resumeSubagentRun,
   confirmProvisionalKill: confirmProvisionalSubagentKill,
   callGateway: callSubagentRegistryGateway,
-  captureSubagentCompletionReply: async (sessionKey, options) =>
-    (await loadSubagentAnnounceModule()).captureSubagentCompletionReply(sessionKey, options),
+  captureSubagentCompletionReply,
   cleanupBrowserSessionsForLifecycleEnd: async (args) =>
     (await loadSubagentBrowserCleanupModule()).cleanupBrowserSessionsForLifecycleEnd(args),
-  runSubagentAnnounceFlow: async (params) =>
-    (await loadSubagentAnnounceModule()).runSubagentAnnounceFlow(params),
-  maybeWakeRequesterAfterAllChildrenSettled: async (args) =>
-    (
-      await import("../announce/subagent-announce.requester-settle-wake.js")
-    ).maybeWakeRequesterAfterAllChildrenSettled(args),
   warn,
 });
 
@@ -563,7 +556,11 @@ export const recordSwarmStructuredOutput = publicApi.recordSwarmStructuredOutput
 export const listSwarmRunsForGroup = publicApi.listSwarmRunsForGroup;
 export const resolveSwarmLaunchReplay = publicApi.resolveSwarmLaunchReplay;
 export const countActiveRunsForSession = publicApi.countActiveRunsForSession;
-export function initSubagentRegistry() {
+export async function initSubagentRegistry() {
+  await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
+    type: "subagentInbox.importLegacy",
+    input: {},
+  }).catch((error: unknown) => warn("failed to import owed subagent completions", { error }));
   return subagentRestorer.restoreOnce();
 }
 

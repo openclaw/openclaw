@@ -27,7 +27,6 @@ it.each([false, true])(
   async (fails) => {
     await captureRuntimeConfigAsyncReader()();
     // Only requester delivery is unavailable; lifecycle, registry, and storage stay real.
-    fixture.wake.mockResolvedValue(false);
     await writeSubagentSessionEntry({
       stateDir: fixture.stateDir,
       ...parentTarget,
@@ -63,10 +62,7 @@ it.each([false, true])(
       data: { phase: "end", startedAt, endedAt: Date.now(), yielded: true },
     });
     await fixture.settle();
-    expect(subagentRuns.get(childRunId)).toMatchObject({
-      pauseReason: "sessions_yield",
-      requesterSettleWake: { pauseNotice: { acknowledgment: "Paused awaiting continuation." } },
-    });
+    expect(subagentRuns.get(childRunId)).toMatchObject({ pauseReason: "sessions_yield" });
     const parent = loadSessionEntry(parentTarget);
     const failure = "controlled dormant obligation retirement failure";
     if (fails) {
@@ -89,7 +85,6 @@ it.each([false, true])(
     expect(loadSessionEntry(target)).toBeUndefined();
     const run = subagentRuns.get(childRunId);
     expect(run?.pauseReason).toBeUndefined();
-    expect(run?.requesterSettleWake?.pauseNotice).toBeUndefined();
     expect(loadSessionEntry(parentTarget)).toEqual(parent);
   },
 );

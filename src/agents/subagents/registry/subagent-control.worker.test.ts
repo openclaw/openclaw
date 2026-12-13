@@ -670,10 +670,7 @@ describe("subagent progress drafts", () => {
     for (const runId of ["a", "b"]) {
       const entry = persisted.get(runId);
       expect(entry?.requesterSettleWake).toBeUndefined();
-      expect(entry).toMatchObject({
-        delivery: { status: "delivered" },
-        completion: { resultText: CHILD_RESULT },
-      });
+      expect(entry).toMatchObject({ completion: { resultText: CHILD_RESULT } });
     }
     expect(draft.push).toHaveBeenCalledWith(
       expect.objectContaining({ itemId: "b", kind: "subagent", status: "completed" }),
@@ -707,7 +704,6 @@ describe("subagent progress drafts", () => {
     async (stop, sibling, write) => {
       const draft = await adoptCohort();
       // Completed children still owe their pending requester wake when Stop arrives.
-      fixture.wake.mockResolvedValue(false);
       await endRun("a");
       if (sibling === "completed") {
         await endRun("b");

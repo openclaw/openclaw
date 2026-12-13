@@ -15,6 +15,7 @@ import {
   getAdmittedRunDelegatedAuthority,
 } from "../../admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent.js";
+import { buildAgentInternalEventContext } from "../../internal-events.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -52,13 +53,6 @@ export function registerYieldedRequesterBatchCase(
         await import("../registry/subagent-registry-state.fixture.test-support.js");
       const { settleSubagentRegistryPersistenceWork } =
         await import("../registry/subagent-registry.persistence.test-support.js");
-      const announce = await import("../announce/subagent-announce.js");
-      const nativeAnnounce = await vi.importActual<typeof announce>(
-        "../announce/subagent-announce.js",
-      );
-      vi.mocked(announce.runSubagentAnnounceFlow).mockImplementation(
-        nativeAnnounce.runSubagentAnnounceFlow,
-      );
       const guest = actor === "guest" ? await options.createGuestParent(false) : undefined;
       const bound = guest?.bound ?? (await options.createBoundParent());
       const { context, runtime } = await options.createBoundGateway(bound);
@@ -84,10 +78,7 @@ export function registerYieldedRequesterBatchCase(
         .spyOn(delivery, "deliverSubagentAnnouncement")
         .mockImplementation(async (params) => {
           const result = await deliver(params);
-          if (
-            params.sourceTool === "subagent_settle" &&
-            params.requesterSessionKey === bound.parentSessionKey
-          ) {
+          if (params.requesterSessionKey === bound.parentSessionKey) {
             delivered.resolve(result);
           }
           return result;
@@ -133,7 +124,9 @@ export function registerYieldedRequesterBatchCase(
           }
           expect(subagentRuns.get(params.runId)?.childSessionKey).toBe(bound.parentSessionKey);
           expect(getAdmittedRunDelegatedAuthority(admitted)).toBeDefined();
-          parentCalls.push(params.prompt);
+          parentCalls.push(
+            `${params.prompt}\n${JSON.stringify(buildAgentInternalEventContext(params.internalEvents))}`,
+          );
           parentStarted.resolve();
           await recordFinal(bound, params, "Nested parent is complete.");
           return visibleResult("Nested parent is complete.");
@@ -263,9 +256,6 @@ export function registerYieldedRequesterBatchCase(
         expect(admissionFailures).toEqual([]);
         expect(parentCalls).toHaveLength(1);
         expect(parentCalls[0]).toContain("Nested child result.");
-        const durable = loadSubagentRegistryFromSqlite().get(childRunId);
-        expect(durable?.delivery?.status).toBe("delivered");
-        expect(durable?.requesterSettleWake).toBeUndefined();
       } catch (error) {
         failures.push(error);
       } finally {

@@ -175,10 +175,6 @@ vi.mock("../agents/model-selection.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../agents/subagents/announce/subagent-announce.js", () => ({
-  runSubagentAnnounceFlow: vi.fn(),
-}));
-
 vi.mock("../gateway/call.js", () => ({
   callGateway: vi.fn(),
 }));

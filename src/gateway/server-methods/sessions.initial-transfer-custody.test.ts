@@ -264,10 +264,10 @@ it.each(["source retirement", "transport failure after commit"] as const)(
         expect(subagentRuns.get(entry.runId)?.requesterTurnRunId).toBeUndefined();
       }
       expect(worker.writes).toBe(1);
-      expect(fixture.wake).not.toHaveBeenCalled();
+      expect(fixture.announce).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(30_000);
       expect(worker.writes).toBe(1);
-      expect(fixture.wake).not.toHaveBeenCalled();
+      expect(fixture.announce).not.toHaveBeenCalled();
       await closing;
       await closeOpenClawStateDatabaseAsync();
       await nativePersistence.restoreSubagentRunsFromDisk({ runs: subagentRuns });
@@ -310,7 +310,7 @@ it.each([false, true])(
       );
       expect(stored.requesterTurnRunId).toBeUndefined();
       expect(stored.requesterSettleWake?.requesterYieldBatch === true).toBe(requesterYielded);
-      expect(fixture.wake).not.toHaveBeenCalled();
+      expect(fixture.announce).not.toHaveBeenCalled();
     } finally {
       releaseAcknowledgement.resolve();
       await Promise.allSettled([first, ...(opposite ? [opposite] : [])]);

@@ -1,5 +1,6 @@
 import { readScheduledToolTargets } from "../cron/execution-context-registry.js";
 import { getActiveAgentRunDelegatedAuthority } from "../infra/agent-run-registry.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   hasCompletionMessageSessionSpawn,
@@ -75,6 +76,16 @@ export async function settleRequesterRun(
   result: EmbeddedAgentRunResult,
   assertCurrent: () => void,
 ): Promise<void> {
+  const requesterSessionKey = params.sessionKey;
+  if (requesterSessionKey) {
+    // The drain is queued work admitted when it starts, never under this ending turn's scope.
+    void runInDetachedAsyncContext(async () =>
+      (await import("./subagents/subagent-completion-inbox.js")).drainRequesterTurnEnd({
+        requesterSessionKey,
+        requesterAgentId: params.agentId,
+      }),
+    );
+  }
   const instance =
     params.admittedRunContext?.operationalRunInstance ??
     params.preparedRunAdmission?.operationalRunInstance;
