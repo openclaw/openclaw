@@ -1,13 +1,3 @@
-// Multi-turn synthetic prompt replay; no Gateway or external provider is contacted.
-// node --import ./scripts/tsx.mjs scripts/perf/prompt-cache-drops-measure.ts --turns 100
-// Uses the real returned-result producer, command preparation, embedded prompt
-// assembly and Anthropic request serializer. A database close/reopen clears volatile prompt
-// state and reloads the durable transcript (not a full Gateway restart). Forty synthetic plugin tool definitions
-// change once deliberately; channel, child and cron session cohorts share a mix
-// of ordinary, sessions_send success/failure, and subagent_settle turns.
-// Reports prefix invalidations per 100 turns, NOT measured provider cache hits.
-// The mock's 8000 -> 2000 cache counters exercise the production drop diagnostics
-// on each invalidation; they are not a token-savings or billing estimate.
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -301,8 +291,6 @@ try {
             tools: collectPromptCacheTools(tools),
             messages: context.messages,
           };
-          // Warm each previous request before probing the next one so consecutive
-          // invalidations are all attributed instead of hidden by a low mock counter.
           beginPromptCacheObservation(observation);
           const drop = completePromptCacheObservation({
             sessionId,

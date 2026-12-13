@@ -468,13 +468,20 @@ export async function deliverGoalCommandResult<T>(
   }
 }
 
-export async function resumeParkedGoal(sessionKey: string, runId: string): Promise<void> {
+export async function resumeParkedGoal(
+  sessionKey: string,
+  runIds: string | readonly string[],
+): Promise<void> {
   const parked = parkedGoals.get(sessionKey);
-  const settled = parked?.settled.get(runId);
+  const candidates = new Set(typeof runIds === "string" ? [runIds] : runIds);
+  const settled =
+    parked && [...parked.settled.values()].findLast((result) => candidates.has(result.runId));
   if (!parked || !settled) {
     return;
   }
-  parked.settled.delete(runId);
+  for (const runId of candidates) {
+    parked.settled.delete(runId);
+  }
   if (!settled.succeeded || !endedNormally(settled.result)) {
     return;
   }

@@ -1,4 +1,3 @@
-// Tests install shell script version references stay aligned with package metadata.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,7 +6,6 @@ import { cleanupTempDirs, makeTempDir } from "../test/helpers/temp-dir.js";
 
 const tempRoots: string[] = [];
 const installerPath = path.join(process.cwd(), "scripts", "install.sh");
-// The stdin installer cannot re-exec before its invoking shell materializes the heredoc.
 const installerBash = process.platform === "darwin" ? "/bin/bash" : "bash";
 const installerSource = fs.readFileSync(installerPath, "utf-8");
 const versionHelperSource = installerSource.match(

@@ -522,8 +522,11 @@ extension OpenClawChatViewModel {
             self.isApplyingRecalledInput = true
             self.input = draft.input
             self.isApplyingRecalledInput = false
-        } else {
-            self.input = OpenClawChatComposerDraft.appending(self.input, to: draft.input)
+        } else if !draft.input.isEmpty {
+            self.editComposerDraft { current in
+                current.utf8.elementsEqual(draft.input.utf8)
+                    ? current : OpenClawChatComposerDraft.appending(current, to: draft.input)
+            }
         }
     }
 
@@ -666,6 +669,12 @@ extension OpenClawChatViewModel {
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)
+            if !draft.isImageComment, self.isCurrentSession(draft.session), self.input.isEmpty,
+               self.visibleComposerKey == draft.composerSessionKey,
+               self.composerRevision(for: self.sessionKey) == draft.composerRevision, self.cancelInputRecall()
+            {
+                self.flushComposerDraftText()
+            }
             self.finishAcceptedComposerSend(draft)
         }
         return accepted

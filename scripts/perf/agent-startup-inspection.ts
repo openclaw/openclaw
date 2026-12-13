@@ -1,26 +1,3 @@
-/**
- * Isolated agent-database startup proof, not whole-Gateway readiness or a load test.
- * Run each command in a fresh process, using the same source revision as its owners:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-startup-inspection.ts
- *   seed --state-dir "$PWD/.local/startup-proof" --gib 2.5
- *   inspect --state-dir ... --policy foreground
- *   inspect --state-dir ... --policy background [--allocations]
- *   overload --state-dir ... [--owner <historical-startup-module>] [--failures 1]
- *     Measures real deferred admission with a rejected migration callback. It does
- *     not run a Gateway, model publication, or background integrity verification.
- *   crash --state-dir ...       # deliberately SIGKILLs only this fixture writer
- *   corrupt --state-dir ...     # damages only the marked fixture's cache root page
- *
- * Seed writes 10,000 real sessions, then bulk-fills canonical transcript rows with
- * deterministic incompressible payloads to the requested actual database size.
- * complete-seed resumes only a marked incomplete seed after its writer has stopped.
- * Inspect reports admission readiness separately from full-verification completion.
- * CPU/allocation measurements cover the host owner; native child-process CPU and
- * allocation are not included. Timing and allocation passes must be separate.
- * Compare actual base/candidate source revisions; foreground policy on candidate is
- * only a policy control. A corruption verdict must refuse subsequent writes.
- * The state directory must be new for seed and carry this script's marker thereafter.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
@@ -354,7 +331,6 @@ try {
       settledMs = performance.now() - started;
       assertAgentDatabaseAdmitted("main", { env: process.env });
       readyMs = performance.now() - started;
-      // The background task is tracked before the readiness continuation runs.
       await startup.pendingPreparation;
       fullMs = performance.now() - started;
       refusal = readAgentDatabaseAdmissionRefusal("main", { env: process.env });
