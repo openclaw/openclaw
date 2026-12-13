@@ -579,7 +579,6 @@ src/auto-reply/reply/dispatch-from-config.prepare-delivery.ts	3
 src/auto-reply/reply/dispatch-from-config.prepare-operation.ts	2
 src/auto-reply/reply/dispatch-from-config.transcript.ts	7
 src/auto-reply/reply/dispatch-native-subagent.ts	3
-src/auto-reply/reply/dispatch-session-refresh-error.ts	1
 src/auto-reply/reply/get-reply-run-admission.ts	2
 src/auto-reply/reply/get-reply-run-execute.ts	1
 src/auto-reply/reply/get-reply-run-helpers.ts	3
@@ -621,7 +620,6 @@ src/cli/daemon-cli/lifecycle-unmanaged.ts	3
 src/cli/daemon-cli/restart-health-diagnostics.ts	3
 src/cli/devices-cli.runtime.ts	1
 src/cli/gateway-cli/run-loop-request.ts	1
-src/cli/gateway-cli/run-loop-startup-failure.ts	1
 src/cli/gateway-cli/systemd-activation.ts	2
 src/cli/local-state-owner.ts	1
 src/cli/update-cli/shared.ts	1
@@ -638,7 +636,7 @@ src/cli/update-cli/update-command-migrate.ts	1
 src/cli/update-cli/update-command-migrated.ts	6
 src/cli/update-cli/update-command-resume.ts	2
 src/cli/update-cli/update-command-run.ts	2
-src/cli/update-cli/update-command-service-drain.ts	3
+src/cli/update-cli/update-command-service-drain.ts	2
 src/cli/update-cli/update-command-terminal-record.ts	4
 src/cli/update-cli/update-repair-command.ts	2
 src/cli/update-cli/update-repair-service.ts	2
@@ -1342,7 +1340,7 @@ src/plugin-sdk/session-store-runtime.ts	4
 src/plugin-sdk/session-transcript-hit.ts	2
 src/plugin-sdk/session-transcript-memory-hit.ts	3
 src/plugin-sdk/session-transcript-mirror-correlation.ts	1
-src/plugin-sdk/session-transcript-runtime.ts	7
+src/plugin-sdk/session-transcript-runtime.ts	6
 src/plugin-sdk/session-visibility-internal.ts	1
 src/plugin-sdk/session-visibility.ts	12
 src/plugin-sdk/test-helpers/agents/session-manager-file-fixture.ts	1
