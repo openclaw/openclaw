@@ -38,6 +38,8 @@ Onboarding suggestions can focus the recommended answer when nothing else has fo
 
 Each chat message carries the Control UI page you are currently viewing as an untrusted ambient hint, so requests like "configure this channel" or "why is this page empty?" resolve against the page you are looking at.
 
+The `openclaw.chat` API also accepts an optional `context.workContext` reference using the bounded work-context fields from `chat.send`. It is quoted as untrusted data on that turn only, does not change routing or grant access to another session, and is excluded from the conversation logbook. Invalid references and context on delegated calls are ignored. Existing clients can omit it; the built-in Ask panel does not yet send this reference.
+
 Guided channel setup, workspace skills setup, web-search provider setup, and local Gateway setup run as hosted wizards inside the chat. Wizard questions stay in the conversation, secret steps mask input in the browser, and successful config-backed flows are audited and re-validated. If a chosen web-search provider needs a plugin install and that install fails, setup stops and reports the failure instead of pretending the provider is configured.
 
 For Gateway setup, say `configure gateway` to choose the port, bind address, token or password auth, and Tailscale exposure. Before the first question, the web surface warns that applying the saved settings requires a restart that may disconnect the chat or require a new Control UI sign-in. The wizard changes config only; say `restart gateway` when you are ready to apply it. It manages only a local Gateway, so remote mode changes stay in `openclaw onboard` or `openclaw configure`.

@@ -8,6 +8,7 @@ import {
   SYSTEM_AGENT_SETTING_PATH_MAX_SEGMENTS,
   SYSTEM_AGENT_SETTING_SEGMENT_MAX_CHARS,
 } from "../system-agent-context.js";
+import { ChatWorkContextSchema } from "./chat-work-context.js";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import {
@@ -65,6 +66,7 @@ export const SystemAgentChatParamsSchema = closedObject({
         maxLength: 64,
         pattern: "^[A-Za-z0-9/_-]{1,64}$",
       }),
+      workContext: Type.Optional(ChatWorkContextSchema),
       plugin: Type.Optional(
         closedObject({
           id: Type.String({

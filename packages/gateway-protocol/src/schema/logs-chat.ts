@@ -3,13 +3,13 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { CHAT_APP_CONTEXT_LIMITS } from "../chat-app-context.js";
-import { CHAT_WORK_CONTEXT_DETAIL_LIMITS, CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
 import {
   CHAT_HISTORY_MAX_ENTRIES,
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
   CHAT_INPUT_RUN_ID_MAX_CHARS,
   CHAT_MESSAGE_MAX_CHARS,
 } from "./chat-history-constants.js";
+import { ChatWorkContextSchema } from "./chat-work-context.js";
 import { closedObject } from "./closed-object.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
 import { ChatSendSessionKeyString, InputProvenanceSchema, NonEmptyString } from "./primitives.js";
@@ -427,31 +427,6 @@ export const ChatSendIntentSchema = closedObject({
   ),
 });
 export type ChatSendIntent = Static<typeof ChatSendIntentSchema>;
-
-const ChatWorkContextSchema = closedObject({
-  page: Type.String({ minLength: 1, maxLength: CHAT_WORK_CONTEXT_LIMITS.page }),
-  title: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.title })),
-  sessionKey: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.sessionKey })),
-  sessionId: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.sessionId })),
-  agentId: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.agentId })),
-  workspace: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.workspace })),
-  file: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.file })),
-  selection: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.selection })),
-  detail: Type.Optional(
-    Type.Record(
-      // TypeBox's default key pattern skips newlines; every field must validate its value.
-      Type.String({ pattern: "^[\\s\\S]*$" }),
-      Type.String({ maxLength: CHAT_WORK_CONTEXT_DETAIL_LIMITS.value }),
-      {
-        maxProperties: CHAT_WORK_CONTEXT_DETAIL_LIMITS.fields,
-        propertyNames: Type.String({
-          minLength: 1,
-          maxLength: CHAT_WORK_CONTEXT_DETAIL_LIMITS.key,
-        }),
-      },
-    ),
-  ),
-});
 
 /** User-to-agent send request; idempotency key lets clients safely retry transport failures. */
 export const ChatSendParamsSchema = closedObject({

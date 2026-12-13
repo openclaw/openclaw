@@ -8,6 +8,23 @@ function legacyOptions<T extends { brandId: string; groupLabel?: string }>(optio
   return options.map(({ brandId: _brandId, groupLabel: _groupLabel, ...option }) => option);
 }
 
+it("accepts bounded work references without requiring them from existing clients", () => {
+  const base = { sessionId: "ask", message: "Explain this task" };
+  const withWork = (workContext: unknown) => ({
+    ...base,
+    context: { page: "chat", workContext },
+  });
+  check(
+    protocol.validateSystemAgentChatParams,
+    [base, withWork({ page: "chat", sessionKey: "agent:worker:task", file: "src/parser.ts" })],
+    [
+      withWork({ page: "chat", file: "x".repeat(225) }),
+      withWork({ page: "chat", userId: "another-person" }),
+      withWork({ page: "chat", privateNotes: "never attach" }),
+    ],
+  );
+});
+
 it("OpenClaw chat params protocol: accepts a typed wizard cancel and rejects unknown cancel fields", () => {
   acceptsParams(protocol.validateSystemAgentChatParams, {
     sessionId: "session-1",
