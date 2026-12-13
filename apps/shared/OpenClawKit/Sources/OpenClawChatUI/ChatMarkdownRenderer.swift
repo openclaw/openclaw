@@ -333,10 +333,13 @@ struct ChatMarkdownRenderer: View {
                 .lineSpacing(self.headingLineSpacing)
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
                 .accessibilityAddTraits(.isHeader)
-        #if os(iOS)
         case let .image(item):
+            #if os(iOS)
             ChatMarkdownPhoto(item: item)
-        #endif
+            #else
+            // Only iOS places images in the text (`placesImages`); elsewhere they follow it.
+            Text(verbatim: item.label)
+            #endif
         case let .code(code):
             ChatCodeBlockView(block: code, bodyScale: self.typography.bodyScale)
         case let .math(math):
@@ -603,39 +606,65 @@ struct ChatMarkdownRenderSnapshot {
     let images: [ChatMarkdownPreprocessor.InlineImage]
     let isComplete: Bool
     let filePaths: [String]
+    /// True when embedded images sit among the blocks. Their indexes then differ from the
+    /// streaming parser's, so a live bubble must not reuse these blocks as its parsed prefix.
+    let placedImages: Bool
+
+    #if os(iOS)
+    static let placesImages = true
+    #else
+    static let placesImages = false
+    #endif
 
     init(
         text: String,
         isComplete: Bool,
         preparesReveal: Bool = false,
+        placesImages: Bool = Self.placesImages,
         defaultDisclosureSummary: String = String(localized: "Details"),
         streamingSegments: (@MainActor (String) -> (
             blocks: [ChatMarkdownBlock], renderedPrefix: [ChatMarkdownRenderedBlock]))? = nil)
     {
         self.isComplete = isComplete
-        #if os(iOS)
-        let processed = ChatMarkdownPreprocessor.preprocess(markdown: text, preserveImagePositions: true)
-        if !processed.parts.isEmpty {
-            self.blocks = processed.parts.flatMap { part -> [ChatMarkdownRenderedBlock] in
+        let processed = ChatMarkdownPreprocessor.preprocess(markdown: text, preserveImagePositions: placesImages)
+        self.placedImages = !processed.parts.isEmpty
+        if self.placedImages {
+            enum Piece {
+                case block(ChatMarkdownBlock)
+                case image(ChatMarkdownPreprocessor.InlineImage)
+            }
+            let pieces = processed.parts.flatMap { part -> [Piece] in
                 switch part {
                 case let .image(image): [.image(image)]
                 case let .text(markdown):
-                    ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: isComplete).map {
-                        Self.renderedBlock(
-                            $0,
-                            isComplete: isComplete,
-                            preparesReveal: false,
-                            defaultDisclosureSummary: defaultDisclosureSummary)
-                    }
+                    ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: isComplete).map(Piece.block)
+                }
+            }
+            // The same reveal target as a message without images: its last prose block.
+            let lastProseIndex: Int? = if preparesReveal, !isComplete {
+                pieces.lastIndex {
+                    if case .block(.prose) = $0 { return true }
+                    return false
+                }
+            } else {
+                nil
+            }
+            self.blocks = pieces.enumerated().map { index, piece in
+                switch piece {
+                case let .image(image):
+                    .image(image)
+                case let .block(block):
+                    Self.renderedBlock(
+                        block,
+                        isComplete: isComplete,
+                        preparesReveal: preparesReveal && (isComplete || index == lastProseIndex),
+                        defaultDisclosureSummary: defaultDisclosureSummary)
                 }
             }
             self.images = []
             self.filePaths = Self.filePaths(in: self.blocks)
             return
         }
-        #else
-        let processed = ChatMarkdownPreprocessor.preprocess(markdown: text)
-        #endif
         let streaming = streamingSegments?(processed.cleaned)
         let segments = streaming?.blocks ?? ChatMarkdownBlockSegmenter.segments(
             markdown: processed.cleaned,
@@ -668,6 +697,7 @@ struct ChatMarkdownRenderSnapshot {
         self.blocks = nestedBlocks
         self.images = images
         self.isComplete = true
+        self.placedImages = false
         self.filePaths = []
     }
 
@@ -756,9 +786,7 @@ struct ChatMarkdownRenderSnapshot {
                 disclosure.summary.filePaths + self.filePaths(in: disclosure.blocks)
             case let .quote(blocks):
                 self.filePaths(in: blocks)
-            #if os(iOS)
             case .image: []
-            #endif
             case .code, .math, .thematicBreak:
                 []
             }
@@ -782,9 +810,7 @@ struct ChatMarkdownRenderSnapshot {
 }
 
 enum ChatMarkdownRenderedBlock {
-    #if os(iOS)
     case image(ChatMarkdownPreprocessor.InlineImage)
-    #endif
     case prose(ChatMarkdownProse)
     case heading(level: Int, prose: ChatMarkdownProse)
     case code(ChatCodeBlock)
