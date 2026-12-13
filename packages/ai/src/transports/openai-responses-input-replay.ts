@@ -105,6 +105,7 @@ function deadlineOf(items: unknown[]) {
 }
 
 type DialogueIdentity = {
+  readonly user: boolean;
   readonly key: string;
   readonly shape: string;
   readonly completed?: string;
@@ -225,22 +226,23 @@ export function responsesInputFingerprint(item: unknown): string {
 
 function messageIdentity(item: Record<string, unknown>): DialogueIdentity {
   const { content, ...envelope } = item;
-  const shape =
-    item.role === "user"
-      ? envelope
-      : {
-          ...envelope,
-          content: Array.isArray(content)
-            ? content.map((part: unknown) =>
-                isRecord(part) && part.type === "output_text" && typeof part.text === "string"
-                  ? { ...part, text: "" }
-                  : part,
-              )
-            : typeof content === "string"
-              ? ""
-              : content,
-        };
+  const user = item.role === "user";
+  const shape = user
+    ? envelope
+    : {
+        ...envelope,
+        content: Array.isArray(content)
+          ? content.map((part: unknown) =>
+              isRecord(part) && part.type === "output_text" && typeof part.text === "string"
+                ? { ...part, text: "" }
+                : part,
+            )
+          : typeof content === "string"
+            ? ""
+            : content,
+      };
   return {
+    user,
     key: responsesInputFingerprint(projectJsonObject(item)),
     shape: responsesInputFingerprint(projectJsonObject(shape)),
   };
@@ -328,10 +330,13 @@ export function preserveCompactedTransition(
   };
 }
 
-function historicalDialogue(input: readonly unknown[], completed?: ReadonlyMap<unknown, string>) {
-  const lastUser = input.findLastIndex((item) => isRecord(item) && item.role === "user");
+function compactedDialogue(
+  input: readonly unknown[],
+  completed?: ReadonlyMap<unknown, string>,
+  end = input.length,
+) {
   const dialogue: Array<DialogueIdentity & { index: number }> = [];
-  for (let index = 0; index <= lastUser; index++) {
+  for (let index = 0; index < end; index++) {
     const item = input[index];
     if (isRecord(item) && (item.role === "user" || item.role === "assistant")) {
       dialogue.push({ ...messageIdentity(item), index, completed: completed?.get(item) });
@@ -343,12 +348,20 @@ function historicalDialogue(input: readonly unknown[], completed?: ReadonlyMap<u
 export function matchCompletedReplies(
   input: readonly unknown[],
   admitted: CompactedDeadlineEvidence["dialogue"],
+  source: "request" | "provider-replay",
 ): ReadonlySet<number> {
-  const current = historicalDialogue(input);
+  const replay = source === "provider-replay";
+  const end = replay
+    ? input.findLastIndex((item) => isRecord(item) && item.role === "user") + 1
+    : input.length;
+  const expected = replay
+    ? admitted.slice(0, admitted.findLastIndex((item) => item.user) + 1)
+    : admitted;
+  const current = compactedDialogue(input, undefined, end);
   const matches = new Set<number>();
-  if (preservesDialogue(admitted, current)) {
+  if (preservesDialogue(expected, current)) {
     for (const [i, item] of current.entries()) {
-      if (admitted[i]?.completed) {
+      if (expected[i]?.completed) {
         matches.add(item.index);
       }
     }
@@ -372,7 +385,7 @@ export function captureCompactedDeadlineEvidence(
     }
     timingIds.add(timing.id);
   }
-  return { timingIds, dialogue: historicalDialogue(input, completed) };
+  return { timingIds, dialogue: compactedDialogue(input, completed) };
 }
 
 export function assertCompactedDeadlineRebuild(

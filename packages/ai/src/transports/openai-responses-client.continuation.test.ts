@@ -400,6 +400,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply with final policy moving activation",
     "fixed reply with final policy restoring reminder",
     "fixed reply duplicated by hook",
+    "fixed reply with extra trailing dialogue",
+    "fixed reply rebuilt without trailing commentary",
     "fixed reply with copied payload",
     "fixed reply with second reminder moved",
     "fixed reply with unrelated reminder",
@@ -670,6 +672,20 @@ describe("native OpenAI Responses SSE continuation", () => {
           }
         : userMessage("continue"),
     );
+    if (scenario === "fixed reply rebuilt without trailing commentary") {
+      const { openclawResponsesInputReplay: _timing, ...commentary } = last;
+      messages.push({
+        ...commentary,
+        responseId: "progress",
+        content: [
+          {
+            type: "text",
+            text: "Looking that up.",
+            textSignature: encodeTextSignatureV1("msg_progress", "commentary"),
+          },
+        ],
+      });
+    }
     if (scenario === "fixed reply with late reminder") {
       messages.push({ ...first, responseId: "later" });
     } else if (scenario === "fixed reply reordered after user") {
@@ -708,6 +724,11 @@ describe("native OpenAI Responses SSE continuation", () => {
     sseState.outcomes.push(sdkUncitedCompletion("resp_new", "ack"));
     const native = createOpenAIResponsesTransportStreamFn();
     const transport = vi.fn<typeof native>((targetModel, context, options) => {
+      if (scenario === "fixed reply rebuilt without trailing commentary") {
+        context.messages = context.messages.filter(
+          (item) => item.role !== "assistant" || item.responseId !== "progress",
+        );
+      }
       if (scenario === "fixed reply removed by adapter") {
         context.messages = context.messages.filter(
           (message) => message.role !== "assistant" || message.responseId !== "fixed",
@@ -907,6 +928,17 @@ describe("native OpenAI Responses SSE continuation", () => {
             return { ...payload, reasoning: { effort: "low", summary: "auto" } };
           };
         }
+        if (scenario === "fixed reply with extra trailing dialogue") {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            return {
+              ...payload,
+              input: [...payload.input, wireMessage("msg_note", "Local note.")],
+            };
+          };
+        }
         if (scenario === "fixed reply with unrelated reminder") {
           return (payload: unknown) => {
             if (!isRecord(payload) || !Array.isArray(payload.input)) {
@@ -1039,6 +1071,8 @@ describe("native OpenAI Responses SSE continuation", () => {
         scenario === "fixed reply with final policy changing assistant identity" ||
         scenario === "fixed reply replaced in place" ||
         scenario === "fixed reply duplicated by hook" ||
+        scenario === "fixed reply with extra trailing dialogue" ||
+        scenario === "fixed reply rebuilt without trailing commentary" ||
         scenario === "fixed reply with second reminder moved" ||
         scenario === "fixed reply with unrelated reminder" ||
         scenario === "fixed reply removed from request" ||

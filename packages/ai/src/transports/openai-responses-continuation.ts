@@ -798,8 +798,12 @@ export class PersistentResponsesTurn {
   #discardsTiming(
     input: NonNullable<ResponsesContinuationRequest["input"]>,
     evidence: CompactedDeadlineEvidence,
+    source: "request" | "provider-replay" = "request",
   ) {
-    const start = persistentTransitionIndex(input, matchCompletedReplies(input, evidence.dialogue));
+    const start = persistentTransitionIndex(
+      input,
+      matchCompletedReplies(input, evidence.dialogue, source),
+    );
     const last = lastUnanchoredTiming(input, evidence.timingIds);
     return (
       start !== undefined && last >= 0 && last < Math.min(this.#transitionIndex ?? start, start)
@@ -818,7 +822,12 @@ export class PersistentResponsesTurn {
       const last = lastUnanchoredTiming(input, missingDeadline.timingIds);
       if (
         last >= 0 &&
-        (request.previous_response_id || !this.#discardsTiming(input, missingDeadline))
+        (request.previous_response_id ||
+          !this.#discardsTiming(
+            input,
+            missingDeadline,
+            this.#replay ? "provider-replay" : "request",
+          ))
       ) {
         throw new Error(
           "Persistent lost the response chain. Check completed tool actions before starting another turn.",
