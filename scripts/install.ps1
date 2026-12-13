@@ -2617,7 +2617,8 @@ function Switch-OpenClawToGit {
                 if (-not $restoreNpm) {
                     $npmBase = Join-Path $bin "openclaw"
                     if ($shared -and (Test-NpmOpenClawCompanion -Path "$npmBase.ps1" -NpmBase $npmBase)) {
-                        Remove-Item -LiteralPath "$npmBase.ps1" -Force
+                        $savedLauncher = Start-NpmShimBackup -Path "$npmBase.ps1"
+                        Write-Host "[!] Saved the previous PowerShell launcher at $($savedLauncher.BackupPath). Check it for any custom settings." -ForegroundColor Yellow
                     }
                     Write-Host "[!] The Git wrapper is still available at $gitWrapper. Check the previous npm package and shims before retrying retirement." -ForegroundColor Yellow
                 }

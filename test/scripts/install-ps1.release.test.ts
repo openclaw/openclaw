@@ -465,17 +465,32 @@ try {
             try { Complete-Install } catch { $threw = $true }
             if (-not $threw) { throw 'Hosted installer did not surface the retirement failure' }
             if ((Get-OpenClawCommandPath) -ne $npmShim -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes -or -not (Test-Path -LiteralPath $npmEntry)) { throw "Failed npm uninstall lost the selected runnable npm shim: $failedOutput" }
-            $script:InstallExitCode = 0
             [IO.File]::WriteAllText($npmEntry, 'process.exit(42)')
-            $null = Main
-            if ($script:InstallExitCode -ne 1 -or (Test-Path $npmPowerShellShim) -or (Get-Command openclaw).Source -ne $gitWrapper) { throw 'Broken npm still shadows Git in PowerShell' }
+            $stock = [IO.File]::ReadAllText($npmPowerShellShim)
+            $edited = $stock.Replace($crlf, $crlf + '$env:OPENCLAW_PROFILE = "work"' + $crlf)
+            $savedLaunchers = @{}
+            foreach ($text in @($stock, $edited)) {
+                [IO.File]::WriteAllText($npmPowerShellShim, $text)
+                $hash = (Get-FileHash -LiteralPath $npmPowerShellShim).Hash
+                $script:InstallExitCode = 0
+                $failedOutput = Main 6>&1 | Out-String -Width 4096
+                if ($script:InstallExitCode -ne 1 -or $failedOutput -match 'installed successfully|Upgrade complete' -or (Test-Path $npmPowerShellShim) -or (Get-Command openclaw).Source -ne $gitWrapper) { throw 'Broken npm still shadows Git in PowerShell' }
+                $savedLaunchers[$hash] = $failedOutput
+            }
             [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning")')
             $script:UninstallFails = $false
             $script:InstallExitCode = 0
             $script:RefreshReached = $false
         }
         $null = Main
-        if ($layout -eq 'shared' -and -not $script:RefreshReached) { throw 'Git-selected retry skipped service inspection' }
+        if ($layout -eq 'shared') {
+            if (-not $script:RefreshReached) { throw 'Git-selected retry skipped service inspection' }
+            foreach ($file in Get-ChildItem -LiteralPath $gitBin -Force -File -Filter '.openclaw-shim-backup-*') {
+                $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
+                if ($savedLaunchers[$hash] -and $savedLaunchers[$hash].Contains($file.FullName)) { $savedLaunchers.Remove($hash) }
+            }
+            if ($savedLaunchers.Count) { throw 'Recovery or retry lost a PowerShell launcher or hid its backup path' }
+        }
         if ([IO.File]::ReadAllText($script:SavedCommand) -ne $script:GitEntry -or (Test-Path -LiteralPath $script:PackageRoot)) { throw "Same-terminal retry skipped saved-task repair or npm retirement ($layout)" }
         if (Test-Path -LiteralPath $npmPowerShellShim) { throw 'Successful retry left a stale npm PowerShell shim' }
         if ($script:InstallExitCode -ne 0 -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Successful retry did not leave Git selected' }
