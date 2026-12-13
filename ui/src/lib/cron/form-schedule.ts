@@ -162,10 +162,9 @@ export function buildCronSchedule(form: CronFormState, previous?: CronJob["sched
   if (form.scheduleExact) {
     staggerMs = 0;
   } else if (!staggerAmount) {
-    // Same-expression updates preserve omitted windows; new defaults must stay unspecified.
     const clearsSavedWindow =
       previous?.kind === "cron" && previous.expr === expr && previous.staggerMs !== undefined;
-    staggerMs = resolveDefaultCronStaggerMs(expr) ?? (clearsSavedWindow ? 0 : undefined);
+    staggerMs = clearsSavedWindow ? (resolveDefaultCronStaggerMs(expr) ?? 0) : undefined;
   } else {
     staggerMs = parseCronDurationMs(staggerAmount, form.staggerUnit, true);
     if (staggerMs === undefined) {
