@@ -6,7 +6,6 @@ export interface PromptTemplate {
   content: string;
 }
 
-/** Parse an argument string using simple shell-style single and double quotes. */
 export function parseCommandArgs(argsString: string): string[] {
   const args: string[] = [];
   let current = "";
@@ -49,8 +48,6 @@ export function parseCommandArgs(argsString: string): string[] {
  */
 export function substituteArgs(content: string, args: string[]): string {
   const allArgs = args.join(" ");
-  // Single-pass substitution: an argument inserted for one placeholder must never
-  // be re-interpreted by a later placeholder pass (e.g. `$1` inserting `$ARGUMENTS`).
   return content.replace(
     /\$(\d+)|\$\{@:(\d+)(?::(\d+))?\}|\$ARGUMENTS|\$@/g,
     (_match, num: string | undefined, startStr: string | undefined, lengthStr?: string) => {
@@ -67,7 +64,6 @@ export function substituteArgs(content: string, args: string[]): string {
           return "";
         }
         // Keep shell-style `${@:0:...}` compatibility: start 0 includes `$0` in shell, but
-        // prompt templates have no command name, so it maps to the first provided argument.
         const start = Math.max(0, parsedStart - 1);
         if (lengthStr) {
           const length = parseStrictNonNegativeInteger(lengthStr);
