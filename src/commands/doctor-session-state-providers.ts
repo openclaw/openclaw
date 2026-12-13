@@ -273,10 +273,12 @@ function scanEntryForOwner(params: {
           params.entry.modelOverrideFallbackOriginModel,
         ),
       });
-      if (params.hasChannelOverride && activeFallback && !params.staleAutoFallback) {
-        return {};
-      }
-      if (activeFallback || !params.route.modelPolicy?.allows(directOverride)) {
+      const matchingChannelFallback =
+        params.hasChannelOverride && activeFallback && !params.staleAutoFallback;
+      if (
+        !matchingChannelFallback &&
+        (activeFallback || !params.route.modelPolicy?.allows(directOverride))
+      ) {
         addReason(reasons, "auto model override");
       }
     } else if (!staleLegacyAutoFallback && !routeAllowsOwner) {

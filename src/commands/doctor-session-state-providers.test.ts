@@ -626,6 +626,7 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
       providerIds: ["openai"],
       authProfilePrefixes: ["openai:"],
     },
+    anthropicOwner,
   ];
   const cfg = modelConfig("ollama/qwen3:8b");
   cfg.channels = {
@@ -675,11 +676,13 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
     sessionId: "session-channel-ollama-marked-auto",
     channel: "discord",
     groupId: "chan-ollama",
-    providerOverride: "openai",
-    modelOverride: "gpt-fallback",
+    providerOverride: "anthropic",
+    modelOverride: "claude-sonnet-4-6",
     modelOverrideSource: "auto",
     modelOverrideFallbackOriginProvider: "ollama",
     modelOverrideFallbackOriginModel: "gemma4:26b",
+    agentRuntimeOverride: "claude-cli",
+    agentRuntimeOverrideSource: "auto",
   });
   const lockedAuto = entry({
     sessionId: "session-locked-auto",
@@ -710,10 +713,12 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
   expect(explicitWarning).not.toContain("agent:main:sourceless");
   expect(explicitWarning).not.toContain("agent:main:channel-openai-auth");
   expect(explicitWarning).not.toContain("agent:main:locked-auto");
-  expect(result.warnings.join("\n")).not.toContain("agent:main:channel-ollama-marked-auto");
   expect(result.warnings.join("\n")).not.toContain("agent:main:locked-auto");
   expect(result.changes).toContain(
     "- Cleared stale automatic fallback session routing state for 2 sessions.",
+  );
+  expect(result.changes).toContain(
+    "- Cleared stale Anthropic session routing state for 1 session.",
   );
   for (const key of ["agent:main:sourceless", "agent:main:channel-openai-auth"] as const) {
     for (const field of [
@@ -737,11 +742,16 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
   });
   const { updatedAt: _omitMatching, ...expectedMatching } = sourcelessChannelOllamaMatching;
   expect(result.store["agent:main:channel-ollama-matching"]).toMatchObject(expectedMatching);
-  const { updatedAt: _omitMarkedMatching, ...expectedMarkedMatching } =
-    markedAutoChannelOllamaMatching;
-  expect(result.store["agent:main:channel-ollama-marked-auto"]).toMatchObject(
-    expectedMarkedMatching,
-  );
+  const repairedMarkedMatching = result.store["agent:main:channel-ollama-marked-auto"];
+  expect(repairedMarkedMatching).toMatchObject({
+    providerOverride: "anthropic",
+    modelOverride: "claude-sonnet-4-6",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+  });
+  expect(repairedMarkedMatching).not.toHaveProperty("agentRuntimeOverride");
+  expect(repairedMarkedMatching).not.toHaveProperty("agentRuntimeOverrideSource");
   const { updatedAt: _omitLocked, ...expectedLocked } = lockedAuto;
   expect(result.store["agent:main:locked-auto"]).toMatchObject(expectedLocked);
 });
