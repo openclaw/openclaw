@@ -248,7 +248,8 @@ it("relays context and the completed approval outcome", async () => {
     execSession: { permissionMode: "guarded" },
   });
   expect(tool.description).toContain("Gateway restart");
-  expect(tool.description).toContain("approve in the Control UI");
+  expect(tool.description).toContain("Approve in the requesting messaging chat");
+  expect(tool.description).toContain("Control UI");
   expect(GATEWAY_OWNER_ONLY_CORE_TOOLS).toContain("openclaw");
   const result = await tool.execute("call-1", { message: "Add channel." });
   expect(callGateway).toHaveBeenCalledWith(

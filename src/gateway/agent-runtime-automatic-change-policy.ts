@@ -5,6 +5,7 @@ import {
 } from "../infra/agent-run-registry.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
+import { sameOperationalRunInstance } from "./agent-runtime-execution-lineage.js";
 
 /**
  * Server-owned current-policy assertion for a signed wire Full Access grant.
@@ -47,13 +48,6 @@ const automaticChangePolicyHandoffs = resolveGlobalMap<string, AutomaticChangePo
   Symbol.for("openclaw.agentRuntimeAutomaticChangePolicyHandoffs"),
   (handoffs) => handoffs.clear(),
 );
-
-function sameOperationalRunInstance(
-  left: Readonly<{ instanceId: string; runId: string }>,
-  right: Readonly<{ instanceId: string; runId: string }>,
-): boolean {
-  return left.instanceId === right.instanceId && left.runId === right.runId;
-}
 
 function pruneAutomaticChangePolicyHandoffs(nowMs: number): void {
   for (const [id, handoff] of automaticChangePolicyHandoffs) {
@@ -154,6 +148,7 @@ export function withAgentRuntimeAutomaticChangePolicyAssertion<T extends object>
 export function readAgentRuntimeAutomaticChangePolicyAssertion(
   identity: object,
 ): AgentRuntimeAutomaticChangePolicyAssertion | undefined {
+  // SAFETY: the carrier symbol is module-private; only withAgentRuntimeAutomaticChangePolicy attaches it.
   return (identity as AgentRuntimeAutomaticChangePolicyCarrier)[
     AGENT_RUNTIME_AUTOMATIC_CHANGE_POLICY
   ];
