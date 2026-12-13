@@ -28,8 +28,8 @@ describe("workboard agent options", () => {
     const options = buildAssignableAgentPickerOptions(roster, "writer", "writer");
     expect(options.map((option) => option.value)).toEqual(["", "writer", "reader"]);
     expect(options[0]).toMatchObject({ label: "First", badge: "Default" });
-    expect(options[0].agent).toBe(first);
-    expect(options[1].agent).toBe(first);
+    expect(options[0]?.agent).toBe(first);
+    expect(options[1]?.agent).toBe(first);
     expect(options[2]).toMatchObject({ label: "Reader", agent: { id: "reader" } });
   });
 

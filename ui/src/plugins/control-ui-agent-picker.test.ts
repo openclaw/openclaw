@@ -63,9 +63,14 @@ it("resolves picker options from the first live row without rescanning the roste
   await waitForSolid(() => expect(container.querySelector("openclaw-agent-select")).toBeTruthy());
   const picker = container.querySelector("openclaw-agent-select");
   assert.ok(picker);
-  expect(picker.options[0].agent).toBe(first);
-  expect(picker.options[1].agent).toBe(empty);
-  expect(picker.options[2].agent).toBeUndefined();
+  const optionAt = (index: number) => {
+    const option = picker.options[index];
+    assert.isDefined(option);
+    return option;
+  };
+  expect(optionAt(0).agent).toBe(first);
+  expect(optionAt(1).agent).toBe(empty);
+  expect(optionAt(2).agent).toBeUndefined();
   expect(picker.options.at(-1)?.agent).toBe(rows.at(-1));
   expect(reads).toBeLessThanOrEqual(12 * rows.length);
 
@@ -81,22 +86,22 @@ it("resolves picker options from the first live row without rescanning the roste
     options: [{ value: "only", label: "Only", agent: { id: "agent-0" } }],
   });
   await waitForSolid(() => expect(picker.options).toHaveLength(1));
-  expect(picker.options[0].value).toBe("only");
-  expect(picker.options[0].agent).toBe(rows[0]);
+  expect(optionAt(0).value).toBe("only");
+  expect(optionAt(0).agent).toBe(rows[0]);
   expect(unrelatedReads).toBe(0);
 
   reads = 0;
   handle.update(props);
-  await waitForSolid(() => expect(picker.options[0].agent).toBe(first));
+  await waitForSolid(() => expect(optionAt(0).agent).toBe(first));
   expect(reads).toBeLessThanOrEqual(12 * rows.length);
 
   const replacement = { id: "writer", name: "Replacement" };
   roster = { ...roster, agents: [replacement] };
   await context.agents.refreshList();
-  await waitForSolid(() => expect(picker.options[0].agent).toBe(replacement));
+  await waitForSolid(() => expect(optionAt(0).agent).toBe(replacement));
   roster = { ...roster, agents: [] };
   await context.agents.refreshList();
-  await waitForSolid(() => expect(picker.options[0].agent).toBe(fallback));
+  await waitForSolid(() => expect(optionAt(0).agent).toBe(fallback));
 
   const updated = { id: "reader" };
   handle.update({
@@ -104,12 +109,12 @@ it("resolves picker options from the first live row without rescanning the roste
     value: "new",
     options: [{ value: "new", label: "New", agent: updated }],
   });
-  await waitForSolid(() => expect(picker.options[0].agent).toBe(updated));
+  await waitForSolid(() => expect(optionAt(0).agent).toBe(updated));
   expect(picker.value).toBe("new");
   handle.dispose();
   roster = { ...roster, agents: [{ id: "reader", name: "After disposal" }] };
   await context.agents.refreshList();
-  expect(picker.options[0].agent).toBe(updated);
+  expect(optionAt(0).agent).toBe(updated);
   expect(container.childElementCount).toBe(0);
   expect(onError).not.toHaveBeenCalled();
 });
