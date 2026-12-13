@@ -4,6 +4,10 @@ import {
   withSqliteDatabaseWriteScope,
   withoutSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import {
+  stageLateSubagentBracketRunIdsForAgentDb,
+  withLateSubagentBracketRunIdsStateFence,
+} from "../../state/late-subagent-bracket-fence.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preserveSessionEntryCacheAcrossWrite } from "./session-accessor.sqlite-entry-cache.js";
@@ -23,7 +27,6 @@ import {
   touchTranscriptMutationInTransaction,
   touchTranscriptWindowRecency,
 } from "./session-accessor.sqlite-transcript-state.js";
-import { withLateSubagentBracketRunIdsStateFence } from "./session-accessor.sqlite-transcript-store.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { publishIndeterminateTranscriptAppend } from "./session-transcript-authority.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
@@ -75,8 +78,10 @@ export function createTranscriptAppendBatch(
     }
   }
   const cursor: TranscriptAppendCursor & { batch: typeof batch } = { deferWrites: true, batch };
-  const flushRows = (flushProjectionRows: boolean) =>
-    withLateSubagentBracketRunIdsStateFence(batch.lateBracketRunIds ?? [], () =>
+  const flushRows = (flushProjectionRows: boolean) => {
+    const stagedRunIds = batch.lateBracketRunIds ?? [];
+    stageLateSubagentBracketRunIdsForAgentDb(database.db, stagedRunIds);
+    return withLateSubagentBracketRunIdsStateFence(stagedRunIds, () =>
       withSqliteDatabaseWriteScope(
         database.db,
         [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
@@ -104,6 +109,7 @@ export function createTranscriptAppendBatch(
           }),
       ),
     );
+  };
   return {
     cursor,
     flushFullChunk() {

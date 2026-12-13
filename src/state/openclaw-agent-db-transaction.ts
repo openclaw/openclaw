@@ -10,6 +10,10 @@ import {
   assertAgentDeletionDatabaseCleanupAccess,
   getAgentDeletionDatabaseCleanup,
 } from "./agent-deletion-cleanup.js";
+import {
+  clearStagedLateSubagentBracketRunIds,
+  withStagedLateSubagentBracketCommitFence,
+} from "./late-subagent-bracket-fence.js";
 import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
 import type {
   OpenClawAgentDatabase,
@@ -33,6 +37,7 @@ export async function runOpenClawAgentWriteWithYieldingAdmission<T>(
   const database = openOpenClawAgentDatabase(captured);
   captured.path = database.path;
   const release = retainAgentDatabase(database.db);
+  const deletionWithCommit = getAgentDeletionDatabaseCleanup(captured)?.withCommit;
   try {
     return await runSqliteImmediateTransaction(
       database.db,
@@ -47,7 +52,13 @@ export async function runOpenClawAgentWriteWithYieldingAdmission<T>(
           : { busyTimeoutMs: readSqliteBusyTimeout(database.db) }),
         databaseLabel: database.path,
         operationLabel: transactionOptions.operationLabel ?? "agent.write",
-        withCommit: getAgentDeletionDatabaseCleanup(captured)?.withCommit,
+        withCommit: (commit) => {
+          if (deletionWithCommit) {
+            deletionWithCommit(() => withStagedLateSubagentBracketCommitFence(database.db, commit));
+          } else {
+            withStagedLateSubagentBracketCommitFence(database.db, commit);
+          }
+        },
       },
       (write) => {
         if (getOpenClawAgentDatabaseIfOpen(captured) !== database) {
@@ -58,6 +69,7 @@ export async function runOpenClawAgentWriteWithYieldingAdmission<T>(
       },
     );
   } finally {
+    clearStagedLateSubagentBracketRunIds(database.db);
     release();
   }
 }
