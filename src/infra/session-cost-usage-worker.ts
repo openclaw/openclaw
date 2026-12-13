@@ -473,12 +473,11 @@ export async function executeUsageCostWorker(
     if (complete === true || (complete === undefined && !outstanding)) {
       return undefined;
     }
-    if (complete === undefined) {
+    if (complete === undefined || !listSources) {
       return new Set(outstanding);
     }
-    // Outstanding forks are checked again: one archived since it was listed keeps its usage.
     const candidates = new Map<string, SqliteSessionFileMarker>();
-    for (const key of [...(outstanding ?? []), ...(listSources ? sourcesByPath.keys() : [])]) {
+    for (const key of [...(outstanding ?? []), ...sourcesByPath.keys()]) {
       const kind = sourcesByPath.get(key)?.kind;
       const marker =
         kind === undefined || kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
@@ -486,7 +485,7 @@ export async function executeUsageCostWorker(
         candidates.set(key, marker);
       }
     }
-    const live = await readLiveForks([...candidates.values()]);
+    const live = await readLiveForks([...candidates.values()], true);
     return new Set([...candidates.keys()].filter((_key, index) => live[index]));
   }
   const lagging = new Set(
@@ -510,6 +509,23 @@ export async function executeUsageCostWorker(
         Number(lagging.has(right)) - Number(lagging.has(left)),
     );
   const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
+  // A carried fork archived or cold-stored since it was listed keeps its usage; only this
+  // batch's forks are read again.
+  if (forkRecount && operation.forkRecount) {
+    const carried = selectedSources.flatMap(([key]) => {
+      const marker = forkRecount.has(key) ? parseSqliteSessionFileMarker(key) : undefined;
+      return marker ? [{ key, marker }] : [];
+    });
+    const live = await readLiveForks(
+      carried.map(({ marker }) => marker),
+      false,
+    );
+    carried.forEach(({ key }, index) => {
+      if (!live[index]) {
+        forkRecount.delete(key);
+      }
+    });
+  }
   const files = operation.sessionFiles
     ? requestedFiles
     : await readUsageCostTranscriptSourceStats(
