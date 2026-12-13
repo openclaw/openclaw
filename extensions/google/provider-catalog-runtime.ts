@@ -73,7 +73,10 @@ function buildGoogleLiveModel(
     id,
     name: normalizeOptionalString(record.displayName) ?? id,
     reasoning:
-      record.thinking === undefined ? (staticModel?.reasoning ?? false) : record.thinking === true,
+      record.thinking === true ||
+      (record.thinking === undefined &&
+        staticId === id &&
+        Boolean(compat?.defaultThinkingLevel && staticModel?.reasoning)),
     // models.list omits modalities. Gemma has both text-only small variants and
     // multimodal families, so keep this capability distinction explicit.
     input: googleLiveModelInput(id),

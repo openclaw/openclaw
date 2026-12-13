@@ -64,30 +64,29 @@ it("keeps Google AI Studio and Vertex model ids aligned", () => {
     models.map((model) => model.id),
   );
   expect(models[0]).toEqual(expectedGemini("gemini-4-argon", "Gemini 4 Argon", true));
-  const vertex = buildGoogleVertexStaticCatalogProvider().models;
   expect(
-    vertex.find((m) => m.id === "gemini-4-neon")?.compat?.defaultThinkingLevel,
-  ).toBeUndefined();
+    buildGoogleVertexStaticCatalogProvider().models.some((row) => row.compat?.defaultThinkingLevel),
+  ).toBe(false);
 });
 
 it("applies manifestModelDefaults only on exact live ids", async () => {
   const origin = Symbol("origin");
   const compat = Object.assign({ defaultThinkingLevel: "high" as const }, { [origin]: true });
-  const models = [
-    liveRow("gemini-4-neon", "Neon", { thinking: undefined }),
-    liveRow("gemini-4-neon-preview-06-17"),
-  ];
+  const ids = ["gemini-2.5-flash-lite", "gemini-4-neon", "gemini-4-neon-preview-06-17"];
+  const models = ids.map((id) => liveRow(id, id, { thinking: undefined }));
   vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(inventory({ models }));
   const manifestModelDefaults = { models: [{ id: "gemini-4-neon", compat }] };
   const { provider } = await loadGoogleLiveCatalog({ apiKey: "k", manifestModelDefaults });
-  const [exact, alias] = provider.models;
-  const syms = (m: typeof exact) => Object.getOwnPropertySymbols(m?.compat ?? {});
-  expect([exact?.reasoning, exact?.compat?.defaultThinkingLevel]).toEqual([true, "high"]);
-  expect([syms(exact), alias?.compat?.defaultThinkingLevel, syms(alias)]).toEqual([
-    [origin],
-    undefined,
-    [],
+  const [other, exact, alias] = provider.models;
+  const syms = (row: typeof exact) => Object.getOwnPropertySymbols(row?.compat ?? {});
+  expect([other?.reasoning, exact?.reasoning, exact?.compat?.defaultThinkingLevel]).toEqual([
+    false,
+    true,
+    "high",
   ]);
+  expect([alias?.reasoning, alias?.compat?.defaultThinkingLevel, syms(exact), syms(alias)]).toEqual(
+    [false, undefined, [origin], []],
+  );
 });
 
 it("builds the authenticated text catalog from Google models.list metadata", async () => {
