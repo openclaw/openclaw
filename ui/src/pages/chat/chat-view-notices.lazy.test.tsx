@@ -11,6 +11,7 @@ import { installStaleChunkReloadListener } from "../../app/stale-chunk-reload.ts
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
+  renderChatComposerNotices as ChatComposerNotices,
   renderChatTopbarNotices as ChatTopbarNotices,
   type ChatViewNoticesProps,
 } from "./chat-view-notices.tsx";
@@ -21,6 +22,9 @@ const content = vi.hoisted(() => ({
 
 // mock-isolation: Fail the optional renderer without loading its rich UI; keep the production topbar fallback.
 vi.mock("./chat-view-notices-content.tsx", () => ({
+  ChatComposerNoticesContent: () => {
+    throw new TypeError("Failed to fetch dynamically imported module");
+  },
   ChatTopbarNoticesContent: () => {
     const value = createMemo(() => content.read());
     return <>{value()}</>;
@@ -71,19 +75,25 @@ it("keeps request guidance visible and loading diagnostics separate during recov
   expect(view.queryByRole("alert")).toBeNull();
 });
 
-it.each(["automatic", "manual"])(
-  "cancels a pending %s reload when the notice closes",
+it.each(["automatic", "manual", "composer still open"])(
+  "keeps pending reloads scoped to the remaining notices: %s",
   async (trigger) => {
     const error = new TypeError("Failed to fetch dynamically imported module");
     content.read.mockRejectedValue(error);
     const view = mountNotices({ error: "Request failed", onDismissError: () => view.publish({}) });
     const reload = await waitForSolid(() => view.getByRole("button", { name: "Reload chat" }));
     const dismiss = view.getByRole("button", { name: "Dismiss error" });
+    if (trigger === "composer still open") {
+      const composer = mountSolid(() => (
+        <ChatComposerNotices messages={[]} runError={{ summary: "Reply failed." }} />
+      ));
+      await waitForSolid(() => composer.getByRole("button", { name: "Reload" }));
+    }
     const replace = stubDocumentNavigation();
     const response = Promise.withResolvers<Response>();
     const probe = vi.fn(() => response.promise);
     vi.stubGlobal("fetch", probe);
-    if (trigger === "automatic") {
+    if (trigger !== "manual") {
       onTestFinished(installStaleChunkReloadListener());
       dispatchPreloadError(error);
     } else {
@@ -99,7 +109,7 @@ it.each(["automatic", "manual"])(
       ),
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(replace).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenCalledTimes(trigger === "composer still open" ? 1 : 0);
   },
 );
 

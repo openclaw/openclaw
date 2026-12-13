@@ -1,4 +1,4 @@
-import { createMemo, lazy, Loading, onSettled, Show } from "solid-js";
+import { createMemo, lazy, Loading, Show } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
@@ -37,6 +37,16 @@ const ChatTopbarNoticesContent = lazy(loadChatNotices, {
 const ChatComposerNoticesContent = lazy(loadChatNotices, {
   export: "ChatComposerNoticesContent",
 });
+
+let staleNotices = 0;
+function retainNoticeRecovery() {
+  staleNotices++;
+  return () => {
+    if (--staleNotices === 0) {
+      cancelStaleChunkRecovery();
+    }
+  };
+}
 
 export type ChatPlacementStartupNoticeProps = {
   placementStartup?: ApplicationPlacementStartupStatus | null;
@@ -77,11 +87,6 @@ export function renderChatTopbarNotices(
   },
 ) {
   function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
-    onSettled(() => () => {
-      if (stale()) {
-        cancelStaleChunkRecovery();
-      }
-    });
     const summary = createMemo(() => formatUiExternalText(props.error).split(/\r?\n/u, 1)[0]);
     const dismissal = {
       get onDismiss() {
@@ -137,7 +142,7 @@ export function renderChatTopbarNotices(
           props.error
         }
       >
-        <ChatLazyBoundary renderError={renderNoticeLoadError}>
+        <ChatLazyBoundary renderError={renderNoticeLoadError} onStale={retainNoticeRecovery}>
           <ChatTopbarNoticesContent {...props} />
         </ChatLazyBoundary>
       </Show>
@@ -163,7 +168,7 @@ export function renderChatComposerNotices(props: ChatComposerNoticesProps) {
           props.placementStartup
         }
       >
-        <ChatLazyBoundary>
+        <ChatLazyBoundary onStale={retainNoticeRecovery}>
           <ChatComposerNoticesContent {...props} />
         </ChatLazyBoundary>
       </Show>

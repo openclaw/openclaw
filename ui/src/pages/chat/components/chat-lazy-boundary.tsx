@@ -12,6 +12,7 @@ export function ChatLazyBoundary(props: {
   fallback?: Element;
   errorContent?: Element;
   renderError?: (error: () => unknown, stale: () => boolean, retry: () => void) => Element;
+  onStale?: () => () => void;
   onClose?: () => void;
 }) {
   return (
@@ -26,9 +27,13 @@ export function ChatLazyBoundary(props: {
             reset();
           }
         });
-        onSettled(() => () => {
-          active = false;
-          stopAuthRestored();
+        onSettled(() => {
+          const release = stale() ? props.onStale?.() : undefined;
+          return () => {
+            active = false;
+            stopAuthRestored();
+            release?.();
+          };
         });
         if (props.renderError) {
           return props.renderError(error, stale, retry);
