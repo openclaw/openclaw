@@ -108,8 +108,9 @@ extension OpenClawChatViewModel {
         if self.usesSuggestionComposer { return self.submitSuggestion() }
         // Reserve the accepted draft before scheduling work so initial route
         // hydration cannot retire its owner before asynchronous validation starts.
-        guard var draft = captureSendDraft(queueMode: queueMode) else { return nil }
-        draft.onLocalAcceptance = onLocalAcceptance
+        guard let draft = captureSendDraft(queueMode: queueMode, onLocalAcceptance: onLocalAcceptance) else {
+            return nil
+        }
         isSubmittingDraft = true
         isSendingAttachmentDraft = !draft.attachments.isEmpty || !draft.preparationIDs.isEmpty
         self.statusStrip.didSend()
@@ -545,7 +546,10 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private func captureSendDraft(queueMode: OpenClawChatQueueMode?) -> SendDraft? {
+    private func captureSendDraft(
+        queueMode: OpenClawChatQueueMode?,
+        onLocalAcceptance: (@MainActor () -> Void)?) -> SendDraft?
+    {
         guard !isSubmittingDraft, !isSending else {
             return nil
         }
@@ -585,7 +589,9 @@ extension OpenClawChatViewModel {
             composerRevision: composerRevision(for: sessionKey),
             optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
-        draft.isRecalled = self.inputHistoriesBySession[draft.composerSessionKey]?.isRecalling == true
+        let workingDraft = self.inputHistoriesBySession[draft.composerSessionKey]?.stashedDraft
+        draft.isRecalled = workingDraft != nil
+        draft.onLocalAcceptance = (workingDraft ?? "").isEmpty ? onLocalAcceptance : nil
         draft.mentionPicks = Self.isSlashCommandDraft(trimmed) ? [] : self.composerMentionPicks
         return draft
     }
