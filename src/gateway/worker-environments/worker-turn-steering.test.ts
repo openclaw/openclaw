@@ -6,6 +6,8 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
+  bindMessageInjectionAdmission,
+  MessageInjectionAcceptedUnconfirmedError,
   MessageInjectionClosedError,
   MessageInjectionTargetUnavailableError,
   MessageInjectionWithdrawnError,
@@ -68,6 +70,27 @@ function setup(waitForTranscriptCommit = true, receipts = false) {
 }
 
 describe("worker turn steering", () => {
+  it("keeps a sent input owned when its admission cleanup fails", async () => {
+    const { steering, frames, options, recorder } = setup();
+    steering.attach((frame) => frames.push(frame) > 0, false);
+    const prepareCurrent = async () => {};
+    bindMessageInjectionAdmission(prepareCurrent, async (consume) => {
+      consume();
+      throw new Error("admission cleanup failed");
+    });
+    await expect(
+      steering.messageInjection.queueMessageAsync("steer text", options, {
+        assertCurrent: () => {},
+        prepareCurrent,
+        compatAssertCurrent: () => {},
+      }),
+    ).rejects.toBeInstanceOf(MessageInjectionAcceptedUnconfirmedError);
+    expect(frames).toHaveLength(1);
+    // The worker owns the frame, so its later commit still settles this input once.
+    await steering.settleCommitted("input-1", row, async () => anchor);
+    expect(recorder.markRuntimePersisted).toHaveBeenCalledWith(row, anchor, { appended: true });
+  });
+
   it("keeps input queued for an older worker, a failed send, or attachments", async () => {
     const { steering, send, options } = setup();
     expect(steering.messageInjection.isAvailable()).toBe(false);

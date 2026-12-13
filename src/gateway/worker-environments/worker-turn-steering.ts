@@ -9,6 +9,7 @@ import {
   type WorkerTurnSteerWithdrawFrame,
 } from "../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import {
+  MessageInjectionAcceptedUnconfirmedError,
   MessageInjectionClosedError,
   MessageInjectionTargetUnavailableError,
   MessageInjectionWithdrawnError,
@@ -157,7 +158,12 @@ export function createWorkerTurnSteering(params: {
         }
       });
     } catch (error) {
-      if (pending.get(steerIdentity) === entry) {
+      // Like a local queue, a sent input stays owned when admission cleanup fails: its
+      // commit still consumes the pending input, and the caller sees it as unconfirmed.
+      if (
+        pending.get(steerIdentity) === entry &&
+        !(error instanceof MessageInjectionAcceptedUnconfirmedError)
+      ) {
         pending.delete(steerIdentity);
       }
       reportAcceptance(entry, false);

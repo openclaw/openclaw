@@ -688,6 +688,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         await ui?.shot(`${name}-2-${isStop ? "stopped" : "steered"}`);
         const finished = await waitRun(workRunId);
         await node.waitForWorkersIdle();
+        let readmittedOutcome: { status: string } | undefined;
         if (isStop) {
           // A run that survived Stop would now get its tool call and continue; give it the chance.
           releaseGate();
@@ -698,7 +699,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           const readmitted = runStarts[1];
           if (readmitted) {
             mark("readmitted run");
-            await waitRun(readmitted);
+            readmittedOutcome = await waitRun(readmitted);
             await node.waitForWorkersIdle();
           }
         }
@@ -880,7 +881,15 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             expect.any(String),
           ]);
           expect(runStarts[1]).not.toBe(workRunId);
-          expect(transcriptCopies + (steerRow ? 1 : 0)).toBe(1);
+          // The follow-up itself completes and its model input carries the correction.
+          expect(readmittedOutcome, "readmitted run outcome").toMatchObject({ status: "ok" });
+          expect(
+            requests.filter((request, index) => requestRuns[index] === 2 && nonceCount(request) > 0)
+              .length,
+            "readmitted run's model requests carrying the steer",
+          ).toBeGreaterThan(0);
+          expect(transcriptCopies, "committed steer copies after reload").toBe(1);
+          expect(steerRow, "unused steer left a pending row after its follow-up").toBeUndefined();
           if (uiNonceBubbles !== undefined) {
             expect(uiNonceBubbles).toBe(1);
           }
