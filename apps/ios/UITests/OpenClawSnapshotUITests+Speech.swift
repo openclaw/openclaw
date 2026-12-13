@@ -3,21 +3,23 @@ import XCTest
 
 extension OpenClawSnapshotUITests {
     func testListenCancelsPreparationAndStopsPlaybackUnderReply() throws {
-        let app = try self.launchSpeechFixture(appearance: "light")
-        let action = app.buttons["chat-speech-action"]
-        self.listenToReply(in: app)
-        self.assertSpeechAction(action, label: "Cancel", status: "Preparing audio", in: app)
-        self.attachScreenshot(named: "after-light-preparing")
-        action.tap()
-        XCTAssertTrue(action.waitForNonExistence(timeout: 2))
-        self.attachScreenshot(named: "after-light-cancelled")
+        for appearance in ["light", "dark"] {
+            let app = try self.launchSpeechFixture(appearance: appearance)
+            let action = app.buttons["chat-speech-action"]
+            self.listenToReply(in: app)
+            self.assertSpeechAction(action, label: "Cancel", status: "Preparing audio", in: app)
+            self.attachScreenshot(named: "after-\(appearance)-preparing")
+            action.tap()
+            XCTAssertTrue(action.waitForNonExistence(timeout: 2))
+            self.attachScreenshot(named: "after-\(appearance)-cancelled")
 
-        self.listenToReply(in: app)
-        self.assertSpeechAction(action, label: "Stop", status: "Speaking", in: app)
-        self.attachScreenshot(named: "after-light-speaking")
-        action.tap()
-        XCTAssertTrue(action.waitForNonExistence(timeout: 2))
-        self.attachScreenshot(named: "after-light-stopped")
+            self.listenToReply(in: app)
+            self.assertSpeechAction(action, label: "Stop", status: "Speaking", in: app)
+            self.attachScreenshot(named: "after-\(appearance)-speaking")
+            action.tap()
+            XCTAssertTrue(action.waitForNonExistence(timeout: 2))
+            self.attachScreenshot(named: "after-\(appearance)-stopped")
+        }
     }
 
     func testListenClearsActionWhenPlaybackEnds() throws {
@@ -25,9 +27,7 @@ extension OpenClawSnapshotUITests {
         let action = app.buttons["chat-speech-action"]
         self.listenToReply(in: app)
         self.assertSpeechAction(action, label: "Cancel", status: "Preparing audio", in: app)
-        self.attachScreenshot(named: "after-dark-preparing")
         self.assertSpeechAction(action, label: "Stop", status: "Speaking", in: app)
-        self.attachScreenshot(named: "after-dark-speaking")
         XCTAssertTrue(action.waitForNonExistence(timeout: 10))
         self.attachScreenshot(named: "after-dark-finished")
     }
@@ -61,8 +61,8 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(action.isHittable)
         let frame = action.frame
         XCTAssertGreaterThanOrEqual(min(frame.width, frame.height), 44 - 0.01)
-        let gap = frame.minY - self.speechReply(in: app).frame.maxY
-        XCTAssertGreaterThanOrEqual(gap, 0)
-        XCTAssertLessThan(gap, frame.height)
+        let centerBelowReply = frame.midY - self.speechReply(in: app).frame.maxY
+        XCTAssertGreaterThan(centerBelowReply, 0)
+        XCTAssertLessThan(centerBelowReply, frame.height)
     }
 }

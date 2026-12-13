@@ -1489,9 +1489,17 @@ struct ChatSpeechStatusChip: View {
         #if os(iOS)
         let status = self.isPreparing ? String(localized: "Preparing audio") : String(localized: "Speaking")
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Label(status, systemImage: self.isPreparing ? "speaker.wave.2" : "speaker.wave.2.fill")
-                .font(OpenClawChatTypography.callout)
-                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: self.isPreparing ? "speaker.wave.2" : "speaker.wave.2.fill")
+                if self.isPreparing {
+                    Text(status).chatTextShimmer(true)
+                } else {
+                    Text(status)
+                }
+            }
+            .font(OpenClawChatTypography.callout)
+            .foregroundStyle(OpenClawChatTheme.muted)
+            .accessibilityHidden(true)
             Button(action: self.onStop) {
                 Text(self.isPreparing ? String(localized: "Cancel") : String(localized: "Stop"))
                     .font(OpenClawChatTypography.display(size: 15, weight: .semibold, relativeTo: .subheadline))
@@ -1502,6 +1510,7 @@ struct ChatSpeechStatusChip: View {
             .buttonStyle(.plain)
             .accessibilityValue(status)
             .accessibilityIdentifier("chat-speech-action")
+            .padding(.vertical, -10)
         }
         #else
         Button(action: self.onStop) {
@@ -1522,6 +1531,7 @@ struct ChatSpeechStatusChip: View {
         .accessibilityLabel(self.isPreparing
             ? "Preparing audio, tap to cancel"
             : "Speaking, tap to stop")
+        .padding(.leading, 8)
         #endif
     }
 }
