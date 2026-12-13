@@ -618,7 +618,7 @@ it("clears stale populated-origin automatic fallback pins even without plugin ow
   expect(result.row?.modelOverrideFallbackOriginProvider).toBeUndefined();
 });
 
-it("repairs source-less stale fallback pins and skips locked automatic pins when owner is outside the configured route", async () => {
+it("repairs source-less stale fallback pins, preserves channel auth and matching channel origins, and skips locked automatic pins", async () => {
   ownerState.owners = [
     {
       id: "openai",
@@ -628,6 +628,14 @@ it("repairs source-less stale fallback pins and skips locked automatic pins when
     },
   ];
   const cfg = modelConfig("ollama/qwen3:8b");
+  cfg.channels = {
+    modelByChannel: {
+      discord: {
+        "chan-openai": "openai/gpt-5",
+        "chan-ollama": "ollama/gemma4:26b",
+      },
+    },
+  };
   const sourcelessStale = entry({
     sessionId: "session-sourceless",
     providerOverride: "openai",
@@ -641,6 +649,27 @@ it("repairs source-less stale fallback pins and skips locked automatic pins when
     },
     authProfileOverride: "openai:user-pin",
     authProfileOverrideSource: "user",
+  });
+  const sourcelessChannelOpenAiAutoAuth = entry({
+    sessionId: "session-channel-openai-auth",
+    channel: "discord",
+    groupId: "chan-openai",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+    authProfileOverride: "openai:work",
+    authProfileOverrideSource: "auto",
+    authProfileOverrideCompactionCount: 2,
+  });
+  const sourcelessChannelOllamaMatching = entry({
+    sessionId: "session-channel-ollama-matching",
+    channel: "discord",
+    groupId: "chan-ollama",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
   });
   const lockedAuto = entry({
     sessionId: "session-locked-auto",
@@ -657,26 +686,45 @@ it("repairs source-less stale fallback pins and skips locked automatic pins when
     cfg,
     store: {
       "agent:main:sourceless": sourcelessStale,
+      "agent:main:channel-openai-auth": sourcelessChannelOpenAiAutoAuth,
+      "agent:main:channel-ollama-matching": sourcelessChannelOllamaMatching,
       "agent:main:locked-auto": lockedAuto,
     },
   });
 
-  expect(result.warnings.join("\n")).not.toContain("explicit OpenAI model overrides");
-  expect(result.changes).toContain("- Cleared stale OpenAI session routing state for 1 session.");
-  const repaired = result.store["agent:main:sourceless"];
-  for (const field of [
-    "providerOverride",
-    "modelOverride",
-    "modelOverrideFallbackOriginProvider",
-    "modelOverrideFallbackOriginModel",
-    "fallbackNotice",
-  ]) {
-    expect(repaired).not.toHaveProperty(field);
+  const explicitWarning = result.warnings.find((line) =>
+    line.includes("Found explicit OpenAI model overrides"),
+  );
+  expect(explicitWarning).toContain("agent:main:channel-ollama-matching");
+  expect(explicitWarning).not.toContain("agent:main:sourceless");
+  expect(explicitWarning).not.toContain("agent:main:channel-openai-auth");
+  expect(explicitWarning).not.toContain("agent:main:locked-auto");
+  expect(result.warnings.join("\n")).not.toContain("agent:main:locked-auto");
+  expect(result.changes).toContain(
+    "- Cleared stale automatic fallback session routing state for 2 sessions.",
+  );
+  for (const key of ["agent:main:sourceless", "agent:main:channel-openai-auth"] as const) {
+    for (const field of [
+      "providerOverride",
+      "modelOverride",
+      "modelOverrideFallbackOriginProvider",
+      "modelOverrideFallbackOriginModel",
+      "fallbackNotice",
+    ]) {
+      expect(result.store[key]).not.toHaveProperty(field);
+    }
   }
-  expect(repaired).toMatchObject({
+  expect(result.store["agent:main:sourceless"]).toMatchObject({
     authProfileOverride: "openai:user-pin",
     authProfileOverrideSource: "user",
   });
-  const { updatedAt: _omit, ...expectedLocked } = lockedAuto;
+  expect(result.store["agent:main:channel-openai-auth"]).toMatchObject({
+    authProfileOverride: "openai:work",
+    authProfileOverrideSource: "auto",
+    authProfileOverrideCompactionCount: 2,
+  });
+  const { updatedAt: _omitMatching, ...expectedMatching } = sourcelessChannelOllamaMatching;
+  expect(result.store["agent:main:channel-ollama-matching"]).toMatchObject(expectedMatching);
+  const { updatedAt: _omitLocked, ...expectedLocked } = lockedAuto;
   expect(result.store["agent:main:locked-auto"]).toMatchObject(expectedLocked);
 });

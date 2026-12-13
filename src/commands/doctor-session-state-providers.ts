@@ -210,6 +210,8 @@ function scanEntryForOwner(params: {
   entry: Record<string, unknown>;
   owner: DoctorSessionRouteStateOwner;
   route: DoctorSessionRouteState;
+  effectivePrimary?: ModelRef;
+  staleAutoFallback: boolean;
 }): DoctorSessionRouteEntryScan {
   if (params.entry.modelSelectionLocked === true) {
     return {};
@@ -221,6 +223,8 @@ function scanEntryForOwner(params: {
   const routeAllowsOwnerRuntime = runtimeIds.has(normalizeProviderId(params.route.runtime));
   const routeAllowsOwner =
     routeAllowsOwnerRuntime ||
+    (params.effectivePrimary !== undefined &&
+      providerIds.has(normalizeProviderId(params.effectivePrimary.provider))) ||
     params.route.configuredModelRefs.some((ref) => {
       const slash = ref.indexOf("/");
       return slash > 0 && providerIds.has(normalizeProviderId(ref.slice(0, slash)));
@@ -237,41 +241,41 @@ function scanEntryForOwner(params: {
     : undefined;
   const directOverrideIsOwned =
     directOverride !== null && providerIds.has(normalizeProviderId(directOverride.provider));
+  const effectivePrimaryKey = params.effectivePrimary
+    ? modelRefKey(params.effectivePrimary.provider, params.effectivePrimary.model)
+    : undefined;
   const directOverrideIsConfigured =
     directOverrideKey !== undefined &&
-    params.route.configuredModelRefs.some((ref) => ref.toLowerCase() === directOverrideKey);
+    (directOverrideKey === effectivePrimaryKey ||
+      params.route.configuredModelRefs.some((ref) => ref.toLowerCase() === directOverrideKey));
   const rawOverrideSource = params.entry.modelOverrideSource;
-  const activeFallback = hasSessionActiveAutoModelFallback({
-    providerOverride: normalizeString(params.entry.providerOverride),
-    modelOverride: normalizeString(params.entry.modelOverride),
-    modelOverrideSource:
-      rawOverrideSource === "user" ||
-      rawOverrideSource === "auto" ||
-      rawOverrideSource === "default"
-        ? rawOverrideSource
-        : undefined,
-    modelOverrideFallbackOriginProvider: normalizeString(
-      params.entry.modelOverrideFallbackOriginProvider,
-    ),
-    modelOverrideFallbackOriginModel: normalizeString(
-      params.entry.modelOverrideFallbackOriginModel,
-    ),
-  });
   const directOverrideSource =
     rawOverrideSource === "user"
       ? "user"
-      : rawOverrideSource === "auto" || activeFallback
+      : rawOverrideSource === "auto"
         ? "auto"
         : params.entry.modelOverride
           ? "legacy"
           : undefined;
+  const staleLegacyAutoFallback = params.staleAutoFallback && directOverrideSource === "legacy";
 
   if (directOverrideIsOwned && !directOverrideIsConfigured) {
     if (directOverrideSource === "auto") {
+      const activeFallback = hasSessionActiveAutoModelFallback({
+        providerOverride: normalizeString(params.entry.providerOverride),
+        modelOverride: normalizeString(params.entry.modelOverride),
+        modelOverrideSource: "auto",
+        modelOverrideFallbackOriginProvider: normalizeString(
+          params.entry.modelOverrideFallbackOriginProvider,
+        ),
+        modelOverrideFallbackOriginModel: normalizeString(
+          params.entry.modelOverrideFallbackOriginModel,
+        ),
+      });
       if (activeFallback || !params.route.modelPolicy?.allows(directOverride)) {
         addReason(reasons, "auto model override");
       }
-    } else if (!routeAllowsOwner) {
+    } else if (!staleLegacyAutoFallback && !routeAllowsOwner) {
       return {
         manualReview: {
           ownerLabel: params.owner.label,
@@ -450,6 +454,14 @@ export function createPluginSessionStateDoctorScanner(params: {
         });
         routeByAgentId.set(agentId, route);
       }
+      const effectivePrimary = resolveSessionPrimaryForDoctor({
+        cfg: params.cfg,
+        agentId,
+        sessionKey: key,
+        entry,
+        route,
+      });
+      const staleAutoFallback = hasStaleAutoFallbackPin(entry, effectivePrimary);
       let hasOwnerAutoModelRepair = false;
       let hasOwnerManualReview = false;
       for (const owner of params.owners) {
@@ -472,7 +484,14 @@ export function createPluginSessionStateDoctorScanner(params: {
           });
           explicitSelections.set(agentId, selections);
         } else {
-          const scan = scanEntryForOwner({ key, entry, owner, route });
+          const scan = scanEntryForOwner({
+            key,
+            entry,
+            owner,
+            route,
+            effectivePrimary,
+            staleAutoFallback,
+          });
           if (scan.repair?.reasons.includes("auto model override")) {
             hasOwnerAutoModelRepair = true;
           }
@@ -482,24 +501,20 @@ export function createPluginSessionStateDoctorScanner(params: {
           recordScan(scan);
         }
       }
-      if (!hasOwnerAutoModelRepair && !hasOwnerManualReview) {
-        const effectivePrimary = resolveSessionPrimaryForDoctor({
-          cfg: params.cfg,
-          agentId,
-          sessionKey: key,
-          entry,
-          route,
+      if (
+        !hasOwnerAutoModelRepair &&
+        !hasOwnerManualReview &&
+        staleAutoFallback &&
+        effectivePrimary
+      ) {
+        repairs.push({
+          key,
+          ownerLabel: "automatic fallback",
+          reasons: ["auto model override"],
+          pinnedRuntimeKeys: [],
+          cliSessionKeys: [],
+          staleAutoFallbackPrimary: effectivePrimary,
         });
-        if (effectivePrimary && hasStaleAutoFallbackPin(entry, effectivePrimary)) {
-          repairs.push({
-            key,
-            ownerLabel: "automatic fallback",
-            reasons: ["auto model override"],
-            pinnedRuntimeKeys: [],
-            cliSessionKeys: [],
-            staleAutoFallbackPrimary: effectivePrimary,
-          });
-        }
       }
     },
     async result() {
