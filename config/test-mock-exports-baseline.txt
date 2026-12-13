@@ -1320,8 +1320,6 @@
 ["src/agents/embedded-agent-runner/model-resolution-consistency.test.ts","../provider-runtime-auth-protection.js","8183e77e8b9c4d69321540d44213f63377ec04e3ee9d30dc40557a3a7129367e",1]
 ["src/agents/embedded-agent-runner/model-resolution-consistency.test.ts","../provider-secret-egress.js","e807d3a9327df37f4f1c5e9f2dc250dabf7daba6a17879db68bdec429431fa4d",1]
 ["src/agents/embedded-agent-runner/model-resolution-consistency.test.ts","../runtime-plan/resolve-auth.js","efbf8b246bd2a7d43920e6007cd4302e7138a4fb268db9f152170b290b4a1b3c",1]
-["src/agents/embedded-agent-runner/model-resolution-consistency.test.ts","./compaction-runtime-context.js","b35666dcec13faf00bade907486f45771e7d2f55d009b8e54fb7880afe783705",1]
-["src/agents/embedded-agent-runner/model-resolution-consistency.test.ts","./compaction-runtime-preparation.js","8b417a2a52c55c07e2af4b38ae1a59ccb4e73332d2479fd51ef5acb582d4e29c",1]
 ["src/agents/embedded-agent-runner/model-resolution-consistency.test.ts","./model.js","556c4abd6fb02e27939bb617a4a98f4b97623550fd6d1665fc51610669216258",1]
 ["src/agents/embedded-agent-runner/model-resolution-consistency.test.ts","./run/setup.js","e62e4ccafb20ded6229e9e26c525852e166483625ba0b07882bfb3064acaa402",1]
 ["src/agents/embedded-agent-runner/model.forward-compat.errors-and-overrides.test.ts","../../plugins/provider-runtime.js","eee810fbf26d55aa6645b4cd0732059e33b417fa11bc3ce1d2565fd140a260b4",1]
