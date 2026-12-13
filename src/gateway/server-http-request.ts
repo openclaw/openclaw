@@ -605,13 +605,13 @@ export function createGatewayHttpRequestHandler(
             configSnapshot.mcp?.apps?.sandboxOrigin,
             isManagedTailscaleServeRequest(req, ingressAttribution),
           );
-          if (sandboxOrigin === null) {
+          if (sandboxOrigin === null && (req.method === "GET" || req.method === "HEAD")) {
             respondPlainText(res, 503, MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
             return true;
           }
           return (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
             sandboxPort: configSnapshot.mcp?.apps?.sandboxPort,
-            sandboxOrigin,
+            sandboxOrigin: sandboxOrigin ?? undefined,
             policyContext: opts.getGatewayRequestContext?.(),
           });
         },

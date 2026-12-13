@@ -149,6 +149,47 @@ describe("managed Tailscale gateway ingress", () => {
     await runtime.startListening();
   });
 
+  it("keeps loaded MCP App operations on the ticket handler while the Serve sandbox recovers", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const block = await acquireTestPortBlock({ offsets: [0, 1], signal });
+    onTestFinished(() => block.release());
+    const runtime = await createGatewayRuntimeStateForTest(undefined, {
+      port: block.port,
+      cfg: { mcp: { apps: { enabled: true } } },
+      tailscaleMode: "serve",
+      prepareManagedTailscaleIngress: async () => {},
+    });
+    openServers.push(runtime);
+    await runtime.startListening();
+    const managed = runtime.getTailscaleIngressEndpoint();
+    if (!managed) {
+      throw new Error("expected the managed Serve listener");
+    }
+    const viewRequest = (method: string) =>
+      requestStatus({
+        host: managed.host,
+        port: managed.port,
+        method,
+        path: "/__openclaw__/mcp-app/view",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "100.64.0.10",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "gateway.tailnet.ts.net",
+        },
+      });
+
+    const frame = await viewRequest("GET");
+    expect(frame.status).toBe(503);
+    expect(frame.body).toContain("managed Tailscale Serve sandbox is unavailable");
+    expect(await viewRequest("POST")).toMatchObject({
+      status: 401,
+      body: expect.stringContaining("Unauthorized"),
+    });
+  });
+
   it("binds a distinct private listener and rejects the same headers on the ordinary listener", async () => {
     const runtime = await createGatewayRuntimeStateForTest(undefined, {
       tailscaleMode: "serve",
