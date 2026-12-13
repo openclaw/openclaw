@@ -567,7 +567,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
-it.each(["queued", "direct", "details", "mixed", "busy"] as const)(
+it.each(["queued", "direct", "details", "mixed", "busy", "timeout"] as const)(
   "reports the survivor as incomplete when another transcript disappears (%s)",
   async (mode) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -581,8 +581,15 @@ it.each(["queued", "direct", "details", "mixed", "busy"] as const)(
       await Promise.all([a, b].map((file) => fs.writeFile(file, usageLine("priced"))));
       const published = vi.fn();
       sessionCostUsageNotifications.onUpdated = published;
-      const details = mode === "details" || mode === "mixed";
+      const slow = path.join(dir, "slow.jsonl");
+      const releaseSlow = createDeferred();
+      const slowStarted = createDeferred();
+      const details = mode === "details" || mode === "mixed" || mode === "timeout";
       const selected = mode === "mixed" ? [path.join(dir, "absent.jsonl"), a, b] : [a, b];
+      if (mode === "timeout") {
+        await refresh(agentId, [b]);
+        selected.push(slow);
+      }
       const queued = mode === "queued" || details;
       const extra = queued ? 0 : USAGE_COST_REFRESH_BATCH_SIZE - 1;
       await Promise.all(
@@ -605,15 +612,15 @@ it.each(["queued", "direct", "details", "mixed", "busy"] as const)(
           return run(input, {
             ...taskOptions,
             onRequest: async (value, context) => {
-              if (
-                isRecord(value) &&
-                value.kind === "refresh-session" &&
-                isRecord(value.input) &&
-                value.input.sessionFile === a
-              ) {
-                entered.resolve();
-                await release.promise;
-                await fs.rm(a);
+              if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
+                if (value.input.sessionFile === a) {
+                  entered.resolve();
+                  await release.promise;
+                  await fs.rm(a);
+                } else if (value.input.sessionFile === slow) {
+                  slowStarted.resolve();
+                  await releaseSlow.promise;
+                }
               }
               return onRequest(value, context);
             },
@@ -639,19 +646,26 @@ it.each(["queued", "direct", "details", "mixed", "busy"] as const)(
             ),
           );
           await entered.promise;
-          if (mode !== "mixed") {
+          if (mode === "timeout") {
+            await fs.writeFile(slow, usageLine("pending"));
+            scope.run(() => requestCostUsageCacheRefresh({ ...request, sessionFiles: [slow] }));
+          } else if (mode !== "mixed") {
             scope.run(() =>
               requestCostUsageCacheRefresh({ ...request, sessionFiles: [b], coalesce: true }),
             );
           }
         }
         using timer = vi.spyOn(globalThis, "setTimeout");
+        const readSelected = () =>
+          loadSessionCostSummariesFromCache({
+            ...options,
+            sessions: selected.map((sessionFile) => ({ sessionFile })),
+            maxPublicationWaitMs: 10_000,
+          });
         const reading = details
-          ? loadSessionCostSummariesFromCache({
-              ...options,
-              sessions: selected.map((sessionFile) => ({ sessionFile })),
-              maxPublicationWaitMs: 10_000,
-            })
+          ? mode === "timeout"
+            ? scope.run(readSelected)
+            : readSelected()
           : queued
             ? loadCostUsageSummaryFromCache(options)
             : loadCostUsageSummary(options);
@@ -668,6 +682,13 @@ it.each(["queued", "direct", "details", "mixed", "busy"] as const)(
         } finally {
           release.resolve();
         }
+        if (mode === "timeout") {
+          await awaitGateBeforeSettlement(
+            slowStarted.promise,
+            reading,
+            "Read skipped the pending session",
+          );
+        }
         await expect(reading).resolves.toMatchObject({
           ...(details
             ? { summaries: selected.map((file) => (file === b ? { totalCost: 1 } : null)) }
@@ -681,9 +702,10 @@ it.each(["queued", "direct", "details", "mixed", "busy"] as const)(
           );
           return;
         }
+        releaseSlow.resolve();
         await scope.runWhenIdle(() => undefined);
         await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
-          totals: { totalCost: 1 + extra },
+          totals: { totalCost: mode === "timeout" ? 2 : 1 + extra },
           cacheStatus: { status: "fresh" },
         });
         if (mode === "mixed") {
@@ -717,6 +739,7 @@ it.each(["queued", "direct", "details", "mixed", "busy"] as const)(
         }
       } finally {
         release.resolve();
+        releaseSlow.resolve();
         await held?.release();
         await scope.drain();
         await closeStateDatabaseForTest();

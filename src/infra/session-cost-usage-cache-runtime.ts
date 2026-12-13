@@ -448,7 +448,6 @@ export async function loadCapturedSessionCostSummariesFromCache(
   }
   if (missing.size > 0) {
     result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
-    result.cacheStatus.status = "partial";
   }
   const { cacheStatus, staleSessionFiles } = result;
   const refreshRequested =
@@ -477,6 +476,9 @@ export async function loadCapturedSessionCostSummariesFromCache(
         summary.refreshing = true;
       }
     }
+  }
+  if (missing.size > 0) {
+    cacheStatus.status = "partial";
   }
   return result;
 }
