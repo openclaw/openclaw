@@ -4,7 +4,8 @@ import { performance } from "node:perf_hooks";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { loadPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
+import { createModelRuntimeChoiceOwnerFixture } from "../../agents/model-runtime-choice.test-support.js";
+import * as preparedCatalog from "../../agents/prepared-model-catalog.js";
 import {
   markPreparedModelRuntimeSnapshotsStale,
   rejectPendingPreparedModelRuntimeReplacement,
@@ -26,6 +27,8 @@ import {
 } from "../../infra/diagnostic-trace-context.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
@@ -169,6 +172,77 @@ function seedEntry(sessionKey: string, agentId = "main", entry: Partial<SessionE
   );
 }
 
+test(
+  "session model selection distinguishes provider refusals without exposing the provider error",
+  inState(async () => {
+    const key = "agent:main:refused-model";
+    await seedEntry(key);
+    const before = readEntry(key);
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { model: "fixture/original" } },
+      models: {
+        providers: {
+          fixture: { baseUrl: "https://fixture.invalid/v1", api: "openai-responses", models: [] },
+        },
+      },
+    };
+    const pluginRegistry = createEmptyPluginRegistry();
+    pluginRegistry.providers.push({
+      pluginId: "fixture",
+      source: "fixture",
+      provider: {
+        id: "fixture",
+        label: "Fixture",
+        auth: [],
+        async prepareDynamicModel({ modelId }) {
+          throw Object.assign(new Error("private provider details"), { code: modelId });
+        },
+        classifyFailoverReason: ({ code }) =>
+          code === "busy"
+            ? "route_unavailable"
+            : code === "missing"
+              ? "model_not_found"
+              : undefined,
+      },
+    });
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+      pluginRegistry,
+      modelCatalog: { entries: [], routeVariants: [] },
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [{ id: "fixture", providers: ["fixture"] }],
+      }),
+    });
+    using _ = vi
+      .spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot")
+      .mockReturnValue(owner);
+    const patch = patchRequest(patchContext(async () => [], cfg));
+    for (const [id, expected] of [
+      [
+        "busy",
+        {
+          code: "UNAVAILABLE",
+          retryable: true,
+          message:
+            "The provider cannot serve this model right now. Try again later or choose another model.",
+        },
+      ],
+      [
+        "missing",
+        {
+          code: "INVALID_REQUEST",
+          message: "The provider does not offer this model. Choose another model.",
+        },
+      ],
+      ["unexpected", unexpectedFailure],
+    ] as const) {
+      const respond = vi.fn();
+      await patch({ key, model: `fixture/${id}`, agentRuntime: "openclaw" }, respond);
+      expectFailure(respond, expected);
+      expect(readEntry(key)).toEqual(before);
+    }
+  }),
+);
+
 test.each(["sessions.patch", "sessions.patchMany"] as const)(
   "%s bounds a stalled catalog without committing and permits retry",
   (method) =>
@@ -244,7 +318,7 @@ test(
         agentId: "main",
         getConfig: () => ({}),
         loadPublishedPreparedModelCatalogOwnerSnapshot: (params) => {
-          const pending = loadPublishedPreparedModelCatalogOwnerSnapshot(params);
+          const pending = preparedCatalog.loadPublishedPreparedModelCatalogOwnerSnapshot(params);
           // The real owner captures the replacement gate synchronously before returning.
           entered.resolve();
           return pending;

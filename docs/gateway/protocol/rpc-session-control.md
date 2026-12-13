@@ -70,6 +70,8 @@ Changing a session's model or native runtime consent can wait for runtime prepar
 
 Model-catalog reads in `sessions.create`, `sessions.patch`, `sessions.patchMany`, and Gateway copies through `sessions.catalog.continue` share a 20-second budget per request. A stalled catalog or canceled caller returns retryable `UNAVAILABLE` before the affected session change commits. `sessions.patchMany` retains ordered per-target outcomes; independent successful targets remain committed.
 
+When a provider rejects a model during runtime selection, `sessions.patch` and `sessions.patchMany` distinguish a temporarily unavailable route (retryable `UNAVAILABLE`) from a model the provider does not offer (`INVALID_REQUEST`). Neither refusal changes the target session. Choose another model, or retry a temporarily unavailable route later.
+
 Session list orders update incrementally as committed session metadata changes. Each request still applies current visibility, activity, and time filters before pagination. Archived sessions retain their list position when their display rows are released from memory.
 
 Participant `sessions.changed` events report changes to participant identities or
