@@ -132,23 +132,30 @@ export class CodexAssistantProjection {
       prepared = { accumulator: createStreamingDirectiveAccumulator(), text: "" };
       this.preparedStreams.set(itemId, prepared);
     }
-    const preparedDelta = prepared.accumulator.consume(delta, { final })?.text ?? "";
-    const appendBase = prepared.text;
-    prepared.text += preparedDelta;
+    const consumedDelta = prepared.accumulator.consume(delta, { final })?.text ?? "";
+    prepared.text += consumedDelta;
+    const passed = this.steeringSegments.passStream(itemId, consumedDelta);
+    if (passed === undefined) {
+      return;
+    }
+    const preparedDelta = passed.delta;
+    const resend = replacement || passed.resend;
+    // Released held bytes are part of this delta, so the append base precedes them.
+    const appendBase = prepared.text.slice(0, prepared.text.length - preparedDelta.length);
     if (phase === "final_answer") {
       this.emitAnswerCandidate(itemId, "candidate", preparedDelta || delta);
     }
-    if (!preparedDelta && !replacement) {
+    if (!preparedDelta && !resend) {
       return;
     }
     const streamPayload = {
       text: prepared.text,
-      delta: replacement ? "" : preparedDelta,
-      ...(replacement ? { replace: true as const } : {}),
+      delta: resend ? "" : preparedDelta,
+      ...(resend ? { replace: true as const } : {}),
     };
     this.emitAgentEvent({
       stream: "assistant",
-      assistantAppendBase: replacement ? undefined : appendBase,
+      assistantAppendBase: resend ? undefined : appendBase,
       data: {
         itemId,
         occurrenceId,
@@ -169,6 +176,9 @@ export class CodexAssistantProjection {
   ): Promise<void> {
     if (item?.type === "agentMessage" && this.suppressItem(item.id)) {
       return;
+    }
+    if (item?.type === "userMessage") {
+      this.recordSteerConsumed();
     }
     this.noteNativeWorkBarrier(item);
     this.rememberAssistantPhase(item);
@@ -407,6 +417,23 @@ export class CodexAssistantProjection {
         : (this.assistantTimestampByItem.get(itemId) ?? message.timestamp);
       return [{ itemId: segment.itemId, message }];
     });
+  }
+
+  private recordSteerConsumed(): void {
+    this.steeringSegments.recordSteerConsumed();
+    for (const itemId of this.assistantItemOrder) {
+      if (this.isNonTerminalAssistantItem(itemId)) {
+        continue;
+      }
+      const retraction = this.steeringSegments.retractAbandoned(itemId);
+      if (!retraction) {
+        continue;
+      }
+      if (itemId === this.visibleAnswerCandidateItemId) {
+        this.supersedeVisibleAnswerCandidate();
+      }
+      this.emitAgentEvent({ stream: "assistant", data: retraction });
+    }
   }
 
   markSteeringMessagePersisted(mirrorItemId: string): void {
