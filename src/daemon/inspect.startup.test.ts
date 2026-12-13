@@ -708,6 +708,18 @@ describe("inventory projections", () => {
     },
   );
 
+  it("exempts only the verified Startup entry from the npm dependency check", async () => {
+    const { startupPath, taskName } = await startup("cmd", "OpenClaw Gateway");
+    vi.mocked(taskLayout.readScheduledTaskCommand).mockResolvedValue({
+      ...(await taskLayout.readStartupEntryCommand(startupPath)),
+      startupEntryPaths: [startupPath],
+    });
+    const blocked = () => hasOtherWindowsServiceBindings(environment(), taskName, [startupPath]);
+    await expect(blocked()).resolves.toBe(false);
+    await fs.copyFile(startupPath, path.join(path.dirname(startupPath), "other.cmd"));
+    await expect(blocked()).resolves.toBe(true);
+  });
+
   it("limits incomplete node-host checks to npm retirement", async () => {
     vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([task("OpenClaw Node", [])]);
     await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(

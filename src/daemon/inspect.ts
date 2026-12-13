@@ -706,14 +706,27 @@ export async function listManagedOpenClawGatewayServices(
 export async function hasOtherWindowsServiceBindings(
   env: Record<string, string | undefined>,
   selectedTask: string,
+  selectedStartup: readonly string[] = [],
 ): Promise<boolean> {
   const inventory = await scanGatewayServices(env, { deep: true }, "installer");
-  return (
-    inventory.errors.length > 0 ||
-    inventory.services.some(
-      (service) =>
-        service.windowsStartupEntry !== undefined ||
-        normalizeWindowsTaskIdentity(service.label) !== normalizeWindowsTaskIdentity(selectedTask),
-    )
+  if (inventory.errors.length) {
+    return true;
+  }
+  if (selectedStartup.length) {
+    return (
+      inventory.services.length !== selectedStartup.length ||
+      inventory.services.some(
+        ({ windowsStartupEntry, extra, managedGateway }) =>
+          !windowsStartupEntry ||
+          extra ||
+          !managedGateway ||
+          !selectedStartup.some((entry) => !path.win32.relative(entry, windowsStartupEntry)),
+      )
+    );
+  }
+  return inventory.services.some(
+    (service) =>
+      service.windowsStartupEntry !== undefined ||
+      normalizeWindowsTaskIdentity(service.label) !== normalizeWindowsTaskIdentity(selectedTask),
   );
 }

@@ -1,6 +1,7 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
@@ -257,8 +258,9 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     [process.execPath, path.join(root, "openclaw.mjs"), "doctor", "--fix", "--non-interactive"],
     { env: scope, stdin: "ignore", stdout: "inherit", stderr: "inherit" },
   );
+  const startup = command?.startupEntryPaths;
   const noOtherBindings = async () => {
-    if (!(await hasOtherWindowsServiceBindings(invokingEnv, taskName))) {
+    if (!(await hasOtherWindowsServiceBindings(invokingEnv, taskName, startup))) {
       return true;
     }
     defaultRuntime.log("Keeping npm because another Windows service may still need it.");
@@ -275,20 +277,25 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       })) && noOtherBindings()
     );
   }
-  if (!savedScript || command.startupEntryPaths?.length) {
+  if (!savedScript) {
     return false;
   }
   const task = probeScheduledTaskState(taskName);
-  if (task.status !== "found" || typeof task.enabled !== "boolean") {
+  if (
+    startup?.length
+      ? task.status !== "missing"
+      : task.status !== "found" || typeof task.enabled !== "boolean"
+  ) {
     return false;
   }
+  const disabled = task.status === "found" && !task.enabled;
   const { programArguments, sourcePath, workingDirectory } = command;
   const entryIndex = resolveServiceEntrypointIndex(programArguments);
   if (!entryIndex || !isForegroundGatewayRunArgv(programArguments.slice(entryIndex - 1))) {
     return false;
   }
   const matches = await gatewayServiceCommandMatchesRoot(npmRoot, command);
-  if (matches === null || (matches && task.enabled)) {
+  if (matches === null || (matches && !disabled)) {
     return false;
   }
   const oldEntry = programArguments[entryIndex]!;
@@ -307,7 +314,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     return false;
   }
   if (
-    !task.enabled &&
+    disabled &&
     !sameFileIdentity(
       await fs.stat(runner, { bigint: true }),
       await fs.stat(process.execPath, { bigint: true }),
@@ -322,7 +329,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     replacement,
     runner,
     workingDirectory,
-    task.actions?.[0]?.workingDirectory,
+    task.status === "found" ? task.actions?.[0]?.workingDirectory : undefined,
     ...launchers.keys(),
   ])) {
     if (file && (isPathInside(npmRoot, file) || isPathInside(npmRoot, await fs.realpath(file)))) {
@@ -330,7 +337,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     }
   }
   const reportCheckout = () => {
-    if (!task.enabled) {
+    if (disabled) {
       defaultRuntime.log(
         terminalText`The disabled Gateway uses "${root}". Keep this checkout even if npm removal fails.`,
       );
@@ -339,6 +346,15 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   if (!matches) {
     if (path.relative(oldEntry, replacement)) {
       return false;
+    }
+    if (startup?.length) {
+      return (
+        (await noOtherBindings()) &&
+        isDeepStrictEqual(
+          command,
+          await readScheduledTaskCommand(invokingEnv, { requireLoaded: true }),
+        )
+      );
     }
     reportCheckout();
     return noOtherBindings();
