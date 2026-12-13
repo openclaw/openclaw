@@ -30,6 +30,7 @@ import { isDeliveryTerminalForRequesterSettle } from "./subagent-delivery-state.
 import { subagentRegistryLog as log } from "./subagent-registry-lifecycle-log.js";
 import {
   getCurrentSubagentRunOwner,
+  getRecordedSubagentChildAuthority,
   getSubagentRunsForChildSession,
   getSubagentRunsForRequesterSession,
   subagentRuns,
@@ -170,6 +171,12 @@ async function hasActiveBinding(sessionKey: string) {
   }
 }
 
+function reviewRequester(child: SubagentRunRecord) {
+  const requester =
+    subagentRuns.getRequesterCompletion(child) ?? subagentRuns.getRequesterRunInstance(child);
+  return requester && subagentRuns.get(requester.runId);
+}
+
 export function pendingDescendantReview(entry: SubagentRunRecord) {
   if (
     entry.execution.outcome?.status !== "ok" ||
@@ -188,12 +195,8 @@ export function pendingDescendantReview(entry: SubagentRunRecord) {
     if (isDeliveryTerminalForRequesterSettle(child)) {
       continue;
     }
-    const requester = subagentRuns.getRequesterRunInstance(child);
-    if (
-      child.requesterTurnRunId
-        ? hasRequesterTurn(child, entry.runId)
-        : requester && isSameSubagentRunOwner(subagentRuns.get(requester.runId), entry)
-    ) {
+    const parent = reviewRequester(child);
+    if (parent ? isSameSubagentRunOwner(parent, entry) : hasRequesterTurn(child, entry.runId)) {
       return true;
     }
   }
@@ -210,8 +213,7 @@ function taskForReview(sessionKey: string, runId: string) {
     ) {
       continue;
     }
-    const instance = subagentRuns.getRequesterRunInstance(child);
-    const parent = instance && subagentRuns.get(instance.runId);
+    const parent = reviewRequester(child);
     if (parent && pendingDescendantReview(parent)) {
       return parent;
     }
@@ -231,7 +233,7 @@ export async function captureSubagentProcessTask(
   if (!entry || entry.childSessionKey !== session.sessionKey) {
     return undefined;
   }
-  const owner = resolveSubagentChildAuthority(entry);
+  const owner = getRecordedSubagentChildAuthority(entry);
   if (
     owner.status !== "verified" ||
     !matchesSubagentChildSessionIdentity(
@@ -377,7 +379,7 @@ export function reconcileRestoredSubagentProcesses(
     );
     const bound =
       owner && owner.spawnMode !== "session" ? false : await hasActiveBinding(sessionKey);
-    if (bound) {
+    if (bound && owner) {
       await releaseBoundCommands(taskRunId, sessionKey);
     } else if (bound === false) {
       const scopes = new Set([sessionKey]);
