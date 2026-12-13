@@ -38,13 +38,9 @@ const rosterActivityReasons = new Set([
   "agent.input.queued",
   "agent.input.settled",
   "agent.run.started",
-  "placement",
 ]);
 
 function isRosterTurnActivity(event: string, source: Record<string, unknown>): boolean {
-  if (source.catalogChanged === true) {
-    return false;
-  }
   return (
     event === "session.message" ||
     (event === "sessions.changed" &&
@@ -194,6 +190,7 @@ export function prepareSessionEventProjection(
     omitMessage?: (client: GatewayClient) => boolean;
     skipRosterFrame?: boolean;
     failureNotice?: boolean;
+    turnPlacement?: boolean;
     controlUiOnly?: boolean;
   },
 ): PrepareSessionEventProjection {
@@ -312,7 +309,10 @@ export function prepareSessionEventProjection(
     let factsRevision: number | undefined;
     // Run display facts belong to this synchronous publication; recipient authority stays live.
     const runProjector = connection.createRunProjector();
-    const rosterActivity = !prepared?.failureNotice && isRosterTurnActivity(event, source);
+    const rosterActivity =
+      source.catalogChanged !== true &&
+      !prepared?.failureNotice &&
+      (prepared?.turnPlacement || isRosterTurnActivity(event, source));
     return (client) => {
       // Check before audience payload/encoding caches: equal sharing scopes do not imply equal UI.
       if (

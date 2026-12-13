@@ -32,6 +32,7 @@ type GuestGatewayOptions = {
   others?: "none" | "view" | "invited";
   approvalOwnership?: boolean;
   invitedScopes?: OperatorScope[];
+  invitedCaps?: string[];
   maxInvitedAccess?: "read" | "suggest" | "send";
   /** "creator" makes carol an uncapped non-admin writer instead of a capped invitee. */
   carolRole?: "invited" | "creator" | "administrator";
@@ -301,7 +302,7 @@ async function startInvitedGuestGateway(
       clientName: "openclaw-control-ui",
       mode: "webchat",
       scopes: invitedScopes,
-      caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
+      caps: [GATEWAY_CLIENT_CAPS.APPROVALS, ...(options.invitedCaps ?? [])],
       onEvent,
       deviceIdentity: loadOrCreateDeviceIdentity({
         path: state.path(device, "client", "credentials.sqlite"),

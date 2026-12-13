@@ -33,10 +33,12 @@ subscription for discovery views or extensions that consume all turn events.
 
 This narrows only `session.message` and keyed `sessions.changed` for
 `participants`, `agent.input.queued`, `agent.input.settled`, `agent.run.started`,
-`placement`, and lifecycle phases `start`, `model`, and `end`. An exact message
+turn-driven `placement`, and lifecycle phases `start`, `model`, and `end`.
+Standalone worker availability and machine configuration changes keep their normal
+audience. An exact message
 observer still receives its session's authorized publications; requesting full
-roster message bodies still retains those messages. Failed tool receipts and
-committed notices that a run failed before replying keep their normal audience
+roster message bodies still retains those messages. Failed tool receipts, partial
+collection failures (even when the call succeeds), and committed notices that a run failed before replying keep their normal audience
 even outside the watch set. Message-body preferences still apply. If only a
 visible ancestor is watched, turn activity on an authorized child sends a
 keyless refresh rather than the child's row or transcript. Sharing and deletion
