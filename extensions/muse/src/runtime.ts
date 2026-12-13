@@ -176,11 +176,16 @@ export class MusePool {
       })();
       entry = { credentialIdentity, pending, startup };
       this.entries.set(key, entry);
-      void pending.catch(() => {
-        if (this.entries.get(key) === entry) {
-          this.entries.delete(key);
-        }
-      });
+      // Keep closing hosts tracked until exit so disposal can still join them.
+      // An older host must never evict the replacement for its pool key.
+      void pending
+        .then((runtime) => runtime.host.exited)
+        .catch(() => {})
+        .finally(() => {
+          if (this.entries.get(key) === entry) {
+            this.entries.delete(key);
+          }
+        });
     }
     const abort = () => entry.startup.abort(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
@@ -212,9 +217,6 @@ export class MusePool {
         runtime.users--;
         if (runtime.users === 0 && !runtime.closing) {
           runtime.timer = setTimeout(() => {
-            if (this.entries.get(key) === entry) {
-              this.entries.delete(key);
-            }
             void runtime.close();
           }, 300_000);
           runtime.timer.unref();
