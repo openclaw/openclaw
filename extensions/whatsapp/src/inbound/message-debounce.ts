@@ -1,5 +1,9 @@
-import { createInboundDebouncer } from "openclaw/plugin-sdk/channel-inbound-debounce";
+import {
+  createInboundDebouncer,
+  type InboundDebounceCreateParams,
+} from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
@@ -19,12 +23,25 @@ type BufferedMessage = WhatsAppQueuedInboundMessage & {
   replayId?: string;
 };
 
-function replayMembers(entries: readonly BufferedMessage[]) {
+function orderDeliveries(entries: BufferedMessage[]) {
   const ownerId = entries[0]?.replayId;
-  return ownerId
+  const ids = ownerId
     ? entries.find((entry) => entry.turnAdoptionLifecycle?.groupHistory?.ingressId === ownerId)
         ?.turnAdoptionLifecycle?.groupHistory?.restoredIngressIds
     : undefined;
+  const order = ids ? new Map(ids.map((id, index) => [id, index])) : undefined;
+  const position = (entry: BufferedMessage) =>
+    order?.get(entry.turnAdoptionLifecycle?.groupHistory?.ingressId ?? "") ?? 0;
+  return entries.toSorted((a, b) => {
+    if (order) {
+      return position(a) - position(b);
+    }
+    return (a.event.timestamp ?? 0) - (b.event.timestamp ?? 0) || byReceipt(a, b);
+  });
+}
+
+function byReceipt(a: BufferedMessage, b: BufferedMessage) {
+  return (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0);
 }
 
 export function createWhatsAppInboundMessageDebouncer(options: {
@@ -37,7 +54,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
 }) {
   const pendingKeys = new Map<
     string,
-    { count: number; senderKey: string; replayId?: string; expected?: number }
+    { count: number; senderKey: string; expected?: Set<string> }
   >();
   const activeFlushes = new Set<Promise<void>>();
   const workWaiters = new Set<() => void>();
@@ -65,35 +82,74 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
     msg.event.isEdit === true || (options.shouldDebounce?.(msg) ?? true);
 
-  const applyBufferedEdits = async (entries: WhatsAppQueuedInboundMessage[]) => {
-    const messages: WhatsAppQueuedInboundMessage[] = [];
-    for (const entry of entries) {
-      if (!entry.event.isEdit) {
-        messages.push(entry);
-        continue;
+  const splitTurns = (entries: BufferedMessage[]) => {
+    if (entries.length === 1) {
+      return [entries];
+    }
+    const groups = entries[0]?.replayId
+      ? Map.groupBy(entries.toSorted(byReceipt), (entry) => entry.replayId).values()
+      : [entries];
+    const turns: BufferedMessage[][] = [];
+    for (const group of groups) {
+      const turn: BufferedMessage[] = [];
+      for (const entry of orderDeliveries(group)) {
+        if (entry.event.isEdit) {
+          const original = turn.find((msg) => matchesBufferedEdit(msg, entry));
+          if (!original || entry.admission.ingress.admission !== "dispatch") {
+            turns.push([entry]);
+            continue;
+          }
+          original.payload = entry.payload;
+          original.quote = entry.quote;
+          original.group = {
+            ...original.group,
+            mentions: entry.group?.mentions,
+            mentionText: isHistoryOnlyEdit(entry)
+              ? ""
+              : (entry.payload.commandBody ?? entry.payload.body),
+          };
+        }
+        turn.push(entry);
       }
-      const id = entry.event.id;
-      const original = messages.find((msg) => matchesBufferedEdit(msg, entry));
-      if (original && id && entry.admission.ingress.admission === "dispatch") {
-        original.payload = entry.payload;
-        original.quote = entry.quote;
-        original.group = {
-          ...original.group,
-          mentions: entry.group?.mentions,
-          mentionText: isHistoryOnlyEdit(entry)
-            ? ""
-            : (entry.payload.commandBody ?? entry.payload.body),
-        };
-        cacheInboundMessageEdit(entry.admission.accountId, entry.platform.chatJid, id, {
-          body: entry.payload.body,
-          participant: entry.platform.senderJid,
-        });
-      } else {
-        await options.onMessage(entry);
+      if (turn.length) {
+        turns.push(turn);
       }
     }
-    return messages;
+    return turns;
   };
+
+  type Flush = InboundDebounceCreateParams<BufferedMessage>["onFlush"];
+  const flushTurns =
+    (flushTurn: Flush): Flush =>
+    (entries, createFlush) => {
+      for (const entry of entries) {
+        if (!entry.debounceKey || entry.debounceKeyTracked !== true) {
+          continue;
+        }
+        const pending = pendingKeys.get(entry.debounceKey);
+        if (pending && pending.count > 1) {
+          pending.count -= 1;
+        } else {
+          pendingKeys.delete(entry.debounceKey);
+        }
+      }
+      let admission = Promise.resolve();
+      const completions = splitTurns(entries).map((turn) => {
+        const flush = admission.then(() => flushTurn(turn, createFlush));
+        admission = flush.then((result) => result.admission);
+        return flush.then((result) => result.completion).catch(options.onError);
+      });
+      const completion = Promise.all(completions).then(() => {});
+      activeFlushes.add(completion);
+      options.onPendingWorkChanged();
+      notifyWork();
+      const cleanup = () => {
+        activeFlushes.delete(completion);
+        options.onPendingWorkChanged();
+      };
+      void completion.then(cleanup, cleanup);
+      return { admission, completion };
+    };
 
   const debouncer = createInboundDebouncer<BufferedMessage>({
     debounceMs: options.resolveDebounceMs(),
@@ -110,36 +166,14 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       entry.replayId ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs : undefined,
     shouldHoldFlush: async (entries) => {
       const last = entries.at(-1);
-      if (!last?.replayId) {
+      if (!last?.replayId || !last.debounceKey) {
         return false;
       }
-      const ids = replayMembers(entries) ?? [last.replayId];
+      const expected = pendingKeys.get(last.debounceKey)?.expected;
       const backlog = await last.turnAdoptionLifecycle?.readLaneBacklog?.();
-      return backlog?.some((row) => ids.includes(row.id)) ?? false;
+      return backlog?.some((row) => expected?.has(row.id)) ?? false;
     },
-    onFlush: (entries, createFlush) => {
-      const ids = replayMembers(entries);
-      const order = ids ? new Map(ids.map((id, index) => [id, index])) : undefined;
-      const position = (entry: BufferedMessage) =>
-        order?.get(entry.turnAdoptionLifecycle?.groupHistory?.ingressId ?? "") ?? 0;
-      const deliveries = entries.toSorted((a, b) => {
-        if (order) {
-          return position(a) - position(b);
-        }
-        const timestampDiff = (a.event.timestamp ?? 0) - (b.event.timestamp ?? 0);
-        return timestampDiff !== 0 ? timestampDiff : (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0);
-      });
-      for (const entry of entries) {
-        if (!entry.debounceKey || entry.debounceKeyTracked !== true) {
-          continue;
-        }
-        const pending = pendingKeys.get(entry.debounceKey);
-        if (pending && pending.count > 1) {
-          pending.count -= 1;
-        } else {
-          pendingKeys.delete(entry.debounceKey);
-        }
-      }
+    onFlush: flushTurns((deliveries, createFlush) => {
       const { lifecycle, settle, abandon, cancel } = fanInChannelIngressLifecycles(
         deliveries.map((entry) => entry.turnAdoptionLifecycle),
       );
@@ -148,7 +182,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       );
       const history = histories.at(-1);
       const ingressIds = histories.map((member) => member.ingressId);
-      const flush = createFlush({
+      return createFlush({
         lifecycle,
         dispatch: async (admissionLifecycle) => {
           try {
@@ -157,13 +191,24 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               return;
             }
             const orderedEntries =
-              deliveries.length > 1 && deliveries.some((entry) => entry.event.isEdit)
-                ? await applyBufferedEdits(deliveries)
-                : deliveries;
-            const last = orderedEntries.at(-1);
-            if (!last) {
-              return;
-            }
+              deliveries.length === 1
+                ? deliveries
+                : deliveries.filter((entry) => {
+                    if (!entry.event.isEdit || !entry.event.id) {
+                      return true;
+                    }
+                    cacheInboundMessageEdit(
+                      entry.admission.accountId,
+                      entry.platform.chatJid,
+                      entry.event.id,
+                      {
+                        body: entry.payload.body,
+                        participant: entry.platform.senderJid,
+                      },
+                    );
+                    return false;
+                  });
+            const last = orderedEntries.at(-1)!;
             const turnLifecycle: WhatsAppIngressLifecycle | undefined = admissionLifecycle
               ? {
                   ...admissionLifecycle,
@@ -262,16 +307,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           }
         },
       });
-      activeFlushes.add(flush.completion);
-      options.onPendingWorkChanged();
-      notifyWork();
-      const cleanup = () => {
-        activeFlushes.delete(flush.completion);
-        options.onPendingWorkChanged();
-      };
-      void flush.completion.then(cleanup, cleanup);
-      return flush;
-    },
+    }),
     onError: options.onError,
   });
 
@@ -297,28 +333,48 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           admission.sender.id)
         : admission.conversation.id;
     let pending = pendingKeys.get(key);
-    const batchSender =
-      pending && message.event.isEdit && pending.replayId === replayId
-        ? pending.senderKey
-        : senderKey;
-    if (pending && (pending.senderKey !== batchSender || pending.replayId !== replayId)) {
+    if (
+      pending &&
+      (Boolean(pending.expected) !== Boolean(replayId) ||
+        (!replayId && !message.event.isEdit && pending.senderKey !== senderKey))
+    ) {
       await debouncer.flushKey(key);
       pending = pendingKeys.get(key);
     }
     if (message.debounceMs > 0 && debouncer.shouldBuffer(message)) {
       message.debounceKeyTracked = true;
-      pendingKeys.set(key, {
-        count: (pending?.count ?? 0) + 1,
-        senderKey: batchSender,
-        replayId,
-        expected: replayId === history?.ingressId ? ids?.length : pending?.expected,
-      });
+      const batch = pending ?? { count: 0, senderKey };
+      batch.count++;
+      if (ids && history && replayId) {
+        if (!batch.expected) {
+          batch.expected = new Set<string>();
+          const backlog = message.receiveOrder
+            ? await input.turnAdoptionLifecycle?.readLaneBacklog?.()
+            : undefined;
+          for (const row of backlog ?? []) {
+            if (
+              isRecord(row.metadata) &&
+              Array.isArray(row.metadata.groupHistoryIngressIds) &&
+              isRecord(row.payload) &&
+              typeof row.payload.receiveOrder === "number" &&
+              row.payload.receiveOrder < (message.receiveOrder ?? 0)
+            ) {
+              batch.expected.add(row.id);
+            }
+          }
+        }
+        batch.expected.add(history.ingressId);
+        for (const id of ids) {
+          batch.expected.add(id);
+        }
+      }
+      pendingKeys.set(key, batch);
       options.onPendingWorkChanged();
       notifyWork();
     }
     await debouncer.enqueue(message);
     const batch = pendingKeys.get(key);
-    if (replayId && batch && batch.count === batch.expected) {
+    if (replayId && batch && batch.count === batch.expected?.size) {
       await debouncer.flushKey(key);
     }
   };
