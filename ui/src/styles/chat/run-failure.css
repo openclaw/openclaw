@@ -52,6 +52,11 @@
 
 .chat-run-failure__title {
   overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.chat-run-failure--card .chat-run-failure__title {
+  text-wrap: balance;
 }
 
 .chat-run-failure__repeat {
@@ -61,6 +66,7 @@
 .chat-run-failure__description {
   margin: 7px 0 0;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .chat-run-failure__actions {
@@ -69,4 +75,32 @@
   justify-content: flex-end;
   gap: 7px;
   margin-block-start: var(--space-4);
+}
+
+.chat-run-failure__action {
+  font-size: var(--control-ui-text-sm);
+}
+
+@container chat-transcript (max-width: 560px) {
+  .chat-run-failure__action {
+    white-space: normal;
+    text-align: center;
+  }
+
+  .chat-run-failure__action:not(:only-child) {
+    flex: 1 1 auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .chat-run-failure__action {
+    min-height: 44px;
+    padding-inline: var(--space-4);
+  }
+
+  @container chat-transcript (max-width: 560px) {
+    .chat-run-failure__action {
+      flex: 1 1 auto;
+    }
+  }
 }
