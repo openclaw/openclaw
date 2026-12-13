@@ -56,14 +56,20 @@ async function mediaFixture(kind: WorkerSessionWorkspace["kind"], workspaceOnly 
     },
   );
   const input = turn("media-policy");
-  const prepare = (media: MediaFact[], history: AgentMessage[] = [], modelHasVision = true) =>
+  const prepare = (
+    media: MediaFact[],
+    history: AgentMessage[] = [],
+    modelHasVision = true,
+    prompt = input.prompt,
+  ) =>
     prepareWorkerTurnMedia({
       turn: {
         ...input,
+        prompt,
         media,
         modelHasVision,
         config:
-          kind === "device-folder"
+          kind === "device-folder" && workspaceOnly
             ? input.config
             : {
                 tools: { fs: { workspaceOnly } },
@@ -182,6 +188,19 @@ it("sends device-folder images inline and refuses attachments that would need a 
     expect.objectContaining({ type: "image" }),
   ]);
   expect(stageAttachments).not.toHaveBeenCalled();
+});
+
+it("leaves image paths in a device-folder prompt to the device", async () => {
+  const f = await mediaFixture("device-folder", false);
+  const source = path.join(f.gatewayWorkspace, "gateway-only.png");
+  await fs.writeFile(source, createSolidPngBuffer(2, 2, { r: 255, g: 255, b: 0 }));
+  const prompt = `Describe ${source}`;
+
+  const prepared = await f.prepare([], [], true, prompt);
+
+  expect(prepared.images).toEqual([]);
+  expect(prepared.prompt).toBe(prompt);
+  expect(f.stageAttachments).not.toHaveBeenCalled();
 });
 
 async function decodeFixture() {

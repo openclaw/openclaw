@@ -125,7 +125,7 @@ export async function prepareWorkerTurnMedia(params: {
   };
   const currentImages = await detectAndLoadPromptImages({
     ...mediaOptions,
-    prompt: turn.prompt,
+    prompt: deviceFolder ? "" : turn.prompt,
     existingImages: turn.images,
     imageOrder: turn.imageOrder,
     media,
