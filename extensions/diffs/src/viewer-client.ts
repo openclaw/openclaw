@@ -230,6 +230,7 @@ function createRenderOptions(payload: DiffViewerPayload): FileDiffOptions<undefi
     diffIndicators: payload.options.diffIndicators,
     expandUnchanged: payload.options.expandUnchanged,
     overflow: viewerState.wrapEnabled ? "wrap" : "scroll",
+    tokenizeMaxLineLength: payload.options.tokenizeMaxLineLength,
     disableLineNumbers: payload.options.disableLineNumbers,
     disableBackground: !viewerState.backgroundEnabled,
     unsafeCSS: payload.options.unsafeCSS,

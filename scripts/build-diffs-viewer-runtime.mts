@@ -7,8 +7,6 @@ import { writeGeneratedTextAsset } from "./lib/generated-text-asset.mts";
 
 const modulePath = fileURLToPath(import.meta.url);
 const repoRoot = path.resolve(path.dirname(modulePath), "..");
-const pierreDiffsEmptySideEffectNamespace = "openclaw-diffs-empty-side-effect";
-const pierreDiffsEmptySideEffectPath = "pierre-diffs-parse-decorations-side-effect";
 
 const targets = {
   curated: {
@@ -23,39 +21,6 @@ const targets = {
     languagePackAvailable: true,
   },
 };
-
-export function createPierreDiffsSideEffectImportPlugin(): {
-  name: string;
-  setup(buildContext: unknown): void;
-};
-export function createPierreDiffsSideEffectImportPlugin() {
-  return {
-    name: "openclaw-diffs-pierre-side-effect-imports",
-    setup(buildContext) {
-      buildContext.onResolve({ filter: /^diff$/ }, (args) => {
-        const importer = args.importer.replaceAll("\\", "/");
-        if (!importer.endsWith("/@pierre/diffs/dist/utils/parseDiffDecorations.js")) {
-          return undefined;
-        }
-        return {
-          path: pierreDiffsEmptySideEffectPath,
-          namespace: pierreDiffsEmptySideEffectNamespace,
-          sideEffects: true,
-        };
-      });
-      buildContext.onLoad(
-        {
-          filter: /^pierre-diffs-parse-decorations-side-effect$/,
-          namespace: pierreDiffsEmptySideEffectNamespace,
-        },
-        () => ({
-          contents: "export {};\n",
-          loader: "js",
-        }),
-      );
-    },
-  } satisfies Plugin;
-}
 
 async function buildDiffsViewerRuntime(targetName: string | undefined) {
   const target = Object.entries(targets).find(([name]) => name === targetName)?.[1];
@@ -81,21 +46,18 @@ async function buildDiffsViewerRuntime(targetName: string | undefined) {
     legalComments: "none",
     outfile: outputPath,
     write: false,
-    plugins: [
-      createPierreDiffsSideEffectImportPlugin(),
-      ...(shikiAlias
-        ? [
-            {
-              name: "openclaw-diffs-curated-shiki",
-              setup(buildContext) {
-                buildContext.onResolve({ filter: /^shiki$/ }, () => ({
-                  path: path.join(repoRoot, shikiAlias),
-                }));
-              },
-            } satisfies Plugin,
-          ]
-        : []),
-    ],
+    plugins: shikiAlias
+      ? [
+          {
+            name: "openclaw-diffs-curated-shiki",
+            setup(buildContext) {
+              buildContext.onResolve({ filter: /^shiki(?:\/langs)?$/ }, () => ({
+                path: path.join(repoRoot, shikiAlias),
+              }));
+            },
+          } satisfies Plugin,
+        ]
+      : [],
   });
 
   const outputFile = result.outputFiles?.[0];

@@ -1,4 +1,5 @@
 // Diffs tests cover render target plugin behavior.
+import { parseHTML } from "linkedom";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { preloadDiffHTMLMock } = vi.hoisted(() => ({
@@ -46,6 +47,53 @@ describe("renderDiffDocument render targets", () => {
     expect(rendered.html).toContain("mock diff");
     expect(rendered.imageHtml).toBeUndefined();
     expect(preloadDiffHTMLMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { pack: true, lang: undefined, loader: "../../../diffs-language-pack/assets/viewer.js" },
+    { pack: false, lang: undefined, loader: "../../assets/viewer.js" },
+    { pack: true, lang: "text", loader: "../../assets/viewer.js" },
+  ])(
+    "selects the viewer for Main.hs with pack=$pack and lang=$lang",
+    async ({ pack, lang, loader }) => {
+      const { html } = await renderDiffDocument(
+        { kind: "before_after", path: "Main.hs", lang, before: "x = 1\n", after: "x = 2\n" },
+        { ...createRenderOptions(), languagePackAvailable: pack },
+        "viewer",
+      );
+
+      expect(html).toContain(`src="${loader}"`);
+    },
+  );
+
+  it("loads both filename grammars for a rename without forcing either onto both sides", async () => {
+    const { html } = await renderDiffDocument(
+      {
+        kind: "patch",
+        patch: [
+          "diff --git a/Main.hs b/Main.cpp",
+          "similarity index 50%",
+          "rename from Main.hs",
+          "rename to Main.cpp",
+          "--- a/Main.hs",
+          "+++ b/Main.cpp",
+          "@@ -1 +1 @@",
+          "-square width = width * width",
+          "+int square(int width) { return width * width; }",
+        ].join("\n"),
+      },
+      { ...createRenderOptions(), languagePackAvailable: true },
+      "viewer",
+    );
+
+    expect.assert(html);
+    const { document } = parseHTML(html);
+    const payload = document.querySelector("[data-openclaw-diff-payload]")?.textContent;
+    expect.assert(payload);
+    const { langs, fileDiff } = JSON.parse(payload);
+    expect(new Set(langs)).toEqual(new Set(["haskell", "cpp"]));
+    expect(fileDiff.lang).toBeUndefined();
+    expect(html).toContain('src="../../../diffs-language-pack/assets/viewer.js"');
   });
 
   it("renders both variants for before/after both mode", async () => {
