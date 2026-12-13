@@ -1699,6 +1699,29 @@ describe("runPreparedReply media-only handling", () => {
       previousRun.complete();
     }
   });
+  it.each([false, true])("records the Telegram reply preview (partial: %s)", async (partial) => {
+    const original = "Clicks from search dropped to 5%";
+    const selected = "dropped to 5%";
+    await runPrepared(
+      turn("Why did that change?", {
+        ...createProviderSurface("telegram"),
+        MessageSid: "102",
+        ReplyToId: "101",
+        ReplyToSender: "Morgan",
+        ReplyToBody: original,
+        ...(partial ? { ReplyToIsQuote: true, ReplyToQuoteText: selected } : {}),
+      }),
+    );
+    const record = requireRunReplyAgentCall(-1).followupRun.userTurnTranscriptRecorder?.message;
+    expect(record?.["__openclaw"]?.transport).toMatchObject({ replyToId: "101" });
+    expect(record?.["__openclaw"]?.replyToId).toBeUndefined();
+    expect(record?.["__openclaw"]?.replyToPreview).toEqual({
+      text: partial ? selected : original,
+      senderLabel: "Morgan",
+      ...(partial ? { isQuote: true } : {}),
+    });
+  });
+
   it("runs bare mention replies when the reply target is the current-turn context", async () => {
     mockInboundUserContext(
       jsonContext("Reply target of current user message:", {

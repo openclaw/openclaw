@@ -108,7 +108,6 @@ async function prepareExternalization(
         archive_blob: embedded?.found ? (embedded.value ?? null) : archive.archive_blob,
       },
     });
-    // A window is indivisible. Check its remaining budget before validating each decoded file.
     const metadata = { ...file, generation: archive.generation };
     for (const record of decodeSessionColdRecords(bytes, metadata, admitEnvelope)) {
       void record;
@@ -168,7 +167,6 @@ export async function prepareSessionColdBatchInWorker(
     if (remaining <= 0) {
       break;
     }
-    // Only a first window with the full pass budget may exceed it atomically.
     const budget =
       result.envelopeBytes === 0 && maxBytes === MAX_COLD_ARCHIVE_BYTES ? Infinity : remaining;
     try {
@@ -203,7 +201,6 @@ export async function prepareSessionColdBatchInWorker(
           candidate.kind === "archive" ? candidate.plan.sessionId : candidate.archive.session_id,
         lowerBoundBytes: MAX_COLD_ARCHIVE_BYTES + 1,
       });
-      // One event group cannot fit a file. Later windows can still archive.
       continue;
     }
   }
@@ -230,7 +227,6 @@ export async function prepareSessionColdBatchInWorker(
   return result;
 }
 
-/** Only inspect payload sizes for windows reached within this pass's byte budget. */
 function readLargestSessionColdEvent(plan: SessionColdPlan): number {
   const opened = withOpenClawAgentDatabaseReadOnly((database) => {
     const db = getNodeSqliteKysely<DB>(database.db);
@@ -253,7 +249,6 @@ function readLargestSessionColdEvent(plan: SessionColdPlan): number {
         .where("session_id", "=", plan.sessionId),
     );
     const stored = sizes?.stored ?? 0;
-    // UTF-16 stores leave event_utf8_bytes null; half the stored bytes bounds UTF-8 below.
     const utf16Storage =
       stored > 0 &&
       !isPostgresSqlConnection(database.db) &&
@@ -431,7 +426,6 @@ function prepareSessionColdArchiveInWorker(
                     .where((eb) =>
                       eb.or([
                         eb("message_id", "in", inRange),
-                        // Legacy FTS rows without an identity still belong to this window.
                         ...(lastSeq === plan.snapshot.lastSeq
                           ? [eb("message_id", "is", null), eb("message_id", "not in", identities)]
                           : []),
@@ -466,12 +460,10 @@ function prepareSessionColdArchiveInWorker(
             };
             archiveBytes += bytes.length;
             if (archiveBytes <= MAX_COLD_ARCHIVE_BYTES) {
-              // A short zstd result can be a view into a much larger pooled buffer.
               encodedChunks.push(
                 bytes.byteLength === bytes.buffer.byteLength ? bytes : copyOwnedBuffer(bytes),
               );
             } else {
-              // A large window can exceed the pass budget. Publish its prefix and stream the rest in order.
               publishBufferedChunks();
               publishChunk(chunk, bytes);
             }
@@ -480,7 +472,6 @@ function prepareSessionColdArchiveInWorker(
           };
           let sequences: number[] = [];
           let estimatedBytes = 0;
-          // Leave room for escaped JSON and restore projections; exact envelope size decides splitting.
           for (const row of iterateSqliteQuerySync(
             database.db,
             db

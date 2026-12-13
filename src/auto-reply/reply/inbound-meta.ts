@@ -487,17 +487,25 @@ export function buildInboundUserContext(
     appendJsonContext("Thread starter:", { body: threadStarterBody });
   }
 
-  const rawReplyToBody = sanitizePromptBody(ctx.ReplyToBody);
+  const partialQuote = ctx.ReplyToIsQuote === true;
+  const rawReplyToBody = sanitizePromptBody(
+    partialQuote ? (ctx.ReplyToQuoteText ?? ctx.ReplyToBody) : ctx.ReplyToBody,
+  );
   const replyToBody = rawReplyToBody ? truncateBodyHeadTail(rawReplyToBody) : rawReplyToBody;
   const replyToSender = normalizePromptMetadataString(ctx.ReplyToSender);
   const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
-  if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
+  const includeReplyContext = !chatWindowCoversReplyContext && !currentMessageContext;
+  if (includeReplyContext && replyChainPayload.length > 0) {
     appendJsonContext("Reply chain of current user message (nearest first):", replyChainPayload);
-  } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext && !currentMessageContext) {
+  }
+  if (
+    hasReplyTargetMetadata &&
+    (partialQuote || (includeReplyContext && replyChainPayload.length === 0))
+  ) {
     appendJsonContext("Reply target of current user message:", {
       message_id: replyToId,
       sender_label: replyToSender,
-      is_quote: ctx.ReplyToIsQuote === true ? true : undefined,
+      is_quote: partialQuote || undefined,
       body: replyToBody || undefined,
     });
   }

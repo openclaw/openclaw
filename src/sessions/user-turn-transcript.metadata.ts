@@ -52,6 +52,21 @@ export function readSuggestedBy(value: unknown): UserTurnInput["suggestedBy"] {
   return id ? { id, ...(name ? { name } : {}) } : undefined;
 }
 
+function readReplyToPreview(value: unknown): UserTurnInput["replyToPreview"] {
+  const preview = asOptionalRecord(value);
+  const text = preview?.text;
+  if (typeof text !== "string" || !text.trim()) {
+    return undefined;
+  }
+  const isQuote = preview?.isQuote === true;
+  const sender = normalizeOptionalString(preview?.senderLabel);
+  return {
+    text: truncateUtf16Safe(isQuote ? text : text.trim(), REPLY_PREVIEW_TEXT_MAX_CHARS),
+    ...(isQuote ? { isQuote: true } : {}),
+    ...(sender ? { senderLabel: truncateUtf16Safe(sender, REPLY_PREVIEW_SENDER_MAX_CHARS) } : {}),
+  };
+}
+
 export function buildPersistedUserTurnMetadata(
   input: UserTurnInput,
   normalizedMedia: readonly unknown[],
@@ -66,8 +81,7 @@ export function buildPersistedUserTurnMetadata(
     ? readTranscriptSenderIdentity(input.sender?.identity)
     : undefined;
   const replyToId = normalizeOptionalString(input.replyToId);
-  const replyPreviewText = normalizeOptionalString(input.replyToPreview?.text);
-  const replyPreviewSender = normalizeOptionalString(input.replyToPreview?.senderLabel);
+  const replyToPreview = readReplyToPreview(input.replyToPreview);
   const requesterOrigin = input.requesterOrigin
     ? captureRequesterOrigin({ requesterOrigin: input.requesterOrigin })
     : undefined;
@@ -95,21 +109,7 @@ export function buildPersistedUserTurnMetadata(
       : {}),
     ...(input.humanAddressed ? { humanAddressed: true } : {}),
     ...(replyToId ? { replyToId } : {}),
-    ...(replyPreviewText
-      ? {
-          replyToPreview: {
-            text: truncateUtf16Safe(replyPreviewText, REPLY_PREVIEW_TEXT_MAX_CHARS),
-            ...(replyPreviewSender
-              ? {
-                  senderLabel: truncateUtf16Safe(
-                    replyPreviewSender,
-                    REPLY_PREVIEW_SENDER_MAX_CHARS,
-                  ),
-                }
-              : {}),
-          },
-        }
-      : {}),
+    ...(replyToPreview ? { replyToPreview } : {}),
     ...(input.transport ? { transport: structuredClone(input.transport) } : {}),
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
     ...(input.mediaImageLayout
@@ -266,15 +266,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   const intent = structuredClone(originalMeta?.intent);
   const senderIsOwner = originalMeta?.senderIsOwner;
   const replyToId = normalizeOptionalString(originalMeta?.replyToId);
-  const originalReplyPreview = asOptionalRecord(originalMeta?.replyToPreview);
-  const replyPreviewText = normalizeOptionalString(originalReplyPreview?.text);
-  const replyPreviewSender = normalizeOptionalString(originalReplyPreview?.senderLabel);
-  const replyToPreview = replyPreviewText
-    ? {
-        text: replyPreviewText,
-        ...(replyPreviewSender ? { senderLabel: replyPreviewSender } : {}),
-      }
-    : undefined;
+  const replyToPreview = readReplyToPreview(originalMeta?.replyToPreview);
   const originalTransport = originalMeta?.transport;
   const steerTargetRunId = normalizePersistedSteerTargetRunId(originalMeta?.steerTargetRunId);
   const humanAddressed = originalMeta?.humanAddressed === true;

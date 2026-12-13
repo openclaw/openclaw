@@ -74,7 +74,7 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   timestamp?: number;
   idempotencyKey?: string;
   replyToId?: string;
-  replyToPreview?: { text: string; senderLabel?: string | null } | null;
+  replyToPreview?: { text: string; senderLabel?: string | null; isQuote?: true } | null;
   senderIsOwner?: boolean;
   requesterOrigin?: RequesterOrigin;
   provenance?: InputProvenance;

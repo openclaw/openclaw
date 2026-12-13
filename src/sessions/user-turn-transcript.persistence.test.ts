@@ -717,7 +717,7 @@ describe("persistUserTurnTranscript", () => {
     };
     const metadata = {
       replyToId: "transcript-reply-1",
-      replyToPreview: { text: "Original reply", senderLabel: "Molty" },
+      replyToPreview: { text: " dropped to 5%\n", senderLabel: "Morgan", isQuote: true },
       transport: {
         channel: "reef",
         conversationRef: "conv_0123456789abcdef0123456789abcdef",

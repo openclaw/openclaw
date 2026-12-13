@@ -322,6 +322,23 @@ describe("message-normalizer", () => {
     expect(result.content).toStrictEqual(content);
   });
 
+  it.each([undefined, "101"])(
+    "keeps the selected text apart from a Telegram reply ID (%s)",
+    (replyToId) => {
+      const replyToPreview = { text: " dropped to 5%\n", senderLabel: "Morgan", isQuote: true };
+      const result = user({
+        content: "Why did that change?",
+        __openclaw: {
+          replyToId,
+          replyToPreview,
+          transport: { channel: "telegram", replyToId: "101" },
+        },
+      });
+      expect(result.replyPreview).toEqual(replyToPreview);
+      expect(result.replyTarget).toBeUndefined();
+    },
+  );
+
   it("prefers trimmed transcript reply metadata over delivery facts", () => {
     const result = assistant([{ type: "image", url: "/media/image.png" }], {
       openclawDelivery: { replyToId: "delivery-target", replyToCurrent: true },

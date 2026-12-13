@@ -47,6 +47,7 @@ import type { HistoryEntry } from "./history.types.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import type { ReplyDispatcher } from "./reply-dispatcher.types.js";
+import { telegramPartialQuote } from "./telegram-quote.test-support.js";
 import { buildTestCtx } from "./test-ctx.js";
 import {
   createAcpSessionMeta,
@@ -951,6 +952,18 @@ describe("tryDispatchAcpReplyCore", () => {
         persistedMessages: [{ role: "user" }, expectedAssistant],
         terminalOutcome: { reason: "completed", status: "ok" },
       });
+    });
+  });
+
+  it("delivers a Telegram selection to ACP without prefixing the retained user text", async () => {
+    const body = "Why did that change?";
+    mockVisibleTextTurn("I will check.");
+    await runDispatch({ bodyForAgent: body, ctxOverrides: telegramPartialQuote });
+    expect(runTurnCall().text).toContain('[Quoted excerpt from "Morgan" (#101): "dropped to 5%"]');
+    expect(runTurnCall().text).toContain(body);
+    expectTranscript({
+      promptText: body,
+      replyToPreview: { text: "dropped to 5%", senderLabel: "Morgan", isQuote: true },
     });
   });
 

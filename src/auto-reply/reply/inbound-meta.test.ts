@@ -17,6 +17,7 @@ import {
   refreshActiveGoalContext,
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
+import { telegramPartialQuote } from "./telegram-quote.test-support.js";
 
 const EMPTY_CFG = {} as OpenClawConfig;
 
@@ -325,6 +326,34 @@ describe("buildInboundUserContext", () => {
     expect(buildInboundUserContext({} as TemplateContext).text).not.toContain(
       "Reply target of current user message",
     );
+  });
+
+  it("keeps the Telegram selection in the native prompt and its separate carrier", async () => {
+    const body = "Why did that change?";
+    const ctx = finalizeInboundContext({ ...telegramPartialQuote, Body: body });
+    const prepared = await prepareReplyRunContext(
+      baseParams({ ctx, sessionCtx: ctx, isNewSession: false }),
+    );
+    if (prepared.kind !== "ready") {
+      throw new Error("Expected prepared reply context");
+    }
+    const envelope = prepared.buildPromptBodies({ prefixedBody: prepared.prefixedBodyBase });
+    const context = envelope.currentInboundContext;
+    const prompt = buildCurrentInboundPrompt({ context, prompt: envelope.prefixedCommandBody });
+    expect(parseReplyPayload(prompt)).toMatchObject({
+      message_id: "101",
+      sender_label: "Morgan",
+      is_quote: true,
+      body: "dropped to 5%",
+    });
+    for (const projection of [
+      prompt,
+      context?.fragments?.find((f) => f.kind === "conversation-data")?.text,
+    ]) {
+      expect(projection).toContain('[Quoted excerpt from "Morgan" (#101): "dropped to 5%"]');
+      expect(projection).toContain(body);
+    }
+    expect(envelope.transcriptCommandBody).toBe(body);
   });
 
   it("keeps Telegram current-message quote even when context already includes the target", () => {

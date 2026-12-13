@@ -77,6 +77,38 @@ const replyButton = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
 
 suite.define(() => {
+  it("shows a Telegram quote without treating the transport ID as a transcript link", async () => {
+    const messages = sequence([
+      message("original", "assistant", "Clicks from search dropped to 5%"),
+      message("follow-up", "user", "Why did that change?", {
+        transport: { channel: "telegram", messageId: "102", replyToId: "101" },
+        replyToPreview: { senderLabel: "Morgan", text: "dropped to 5%", isQuote: true },
+      }),
+    ]);
+    await suite.withPage(
+      { viewport: { width: 1100, height: 750 }, locale: "en-US" },
+      async ({ page }) => {
+        await preparePage(page, sessionKey, messages, "light");
+        const thread = page.locator(".chat-thread").first();
+        const bubble = thread.locator('[data-entry-id="follow-up"]');
+        await bubble.waitFor();
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await thread.screenshot({
+            path: path.join(suite.artifactDir, "telegram-quote.png"),
+            animations: "disabled",
+          });
+        }
+        const row = bubble.locator(".chat-reply-attribution");
+        expect(await row.locator(".chat-reply-attribution__excerpt").allTextContents()).toEqual([
+          "dropped to 5%",
+        ]);
+        expect(await row.textContent()).toContain("Morgan");
+        expect(await row.locator("button").count()).toBe(0);
+        expect(await row.isVisible()).toBe(true);
+      },
+    );
+  });
+
   it("reclaims avatar space only in the Home sidebar transcript", async () => {
     await suite.withPage(
       { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },

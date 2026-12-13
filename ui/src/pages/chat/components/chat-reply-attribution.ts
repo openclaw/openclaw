@@ -138,6 +138,10 @@ export function resolveMessageReplyLine(
   shared: boolean | undefined,
 ): ReplyLine {
   const target = message.replyTarget;
+  const snapshot = message.replyPreview;
+  if (message.role === "user" && snapshot?.text && (snapshot.isQuote || !target)) {
+    return { state: "named", name: snapshot.senderLabel ?? undefined, text: snapshot.text };
+  }
   // A bare reply_to_current names no origin outside its turn context.
   if (target?.kind !== "id") {
     return NO_REPLY_LINE;

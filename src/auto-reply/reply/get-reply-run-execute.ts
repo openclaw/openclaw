@@ -65,6 +65,7 @@ import {
   logReplyCronOwnerWithoutAuthority,
 } from "./get-reply-run.cron-requester.js";
 import { hasInboundAudio } from "./inbound-media.js";
+import { telegramReplyPreview } from "./inbound-meta.current-message.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
@@ -357,6 +358,7 @@ export async function executePreparedReplyRun(
           requesterOrigin,
           ...(inputIdempotencyKey ? { idempotencyKey: inputIdempotencyKey } : {}),
           provenance: inputProvenance ?? readDirectChannelInputProvenance(ctx),
+          replyToPreview: telegramReplyPreview(sessionCtx),
           ...(Object.keys(transport).length > 0 ? { transport } : {}),
           ...(userTurnMediaForPersistence.length > 0 ? { media: userTurnMediaForPersistence } : {}),
           ...(mediaImageLayout ? { mediaImageLayout } : {}),

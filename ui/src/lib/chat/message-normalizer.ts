@@ -611,11 +611,18 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const id = readStringField(m, "id");
   const openClawMeta = asOptionalRecord(m["__openclaw"]);
   const structuredReplyToId = readStringField(openClawMeta, "replyToId")?.trim() ?? "";
-  if (structuredReplyToId) {
+  const transport = asOptionalRecord(openClawMeta?.transport);
+  const isTelegramReplyId =
+    role === "user" &&
+    transport?.channel === "telegram" &&
+    transport.replyToId === structuredReplyToId;
+  if (structuredReplyToId && !isTelegramReplyId) {
     replyTarget = { kind: "id", id: structuredReplyToId };
   }
   const replyPreviewRecord = asOptionalRecord(openClawMeta?.replyToPreview);
-  const replyPreviewText = readStringField(replyPreviewRecord, "text")?.trim() ?? "";
+  const previewText = readStringField(replyPreviewRecord, "text") ?? "";
+  const isQuote = replyPreviewRecord?.isQuote === true;
+  const replyPreviewText = isQuote && previewText.trim() ? previewText : previewText.trim();
   const replyPreviewSender = readStringField(replyPreviewRecord, "senderLabel")?.trim() ?? "";
   const metaSender = resolveAgentOpeningSender(m) ?? resolveMessageSender(openClawMeta);
   const senderLabel = resolveMessageSenderLabel(m, metaSender);
@@ -642,6 +649,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
       ? {
           replyPreview: {
             text: replyPreviewText,
+            ...(isQuote ? { isQuote: true } : {}),
             ...(replyPreviewSender ? { senderLabel: replyPreviewSender } : {}),
           },
         }

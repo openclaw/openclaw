@@ -2,6 +2,7 @@
 // inside the inbound user-context prefix, and the self-contained carrier one that
 // get-reply-run-context.ts applies to the runtime-context conversation-data fragment.
 import type { TemplateContext } from "../templating.js";
+import { formatContextJson } from "./channel-prompt-context.js";
 import { normalizePromptMetadataString, sanitizeTranscriptText } from "./inbound-meta.text.js";
 
 function isTelegramInboundContext(ctx: TemplateContext): boolean {
@@ -10,13 +11,23 @@ function isTelegramInboundContext(ctx: TemplateContext): boolean {
   );
 }
 
-function formatCurrentMessageBlock(ctx: TemplateContext, stateBody: boolean): string | undefined {
+export function telegramReplyPreview(ctx: TemplateContext) {
   if (!isTelegramInboundContext(ctx)) {
     return undefined;
   }
-  const quote =
-    sanitizeTranscriptText(ctx.ReplyToQuoteText) ?? sanitizeTranscriptText(ctx.ReplyToBody, "body");
-  if (!quote) {
+  const text = ctx.ReplyToQuoteText ?? ctx.ReplyToBody;
+  return text?.trim()
+    ? {
+        text,
+        senderLabel: ctx.ReplyToSender,
+        ...(ctx.ReplyToIsQuote === true ? { isQuote: true as const } : {}),
+      }
+    : undefined;
+}
+
+function formatCurrentMessageBlock(ctx: TemplateContext, stateBody: boolean): string | undefined {
+  const preview = telegramReplyPreview(ctx);
+  if (!preview) {
     return undefined;
   }
   const messageId =
@@ -28,9 +39,21 @@ function formatCurrentMessageBlock(ctx: TemplateContext, stateBody: boolean): st
       sanitizeTranscriptText(ctx.Body, "body"))
     : undefined;
   const header = messageId ? `#${messageId}:${currentBody ? ` ${currentBody}` : ""}` : currentBody;
-  return ["Current message:", `[Replying to: ${JSON.stringify(quote)}]`, header]
-    .filter((line) => line !== undefined)
-    .join("\n");
+  let attribution: string;
+  if (preview.isQuote) {
+    const sender = sanitizeTranscriptText(preview.senderLabel);
+    const target = sanitizeTranscriptText(ctx.ReplyToId ?? ctx.ReplyToIdFull);
+    const from = sender ? ` from ${JSON.stringify(sender)}` : "";
+    const ref = target ? ` (#${target})` : "";
+    attribution = `[Quoted excerpt${from}${ref}: ${formatContextJson(preview.text.replaceAll("\u0000", ""))}]`;
+  } else {
+    const quote = sanitizeTranscriptText(preview.text, ctx.ReplyToQuoteText ? "field" : "body");
+    if (!quote) {
+      return undefined;
+    }
+    attribution = `[Replying to: ${JSON.stringify(quote)}]`;
+  }
+  return ["Current message:", attribution, header].filter((line) => line !== undefined).join("\n");
 }
 
 /**
