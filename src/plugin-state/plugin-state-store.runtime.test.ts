@@ -10,6 +10,7 @@ import { resolveStateDir } from "../config/paths.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as mutationAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import * as workerStore from "../infra/sqlite-worker-store.js";
 import type { OpenClawConfig, OpenClawPluginToolContext } from "../plugin-sdk/plugin-entry.js";
 import { preparePluginStateRead } from "../plugin-sdk/plugin-state-runtime.js";
 import {
@@ -482,8 +483,8 @@ describe("plugin-state-store.runtime", () => {
       let queued: Promise<unknown> | undefined;
       let later: Promise<unknown> | undefined;
       let replaced = false;
-      const admission = probe.admission(mutationAdmission, (request, grant, admit) => {
-        if (request.stage === "commit" && !replaced) {
+      const replace = (stage: string) => {
+        if (stage === "commit" && !replaced) {
           replaced = true;
           queued = old.write("queued", "denied");
           void queued.catch(() => {});
@@ -492,12 +493,33 @@ describe("plugin-state-store.runtime", () => {
           later = successor.write("key", "B");
           void later.catch(() => {});
         }
-        admit(request, grant);
-      });
+      };
+      const createAdmission = workerStore.createSqliteWorkerWriteAdmission;
+      const admission =
+        kind === "blob"
+          ? vi
+              .spyOn(workerStore, "createSqliteWorkerWriteAdmission")
+              .mockImplementation((assertCurrent, ...args) =>
+                createAdmission(
+                  (request) => {
+                    replace(request.stage);
+                    assertCurrent(request);
+                  },
+                  ...args,
+                ),
+              )
+          : probe.admission(mutationAdmission, (request, grant, admit) => {
+              replace(request.stage);
+              admit(request, grant);
+            });
       try {
         await expect(old.write("key", "A")).resolves.toBeUndefined();
         expect(replaced).toBe(true);
-        await expect(queued).rejects.toThrow(/runtime is no longer active/u);
+        await expect(queued).rejects.toMatchObject({
+          cause: expect.objectContaining({
+            message: expect.stringMatching(/runtime is no longer active/u),
+          }),
+        });
         await expect(old.write("stale", "denied")).rejects.toThrow(/runtime is no longer active/u);
         await later;
         expect(await successor!.read("key")).toBe("B");
