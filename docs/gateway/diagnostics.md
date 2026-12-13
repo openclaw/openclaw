@@ -225,7 +225,9 @@ delay warnings from the event-loop sampler; the Gateway does not install
 process-wide async hooks to time every promise continuation. During healthy idle
 windows, the native histogram is disabled: an unscoped stall that finishes before
 the next sampling deadline can go unreported. Explicit task scopes and overdue
-idle wakes remain observable. Process suspension
+idle wakes remain observable. An idle wake counts as overdue only when both the
+wall clock and the monotonic clock show it late, so a system clock stepped
+backwards is not reported as a stall. Process suspension
 can also produce an unattributed delay. Reporting is bounded to eight pending
 named stalls per sampling window, with an omitted count if that limit is exceeded.
 With the Prometheus plugin enabled, `openclaw_gateway_main_thread_stall_seconds`
