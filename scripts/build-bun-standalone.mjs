@@ -581,6 +581,9 @@ const buildOptions = {
             if (!file) {
               return sourceGraph.resolve(args);
             }
+            if (sourceGraph.isRuntimeImport(args, { native: reuseSourceLoads })) {
+              return { path: args.path, external: true };
+            }
             const resolved = await sourceTransforms.resolve({
               specifier: args.path,
               importer: file.source,
@@ -1027,7 +1030,6 @@ const artifactsToPublish = await compileStandaloneArtifacts({
     ? {
         sourceGraphSha256: standaloneSourceGraphSha256(sourceRoot, sourceGraph.manifest()),
         async compileAot({ outfile, buildInfo }) {
-          const discoveredFileCount = sourceGraph.files.size;
           const sourceBootstrap = fs.readFileSync(runtimeBootstrap, "utf8");
           fs.writeFileSync(
             runtimeBootstrap,
@@ -1079,10 +1081,8 @@ const artifactsToPublish = await compileStandaloneArtifacts({
             for (const log of compiled.logs) {
               console.error(log);
             }
-            if (
-              sourceGraph.files.size !== discoveredFileCount ||
-              sourceEntrypoints().length !== discoveredRoots
-            ) {
+            // The compiler also resolves package names it never loads; undiscovered loads already throw.
+            if (sourceEntrypoints().length !== discoveredRoots) {
               throw new Error("Source graph changed after native resource discovery");
             }
             fs.writeFileSync(

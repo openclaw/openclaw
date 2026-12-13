@@ -275,4 +275,129 @@ describe("native Codex exact tool denies", () => {
     },
     120_000,
   );
+
+  // Search and questions have native Codex counterparts; their denies turn those off
+  // in the thread config the real app-server accepts, while the coding surface stays.
+  it("disables native web search and user questions without restricting the turn", async () => {
+    const native = await createCodexNativeTestState(path.join(tempDir, "native"));
+    const childEnv = Object.fromEntries(
+      Object.entries(native.env).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    );
+    for (const [name, value] of Object.entries(native.env)) {
+      if (name !== "PATH") {
+        vi.stubEnv(name, value);
+      }
+    }
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempDir, "state"));
+    await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
+    upstream.bodies = [];
+    upstream.calls = [];
+    const threadStarts: JsonObject[] = [];
+    let client: CodexAppServerClient | undefined;
+    let closeHost: (() => void) | undefined;
+    try {
+      await fs.writeFile(
+        path.join(native.codexHome, "config.toml"),
+        [
+          `model="${MODEL}"`,
+          'model_provider="safe-deny-fixture"',
+          'cli_auth_credentials_store="ephemeral"',
+          'web_search="live"',
+          'approval_policy="never"',
+          'sandbox_mode="read-only"',
+          "allow_login_shell=false",
+          "[features]",
+          "shell_snapshot=false",
+          "default_mode_request_user_input=true",
+          "[tools.experimental_request_user_input]",
+          "enabled=true",
+          "[analytics]",
+          "enabled=false",
+          "[feedback]",
+          "enabled=false",
+          "[model_providers.safe-deny-fixture]",
+          'name="OpenAI"',
+          'base_url="https://api.openai.com/v1"',
+          'wire_api="responses"',
+          "requires_openai_auth=false",
+          "supports_websockets=false",
+          "request_max_retries=0",
+          "stream_max_retries=0",
+        ].join("\n"),
+      );
+      const factory: CodexAppServerClientFactory = async (options) => {
+        const startOptions = options?.startOptions;
+        assert(startOptions);
+        client ??= await createIsolatedCodexAppServerClient({
+          ...options,
+          startOptions: {
+            ...startOptions,
+            managedCommandOrder: "package-only",
+            transport: "stdio",
+            args: startOptions.args ?? ["app-server"],
+            cwd: native.cwd,
+            headers: {},
+            env: childEnv,
+            clearEnv: Object.keys(process.env).filter((name) => !(name in childEnv)),
+          },
+        });
+        const request = client.request.bind(client);
+        vi.spyOn(client, "request").mockImplementation(((method: string, ...rest: unknown[]) => {
+          const [requestParams] = rest;
+          if (method === "thread/start" && isJsonObject(requestParams)) {
+            threadStarts.push(requestParams);
+          }
+          return (request as (...args: unknown[]) => unknown)(method, ...rest);
+        }) as typeof client.request);
+        return client;
+      };
+      const deny = ["web_search", "ask_user"];
+      const params = createParams(path.join(tempDir, "session.jsonl"), native.cwd, {
+        prompt: "Reply DONE.",
+      });
+      params.modelId = MODEL;
+      params.model = { ...params.model, id: MODEL, name: MODEL };
+      params.timeoutMs = 60_000;
+      params.permissionMode = "full";
+      assert(params.config);
+      params.config = { ...params.config, tools: { ...params.config.tools, deny } };
+      expect(CODEX_TOOL_POLICY_SAFE_DENY_NAMES).toEqual(expect.arrayContaining(deny));
+      params.pluginHarnessToolPolicyRestricted = false;
+      params.pluginHarnessToolPolicySafeDeniedTools = deny;
+      setCodexTestModelSupportsTools(params, true);
+      setAgentWorkspaceForTest(params, native.cwd);
+      setRuntimeConfigSnapshot(params.config);
+      closeHost = await bindProductionHarnessHostCapabilitiesForTest(params);
+      const result = await runCodexAppServerAttempt(params, {
+        clientFactory: factory,
+        pluginConfig: { appServer: { homeScope: "user", args: ["app-server"] } },
+      });
+      expect(result.promptError).toBeFalsy();
+      expect(threadStarts).toHaveLength(1);
+      expect(threadStarts[0]?.config).toMatchObject({
+        web_search: "disabled",
+        "features.standalone_web_search": false,
+        "features.web_search_cached": false,
+        "features.web_search_request": false,
+        "features.default_mode_request_user_input": false,
+        "tools.experimental_request_user_input.enabled": false,
+      });
+      const body = JSON.stringify(upstream.bodies[0]);
+      for (const nested of ["exec_command", "write_stdin", "view_image"]) {
+        expect(body).toContain(`### \`${nested}\``);
+      }
+      expect(body).not.toContain('"type":"web_search"');
+    } finally {
+      try {
+        if (client) {
+          expect(await client.closeAndWait()).toMatchObject({ exited: true });
+        }
+      } finally {
+        closeHost?.();
+        clearRuntimeConfigSnapshot();
+      }
+    }
+  }, 120_000);
 });

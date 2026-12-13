@@ -16,7 +16,10 @@ import type {
   SessionColdCleanupCursor,
 } from "./session-accessor.sqlite-archive-types.js";
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
-import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
+import {
+  collectSessionStateIdsForEntry,
+  readSessionGenerationIdsForKeys,
+} from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
@@ -48,27 +51,45 @@ export function selectArchivedSessionDetachmentCandidates(
       .where("archived_at", "<=", cutoff)
       .$if(cursor !== undefined, (q) =>
         q.where((eb) =>
-          eb.or([
-            eb("archived_at", ">", cursor!.archived_at),
-            eb.and([
-              eb("archived_at", "=", cursor!.archived_at),
-              eb("session_key", ">", cursor!.session_key),
-            ]),
-          ]),
+          eb(
+            eb.refTuple("archived_at", "session_key"),
+            ">",
+            eb.tuple(cursor!.archived_at, cursor!.session_key),
+          ),
         ),
       )
       .$narrowType<{ archived_at: NotNull }>()
       .orderBy("archived_at")
       .orderBy("session_key")
       .limit(limit),
-  ).rows.map((row) => Object.assign(row, { cutoff }));
+  ).rows.map((row) =>
+    Object.assign(row, {
+      cutoff,
+      sessionIds: readSessionGenerationIdsForKeys(database, [row.session_key], {
+        exactStoredKeys: true,
+      }).toSorted(),
+    }),
+  );
 }
 
 export type SessionDetachmentCandidate = ReturnType<
   typeof selectArchivedSessionDetachmentCandidates
 >[number];
 
-export function selectSessionColdBatch(input: SessionColdBatchInput) {
+export function sessionDetachmentHasAdmission(
+  candidate: SessionDetachmentCandidate,
+  admissions: Iterable<string>,
+): boolean {
+  const key = normalizeStoreSessionKey(candidate.session_key);
+  for (const identity of admissions) {
+    if (normalizeStoreSessionKey(identity) === key || candidate.sessionIds.includes(identity)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurrent?: () => void) {
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
@@ -115,6 +136,8 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
               database,
               input.beforeMs,
               new Set(input.liveSessionKeys),
+              undefined,
+              assertCurrent,
             );
             for (const id of [...admissions, ...cooled]) {
               excluded.add(id);
@@ -374,6 +397,7 @@ function selectSessionColdCleanupSessions(
 export function readSessionAdmissionProtectionKeys(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionIds: readonly string[],
+  assertCurrent?: () => void,
 ): Set<string> {
   const selected = new Set(sessionIds);
   const keys = new Set<string>();
@@ -396,6 +420,7 @@ export function readSessionAdmissionProtectionKeys(
           .as("entry_json"),
       ),
   )) {
+    assertCurrent?.();
     // Admitted rows without optional references need only their canonical current ID.
     const entry =
       row.entry_json === null
@@ -416,6 +441,7 @@ export function readSessionAdmissionProtectionKeys(
       .select("session_key")
       .where("session_id", "in", sqliteStringSet(sessionIds)),
   )) {
+    assertCurrent?.();
     keys.add(normalizeStoreSessionKey(row.session_key));
   }
   return keys;

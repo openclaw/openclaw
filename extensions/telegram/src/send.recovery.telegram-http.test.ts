@@ -345,11 +345,12 @@ describe("Telegram send recovery conformance over HTTP", () => {
   );
 
   it.each([
-    ["Report", 3],
-    ["x".repeat(1200), 1],
+    ["Report", 3, 2],
+    ["x".repeat(1200), 1, 2],
+    ["x".repeat(5500), 1, 3],
   ] as const)(
-    "reports the attempted media count when the second request is refused (%#)",
-    async (text, attemptedMediaCount) => {
+    "reports accepted and attempted files when a later request is refused (%#)",
+    async (text, attempted, refusal) => {
       const doc = path.join(fixture.mediaDir, "report.pdf");
       await fs.writeFile(doc, "%PDF-1.4\nreport");
       let dispatch = 0;
@@ -358,7 +359,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
           ...mediaOptions(),
           mediaUrls: [doc, ...photos.slice(0, 2), doc],
           onPlatformSendDispatch: async () => {
-            if (++dispatch === 2) {
+            if (++dispatch === refusal) {
               throw new PlatformMessageNotDispatchedError("not dispatched", {
                 cause: new Error("offline"),
                 retryable: false,
@@ -366,8 +367,13 @@ describe("Telegram send recovery conformance over HTTP", () => {
             }
           },
         }),
-      ).rejects.toMatchObject({ deliveryResult: { attemptedMediaCount, messageIds: ["1"] } });
-      expectMethods("sendDocument");
+      ).rejects.toMatchObject({
+        deliveryResult: {
+          mediaProgress: { accepted: 1, attempted },
+          messageIds: refusal === 3 ? ["1", "2"] : ["1"],
+        },
+      });
+      expectMethods("sendDocument", ...(refusal === 3 ? ["sendMessage"] : []));
     },
   );
 

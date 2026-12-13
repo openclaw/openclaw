@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { resolveOpenAIResponsesRequestServiceTier } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
@@ -29,7 +31,13 @@ import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  isCompletionReportInputProvenance,
+  isHostGeneratedInputProvenance,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
+import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
@@ -43,6 +51,7 @@ import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retent
 import { resolveFastModeState } from "./fast-mode.js";
 import { matchesIdleCompactionHistory } from "./prompt-cache-idle-compaction.js";
 import {
+  clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
   nextPromptCacheKeepWarmDueAtMs as nextDueAtMs,
   promptCacheKeepWarmCandidateKey as candidateKey,
@@ -54,9 +63,11 @@ import {
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
 import {
+  isSteeredTurnInput,
   prepareSessionFork,
   readSessionForkPin,
   readSessionForkTurn,
+  readTrailingToolBatch,
   resolveSessionForkModel,
   runSessionFork,
 } from "./session-fork-run.js";
@@ -65,6 +76,7 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "./session-maintenance/run.js";
+import { resolveSessionSpeedModelRef } from "./session-model-ref.js";
 import {
   collectCheckpointMessages,
   runCheckpointCompaction,
@@ -75,6 +87,7 @@ import { createCompactionRequestBudget } from "./sessions/compaction/request-bud
 import { generateSessionEntryId } from "./sessions/session-manager-id.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
+import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
 import type { NormalizedUsage } from "./usage.js";
 
 /**
@@ -113,6 +126,18 @@ const PREWARM_PROMPT = ".";
 const IDLE_COMPACTION_MIN_PROMPT_TOKENS = 150_000;
 /** A return during the first pings keeps the full history; the summary takes the next slot. */
 const IDLE_COMPACTION_PINGS = 2;
+
+/** Reasons that stop pings on a prompt large enough to warm; each logs once per change. */
+const NOTED_SKIPS = new Set([
+  "route changed",
+  "fast mode auto",
+  "model unavailable",
+  "near context limit",
+  "no known warmable lifetime",
+  "prewarm unsupported on the ultrafast tier",
+  "not interactive",
+]);
+const MAX_NOTED_SKIPS = 256;
 
 type Route = { provider: string; model: string };
 
@@ -261,13 +286,12 @@ async function readPlan(
   }
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
+  const settled = readSettledReply(branch, entry.status === "done");
   if (
     !last ||
-    last.type !== "message" ||
-    last.message.role !== "assistant" ||
-    last.message.stopReason !== "stop" ||
+    !settled ||
     branch
-      .slice(lastMessageIndex + 1)
+      .slice(settled.index + 1)
       .some(
         (item) =>
           item.type === "compaction" || item.type === "reset" || item.type === "model_change",
@@ -275,7 +299,7 @@ async function readPlan(
   ) {
     return "no settled reply";
   }
-  const reply: AssistantHistoryMessage = last.message;
+  const { reply, handoff } = settled;
   const route = { provider: reply.provider, model: reply.model };
   const usage = reply.usage;
   const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
@@ -287,15 +311,15 @@ async function readPlan(
   }
   // Auto mode picks the tier from a run's own clock; a fresh prewarm run cannot recover the
   // tier the parent's last request used, so it could write a cold cache on the other tier.
-  if (
-    resolveFastModeState({
-      cfg,
-      provider: route.provider,
-      model: route.model,
-      agentId: candidate.agentId,
-      sessionEntry: entry,
-    }).requestMode === "auto"
-  ) {
+  const fastMode = resolveFastModeState({
+    cfg,
+    provider: route.provider,
+    model: route.model,
+    agentId: candidate.agentId,
+    sessionEntry: entry,
+    sessionModel: resolveSessionSpeedModelRef(cfg, entry, candidate.agentId),
+  });
+  if (fastMode.requestMode === "auto") {
     return "fast mode auto";
   }
   const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
@@ -335,6 +359,17 @@ async function readPlan(
     modelId: route.model,
     agentId: candidate.agentId,
   });
+  // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value),
+  // and a rejected prewarm pauses every session on the provider. Decide on the tier the fork asks
+  // for, before any model restriction: a model without Ultrafast refuses the request rather than
+  // sending Fast.
+  const requestedTier = resolveOpenAIResponsesRequestServiceTier(resolved.model, {
+    ...extraParams,
+    fastMode: fastMode.requestMode,
+  });
+  if (requestedTier === "ultrafast") {
+    return "prewarm unsupported on the ultrafast tier";
+  }
   const ttlMs = resolvePromptCacheLifetimeMs({
     model: resolved.model,
     route,
@@ -348,8 +383,9 @@ async function readPlan(
   const anchorAt = reply.timestamp;
   // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
   // summary, unless compaction is off or a selected context engine may own it.
+  // A handoff's next turn is its children's results, which an idle summary must not compact.
   let compaction: Series["compaction"];
-  if (idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS) {
+  if (!handoff && idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,
@@ -362,11 +398,20 @@ async function readPlan(
   }
   // A person started the turn that made the last request: the row records an interaction at
   // (chat) or after (agent command) that turn's input. Automation and event turns record none.
-  const turnInput = branch
-    .slice(0, lastMessageIndex)
-    .findLast((item) => item.type === "message" && item.message.role === "user");
+  const turnInput = branch[findTurnInputIndex(branch, settled.index)];
   const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
-  const turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
+  let turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
+  let interactionAt = entry.lastInteractionAt;
+  if (handoff) {
+    const origin = await readHandoffOrigin(branch, settled.index, candidate);
+    if (!origin) {
+      return "not interactive";
+    }
+    turnStartedAt = origin.inputAt;
+    // A child's report never starts or extends the person's time: a re-yield keeps the
+    // delegation's interaction, so the series keeps its original expiry.
+    interactionAt = origin.continued ? origin.inputAt : interactionAt;
+  }
   if (!compaction && !((entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000)) {
     return "not interactive";
   }
@@ -380,12 +425,137 @@ async function readPlan(
     // An automation-driven session's idle stretch starts at its last reply.
     interactionAt: compaction
       ? Math.max(entry.lastInteractionAt ?? 0, anchorAt)
-      : (entry.lastInteractionAt ?? anchorAt),
+      : (interactionAt ?? anchorAt),
     promptTokens,
     ...(compaction ? { compaction } : {}),
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
+}
+
+/** The input that started the turn ending before `end`; steering joins a running turn. */
+function findTurnInputIndex(branch: ReturnType<SessionManager["getBranch"]>, end: number): number {
+  return branch.findLastIndex(
+    (item, index) =>
+      index < end &&
+      item.type === "message" &&
+      item.message.role === "user" &&
+      !isSteeredTurnInput(item.message),
+  );
+}
+
+/** A person's input, with its time; a scheduled job's, another session's or a report's is not. */
+function readPersonInputAt(item: ReturnType<SessionManager["getBranch"]>[number] | undefined) {
+  if (item?.type !== "message" || typeof item.message.timestamp !== "number") {
+    return undefined;
+  }
+  const provenance = normalizeInputProvenance(Reflect.get(item.message, "provenance"));
+  return isHostGeneratedInputProvenance(provenance) ? undefined : item.message.timestamp;
+}
+
+/**
+ * When a person started the delegation a handoff waits on. A turn a child's report started
+ * continues the turn that spawned the children still awaited, which the registry records; a
+ * scheduled, peer-session, mixed or no longer recorded origin gets none, and so does a handoff
+ * that nothing can resume: a child that can no longer complete, or no child or armed command.
+ */
+async function readHandoffOrigin(
+  branch: ReturnType<SessionManager["getBranch"]>,
+  end: number,
+  candidate: Candidate,
+): Promise<{ inputAt: number; continued: boolean } | undefined> {
+  const { listAwaitedSubagentSpawningRunIds } =
+    await import("./subagents/registry/subagent-registry-requester-yield.js");
+  const runIds = listAwaitedSubagentSpawningRunIds({
+    requesterSessionKey: candidate.sessionKey,
+    requesterAgentId: candidate.agentId,
+  });
+  if (!runIds) {
+    return undefined;
+  }
+  if (runIds.size === 0) {
+    const { hasExecYieldWake } = await import("./bash-process-registry.js");
+    if (!hasExecYieldWake({ agentId: candidate.agentId, sessionKey: candidate.sessionKey })) {
+      return undefined;
+    }
+  }
+  const inputIndex = findTurnInputIndex(branch, end);
+  const input = branch[inputIndex];
+  if (
+    input?.type !== "message" ||
+    !isCompletionReportInputProvenance(Reflect.get(input.message, "provenance"))
+  ) {
+    const inputAt = readPersonInputAt(input);
+    return inputAt === undefined ? undefined : { inputAt, continued: false };
+  }
+  if (runIds.size !== 1) {
+    return undefined;
+  }
+  // The spawning run's first row it owns; its input is the turn input right before it. Another
+  // run's row in between means the spawning run recorded no input of its own.
+  const isRunRow = (item: (typeof branch)[number] | undefined) =>
+    item?.type === "message" &&
+    (item.message.role === "assistant" || item.message.role === "toolResult");
+  const spawnedAt = branch.findIndex(
+    (item, index) =>
+      index < inputIndex &&
+      isRunRow(item) &&
+      item.type === "message" &&
+      runIds.has(readSessionTranscriptRunId(item.message) ?? ""),
+  );
+  const spawnInputIndex = spawnedAt < 0 ? -1 : findTurnInputIndex(branch, spawnedAt);
+  const inputAt =
+    spawnInputIndex < 0 || branch.slice(spawnInputIndex + 1, spawnedAt).some(isRunRow)
+      ? undefined
+      : readPersonInputAt(branch[spawnInputIndex]);
+  return inputAt === undefined ? undefined : { inputAt, continued: true };
+}
+
+/**
+ * The reply a ping repeats: a final reply, or a sessions_yield handoff once every call in its
+ * batch has a result. The parent's next request, its children's results, extends that batch.
+ * `runDone` says the session's last run finished without yielding.
+ */
+function readSettledReply(
+  branch: ReturnType<SessionManager["getBranch"]>,
+  runDone: boolean,
+): { reply: AssistantHistoryMessage; index: number; handoff: boolean } | undefined {
+  const batch = readTrailingToolBatch(branch);
+  if (!batch) {
+    return undefined;
+  }
+  const { assistant: reply, index } = batch;
+  if (batch.results.length === 0 && !batch.withdrawnMail) {
+    return reply.stopReason === "stop" ? { reply, index, handoff: false } : undefined;
+  }
+  // The runtime records the marker only after sessions_yield ended the turn. A yield that found
+  // an earlier wake already armed ends it without one; a run that went on to ask the model is
+  // not done, or has a later message.
+  const yielded = batch.results.some(
+    (result) =>
+      result.toolName === "sessions_yield" &&
+      !result.isError &&
+      (batch.yieldMarker ||
+        (runDone &&
+          isResumingAlreadyPendingSessionsYieldResult(result.toolName, {
+            details: readToolResultPayload(result),
+          }))),
+  );
+  return reply.stopReason === "toolUse" && yielded && batch.outstanding.length === 0
+    ? { reply, index, handoff: true }
+    : undefined;
+}
+
+/** A JSON tool result's payload; the model's view of history keeps its text, not its details. */
+function readToolResultPayload(message: {
+  content: ReadonlyArray<{ type: string; text?: string }>;
+}): unknown {
+  const text = message.content.find((block) => block.type === "text")?.text;
+  try {
+    return text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 function readWarmPrefix(usage: NormalizedUsage | undefined, promptTokens: number): boolean {
@@ -654,10 +824,28 @@ async function processCandidate(
   if (held) {
     state.held.discard(key, held);
   }
+  const { notedSkips } = state;
+  const noted = `${key}\0${entry.sessionId}`;
   if (typeof plan === "string") {
-    log.debug(`No keep-warm for ${candidate.sessionKey}: ${plan}`);
+    if (!NOTED_SKIPS.has(plan)) {
+      log.debug(`No keep-warm for ${candidate.sessionKey}: ${plan}`);
+    } else if (notedSkips.get(noted) !== plan) {
+      notedSkips.delete(noted);
+      notedSkips.set(noted, plan);
+      for (const oldest of notedSkips.keys()) {
+        if (notedSkips.size <= MAX_NOTED_SKIPS) {
+          break;
+        }
+        notedSkips.delete(oldest);
+      }
+      log.info("Prompt cache keep-warm skipped", {
+        sessionKeyHash: redactIdentifier(candidate.sessionKey),
+        reason: plan,
+      });
+    }
     return undefined;
   }
+  notedSkips.delete(noted);
   const { series, touchAt, source } = plan;
   const now = Date.now();
   const leadMs = resolvePromptCacheKeepWarmLeadMs(series.ttlMs);
@@ -855,8 +1043,7 @@ async function processCandidate(
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
   const cfg = getRuntimeConfig();
   if (cfg.agents?.defaults?.promptCacheKeepWarm === false) {
-    state.candidates.clear();
-    state.held.clear();
+    clearPromptCacheKeepWarmState();
     return Infinity;
   }
   if (isMemoryPressureHigh()) {
