@@ -324,9 +324,13 @@ it.each([2, 4])(
   },
 );
 
-it.each([false, true])(
-  "keeps an eligible history photo ahead of oversized photos in one message: %s",
-  async (singleMessage) => {
+it.each([
+  { sizes: [1, 3, 3, 3, 3], mediaMaxMb: 2, expected: [0], singleMessage: false },
+  { sizes: [1, 3, 3, 3, 3], mediaMaxMb: 2, expected: [0], singleMessage: true },
+  { sizes: [1, 1, 1, 1, 3], mediaMaxMb: 4, expected: [1, 2, 3, 4], singleMessage: true },
+])(
+  "selects eligible history photos in message order: %j",
+  async ({ sizes, mediaMaxMb, expected, singleMessage }) => {
     const fetchAttachment = vi.fn<SignalEventHandlerDeps["fetchAttachment"]>(
       async ({ attachment }) => ({ path: `/tmp/${attachment.id}.jpg` }),
     );
@@ -336,10 +340,10 @@ it.each([false, true])(
       fetchAttachment,
       cfg: {
         messages: { inbound: { debounceMs: 0 }, groupChat: { mentionPatterns: ["@bot"] } },
-        channels: { signal: { mediaMaxMb: 2, groups: { "*": { requireMention: true } } } },
+        channels: { signal: { mediaMaxMb, groups: { "*": { requireMention: true } } } },
       },
     });
-    const attachments = [1, 3, 3, 3, 3].map((size, index) => ({
+    const attachments = sizes.map((size, index) => ({
       id: `photo-${index}`,
       contentType: "image/jpeg",
       size: size * 1024 * 1024,
@@ -350,10 +354,15 @@ it.each([false, true])(
     }
     await handler(groupEvent("@bot describe the photo", {}, { timestamp: 1700000000010 }));
 
-    expect(fetchAttachment).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ attachment: attachments[0], maxBytes: 2 * 1024 * 1024 }),
+    expect(fetchAttachment.mock.calls.map(([{ attachment }]) => attachment.id)).toEqual(
+      expected.map((index) => `photo-${index}`),
     );
-    expect(getCapturedCtx().media?.map(({ path }) => path)).toEqual(["/tmp/photo-0.jpg"]);
+    expect(fetchAttachment.mock.calls.map(([{ maxBytes }]) => maxBytes)).toEqual(
+      expected.map(() => mediaMaxMb * 1024 * 1024),
+    );
+    expect(getCapturedCtx().media?.map(({ path }) => path)).toEqual(
+      expected.map((index) => `/tmp/photo-${index}.jpg`),
+    );
   },
 );
 

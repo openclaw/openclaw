@@ -6,13 +6,14 @@ import {
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import {
   clearRuntimeConfigSnapshot,
-  getRuntimeConfigSnapshot,
+  createRuntimeConfigReader,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { describe, expect, it, vi } from "vitest";
 import { signalPlugin } from "./channel.js";
 import * as client from "./client-adapter.js";
+import { deliverReplies } from "./monitor.js";
 
 describe("Signal account media limits", () => {
   it.each(["work", undefined])("enforces the resolved account cap for %s", async (accountId) => {
@@ -87,26 +88,30 @@ it("uses the declared cap and reads the live config for the next send", async ()
   };
   const state = await createOpenClawTestState({ prefix: "signal-live-media-" });
   setRuntimeConfigSnapshot(cfg, cfg);
-  const mediaUrl = state.path("file.pdf");
+  const mediaUrl = await state.writeText("media/file.pdf", "");
   await writeFile(mediaUrl, Buffer.alloc(2 * 1024 * 1024, 0x61));
   const request = vi.spyOn(client, "signalRpcRequest").mockResolvedValue({ timestamp: 123 });
   const params = {
-    cfg: getRuntimeConfigSnapshot({ capture: true })!,
-    to: "+15555550123",
-    text: "",
-    mediaUrl,
-    mediaLocalRoots: [state.root],
+    cfg,
+    readConfig: createRuntimeConfigReader(cfg),
+    replies: [{ mediaUrl }],
+    target: "+15555550123",
+    baseUrl: "http://signal.test",
+    account: cfg.channels.signal.account,
+    runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+    textLimit: 4000,
+    chunkMode: "length" as const,
   };
   try {
-    await signalPlugin.outbound!.sendMedia!(params);
+    await deliverReplies(params);
     expect(request).toHaveBeenLastCalledWith(
       "send",
       expect.anything(),
       expect.objectContaining({ maxAttachmentBytes: 8 * 1024 * 1024 }),
     );
     const next = { channels: { signal: { ...cfg.channels.signal, mediaMaxMb: 1 } } };
-    setRuntimeConfigSnapshot(next, next);
-    await expect(signalPlugin.outbound!.sendMedia!(params)).rejects.toThrow(/exceeds.*limit/i);
+    setRuntimeConfigSnapshot(next, { ...next });
+    await expect(deliverReplies(params)).rejects.toThrow(/exceeds.*limit/i);
     expect(request).toHaveBeenCalledOnce();
   } finally {
     clearRuntimeConfigSnapshot();

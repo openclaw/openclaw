@@ -18,6 +18,7 @@ import {
   resolveSendableOutboundReplyParts,
   resolveTextChunksWithFallback,
 } from "openclaw/plugin-sdk/reply-payload";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { chunkItems } from "openclaw/plugin-sdk/text-chunking";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
@@ -70,7 +71,9 @@ export function formatDiscordCommandComponents(
 }
 
 export function resolveDiscordInteractionReplyOptions(
-  params: Pick<DiscordCommandArgContext, "cfg" | "discordConfig" | "accountId">,
+  params: Pick<DiscordCommandArgContext, "cfg" | "discordConfig" | "accountId"> & {
+    readConfig?: () => OpenClawConfig;
+  },
 ) {
   return {
     textLimit: resolveTextChunkLimit(params.cfg, "discord", params.accountId, {
@@ -79,6 +82,7 @@ export function resolveDiscordInteractionReplyOptions(
     maxLinesPerMessage: resolveDiscordMaxLinesPerMessage(params),
     chunkMode: resolveChunkMode(params.cfg, "discord", params.accountId),
     cfg: params.cfg,
+    readConfig: params.readConfig ?? createRuntimeConfigReader(params.cfg),
     accountId: params.accountId,
     mediaAccess: resolveOutboundMediaAccessForConfig(params.cfg),
   };
@@ -153,6 +157,7 @@ export async function deliverDiscordInteractionReply(params: {
   mediaLocalRoots?: readonly string[];
   mediaAccess?: OutboundMediaAccess;
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   accountId?: string;
   componentRoute?: { accountId: string; agentId: string; sessionKey: string };
   textLimit: number;
@@ -162,6 +167,7 @@ export async function deliverDiscordInteractionReply(params: {
   onDelivered?: (text: string) => Promise<void>;
 }): Promise<boolean> {
   const { interaction, textLimit, maxLinesPerMessage, chunkMode, cfg, accountId } = params;
+  const readConfig = params.readConfig ?? createRuntimeConfigReader(cfg);
   const nativeParts = resolveDiscordInteractionMessageParts(params.payload);
   // Keep attachments and authored native parts on their existing delivery path.
   const preserveNativeParts =
@@ -267,7 +273,7 @@ export async function deliverDiscordInteractionReply(params: {
       try {
         const attachmentSizeLimit = interaction.rawData.attachment_size_limit;
         const { maxBytes } = resolveChannelMediaLimit({
-          cfg,
+          cfg: readConfig(),
           accountId,
           channel: "discord",
           direction: "outbound",

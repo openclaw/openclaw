@@ -364,6 +364,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       deliver: async (payload, _info) => {
         await deps.deliverReplies({
           cfg,
+          readConfig,
           replies: [payload],
           target: ctxPayload.To,
           baseUrl: deps.baseUrl,
@@ -390,6 +391,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           deps.abortSignal?.throwIfAborted();
           const result = await sendMessageSignal(to, text, {
             ...options,
+            cfg: readConfig(),
             baseUrl: deps.baseUrl,
             account: deps.account,
             accountId: deps.accountId,

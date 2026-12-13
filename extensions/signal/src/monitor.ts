@@ -169,14 +169,13 @@ export async function deliverReplies(
     });
     const send = async (visibleText: string, mediaUrl?: string) => {
       const replyToId = replyPlan.peek();
+      const cfg = params.readConfig();
       const result = await sendMessageSignal(target, visibleText, {
-        cfg: params.cfg,
+        cfg,
         baseUrl,
         account,
         accountId,
-        ...(mediaUrl
-          ? { mediaUrl, mediaAccess: resolveOutboundMediaAccessForConfig(params.cfg) }
-          : {}),
+        ...(mediaUrl ? { mediaUrl, mediaAccess: resolveOutboundMediaAccessForConfig(cfg) } : {}),
         ...(replyToId
           ? {
               replyToId,
@@ -480,7 +479,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
         );
         return { path: saved.path, contentType: saved.contentType };
       },
-      deliverReplies: (params) => deliverReplies({ ...params, cfg, chunkMode }),
+      deliverReplies: (params) => deliverReplies({ ...params, chunkMode }),
     });
 
     ingressMonitor = await startSignalIngressMonitor({

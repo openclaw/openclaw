@@ -30,6 +30,7 @@ const cfg = {
 async function deliverReplyPayload(payload: ReplyPayload) {
   await deliverReplies({
     cfg,
+    readConfig: () => cfg,
     replies: [payload],
     target: approver,
     baseUrl: "http://127.0.0.1:8080",

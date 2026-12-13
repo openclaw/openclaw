@@ -10,6 +10,10 @@ import {
   resetPluginRuntimeStateForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveSignalApprovalReactionTargetWithPersistence } from "../approval-reactions.js";
@@ -125,8 +129,7 @@ describe("Signal durable ingress and final delivery", () => {
     runtime.handler.createSignalEventHandler(
       runtime.harness.createBaseSignalEventHandlerDeps({
         cfg,
-        deliverReplies: async (params) =>
-          await deliverReplies({ ...params, cfg, chunkMode: "length" }),
+        deliverReplies: async (params) => await deliverReplies({ ...params, chunkMode: "length" }),
         ...overrides,
       }),
     );
@@ -151,6 +154,7 @@ describe("Signal durable ingress and final delivery", () => {
     await monitor.waitForIdle();
   };
   beforeEach(async () => {
+    runtime.replies.resetInboundDedupe();
     fixture.prepared = false;
     fixture.record.mockReset().mockResolvedValue(undefined);
     state = await createOpenClawTestState({
@@ -174,6 +178,7 @@ describe("Signal durable ingress and final delivery", () => {
   });
   afterEach(async () => {
     await stop();
+    clearRuntimeConfigSnapshot();
     vi.useRealTimers();
     runtime.plugins.resetPluginRuntimeStateForTest();
     resetPluginRuntimeStateForTest();
@@ -181,6 +186,31 @@ describe("Signal durable ingress and final delivery", () => {
     vi.restoreAllMocks();
     await state.cleanup();
   });
+
+  it.each([false, true])(
+    "reads reloaded config for each reply attachment (durable=%s)",
+    async (durable) => {
+      registerPlugin(durable);
+      cfg.channels = { signal: { mediaMaxMb: 4, dmPolicy: "open", allowFrom: ["*"] } };
+      setRuntimeConfigSnapshot(cfg, { ...cfg });
+      const next: OpenClawConfig = {
+        ...cfg,
+        channels: { signal: { ...cfg.channels.signal, mediaMaxMb: 1 } },
+      };
+      getReplyFromConfigMock.mockResolvedValue({
+        mediaUrls: ["https://example.test/one.png", "https://example.test/two.png"],
+      });
+      sendMessageSignalMock
+        .mockImplementationOnce(async () => {
+          setRuntimeConfigSnapshot(next, { ...next });
+          return { messageId: "1700000006001" };
+        })
+        .mockResolvedValueOnce({ messageId: "1700000006002" });
+      await start(createHandler());
+      await receive(eventAt(1_700_000_005_000, "send photos"));
+      expect(sendMessageSignalMock.mock.calls.map((call) => call[2].cfg)).toEqual([cfg, next]);
+    },
+  );
 
   it("tombstones an accepted approval prefix and retains its reaction binding", async () => {
     cfg.channels = {

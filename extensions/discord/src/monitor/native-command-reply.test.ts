@@ -145,9 +145,10 @@ it("uses the declared upload cap and live overrides with retained interaction op
     fileName: "report.pdf",
     contentType: "application/pdf",
   });
-  setRuntimeConfigSnapshot({});
+  const cfg = {};
+  setRuntimeConfigSnapshot(cfg, {});
   const options = resolveDiscordInteractionReplyOptions({
-    cfg: getRuntimeConfigSnapshot({ capture: true })!,
+    cfg,
     discordConfig: {},
     accountId: "work",
   });
@@ -162,9 +163,10 @@ it("uses the declared upload cap and live overrides with retained interaction op
     "https://example.com/report.pdf",
     expect.objectContaining({ maxBytes: 100 * 1024 * 1024 }),
   );
-  setRuntimeConfigSnapshot({
-    channels: { discord: { mediaMaxMb: 32, accounts: { work: { mediaMaxMb: 16 } } } },
-  });
+  setRuntimeConfigSnapshot(
+    { channels: { discord: { mediaMaxMb: 32, accounts: { work: { mediaMaxMb: 16 } } } } },
+    { channels: { discord: { mediaMaxMb: 32, accounts: { work: { mediaMaxMb: 16 } } } } },
+  );
   await send();
   expect(loadWebMediaMock).toHaveBeenLastCalledWith(
     "https://example.com/report.pdf",

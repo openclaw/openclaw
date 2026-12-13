@@ -174,12 +174,7 @@ export function rememberSignalHistoryImages(
   const images = (message.attachments ?? []).filter(
     (attachment) => attachment?.id && kindFromMime(attachment.contentType ?? undefined) === "image",
   );
-  const retained = images
-    .toSorted((left, right) => (right.size ?? 0) - (left.size ?? 0))
-    .slice(-MAX_HISTORY_IMAGES);
-  return retained.length
-    ? { sender, attachments: images.filter((attachment) => retained.includes(attachment)) }
-    : undefined;
+  return images.length ? { sender, attachments: images } : undefined;
 }
 
 export function forgetSignalHistoryImages(

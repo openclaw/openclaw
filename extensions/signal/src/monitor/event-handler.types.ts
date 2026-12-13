@@ -138,6 +138,7 @@ export type SignalEventHandlerDeps = {
   }) => Promise<{ path: string; contentType?: string } | null>;
   deliverReplies: (params: {
     cfg: OpenClawConfig;
+    readConfig: () => OpenClawConfig;
     replies: ReplyPayload[];
     target: string;
     baseUrl: string;
