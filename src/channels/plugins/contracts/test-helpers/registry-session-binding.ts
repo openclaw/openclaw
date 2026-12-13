@@ -199,7 +199,6 @@ export function describeSessionBindingRegistryBackedContract(id: string) {
         async () => {
           pluginRuntime.resetPluginRuntimeStateForTest();
           config.clearRuntimeConfigSnapshot();
-          // Enable config-aware facades without inheriting the host configuration.
           config.setRuntimeConfigSnapshot(
             id === "discord" || id === "matrix"
               ? { plugins: { entries: { [id]: { enabled: true } } } }

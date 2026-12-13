@@ -1,4 +1,3 @@
-// Safe JSON tests cover defensive stringify for diagnostic logging.
 import { describe, expect, it } from "vitest";
 import { safeJsonStringify } from "./safe-json.js";
 

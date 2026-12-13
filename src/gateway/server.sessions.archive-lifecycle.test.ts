@@ -756,6 +756,9 @@ test("sessions.patch returns its drain timeout while cleanup still fences admiss
     await successor;
     successor = undefined;
     expect(successorEntered).toBe(true);
+    const retry = await archiveSession(sessionKey, sessionId, { context: active.context });
+    expect(retry.ok).toBe(true);
+    expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toEqual(expect.any(Number));
   } finally {
     persistence.resolve();
     await archive;

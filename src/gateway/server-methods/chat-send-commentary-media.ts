@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -15,6 +16,7 @@ import {
 } from "../../config/sessions/transcript-write-context.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import {
   onInternalSessionTranscriptUpdate,
@@ -39,7 +41,10 @@ import {
   type WebchatReplyMediaRequesterContext,
 } from "./chat-reply-media.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
-import { publishAssistantTranscriptRewrite } from "./chat-transcript-persistence.js";
+import {
+  publishAssistantTranscriptRewrite,
+  splitAssistantMediaText,
+} from "./chat-transcript-persistence.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type AssistantCommentaryMediaCustodyParams = {
@@ -222,7 +227,9 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
               await withChannelReadAuthority(mediaScope.assertCurrent, async () => {
                 const payloads = await normalizeWebchatReplyMediaPathsForDisplay({
                   ...mediaScope,
-                  payloads: mediaUrls.map((url) => ({ mediaUrls: [url] })),
+                  payloads: mediaUrls.map((url) => ({
+                    mediaUrls: [trySafeFileURLToPath(url) ?? url],
+                  })),
                 });
                 const localRoots = getWebchatReplyMediaLocalRoots(mediaScope);
                 assertCurrent();
@@ -262,6 +269,12 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                   ) {
                     return undefined;
                   }
+                  const mediaByKey = new Map(
+                    [...managedMedia].map(([url, blocks]) => [
+                      normalizeMediaReferenceForComparison(url),
+                      blocks,
+                    ]),
+                  );
                   const displayContent: unknown[] = [];
                   for (const [index, raw] of originalContent.entries()) {
                     const block = asOptionalRecord(raw);
@@ -269,10 +282,9 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                       displayContent.push(raw);
                       continue;
                     }
-                    const parsed = splitMediaFromOutput(block.text);
-                    const segments = parsed.segments ?? [
-                      { type: "text" as const, text: block.text },
-                    ];
+                    const segments = splitAssistantMediaText(block.text, (source) =>
+                      mediaByKey.get(normalizeMediaReferenceForComparison(source)),
+                    ).segments ?? [{ type: "text" as const, text: block.text }];
                     displayContent.push({ ...block, text: "" });
                     for (const segment of segments) {
                       if (segment.type === "text") {

@@ -502,7 +502,7 @@ describe("Telegram media failure notices", () => {
   });
   const oversize = {
     failure: new Error("Telegram media exceeds 20 MB limit"),
-    expectedWarning: "File too large",
+    expectedWarning: "File is larger than the 8MB limit",
     expectedNotice: "[media unavailable: file exceeds 8MB limit]",
   };
   it.each([

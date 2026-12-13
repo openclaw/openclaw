@@ -241,9 +241,12 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       client,
       connected: snapshot.phase === "connected",
     });
-    const recoveryChanged = this.recoveryScope !== recoveryScope;
+    const previousScope = this.recoveryScope;
     this.recoveryScope = recoveryScope;
-    if (this.client === client && this.connectionId === connectionId && !recoveryChanged) {
+    const sameConnection = this.client === client && this.connectionId === connectionId;
+    const firstScopeDuringLoad =
+      previousScope === undefined && this.loadingCatalog === "pending" && !this.hasPlugins;
+    if (sameConnection && (previousScope === recoveryScope || firstScopeDuringLoad)) {
       return;
     }
     this.retireOwners();

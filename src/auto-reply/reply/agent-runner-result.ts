@@ -24,7 +24,6 @@ import { buildReplyDiagnosticsPayload } from "./agent-runner-result-diagnostics.
 import { prepareReplyAgentPayloads } from "./agent-runner-result-payloads.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { appendUsageLine } from "./agent-runner-usage-line.js";
-import { readToolGoalContinuationId } from "./goal-continuation-return.js";
 import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
@@ -40,11 +39,6 @@ export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   markReplyRunStep(context.replyOperation, "terminal-accounting-admission");
-  const initialGoal = context.activeSessionEntry?.goal;
-  // A completed predecessor must not fence a new goal created by this user turn.
-  const initialGoalId =
-    readToolGoalContinuationId(context.runId, context.replyOperation) ??
-    (initialGoal?.status === "complete" ? undefined : initialGoal?.id);
   const { result, accounting: completedAccounting } = await withAgentTurnCompletion(
     {
       agentId: context.followupRun.run.agentId,
@@ -400,7 +394,6 @@ export async function finalizeReplyAgentRun(
       goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
       base: context.followupRun,
       result: completedAccounting.runResult,
-      initialGoalId,
       expectedSession: completedAccounting.expectedSession,
       sessionKey: context.sessionKey,
       storePath: context.storePath,

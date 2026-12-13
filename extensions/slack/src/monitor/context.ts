@@ -172,7 +172,6 @@ export type CreateSlackMonitorContextParams = ReturnType<typeof resolveSlackMoni
   installationIdentity?: SlackInstallationIdentity;
 
   slashCommand: Required<SlackSlashCommandConfig>;
-  mediaMaxBytes: number;
 };
 
 function createSlackMonitorContextFields(

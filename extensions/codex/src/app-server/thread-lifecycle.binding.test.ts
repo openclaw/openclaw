@@ -934,34 +934,94 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(JSON.stringify(resumeConfig)).not.toContain("openclaw hooks relay");
   });
 
-  it("cold-resumes a warm thread when final config adds an image-generation deny", async () => {
-    const sessionFile = path.join(tempDir, "warm-image-deny-session.jsonl");
-    const workspaceDir = path.join(tempDir, "warm-image-deny-workspace");
+  it.each([
+    { denied: "image_generate", expected: { "features.image_generation": false } },
+    {
+      denied: "ask_user",
+      expected: {
+        "features.default_mode_request_user_input": false,
+        "tools.experimental_request_user_input.enabled": false,
+      },
+    },
+  ])(
+    "cold-resumes a warm thread when final config adds a $denied deny",
+    async ({ denied, expected }) => {
+      const sessionFile = path.join(tempDir, `warm-${denied}-deny-session.jsonl`);
+      const workspaceDir = path.join(tempDir, `warm-${denied}-deny-workspace`);
+      const params = createParams(sessionFile, workspaceDir);
+      const respond = createFixedThreadRequest(`thread-warm-${denied}-deny`, [
+        "thread/start",
+        "thread/resume",
+      ]);
+      const fixture = await createAgentLifecycleHarness({ respond });
+      const { client, request } = fixture;
+      const common = {
+        client,
+        params,
+        userMcpServersEnabled: false,
+        config:
+          denied === "ask_user" ? { "features.default_mode_request_user_input": true } : undefined,
+      };
+
+      const started = await startOrResumeThread(common);
+      await expect(retainThread(client, started)).resolves.toBe(true);
+      params.pluginHarnessToolPolicySafeDeniedTools = [denied];
+      const resumed = await startOrResumeThread(common);
+
+      expect(resumed).toMatchObject({
+        threadId: `thread-warm-${denied}-deny`,
+        lifecycle: { action: "resumed" },
+      });
+      expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
+      const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
+      expect(resumeParams).toMatchObject({ config: expected });
+      if (denied === "ask_user") {
+        expect(
+          (resumeParams as { developerInstructions?: string }).developerInstructions,
+        ).not.toContain("request_user_input");
+      }
+    },
+  );
+
+  it("rotates a search-enabled thread to disabled search when web_search is safe-denied", async () => {
+    const sessionFile = path.join(tempDir, "warm-web-search-deny-session.jsonl");
+    const workspaceDir = path.join(tempDir, "warm-web-search-deny-workspace");
     const params = createParams(sessionFile, workspaceDir);
-    const respond = createFixedThreadRequest("thread-warm-image-deny", [
-      "thread/start",
-      "thread/resume",
-    ]);
-    const fixture = await createAgentLifecycleHarness({ respond });
+    const fixture = await createSequentialLifecycleHarness(() =>
+      threadStartResult("thread-unused"),
+    );
     const { client, request } = fixture;
-    const common = {
+
+    const started = await startOrResumeThread({
       client,
       params,
       userMcpServersEnabled: false,
-    };
-
-    const started = await startOrResumeThread(common);
-    await expect(retainThread(client, started)).resolves.toBe(true);
-    params.pluginHarnessToolPolicySafeDeniedTools = ["image_generate"];
-    const resumed = await startOrResumeThread(common);
-
-    expect(resumed).toMatchObject({
-      threadId: "thread-warm-image-deny",
-      lifecycle: { action: "resumed" },
+      webSearchAllowed: true,
+      persistentWebSearchAllowed: true,
     });
-    expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
-    expect(request.mock.calls.find(([method]) => method === "thread/resume")?.[1]).toMatchObject({
-      config: { "features.image_generation": false },
+    await fixture.endTurn(started.threadId);
+    params.pluginHarnessToolPolicySafeDeniedTools = ["web_search"];
+    const rotated = await startOrResumeThread({
+      client,
+      params,
+      userMcpServersEnabled: false,
+      webSearchAllowed: true,
+      persistentWebSearchAllowed: false,
+    });
+
+    expect(rotated.threadId).toBe("thread-2");
+    const starts = request.mock.calls.filter(([method]) => method === "thread/start");
+    expect(starts).toHaveLength(2);
+    expect(starts[0]?.[1]).toMatchObject({ config: { web_search: "cached" } });
+    expect(starts[1]?.[1]).toMatchObject({
+      config: {
+        "features.code_mode": true,
+        "features.shell_tool": true,
+        "features.standalone_web_search": false,
+        "features.web_search_cached": false,
+        "features.web_search_request": false,
+        web_search: "disabled",
+      },
     });
   });
 

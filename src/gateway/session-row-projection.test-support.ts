@@ -217,9 +217,9 @@ export function createSessionRowProjectionFixture(params: {
     revision++;
     revisionToken = {};
     revisions.publishSelection();
-    revisions.publishFacts();
     if (!entry || entry.incognito || isIncognitoSessionKey(key)) {
       rows.delete(id(fields));
+      revisions.publishFacts(fields);
       return;
     }
     store[key] = entry;
@@ -266,6 +266,7 @@ export function createSessionRowProjectionFixture(params: {
           ? previous.generation
           : Symbol("fixture-row"),
     });
+    revisions.publishFacts(fields);
   }
   for (const [key, entry] of Object.entries(store)) {
     setEntry(key, entry);
@@ -362,6 +363,7 @@ export function createSessionRowProjectionFixture(params: {
     setArchivePageSize: () => {},
     ...createSessionRowModelFactsReader({
       rows: () => rows.values(),
+      rowsForKey: (key) => matching({ key }),
       lookup: describe,
       dirty: new Set(),
       onFactsChange: revisions.onFactsChange,

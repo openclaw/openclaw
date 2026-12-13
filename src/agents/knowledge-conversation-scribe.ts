@@ -295,3 +295,15 @@ export class ConversationScribeWork {
     return hint;
   }
 }
+
+export function createConversationScribeToolBindings(
+  getWork: () => ConversationScribeWork | undefined,
+) {
+  return {
+    knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
+    knowledge_plan_conversations: (key: string, updatedAt: number) =>
+      getWork()?.isListedAt(key, updatedAt) ?? true,
+    knowledge_finish_conversation: (key: string, through: number) =>
+      getWork()?.publicationWindow(key, through),
+  };
+}

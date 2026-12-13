@@ -46,6 +46,7 @@ import {
 import { pruneStaleControlPlaneBuckets } from "./control-plane-rate-limit.js";
 import type { HealthSummary } from "./health/types.js";
 import { cleanupManagedOutgoingMediaRecords } from "./managed-image-attachments.js";
+import { measureGatewayPeriodicMaintenanceChild } from "./restart-trace.js";
 import {
   chatAbortMarkerTimestampMs,
   type ChatRunEntry,
@@ -743,10 +744,12 @@ export function startGatewayMaintenanceTimers(params: {
     if (!periodicTasksStopPromise) {
       restartDrainSignal.removeEventListener("abort", onRestartDrain);
       periodicTasksStopPromise = Promise.allSettled([
-        scheduler.stop(),
-        worktreeMaintenance.stop(),
-        sessionColdStorageMaintenance.stop(),
-        stopMediaCleanup(),
+        measureGatewayPeriodicMaintenanceChild("scheduler", () => scheduler.stop()),
+        measureGatewayPeriodicMaintenanceChild("worktree", () => worktreeMaintenance.stop()),
+        measureGatewayPeriodicMaintenanceChild("session-cold-storage", () =>
+          sessionColdStorageMaintenance.stop(),
+        ),
+        measureGatewayPeriodicMaintenanceChild("media-cleanup", stopMediaCleanup),
       ]).then((results) => {
         throwSettledAggregate(results, "Gateway periodic maintenance failed to stop");
       });

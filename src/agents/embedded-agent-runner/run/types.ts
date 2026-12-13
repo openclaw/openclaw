@@ -121,6 +121,7 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   /** Transport hooks follow the current endpoint without changing admitted request policy. */
   transportConfig?: RunEmbeddedAgentParams["config"];
   modelCallSequence?: { value: number };
+  projectMemoryBudget?: import("../../../plugins/project-memory-budget.js").ProjectMemoryBudget;
   /** Recomputed by the host for this attempt; never inherited from the requesting turn. */
   githubPublicationAvailable?: boolean;
   disableToolSearch?: true;

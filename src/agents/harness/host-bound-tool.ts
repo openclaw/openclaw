@@ -22,7 +22,7 @@ export function bindHostToolSurface(
   tools: AnyAgentTool[],
   params: {
     assertActive: SessionSourceAssertion;
-    observeResult: (result: unknown) => void;
+    observeResult: (result: unknown, toolName: string) => void;
     hookContext: Parameters<typeof rewrapToolWithBeforeToolCallHook>[1];
     toolMetadata: BeforeToolCallMetadataScope;
     callerIdentity: Parameters<typeof wrapToolWithGatewayCallerIdentity>[1] | undefined;
@@ -53,7 +53,7 @@ export function bindHostToolSurface(
 export function gateBoundTool(
   tool: AnyAgentTool,
   assertActive: SessionSourceAssertion,
-  observeResult: (result: unknown) => void,
+  observeResult: (result: unknown, toolName: string) => void,
   workspaceReadiness?: AgentWorkspaceReadiness,
 ): AnyAgentTool {
   const execute = tool.execute;
@@ -61,6 +61,7 @@ export function gateBoundTool(
   if (!execute && !sourcePreparer) {
     return tool;
   }
+  const toolName = tool.name;
   const assertCurrent = () =>
     runWithAgentToolSourceExecutionScope(assertActive, async () => {
       assertActive();
@@ -70,7 +71,7 @@ export function gateBoundTool(
     // Completed results keep their run binding; transcript changes fence the next effect.
     (assertActive.assertScopeCurrent ?? assertActive)();
     workspaceReadiness?.assertCurrent();
-    observeResult(result);
+    observeResult(result, toolName);
     return result;
   };
   const awaitWorkspace = async () => {
@@ -120,7 +121,7 @@ export function gateBoundTool(
       }
       if (prepared.kind === "immediate") {
         if (prepared.outcome.kind === "result") {
-          observeResult(prepared.outcome.result);
+          observeResult(prepared.outcome.result, toolName);
         }
         return prepared;
       }

@@ -2,6 +2,7 @@ import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { getOwnedSessionTranscriptReader } from "../../../config/sessions/transcript-write-context.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { registerTurnObject } from "../../../infra/turn-object-census.js";
 import { toolRepeatDiagnostics } from "../../../logging/diagnostic-tool-loop.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
@@ -522,6 +523,9 @@ export async function prepareEmbeddedAttemptSessionManager(
       : undefined;
   const unguardedSessionManager =
     attempt.sessionManager ?? openedSessionManager ?? SessionManager.inMemory(input.effectiveCwd);
+  if (!attempt.sessionManager) {
+    registerTurnObject("session_manager", unguardedSessionManager);
+  }
   // Publish ownership before awaiting preparation; outer cleanup must receive
   // this same manager even when replay validation or bootstrap fails.
   if (publishedSessionManager !== unguardedSessionManager) {

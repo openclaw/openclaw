@@ -8,7 +8,6 @@ import { clearInternalHooks } from "../hooks/internal-hooks.js";
 import { normalizeLegacySessionEntryDelivery } from "../infra/state-migrations.legacy-session-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { MODEL_SELECTION_LOCKED_MESSAGE } from "../sessions/model-overrides.js";
-import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
@@ -257,7 +256,7 @@ function resetSessionStore(inputStore: Record<string, SessionEntry>) {
   buildStatusMessageMock.mockClear();
   loadSessionStoreMock.mockClear();
   updateSessionStoreMock.mockClear();
-  callGatewayMock.mockClear();
+  callGatewayMock.mockReset().mockResolvedValue({});
   agentToolGatewayCallMock.mockReset();
   agentToolGatewayCallMock.mockImplementation((opts: unknown) => callGatewayMock(opts));
   getSessionStateVersionMock.mockReset();
@@ -270,34 +269,6 @@ function resetSessionStore(inputStore: Record<string, SessionEntry>) {
     historyGap: false,
   });
   loadSessionStoreMock.mockReturnValue(store);
-  callGatewayMock.mockImplementation(async (opts: unknown) => {
-    const request = opts as { method?: string; params?: Record<string, unknown> };
-    if (request.method === "sessions.resolve") {
-      const param = (key: string) => {
-        const value = request.params?.[key];
-        return typeof value === "string" ? value.trim() : "";
-      };
-      const key = param("key");
-      const spawnedBy = param("spawnedBy");
-      const owned = (entry: SessionEntry) =>
-        !spawnedBy || entry.spawnedBy === spawnedBy || entry.parentSessionKey === spawnedBy;
-      if (key && store[key]) {
-        return owned(store[key]) ? { key } : {};
-      }
-      const sessionId = param("sessionId");
-      if (!sessionId) {
-        return {};
-      }
-      const matches = Object.entries(store).filter(
-        ([, entry]) => entry.sessionId === sessionId && owned(entry),
-      );
-      return { key: resolvePreferredSessionKeyForSessionIdMatches(matches, sessionId) };
-    }
-    if (request.method === "sessions.list") {
-      return { sessions: [] };
-    }
-    return {};
-  });
   mockConfig = createMockConfig();
 }
 
@@ -333,30 +304,22 @@ function installSameAgentVisibility(visibility: "self" | "tree" | "agent") {
   installVisibility(visibility);
 }
 
-function mockSpawnedSessionList(
-  resolveSessions: (spawnedBy: string | undefined) => Array<Record<string, unknown>>,
-  resolveSessionId?: (sessionId: string) => string | undefined,
+function mockSessionResolution(
+  lookup: { key: string; spawnedBy?: string } | { sessionId: string },
+  result: { key: string; agentId?: string },
 ) {
-  callGatewayMock.mockImplementation(async (opts: unknown) => {
-    const request = opts as { method?: string; params?: Record<string, unknown> };
-    if (request.method === "sessions.resolve") {
-      const key = typeof request.params?.key === "string" ? request.params.key.trim() : "";
-      const spawnedBy = request.params?.spawnedBy as string | undefined;
-      if (key && resolveSessions(spawnedBy).some((session) => session.key === key)) {
-        return { key };
+  callGatewayMock.mockImplementation(
+    async ({ method, params }: { method: string; params: Record<string, unknown> }) => {
+      if (method !== "sessions.resolve") {
+        return {};
       }
-      const sessionId =
-        typeof request.params?.sessionId === "string" ? request.params.sessionId.trim() : "";
-      if (sessionId && !spawnedBy) {
-        return { key: resolveSessionId?.(sessionId) };
-      }
-      return {};
-    }
-    if (request.method === "sessions.list") {
-      return { sessions: resolveSessions(request.params?.spawnedBy as string | undefined) };
-    }
-    return {};
-  });
+      const matches =
+        "key" in lookup
+          ? params.key === lookup.key && params.spawnedBy === lookup.spawnedBy
+          : params.sessionId === lookup.sessionId && !params.spawnedBy;
+      return matches ? result : {};
+    },
+  );
 }
 
 function savedSession(key = "main") {
@@ -821,6 +784,7 @@ describe("session_status tool", () => {
 
   it("rejects explicit cross-session key under tree visibility even when it equals runSessionKey (#76708)", async () => {
     const tool = runSessionTool(true, false, true);
+    mockSessionResolution({ key: mainKey }, { key: mainKey });
 
     await expect(tool.execute("call-explicit-key", { sessionKey: mainKey })).rejects.toThrow(
       /visibility is restricted/,
@@ -967,22 +931,17 @@ describe("session_status tool", () => {
       ...fixedStoreConfig(),
       tools: { agentToAgent: { enabled: false }, sessions: { visibility: "all" } },
     };
-    callGatewayMock.mockImplementation(async (requestValue: unknown) => {
-      const request = requestValue as { method?: string; params?: Record<string, unknown> };
-      if (request.method === "sessions.resolve") {
-        if (request.params?.key) {
-          return {};
-        }
-        expect(request.params?.agentId).toBeUndefined();
-        return { agentId: "research", key: "agent:research:incident" };
-      }
-      return {};
-    });
+    mockSessionResolution({ sessionId }, { agentId: "research", key: "agent:research:incident" });
 
     const result = await status({ sessionKey: sessionId }, "agent:research:requester", {
       requesterAgentIdOverride: "research",
     });
 
+    const lookup = callGatewayMock.mock.calls.find(
+      ([request]) =>
+        request.method === "sessions.resolve" && request.params?.sessionId === sessionId,
+    );
+    expect(expectDefined(lookup, "session ID lookup")[0].params.agentId).toBeUndefined();
     expect(result.details).toMatchObject({ ok: true, sessionKey: "agent:research:incident" });
   });
 
@@ -1033,10 +992,7 @@ describe("session_status tool", () => {
         : {}),
     });
     installSandboxedSessionStatusConfig();
-    mockSpawnedSessionList(
-      () => [],
-      (value) => (value === sessionId ? targetKey : undefined),
-    );
+    mockSessionResolution({ sessionId }, { key: targetKey });
     await expect(
       status(
         { sessionKey: sessionId, ...(sessionId === "main" ? { model: "default" } : {}) },
@@ -1059,7 +1015,7 @@ describe("session_status tool", () => {
       [childKey]: fixtureSession("s-child", { updatedAt: 20 }),
     });
     installSandboxedSessionStatusConfig();
-    mockSpawnedSessionList((spawnedBy) => (spawnedBy === "main" ? [{ key: childKey }] : []));
+    mockSessionResolution({ key: childKey, spawnedBy: "main" }, { key: childKey });
 
     const tool = getSessionStatusTool("main", { sandboxed: true });
 

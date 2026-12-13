@@ -56,6 +56,9 @@ export function createAgentDatabaseStartupObservation(
           ? normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey)
           : undefined;
         const selected = sessionKey ? recovery?.sessions.get(sessionKey) : recovery?.completion;
+        if (selected && sessionKey && !signal.aborted) {
+          recovery?.prioritize?.(sessionKey);
+        }
         return selected && recovery
           ? racePromiseWithAbortSignal(
               selected === recovery.completion

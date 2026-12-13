@@ -32,6 +32,7 @@ import {
 import type { AuthRateLimiter } from "../../auth-rate-limit.js";
 import { gitHubPublicApi } from "../../github-public-api.js";
 import type { HealthSummary } from "../../health/types.js";
+import type { VerifiedTailscaleIngressIdentity } from "../../ingress-attribution.js";
 import { getOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import { pairOperatorDeviceFixture } from "../../paired-device.test-support.js";
@@ -204,6 +205,44 @@ vi.mock("../health-state.js", () => ({
   getHealthCache: getHealthCacheMock,
   getHealthVersion: getHealthVersionMock,
 }));
+
+function mockTailscaleAuth(
+  identity: VerifiedTailscaleIngressIdentity = { login: "ada@github", name: "Ada Lovelace" },
+) {
+  resolveConnectAuthStateMock.mockResolvedValueOnce({
+    authResult: {
+      ok: true,
+      method: "tailscale",
+      user: identity.login,
+      tailscaleIdentity: identity,
+    },
+    authOk: true,
+    authMethod: "tailscale",
+    sharedAuthOk: true,
+  });
+}
+
+function useGitHubRoleConfig(scopes: string[]) {
+  useGatewayTestConfig(loadConfigMock, () => ({
+    gateway: {
+      auth: {
+        mode: "none",
+        identityScopes: { "ada@github": scopes },
+      },
+      roles: {
+        default: "guest",
+        definitions: {
+          guest: {
+            sessions: { others: "view" as const },
+            agents: "*" as const,
+            scopes: ["operator.read" as const],
+          },
+        },
+      },
+      controlUi: { allowedOrigins: ["http://127.0.0.1:19001"] },
+    },
+  }));
+}
 
 beforeEach(() => {
   loadConfigMock.mockReset();
@@ -1062,30 +1101,17 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         resolveAvatar = avatar.resolve;
         return await avatar.promise;
       });
-      resolveConnectAuthStateMock.mockResolvedValueOnce({
-        authResult: {
-          ok: true,
-          method: "tailscale",
-          user: "ada@passkey",
-          tailscaleIdentity: {
-            login: "ada@passkey",
-            name: "Ada Lovelace",
-            profilePic: "https://avatars.example.test/ada.png",
-          },
-        },
-        authOk: true,
-        authMethod: "tailscale",
-        sharedAuthOk: true,
+      mockTailscaleAuth({
+        login: "ada@passkey",
+        name: "Ada Lovelace",
+        profilePic: "https://avatars.example.test/ada.png",
       });
       const harness = attachGatewayHarness({
         connId: "conn-tailscale-avatar-detached",
         connectNonce: "nonce-tailscale-avatar-detached",
       });
 
-      harness.sendConnect("connect-tailscale-avatar-detached", {
-        ...BACKEND_CONNECT_PARAMS,
-        caps: [],
-      });
+      harness.sendConnect("connect-tailscale-avatar-detached", BACKEND_CONNECT_PARAMS);
 
       await harness.whenAttached;
       await waitForFast(() => {
@@ -1150,17 +1176,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
           return await syncCompletion.promise;
         });
         createAuthenticatedGitHubIdentitySyncMock.mockReturnValueOnce(sync);
-        resolveConnectAuthStateMock.mockResolvedValueOnce({
-          authResult: {
-            ok: true,
-            method: "tailscale",
-            user: "ada@github",
-            tailscaleIdentity: { login: "ada@github", name: "Ada Lovelace" },
-          },
-          authOk: true,
-          authMethod: "tailscale",
-          sharedAuthOk: true,
-        });
+        mockTailscaleAuth();
         let closed = false;
         const harness = attachGatewayHarness({
           connId: "conn-github-identity-detached",
@@ -1241,17 +1257,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
           updatedAt: canonical.updatedAt,
         }));
         createAuthenticatedGitHubIdentitySyncMock.mockReturnValueOnce(sync);
-        resolveConnectAuthStateMock.mockResolvedValueOnce({
-          authResult: {
-            ok: true,
-            method: "tailscale",
-            user: "ada@github",
-            tailscaleIdentity: { login: "ada@github", name: "Ada Lovelace" },
-          },
-          authOk: true,
-          authMethod: "tailscale",
-          sharedAuthOk: true,
-        });
+        mockTailscaleAuth();
         const suspension = tryBeginGatewaySuspendAdmission(() => {});
         expect(suspension?.commit()).toBe(true);
         let closing: Promise<void> | undefined;
@@ -1295,45 +1301,14 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
       const syncCompletion = createGatewayHarnessGate<{ profileId: string; updatedAt: number }>();
       const sync = vi.fn(async () => await syncCompletion.promise);
       createAuthenticatedGitHubIdentitySyncMock.mockReturnValueOnce(sync);
-      useGatewayTestConfig(loadConfigMock, () => ({
-        gateway: {
-          auth: {
-            mode: "none",
-            identityScopes: { "ada@github": ["operator.read", "operator.admin"] },
-          },
-          roles: {
-            default: "guest",
-            definitions: {
-              guest: {
-                sessions: { others: "view" as const },
-                agents: "*" as const,
-                scopes: ["operator.read" as const],
-              },
-            },
-          },
-          controlUi: { allowedOrigins: ["http://127.0.0.1:19001"] },
-        },
-      }));
-      resolveConnectAuthStateMock.mockResolvedValueOnce({
-        authResult: {
-          ok: true,
-          method: "tailscale",
-          user: "ada@github",
-          tailscaleIdentity: { login: "ada@github", name: "Ada Lovelace" },
-        },
-        authOk: true,
-        authMethod: "tailscale",
-        sharedAuthOk: true,
-      });
+      useGitHubRoleConfig(["operator.read", "operator.admin"]);
+      mockTailscaleAuth();
       const harness = attachGatewayHarness({
         connId: "conn-github-role-before-hello",
         connectNonce: "nonce-github-role-before-hello",
       });
 
-      harness.sendConnect("connect-github-role-before-hello", {
-        ...TEST_CONNECT_PARAMS,
-        caps: [],
-      });
+      harness.sendConnect("connect-github-role-before-hello", TEST_CONNECT_PARAMS);
 
       await waitForFast(() => expect(sync).toHaveBeenCalledOnce());
       expect(harness.client).toBeNull();
@@ -1379,36 +1354,8 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
               throw error;
             }),
           );
-          useGatewayTestConfig(loadConfigMock, () => ({
-            gateway: {
-              auth: {
-                mode: "none",
-                identityScopes: { "ada@github": ["operator.admin"] },
-              },
-              roles: {
-                default: "guest",
-                definitions: {
-                  guest: {
-                    sessions: { others: "view" as const },
-                    agents: "*" as const,
-                    scopes: ["operator.read" as const],
-                  },
-                },
-              },
-              controlUi: { allowedOrigins: ["http://127.0.0.1:19001"] },
-            },
-          }));
-          resolveConnectAuthStateMock.mockResolvedValueOnce({
-            authResult: {
-              ok: true,
-              method: "tailscale",
-              user: "ada@github",
-              tailscaleIdentity: { login: "ada@github", name: "Ada Lovelace" },
-            },
-            authOk: true,
-            authMethod: "tailscale",
-            sharedAuthOk: true,
-          });
+          useGitHubRoleConfig(["operator.admin"]);
+          mockTailscaleAuth();
           const close = createCloseMock();
           const harness = attachGatewayHarness({
             connId: "conn-github-role-verification-failure",
@@ -1416,10 +1363,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
             close,
           });
 
-          harness.sendConnect("connect-github-role-verification-failure", {
-            ...TEST_CONNECT_PARAMS,
-            caps: [],
-          });
+          harness.sendConnect("connect-github-role-verification-failure", TEST_CONNECT_PARAMS);
 
           await waitForFast(() => {
             expect(harness.frames).toContainEqual(
@@ -1456,17 +1400,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         throw new Error("GitHub unavailable");
       });
       createAuthenticatedGitHubIdentitySyncMock.mockReturnValueOnce(sync);
-      resolveConnectAuthStateMock.mockResolvedValueOnce({
-        authResult: {
-          ok: true,
-          method: "tailscale",
-          user: "released-login@github",
-          tailscaleIdentity: { login: "released-login@github", name: "New Account" },
-        },
-        authOk: true,
-        authMethod: "tailscale",
-        sharedAuthOk: true,
-      });
+      mockTailscaleAuth({ login: "released-login@github", name: "New Account" });
       const harness = attachGatewayHarness({
         connId: "conn-github-identity-failure",
         connectNonce: "nonce-github-identity-failure",

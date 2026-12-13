@@ -1,5 +1,3 @@
-// Team secret store write transactions: batch upserts, kind inheritance,
-// CAS repair writes, and owner-checked rollback.
 import { expressionBuilder } from "kysely";
 import {
   executeSqliteQuerySync,
@@ -40,9 +38,7 @@ export type SecretStoreWriteEntry = {
   name: string;
   value: string;
   kind: SecretStoreKind;
-  /** Literal command-line values may only be committed as env entries. */
   valueSource?: "argv";
-  /** Replace only the matching value during repair, preserving the current kind and host policy. */
   expectedValue?: string;
   allowedHosts?: readonly string[];
 };
@@ -98,9 +94,6 @@ export function writeSecretStoreEntriesInDatabase(
             `Secret store entry "${entry.name}" changed before repair; its current value was preserved. Run openclaw doctor again.`,
           );
         }
-        // A repair preserves the authoritative row's kind and host policy; a kind-inheriting
-        // write resolves the kind from that row before validating the value's shape. A stored
-        // value outside the schema domain falls back to the requested kind rather than trusting it.
         const storedKind =
           previous?.kind === "secret" || previous?.kind === "env" ? previous.kind : undefined;
         const kind = repair || inheritExistingKind ? (storedKind ?? entry.kind) : entry.kind;

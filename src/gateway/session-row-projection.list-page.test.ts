@@ -29,6 +29,7 @@ import {
   requestContext,
   sessionReadHandlers,
 } from "./server-methods/sessions-read-cache.test-support.js";
+import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { readSessionGroupMembership } from "./session-group-membership.read.js";
 import { putSessionGroups } from "./session-groups.js";
 import {
@@ -473,6 +474,54 @@ describe("list preparation", () => {
       } finally {
         sql.restore();
       }
+    });
+  });
+
+  it("excludes a matching row that becomes private during page preparation", async () => {
+    await withListState(async () => {
+      const key = "agent:main:dashboard:retired-result";
+      const replacement = "agent:main:dashboard:visible-result";
+      const entry = {
+        sessionId: "retired-result",
+        label: "Search fixture",
+        updatedAt: 2,
+        visibility: "shared" as const,
+      };
+      writeRow(key, entry);
+      writeRow(replacement, { ...entry, sessionId: "visible-result", updatedAt: 1 });
+      let revoke = false;
+      const createRefresh = rowRefresh.createSessionRowRefresh;
+      using refreshOwner = vi.spyOn(rowRefresh, "createSessionRowRefresh");
+      refreshOwner.mockImplementation((owner) => {
+        const refresh = createRefresh(owner);
+        return {
+          ...refresh,
+          prepareExactRows(...args) {
+            const pending = refresh.prepareExactRows(...args);
+            if (!revoke || !args[0].some((query) => query.key === key)) {
+              return pending;
+            }
+            revoke = false;
+            return Promise.resolve(pending).then(async () => {
+              await nextTurn();
+              writeRow(key, { ...entry, visibility: "draft" });
+            });
+          },
+        };
+      });
+      using _ = holdForeground();
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      const client = {
+        connect: gatewayConnect(["operator.read"]),
+        authenticatedUserProfile: gatewayProfile("search-viewer"),
+      };
+      const read = () => listRows(projection, { search: "search fixture", limit: 1 }, { client });
+      expect(await read()).toMatchObject({ totalCount: 2, sessions: [{ key }] });
+      revoke = true;
+      expect(await read()).toMatchObject({
+        totalCount: 1,
+        sessions: [{ key: replacement }],
+      });
     });
   });
 

@@ -340,7 +340,9 @@ export async function buildDiscordMessageProcessContext(params: {
   const preflightAudioIndex =
     preflightAudioTranscript === undefined
       ? -1
-      : mediaList.findIndex((media) => media.contentType?.startsWith("audio/"));
+      : mediaList.findIndex(
+          (media) => media.kind === "audio" || media.contentType?.startsWith("audio/"),
+        );
   const threadKeys = resolveThreadSessionKeys({
     baseSessionKey,
     threadId: threadChannel ? messageChannelId : undefined,

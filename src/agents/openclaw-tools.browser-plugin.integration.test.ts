@@ -33,6 +33,7 @@ import {
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
 import { createOpenClawTools, createOpenClawToolsAsync } from "./openclaw-tools.js";
 import { jsonResult } from "./tools/common.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const hoisted = vi.hoisted(() => ({ resolvePluginTools: vi.fn<typeof resolvePluginTools>() }));
 vi.mock("../plugins/tools.js", async (importOriginal) => ({
@@ -317,6 +318,70 @@ describe("createOpenClawTools browser plugin integration", () => {
     } finally {
       await fs.rm(workspaceDir, { recursive: true, force: true });
       await fs.rm(outsideMediaUrl, { force: true });
+    }
+  });
+
+  it("applies the requester's group read policy to plugin delivery media", async () => {
+    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-plugin-delivery-"));
+    const mediaUrl = path.join(workspaceDir, "plans.txt");
+    await fs.writeFile(mediaUrl, "plans");
+    const sent = vi.fn();
+    const sendMedia = vi.fn(async (params: ChannelOutboundContext) => {
+      await loadWebMediaRaw(
+        params.mediaUrl ?? "",
+        buildOutboundMediaLoadOptions({
+          mediaLocalRoots: params.mediaLocalRoots,
+          mediaReadFile: params.mediaReadFile,
+        }),
+      );
+      sent(params.mediaLocalRoots);
+      return { channel: "telegram", messageId: "sent-1" };
+    });
+    const plugin = telegramPlugin({ sendMedia });
+    plugin.messaging = {
+      normalizeTarget: (raw) => raw,
+      targetResolver: { looksLikeId: () => true, hint: "<chat-id>" },
+    };
+    installChannel(plugin, ["work"]);
+    const sessionKey = "agent:main:main";
+    let delivery: OpenClawPluginToolDelivery | undefined;
+    hoisted.resolvePluginTools.mockImplementation(({ context }) => {
+      delivery = context.delivery;
+      return [];
+    });
+    buildDeliveryTools({
+      config: {
+        agents: { defaults: { workspace: workspaceDir } },
+        channels: { telegram: { enabled: true, groups: { ops: { tools: { deny: ["read"] } } } } },
+        plugins: { allow: ["telegram"] },
+      },
+      workspaceDir,
+      agentSessionKey: sessionKey,
+      messageActionTurnCapability: mintTurn({ sessionKey, requesterSenderId: "member" }),
+    });
+    const bound = expectDefined(delivery, "expected plugin delivery capability");
+    const sendFrom = (groupId: string) =>
+      withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey,
+          requesterOrigin: {
+            sessionKey,
+            messageProvider: "telegram",
+            chatType: "group",
+            groupId,
+            senderId: "member",
+          },
+        },
+        () => bound.send({ text: "plans", mediaUrl }),
+      );
+    try {
+      await expect(sendFrom("ops")).rejects.toThrow(/not under an allowed directory/i);
+      await sendFrom("lounge");
+      expect(sent).toHaveBeenCalledOnce();
+      expect(sent).toHaveBeenCalledWith(expect.arrayContaining([workspaceDir]));
+    } finally {
+      await fs.rm(workspaceDir, { recursive: true, force: true });
     }
   });
 

@@ -1,6 +1,7 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { runWithTurnObjectCensus } from "../infra/turn-object-census.js";
 import type { ImageContent } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -59,7 +60,7 @@ import {
   readCliStreamRefusalOutput,
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
-import { loadCliPromptImages, selectCliForkImages } from "./cli-runner/helpers.js";
+import { loadCliPromptImagesOrDegrade, selectCliForkImages } from "./cli-runner/helpers.js";
 import { cliBackendLog } from "./cli-runner/log.js";
 import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
@@ -81,6 +82,7 @@ import {
 } from "./harness/lifecycle-hook-helpers.js";
 import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
+import { resolveRunCensusTrigger } from "./run-census-trigger.js";
 import { isAgentRunDirectAbortReason } from "./run-termination.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -220,6 +222,25 @@ export async function runPreparedCliAgent(
   context: PreparedCliRunContext,
   diagnosticLifecycle?: ClaudeCliRunDiagnosticLifecycle,
 ): Promise<EmbeddedAgentRunResult> {
+  return await runWithTurnObjectCensus(
+    "cli",
+    resolveRunCensusTrigger(context.params),
+    context,
+    () => runPreparedCliAgentWithCaller(context, diagnosticLifecycle),
+    ({ meta }) =>
+      meta.aborted || meta.timeoutPhase
+        ? "aborted"
+        : meta.agentTerminal?.agentSuccess === "false"
+          ? "error"
+          : "ok",
+    context.params.abortSignal,
+  );
+}
+
+async function runPreparedCliAgentWithCaller(
+  context: PreparedCliRunContext,
+  diagnosticLifecycle?: ClaudeCliRunDiagnosticLifecycle,
+): Promise<EmbeddedAgentRunResult> {
   const caller = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: context.params.admittedRunContext,
     agentId: context.params.agentId,
@@ -273,6 +294,7 @@ async function runPreparedCliAgentOwned(
   let promptImages: ImageContent[] | undefined;
   const forkImages = context.historyImages ?? context.forkImages;
   let inspectedForkImages = forkImages;
+  let promptImageFailedCount = 0;
   const promptForHooks = context.promptForHooks ?? params.prompt;
   const contextWindowFields = () => ({
     ...(context.contextWindowInfo?.tokens
@@ -438,6 +460,7 @@ async function runPreparedCliAgentOwned(
       diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
+            promptImageFailedCount,
             forkImages: hasBeforeAgentRunHooks ? inspectedForkImages : forkImages,
             freshForkImageContext: options?.freshForkImageContext,
             ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
@@ -751,7 +774,7 @@ async function runPreparedCliAgentOwned(
     };
 
     if ((hasBeforeAgentRunHooks || forkImages?.length) && context.executionTarget.kind !== "node") {
-      promptImages = await loadCliPromptImages({
+      const loaded = await loadCliPromptImagesOrDegrade({
         prompt: params.prompt,
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
@@ -762,6 +785,8 @@ async function runPreparedCliAgentOwned(
         mediaImageLayout: params.mediaImageLayout,
         media: params.media,
       });
+      promptImages = loaded.images;
+      promptImageFailedCount = loaded.failedMediaCount;
       params.abortSignal?.throwIfAborted();
       params.assertCurrent?.();
       if (forkImages?.length && (hasBeforeAgentRunHooks || hasLlmInputHooks)) {

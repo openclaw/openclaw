@@ -29,6 +29,7 @@ import {
 } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { readTranscriptExportSnapshotReadOnlySync } from "../../config/sessions/session-accessor.sqlite-export-read.js";
 import { readSessionTranscriptJsonlBytesInDatabase } from "../../config/sessions/session-accessor.sqlite-maintenance-store.js";
 import { readCurrentProjectionSnapshot } from "../../config/sessions/session-accessor.sqlite-projection-read.js";
 import { readVisibleTranscriptStats } from "../../config/sessions/session-accessor.sqlite-reset-window.js";
@@ -42,6 +43,8 @@ import { readTranscriptStatsFromDatabase } from "../../config/sessions/session-a
 import { replaceSqliteTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { prepareSessionTranscriptProjection } from "../../config/sessions/session-transcript-projection-rebuild.js";
+import { readTranscriptReportNavigation } from "../../config/sessions/session-transcript-report-read.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
@@ -86,6 +89,7 @@ import {
   readCurrentConversationBindingSelectionAsync as selectBindings,
 } from "../outbound/current-conversation-bindings.js";
 import type { SessionBindingRecord } from "../outbound/session-binding.types.js";
+import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
 import { withEngineStoreAdmission as admit } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
@@ -501,6 +505,57 @@ conformance("transcript report navigation", (_fixture, engine) => {
       });
     });
   });
+
+  it("keeps the active branch across bounded report reads up to the transcript fence", () => {
+    const scope = scopeFor("report-pages");
+    const body = "x".repeat(1024 * 1024);
+    const events = [
+      { type: "session", id: scope.sessionId, version: CURRENT_SESSION_VERSION },
+      message("root", null, "user", body),
+      message("middle", "root", "assistant", body),
+      message("tail", "middle", "user", "Next turn"),
+      message("later", "tail", "assistant", "Outside the fence"),
+    ];
+    withTranscript(scope, events, (database) => {
+      const { db } = database;
+      using query = isPostgresSqlConnection(db) ? vi.spyOn(db, "query") : undefined;
+      const branch = readTranscriptReportNavigation(database, scope.sessionId, 4).facts();
+      expect(branch.path.map((entry) => entry.id)).toEqual(["root", "middle", "tail"]);
+      if (query) {
+        expect(
+          query.mock.results.map((result) => result.type === "return" && result.value.rows.length),
+        ).toEqual([3, 1]);
+      }
+    });
+  });
+
+  it.runIf(engine === "postgres")(
+    "pages linear index scans and stops exports at the last full page",
+    () => {
+      const scope = scopeFor("full-pages");
+      const events = Array.from({ length: 512 }, (_, i) =>
+        message(String(i), i ? String(i - 1) : null, "user", "Short message"),
+      );
+      using query = vi.spyOn(PostgresSyncConnection.prototype, "query");
+      const pageSizes = () =>
+        query.mock.results.flatMap((result) =>
+          result.type === "return" && result.value.columns.some(({ name }) => name === "event_json")
+            ? [result.value.rows.length]
+            : [],
+        );
+      withTranscript(scope, events, ({ db }) => {
+        query.mockClear();
+        expect(prepareSessionTranscriptProjection(db, scope.sessionId)).toMatchObject({
+          activeMessageCount: 512,
+          leafEventId: "511",
+        });
+        expect(pageSizes().filter(Boolean)).toEqual([256, 256, 256, 256]);
+      });
+      query.mockClear();
+      expect(admit(() => readTranscriptExportSnapshotReadOnlySync(scope))?.events).toEqual(events);
+      expect(pageSizes()).toEqual([256, 256]);
+    },
+  );
 
   it("selects the latest custom report from persisted transcript navigation", async () => {
     const scope = scopeFor("report-navigation");

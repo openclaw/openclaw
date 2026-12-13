@@ -208,7 +208,6 @@ async function resolveConnectAuthDecisionCore(
   async function finish(): Promise<ConnectAuthDecision> {
     if (
       params.state.pendingSharedAuthFailure &&
-      !authOk &&
       !(genuineDeviceToken && params.state.sharedSecretMatchesDeviceToken)
     ) {
       await params.rateLimiter?.recordFailureAndDelay(
@@ -351,6 +350,7 @@ async function resolveConnectAuthDecisionCore(
         : undefined,
   });
   if (tokenCheck.ok) {
+    genuineDeviceToken = true;
     authOk = true;
     authMethod = "device-token";
     authResult = tokenCheck.person

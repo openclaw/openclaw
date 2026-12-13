@@ -217,14 +217,6 @@ export function migrateLegacySessionRunOutcome(
     if ((pending || next.pendingFinalDelivery === true) && deliveryUnknown) {
       next.lastRunError =
         "Legacy restart recovery retired pending final delivery with an unknown outcome; the original is preserved in the pre-startup migration backup.";
-      if (!tombstone.doctorOnly && pending?.context && !next.pendingDeliveryNotice) {
-        next.pendingDeliveryNotice = {
-          createdAt: pending.createdAt,
-          context: pending.context,
-          intentId: pending.intentId ?? `legacy-restart:${String(next.sessionId)}`,
-          state: "owed",
-        };
-      }
     }
     delete next.pendingFinalDelivery;
     for (const key of LEGACY_SESSION_ENTRY_STATE_FIELDS) {

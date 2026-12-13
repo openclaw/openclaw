@@ -122,6 +122,7 @@ export async function injectGatewayAssistantMessage(
   let appended: Awaited<ReturnType<typeof appendInjectedAssistantMessageToTranscript>>;
   try {
     const admission = await beginSessionEffect({
+      producer: "chat-inject",
       agentId,
       target: captureSessionTarget({
         storeScope: storePath,

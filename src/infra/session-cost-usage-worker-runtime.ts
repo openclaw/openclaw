@@ -398,7 +398,11 @@ async function runPreparedUsageCostWorker(
                   uncommittedSessionFiles.add(request.input.sessionFile);
                   break;
                 case "pricing":
-                  resolveCost ??= await createUsageCostResolver(prepared);
+                  resolveCost ??= await createUsageCostResolver(
+                    prepared,
+                    undefined,
+                    workerOperation.kind !== "logs" && workerOperation.kind !== "timeseries",
+                  );
                   output = request.input.map(resolveCost);
                   break;
                 case "prune-rows":

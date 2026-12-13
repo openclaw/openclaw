@@ -23,11 +23,7 @@ import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js"
 import { registerArchiveCancellationTests } from "./subagent-registry.archive-cancellation.test-support.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 
-const sessionAccessorMocks = vi.hoisted(() => ({
-  readSessionEntryReadOnlyInWorker: vi.fn<
-    typeof import("../../../config/sessions/session-entry-read-runtime.js").readSessionEntryReadOnlyInWorker
-  >(async () => undefined),
-}));
+const deleteSession = vi.hoisted(() => vi.fn(async () => ({})));
 
 const noop = () => {};
 let currentConfig = {
@@ -35,35 +31,15 @@ let currentConfig = {
 };
 const loadConfigMock = vi.mocked(getRuntimeConfig);
 
-const respondToGatewayRequest = vi.hoisted(() => async (request: unknown) => {
-  const method = (request as { method?: string }).method;
-  if (method === "agent.wait") {
-    // Keep lifecycle unsettled so register/replace assertions can inspect stored state.
-    return { status: "pending" };
-  }
-  return {};
-});
-
+// mock-isolation: Archive sweeps must not wait on or delete sessions through a live gateway.
 vi.mock("../../../gateway/call.js", () => ({
-  callGateway: vi.fn(respondToGatewayRequest),
+  callGateway: vi.fn(async ({ method }: Parameters<typeof callGateway>[0]) => {
+    if (method === "sessions.delete") {
+      return deleteSession();
+    }
+    return method === "agent.wait" ? { status: "pending" } : {};
+  }),
 }));
-
-vi.mock("../../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../../config/sessions/session-entry-read-runtime.js")>();
-  return {
-    ...actual,
-    readSessionEntryReadOnlyInWorker: async (
-      ...args: Parameters<typeof actual.readSessionEntryReadOnlyInWorker>
-    ) => {
-      const [, assertCurrent] = args;
-      assertCurrent?.();
-      const entry = await sessionAccessorMocks.readSessionEntryReadOnlyInWorker(...args);
-      assertCurrent?.();
-      return entry;
-    },
-  };
-});
 
 vi.mock("../../../infra/agent-events.js", () => ({
   getAgentEventLifecycleGeneration: () => "test-generation",
@@ -165,7 +141,7 @@ describe("subagent registry archive behavior", () => {
     };
     setRuntimeConfigSnapshot(currentConfig);
     vi.mocked(callGateway).mockReset();
-    vi.mocked(callGateway).mockImplementation(respondToGatewayRequest);
+    deleteSession.mockReset();
     loadConfigMock.mockReset().mockImplementation(() => currentConfig);
     vi.mocked(ensureContextEnginesInitialized).mockReset();
     vi.mocked(resolveContextEngine).mockReset();
@@ -174,7 +150,6 @@ describe("subagent registry archive behavior", () => {
     vi.mocked(runSubagentAnnounceFlow).mockReset();
     vi.mocked(getAgentRunContext).mockReset().mockReturnValue(undefined);
     vi.mocked(hasLiveAgentRunContext).mockReset().mockReturnValue(false);
-    sessionAccessorMocks.readSessionEntryReadOnlyInWorker.mockReset();
     await mod.resetSubagentRegistryForTests({ persist: false });
     settleRootWork = observeRootWork();
   });
@@ -271,13 +246,7 @@ describe("subagent registry archive behavior", () => {
       runId: "run-delete-stale-deadline",
       execution: { status: "running" },
     });
-    expect(
-      vi
-        .mocked(callGateway)
-        .mock.calls.some(
-          ([request]) => (request as { method?: string }).method === "sessions.delete",
-        ),
-    ).toBe(false);
+    expect(deleteSession).not.toHaveBeenCalled();
   });
 
   it.each(["pending"] as const)(
@@ -306,13 +275,7 @@ describe("subagent registry archive behavior", () => {
 
       const entry = mod.listSubagentRunsForRequester("agent:main:main")[0];
       expect(entry?.delivery?.status).toBe(deliveryStatus);
-      expect(
-        vi
-          .mocked(callGateway)
-          .mock.calls.some(
-            ([request]) => (request as { method?: string }).method === "sessions.delete",
-          ),
-      ).toBe(false);
+      expect(deleteSession).not.toHaveBeenCalled();
 
       await mutateSubagentRuns([entry!.runId], (rows) => {
         const current = rows.get(entry!.runId)!;
@@ -335,35 +298,52 @@ describe("subagent registry archive behavior", () => {
     },
   );
 
+  async function addExpiredRun(attachments?: {
+    attachmentsDir: string;
+    attachmentsRootDir: string;
+  }) {
+    await addCanonicalSubagentRunForTests({
+      runId: "run-expired",
+      childSessionKey: "agent:main:subagent:expired",
+      childSessionIdentity: {
+        sessionId: "session-expired",
+        lifecycleRevision: "lifecycle-expired",
+      },
+      requesterSessionKey: "agent:main:main",
+      requesterDisplayKey: "main",
+      task: "expired run",
+      cleanup: "delete",
+      createdAt: Date.now() - 60_000,
+      endedAt: Date.now() - 1,
+      archiveAtMs: Date.now(),
+      ...attachments,
+    });
+  }
+
+  function expectSingleDelete() {
+    expect(deleteSession).toHaveBeenCalledOnce();
+    expect(vi.mocked(callGateway)).toHaveBeenCalledWith({
+      assertDispatchCurrent: expect.any(Function),
+      method: "sessions.delete",
+      params: {
+        key: "agent:main:subagent:expired",
+        agentId: "main",
+        deleteTranscript: true,
+        emitLifecycleHooks: false,
+        expectedSessionId: "session-expired",
+        expectedLifecycleRevision: "lifecycle-expired",
+      },
+      timeoutMs: 10_000,
+    });
+  }
+
   it("keeps archived delete-mode runs for retry when sessions.delete fails", async () => {
-    currentConfig = {
-      agents: { defaults: { subagents: { archiveAfterMinutes: 1 } } },
-    };
-    setRuntimeConfigSnapshot(currentConfig);
     const onSubagentEnded = vi.fn(async () => undefined);
     const attachmentsRootDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-sweep-retry-"));
     const attachmentsDir = path.join(attachmentsRootDir, "child");
     await fs.mkdir(attachmentsDir, { recursive: true });
     await fs.writeFile(path.join(attachmentsDir, "artifact.txt"), "artifact", "utf8");
-    sessionAccessorMocks.readSessionEntryReadOnlyInWorker.mockResolvedValue({
-      sessionId: "session-delete-retry",
-      lifecycleRevision: "lifecycle-delete-retry",
-      updatedAt: Date.now(),
-    });
-    let deleteAttempts = 0;
-    vi.mocked(callGateway).mockImplementation(async (request: unknown) => {
-      const method = (request as { method?: string }).method;
-      if (method === "agent.wait") {
-        return { status: "pending" };
-      }
-      if (method === "sessions.delete") {
-        deleteAttempts += 1;
-        if (deleteAttempts === 1) {
-          throw new Error("delete failed");
-        }
-      }
-      return {};
-    });
+    deleteSession.mockRejectedValueOnce(new Error("delete failed"));
     vi.mocked(ensureContextEnginesInitialized).mockResolvedValue(undefined);
     vi.mocked(resolveContextEngine).mockResolvedValue({
       info: { id: "test", name: "Test", version: "0.0.1" },
@@ -373,41 +353,12 @@ describe("subagent registry archive behavior", () => {
       onSubagentEnded,
     });
 
-    await addCanonicalSubagentRunForTests({
-      runId: "run-delete-retry",
-      childSessionKey: "agent:main:subagent:delete-retry",
-      childSessionIdentity: {
-        sessionId: "session-delete-retry",
-        lifecycleRevision: "lifecycle-delete-retry",
-      },
-      requesterSessionKey: "agent:main:main",
-      requesterDisplayKey: "main",
-      task: "retry delete",
-      cleanup: "delete",
-      createdAt: Date.now() - 60_000,
-      endedAt: Date.now() - 1,
-      archiveAtMs: Date.now(),
-      attachmentsDir,
-      attachmentsRootDir,
-    });
+    await addExpiredRun({ attachmentsDir, attachmentsRootDir });
 
     await mod.testing.sweepOnceForTests();
     await vi.dynamicImportSettled();
 
-    expect(deleteAttempts).toBe(1);
-    expect(vi.mocked(callGateway)).toHaveBeenCalledWith({
-      assertDispatchCurrent: expect.any(Function),
-      method: "sessions.delete",
-      params: {
-        key: "agent:main:subagent:delete-retry",
-        agentId: "main",
-        deleteTranscript: true,
-        emitLifecycleHooks: false,
-        expectedSessionId: "session-delete-retry",
-        expectedLifecycleRevision: "lifecycle-delete-retry",
-      },
-      timeoutMs: 10_000,
-    });
+    expectSingleDelete();
     expect(mod.listSubagentRunsForRequester("agent:main:main")).toHaveLength(1);
     expect(onSubagentEnded).not.toHaveBeenCalled();
     await fs.access(attachmentsDir);
@@ -415,7 +366,7 @@ describe("subagent registry archive behavior", () => {
     await mod.testing.sweepOnceForTests();
     await vi.dynamicImportSettled();
 
-    expect(deleteAttempts).toBe(2);
+    expect(deleteSession).toHaveBeenCalledTimes(2);
     expect(mod.listSubagentRunsForRequester("agent:main:main")).toHaveLength(0);
   });
 
@@ -427,79 +378,22 @@ describe("subagent registry archive behavior", () => {
   });
 
   it("does not overlap archive sweep retries while sessions.delete is still in flight", async () => {
-    currentConfig = {
-      agents: { defaults: { subagents: { archiveAfterMinutes: 1 } } },
-    };
-    setRuntimeConfigSnapshot(currentConfig);
     const deleteGate = createDeferred();
     const deleteEntered = createDeferred();
-    sessionAccessorMocks.readSessionEntryReadOnlyInWorker.mockResolvedValue({
-      sessionId: "session-delete-inflight",
-      lifecycleRevision: "lifecycle-delete-inflight",
-      updatedAt: Date.now(),
-    });
-    vi.mocked(callGateway).mockImplementation(async (request: unknown) => {
-      const method = (request as { method?: string }).method;
-      if (method === "agent.wait") {
-        return { status: "pending" };
-      }
-      if (method === "sessions.delete") {
-        deleteEntered.resolve();
-        await deleteGate.promise;
-      }
+    deleteSession.mockImplementationOnce(async () => {
+      deleteEntered.resolve();
+      await deleteGate.promise;
       return {};
     });
-
-    await addCanonicalSubagentRunForTests({
-      runId: "run-delete-inflight",
-      childSessionKey: "agent:main:subagent:delete-inflight",
-      childSessionIdentity: {
-        sessionId: "session-delete-inflight",
-        lifecycleRevision: "lifecycle-delete-inflight",
-      },
-      requesterSessionKey: "agent:main:main",
-      requesterDisplayKey: "main",
-      task: "inflight delete",
-      cleanup: "delete",
-      createdAt: Date.now() - 60_000,
-      endedAt: Date.now() - 1,
-      archiveAtMs: Date.now(),
-    });
+    await addExpiredRun();
 
     const firstSweep = mod.testing.sweepOnceForTests();
     try {
       await deleteEntered.promise;
-      expect(
-        vi
-          .mocked(callGateway)
-          .mock.calls.filter(
-            ([request]) =>
-              (request as { method?: string } | undefined)?.method === "sessions.delete",
-          ),
-      ).toHaveLength(1);
-      expect(vi.mocked(callGateway)).toHaveBeenCalledWith({
-        assertDispatchCurrent: expect.any(Function),
-        method: "sessions.delete",
-        params: {
-          key: "agent:main:subagent:delete-inflight",
-          agentId: "main",
-          deleteTranscript: true,
-          emitLifecycleHooks: false,
-          expectedSessionId: "session-delete-inflight",
-          expectedLifecycleRevision: "lifecycle-delete-inflight",
-        },
-        timeoutMs: 10_000,
-      });
+      expectSingleDelete();
 
       await mod.testing.sweepOnceForTests();
-      expect(
-        vi
-          .mocked(callGateway)
-          .mock.calls.filter(
-            ([request]) =>
-              (request as { method?: string } | undefined)?.method === "sessions.delete",
-          ),
-      ).toHaveLength(1);
+      expect(deleteSession).toHaveBeenCalledOnce();
       expect(mod.listSubagentRunsForRequester("agent:main:main")).toHaveLength(1);
     } finally {
       deleteGate.resolve();

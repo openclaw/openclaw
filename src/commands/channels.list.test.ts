@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import type { ChannelAccountSnapshot } from "../channels/plugins/types.public.js";
 import { makeCatalogEntry, makeMeta } from "../flows/channel-setup.test-helpers.js";
 import type { resolvePluginControlPlaneWorkspace } from "../plugins/control-plane-workspace.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -105,6 +106,19 @@ function createCatalogEntry(id: string, label: string): ChannelPluginCatalogEntr
   });
 }
 
+function useDiscordAccount(
+  credentials: Partial<ChannelAccountSnapshot> = { configured: false, tokenSource: "none" },
+) {
+  mocks.listReadOnlyChannelPluginsForConfig.mockReturnValue([
+    createMockChannelPlugin({ id: "discord", label: "Discord", accountIds: ["default"] }),
+  ]);
+  mocks.resolveChannelAccountSnapshot.mockResolvedValue({
+    accountId: "default",
+    enabled: true,
+    ...credentials,
+  });
+}
+
 function loggedText(runtime: ReturnType<typeof createTestRuntime>): string {
   const value = runtime.log.mock.calls[0]?.[0];
   if (typeof value !== "string") {
@@ -120,23 +134,15 @@ describe("channels list", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.readConfigFileSnapshot.mockReset().mockResolvedValue(createTestConfigSnapshot({}));
-    mocks.resolveCommandConfigWithSecrets.mockClear();
     mocks.listReadOnlyChannelPluginsForConfig.mockReset();
-    mocks.listReadOnlyChannelPluginsForConfig.mockReturnValue([]);
     mocks.resolveChannelAccountSnapshot.mockReset();
     mocks.listTrustedChannelPluginCatalogEntries.mockReset();
-    mocks.listTrustedChannelPluginCatalogEntries.mockReturnValue([]);
     mocks.listPluginContributionIds.mockReset();
-    mocks.listPluginContributionIds.mockReturnValue([]);
     mocks.resolveMissingOfficialExternalChannelPluginRepairHints.mockReset();
     mocks.resolveMissingOfficialExternalChannelPluginRepairHints.mockReturnValue([]);
     mocks.callGateway.mockReset();
     mocks.callGateway.mockRejectedValue(new Error("gateway unavailable"));
     mocks.resolvePluginControlPlaneWorkspace.mockReset();
-    mocks.resolvePluginControlPlaneWorkspace.mockReturnValue({
-      workspaceDir: "/tmp/workspace",
-      workspaceScope: "selected",
-    });
     mocks.resolvePluginMetadataSnapshot.mockReturnValue(mocks.metadataSnapshot);
   });
 
@@ -214,7 +220,6 @@ describe("channels list", () => {
     mocks.listTrustedChannelPluginCatalogEntries.mockReturnValue([
       createCatalogEntry("qqbot", label),
     ]);
-    mocks.listPluginContributionIds.mockReturnValue([]);
 
     const textRuntime = createTestRuntime();
     await channelsListCommand({ all: true }, textRuntime);
@@ -234,15 +239,7 @@ describe("channels list", () => {
   });
 
   it("prefers reachable gateway account snapshots over command-local token state", async () => {
-    mocks.listReadOnlyChannelPluginsForConfig.mockReturnValue([
-      createMockChannelPlugin({ id: "discord", label: "Discord", accountIds: ["default"] }),
-    ]);
-    mocks.resolveChannelAccountSnapshot.mockResolvedValue({
-      accountId: "default",
-      configured: false,
-      tokenSource: "none",
-      enabled: true,
-    });
+    useDiscordAccount();
     mocks.callGateway.mockResolvedValue({
       channelAccounts: {
         discord: [
@@ -277,16 +274,7 @@ describe("channels list", () => {
   });
 
   it("falls back to command-local account snapshots when gateway status is unavailable", async () => {
-    mocks.listReadOnlyChannelPluginsForConfig.mockReturnValue([
-      createMockChannelPlugin({ id: "discord", label: "Discord", accountIds: ["default"] }),
-    ]);
-    mocks.resolveChannelAccountSnapshot.mockResolvedValue({
-      accountId: "default",
-      configured: false,
-      tokenSource: "none",
-      enabled: true,
-    });
-    mocks.callGateway.mockRejectedValue(new Error("gateway unavailable"));
+    useDiscordAccount();
 
     await channelsListCommand({ all: true }, runtime);
 
@@ -308,15 +296,10 @@ describe("channels list", () => {
   });
 
   it("marks configured-but-unavailable credential sources in text output", async () => {
-    mocks.listReadOnlyChannelPluginsForConfig.mockReturnValue([
-      createMockChannelPlugin({ id: "discord", label: "Discord", accountIds: ["default"] }),
-    ]);
-    mocks.resolveChannelAccountSnapshot.mockResolvedValue({
-      accountId: "default",
+    useDiscordAccount({
       configured: true,
       tokenSource: "config",
       tokenStatus: "configured_unavailable",
-      enabled: true,
     });
 
     await channelsListCommand({ all: true }, runtime);
@@ -380,11 +363,6 @@ describe("channels list", () => {
       createMockChannelPlugin({ id: "telegram", accountIds: ["default"] }),
       createMockChannelPlugin({ id: "discord", label: "Discord", accountIds: [] }),
     ]);
-    mocks.resolveChannelAccountSnapshot.mockResolvedValue({
-      accountId: "default",
-      configured: false,
-      enabled: false,
-    });
     mocks.listTrustedChannelPluginCatalogEntries.mockReturnValue([
       { ...createCatalogEntry("qqbot", "QQ Bot"), officialDocsPath: "/channels/qqbot" },
       { ...createCatalogEntry("telegram", "Telegram"), officialDocsPath: "/channels/telegram" },

@@ -386,6 +386,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         supportsGitResults: async () =>
           (await readWorkspaceCapabilities()).workspaceResultVersion ===
           NODE_WORKSPACE_RESULT_VERSION,
+        supportsGitInspection: async () =>
+          (await readWorkspaceCapabilities()).workspaceGitInspection ===
+          NODE_WORKSPACE_GIT_INSPECTION_VERSION,
         workspaceTransfer: options.workspaceTransfer,
         runWorkspaceCommand: (command) => runWorkspaceCommand(entry, command),
       });

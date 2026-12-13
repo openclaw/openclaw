@@ -2,7 +2,6 @@ import { createTestEntrypoint } from "../infra/runtime-entrypoint.test-support.t
 
 const entrypoint = createTestEntrypoint(import.meta.url, "daemon");
 
-// Native fixtures share the invocation's compiled runtime and nested process entries.
 export const schtasksNativeEntrypoints = {
   taskSupervisor: entrypoint(
     "../cli/gateway-cli/task-supervisor",

@@ -3,7 +3,11 @@ import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe
 import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
 import { isAudioFileName, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  stripReplyMediaFailureFallback,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import { openLocalFileSafely } from "../../infra/fs-safe.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import { assertLocalMediaAllowed, LocalMediaAccessError } from "../../media/local-media-access.js";
@@ -159,7 +163,11 @@ export async function buildWebchatAssistantMessageFromReplyPayloads(
     if (payload.isReasoning === true) {
       continue;
     }
-    const text = payload.text || undefined;
+    const text =
+      stripReplyMediaFailureFallback(
+        payload.text,
+        getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [],
+      ) || undefined;
     const replyDirectivePrefix = resolveReplyDirectivePrefix(payload);
     let payloadHasAudio = false;
     let payloadHasImage = false;

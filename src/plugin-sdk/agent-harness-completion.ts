@@ -29,7 +29,10 @@ import {
   resolveAnnounceOrigin,
   resolveSubagentCompletionOrigin,
 } from "../agents/subagents/announce/subagent-announce-origin.js";
-import { withNativeGoalBarrier } from "../auto-reply/reply/goal-continuation-return.js";
+import {
+  deliverGoalCommandResult,
+  resumeParkedGoal,
+} from "../auto-reply/reply/goal-continuation.js";
 import { runWithOperatorToolGatewayContinuationContext } from "../gateway/server-plugin-in-process-authority.js";
 import {
   getInProcessGatewayRequestContext,
@@ -282,27 +285,27 @@ async function deliverAgentHarnessCompletionBound(
           if (!controllerInput) {
             return announce();
           }
-          return withNativeGoalBarrier(
-            controllerInput,
-            completionCustody &&
-              requester.entry &&
-              (params.status === "succeeded" || params.status === "failed")
-              ? {
-                  runId: sourceRunId,
-                  sessionKey: requester.canonicalKey,
-                  agentId: scope.requesterAgentId,
-                  session: requester.entry,
-                  isCurrent: isSourceSessionEffectsAllowed,
-                }
-              : null,
+          const resumable = params.status === "succeeded" || params.status === "failed";
+          const receipt = await deliverGoalCommandResult(
+            {
+              sessionKey: requester.canonicalKey,
+              ...(resumable ? { runId: sourceRunId } : {}),
+              input: controllerInput,
+            },
             announce,
-            (receipt) =>
-              receipt.path === "direct" && isDurableAgentHarnessCompletionDelivery(receipt),
-            () =>
+          );
+          if (
+            resumable &&
+            receipt.path === "direct" &&
+            isDurableAgentHarnessCompletionDelivery(receipt)
+          ) {
+            await resumeParkedGoal(requester.canonicalKey, sourceRunId).catch(() =>
               getInProcessGatewayRequestContext(resolveGatewayContext)?.logGateway.warn(
                 "Child result delivered, but Goal continuation failed. Check the session before resuming.",
               ),
-          );
+            );
+          }
+          return receipt;
         },
       );
     };

@@ -672,12 +672,14 @@ export const usageHandlers: GatewayRequestHandlers = {
       });
       // Refill once after an access change. Continued churn may shorten the page, never extend the scan.
       let visible: SessionUsageEntry[] | undefined;
+      let settledReport: UsageOverviewSlice | undefined;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         await budget.read(prepareUnavailableSources, () => undefined);
         visible = readVisibleRows();
         const selected = selectRows(visible);
-        const page = reportFor
-          ? (await reportFor.run(selected)).sessions
+        const pageReport = reportFor ? await reportFor.run(selected) : undefined;
+        const page = pageReport
+          ? pageReport.sessions
           : overviewOptions
             ? selectUsageOverviewPage({
                 rows: selected,
@@ -690,6 +692,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           return source && !hydratedSources.has(source) ? [source] : [];
         });
         if (pageSources.length === 0) {
+          settledReport = pageReport;
           break;
         }
         visible = undefined;
@@ -732,7 +735,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         | UsageOverviewSlice
         | Pick<UsageOverviewSlice, "sessions" | "totals" | "aggregates">;
       if (reportFor) {
-        const report = await reportFor.run(selected);
+        const report = settledReport ?? (await reportFor.run(selected));
         // Access can change while the worker aggregates. Publish only what the current
         // authority permits: re-read visibility with no await before the response.
         visible = readVisibleRows();
@@ -934,7 +937,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     if (!resolved) {
       return;
     }
-    let matchesTimestamp: ((ms: number) => boolean) | undefined;
+    let filter: Parameters<typeof loadSessionUsageTimeSeries>[0]["filter"];
     if (params?.selectedDays !== undefined) {
       if (
         !assertValidParams(
@@ -950,17 +953,16 @@ export const usageHandlers: GatewayRequestHandlers = {
       if (!dates) {
         return;
       }
-      const days = new Set(params.selectedDays);
-      const { startMs, endMs } = dates.range;
-      // A sample can span midnight. Select the original turns in the displayed calendar first.
-      matchesTimestamp = (ms) =>
-        ms >= startMs &&
-        ms <= endMs &&
-        (!days.size || days.has(formatDateLabel(ms, dates.interpretation)));
+      filter = {
+        startMs: dates.range.startMs,
+        endMs: dates.range.endMs,
+        days: params.selectedDays,
+        dayBucket: resolveDayBucket(dates.interpretation),
+      };
     }
     const timeseries = await loadSessionUsageTimeSeries({
       ...resolved,
-      matchesTimestamp,
+      filter,
       maxPoints: 200,
     });
 

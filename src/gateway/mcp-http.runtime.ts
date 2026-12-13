@@ -332,7 +332,13 @@ async function constructMcpLoopbackTools(
   params.assertCurrent();
   // Retain the row identity so construction cannot publish facts from before an awaited read.
   const sessionFacts = captureMcpCatalogSessionFacts(params);
-  const { toolsAllow, webSearchDisabled, excludedToolNames, ...context } = params.context;
+  const {
+    toolsAllow,
+    webSearchDisabled,
+    excludedToolNames,
+    toolSurfacePresentation: _presentation,
+    ...context
+  } = params.context;
   const excludeToolNames = new Set(NATIVE_TOOL_EXCLUDE);
   if (webSearchDisabled) {
     excludeToolNames.add("web_search");

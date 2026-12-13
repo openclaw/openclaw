@@ -435,6 +435,41 @@ describe("GitHub agent reader", () => {
     expect(searchRequests()).toBe(requestsBeforeRetry);
   });
 
+  it("shares one search response across concurrent admitted calls, without sharing cancellation", async () => {
+    fixture = await createFixture();
+    const fetcher = expectDefined(fixture.fetcher.getMockImplementation(), "GitHub I/O fixture");
+    const started = Promise.withResolvers<void>();
+    const page = Promise.withResolvers<Response>();
+    let searches = 0;
+    fixture.fetcher.mockImplementation((input, init) => {
+      if (new URL(requestUrl(input)).pathname !== "/search/issues") {
+        return fetcher(input, init);
+      }
+      searches++;
+      started.resolve();
+      return page.promise.then((response) => response.clone());
+    });
+    const cancel = new AbortController();
+    const first = fixture.search({}, cancel.signal);
+    const cancelled = expect(first).rejects.toThrow();
+    await started.promise;
+    const second = fixture.search();
+    const different = fixture.search({ page: 2 });
+    await vi.waitFor(() => expect(searches).toBeGreaterThanOrEqual(2));
+    cancel.abort();
+    await cancelled;
+    page.resolve(
+      Response.json({
+        total_count: 21,
+        incomplete_results: false,
+        items: [searchItem(1, { body: "unused payload" })],
+      }),
+    );
+    expect((await second).details).toMatchObject({ page: 1, nextPage: 2 });
+    expect((await different).details).toMatchObject({ page: 2, nextPage: null });
+    expect(searches).toBe(2);
+  });
+
   it("rejects query scope escapes and out-of-range pages before GitHub I/O", async () => {
     fixture = await createFixture();
     for (const params of [

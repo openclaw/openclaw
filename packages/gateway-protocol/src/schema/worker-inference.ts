@@ -45,8 +45,6 @@ const WorkerInferenceAssistantMessageSchema = closedObject({
 });
 
 const WorkerInferenceMessageSchema = Type.Union([
-  // Inference is admitted only for the exact prepared worker bundle. Reject the
-  // retired carrier shape instead of creating a steady-state mixed-build dialect.
   closedObject({
     role: Type.Literal("user"),
     content: Type.Union([

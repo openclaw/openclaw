@@ -1,7 +1,7 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
-import { recordGoalContinuationSettlement } from "../../auto-reply/reply/goal-continuation-return.js";
+import { recordGoalCommandSettlement } from "../../auto-reply/reply/goal-continuation.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import {
@@ -618,7 +618,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
     !hasResultError &&
     classifyAgentRunTerminalOutcome(outcome) === "success" &&
     (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true);
-  recordGoalContinuationSettlement({ runId, sessionKey, result, succeeded });
+  recordGoalCommandSettlement({ runId, sessionKey, result, succeeded });
   return {
     maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(

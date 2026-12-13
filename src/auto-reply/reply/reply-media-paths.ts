@@ -583,6 +583,7 @@ export function applyPreparedReplyMedia(
   const seen = new Set<string>();
   let hasTrustedLocalMedia = payload.trustedLocalMedia === true;
   const mediaFailures: ReplyMediaFailure[] = [];
+  const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
   const mediaEntries = collectReplyMediaEntries(payload, mediaList);
   for (const { url: media, attachment } of mediaEntries) {
     const normalized: PreparedReplyMedia[number]["outcome"] = bySource.get(media) ?? {
@@ -591,6 +592,7 @@ export function applyPreparedReplyMedia(
     };
     if ("failure" in normalized) {
       mediaFailures.push(normalized.failure);
+      failureSources.set(normalized.failure, media);
       continue;
     }
     if (!normalized.mediaUrl) {
@@ -655,7 +657,9 @@ export function applyPreparedReplyMedia(
   });
   return setReplyPayloadMetadata(normalized, {
     replyMediaSourceUrls,
-    ...(mediaFailures.length > 0 ? { assistantMediaFailures } : {}),
+    ...(mediaFailures.length > 0
+      ? { assistantMediaFailures, assistantMediaFailureSources: failureSources }
+      : {}),
   });
 }
 

@@ -160,6 +160,13 @@ function expectPersistedProfile(profileId: string, credential: AuthProfileCreden
   );
 }
 
+function mockProviderChoice(provider = buildProvider()) {
+  const method = expectDefined(provider.auth[0], "auth method");
+  resolvePluginProviders.mockReturnValue([provider]);
+  resolveProviderPluginChoice.mockReturnValueOnce({ provider, method });
+  return method;
+}
+
 function buildParams(overrides: Partial<ApplyAuthChoiceParams> = {}): ApplyAuthChoiceParams {
   return {
     authChoice: LOCAL_PROVIDER_ID,
@@ -240,6 +247,7 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resolveProviderPluginChoice.mockReset();
     loadAuthProfileStoreWithoutExternalProfilesAsync.mockReset().mockResolvedValue({
       version: 1,
       profiles: {},
@@ -262,10 +270,10 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
   });
 
   it("offers only the selected provider's saved profiles during onboarding", async () => {
-    const provider = buildProvider();
+    const method = mockProviderChoice();
     const credential = {
       type: "api_key",
-      provider: provider.id,
+      provider: LOCAL_PROVIDER_ID,
       key: "synthetic-saved-key",
     } as const;
     loadAuthProfileStoreWithoutExternalProfilesAsync.mockResolvedValue({
@@ -275,9 +283,7 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
         "saved:other": { ...credential, provider: "other" },
       },
     });
-    const run = vi.spyOn(provider.auth[0]!, "run");
-    resolvePluginProviders.mockReturnValue([provider]);
-    resolveProviderPluginChoice.mockReturnValue({ provider, method: provider.auth[0]! });
+    const run = vi.spyOn(method, "run");
 
     await prepareAuthChoiceLoadedPluginProvider(buildParams(), (result) => result);
 
@@ -288,12 +294,7 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
   });
 
   it("stages provider profiles until the caller commits them", async () => {
-    const provider = buildProvider();
-    resolvePluginProviders.mockReturnValue([provider]);
-    resolveProviderPluginChoice.mockReturnValue({
-      provider,
-      method: expectDefined(provider.auth[0], "provider.auth[0] test invariant"),
-    });
+    mockProviderChoice();
 
     const prepared = await prepareAuthChoiceLoadedPluginProvider(buildParams(), (result) => result);
 
@@ -330,7 +331,6 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
   });
 
   it("restores the exact entry config after provider install and auth staging", async () => {
-    const provider = buildProvider();
     const entryConfig = {
       agents: { defaults: { model: { primary: EXISTING_DEFAULT_MODEL } } },
       wizard: { lastRunVersion: "entry-version" },
@@ -343,60 +343,42 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
         plugins: { entries: { "local-provider-plugin": { enabled: true } } },
       },
     });
-    resolvePluginProviders.mockReturnValue([provider]);
-    resolveProviderPluginChoice.mockReturnValueOnce(null).mockReturnValueOnce({
-      provider,
-      method: expectDefined(provider.auth[0], "provider.auth[0] test invariant"),
-    });
-    const note = vi.fn(async () => {});
+    resolveProviderPluginChoice.mockReturnValueOnce(null);
+    mockProviderChoice();
+    const params = buildParams({ config: entryConfig });
     ensureModelSelectionRuntimePlugins.mockResolvedValue({
       ok: false,
       message: "GitHub Copilot agent runtime is required but unavailable.",
     });
 
-    const result = await applyAuthChoiceLoadedPluginProvider(
-      buildParams({
-        config: entryConfig,
-        prompter: { note } as unknown as ApplyAuthChoiceParams["prompter"],
-      }),
-    );
+    const result = await applyAuthChoiceLoadedPluginProvider(params);
 
     expect(result).toEqual({ config: entryConfig, retrySelection: true });
     expect(result?.config).toBe(entryConfig);
     expect(ensureOnboardingPluginInstalled).toHaveBeenCalledOnce();
-    expect(note).toHaveBeenCalledOnce();
+    expect(params.prompter.note).toHaveBeenCalledOnce();
     expect(runProviderModelSelectedHook).not.toHaveBeenCalled();
     expect(offerPostInstallMigrations).not.toHaveBeenCalled();
     expect(persistAuthProfileBatch).not.toHaveBeenCalled();
   });
 
   it("keeps an existing default when provider auth patches its own primary model", async () => {
-    const provider = buildProviderWithDefaultModelPatch();
-    resolvePluginProviders.mockReturnValue([provider]);
-    resolveProviderPluginChoice.mockReturnValue({
-      provider,
-      method: expectDefined(provider.auth[0], "provider.auth[0] test invariant"),
-    });
-    const note = vi.fn(async () => {});
-
-    const result = await applyAuthChoiceLoadedPluginProvider(
-      buildParams({
-        config: {
-          agents: {
-            defaults: {
-              model: { primary: EXISTING_DEFAULT_MODEL },
-              models: {
-                [EXISTING_DEFAULT_MODEL]: { alias: "Bedrock" },
-              },
+    mockProviderChoice(buildProviderWithDefaultModelPatch());
+    const params = buildParams({
+      config: {
+        agents: {
+          defaults: {
+            model: { primary: EXISTING_DEFAULT_MODEL },
+            models: {
+              [EXISTING_DEFAULT_MODEL]: { alias: "Bedrock" },
             },
           },
         },
-        prompter: {
-          note,
-        } as unknown as ApplyAuthChoiceParams["prompter"],
-        preserveExistingDefaultModel: true,
-      }),
-    );
+      },
+      preserveExistingDefaultModel: true,
+    });
+
+    const result = await applyAuthChoiceLoadedPluginProvider(params);
 
     expect(result?.config.agents?.defaults?.model).toEqual({
       primary: EXISTING_DEFAULT_MODEL,
@@ -406,7 +388,7 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
       [LOCAL_DEFAULT_MODEL]: { alias: "Local default" },
     });
     expect(runProviderModelSelectedHook).not.toHaveBeenCalled();
-    expect(note).toHaveBeenCalledWith(
+    expect(params.prompter.note).toHaveBeenCalledWith(
       `Kept existing default model ${EXISTING_DEFAULT_MODEL}; ${LOCAL_DEFAULT_MODEL} is available.`,
       "Model configured",
     );
@@ -414,8 +396,8 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
 
   it("installs a verified official provider without capability review and retries setup resolution", async () => {
     await withTestDir({ prefix: "official-provider-setup-" }, async (artifactDir) => {
-      const provider = buildProvider();
-      const method = expectDefined(provider.auth[0], "provider.auth[0] test invariant");
+      resolveProviderPluginChoice.mockReturnValueOnce(null);
+      const method = mockProviderChoice();
       const run = method.run;
       method.run = async (context) => ({
         ...(await run(context)),
@@ -459,11 +441,6 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
           },
         };
       });
-      resolvePluginProviders.mockReturnValue([provider]);
-      resolveProviderPluginChoice.mockReturnValueOnce(null).mockReturnValueOnce({
-        provider,
-        method,
-      });
 
       const result = await prepareAuthChoiceLoadedPluginProvider(
         buildParams(),
@@ -493,36 +470,23 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
     const note = vi.fn(async () => {
       events.push("note");
     });
-    const method: ProviderAuthMethod = {
-      id: "local",
-      label: "Local",
-      kind: "custom",
-      run: async () => ({
-        profiles: [
-          {
-            profileId: LOCAL_PROFILE_ID,
-            credential: {
-              type: "api_key",
-              provider: LOCAL_PROVIDER_ID,
-              key: LOCAL_API_KEY,
-            },
-          },
-        ],
-        configPatch: {
-          models: {
-            providers: {
-              [LOCAL_PROVIDER_ID]: {
-                api: "openai-completions",
-                baseUrl: "http://127.0.0.1:4000/v1",
-                models: [],
-              },
+    const method = expectDefined(buildProvider().auth[0], "auth method");
+    const run = method.run;
+    method.run = async (context) => ({
+      ...(await run(context)),
+      configPatch: {
+        models: {
+          providers: {
+            [LOCAL_PROVIDER_ID]: {
+              api: "openai-completions",
+              baseUrl: "http://127.0.0.1:4000/v1",
+              models: [],
             },
           },
         },
-        defaultModel: LOCAL_DEFAULT_MODEL,
-        notes: ["Detected local provider runtime.", "Pulled model metadata."],
-      }),
-    };
+      },
+      notes: ["Detected local provider runtime.", "Pulled model metadata."],
+    });
 
     const result = await runProviderPluginAuthMethod({
       providerId: LOCAL_PROVIDER_ID,

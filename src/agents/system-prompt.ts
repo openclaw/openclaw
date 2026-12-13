@@ -23,7 +23,7 @@ import { normalizeChatType } from "../channels/chat-type.js";
 import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { LruCache } from "../infra/lru-cache.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
@@ -107,21 +107,22 @@ function joinPromptLines(lines: readonly PromptLine[]): string {
     .join("\n");
 }
 
-const SYSTEM_PROMPT_STABLE_PREFIX_CACHE_LIMIT = 64;
-
-const stablePromptPrefixCache = new Map<string, string>();
+const MAX_STABLE_PROMPT_PREFIX_BYTES = 4 * 1024 * 1024;
+const stablePromptPrefixCache = new LruCache<string>(64, {
+  maxBytes: MAX_STABLE_PROMPT_PREFIX_BYTES,
+  sizeOf: (prefix) => 2 * prefix.length,
+});
 
 function cacheStablePromptPrefix(key: string, build: () => string): string {
   const cached = stablePromptPrefixCache.get(key);
   if (cached !== undefined) {
-    stablePromptPrefixCache.delete(key);
-    stablePromptPrefixCache.set(key, cached);
     return cached;
   }
 
   const value = build();
-  stablePromptPrefixCache.set(key, value);
-  pruneMapToMaxSize(stablePromptPrefixCache, SYSTEM_PROMPT_STABLE_PREFIX_CACHE_LIMIT);
+  if (2 * value.length <= MAX_STABLE_PROMPT_PREFIX_BYTES) {
+    stablePromptPrefixCache.set(key, value);
+  }
   return value;
 }
 

@@ -16,7 +16,7 @@ import {
 } from "./github-publication-availability.js";
 import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
 import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
-import { prepareGitHubPublicationRequesterV2 } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import { prepareSelectedGitHubPullRequestReader } from "./github-publication-selected-read.js";
 import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
 import { resolveLeastPrivilegeOperatorScopesForMethod } from "./method-scopes.js";
@@ -166,7 +166,7 @@ export async function readSessionPrAutoFixObservation(params: {
       resolveGatewayContext,
     },
     async (resolved) => {
-      const admitted = await prepareGitHubPublicationRequesterV2(resolved, session);
+      const admitted = await admitGitHubPublicationRequester(session, { request: resolved });
       try {
         const branch = binding?.head?.branch ?? published?.branch;
         if (!branch) {

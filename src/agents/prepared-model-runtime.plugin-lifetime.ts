@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "../infra/errors.js";
+import { registerTurnObjectOwner, settleTurnObjectScope } from "../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getPluginMetadataSnapshotCache,
@@ -233,8 +234,15 @@ export function ownPreparedPluginGeneration(
     }
   }
   const acquisitionFailures: unknown[] = [];
+  const censusScope = registerTurnObjectOwner(
+    "model_runtime_generation",
+    generation,
+    undefined,
+    "other",
+  );
   const lifetime = createLifetime(
     async () => {
+      settleTurnObjectScope(censusScope);
       const results = await Promise.allSettled(releases.map(async (release) => await release()));
       releaseMetadata();
       const failures = results.flatMap((result) =>

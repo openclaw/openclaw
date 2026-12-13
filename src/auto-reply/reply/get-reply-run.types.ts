@@ -32,6 +32,8 @@ export type RunPreparedReplyParams = {
   command: ReturnType<typeof buildCommandContext>;
   commandSource?: string;
   allowTextCommands: boolean;
+  /** Inbound media indexes too large to copy into the workspace; their note is in prompt context. */
+  unavailableMediaIndexes?: ReadonlySet<number>;
   directives: InlineDirectives;
   defaultActivation: "always" | "mention";
   resolvedThinkLevel: ThinkLevel | undefined;

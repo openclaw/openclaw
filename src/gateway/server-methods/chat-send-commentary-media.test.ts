@@ -84,6 +84,7 @@ it.for([
   "image",
   "cache-miss",
   "worktree",
+  "file-link",
   "sender-denied",
   "document",
   "revoked",
@@ -142,12 +143,19 @@ it.for([
     const relativeImage = "./proof/relative.png";
     const absoluteImage = path.join(worktree, "proof", "absolute.png");
     const siblingImage = state.statePath("worktrees", "other", "private.png");
+    const fileLink = scenario === "file-link";
     const localMedia = scenario === "worktree" || scenario === "sender-denied";
+    const remoteFree = localMedia || fileLink;
     if (localMedia) {
       for (const file of [absoluteImage, path.join(worktree, relativeImage), siblingImage]) {
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, PNG_BYTES);
       }
+    }
+    const pageLink = `[Page](file://${path.join(state.workspaceDir, "hello.html")})`;
+    if (fileLink) {
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(path.join(state.workspaceDir, "hello.html"), "<h1>Hi</h1>\n");
     }
     const mediaUrls = localMedia
       ? [absoluteImage, relativeImage, siblingImage]
@@ -240,7 +248,9 @@ it.for([
         sessionLoadOptions: { agentId: "main" },
       },
     });
-    const progressText = `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
+    const progressText = fileLink
+      ? `See ${pageLink} and [Gone](file://${path.join(state.workspaceDir, "gone.pdf")}).`
+      : `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
     const content = [
       signedText(progressText, "progress-image", "commentary"),
       {
@@ -376,11 +386,11 @@ it.for([
         if (scenario === "cache-miss") {
           return;
         }
-        if (!localMedia) {
+        if (!remoteFree) {
           await wait(Promise.race([requestsStarted.promise, commentarySettled.promise]));
         }
         expect(warn).not.toHaveBeenCalled();
-        expect(requestCount).toBe(localMedia ? 0 : mediaUrls.length);
+        expect(requestCount).toBe(remoteFree ? 0 : mediaUrls.length);
         if (scenario === "completion") {
           return;
         }
@@ -437,8 +447,27 @@ it.for([
           (block) => block?.type === "image" || block?.type === "attachment",
         );
         expect(displayedMedia).toHaveLength(
-          scenario === "sender-denied" ? 0 : scenario === "worktree" || gcDuringPreparation ? 2 : 1,
+          scenario === "sender-denied" || fileLink
+            ? 0
+            : scenario === "worktree" || gcDuringPreparation
+              ? 2
+              : 1,
         );
+        if (fileLink) {
+          expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
+            textBlock(`See ${pageLink} and`),
+            {
+              type: "attachment_error",
+              attachment: {
+                code: "file-not-found",
+                kind: "document",
+                label: "gone.pdf",
+                mimeType: "application/pdf",
+              },
+            },
+            textBlock("."),
+          ]);
+        }
         if (scenario === "sender-denied") {
           const failures = blocks.filter((block) => block?.type === "attachment_error");
           expect(failures).toHaveLength(3);

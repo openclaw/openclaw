@@ -33,6 +33,7 @@ import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { createConversationScribeToolBindings } from "../../knowledge-conversation-scribe.js";
 import {
   isLocalModelLeanEnabled,
   resolveLocalModelLeanPreserveToolNames,
@@ -419,14 +420,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
           ...(attempt.toolBindings?.knowledge_scribe === "conversations" && completionCheck
-            ? {
-                knowledge_conversation_history_after: (key: string) =>
-                  completionCheck.conversationScribe?.historyAfter(key),
-                knowledge_plan_conversations: (key: string, updatedAt: number) =>
-                  completionCheck.conversationScribe?.isListedAt(key, updatedAt) ?? true,
-                knowledge_finish_conversation: (key: string, through: number) =>
-                  completionCheck.conversationScribe?.publicationWindow(key, through),
-              }
+            ? createConversationScribeToolBindings(() => completionCheck.conversationScribe)
             : {}),
         },
         exec: {

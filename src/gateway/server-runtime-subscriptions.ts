@@ -139,6 +139,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   const sessionActivitySummaries = createSessionActivitySummaries({
     scheduler: params.scheduler,
     getConfig: getRuntimeConfig,
+    resolveGatewayContext: params.resolveGatewayContext,
     getSessionRowProjection: params.getSessionRowProjection,
     onChanged: (target) => {
       if (auditPolicyClosed || params.signal.aborted || params.scheduler.signal.aborted) {

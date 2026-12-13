@@ -7,6 +7,7 @@ import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { ConversationBindingSnapshot } from "./conversation-binding-facts.types.js";
+import { isBindableConversationAddress } from "./conversation-record-policy.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 
 /** Keep every candidate: deleting the winner can expose an older association. */
@@ -25,6 +26,8 @@ export function selectConversationBindingFacts(
       .select([
         "c.conversation_id",
         "c.kind",
+        "c.channel",
+        "c.delivery_target",
         "sc.session_id",
         "sc.role",
         "sc.last_seen_at",
@@ -41,7 +44,10 @@ export function selectConversationBindingFacts(
   ).rows;
   return {
     source: readOpenClawAgentDatabaseIdentity(database),
-    catalogues: rows.map(({ conversation_id, kind }) => ({ conversation_id, kind })),
+    catalogues: rows.map((row) => ({
+      conversation_id: row.conversation_id,
+      bindable: isBindableConversationAddress(row),
+    })),
     associations: rows.flatMap((row) =>
       row.session_id && row.role && row.last_seen_at !== null
         ? [

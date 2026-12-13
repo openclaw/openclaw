@@ -6,7 +6,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/config.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
-import { createPluginManifestRecordFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import { collectDoctorPreviewNotes } from "./preview-warnings.js";
 
 async function collectDoctorPreviewWarnings(
@@ -45,24 +45,7 @@ async function collectChannelBoundMessageToolPolicyWarningsThroughDoctor(
   return warnings.filter((warning) => warning.includes("is routed from channel"));
 }
 
-type TestManifestRecord = {
-  id: string;
-  channels: string[];
-  origin?: "bundled" | "global";
-};
-
-const manifestState = vi.hoisted(() => ({
-  plugins: [] as TestManifestRecord[],
-  diagnostics: [] as Array<{ level: string; message: string; source: string }>,
-}));
-
-const staleOAuthShadowState = vi.hoisted(() => ({
-  warnings: [] as string[],
-}));
-
-const staleAuthOrderState = vi.hoisted(() => ({
-  warnings: [] as string[],
-}));
+let metadata: ReturnType<typeof createPluginMetadataSnapshotFixture>;
 
 const repairMergedGatewayOwnerProfile = vi.hoisted(() => vi.fn());
 
@@ -134,74 +117,34 @@ vi.mock("./channel-doctor.js", async (importOriginal) => ({
 // Keep metadata discovery synthetic while exercising the actual blocker policy.
 vi.mock("../../../channels/plugins/bundled-ids.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../channels/plugins/bundled-ids.js")>()),
-  listBundledChannelIds: () => manifestState.plugins.flatMap((plugin) => plugin.channels),
+  listBundledChannelIds: () =>
+    metadata.manifestRegistry.plugins.flatMap((plugin) => plugin.channels),
 }));
 
-vi.mock("./channel-plugin-blockers.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./channel-plugin-blockers.js")>();
-  return {
-    ...actual,
-    scanConfiguredChannelPluginBlockers: (
-      ...[cfg, env, source]: Parameters<typeof actual.scanConfiguredChannelPluginBlockers>
-    ) =>
-      actual.scanConfiguredChannelPluginBlockers(cfg, env, source, {
-        manifestRecords: manifestState.plugins.map(createPluginManifestRecordFixture),
-      }),
-  };
-});
-
-vi.mock("./stale-plugin-config.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./stale-plugin-config.js")>()),
-  scanStalePluginConfig: (cfg: {
-    plugins?: { allow?: string[]; entries?: Record<string, unknown> };
-    channels?: Record<string, unknown>;
-  }) => {
-    const knownIds = new Set(manifestState.plugins.map((plugin) => plugin.id));
-    const hits = [
-      ...(cfg.plugins?.allow ?? []).map((pluginId) => ({
-        pluginId,
-        pathLabel: "plugins.allow",
-        surface: "allow",
-      })),
-      ...Object.keys(cfg.plugins?.entries ?? {}).map((pluginId) => ({
-        pluginId,
-        pathLabel: `plugins.entries.${pluginId}`,
-        surface: "entries",
-      })),
-    ].filter((hit) => !knownIds.has(hit.pluginId));
-    if (cfg.channels?.["openclaw-weixin"]) {
-      hits.push({
-        pluginId: "openclaw-weixin",
-        pathLabel: "channels.openclaw-weixin",
-        surface: "channel",
-      });
-    }
-    return hits.filter(
-      (hit, index) =>
-        hits.findIndex(
-          (candidate) => candidate.pluginId === hit.pluginId && candidate.surface === hit.surface,
-        ) === index,
-    );
-  },
-  isStalePluginAutoRepairBlocked: () =>
-    manifestState.diagnostics.some((diagnostic) => diagnostic.level === "error"),
+vi.mock("../../../plugins/plugin-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../plugins/plugin-registry.js")>()),
+  loadPluginManifestRegistryForPluginRegistry: () => metadata.manifestRegistry,
 }));
 
-// mock-isolation: Script warning output without reading host auth stores.
+vi.mock("../../../plugins/manifest-contract-eligibility.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../plugins/manifest-contract-eligibility.js")>()),
+  loadManifestMetadataSnapshot: () => metadata,
+}));
+
+vi.mock("../../../plugins/installed-plugin-index-records.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../plugins/installed-plugin-index-records.js")>()),
+  loadInstalledPluginIndexInstallRecordsSync: () => ({ "openclaw-weixin": { source: "npm" } }),
+}));
+
+// mock-isolation: Keep preview checks out of host auth stores.
 vi.mock("./stale-oauth-profile-shadows.js", () => ({
-  scanStaleOAuthProfileShadows: () => ({
-    hits: staleOAuthShadowState.warnings.map((warning, index) => ({
-      profileId: String(index),
-      warning,
-    })),
-    warnings: [],
-  }),
-  collectStaleOAuthProfileShadowWarnings: ({ hits }: { hits: Array<{ warning: string }> }) =>
-    hits.map((hit) => hit.warning),
+  scanStaleOAuthProfileShadows: () => ({ hits: [], warnings: [] }),
+  collectStaleOAuthProfileShadowWarnings: () => [],
 }));
 
+// mock-isolation: Avoid reading configured auth profiles from the host.
 vi.mock("./stale-auth-order.js", () => ({
-  collectStaleConfiguredAuthOrderWarnings: () => staleAuthOrderState.warnings,
+  collectStaleConfiguredAuthOrderWarnings: () => [],
 }));
 
 vi.mock("./codex-route-warnings.js", () => ({
@@ -222,27 +165,6 @@ vi.mock("./context-engine-host-compat.js", () => ({
   collectContextEngineHostCompatibilityWarnings: vi.fn(async () => []),
 }));
 
-function manifest(id: string): TestManifestRecord {
-  return {
-    id,
-    channels: [],
-  };
-}
-
-function channelManifest(id: string, channelId: string): TestManifestRecord {
-  return {
-    ...manifest(id),
-    channels: [channelId],
-  };
-}
-
-function externalChannelManifest(id: string, channelId: string): TestManifestRecord {
-  return {
-    ...channelManifest(id, channelId),
-    origin: "global",
-  };
-}
-
 function expectSingleWarningContaining(warnings: string[], text: string): string {
   expect(warnings).toHaveLength(1);
   const warning = warnings[0];
@@ -259,10 +181,7 @@ function expectWarningsContaining(warnings: string[], texts: string[]): void {
 
 describe("doctor preview warnings", () => {
   beforeEach(() => {
-    manifestState.plugins = [manifest("discord")];
-    manifestState.diagnostics = [];
-    staleOAuthShadowState.warnings = [];
-    staleAuthOrderState.warnings = [];
+    metadata = createPluginMetadataSnapshotFixture({ plugins: [{ id: "discord" }] });
     repairMergedGatewayOwnerProfile.mockReset().mockReturnValue({
       repaired: false,
       changes: [],
@@ -545,10 +464,12 @@ describe("doctor preview warnings", () => {
   });
 
   it("warns when a configured external channel plugin is omitted from plugins.allow", async () => {
-    manifestState.plugins = [
-      externalChannelManifest("discord", "discord"),
-      channelManifest("brave", "brave"),
-    ];
+    metadata = createPluginMetadataSnapshotFixture({
+      plugins: [
+        { id: "discord", channels: ["discord"], origin: "global" },
+        { id: "brave", channels: ["brave"] },
+      ],
+    });
 
     const warnings = await collectDoctorPreviewWarnings({
       cfg: {
@@ -578,7 +499,9 @@ describe("doctor preview warnings", () => {
   });
 
   it("warns when channel plugins are blocked globally", async () => {
-    manifestState.plugins = [channelManifest("telegram", "telegram")];
+    metadata = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "telegram", channels: ["telegram"] }],
+    });
 
     const warnings = await collectDoctorPreviewWarnings({
       cfg: {

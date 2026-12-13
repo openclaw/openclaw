@@ -50,7 +50,6 @@ export function isPlainRedactableObject(value: object): value is Record<string, 
   return prototype === Object.prototype || prototype === null;
 }
 
-/** Serializes native values and records their protection origin in the same pass. */
 export function serializeRedactionRecord(
   record: Record<string, unknown>,
   shouldMaskPrimitive: (field: Pick<RedactionField, "key" | "path" | "objectPath">) => boolean,
@@ -261,9 +260,7 @@ export function readBatchTokens(
     try {
       JSON.parse(line);
       json = true;
-    } catch {
-      // Historical logs and journal output can mix JSON records with raw text.
-    }
+    } catch {}
     if (json) {
       for (const token of readScalarTokens(line, origins)) {
         token.deferEncoding = !token.string;

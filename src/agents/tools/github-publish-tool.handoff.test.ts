@@ -12,7 +12,7 @@ import { addSessionMember } from "../../config/sessions/session-sharing-store.na
 import { composePreparedOnlySessionSource } from "../../config/sessions/session-source-authority.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { prepareGitHubPublicationRequesterV2 } from "../../gateway/github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "../../gateway/github-publication-requester.js";
 import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import {
   createOperatorRecoveryFixture,
@@ -203,7 +203,7 @@ it.for([
         const endpoint = vi.fn<GatewayRequestHandler>(async (options) => {
           const { params, respond } = options;
           if (participantPublication) {
-            const admitted = await prepareGitHubPublicationRequesterV2(options, scope);
+            const admitted = await admitGitHubPublicationRequester(scope, { request: options });
             try {
               expect(admitted.requester.snapshot).toMatchObject({
                 actor: { kind: "operator", profileId },
@@ -271,7 +271,7 @@ it.for([
             await endpoint(options);
             return;
           }
-          const admitted = await prepareGitHubPublicationRequesterV2(options, scope);
+          const admitted = await admitGitHubPublicationRequester(scope, { request: options });
           try {
             admitted.requester.assertCurrent();
             expect(admitted.requester.snapshot).toMatchObject({

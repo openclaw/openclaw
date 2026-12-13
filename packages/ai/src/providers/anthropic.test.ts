@@ -1,4 +1,3 @@
-// Anthropic provider tests cover stream events, tools, and message mapping.
 import type { ClientOptions } from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost } from "../host.js";
@@ -665,8 +664,6 @@ describe("Anthropic provider", () => {
     });
     const { eventTypes, result } = await consumeStream(stream);
 
-    // Pre-boundary thinking/tool blocks must not replay or execute; text is
-    // the continuation prefix the fallback model built on.
     expect(result.stopReason).toBe("stop");
     expect(eventTypes).not.toContain("thinking_start");
     expect(eventTypes).not.toContain("toolcall_start");
@@ -714,12 +711,8 @@ describe("Anthropic provider", () => {
   });
 
   it("terminates the stream when the thrown error is a circular structure", async () => {
-    // Socket/HTTP layers raise self-referential error objects; a bare
-    // JSON.stringify in stream teardown throws and strands the run.
     const circular: Record<string, unknown> = { code: "ECONNRESET" };
     circular.self = circular;
-    // Transport layers reject with plain objects, not Error instances, which is
-    // what sends the formatter down the JSON.stringify branch.
     const asResponse = vi.fn().mockRejectedValue(circular);
     const client = {
       messages: {
@@ -731,8 +724,6 @@ describe("Anthropic provider", () => {
 
     expect(eventTypes).toEqual(["error"]);
     expect(result.stopReason).toBe("error");
-    // Keep salient transport fields while replacing the cycle, so the terminal
-    // diagnostic remains actionable without stranding the stream.
     expect(result.errorMessage).toBe('{"code":"ECONNRESET","self":"[Circular]"}');
   });
 

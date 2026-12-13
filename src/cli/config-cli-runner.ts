@@ -123,10 +123,10 @@ export async function runConfigOperations(params: {
    * Receives the authored config before and after the change; may return a reload hint and
    * the owner's billing-route warnings.
    */
-  commit?: (change: {
-    previous: OpenClawConfig;
-    next: OpenClawConfig;
-  }) => Promise<{ hint?: string; warnings: readonly string[] }>;
+  commit?: (
+    change: { previous: OpenClawConfig; next: OpenClawConfig },
+    replaceObjectPaths: PathSegment[][],
+  ) => Promise<{ hint?: string; warnings: readonly string[] }>;
 }) {
   const { runtime, operations, options } = params;
   if (
@@ -529,7 +529,10 @@ export async function runConfigOperations(params: {
       unsetPaths: resolveManagedUnsetPathsForWrite(unsetPaths),
       env: resolutionEnv,
     });
-    const committed = await params.commit(change);
+    const replaceObjectPaths = appliedOperations
+      .filter(({ mutation, value }) => mutation === "replace" && isRecord(value))
+      .map(({ setPath }) => setPath);
+    const committed = await params.commit(change, replaceObjectPaths);
     committedHint = committed.hint;
     for (const warning of committed.warnings) {
       runtime.error(warning);

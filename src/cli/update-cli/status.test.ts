@@ -67,7 +67,11 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
 vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: service.readCommand }),
 }));
-vi.mock("../../daemon/service-audit.js", () => ({
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
+vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (
+    await importOriginal<typeof import("../../daemon/service-audit.js")>()
+  ).reportableDefinitionError,
   auditGatewayServiceConfig: service.audit,
 }));
 vi.mock("../../daemon/runtime-paths.js", () => ({
@@ -316,25 +320,40 @@ it.each([
 
 it.each([
   { json: false, failure: null },
+  { json: false, failure: "read" },
   { json: true, failure: "read" },
   { json: true, failure: "audit" },
+  { json: false, failure: "unmanaged" },
 ])("service facts (JSON: $json, failure: $failure)", async ({ json, failure }) => {
   const drift = [{ message: "Service.KillMode: missing; installer expects mixed." }];
   service.readCommand.mockResolvedValue({ programArguments: ["/fixture/gateway"] });
   service.audit.mockResolvedValue({ ok: true, issues: [], definitionDrift: drift });
   if (failure === "read") {
     service.readCommand.mockRejectedValue(new Error("Service manager unavailable"));
-  } else if (failure === "audit") {
+  } else if (failure !== null) {
     service.audit.mockResolvedValue({
       ok: true,
       issues: [],
       definitionDriftError: "Service definition inspection failed: unit unreadable",
+      ...(failure === "unmanaged" ? { definitionUnmanaged: true } : {}),
     });
   }
 
   await updateStatus({ json });
 
-  if (failure) {
+  if (failure === "unmanaged") {
+    expect(outputText()).not.toContain("inspection failed");
+  } else if (failure === "read" && !json) {
+    expect(outputText().split("Service manager unavailable")).toHaveLength(2);
+  } else if (failure === "read") {
+    expect(jsonResult()).not.toHaveProperty("serviceDefinition");
+    expect(jsonResult()).toMatchObject({
+      availability: expect.any(Object),
+      inspectionErrors: [
+        { section: "service command", message: expect.stringContaining("unavailable") },
+      ],
+    });
+  } else if (failure === "audit") {
     expect(jsonResult()).toMatchObject({
       availability: expect.any(Object),
       serviceDefinition: {

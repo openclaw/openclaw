@@ -2,6 +2,7 @@ import path from "node:path";
 import { Value } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { readGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
 import { updateSessionGoalObjective } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -12,6 +13,7 @@ import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/se
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sqliteSchedulerClock } from "../../infra/sqlite-maintenance-fixture.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createCreateGoalTool, createGetGoalTool, createUpdateGoalTool } from "./goal-tools.js";
 
 let clock: ReturnType<typeof sqliteSchedulerClock>;
@@ -260,6 +262,17 @@ describe("goal tools", () => {
     }
     expect(readGoal()).toEqual(own);
     expect(loadSessionEntry(foreign)?.goal).toEqual(other);
+  });
+
+  it("records the tool run's operator as the starter of the goal it creates", async () => {
+    const { options, scope } = await createStoreConfig("agent:ops:main");
+    const alice = createTestOperatorAuthority({ profileId: "alice", scopes: ["operator.write"] });
+    const result = await createCreateGoalTool({
+      ...options,
+      pluginExecutionAuthority: alice,
+    }).execute("call-create", { objective: "ship" });
+    const goalId = (result.details as { goal: { id: string } }).goal.id;
+    expect(readGoalStarter({ sessionKey: scope.sessionKey, goalId })).toBe(alice);
   });
 
   it("returns actionable guidance when goal is already complete", async () => {
