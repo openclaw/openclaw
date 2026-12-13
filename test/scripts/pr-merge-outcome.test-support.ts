@@ -317,6 +317,7 @@ export function createMergeOutcomeFixtureHarness() {
       issueCommentsErrorAt: 0,
       comments: [] as { body: string; html_url: string }[],
       posts: 0,
+      firstCommentTraceLines: null as number | null,
       invalid: false,
       unavailable: false,
       stale: false,
@@ -440,6 +441,9 @@ const quota=()=>{
 };
 const postComment=(body)=>{
   s.posts++;
+  if(s.posts===1 && process.env.GIT_TRACE2_EVENT && fs.existsSync(process.env.GIT_TRACE2_EVENT)) {
+    s.firstCommentTraceLines=fs.readFileSync(process.env.GIT_TRACE2_EVENT,"utf8").split("\\n").filter(Boolean).length;
+  }
   if(s.retentionSourceAfterComment) s.retentionSourceRepository=s.retentionSourceAfterComment;
   if(s.retentionForkAfterComment) s.retentionForkRepository=s.retentionForkAfterComment;
   if(s.headRefNameAfterComment) s.pr.headRefName=s.headRefNameAfterComment;

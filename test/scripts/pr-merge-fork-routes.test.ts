@@ -32,7 +32,17 @@ function forkFixture(metadata: Record<string, unknown>) {
       forkHead,
     );
     expect(f.git(["--git-dir=" + f.remote, "rev-parse", sourceRef])).toBe(f.head);
-    const commands = f.trace().filter(({ event, argv }) => event === "start" && argv);
+    const trace = f.trace();
+    const state = f.state();
+    if (state.posts > 0) {
+      expect(state.firstCommentTraceLines).not.toBeNull();
+      expect(
+        trace
+          .slice(state.firstCommentTraceLines!)
+          .filter(({ event, argv }) => event === "start" && argv?.includes("push")),
+      ).toEqual([]);
+    }
+    const commands = trace.filter(({ event, argv }) => event === "start" && argv);
     expect(commands.length).toBeGreaterThan(0);
     expect(
       commands.filter(
@@ -55,8 +65,8 @@ function forkFixture(metadata: Record<string, unknown>) {
           (args) =>
             args.includes("--delete-branch") ||
             args.includes("DELETE") ||
-            (args.some((arg) => arg.startsWith("repos/fork/repo/git/ref")) &&
-              args.some((arg) => ["POST", "PATCH"].includes(arg))),
+            (args.some((arg) => /^repos\/[^/]+\/[^/]+\/git\/refs?(?:[/?]|$)/u.test(arg)) &&
+              args.some((arg) => ["POST", "PATCH", "PUT"].includes(arg))),
         ),
     ).toEqual([]);
   };
@@ -141,7 +151,11 @@ describePosix("default fork landing", () => {
       expect(comment).toBeGreaterThan(-1);
       const forkBranch = "repos/fork/repo/branches/topic";
       expect(state.calls.slice(0, comment).flat()).toContain(forkBranch);
-      expect(state.calls.slice(comment + 1).flat()).not.toContain(forkBranch);
+      const afterComment = state.calls.slice(comment + 1).flat();
+      expect(afterComment).not.toContain(forkBranch);
+      expect(
+        afterComment.filter((arg) => /^repos\/[^/]+\/[^/]+\/git\/refs?(?:[/?]|$)/u.test(arg)),
+      ).toEqual([]);
     },
   );
 
