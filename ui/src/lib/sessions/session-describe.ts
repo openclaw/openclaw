@@ -20,6 +20,7 @@ type Params = SessionsDescribeParams;
 type Result = { session?: GatewaySessionRow | null };
 type Read = {
   params: Params;
+  eventKey: string;
   scope: SessionConnectionScope;
   promise: Promise<Result>;
   result?: Result;
@@ -60,6 +61,7 @@ export function createSessionDescribeReads(host: {
   currentRow: (params: Params) => GatewaySessionRow | undefined;
 }) {
   const reads = new Map<string, Read>();
+  let eventKeys: ReadonlySet<string> | undefined;
   const trim = () => {
     // Pending requests keep their subscribers; only completed reads consume the reuse budget.
     for (const [key, read] of reads) {
@@ -102,6 +104,7 @@ export function createSessionDescribeReads(host: {
       }
       throw new Error("gateway not connected");
     }
+    const eventKey = host.eventKey(params);
     const impliedAgentId = parseAgentSessionKey(params.key)?.agentId;
     const key = JSON.stringify([
       params.key,
@@ -113,13 +116,23 @@ export function createSessionDescribeReads(host: {
       options.timeoutMs,
     ]);
     const read = reads.get(key);
-    if (read && current(read) && !options.refresh && (!read.result || host.canReuse())) {
+    if (
+      read &&
+      read.eventKey === eventKey &&
+      current(read) &&
+      !options.refresh &&
+      (!read.result || host.canReuse())
+    ) {
       return read.result ?? read.promise;
     }
     reads.delete(key);
     const request = scope.client.request<Result>("sessions.describe", params, ...requestOptions);
+    if (eventKeys && !eventKeys.has(eventKey)) {
+      return sampleRuntime(await request);
+    }
     const pending: Read = {
       params,
+      eventKey,
       scope,
       promise: request,
       issuedRow: host.currentRow(params),
@@ -152,9 +165,13 @@ export function createSessionDescribeReads(host: {
   return {
     describe,
     clear: () => reads.clear(),
-    retainCovered(keys: ReadonlySet<string>) {
+    setEventKeys(keys: ReadonlySet<string> | undefined) {
+      eventKeys = keys;
+      if (!keys) {
+        return;
+      }
       for (const [key, read] of reads) {
-        if (!keys.has(host.eventKey(read.params))) {
+        if (!keys.has(read.eventKey)) {
           reads.delete(key);
         }
       }

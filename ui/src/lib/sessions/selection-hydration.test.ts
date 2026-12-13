@@ -286,6 +286,52 @@ describe("session selection hydration", () => {
     returning.dispose();
     selected.dispose();
   });
+  it("does not share gap reads with a reader returning before withdrawal is acknowledged", async () => {
+    const withdrawal = createDeferred<{ subscribed: boolean }>();
+    const preview = createDeferred<{ session: GatewaySessionRow }>();
+    const key = "agent:main:summary";
+    let finished = false;
+    let withdrawing = false;
+    const client = createTestGatewayClient(async (method, params) => {
+      if (method === "sessions.subscribe") {
+        return withdrawing ? withdrawal.promise : { subscribed: true };
+      }
+      if (method === "sessions.describe") {
+        if (requireRecord(params, "sessions.describe params").includeLastMessage && !finished) {
+          return preview.promise;
+        }
+        return { session: row(key, finished ? 2 : 1, { status: finished ? "done" : "running" }) };
+      }
+      return sessionsResult([]);
+    });
+    const h = createGatewayHarness(client, undefined, { initial: { hello: capableHello } });
+    const sessions = createSessionCapability(
+      h.gateway,
+      { state: { selectedId: "main" }, subscribe: () => () => {} },
+      { initialRosterVisible: false },
+    );
+    onTestFinished(() => sessions.dispose());
+    h.publish(true);
+    const watch = () => sessions.observeRow({ key, agentId: "main" }, () => {});
+    const initial = watch();
+    await vi.advanceTimersByTimeAsync(0);
+    withdrawing = true;
+    initial.dispose();
+    const withPreview = { key, includeLastMessage: true };
+    const stale = sessions.describe(withPreview);
+    expect((await sessions.describe({ key })).session?.status).toBe("running");
+    finished = true;
+    const returning = watch();
+    const fresh = sessions.describe(withPreview);
+    preview.resolve({ session: row(key, 1, { status: "running" }) });
+    expect((await stale).session?.status).toBe("running");
+    expect((await sessions.describe({ key })).session?.status).toBe("done");
+    expect((await fresh).session?.status).toBe("done");
+    withdrawing = false;
+    withdrawal.resolve({ subscribed: true });
+    await vi.advanceTimersByTimeAsync(0);
+    returning.dispose();
+  });
   it("catches up a scoped reader only after its queued declaration is acknowledged", async () => {
     const initial = createDeferred<{ subscribed: boolean }>();
     const next = createDeferred<{ subscribed: boolean }>();

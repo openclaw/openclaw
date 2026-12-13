@@ -194,7 +194,7 @@ export function createSessionCapability(
         : undefined,
     isCurrent: connection.isCurrent,
     invalidateRoster: () => roster.invalidateEventCoverage(),
-    retainDescriptions: (keys) => roster.observations.descriptions.retainCovered(keys),
+    setDescriptionEventKeys: (keys) => roster.observations.descriptions.setEventKeys(keys),
     catchUpKeyReaders: (keys) => roster.catchUpKeyReaders(keys),
     retryDelayMs: sessionRetryDelayMs,
     onError: (scope, error, coverageRestored) => {

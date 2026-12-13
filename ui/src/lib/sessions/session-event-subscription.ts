@@ -10,7 +10,7 @@ import type { SessionConnectionScope } from "./session-types.ts";
 export function createSessionEventSubscriptionOwner(params: {
   eventSessionKeys: () => string[] | undefined;
   invalidateRoster: () => void;
-  retainDescriptions: (keys: ReadonlySet<string>) => void;
+  setDescriptionEventKeys: (keys: ReadonlySet<string> | undefined) => void;
   catchUpKeyReaders: (keys?: ReadonlySet<string>) => void;
   isCurrent: (scope: SessionConnectionScope) => boolean;
   onError: (
@@ -45,12 +45,7 @@ export function createSessionEventSubscriptionOwner(params: {
       return;
     }
     const next = eventSessionKeys && new Set(eventSessionKeys);
-    if (covered && (sent !== null || afterPending)) {
-      params.retainDescriptions(covered);
-    }
-    if (next) {
-      params.retainDescriptions(next);
-    }
+    params.setDescriptionEventKeys(next);
     const lostCoverage = sent === "null";
     limited ||= eventSessionKeys !== undefined;
     sent = demand;
