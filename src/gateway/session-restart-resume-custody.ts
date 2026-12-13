@@ -24,10 +24,9 @@ import {
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
-import {
-  listContinuationRecords,
-  quarantineContinuationRecord,
-} from "../auto-reply/continuation/custody/custody-store.js";
+import { quarantineBracketElection } from "../auto-reply/continuation/bracket-election-quarantine.js";
+import { isHeldContinuationQuarantine } from "../auto-reply/continuation/custody/custody-record-codec.js";
+import { listContinuationRecords } from "../auto-reply/continuation/custody/custody-store.js";
 import { continuationBracketDelegateRecordId } from "../auto-reply/continuation/delegate-store.js";
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import { getRuntimeConfigSnapshot } from "../config/config.js";
@@ -43,7 +42,6 @@ import {
 } from "../config/sessions/transcript-lease.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
-import { prepareSessionDeliveryEnqueue } from "../infra/session-delivery-queue-storage.js";
 import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
@@ -232,14 +230,19 @@ export function selectPendingRequesterCompletionRuns(
 }
 
 const CONTINUATION_CUSTODY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const PERSISTED_LATE_BRACKET_SCAN_LIMIT = 50;
 const scannedPersistedLateBracketRequesters = new Set<string>();
 
-export async function scanCompletedRunsForPersistedLateBrackets(
+async function scanCompletedRunsForPersistedLateBracketsDetailed(
   sessionKey: string,
   agentId: string,
   now = Date.now(),
-): Promise<SubagentRunRecord[]> {
+  maxRuns = PERSISTED_LATE_BRACKET_SCAN_LIMIT,
+): Promise<{ reopened: SubagentRunRecord[]; hadUnavailable: boolean; hitCap: boolean }> {
   const reopened: SubagentRunRecord[] = [];
+  let hadUnavailable = false;
+  let hitCap = false;
+  let inspected = 0;
   const snapshot = [...getSubagentRunsForRequesterSession(sessionKey)];
   for (const child of snapshot) {
     if (
@@ -252,14 +255,32 @@ export async function scanCompletedRunsForPersistedLateBrackets(
     ) {
       continue;
     }
+    if (inspected >= maxRuns) {
+      hitCap = true;
+      break;
+    }
+    inspected += 1;
     const bracketRecordId = continuationBracketDelegateRecordId(child.childSessionKey, child.runId);
     const existingRecords = await listContinuationRecords({
       ownerSessionKey: child.childSessionKey,
     });
     const existingBracket = existingRecords.find((record) => record.recordId === bracketRecordId);
     if (existingBracket) {
-      // Backfill prune-surviving tombstone ONLY from retained authoritative resolution evidence.
-      const resolvedAt = existingBracket.endedAt ?? existingBracket.updatedAt ?? now;
+      // A durable HOLD or an active (queued/running) custody record is NEVER resolution evidence.
+      if (isHeldContinuationQuarantine(existingBracket)) {
+        continue;
+      }
+      const isTerminalResolved =
+        (existingBracket.status === "succeeded" ||
+          existingBracket.status === "failed" ||
+          existingBracket.status === "cancelled") &&
+        typeof existingBracket.endedAt === "number" &&
+        existingBracket.endedAt < Number.MAX_SAFE_INTEGER;
+      if (!isTerminalResolved) {
+        continue;
+      }
+      // Backfill prune-surviving tombstone ONLY from retained authoritative terminal resolution evidence.
+      const resolvedAt = existingBracket.endedAt;
       const backfilled = await mutateSubagentRuns([child.runId], (rows) => {
         const current = rows.get(child.runId);
         if (!current || current.continuationBracketResolvedAt !== undefined) {
@@ -276,57 +297,74 @@ export async function scanCompletedRunsForPersistedLateBrackets(
       }
       continue;
     }
-    let shouldReopen: boolean;
-    let detectedTask: string | undefined;
+    const isPastRetention = child.cleanupCompletedAt < now - CONTINUATION_CUSTODY_RETENTION_MS;
+    let sourceUnavailable = false;
+    let detectedSignal:
+      | { kind: "delegate"; task: string; delayMs?: number; mode?: "post-compaction" }
+      | undefined;
     try {
       const raw = await readSubagentRunAnnounceResult(child, () => child);
       if (raw.authoritativeSourceUnavailable) {
-        shouldReopen = true;
+        sourceUnavailable = true;
       } else {
         const match = (raw.continuationParts ?? [])
           .map((part) => stripContinuationSignal(part).signal)
-          .findLast((signal) => signal?.kind === "delegate");
-        shouldReopen = Boolean(match);
-        detectedTask = match?.kind === "delegate" ? match.task : undefined;
+          .find((signal) => signal?.kind === "delegate");
+        if (match?.kind === "delegate") {
+          detectedSignal = match;
+        }
       }
     } catch {
-      shouldReopen = true;
+      sourceUnavailable = true;
     }
-    if (!shouldReopen) {
+    if (sourceUnavailable) {
+      hadUnavailable = true;
+      if (isPastRetention) {
+        // Past custody retention with an unreadable transcript: do NOT clear cleanupCompletedAt
+        // or set ordinary pending (which would re-elect once readable despite unknowable history).
+        continue;
+      }
+    } else if (!detectedSignal) {
+      // Authoritative raw transcript is readable and proven bracket-free: tombstone so future
+      // cold restarts do not rescan this settled run.
+      const resolvedAt = child.cleanupCompletedAt;
+      const backfilled = await mutateSubagentRuns([child.runId], (rows) => {
+        const current = rows.get(child.runId);
+        if (!current || current.continuationBracketResolvedAt !== undefined) {
+          return { value: undefined };
+        }
+        const next: SubagentRunRecord = {
+          ...current,
+          continuationBracketResolvedAt: resolvedAt,
+        };
+        return { value: next, postimages: new Map([[next.runId, next]]) };
+      });
+      if (backfilled) {
+        subagentRuns.set(backfilled.runId, backfilled);
+      }
       continue;
     }
     // Legacy ambiguous history: cleanupCompletedAt predates the 7-day custody retention window
     // and no tombstone or custody row remains, so prior resolution is unknowable. Never re-elect
-    // and never invent a resolution — preserve custody in HOLD.
-    if (
-      detectedTask !== undefined &&
-      child.cleanupCompletedAt < now - CONTINUATION_CUSTODY_RETENTION_MS
-    ) {
+    // and never invent a resolution — preserve custody in a durable HOLD via quarantineBracketElection.
+    if (detectedSignal && isPastRetention) {
       const requesterAgentId = child.requesterAgentId ?? agentId;
-      const { bound } = prepareSessionDeliveryEnqueue({
-        kind: "systemEvent",
-        sessionKey: child.requesterSessionKey,
-        agentId: requesterAgentId,
-        text: `[continuation:bracket-election-quarantined] Held legacy bracket election ${bracketRecordId} (task: ${detectedTask}) because cleanup predates 7-day custody retention without a resolution tombstone.`,
-        idempotencyKey: `continuation-bracket-quarantined:record:${bracketRecordId}`,
-        awaitPromptAdoption: true,
-      });
-      await quarantineContinuationRecord({
-        record: {
-          recordId: bracketRecordId,
-          kind: "delegate",
-          ownerSessionKey: child.childSessionKey,
-          createdAt: now,
-          stateJson: JSON.stringify({
-            task: detectedTask,
-            originRunId: child.runId,
-            quarantined: true,
-          }),
-          phase: "Bracket election held: legacy completed run past custody retention",
-          failureReason:
-            "Legacy completed run predates custody retention without a resolution tombstone; held without re-election.",
+      await quarantineBracketElection({
+        ownerSessionKey: child.childSessionKey,
+        bracket: {
+          task: detectedSignal.task,
+          ...(detectedSignal.delayMs !== undefined ? { delayMs: detectedSignal.delayMs } : {}),
+          ...(detectedSignal.mode !== undefined ? { mode: detectedSignal.mode } : {}),
+          originRunId: child.runId,
         },
-        receipt: bound,
+        ambiguous: [],
+        requester: {
+          sessionKey: child.requesterSessionKey,
+          agentId: requesterAgentId,
+        },
+        failureReason:
+          `Run ${child.runId} completed cleanup before the 7-day custody retention window ` +
+          "without a resolution tombstone or retained custody record: prior resolution is unknowable.",
       });
       continue;
     }
@@ -353,7 +391,18 @@ export async function scanCompletedRunsForPersistedLateBrackets(
       reopened.push(updated);
     }
   }
-  return reopened;
+  return { reopened, hadUnavailable, hitCap };
+}
+
+export async function scanCompletedRunsForPersistedLateBrackets(
+  sessionKey: string,
+  agentId: string,
+  now = Date.now(),
+  maxRuns = PERSISTED_LATE_BRACKET_SCAN_LIMIT,
+): Promise<SubagentRunRecord[]> {
+  return (
+    await scanCompletedRunsForPersistedLateBracketsDetailed(sessionKey, agentId, now, maxRuns)
+  ).reopened;
 }
 
 /** Recover the obligation under a fresh exact requester admission, never its stored bearer. */
@@ -375,8 +424,10 @@ async function recoverRequesterCompletionCustody(params: {
     getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true;
   const requesterBootKey = `${agentId}\0${sessionKey}`;
   if (!scannedPersistedLateBracketRequesters.has(requesterBootKey)) {
-    scannedPersistedLateBracketRequesters.add(requesterBootKey);
-    await scanCompletedRunsForPersistedLateBrackets(sessionKey, agentId);
+    const scanResult = await scanCompletedRunsForPersistedLateBracketsDetailed(sessionKey, agentId);
+    if (!scanResult.hadUnavailable && !scanResult.hitCap) {
+      scannedPersistedLateBracketRequesters.add(requesterBootKey);
+    }
   }
   const pending = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);
   if (!pending.length) {

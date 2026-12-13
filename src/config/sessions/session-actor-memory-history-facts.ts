@@ -529,16 +529,16 @@ export function readSessionActorMemoryHistoryFacts(
               excludeMirrors: match.excludeMirrors,
             })
           : undefined;
-      const row = window.events.findLast(
-        ({ event }) =>
-          (matchesVisibleFinal
-            ? matchesVisibleFinal(event)
-            : matchesTranscriptEvent(event, match)) &&
-          (match.kind !== "active-assistant" ||
-            window.hot.transcript.anchors.some(
-              (anchor) => anchor.entryId === asOptionalRecord(event)?.id,
-            )),
-      );
+      const predicate = ({ event }: (typeof window.events)[number]) =>
+        (matchesVisibleFinal ? matchesVisibleFinal(event) : matchesTranscriptEvent(event, match)) &&
+        (match.kind !== "active-assistant" ||
+          window.hot.transcript.anchors.some(
+            (anchor) => anchor.entryId === asOptionalRecord(event)?.id,
+          ));
+      const row =
+        match.kind === "earliest-raw-bracket"
+          ? window.events.find(predicate)
+          : window.events.findLast(predicate);
       return { kind: "transcript-match", result: row ? { event: row.event } : undefined };
     }
     case "session.history.latest-active-message": {

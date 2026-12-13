@@ -126,6 +126,7 @@ function findSessionColdTranscriptEvent(
     active?: boolean;
     indexedMessage?: boolean;
     beforeSeq?: number;
+    order?: "asc" | "desc";
     diagnostics?: SessionTranscriptMatchDiagnostics;
   },
 ): { event: TranscriptEvent } | undefined {
@@ -140,7 +141,8 @@ function findSessionColdTranscriptEvent(
   let indexReady = !selection?.active || !usesLegacyActiveProjection;
   let unclassified = false;
   let found: { event: TranscriptEvent } | undefined;
-  for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive, true)) {
+  const isAsc = selection?.order === "asc";
+  for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive, !isAsc)) {
     const events: Array<{ seq: number; event_json: string }> = [];
     const identities = new Map<string, number>();
     const messages = new Set<number>();
@@ -177,7 +179,11 @@ function findSessionColdTranscriptEvent(
         }
       }
     }
-    for (let index = events.length - 1; index >= 0 && !found; index--) {
+    for (
+      let index = isAsc ? 0 : events.length - 1;
+      (isAsc ? index < events.length : index >= 0) && !found;
+      index += isAsc ? 1 : -1
+    ) {
       const row = events[index]!;
       if (selection?.indexedMessage && !messages.has(row.seq)) {
         continue;
@@ -347,7 +353,11 @@ export function findSessionTranscriptEventInWorker(
             (matchesVisibleFinal
               ? matchesVisibleFinal(event)
               : matchesTranscriptEvent(event, match)),
-          { active, diagnostics: request.diagnostics },
+          {
+            active,
+            order: match.kind === "earliest-raw-bracket" ? "asc" : "desc",
+            diagnostics: request.diagnostics,
+          },
         ),
       );
     },

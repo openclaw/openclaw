@@ -4001,6 +4001,308 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
+    "selects earliest eligible raw bracket across hot and archive reads, and preserves legacy ambiguous HOLD across prune, restart, repeat scans, and unreadable archives",
+    { timeout: 45_000 },
+    async () => {
+      const { createHash } = await import("node:crypto");
+      const { listHeldBracketElections, reconcileBracketElection } =
+        await import("../auto-reply/continuation/bracket-election-quarantine.js");
+      const { openOpenClawAgentDatabase } = await import("../state/openclaw-agent-db.js");
+
+      const asTerminalOk = (runId: string, endedAt: number) => {
+        const row = getSubagentRunByRunId(runId)!;
+        return {
+          ...row,
+          execution: {
+            ...row.execution,
+            status: "terminal" as const,
+            endedAt,
+            outcome: { status: "ok" as const },
+          },
+          completion: {
+            ...row.completion,
+            required: row.expectsCompletionMessage === true,
+            terminalReply: { disposition: "empty" as const },
+          },
+        };
+      };
+
+      // Round 26 (a1): Hot SQLite — two eligible raw brackets + trailing delivery-mirror -> earliest wins.
+      const twoBracketsRun = await spawnRun();
+      const twoBracketsEndedAt = await markRunEnd();
+      await writeRealRunTranscript(twoBracketsRun, twoBracketsEndedAt - 20, [
+        "First [[CONTINUE_DELEGATE: QR-EARLIEST-1]]",
+      ]);
+      await writeRealRunTranscript(twoBracketsRun, twoBracketsEndedAt - 10, [
+        "Second [[CONTINUE_DELEGATE: QR-LATER-2]]",
+      ]);
+      const tbStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: twoBracketsRun.childAgentId,
+      });
+      const tbSessionId =
+        (await loadSessionEntryByKey(twoBracketsRun.childSessionKey))?.sessionId ??
+        `session-${twoBracketsRun.runId}`;
+      const tbMgr = await SessionManager.openAsync({
+        agentId: twoBracketsRun.childAgentId,
+        sessionKey: twoBracketsRun.childSessionKey,
+        sessionId: tbSessionId,
+        storePath: tbStorePath,
+      });
+      await tbMgr.appendMessageAsync({
+        role: "assistant",
+        content: [{ type: "text", text: "Mirror display only" }],
+        api: "messages",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        stopReason: "stop",
+        timestamp: twoBracketsEndedAt,
+        __openclaw: { runId: twoBracketsRun.runId, runTerminal: true },
+      } as never);
+      const hotTwoRow = asTerminalOk(twoBracketsRun.runId, twoBracketsEndedAt);
+      const hotTwoRead = await readSubagentRunAnnounceResult(hotTwoRow, () => hotTwoRow);
+      expect(hotTwoRead.continuationParts?.join("\n")).toContain("QR-EARLIEST-1");
+      expect(hotTwoRead.continuationParts?.join("\n")).not.toContain("QR-LATER-2");
+
+      // Round 26 (a2): Hot SQLite — raw bracket followed by plain raw final -> earlier bracket wins.
+      const bracketThenPlainRun = await spawnRun();
+      const btpEndedAt = await markRunEnd();
+      await writeRealRunTranscript(bracketThenPlainRun, btpEndedAt - 20, [
+        "Earlier [[CONTINUE_DELEGATE: QR-BEFORE-PLAIN]]",
+      ]);
+      await writeRealRunTranscript(bracketThenPlainRun, btpEndedAt - 10, [
+        "Later plain final answer",
+      ]);
+      const hotPlainRow = asTerminalOk(bracketThenPlainRun.runId, btpEndedAt);
+      const hotPlainRead = await readSubagentRunAnnounceResult(hotPlainRow, () => hotPlainRow);
+      expect(hotPlainRead.continuationParts?.join("\n")).toContain("QR-BEFORE-PLAIN");
+
+      // Round 26 (a3): Registered archive — two eligible raw brackets + plain final + mirror -> earliest wins.
+      const archiveRun = await spawnRun();
+      const archiveEndedAt = await markRunEnd();
+      const archiveStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: archiveRun.childAgentId,
+      });
+      const archiveSessionId = `session-${archiveRun.runId}`;
+      await upsertSessionEntryCore(
+        {
+          agentId: archiveRun.childAgentId,
+          sessionKey: archiveRun.childSessionKey,
+          storePath: archiveStorePath,
+        },
+        { sessionId: archiveSessionId, updatedAt: archiveEndedAt },
+      );
+      const archiveLines = [
+        JSON.stringify({
+          type: "session",
+          version: 3,
+          id: archiveSessionId,
+          timestamp: new Date(archiveEndedAt - 40).toISOString(),
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "arch-1",
+          timestamp: new Date(archiveEndedAt - 30).toISOString(),
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Arch first [[CONTINUE_DELEGATE: QR-ARCH-FIRST]]" }],
+            api: "messages",
+            provider: "anthropic",
+            model: "claude-test",
+            stopReason: "stop",
+            timestamp: archiveEndedAt - 30,
+            __openclaw: { runId: archiveRun.runId, runTerminal: true },
+          },
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "arch-2",
+          timestamp: new Date(archiveEndedAt - 20).toISOString(),
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Arch second [[CONTINUE_DELEGATE: QR-ARCH-SECOND]]" }],
+            api: "messages",
+            provider: "anthropic",
+            model: "claude-test",
+            stopReason: "stop",
+            timestamp: archiveEndedAt - 20,
+            __openclaw: { runId: archiveRun.runId, runTerminal: true },
+          },
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "arch-3",
+          timestamp: new Date(archiveEndedAt - 10).toISOString(),
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Arch plain final" }],
+            api: "messages",
+            provider: "anthropic",
+            model: "claude-test",
+            stopReason: "stop",
+            timestamp: archiveEndedAt - 10,
+            __openclaw: { runId: archiveRun.runId, runTerminal: true },
+          },
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "arch-4",
+          timestamp: new Date(archiveEndedAt).toISOString(),
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Arch mirror" }],
+            api: "messages",
+            provider: "openclaw",
+            model: "delivery-mirror",
+            stopReason: "stop",
+            timestamp: archiveEndedAt,
+            __openclaw: { runId: archiveRun.runId, runTerminal: true },
+          },
+        }),
+      ].join("\n");
+      const archiveRecord = asTerminalOk(archiveRun.runId, archiveEndedAt);
+      const archiveBlob = Buffer.from(archiveLines, "utf8");
+      const archiveSha = createHash("sha256").update(archiveBlob).digest("hex");
+      const agentDb = openOpenClawAgentDatabase({
+        agentId: archiveRun.childAgentId,
+        storePath: archiveStorePath,
+      });
+      agentDb.db
+        .prepare(
+          `INSERT INTO session_transcript_archives
+            (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at, published_at)
+           VALUES (?, ?, ?, 'deleted', 'identity', ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          archiveSessionId,
+          `gen-${archiveRun.runId}`,
+          archiveRun.childSessionKey,
+          archiveBlob,
+          archiveSha,
+          `${archiveSessionId}.deleted.jsonl`,
+          archiveEndedAt,
+          archiveEndedAt,
+        );
+      await closeOpenClawAgentDatabasesForTestAsync();
+      const archiveRead = await readSubagentRunAnnounceResult(archiveRecord, () => archiveRecord);
+      expect(archiveRead.continuationParts?.join("\n")).toContain("QR-ARCH-FIRST");
+      expect(archiveRead.continuationParts?.join("\n")).not.toContain("QR-ARCH-SECOND");
+
+      // Round 26 (b1): Legacy ambiguous-history HOLD persists across prune, restart, and a second scan;
+      // listHeldBracketElections includes it; continuationBracketResolvedAt stays undefined; reconcileBracketElection works.
+      const ambigRun = await spawnRun();
+      const ambigEndedAt = await markRunEnd();
+      await writeRealRunTranscript(ambigRun, ambigEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-R26-AMBIG-HOLD]]",
+      ]);
+      await closeOpenClawStateDatabaseAsync();
+      const r26Db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const r26Row = r26Db
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(ambigRun.runId) as { payload_json: string } | undefined;
+      const r26Parsed = JSON.parse(r26Row!.payload_json) as Record<string, unknown>;
+      r26Parsed.execution = {
+        ...(r26Parsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: ambigEndedAt,
+        outcome: { status: "ok" },
+      };
+      r26Parsed.cleanupHandled = true;
+      r26Parsed.cleanupCompletedAt = ambigEndedAt;
+      delete r26Parsed.continuationBracketResolvedAt;
+      delete r26Parsed.continuationElectionPending;
+      r26Db
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(r26Parsed), ambigRun.runId);
+      r26Db.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(ambigRun.runId) !== undefined, 5_000);
+
+      // First scan creates durable HOLD.
+      await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        ambigEndedAt + 10 * DAY_MS,
+      );
+      const heldAfterFirst = await listHeldBracketElections(rootRequester);
+      expect(heldAfterFirst.some((r) => r.recordId === ambigRun.bracketRecordId)).toBe(true);
+      expect(getSubagentRunByRunId(ambigRun.runId)?.continuationBracketResolvedAt).toBeUndefined();
+
+      // Prune + full DB reopen + second scan: HOLD must survive and NOT backfill continuationBracketResolvedAt.
+      await maintainContinuationCustody({
+        aliveSince: ambigEndedAt,
+        now: ambigEndedAt + 20 * DAY_MS,
+      });
+      await closeOpenClawStateDatabaseAsync();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+      await resetSubagentRegistryForTests({ persist: false });
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(ambigRun.runId) !== undefined, 5_000);
+
+      await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        ambigEndedAt + 20 * DAY_MS,
+      );
+      expect(getSubagentRunByRunId(ambigRun.runId)?.continuationBracketResolvedAt).toBeUndefined();
+      const heldAfterSecond = await listHeldBracketElections(rootRequester);
+      expect(heldAfterSecond.some((r) => r.recordId === ambigRun.bracketRecordId)).toBe(true);
+      expect(dispatchesOf("QR-R26-AMBIG-HOLD")).toBe(0);
+
+      // Requester can reconcile the held legacy election cleanly.
+      expect(
+        await reconcileBracketElection({
+          recordId: ambigRun.bracketRecordId,
+          requester: rootRequester,
+        }),
+      ).toBe("reconciled");
+
+      // Round 26 (b2): Past-retention legacy run with an unreadable transcript must NOT clear
+      // cleanupCompletedAt or set continuationElectionPending; once readable, it creates a HOLD.
+      const unavailOldRun = await spawnRun();
+      const unavailOldEndedAt = await markRunEnd();
+      await closeOpenClawStateDatabaseAsync();
+      const uoDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const uoRow = uoDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(unavailOldRun.runId) as { payload_json: string } | undefined;
+      const uoParsed = JSON.parse(uoRow!.payload_json) as Record<string, unknown>;
+      uoParsed.execution = {
+        ...(uoParsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: unavailOldEndedAt,
+        outcome: { status: "ok" },
+      };
+      uoParsed.cleanupHandled = true;
+      uoParsed.cleanupCompletedAt = unavailOldEndedAt;
+      delete uoParsed.continuationBracketResolvedAt;
+      delete uoParsed.continuationElectionPending;
+      uoDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(uoParsed), unavailOldRun.runId);
+      uoDb.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(unavailOldRun.runId) !== undefined, 5_000);
+
+      // Transcript has no events yet -> authoritativeSourceUnavailable=true -> must keep cleanupCompletedAt & NOT set pending.
+      const reopenedUnavail = await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        unavailOldEndedAt + 10 * DAY_MS,
+      );
+      expect(reopenedUnavail.some((r) => r.runId === unavailOldRun.runId)).toBe(false);
+      expect(getSubagentRunByRunId(unavailOldRun.runId)?.cleanupCompletedAt).toBe(
+        unavailOldEndedAt,
+      );
+      expect(getSubagentRunByRunId(unavailOldRun.runId)?.continuationElectionPending).not.toBe(
+        true,
+      );
+    },
+  );
+
+  it(
     "refuses to record absent from silent/empty display disposition when raw parts hide a delegate bracket, survives restart and real pre-wake path, flags unresolved agentId unavailable, and clears presence on steer replacement",
     { timeout: 35_000 },
     async () => {

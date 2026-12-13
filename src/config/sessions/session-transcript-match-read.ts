@@ -71,7 +71,10 @@ export function findTranscriptEventMatchingInDatabase(
       match.kind === "latest"
         ? undefined
         : (event) => matchesTranscriptEvent(event, match, "navigation"),
-      { diagnostics: request.diagnostics },
+      {
+        diagnostics: request.diagnostics,
+        order: match.kind === "earliest-raw-bracket" ? "asc" : "desc",
+      },
     );
   };
   if (match.kind !== "canvas-widget") {

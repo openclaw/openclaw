@@ -392,6 +392,7 @@ export function pruneContinuationRecordsInDatabase(
       .selectFrom(CONTINUATION_RECORDS_TABLE)
       .select(["record_id", "owner_session_key", "ended_at", "state_json"])
       .where("status", "in", ["succeeded", "failed", "cancelled"])
+      .where("phase", "!=", "bracket-election-quarantined")
       .where("ended_at", "<", input.endedBefore)
       .where("terminal_notice_pending", "is", null),
   ).rows;

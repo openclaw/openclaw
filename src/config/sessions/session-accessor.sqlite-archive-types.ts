@@ -136,6 +136,7 @@ export type TranscriptArchiveReadPlan = {
   sessionKey: string;
   runId: string;
   excludeMirrors?: boolean;
+  earliestRawBracket?: boolean;
   expectedIdentity: DatabasePathIdentity | undefined;
 };
 

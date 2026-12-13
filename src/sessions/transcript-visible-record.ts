@@ -1,7 +1,9 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIntermediateAssistantTranscriptMessage } from "../agents/embedded-agent-runner/message-visibility.js";
 import { extractStoredAssistantText } from "../agents/tools/chat-history-text.js";
+import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import type { SessionTranscriptEventMatch } from "../config/sessions/session-history-read.types.js";
+import { resolveRawAssistantAnswerParts } from "../shared/assistant-answer-text.js";
 import {
   isSilentAssistantTranscriptMessage,
   readTerminalSourceReplyDeliveryMirror,
@@ -55,6 +57,25 @@ export function isDeliveryMirrorAssistantMessage(message: unknown): boolean {
     isRecord(message.openclawDeliveryMirror) ||
     Boolean(readTerminalSourceReplyDeliveryMirror(message))
   );
+}
+
+export function isEligibleRawContinuationBracketEventForRun(
+  event: unknown,
+  runId: string,
+): boolean {
+  if (!isAssistantResultEventForRun(event, runId) || !isRecord(event)) {
+    return false;
+  }
+  if (isDeliveryMirrorAssistantMessage(event.message)) {
+    return false;
+  }
+  const message = event.message;
+  const parts = resolveRawAssistantAnswerParts({
+    content: typeof message.text === "string" ? message.text : message.content,
+    stopReason: message.stopReason,
+    phase: message.phase,
+  });
+  return parts.some((part) => stripContinuationSignal(part).signal?.kind === "delegate");
 }
 
 /** Matches newest-first without resurrecting unsent output after an explicit silent final. */
@@ -122,6 +143,9 @@ export function matchesTranscriptEvent(
   }
   if (match.kind === "visible-final" && projection !== "navigation") {
     return isVisibleAssistantResultEventForRun(event, match.runId);
+  }
+  if (match.kind === "earliest-raw-bracket" && projection !== "navigation") {
+    return isEligibleRawContinuationBracketEventForRun(event, match.runId);
   }
   const message = asOptionalRecord(asOptionalRecord(event)?.message);
   if (match.kind === "canvas-widget") {

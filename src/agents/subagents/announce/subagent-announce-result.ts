@@ -187,39 +187,78 @@ async function readSubagentRunFinalMessageUsing(
             ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
           }
         : undefined;
-    if (isDeliveryMirrorAssistantMessage(message)) {
-      // Delivery mirrors supply display text only, never continuationParts. Still look past
-      // the mirror for an earlier genuine raw assistant record so a newer mirror cannot hide
-      // a live continuation bracket for the same run.
-      let rawEvent: unknown =
+    const findEarliestRawBracketParts = async (): Promise<string[] | undefined> => {
+      let bracketEvent: unknown =
         sessionId && (source || !isIncognitoSessionKey(sessionKey))
           ? (
               await deps.findTranscriptEvent(
                 { ...scope, sessionId },
-                { kind: "visible-final", runId, excludeMirrors: true },
+                { kind: "earliest-raw-bracket", runId },
                 undefined,
                 "subagent-final-answer",
               )
             )?.event
           : undefined;
-      if (!rawEvent && !isIncognitoSessionKey(sessionKey)) {
-        rawEvent = (
+      if (!bracketEvent && !isIncognitoSessionKey(sessionKey)) {
+        bracketEvent = (
           await deps.findSessionTranscriptArchiveEventReadOnly({ ...scope, sessionId }, runId, {
-            excludeMirrors: true,
+            earliestRawBracket: true,
           })
         )?.event;
       }
       assertCurrent?.();
-      const rawMessage = isRecord(rawEvent) ? asOptionalObjectRecord(rawEvent.message) : undefined;
-      const rawAssistant =
-        rawMessage && !isDeliveryMirrorAssistantMessage(rawMessage)
-          ? {
-              content: typeof rawMessage.text === "string" ? rawMessage.text : rawMessage.content,
-              stopReason: rawMessage.stopReason,
-              phase: rawMessage.phase,
-            }
+      const bracketMessage = isRecord(bracketEvent)
+        ? asOptionalObjectRecord(bracketEvent.message)
+        : undefined;
+      if (!bracketMessage || isDeliveryMirrorAssistantMessage(bracketMessage)) {
+        return undefined;
+      }
+      const parts = resolveRawAssistantAnswerParts({
+        content:
+          typeof bracketMessage.text === "string" ? bracketMessage.text : bracketMessage.content,
+        stopReason: bracketMessage.stopReason,
+        phase: bracketMessage.phase,
+      });
+      return parts.length ? parts : undefined;
+    };
+    const earliestBracketParts = await findEarliestRawBracketParts();
+    if (isDeliveryMirrorAssistantMessage(message)) {
+      // Delivery mirrors supply display text only, never continuationParts. Use the earliest
+      // eligible raw bracket when present; otherwise look past the mirror for genuine raw parts.
+      let rawParts = earliestBracketParts;
+      if (!rawParts) {
+        let rawEvent: unknown =
+          sessionId && (source || !isIncognitoSessionKey(sessionKey))
+            ? (
+                await deps.findTranscriptEvent(
+                  { ...scope, sessionId },
+                  { kind: "visible-final", runId, excludeMirrors: true },
+                  undefined,
+                  "subagent-final-answer",
+                )
+              )?.event
+            : undefined;
+        if (!rawEvent && !isIncognitoSessionKey(sessionKey)) {
+          rawEvent = (
+            await deps.findSessionTranscriptArchiveEventReadOnly({ ...scope, sessionId }, runId, {
+              excludeMirrors: true,
+            })
+          )?.event;
+        }
+        assertCurrent?.();
+        const rawMessage = isRecord(rawEvent)
+          ? asOptionalObjectRecord(rawEvent.message)
           : undefined;
-      const rawParts = rawAssistant ? resolveRawAssistantAnswerParts(rawAssistant) : undefined;
+        const rawAssistant =
+          rawMessage && !isDeliveryMirrorAssistantMessage(rawMessage)
+            ? {
+                content: typeof rawMessage.text === "string" ? rawMessage.text : rawMessage.content,
+                stopReason: rawMessage.stopReason,
+                phase: rawMessage.phase,
+              }
+            : undefined;
+        rawParts = rawAssistant ? resolveRawAssistantAnswerParts(rawAssistant) : undefined;
+      }
       return {
         answer: final(extractStoredAssistantText(message)),
         ...(rawParts?.length ? { continuationParts: rawParts } : {}),
@@ -235,7 +274,7 @@ async function readSubagentRunFinalMessageUsing(
     ).text;
     return {
       answer: final(answer),
-      continuationParts: resolveRawAssistantAnswerParts(assistant),
+      continuationParts: earliestBracketParts ?? resolveRawAssistantAnswerParts(assistant),
     };
   });
 }

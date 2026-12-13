@@ -16,6 +16,7 @@ import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visi
 import {
   isAssistantResultEventForRun,
   isDeliveryMirrorAssistantMessage,
+  isEligibleRawContinuationBracketEventForRun,
   isVisibleAssistantResultEventForRun,
 } from "../../sessions/transcript-visible-record.js";
 import {
@@ -118,12 +119,13 @@ export async function readTranscriptArchiveFinalInWorker(
     }
     database.db.exec("BEGIN"); // sqlite-allow-raw: keep archive identities and bytes in one read snapshot.
     transactionOpen = true;
-    const archives = listTranscriptArchivesFromDatabase(
+    const listedArchives = listTranscriptArchivesFromDatabase(
       database,
       plan.logicalAgentId,
       [plan.sessionId ?? plan.sessionKey],
       [],
-    ).toReversed();
+    );
+    const archives = plan.earliestRawBracket ? listedArchives : listedArchives.toReversed();
     const result: TranscriptArchiveReadResult = {};
     for (const archive of archives) {
       if (
@@ -154,6 +156,13 @@ export async function readTranscriptArchiveFinalInWorker(
         row.encoding === "zstd",
         archive.sessionId,
         (event) => {
+          if (plan.earliestRawBracket) {
+            if (!result.event && isEligibleRawContinuationBracketEventForRun(event, plan.runId)) {
+              result.event = event;
+              hasTerminalResult = true;
+            }
+            return;
+          }
           if (!isAssistantResultEventForRun(event, plan.runId)) {
             return;
           }

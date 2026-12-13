@@ -538,10 +538,12 @@ export function findTranscriptEventInDatabase(
     malformed = "skip",
     diagnostics,
     afterSeq,
+    order = "desc",
   }: {
     malformed?: "skip" | "throw";
     diagnostics?: SessionTranscriptMatchDiagnostics;
     afterSeq?: number;
+    order?: "asc" | "desc";
   } = {},
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
@@ -557,7 +559,7 @@ export function findTranscriptEventInDatabase(
     if (afterSeq !== undefined) {
       query = query.where("seq", ">", afterSeq);
     }
-    for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", "desc"))) {
+    for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", order))) {
       if (diagnostics) {
         diagnostics.rowsVisited++;
         if (row.projected) {
