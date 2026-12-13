@@ -1,6 +1,5 @@
 import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import {
   isSessionArchiveDecodeError,
@@ -387,9 +386,6 @@ export async function executeUsageCostWorker(
     : [];
 
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
-  if (requestedFiles.length !== (operation.sessionFiles?.length ?? 0)) {
-    throw new WorkerTaskError("Chat history for the requested usage is unavailable", "unavailable");
-  }
   const sources = operation.sessionFiles
     ? []
     : await listUsageCountedTranscriptSources(location.agentId, {
@@ -834,6 +830,13 @@ export async function executeUsageCostWorker(
   }
   await pruner.flush();
   await settleReadPacing();
+  const refreshResult = {
+    kind: "refresh" as const,
+    changed,
+    ...(requestedFiles.length !== (operation.sessionFiles?.length ?? 0)
+      ? { missingTranscripts: true as const }
+      : {}),
+  };
   const unreadableFiles = unreadable.size
     ? {
         unreadableFiles: [...unreadable].map(([sessionFile, error]) => ({
@@ -843,11 +846,10 @@ export async function executeUsageCostWorker(
       }
     : {};
   if (remaining.length === 0 && deferredSources.length === 0) {
-    return { kind: "refresh", changed, ...unreadableFiles };
+    return { ...refreshResult, ...unreadableFiles };
   }
   return {
-    kind: "refresh",
-    changed,
+    ...refreshResult,
     ...unreadableFiles,
     // Keep every requested alias pending even when scanning deduplicated physical keys.
     remainingFiles: [

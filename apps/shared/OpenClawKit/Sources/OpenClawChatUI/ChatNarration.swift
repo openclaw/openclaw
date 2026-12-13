@@ -78,25 +78,22 @@ struct ChatNarration {
 
     func projecting(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
         var result = messages
+        var currentRunID: String?
+        var start = result.startIndex
         for segment in self.segments {
-            if let itemID = segment.itemID,
-               result.contains(where: {
-                   $0.streamSegmentID == itemID &&
-                       ($0.transcriptRunID ?? $0.streamFallback?.runId) == segment.runID
-               })
-            {
-                continue
-            }
             guard ChatMessageVisibleText.hasVisibleText(in: segment.message) else { continue }
             if result.count == messages.count {
                 result.reserveCapacity(messages.count + self.segments.count)
             }
-            let userKey = "\(segment.runID):user"
-            let owner = result.firstIndex {
-                ($0.transcriptRunID == segment.runID || $0.idempotencyKey == userKey) &&
-                    $0.role.lowercased() == "user"
+            if segment.runID != currentRunID {
+                currentRunID = segment.runID
+                let userKey = "\(segment.runID):user"
+                let owner = result.firstIndex {
+                    ($0.transcriptRunID == segment.runID || $0.idempotencyKey == userKey) &&
+                        $0.role.lowercased() == "user"
+                }
+                start = owner.map { result.index(after: $0) } ?? result.startIndex
             }
-            let start = owner.map { result.index(after: $0) } ?? result.startIndex
             let index = segment.message.timestamp.flatMap { timestamp in
                 result[start...].firstIndex { ($0.timestamp.map { $0 > timestamp }) == true }
             } ?? result.endIndex
@@ -119,8 +116,8 @@ struct ChatNarration {
                 }
             } else if let callID = segment.followingCallID,
                       let call = messages.firstIndex(where: { message in
-                          (message.workRunID == nil || message.workRunID == segment.runID) &&
-                              message.content.contains { $0.isToolCall && $0.id == callID }
+                          message.content.contains { $0.id == callID && $0.isToolCall } &&
+                              (message.workRunID == nil || message.workRunID == segment.runID)
                       }), call > messages.startIndex
             {
                 // CLI history has no segment ID. Its exact following call identifies this
@@ -147,9 +144,17 @@ extension OpenClawChatViewModel {
     func updateCLIAssistantText(_ text: String, runID: String) {
         let prior = self.cliAssistantStream
         let prefix = prior?.runID == runID ? prior?.sealedPrefix ?? "" : ""
-        let sealed = text.hasPrefix(prefix) ? prefix : ""
-        self.cliAssistantStream = (runID, text, sealed)
-        let suffix = sealed.isEmpty ? text : String(text.dropFirst(sealed.count).drop(while: { $0.isNewline }))
+        let remaining: Substring? = if prefix.isEmpty {
+            nil
+        } else if text.utf8.starts(with: prefix.utf8),
+                  let end = String.Index(text.utf8.index(text.startIndex, offsetBy: prefix.utf8.count), within: text)
+        {
+            text[end...]
+        } else {
+            text.hasPrefix(prefix) ? text.dropFirst(prefix.count) : nil
+        }
+        self.cliAssistantStream = (runID, text, remaining == nil ? "" : prefix)
+        let suffix = remaining.map { String($0.drop(while: \.isNewline)) } ?? text
         self.updateStreamingAssistantText(suffix.isEmpty ? nil : suffix, runID: runID)
     }
 
