@@ -2413,9 +2413,13 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     }
   });
 
-  it.each([15_800, 15_900, 16_100])(
-    "keeps a short summary beside a %i-byte newest message on either side of the limit",
-    async (size) => {
+  it.each([
+    [15_800, true],
+    [15_900, true],
+    [16_100, false],
+  ])(
+    "keeps a %i-byte newest message whole when it fits (%s) and otherwise a short summary beside its excerpt",
+    async (size, whole) => {
       const fixed = await fixedPromptBytes();
       const runtime = missed([
         {
@@ -2432,8 +2436,12 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + 16_000);
       const text = sent();
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 16_000);
-      expect(text).toContain("SHORT-SUMMARY of earlier work");
-      expect(replayParts(text).at(-1)).toMatch(/^\[User\]: [\s\S]*NEW-TAIL$/u);
+      if (whole) {
+        expect(replayParts(text).at(-1)).toBe(`[User]: ${"n".repeat(size - 9)} NEW-TAIL`);
+      } else {
+        expect(text).toContain("SHORT-SUMMARY of earlier work");
+        expect(replayParts(text).at(-1)).toMatch(/^\[User\]: \[Message excerpt[\s\S]*NEW-TAIL$/u);
+      }
     },
   );
 
@@ -2459,9 +2467,12 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     );
   });
 
-  it.each([270, 5_000])(
-    "shares a tight token allowance with %i dense newest characters",
-    async (count) => {
+  it.each([
+    [120, true],
+    [5_000, false],
+  ])(
+    "fits %i dense newest characters to a tight token allowance (whole: %s)",
+    async (count, whole) => {
       await runAttempt(
         makeInput({ contextTokenBudget: 16_000 }),
         missed([{ role: "user", content: "TINY", timestamp: 10 }]),
@@ -2484,8 +2495,14 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       );
       await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
       const text = sent();
-      expect(text).toContain("SHORT-SUMMARY of earlier work");
-      expect(replayParts(text).at(-1)).toMatch(/^\[User\]: [\s\S]*文 NEW-TAIL$/u);
+      if (whole) {
+        expect(replayParts(text).at(-1)).toBe(`[User]: ${"文".repeat(count)} NEW-TAIL`);
+      } else {
+        expect(text).toContain("SHORT-SUMMARY of earlier work");
+        expect(replayParts(text).at(-1)).toMatch(
+          /^\[User\]: \[Message excerpt[\s\S]*文 NEW-TAIL$/u,
+        );
+      }
       expect(text.endsWith("Current turn:\nhello")).toBe(true);
     },
   );
@@ -2602,6 +2619,49 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + 100);
     const text = sent();
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 100);
+    expect(replayParts(text).at(-1)).toBe("[User]: Use B");
+  });
+
+  it("keeps a complete newest correction ahead of a summary that would also fit alone", async () => {
+    const fixed = await fixedPromptBytes();
+    const correction = `CORRECTION ${"c".repeat(70)}`;
+    const runtime = missed([
+      {
+        type: "compaction",
+        id: "missed-0",
+        firstKeptEntryId: "missed-1",
+        summary: "SUMMARY of earlier work",
+        tokensBefore: 100,
+        timestamp: new Date(2).toISOString(),
+      },
+      { role: "user", content: `OLDER ${"x".repeat(5_000)}`, timestamp: 3 },
+      { role: "user", content: correction, timestamp: 4 },
+    ]);
+    await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + 240);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 240);
+    expect(replayParts(text).at(-1)).toBe(`[User]: ${correction}`);
+  });
+
+  it("keeps a fitting newest correction ahead of the attachment omission notice", async () => {
+    const fixed = await fixedPromptBytes();
+    const runtime = missed([
+      { role: "user", content: `OLDER ${"x".repeat(5_000)}`, timestamp: 10 },
+      { role: "user", content: "Use B", timestamp: 11 },
+    ]);
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async ({ message }) => ({
+        images:
+          typeof message.content === "string" && message.content.startsWith("OLDER")
+            ? [{ type: "image" as const, mimeType: "image/png", data: "x".repeat(700_000) }]
+            : [],
+      }),
+    };
+    await runAttempt(input, runtime, ["fixture"], "fixture", fixed + 70);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 70);
     expect(replayParts(text).at(-1)).toBe("[User]: Use B");
   });
 

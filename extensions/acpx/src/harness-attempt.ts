@@ -227,21 +227,12 @@ function boundReplayContext(
     return size > 0 ? clipMessage(message, size) : "";
   };
   const latest = replay.summaries.at(-1);
-  const floor = Math.min(MIN_EXCERPT_BYTES, Math.floor(maxBytes / 2));
-  const summaryFloor =
-    latest && Buffer.byteLength(latest.summary) > floor
-      ? clipSummary(latest, floor)
-      : replay.summary;
   const halfFits = (text: string) =>
     Buffer.byteLength(text) <= maxBytes / 2 && estimateTextTokens(text) <= maxTokens / 2;
-  const newestWhole =
-    newest !== undefined &&
-    fits(join(HISTORY_OMITTED, newest.text)) &&
-    ((Buffer.byteLength(newest.text) <= floor && halfFits(join(HISTORY_OMITTED, newest.text))) ||
-      fits(join(summaryFloor, HISTORY_OMITTED, newest.text)));
+  const newestWhole = newest !== undefined && fits(join(HISTORY_OMITTED, newest.text));
   const reserved = newestWhole
     ? newest.text
-    : clipTurn(newest, HISTORY_OMITTED, "", floor, halfFits);
+    : clipTurn(newest, HISTORY_OMITTED, "", MIN_EXCERPT_BYTES, halfFits);
   const summaryFits = (size: number) =>
     latest !== undefined && fits(join(clipSummary(latest, size), HISTORY_OMITTED, reserved));
   const summary = fits(join(replay.summary, HISTORY_OMITTED, reserved))
@@ -251,10 +242,7 @@ function boundReplayContext(
       : "";
   const head = join(summary, HISTORY_OMITTED);
   if (!newestWhole) {
-    return join(
-      head,
-      newest && fits(join(head, newest.text)) ? newest.text : clipTurn(newest, head, ""),
-    );
+    return join(head, clipTurn(newest, head, ""));
   }
   const separatorTokens = estimateTextTokens(PART_SEPARATOR);
   let bytes = Buffer.byteLength(join(head, reserved));
@@ -877,15 +865,17 @@ export async function runAcpHarnessAttempt(params: {
         promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
         images.unshift(...admittedImages);
       }
-      const noticeInserted =
-        mediaOmitted &&
+      const noticeFits = () =>
         remainingBytes + reservedWindowBytes >= noticeBytes &&
         textBytes + reservedTextBytes >= noticeBytes &&
         remainingTokens + reservedTokens >= noticeTokens;
-      if (noticeInserted) {
-        promptParts.splice(historyIndex, 0, mediaOmittedNotice);
-      } else if (serializedReplay) {
+      const newestText = serializedReplay?.turns.at(-1)?.text;
+      const replayHasNewest =
+        newestText === undefined || (replay !== undefined && replay.endsWith(newestText));
+      let noticeIndex = historyIndex;
+      if (serializedReplay && !(mediaOmitted && noticeFits() && replayHasNewest)) {
         const replaySize = replay === undefined ? 0 : Buffer.byteLength(replay);
+        const replayCost = replay === undefined ? 0 : estimateTextTokens(replay);
         const frameBytes =
           replay === undefined ? Buffer.byteLength(CONTEXT_HEADER) + separatorBytes : 0;
         const reclaimed = boundReplayContext(
@@ -895,9 +885,7 @@ export async function runAcpHarnessAttempt(params: {
               textBytes + reservedTextBytes,
               remainingBytes + reservedWindowBytes - frameBytes,
             ),
-          (replay === undefined ? 0 : estimateTextTokens(replay)) +
-            remainingTokens +
-            reservedTokens,
+          replayCost + remainingTokens + reservedTokens,
         );
         if (reclaimed !== undefined && Buffer.byteLength(reclaimed) > replaySize) {
           promptParts.splice(
@@ -905,7 +893,14 @@ export async function runAcpHarnessAttempt(params: {
             replay === undefined ? 0 : 1,
             `${CONTEXT_HEADER}${reclaimed}`,
           );
+          noticeIndex += replay === undefined ? 1 : 0;
+          textBytes -= Buffer.byteLength(reclaimed) - replaySize;
+          remainingBytes -= Buffer.byteLength(reclaimed) - replaySize + frameBytes;
+          remainingTokens -= estimateTextTokens(reclaimed) - replayCost;
         }
+      }
+      if (mediaOmitted && noticeFits()) {
+        promptParts.splice(noticeIndex, 0, mediaOmittedNotice);
       }
     }
     assertActive();
