@@ -281,7 +281,7 @@ export async function handleSendChat(
       if (messageOverride == null) {
         recordNonTranscriptInputHistory(host, userMessage);
       }
-      await handleAbortChat(host, { scope: "session" });
+      await handleAbortChat(host, { scope: "session", preserveDraft: messageOverride != null });
       return undefined;
     }
 
