@@ -26,13 +26,16 @@ async function sandboxWritableHostRoots(
   const roots: string[] = [];
   for (const agentId of listAgentIds(cfg)) {
     const sandbox = resolveSandboxConfigForAgent(cfg, agentId);
+    if (sandbox.mode === "off") {
+      continue;
+    }
     roots.push(resolveUserPath(sandbox.workspaceRoot, env));
     for (const mount of resolveSandboxBindMounts(sandbox.docker.binds)) {
       if (!mount.readOnly) {
         roots.push(resolveUserPath(mount.hostPath, env));
       }
     }
-    if (sandbox.mode !== "off" && sandbox.workspaceAccess === "rw") {
+    if (sandbox.workspaceAccess === "rw") {
       roots.push(resolveAgentWorkspaceDir(cfg, agentId, env));
     }
   }

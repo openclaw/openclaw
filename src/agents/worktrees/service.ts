@@ -157,7 +157,7 @@ export class ManagedWorktreeService {
     return onWorktreeWarmPoolNeeded(this.env, listener);
   }
 
-  async prewarm(request: WorktreeWarmPoolRequest, params: WorktreeMutationGuard): Promise<void> {
+  async prewarm(request: WorktreeWarmPoolRequest, params: WorktreeMutationGuard): Promise<boolean> {
     const config = this.getConfig?.();
     if (
       config?.worktreeAcceleration === false ||
@@ -167,16 +167,16 @@ export class ManagedWorktreeService {
         this.env,
       ))
     ) {
-      return;
+      return false;
     }
-    await withWorktreeRunEnd(this.env, () =>
+    return await withWorktreeRunEnd(this.env, () =>
       withWorktreeMutationLease(
         { ...params, env: this.env, id: `prewarm:${request.template.cacheKey}` },
         (guard) =>
           withWorktreeSources(this.env, async (retainRepository) => {
             const repository = await resolveRegisteredRepository(request.template.repoRoot);
             if (repository.commonDir !== request.template.commonDir) {
-              return;
+              return false;
             }
             await retainRepository({ ...guard, repository });
             const commit = request.targetCommit ?? request.template.sourceCommit;
@@ -195,6 +195,7 @@ export class ManagedWorktreeService {
                 cloneBytes ?? 2 * bytes,
               ),
             );
+            return true;
           }),
       ),
     );

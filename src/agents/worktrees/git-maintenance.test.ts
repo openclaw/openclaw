@@ -199,6 +199,8 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   const readOnly = await initRepo(readOnlyRoot);
   const bound = await initRepo(bindRoot);
   const unrelated = await initRepo(tempDirs.make("worktree-unrelated-"));
+  const retainedRoot = tempDirs.make("worktree-sandbox-off-");
+  const retained = await initRepo(retainedRoot);
   const config = {
     agents: {
       entries: {
@@ -214,10 +216,19 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
             docker: { binds: [`${bindRoot}:/source:rw`, `${readOnlyRoot}:/reference:ro`] },
           },
         },
+        host: {
+          workspace: retainedRoot,
+          sandbox: {
+            mode: "off" as const,
+            workspaceAccess: "rw" as const,
+            workspaceRoot: retainedRoot,
+            docker: { binds: [`${retainedRoot}:/source:rw`] },
+          },
+        },
       },
     },
   };
-  const repos = { writable, readOnly, bound, unrelated };
+  const repos = { writable, readOnly, bound, unrelated, retained };
   for (const [name, repo] of Object.entries(repos)) {
     await insertRegistryWorktree(env, makeWorktreeRecord(repo, name));
     for (let sequence = 0; sequence < 3; sequence++) {
@@ -253,6 +264,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(await packs(bound)).toBe(before.bound);
   expect(await packs(readOnly)).toBeLessThan(before.readOnly);
   expect(await packs(unrelated)).toBeLessThan(before.unrelated);
+  expect(await packs(retained)).toBeLessThan(before.retained);
 
   const requested = new WorktreeGcProgress();
   await createWorktreeGitMaintenance(env, () => config)({ progress: requested });
