@@ -50,7 +50,6 @@ async function withScheduledJob(
       await clock.advanceTo(job.state.nextRunAtMs! + 5);
       await onTimer(state);
       await firstRun;
-      // Finished precedes maintenance and timer re-arming.
       await joinTurns();
       job = cron.getJob(job.id)!;
       expect(job.state.nextRunAtMs).toBe(job.state.lastRunAtMs! + schedule.everyMs);

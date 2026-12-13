@@ -484,7 +484,6 @@ describe("runMessageAction plugin dispatch", () => {
   it.each([
     { valid: true, authored: "a" },
     { valid: false, authored: "a" },
-    // Marking is not inferred from the value, so an authored mark round-trips.
     { valid: true, authored: "::a" },
   ])("validates and marks presentation JSON once (%j)", async ({ valid, authored }) => {
     const handleAction = vi.fn(async ({ params }: { params: Record<string, unknown> }) =>
@@ -519,7 +518,6 @@ describe("runMessageAction plugin dispatch", () => {
     });
     if (valid) {
       const result = await pending;
-      // Message-action callbacks reach the channel marked once as the conversation agent's.
       expect(result.payload).toEqual(
         expect.objectContaining({ ok: true, presentation: buttons(`::${authored}`) }),
       );

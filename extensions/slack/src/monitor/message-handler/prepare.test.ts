@@ -9,6 +9,7 @@ import {
   type SessionBindingAdapter,
   type SessionBindingRecord,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { transcribeFirstAudio } from "openclaw/plugin-sdk/media-runtime";
 import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
   clearRuntimeConfigSnapshot,
@@ -2015,6 +2016,78 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["direct", "deny", "im", "D123"],
+    ["group", "deny", "mpim", "G123"],
+    ["direct", "allow", "im", "D123"],
+  ] as const)(
+    "honors a %s %s scope rule for Slack voice notes before mention checks",
+    async (chatType, action, channelType, channel) => {
+      const peer = channelType === "im" ? "U1" : channel;
+      const allow = action === "allow";
+      const transcript = "Please review the summary";
+      const transcribeAudio = vi.fn(async () => ({
+        ok: true as const,
+        value: { text: transcript },
+      }));
+      transcribeFirstAudioMock.mockImplementation(
+        (request: Parameters<typeof transcribeFirstAudio>[0]) =>
+          transcribeFirstAudio({
+            ...request,
+            providers: {
+              fixture: {
+                id: "fixture",
+                capabilities: ["audio"],
+                transcribeAudioWithContext: transcribeAudio,
+              },
+            },
+          }),
+      );
+      mediaFetchMock.mockImplementation(
+        async () =>
+          new Response(Buffer.alloc(2048, 0xab), {
+            headers: { "content-type": "audio/mp4" },
+          }),
+      );
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig(
+          {},
+          {
+            broadcast: { [`slack:${peer}`]: ["main", "analyst"] },
+            plugins: { enabled: false },
+            tools: {
+              media: {
+                models: [{ provider: "fixture", model: "fixture-audio" }],
+                audio: {
+                  scope: {
+                    default: allow ? "deny" : "allow",
+                    rules: [{ action, match: { chatType } }],
+                  },
+                },
+              },
+            },
+          },
+        ),
+      });
+      ctx.mediaLimit = { ...ctx.mediaLimit, maxBytes: 4096 };
+      ctx.resolveChannelName = async () => ({ name: "voice chat", type: channelType });
+      ctx.resolveUserName = async () => ({ name: "Sender" });
+
+      const prepared = await prepareAudioMessage(ctx, {
+        channel,
+        channel_type: channelType,
+        user: "U1",
+        files: [slackFile("voice.mp4", "video/mp4", { id: "FVOICE", subtype: "slack_audio" })],
+      });
+
+      assert(prepared);
+      expect(transcribeAudio).toHaveBeenCalledTimes(allow ? 1 : 0);
+      await expect(transcribeFirstAudioMock.mock.results[0]?.value).resolves.toBe(
+        allow ? transcript : undefined,
+      );
+    },
+  );
+
   it("does not download or transcribe denied senders' captionless audio", async () => {
     const mockFetch = mediaFetchMock.mockImplementation(async () => {
       throw new Error("denied audio must not be downloaded");
@@ -2080,7 +2153,12 @@ describe("prepareSlackMessage sender prefix", () => {
     ctx.useAccessGroups = false;
     ctx.threadHistoryScope = "channel";
     ctx.textLimit = 2000;
-    ctx.mediaMaxBytes = 1000;
+    ctx.mediaLimit = {
+      maxBytes: 1000,
+      source: "channel" as const,
+      channel: "slack",
+      configKey: "channels.slack.mediaMaxMb",
+    };
     ctx.resolveChannelName = async () => ({ name: "general", type: "channel" });
     return ctx;
   }
@@ -2171,7 +2249,12 @@ describe("prepareSlackMessage sender prefix", () => {
       threadStarter: null,
       isBotMessage: false,
       botToken: "xoxb-test",
-      mediaMaxBytes: 1000,
+      mediaLimit: {
+        maxBytes: 1000,
+        source: "channel" as const,
+        channel: "slack",
+        configKey: "channels.slack.mediaMaxMb",
+      },
       resolveUserName,
     });
 

@@ -34,6 +34,7 @@ import {
   resolveAgentConfig,
   resolveSessionAgentIds,
 } from "./agent-scope.js";
+import { canDelegateToolAllowlist } from "./delegated-tool-policy.js";
 import {
   resolveProviderToolPolicy,
   resolveProviderToolPolicyEntry,
@@ -387,6 +388,7 @@ export function resolveEffectiveToolPolicy(params: {
 
   const effectivePolicy = {
     agentId,
+    delegateToolAllowlist: canDelegateToolAllowlist(agentConfig?.subagents),
     sources,
     profiles,
     globalPolicy: pickSandboxToolPolicy(globalTools),

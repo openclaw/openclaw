@@ -7,7 +7,6 @@ import { captureSessionActorTranscriptRead } from "./session-actor-transcript-re
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 
-/** Latest assistant is a raw-history query, independent of the active tail's role. */
 export async function readLatestTranscriptAssistantTextAsync(
   scope: SessionTranscriptReadScope,
 ): Promise<LatestTranscriptAssistantText | undefined> {

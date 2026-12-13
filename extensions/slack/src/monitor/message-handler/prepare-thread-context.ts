@@ -2,6 +2,7 @@ import { formatInboundEnvelope } from "openclaw/plugin-sdk/channel-inbound";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { formatChannelMediaLimitExceeded } from "openclaw/plugin-sdk/media-store";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   filterSupplementalContextItems,
@@ -217,7 +218,8 @@ export async function resolveSlackThreadContextData(params: {
         attachments: starter.attachments,
         client: params.eventScope?.client ?? params.ctx.app.client,
         token: params.ctx.botToken,
-        maxBytes: params.ctx.mediaMaxBytes,
+        maxBytes: params.ctx.mediaLimit.maxBytes,
+        overLimitReason: formatChannelMediaLimitExceeded(params.ctx.mediaLimit),
         assertCurrent: params.assertHistoryCurrent,
         abortSignal: params.abortSignal,
       });
@@ -288,13 +290,17 @@ export async function resolveSlackThreadContextData(params: {
       return readThreadContextData();
     }
 
-    const enrichedStarter =
-      starter && threadStarterBody && threadStarterBody !== starter.text
-        ? { ...starter, text: threadStarterBody, ts: currentBotRootTs }
-        : null;
+    const enrichedStarter = threadStarterBody && threadStarterBody !== starter?.text;
+    const includeChannelStarter =
+      params.historyLimit !== undefined &&
+      !params.isGroupDm &&
+      threadStarterBody &&
+      threadHistory.length > 0 &&
+      !params.excludedMessageIds?.has(currentBotRootTs);
     const rootContext =
-      enrichedStarter ??
-      (includeBotStarterAsRootContext && starter ? { ...starter, ts: currentBotRootTs } : null);
+      starter && (includeBotStarterAsRootContext || enrichedStarter || includeChannelStarter)
+        ? { ...starter, ts: currentBotRootTs }
+        : null;
     const threadHistoryWithRoot =
       rootContext && !threadHistory.some((entry) => entry.ts === currentBotRootTs)
         ? [

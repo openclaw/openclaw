@@ -5,14 +5,6 @@ import { resolveEmbeddingMaxInputTokens } from "./embedding-model-limits.js";
 import type { EmbeddingProvider } from "./embeddings.types.js";
 import type { MemoryChunk } from "./internal.js";
 
-// Enforces provider byte budgets before chunks reach embedding workers.
-
-/**
- * Split text-only chunks to the provider's effective input limit.
- *
- * Structured multimodal chunks are preserved because only the provider can decide how to count
- * non-text parts.
- */
 export function enforceEmbeddingMaxInputTokens(
   provider: Pick<EmbeddingProvider, "id" | "maxInputTokens">,
   chunks: MemoryChunk[],

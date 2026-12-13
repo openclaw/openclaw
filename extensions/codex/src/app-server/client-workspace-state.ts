@@ -3,7 +3,7 @@ import type { Stats } from "node:fs";
 import path from "node:path";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { root as openSafeFilesystemRoot } from "openclaw/plugin-sdk/file-access-runtime";
-import { readCodexSessionMeta } from "../session-catalog-provenance.js";
+import { readCodexSessionMetaRecord } from "../session-catalog-provenance.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import { canResumeCodexRollout } from "./rollout-file-version.js";
@@ -30,14 +30,22 @@ type CodexModelContextScan = {
   agentsMd?: CodexAgentsMdSnapshot;
 };
 
+type CodexWorkspaceSessionMeta = {
+  sessionsRoot: string;
+  rolloutPath: string;
+  metadata: JsonObject;
+  bytes: number;
+};
+
 export type CodexClientWorkspaceState = {
   closed: boolean;
-  sessionMetadata: Map<string, { sessionsRoot: string; rolloutPath: string; metadata: JsonObject }>;
+  sessionMetadata: Map<string, CodexWorkspaceSessionMeta>;
   modelContextScans: Map<string, CodexModelContextScan>;
   workspaceReferences: Map<string, { digest?: string; needsReintroduction: boolean }>;
 };
 
 const MODEL_CONTEXT_READ_CHUNK_BYTES = 1024 * 1024;
+const MAX_WORKSPACE_SESSION_META_BYTES = 4 * 1024 * 1024;
 
 export function prepareCodexWorkspaceReferenceState(
   state: CodexClientWorkspaceState | undefined,
@@ -62,25 +70,25 @@ export function prepareCodexWorkspaceReferenceState(
   };
 }
 
-export async function readCodexWorkspaceSessionMeta(
+async function readCodexWorkspaceSessionMetaRecord(
   client: CodexAppServerClient,
   state: CodexClientWorkspaceState | undefined,
   sessionsRoot: string,
   boundRolloutPath: string | undefined,
   threadId: string,
   maxCachedSessions: number,
-): Promise<JsonObject> {
+): Promise<CodexWorkspaceSessionMeta> {
   let rolloutPath = boundRolloutPath;
   if (!state || state.closed) {
     throw new Error("Codex native metadata requires a live selected client");
   }
-  const cached = state.sessionMetadata.get(threadId);
+  const cachedRecord = state.sessionMetadata.get(threadId);
   if (
-    cached &&
-    cached.sessionsRoot === sessionsRoot &&
-    (!rolloutPath || cached.rolloutPath === rolloutPath)
+    cachedRecord &&
+    cachedRecord.sessionsRoot === sessionsRoot &&
+    (!rolloutPath || cachedRecord.rolloutPath === rolloutPath)
   ) {
-    return cached.metadata;
+    return cachedRecord;
   }
   if (!rolloutPath) {
     // The original imported-target materializer may bind before native storage
@@ -91,13 +99,45 @@ export async function readCodexWorkspaceSessionMeta(
     }
     rolloutPath = thread.path;
   }
-  const metadata = await readCodexSessionMeta(sessionsRoot, rolloutPath, threadId);
-  if (state.closed || !metadata) {
+  const record = await readCodexSessionMetaRecord(sessionsRoot, rolloutPath, threadId);
+  if (state.closed || !record) {
     throw new Error("Codex native metadata is unavailable on the selected client");
   }
-  state.sessionMetadata.delete(threadId);
-  state.sessionMetadata.set(threadId, { sessionsRoot, rolloutPath, metadata });
-  pruneMapToMaxSize(state.sessionMetadata, maxCachedSessions);
+  const entry = { sessionsRoot, rolloutPath, ...record };
+  const cache = state.sessionMetadata;
+  cache.delete(threadId);
+  cache.set(threadId, entry);
+  pruneMapToMaxSize(cache, maxCachedSessions);
+  let bytes = 0;
+  for (const cached of cache.values()) {
+    bytes += cached.bytes;
+  }
+  for (const [id, cached] of cache) {
+    if (bytes <= MAX_WORKSPACE_SESSION_META_BYTES) {
+      break;
+    }
+    cache.delete(id);
+    bytes -= cached.bytes;
+  }
+  return entry;
+}
+
+export async function readCodexWorkspaceSessionMeta(
+  client: CodexAppServerClient,
+  state: CodexClientWorkspaceState | undefined,
+  sessionsRoot: string,
+  boundRolloutPath: string | undefined,
+  threadId: string,
+  maxCachedSessions: number,
+): Promise<JsonObject> {
+  const { metadata } = await readCodexWorkspaceSessionMetaRecord(
+    client,
+    state,
+    sessionsRoot,
+    boundRolloutPath,
+    threadId,
+    maxCachedSessions,
+  );
   return metadata;
 }
 
@@ -222,7 +262,7 @@ export async function readCodexWorkspaceModelContext(
   maxCachedSessions: number,
   signal?: AbortSignal,
 ): Promise<CodexNativeModelContext> {
-  const metadata = await readCodexWorkspaceSessionMeta(
+  const { metadata, rolloutPath } = await readCodexWorkspaceSessionMetaRecord(
     client,
     state,
     sessionsRoot,
@@ -230,8 +270,7 @@ export async function readCodexWorkspaceModelContext(
     threadId,
     maxCachedSessions,
   );
-  const rolloutPath = state?.sessionMetadata.get(threadId)?.rolloutPath;
-  if (!state || state.closed || !rolloutPath) {
+  if (!state || state.closed) {
     throw new Error("Codex native model context is unavailable on the selected client");
   }
   const previous = state.modelContextScans.get(threadId);

@@ -525,13 +525,13 @@ suite.define(() => {
       const labels = () => rows.evaluateAll((items) => items.map((item) => item.ariaLabel));
       expect(await labels()).toEqual([
         "/tmp/outputs/notes.md",
-        "Image",
-        "Image",
+        "Image (1 of 3)",
+        "Image (2 of 3)",
         "Back_Isometric_on_Black.jpg",
         "ClawCon_Shenzhen_Isometric_Concept_11.pdf",
         "ClawCon_Shenzhen_Isometric_Artwork_11.zip",
         "Silicon_Front_Detail.png",
-        "Image",
+        "Image (3 of 3)",
         "ClawCon_Shenzhen_Silicon_Concept_12.pdf",
       ]);
       const panel = page.locator('[data-panel-slot="workspace"]:not([hidden])');
@@ -577,9 +577,9 @@ suite.define(() => {
         .toEqual([
           "ClawCon_Shenzhen_Isometric_Artwork_11.zip",
           "Back_Isometric_on_Black.jpg",
-          "Image",
-          "Image",
-          "Image",
+          "Image (1 of 3)",
+          "Image (2 of 3)",
+          "Image (3 of 3)",
           "Silicon_Front_Detail.png",
           "/tmp/outputs/notes.md",
           "ClawCon_Shenzhen_Isometric_Concept_11.pdf",
@@ -594,11 +594,11 @@ suite.define(() => {
         .poll(labels)
         .toEqual([
           "Silicon_Front_Detail.png",
-          "Image",
+          "Image (3 of 3)",
           "ClawCon_Shenzhen_Silicon_Concept_12.pdf",
           "/tmp/outputs/notes.md",
-          "Image",
-          "Image",
+          "Image (1 of 3)",
+          "Image (2 of 3)",
           "Back_Isometric_on_Black.jpg",
           "ClawCon_Shenzhen_Isometric_Concept_11.pdf",
           "ClawCon_Shenzhen_Isometric_Artwork_11.zip",

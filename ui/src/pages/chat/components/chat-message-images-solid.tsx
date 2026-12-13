@@ -28,13 +28,12 @@ import {
   readCachedManagedImageUrl,
   resolveManagedImageResource,
 } from "./chat-message-image-loading.ts";
-import { openMessageImage, withMessageImageGallery } from "./chat-message-image-open.ts";
+import { withMessageImageGallery } from "./chat-message-image-open.ts";
 import {
   buildAssistantAttachmentUrl,
   isCanonicalInboundMediaSource,
   isLocalAssistantAttachmentSource,
 } from "./chat-message-local-media.ts";
-import type { MessageMediaAction } from "./chat-message-media-actions.ts";
 import {
   observeChatMediaResourceSubscriber,
   releaseChatMediaResourceOwner,
@@ -48,7 +47,7 @@ registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
 
-type MessageImageProps = {
+export type MessageImageProps = {
   image: ImageBlock;
   options: ImageRenderOptions;
   previewBounds?: ChatImagePreviewSize;
@@ -62,7 +61,7 @@ type RetainedInlineImage = {
   timeout?: ReturnType<typeof setTimeout>;
 };
 
-function createMessageImagePresentation(props: MessageImageProps) {
+export function createMessageImagePresentation(props: MessageImageProps) {
   const display = useContext(ChatRowDisplayContext);
   let active = true;
   let loadedBlob: Blob | undefined;
@@ -501,7 +500,7 @@ function createMessageImagePresentation(props: MessageImageProps) {
           state: view.reason === undefined ? "loading" : "unavailable",
           actions: {
             onRetry:
-              managed && currentOptions?.mediaReadAllowed !== false
+              view.reason !== undefined && managed && currentOptions?.mediaReadAllowed !== false
                 ? () => {
                     renderManagedImage(image, subscribedOptions(currentOptions), image.url, true);
                     refreshImage();
@@ -559,7 +558,7 @@ function createMessageImagePresentation(props: MessageImageProps) {
     imageKey = Symbol("image-presentation");
     releaseChatMediaResourceOwner(refreshImage);
   });
-  return { model, observeFrame, admit, renderPreviewElement };
+  return { model, observeFrame, admit, previewWidth, renderPreviewElement };
 }
 
 export type MessageImagesProps = {
@@ -702,45 +701,6 @@ function MessageImage(props: MessageImageProps): JSX.Element {
             )}
           </Show>
         );
-      }}
-    </Show>
-  );
-}
-
-/** Catalogs consume the same admitted image resource and viewer as transcript tiles. */
-export function MessageImageAction(
-  props: MessageImageProps & { render: (action: () => MessageMediaAction) => JSX.Element },
-): JSX.Element {
-  // Match the transcript slot's retirement when its scope or policy changes.
-  const scope = () =>
-    JSON.stringify([
-      props.options.sessionKey,
-      props.options.agentId,
-      props.options.connectionEpoch,
-      props.options.resourceBasePath,
-      props.options.authToken,
-      props.options.policyKey,
-      props.options.canonicalMessageKey,
-    ]);
-  return (
-    <Show when={scope()} keyed>
-      {(_scope) => {
-        const presentation = createMessageImagePresentation(props);
-        const action = createMemo<MessageMediaAction>(() => {
-          const { actions, state, reason, previewUrl } = presentation.model();
-          return {
-            ...actions,
-            pending: state === "loading",
-            reason,
-            previewUrl,
-            observeElement: presentation.observeFrame,
-            onFocus: state === "unavailable" ? undefined : presentation.admit,
-            onOpen: previewUrl
-              ? () => openMessageImage(props.image, previewUrl, props.options)
-              : undefined,
-          };
-        });
-        return props.render(action);
       }}
     </Show>
   );

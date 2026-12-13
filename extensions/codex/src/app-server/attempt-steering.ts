@@ -14,7 +14,8 @@ import {
   isCodexAppServerIndeterminateTransportError,
   type CodexAppServerClient,
 } from "./client.js";
-import type { CodexUserInput } from "./protocol.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
+import type { CodexAppServerRequestParams, CodexUserInput } from "./protocol.js";
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
 const CODEX_STEER_TERMINAL_DRAIN_MS = 1_000;
@@ -112,6 +113,14 @@ type CodexSteeringCommitItem = Pick<
   "isInboundUserMessage" | "isInboundUserReply" | "userTurnTranscriptRecorder"
 >;
 
+function countTextCodePoints(text: string): number {
+  let chars = 0;
+  for (let offset = 0; offset < text.length; chars += 1) {
+    offset += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+  }
+  return chars;
+}
+
 /**
  * Creates a queue that batches steer messages while still serializing
  * app-server `turn/steer` requests.
@@ -130,7 +139,8 @@ export function createCodexSteeringQueue(params: {
     options: CodexSteeringQueueOptions,
     assertCurrent: () => void,
   ) => Promise<{
-    input: CodexUserInput[];
+    buildInput: () => CodexUserInput[];
+    attachmentNote?: string;
     message: AgentMessage;
   }>;
   onConsumed?: (items: readonly CodexSteeringCommitItem[]) => void;
@@ -146,6 +156,7 @@ export function createCodexSteeringQueue(params: {
   };
   type PreparedSteerMessage = PendingSteerMessage & {
     prepared: Awaited<ReturnType<typeof params.prepareMessage>>;
+    submittedInput?: CodexUserInput[];
   };
   const acceptedMessages: AgentMessage[] = [];
   let batchedMessages: PendingSteerMessage[] = [];
@@ -357,10 +368,11 @@ export function createCodexSteeringQueue(params: {
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
-      const request = {
+      let fitNotes = liveItems.some((item) => item.prepared.attachmentNote);
+      const request: CodexAppServerRequestParams<"turn/steer"> & { clientUserMessageId: string } = {
         threadId: params.threadId,
         expectedTurnId: params.turnId,
-        input: liveItems.flatMap((item) => item.prepared.input),
+        input: [],
         clientUserMessageId,
       };
       // turn/steer is an ack, but nothing guarantees the app-server answers it.
@@ -377,7 +389,30 @@ export function createCodexSteeringQueue(params: {
           // A later preparation or overload retry can revoke earlier items.
           // Rebuild only surviving material immediately before each physical write.
           liveItems = liveItems.filter(isCurrent);
-          request.input = liveItems.flatMap((item) => item.prepared.input);
+          request.input = liveItems.flatMap((item) => {
+            item.submittedInput ??= item.prepared.buildInput();
+            return item.submittedInput;
+          });
+          if (fitNotes) {
+            fitNotes = false;
+            let remaining = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
+            for (const part of request.input) {
+              if (part.type === "text") {
+                remaining -= countTextCodePoints(part.text);
+              }
+            }
+            for (const item of liveItems) {
+              const note = item.prepared.attachmentNote;
+              const first = item.submittedInput?.[0];
+              if (note && first?.type === "text") {
+                const chars = countTextCodePoints(note) + 2;
+                if (chars <= remaining) {
+                  first.text += `\n\n${note}`;
+                  remaining -= chars;
+                }
+              }
+            }
+          }
           dispatchedBatches.set(request.clientUserMessageId, liveItems);
           if (liveItems.length === 0) {
             skippedRevokedBatch = true;

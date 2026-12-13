@@ -295,7 +295,12 @@ class WearReplyReceiver : BroadcastReceiver() {
       var attempt = WearSendAttempt(sessionKey, reply, inputId, phoneNodeId, gatewayRoute)
       val store = app.notificationReplies
       // The terminal event can precede the send acknowledgment or arrive in a fresh watch process.
-      var remembered = store.remember(attempt, replyTag)
+      var retryingPending: Boolean
+      var remembered =
+        synchronized(store) {
+          retryingPending = typedReply == null && store.resolve(inputId, phoneNodeId, sessionKey, gatewayRoute, remove = false) != null
+          store.remember(attempt, replyTag)
+        }
       try {
         withTimeout(REPLY_BROADCAST_TIMEOUT_MS) {
           val outcome =
@@ -312,6 +317,7 @@ class WearReplyReceiver : BroadcastReceiver() {
                 NotificationManagerCompat.from(context).cancel(inputId, NOTIFICATION_ID)
               }
               attempt = attempt.copy(idempotencyKey = notificationReplyIdempotencyKey(sessionKey, inputId, reply))
+              retryingPending = false
               remembered = store.remember(attempt, replyTag)
               app.gatewayRepository.send(attempt)
             }
@@ -323,7 +329,7 @@ class WearReplyReceiver : BroadcastReceiver() {
         val message = if (err is TimeoutCancellationException) "Wear notification reply timed out" else "Wear notification reply failed"
         Log.w(LOG_TAG, message, err)
         val proxyError = err as? WearProxyException
-        val rejected = proxyError != null && (proxyError.definitelyRejectedSend || proxyError.cancelledInput)
+        val rejected = proxyError != null && (proxyError.cancelledInput || (!retryingPending && proxyError.definitelyRejectedSend))
         synchronized(store) {
           // A terminal event consumes the row and replaces any earlier timeout card.
           if (!remembered || store.resolve(attempt.idempotencyKey, phoneNodeId, sessionKey, gatewayRoute, remove = rejected) != null) {

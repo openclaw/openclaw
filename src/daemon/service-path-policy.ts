@@ -5,7 +5,6 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { matchesVersionManagerPath } from "../shared/version-manager-path.js";
 
-/** Normalize launcher paths for platform-aware identity comparison. */
 export function normalizeServicePathForCompare(
   value: string | undefined,
   platform: NodeJS.Platform,
@@ -31,8 +30,6 @@ export function isNonMinimalServicePathEntry(entry: string, platform: NodeJS.Pla
     return false;
   }
   const normalized = normalizeServicePathEntry(entry, platform);
-  // User shell package-manager paths are fragile in non-interactive services and
-  // should be replaced by stable system/runtime paths.
   return (
     matchesVersionManagerPath(normalized, "service-path") ||
     normalized.includes("/pnpm/") ||
@@ -81,9 +78,7 @@ export function mergeServicePath(
       if (isSameOrChildPath(realSegment, realCwd)) {
         return undefined;
       }
-    } catch {
-      // Unavailable cwd identity leaves the lexical check in force.
-    }
+    } catch {}
     if (isNonMinimalServicePathEntry(normalized, platform)) {
       return undefined;
     }
@@ -120,8 +115,6 @@ export function mergeServicePath(
       : normalized;
   };
   if (platform === "darwin") {
-    // LaunchAgents keep only regenerated entries, but the installed order among them
-    // survives so the preservation audit accepts the refresh.
     const rank = new Map<string, number>();
     for (const segment of existingPath?.split(path.delimiter) ?? []) {
       const key = normalizeOrderEntry(segment.trim());
@@ -140,12 +133,10 @@ export function mergeServicePath(
     return ordered.length > 0 ? ordered.join(path.delimiter) : undefined;
   }
   addPath(existingPath, { preserve: true });
-  // Regenerated entries are already admitted even when existing-only filters reject them.
   const admitted = new Map(segments.map((segment) => [normalizeOrderEntry(segment), segment]));
   const preserved = (existingPath?.split(path.delimiter) ?? []).flatMap((segment) => {
     const trimmed = segment.trim();
     const normalized = platformPath.normalize(trimmed);
-    // Keep admitted spellings because the audit distinguishes trailing separators.
     const entry = seen.has(trimmed)
       ? trimmed
       : seen.has(normalized)

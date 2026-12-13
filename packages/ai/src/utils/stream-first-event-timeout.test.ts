@@ -127,8 +127,6 @@ it.skipIf(Boolean(process.versions.bun))(
     }
     expect(received).toBe("firstsecondthird".repeat(100));
     expect(vi.getTimerCount()).toBe(0);
-    // Budget for source/consumer iteration and the first-event race, with fixed
-    // harness slack; Promise.finally adds four settlement promises per stream.
     expect(promises).toBeLessThan(3_200);
   },
 );
