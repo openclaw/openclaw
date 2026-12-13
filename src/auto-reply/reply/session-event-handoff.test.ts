@@ -32,6 +32,7 @@ import {
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import { bindOutboundSessionEntry } from "../../infra/outbound/outbound-session.js";
 import {
   registerSessionBindingAdapter,
   unregisterSessionBindingAdapter,
@@ -54,6 +55,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { sessionDeliveryOrigin, sessionDeliveryRoute } from "../../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import {
@@ -237,6 +239,64 @@ describe("session event target custody", () => {
     expect(ctx.ChatId).toBe(nativeChannelId);
     expect(ctx.OriginatingTo).toBe(deliveryContext.to);
   });
+
+  it.for(["111111111111111111", "222222222222222222"])(
+    "binds a shared DM completion to recipient %s without retaining another peer’s native ID",
+    async (recipient, { nativeState: { env, storePath } }) => {
+      const sharedKey = "agent:main:main";
+      const firstPeer = "111111111111111111";
+      const nativeChannelId = "123456789012345678";
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      writeSessionEntry(database, sharedKey, {
+        sessionId: "shared-dm-session",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "discord", to: `user:${firstPeer}`, accountId: "default" },
+          origin: {
+            provider: "discord",
+            chatType: "direct",
+            from: `discord:${firstPeer}`,
+            to: `user:${firstPeer}`,
+            nativeDirectUserId: firstPeer,
+            nativeChannelId,
+            accountId: "default",
+          },
+        }),
+      });
+      await bindOutboundSessionEntry({
+        cfg: { session: { store: storePath, dmScope: "main" } },
+        channel: "discord",
+        accountId: "default",
+        route: {
+          sessionKey: sharedKey,
+          baseSessionKey: sharedKey,
+          peer: { kind: "direct", id: recipient },
+          chatType: "direct",
+          from: `discord:${recipient}`,
+          to: `user:${recipient}`,
+        },
+      });
+      const entry = loadSessionEntry({ agentId: "main", sessionKey: sharedKey, env });
+      const target = await captureTarget("main", sharedKey, { env });
+      const ctx = buildSessionEventContext({
+        cfg: {},
+        agentId: "main",
+        sessionKey: sharedKey,
+        text: "Process completed",
+        options: { source: "exec" },
+        occurrenceId: "shared-dm-completion",
+        deliveryContext: target.deliveryContext,
+        target,
+        assertCurrent() {},
+      });
+      const expectedNativeId = recipient === firstPeer ? nativeChannelId : undefined;
+      expect(sessionDeliveryRoute(entry)?.target?.to).toBe(`user:${recipient}`);
+      expect(sessionDeliveryOrigin(entry)?.nativeChannelId).toBe(expectedNativeId);
+      expect(target.settings?.nativeChannelId).toBe(expectedNativeId);
+      expect(ctx.ChatId).toBe(expectedNativeId);
+      expect(ctx.OriginatingTo).toBe(`user:${recipient}`);
+    },
+  );
 
   it("refuses a pending stable occurrence without acknowledging committed input", async ({
     nativeState: { env },

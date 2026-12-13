@@ -79,15 +79,19 @@ export const mergeSessionOrigin = (
     delete merged.accountId;
     delete merged.threadId;
   }
-  // Native portraits cannot follow another peer into a shared main session.
-  if (
+  const peerChanged =
     existing &&
     next &&
     ((next.from != null && existing.from != null && next.from !== existing.from) ||
-      (next.chatType != null && existing.chatType != null && next.chatType !== existing.chatType) ||
       (next.nativeDirectUserId != null &&
         existing.nativeDirectUserId != null &&
-        next.nativeDirectUserId !== existing.nativeDirectUserId))
+        next.nativeDirectUserId !== existing.nativeDirectUserId));
+  if (peerChanged && (next.chatType ?? existing.chatType) === "direct") {
+    delete merged.nativeChannelId;
+  }
+  if (
+    peerChanged ||
+    (next?.chatType != null && existing?.chatType != null && next.chatType !== existing.chatType)
   ) {
     delete merged.avatar;
   }
