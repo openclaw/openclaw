@@ -282,7 +282,7 @@ export function buildSessionEventContext(params: {
     Provider: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     OriginatingChannel: deliveryContext?.channel,
     OriginatingTo: deliveryContext?.to,
-    ChatId: target.settings?.nativeChannelId,
+    ChatId: sessionRoute ? target.settings?.nativeChannelId : undefined,
     AccountId: deliveryContext?.accountId,
     MessageThreadId: deliveryContext?.threadId,
     // Inbound dedupe retains an adopted attempt's id; a policy re-admission is a new dispatch.

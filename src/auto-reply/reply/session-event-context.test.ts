@@ -25,6 +25,27 @@ it("does not substitute the prefixed route address for the chat id", () => {
   expect(ctx.OriginatingTo).toBe("channel:123456789012345678");
 });
 
+it("does not reuse the captured chat id for an overridden delivery route", () => {
+  const ctx = buildSessionEventContext({
+    cfg: {},
+    agentId: "main",
+    sessionKey: "agent:main:scheduled",
+    text: "scheduled turn",
+    options: { source: "cron" },
+    occurrenceId: "overridden-route",
+    deliveryContext: { channel: "discord", to: "channel:234567890123456789" },
+    target: {
+      sessionId: "existing",
+      generation: "current",
+      deliveryContext: { channel: "discord", to: "channel:123456789012345678" },
+      settings: { nativeChannelId: "123456789012345678" },
+    },
+    assertCurrent() {},
+  });
+  expect(ctx.ChatId).toBeUndefined();
+  expect(ctx.OriginatingTo).toBe("channel:234567890123456789");
+});
+
 it.each([false, true])(
   "keeps restart input small and hidden from chat (unresolved shell: %s)",
   (unresolvedShell) => {
