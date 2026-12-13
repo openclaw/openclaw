@@ -741,6 +741,10 @@ it("rejects active rescheduling after the original ordinary pairing is revoked",
           sourceGuard() {},
         }),
       ).rejects.toThrow();
+      await expect(
+        update({ displayName: "Still active", description: "Metadata only" }),
+      ).resolves.toMatchObject({ enabled: true, schedule });
+      expect((await cron.readJob(job.id))?.operatorSource).toEqual(saved.operatorSource);
       const before = await loadCronStore(storePath);
       await expect(
         update({ schedule: { kind: "every", everyMs: 10_800_000 } }),

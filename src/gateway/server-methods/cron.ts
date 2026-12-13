@@ -749,9 +749,13 @@ export const cronHandlers: GatewayRequestHandlers = {
                 job: nextJob,
               });
               if (
-                nextJob.enabled &&
                 sealed &&
-                (!operatorSourceCaptured || operatorSource?.snapshot.participationCeiling)
+                (operatorSourceCaptured
+                  ? operatorSource?.snapshot.participationCeiling
+                  : nextJob.enabled &&
+                    (definitionPatch.enabled === true ||
+                      resolveCronOperatorExecutionRevision(lockedJob) !==
+                        resolveCronOperatorExecutionRevision(nextJob)))
               ) {
                 await assertCronOperatorSourceCanResume({
                   job: operatorSourceCaptured ? nextJob : lockedJob,
