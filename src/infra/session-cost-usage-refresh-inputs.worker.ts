@@ -8,6 +8,7 @@ import {
   readWithCanonicalSessionAdmission,
 } from "../config/sessions/session-canonical-key.js";
 import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
+import { readTranscriptPayload } from "../config/sessions/transcript-payload-read.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseReadOnlyResult } from "../state/openclaw-agent-db-readonly-open.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -22,6 +23,7 @@ import {
 import { LruCache } from "./lru-cache.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import type { UsageCostCollectionAccess } from "./session-cost-usage-collection.js";
+import { isInheritedHistoryHeader } from "./session-cost-usage-fork-recount.worker.js";
 import type { UsageCostPartition } from "./session-cost-usage-partitions.js";
 import {
   USAGE_COST_ROLLUP_SCOPE,
@@ -327,9 +329,7 @@ export function createUsageCostCollectionAccess(params: {
     },
   };
 
-  const readFreshness = async (markers: readonly SqliteSessionFileMarker[]) => {
-    const result: Array<{ mtimeMs: number; generation: string | null; cold: boolean } | undefined> =
-      Array(markers.length);
+  const groupByStore = (markers: readonly SqliteSessionFileMarker[]) => {
     const groups = new Map<string, Array<{ marker: SqliteSessionFileMarker; index: number }>>();
     for (const [index, marker] of markers.entries()) {
       const key = JSON.stringify(target(marker.agentId, marker.storePath));
@@ -337,7 +337,76 @@ export function createUsageCostCollectionAccess(params: {
       group.push({ marker, index });
       groups.set(key, group);
     }
-    for (const group of groups.values()) {
+    return groups.values();
+  };
+
+  /**
+   * Which markers name a live fork with warm history (`session-cost-usage-fork-recount`): one
+   * read per store joins each window to its first event by key. Plain headers that cannot list
+   * copied history stay in SQLite; cold windows keep their stored usage.
+   */
+  const readLiveForks = async (markers: readonly SqliteSessionFileMarker[]) => {
+    const result: boolean[] = Array(markers.length).fill(false);
+    for (const group of groupByStore(markers)) {
+      const { marker } = group[0]!;
+      const database = target(marker.agentId, marker.storePath);
+      const rows = await readStore(marker.agentId, marker.storePath, () =>
+        sourceRows(
+          withOpenClawAgentDatabaseReadOnly(
+            (opened) =>
+              executeSqliteQuerySync(
+                opened.db,
+                getSessionKysely(opened.db)
+                  .selectFrom("session_windows as window")
+                  .innerJoin("transcript_events as header", (join) =>
+                    join
+                      .onRef("header.session_id", "=", "window.session_id")
+                      .on("header.seq", "=", 0),
+                  )
+                  .leftJoin(
+                    "session_transcript_cold_archives as cold",
+                    "cold.session_id",
+                    "window.session_id",
+                  )
+                  .select([
+                    "window.session_id",
+                    "header.event_json",
+                    "header.event_zstd",
+                    "header.event_utf8_bytes",
+                  ])
+                  .where("cold.session_id", "is", null)
+                  .where((eb) =>
+                    eb.or([
+                      eb("header.event_json", "is", null),
+                      eb(
+                        eb.fn<number>("instr", ["header.event_json", eb.val('"inheritedThrough"')]),
+                        ">",
+                        0,
+                      ),
+                    ]),
+                  ),
+              ).rows,
+            { ...database, env },
+          ),
+        ),
+      );
+      const forks = new Set(
+        rows.flatMap((row) =>
+          isInheritedHistoryHeader(JSON.parse(readTranscriptPayload(row))) ? [row.session_id] : [],
+        ),
+      );
+      for (const { marker: item, index } of group) {
+        result[index] = forks.has(item.sessionId);
+      }
+    }
+    return result;
+  };
+
+  /** Last mutation time and rewrite generation, without scanning transcript events. */
+  const readFreshness = async (markers: readonly SqliteSessionFileMarker[]) => {
+    const result: Array<{ mtimeMs: number; generation: string | null; cold: boolean } | undefined> =
+      Array(markers.length);
+    for (const group of groupByStore(markers)) {
       const { marker } = group[0]!;
       const database = target(marker.agentId, marker.storePath);
       const ids = [...new Set(group.map((item) => item.marker.sessionId))];
@@ -402,6 +471,7 @@ export function createUsageCostCollectionAccess(params: {
   return {
     access,
     readFreshness,
+    readLiveForks,
     readFacts: (marker: SqliteSessionFileMarker) => transcriptFacts.get(transcriptKey(marker)),
   };
 }

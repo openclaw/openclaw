@@ -41,7 +41,6 @@ import {
   encodeOversizedUsageRollup,
   overviewRows,
 } from "./session-cost-usage-fixtures.test-support.js";
-import { writeForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import { usageCostPartitionKey } from "./session-cost-usage-partitions.js";
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import { USAGE_COST_ROLLUP_SCOPE } from "./session-cost-usage-rollup-codec.js";
@@ -266,10 +265,6 @@ it("reads recorded usage across append, rewrite, and rollup replacement without 
       await refresh();
       await expectNoRead(probe, "cache");
       await expectNoRead(probe, "transcript-stats");
-      // The first refresh of every source reads each transcript's header once, to find forks
-      // an older build charged for copied history (`session-cost-usage-fork-recount`).
-      await refreshUsage({ agentId: "main" });
-      await probe.clear();
       await refreshUsage({ agentId: "main" });
       await expectNoRead(probe, "transcript-stats");
       const generation = transact((owner) => {
@@ -460,8 +455,6 @@ it("filters refresh work before reading historical transcripts", async () => {
       });
       const transact = <T>(write: (owner: typeof database) => T) =>
         runOpenClawAgentWriteTransaction(write, { agentId: "main", path: database.path });
-      // This store's one-time fork recount already completed; only ordinary refreshes follow.
-      transact((owner) => writeForkRecountCompleteInDatabase(owner.db, 1));
       for (const { scope } of historical) {
         transact((owner) => {
           writeSessionEntry(owner, scope.sessionKey, { sessionId: scope.sessionId, updatedAt: 1 });

@@ -28,10 +28,7 @@ import {
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
 import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
-import {
-  isInheritedHistoryHeader,
-  readForkRecountCompleteInDatabase,
-} from "./session-cost-usage-fork-recount.worker.js";
+import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import {
   readUsageLatencyInDatabase,
   type UsageLatencyResult,
@@ -163,7 +160,7 @@ export async function executeUsageCostWorker(
   });
   const refreshInputs =
     operation.kind === "refresh" ? usageRefreshInputs(location.databasePath) : undefined;
-  const { access, readFacts, readFreshness } = createUsageCostCollectionAccess({
+  const { access, readFacts, readFreshness, readLiveForks } = createUsageCostCollectionAccess({
     input,
     target,
     readStore,
@@ -476,24 +473,21 @@ export async function executeUsageCostWorker(
     if (complete === true || (complete === undefined && !outstanding)) {
       return undefined;
     }
-    const forks = new Set<string>(outstanding);
-    if (!listSources || complete === undefined) {
-      return forks;
+    if (complete === undefined) {
+      return new Set(outstanding);
     }
-    for (const [key, source] of sourcesByPath) {
-      const marker = source.kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
-      if (!marker) {
-        continue;
-      }
-      let header: unknown;
-      await readRows(marker, -1, 0, (_seq, event) => {
-        header = event;
-      });
-      if (isInheritedHistoryHeader(header)) {
-        forks.add(key);
+    // Outstanding forks are checked again: one archived since it was listed keeps its usage.
+    const candidates = new Map<string, SqliteSessionFileMarker>();
+    for (const key of [...(outstanding ?? []), ...(listSources ? sourcesByPath.keys() : [])]) {
+      const kind = sourcesByPath.get(key)?.kind;
+      const marker =
+        kind === undefined || kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
+      if (marker) {
+        candidates.set(key, marker);
       }
     }
-    return forks;
+    const live = await readLiveForks([...candidates.values()]);
+    return new Set([...candidates.keys()].filter((_key, index) => live[index]));
   }
   const lagging = new Set(
     [...sourcesByPath].flatMap(([key, source]) =>
