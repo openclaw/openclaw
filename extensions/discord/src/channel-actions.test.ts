@@ -171,7 +171,6 @@ describe("discordMessageActions", () => {
     expect(fieldsOf(defaults)).toEqual(
       expect.arrayContaining(["guildId", "authorIds", "emojiName", "stickerName", "position"]),
     );
-    // Role and moderation actions default off, so their fields stay out too.
     for (const field of ["roleId", "deleteDays", "durationMin", "until"]) {
       expect(fieldsOf(defaults)).not.toContain(field);
     }

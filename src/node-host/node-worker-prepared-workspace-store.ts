@@ -12,7 +12,6 @@ import {
 
 export type { NodeWorkerPreparedWorkspaceRow } from "./node-worker-prepared-workspace-store.kernel.js";
 
-/** Prepared workspace persistence shares the node journal's admission and settlement owner. */
 export class NodeWorkerPreparedWorkspaceStore {
   private readonly worker: NodeWorkerJournalWorker;
   private readonly mutations = new Set<string>();
@@ -70,7 +69,6 @@ export class NodeWorkerPreparedWorkspaceStore {
     return this.worker.execute({ type: "nodeWorker.prepared.bind", input: [input] }, authority);
   }
 
-  /** A lost permit stays retiring after restart; only its verified completion can reopen it. */
   async beginMutation(
     expected: NodeWorkerPreparedWorkspaceRow,
     authority?: NodeWorkerJournalAuthority,
@@ -82,7 +80,6 @@ export class NodeWorkerPreparedWorkspaceStore {
     if (this.mutations.has(key)) {
       throw new Error("INVALID_REQUEST: prepared workspace mutation is in progress");
     }
-    // Legacy acquisition cannot wait for the async workspace serializer or tombstone.
     this.mutations.add(key);
     const close = () => this.mutations.delete(key);
     let retiring: NodeWorkerPreparedWorkspaceRow;

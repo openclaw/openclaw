@@ -38,7 +38,6 @@ describe("add() must not drop a due every-job's pending run", () => {
     );
 
     try {
-      // Seed the completed run; driving all pending timers also advances SQLite idle timers.
       await writeCronStoreSnapshot({ storePath: store.storePath, jobs: [job] });
       vi.setSystemTime(new Date(nowDue));
 

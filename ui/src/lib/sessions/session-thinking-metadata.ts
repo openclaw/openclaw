@@ -19,7 +19,6 @@ export function thinkingMetadataIdentityMatches(
 ): boolean {
   const incomingRuntime = incoming.agentRuntime?.id?.trim();
   const existingRuntime = existing.agentRuntime?.id?.trim();
-  // Provider profiles can differ by runtime for the same model.
   return !(
     (incoming.modelProvider &&
       existing.modelProvider &&
@@ -33,7 +32,6 @@ export function preserveOmittedThinkingMetadata<T extends ThinkingMetadataCarrie
   incoming: T,
   existing: ThinkingMetadataCarrier | undefined,
 ): T {
-  // Prepared profiles are authoritative; omission means the catalog was unavailable.
   if (
     !existing ||
     (existing.thinkingLevels === undefined && existing.thinkingOptions === undefined) ||

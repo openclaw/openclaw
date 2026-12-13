@@ -77,7 +77,6 @@ it.each([
         const content = JSON.parse(envelope.object.content);
         content.message = caption;
         content.parameters["mention-user1"] = { type: "user", id: "bert", name: "bert" };
-        // These values must not manufacture a mention when absent from the caption.
         content.parameters.actor.name = "bert";
         content.parameters.file.name = "bert.pdf";
         envelope.object.content = JSON.stringify(content);

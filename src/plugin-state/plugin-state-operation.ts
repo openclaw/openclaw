@@ -38,7 +38,6 @@ type Store = Pick<PluginStateKeyedStore<unknown>, "lookup" | "entries">;
 type Authority = { assertCurrent(): void; sourceReceipt?: PluginStateOperationReceipt<unknown> };
 type Binding = NonNullable<ReturnType<typeof capturePluginStateNativeBindingStore>>;
 
-// Admit a full repairable namespace while bounding the work of a single native commit.
 const MAX_DELETE_KEYS = 50_000;
 
 export async function patchCorePluginStateEntries<T extends object>(
@@ -56,7 +55,6 @@ export async function patchCorePluginStateEntries<T extends object>(
   await operation.execute({ type: "patchEntries", input: undefined }, { writeStores: [0] });
 }
 
-/** Deletes exact keys from one or two host-owned stores in one transaction. */
 export async function deletePluginStateKeys(
   owner: Store,
   keys: readonly string[],
@@ -78,14 +76,11 @@ export async function deletePluginStateKeys(
   const operation = preparePluginStateOperation(owner, stores, () => ({
     deleteKeys: [...uniqueKeys],
   }));
-  // Distinct granted handles can name one native namespace. Keep both grants
-  // current through commit, but delete each row only once.
   const [first, peer] = stores.map(capturePluginStateNativeBindingStore);
   const writeStores = peer && peer.options.namespace !== first?.options.namespace ? [0, 1] : [0];
   await operation.execute({ type: "deleteKeys", input: undefined }, { writeStores });
 }
 
-/** Capture module generation, source, and live grants before dispatch can suspend. */
 export function createPluginStateOperation<Operations extends PluginStateOperationDefinitions>(
   owner: object,
   stores: readonly Store[],

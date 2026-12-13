@@ -7,7 +7,6 @@ import {
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-/** Scheduled shared-session turns use the ordinary reply admission and delivery owners. */
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
@@ -48,8 +47,6 @@ function sameDeliveryThread(
   if (current.threadId !== undefined && admittedThreadId !== undefined) {
     return false;
   }
-  // A missing thread is not a wildcard. Only the transport can prove that
-  // the unchanged address already names this exact thread.
   const threadId = current.threadId ?? admittedThreadId;
   return (
     threadId !== undefined &&
@@ -113,7 +110,6 @@ export async function runCronSessionTurn(
         deliveryAttemptFence: params.deliveryAttemptFence,
       });
     } catch (error) {
-      // The event receipt reports display text; cron still owns the retry decision.
       if (error instanceof CronOperatorSourceError) {
         operatorAdmissionFailure = { kind: "permanent" };
       } else if (
@@ -138,7 +134,6 @@ export async function runCronSessionTurn(
     const admission = job.operatorSource ? await restoreOperator(params.abortSignal) : undefined;
     const requestedChat = delivery?.deliveryRequested && delivery.deliveryPlan.mode !== "webhook";
     const deliverySessionKey = resolveCronDeliverySessionKey(job);
-    // Only a result committed to this same destination can satisfy an internal announcement.
     const conversationDelivery = Boolean(
       requestedChat &&
       delivery &&
@@ -167,7 +162,6 @@ export async function runCronSessionTurn(
       !deliverySuppressionReason
         ? delivery.resolvedDelivery.error.message
         : undefined;
-    // Failed owner resolution cannot inherit a remembered group route.
     const route = delivery
       ? delivery.resolvedDelivery.ok
         ? delivery.resolvedDelivery
@@ -175,8 +169,6 @@ export async function runCronSessionTurn(
       : params.deliveryContext;
     let checkedDeliveryConfig: OpenClawConfig | undefined;
     const assertDeliveryCurrent = () => {
-      // Delivery owners also assert before the first preparation; beforeDeliver
-      // pins policy before transport custody and every subsequent effect check.
       if (checkedDeliveryConfig && checkedDeliveryConfig !== getRuntimeConfig()) {
         throw new Error("Automation delivery policy changed before send");
       }
@@ -373,7 +365,6 @@ export async function runCronSessionTurn(
         ? Boolean(requestedChat && !deliveryError && !deliverySuppressionReason)
         : true,
     });
-    // Source, notice, and Cron custody remain live until the controller settles.
     const result = await receipt.settled;
     const failureClassification =
       result.status === "failed" && !result.executionStarted && noticePreflightFailure

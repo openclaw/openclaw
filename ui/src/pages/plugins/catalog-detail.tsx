@@ -28,7 +28,7 @@ import {
   renderPublisherIdentity,
 } from "./overview.tsx";
 import { renderPluginRowMessage, type PluginRowMessage } from "./plugin-row-message.tsx";
-import type { PluginCatalogIdentity } from "./plugins-page-model.ts";
+import { dictationInstall, type PluginCatalogIdentity } from "./plugins-page-model.ts";
 import { PluginArtTile } from "./presentation.tsx";
 import { ReasonedDisabledControl } from "./reasoned-disabled-control.tsx";
 import { PluginRecommendedPrompts } from "./recommended-prompts.tsx";
@@ -57,7 +57,7 @@ export type PluginCatalogDetailProps = {
   canInstall: boolean;
   installTitle?: string;
   installBlockedReason: string | null;
-  onInstall: () => void;
+  onInstall: (disclosed: PluginDiscoveryDetailResult) => void;
   iconUrls: Readonly<Record<string, string>>;
   iconLoading?: (url: string) => boolean;
 };
@@ -164,7 +164,7 @@ function CatalogDetailContent(props: {
                     disabled={!props.state.canInstall}
                     busy={Boolean(props.state.busy)}
                     progress={props.state.installProgress}
-                    onInstall={props.state.onInstall}
+                    onInstall={() => props.state.onInstall(loaded())}
                   />
                 </ReasonedDisabledControl>
               ) : undefined}
@@ -203,12 +203,15 @@ function CatalogDetailContent(props: {
         </Show>
       }
       notices={
-        result()
-          ? renderPluginRowMessage(props.state.message, {
+        result() ? (
+          <>
+            {result()?.plugin.local.action === "install" && dictationInstall(result())?.notice}
+            {renderPluginRowMessage(props.state.message, {
               busy: props.state.busy,
               onContinue: props.state.canInstall ? props.state.onContinueInstall : undefined,
-            })
-          : undefined
+            })}
+          </>
+        ) : undefined
       }
       panel={panel()}
       readme={result()?.detail.readme ? renderPluginReadme(result()?.detail.readme) : undefined}

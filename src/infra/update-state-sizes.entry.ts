@@ -19,7 +19,6 @@ process.stdin.on("end", () => {
           "\n",
       );
     } catch (error) {
-      // A full advisory pipe must not block the metadata operation.
       if (!hasNodeErrorCode(error, "EAGAIN") && !hasNodeErrorCode(error, "EWOULDBLOCK")) {
         throw error;
       }

@@ -1,25 +1,3 @@
-/**
- * Settled registry owner retention: synthetic 32 KiB replies, 1k then 2k runs.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-run-retention-measure.ts
- * Repeat with `allocation` for a separate inclusive allocation pass. Run unchanged
- * on base/candidate in alternating order. Accept a lower retained-heap slope with
- * identical selected run IDs and no consistent CPU/allocation regression. Setup
- * and forced GC are outside timing; this is owner evidence, not Gateway latency.
- * Add `--batch-runs=4653` to retain 4,653 then 9,306 rows at the same boundaries.
- * `timing --assert-retention` checks settled 32 KiB replies stay below 8 KiB/run.
- * `preview-timing --assert-retention` checks retained terminal previews alone stay
- * below 10 KiB/run, without compaction masking full-reply backing-string retention.
- * `lookup-timing` / `lookup-allocation` isolate two 10k/20k run lookup views with
- * 2k requesters, matching the live/committed lookup population without payloads.
- * Add `--assert-retention` to lookup-timing for the regression budget: the second
- * 10k rows must retain less than 3,300 bytes/run (base retained ~3,667 bytes/run).
- * `topology-timing` / `topology-allocation` build the complete read topology with
- * the same rows present in live and committed views; old builds are released.
- * `view-timing` / `view-allocation --batch-runs=4300` exercise the resident list
- * reader and its comparison map with 4,300 then 8,600 immutable retained rows.
- * Report retained heap with the view and after disposal; row-owned facts can
- * survive the view until their source rows retire. Run the same script per revision.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

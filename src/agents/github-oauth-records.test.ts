@@ -104,7 +104,6 @@ it("round-trips exact pending and refresh records under opaque hidden names", as
 it("rejects an own __proto__ key in persisted provenance", async () => {
   seed(requestId, {
     ...deviceRecord,
-    // A computed key creates an own property instead of setting the prototype.
     agentLifecycleBinding: { ...binding, provenance: { ...provenance(), ["__proto__"]: null } },
   });
   expect(await readGitHubDeviceAuthorizationRecord(requestId)).toBeUndefined();

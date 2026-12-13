@@ -36,7 +36,6 @@ import {
 } from "../browser/extension-setup.js";
 import { runBrowserCliCommand, type BrowserParentOpts } from "./browser-cli-shared.js";
 
-/** Resolve safe v2 metadata, with an explicit gated legacy credential escape hatch. */
 async function buildCdpEndpoint(legacyBearer: boolean) {
   const cfg = await captureRuntimeConfigAsyncReader()();
   const resolved = resolveBrowserConfig(cfg.browser, cfg);
@@ -77,7 +76,6 @@ export function registerBrowserExtensionCommands(
   parentOpts: (cmd: Command) => BrowserParentOpts,
   pluginRoot?: string,
 ) {
-  // extensions/browser/dist/cli/ -> extensions/browser/
   const defaultPluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
   const resolvedPluginRoot = pluginRoot ?? defaultPluginRoot;
   const bundledDir = path.join(pluginRoot || defaultPluginRoot, "chrome-extension");
@@ -90,7 +88,6 @@ export function registerBrowserExtensionCommands(
     .allowUnknownOption(true)
     .allowExcessArguments(true)
     .action(async () => {
-      // The entry owns binary framing and origin validation. Never print CLI diagnostics here.
       try {
         const entry = await resolveNativeHostPath(resolvedPluginRoot);
         await import(pathToFileURL(entry).href);

@@ -11,7 +11,6 @@ import type { OpenClawDatabaseKind } from "./openclaw-quarantine-error.js";
 import { ensureOpenClawQuarantineStore } from "./openclaw-quarantine-store.js";
 import { resolveQuarantineStorePath } from "./openclaw-state-db.paths.js";
 
-/** Seed a historical quarantine without restoring the retired runtime verifier. */
 export function seedOpenClawDatabaseQuarantine(options: {
   env?: NodeJS.ProcessEnv;
   generation?: SqliteFileGeneration;
@@ -38,12 +37,10 @@ export function seedOpenClawDatabaseQuarantine(options: {
   } finally {
     database.close();
   }
-  // Tests can seed after readers are warm; their next read must load the persisted fixture.
   revokeSqliteDatabaseAdmissionsForPath(storePath);
   revokeSqliteDatabaseAdmissionsForPath(options.path);
 }
 
-/** Inspect persisted rows independently of quarantine admission and generation policy. */
 export function readPersistedQuarantineRow(pathname: string, options: { env: NodeJS.ProcessEnv }) {
   const stateDir = options.env.OPENCLAW_STATE_DIR;
   assert(typeof stateDir === "string" && path.isAbsolute(stateDir));

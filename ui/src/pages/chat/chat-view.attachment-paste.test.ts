@@ -144,7 +144,6 @@ describe("chat attachment paste", () => {
     disabled.querySelector("section.chat")!.dispatchEvent(drop);
     expect(drop.defaultPrevented).toBe(true);
     expect(onAttachmentsChange).not.toHaveBeenCalled();
-    // Retained enabled render handlers also consume the current policy.
     getComposerTextarea(container).dispatchEvent(createPasteEvent("data:image/png;base64,YWJj"));
     expect(onAttachmentsChange).not.toHaveBeenCalled();
   });

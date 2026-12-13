@@ -1,4 +1,3 @@
-// Proxy CLI rich-theme coverage stays isolated because the theme mock must precede runtime import.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetProxyValidationMocks } from "./proxy-cli.runtime.test-support.js";
 import "../test-utils/prepare-compiled-subprocesses.js";

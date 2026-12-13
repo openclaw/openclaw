@@ -43,7 +43,6 @@ function Artwork(props: Props) {
 
 export default function PluginArtwork(props: Props) {
   const gateway = projectGateway(useApplication().gateway);
-  // The same plugin ID can have different artwork on a different Gateway.
   const identity = createMemo(
     () => ({ id: props.pluginId, connection: gateway.read().connectionRevision }),
     {

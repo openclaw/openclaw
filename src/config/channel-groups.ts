@@ -29,7 +29,6 @@ export function resolveChannelGroups(
   if (!channelConfig) {
     return undefined;
   }
-  // Single-account empty maps inherit; in multi-account setups they opt out.
   return resolveMergedAccountConfig({
     channelConfig,
     channelId: channel,

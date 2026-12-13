@@ -30,8 +30,6 @@ import { createWorkerSessionPlacementStore } from "./worker-environments/placeme
 
 installGatewayTestHooks();
 
-// These are compressed, unmodified SQLite files written by pinned main production owners.
-// Regeneration: ordinary-upgrade.generate.mjs. This is not a candidate-written old-shape fixture.
 it("admits main-written ordinary recovery, queued input, and cron state after upgrade", async ({
   signal,
 }) => {
@@ -123,7 +121,6 @@ it("admits main-written ordinary recovery, queued input, and cron state after up
       });
       expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
 
-      // Replace only the agent execution handoff, after real cron occurrence and operator admission.
       using execute = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
         .mockImplementation((text, options) => {

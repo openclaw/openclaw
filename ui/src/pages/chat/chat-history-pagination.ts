@@ -7,7 +7,6 @@ export function nativeHistoryMessagePosition(message: unknown) {
   );
 }
 
-/** A trimmed snapshot must retain a physical suffix that its older cursor can refill. */
 export function chatHistoryTrimOrder(messages: readonly unknown[]): Uint32Array | undefined {
   const positions = messages.map(nativeHistoryMessagePosition);
   let order: Uint32Array | undefined;
@@ -20,7 +19,6 @@ export function chatHistoryTrimOrder(messages: readonly unknown[]): Uint32Array 
       let inverted = false;
       while (end < positions.length) {
         const next = positions[end];
-        // Unpositioned rows and distinct transcript generations are ordering barriers.
         if (!next || next.source !== first.source) {
           break;
         }
@@ -47,14 +45,11 @@ export type ChatHistoryPagination =
   | {
       hasMore: true;
       olderCursor?: string;
-      // Cache trimming removes the page edge. Reopen the held source boundary,
-      // rather than using a fresh tail's cursor and skipping discarded rows.
       needsBoundary?: true;
       nextOffset?: number;
       totalMessages?: number;
     };
 
-/** A delta cursor is usable only with the transcript already adopted by this pane. */
 export type ChatHistoryCursor = {
   cursor: string;
   snapshotKey: string;

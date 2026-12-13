@@ -69,7 +69,6 @@ export function prepareReplyOperationAdmission(params: CreateReplyOperationParam
   return { sessionKey, sessionId, owner };
 }
 
-/** Publishes the prepared operation's context, exact owner, and retained custody. */
 export function installReplyOperationAdmission(
   operation: SessionControllerOperation,
   admitted: ReturnType<typeof prepareReplyOperationAdmission>,
@@ -87,7 +86,6 @@ export function installReplyOperationAdmission(
   if (projectSessionActive !== undefined) {
     owner.attachment = { operation, projectSessionActive };
   }
-  // Lifecycle retention and target binding consume the exact installed owner.
   addSessionControllerEntryAlias(owner, sessionId);
   controllerEntryByOperation.set(operation, owner);
   retainSessionControllerOperation(operation);
@@ -100,7 +98,6 @@ export function installReplyOperationAdmission(
     }
     mailboxClaim.operation = operation;
   }
-  // Cron admits before enqueueing; its message lifecycle must count the active input first.
   if (peekDiagnosticSessionState({ sessionKey: operation.key, sessionId })?.state === "waiting") {
     logSessionStateChange({
       sessionKey: operation.key,
@@ -113,7 +110,6 @@ export function installReplyOperationAdmission(
   notifyGatewayWorkMetricsChanged(owner.aliases);
 }
 
-/** Move the exact operation; old source custody remains retained until its producer settles. */
 export function adoptReplyOperationController(
   operation: SessionControllerOperation,
   {
@@ -138,7 +134,6 @@ export function adoptReplyOperationController(
   }
   if (owner !== previousOwner) {
     previousOwner.active = undefined;
-    // An unbound reservation has no physical producer custody at its former key.
     if (!previousOwner.target && !previousOwner.mailbox) {
       previousOwner.lifecycle?.operations.delete(operation);
       notify(previousOwner);

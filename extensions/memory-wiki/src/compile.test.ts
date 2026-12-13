@@ -245,9 +245,6 @@ describe("compileMemoryWikiVault", () => {
       await expect(read(`reports/${name}.md`)).resolves.toContain(content);
     }
 
-    // Hand-written dashboard frontmatter survives compile byte-for-byte: comments, key
-    // order, and numeric source tokens (`1.10`, `007`, a 64-bit id) stay as written,
-    // and an unchanged page is not rewritten.
     const privacyReportPath = path.join(rootDir, "reports/privacy-review.md");
     const generatedReport = await fs.readFile(privacyReportPath, "utf8");
     const annotatedReport = generatedReport.replace(
@@ -309,7 +306,6 @@ describe("compileMemoryWikiVault", () => {
         name: "WikiPageNotUtf8Error",
         message: expect.stringContaining(relativePath),
       });
-      // The rewrite never happened: the undecodable byte survived untouched.
       expect(await fs.readFile(pagePath)).toEqual(malformed);
     },
   );

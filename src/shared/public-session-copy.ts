@@ -1,4 +1,3 @@
-// Canonical reader chrome; the existing Control UI translation pipeline owns its locales.
 export const PUBLIC_SESSION_COPY = {
   copy: "Copy",
   copyToClipboard: "Copy to clipboard",

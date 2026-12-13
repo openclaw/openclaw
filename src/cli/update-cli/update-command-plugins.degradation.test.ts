@@ -20,7 +20,6 @@ describe("post-core plugin payload degradation", () => {
   it.each(["stable", "dev"] as const)(
     "retains an explicitly linked plugin through post-core convergence on %s",
     async (channel) => {
-      // Keep host provider credentials from adding unrelated installs to this linked-plugin fixture.
       const env = Object.fromEntries(
         listKnownProviderAuthEnvVarNamesCore({ config: {}, env: process.env }).map((key) => [
           key,

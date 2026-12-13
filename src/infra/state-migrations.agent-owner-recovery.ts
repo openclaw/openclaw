@@ -1,4 +1,3 @@
-/** Doctor recovers only proven duplicate files, before either owner's schema changes. */
 import fs from "node:fs";
 import path from "node:path";
 import { sameFileContentsSync } from "@openclaw/fs-safe/advanced";
@@ -116,7 +115,6 @@ function readTargetOwnerMetadata(targets: readonly Target[]) {
   const metadata = new Map<string, ReturnType<typeof readExistingAgentSchemaMeta>>();
   for (const target of targets) {
     try {
-      // Identity discovery must not replay journals or create/change WAL read marks.
       const database = openNodeSqliteDatabase(
         resolveImmutableSqliteFileUri(fs.realpathSync.native(target.path)),
         {
@@ -128,14 +126,11 @@ function readTargetOwnerMetadata(targets: readonly Target[]) {
       } finally {
         database.close();
       }
-    } catch {
-      // Normal migration reports unreadable databases; this repair needs positive identity.
-    }
+    } catch {}
   }
   return metadata;
 }
 
-/** The owning agent recorded in a database that another agent's locator selects. */
 function misplacedOwnerId(
   target: Target,
   identity: ReturnType<typeof readExistingAgentSchemaMeta> | undefined,
@@ -147,7 +142,6 @@ function misplacedOwnerId(
   return ownerId === target.agentId ? undefined : ownerId;
 }
 
-/** Read-only: whether `recoverMisplacedAgentDatabaseCopies` would recover or refuse a target. */
 export function hasMisplacedAgentDatabaseCopies(targets: readonly Target[]): boolean {
   const metadata = readTargetOwnerMetadata(targets);
   return targets.some(

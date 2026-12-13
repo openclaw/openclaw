@@ -1,35 +1,3 @@
-/**
- * Linux fork cost at the real spawn owner, with an already-ready small broker.
- * node --import ./scripts/tsx.mjs scripts/perf/durable-spawn-measure.ts \
- *   --rss-mib 2048 --mappings 2000 --samples 5 --commands 20
- * --control compares two identical native arms. Run it separately from ABAB.
- * --broker-entry selects an independently bundled copy of the existing worker.
- * --owner container or git exercises those real command owners instead of raw spawn.
- * --owner guarded includes the exec tool's broker launch-admission round trip.
- * The container fixture is a synthetic podman executable, not a container engine.
- * Prepare a standalone Linux bundle on the development host:
- *   node --import ./scripts/tsx.mjs scripts/perf/durable-spawn-measure.ts --prepare /task/proof
- *   node /task/proof/measure.mjs --broker-entry /task/proof/broker.mjs \
- *     --owner container --rss-mib 4096 --samples 5 --commands 20
- * --cpu-profile /task/profile writes per-batch main-thread CPU profiles; run separately
- * from acceptance timing because profiling changes overhead.
- * Both arms use the current source: this isolates transport cost, not a patch speedup.
- * --gateway-lifetime before|after instead exercises detached work after real Gateway
- * broker startup, without restoring a request scope. Bundle each source revision
- * into a directory ending in /dist and alternate those bundles for patch proof;
- * both arms then serve as A/A controls for that revision. The label asserts the
- * expected native spawn count and never changes routing.
- *
- * Acceptance (before running): every command returns the same bytes/status;
- * candidate host native launches are zero; synchronous dispatch blocking falls;
- * flag any >=20% regression in owner latency, CPU or allocation for review.
- * Report median/p95/spread over serial, alternating samples, plus A/A controls.
- * Startup/imports/resident fixture construction are outside the timed interval.
- *
- * This isolates the production spawn transport, not a full Gateway/systemd test.
- * Its resident pages and virtual mappings exercise fork's actual parent cost;
- * unrelated database/workspace padding would never be read by this owner.
- */
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
@@ -157,7 +125,6 @@ function processShape(pid = process.pid) {
 function cpuTicks(pid: number) {
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
   const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  // Linux /proc stat fields 14/15; report ticks instead of assuming USER_HZ.
   return {
     own: Number(fields[11]) + Number(fields[12]),
     children: Number(fields[13]) + Number(fields[14]),
@@ -203,8 +170,6 @@ for (let offset = 0; offset < retained.length; offset += 4096) {
 const retainedHeap = Array.from({ length: heapMiB }, () =>
   Array.from({ length: 128 * 1024 }, () => 1),
 );
-// Each bounded Wasm memory gets its own protected reservation, separating VMA
-// cost from the resident-buffer sweep. Record actual /proc counts, not estimates.
 const mappings = Array.from(
   { length: mappingCount },
   () => new WebAssembly.Memory({ initial: 1, maximum: 1 }),

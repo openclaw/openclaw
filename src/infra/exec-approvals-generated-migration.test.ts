@@ -82,7 +82,6 @@ it("removes inactive generated grants without changing manual or cwd-bound rules
       expect(loadExecApprovalsReadOnly().agents?.main?.allowlist).toEqual([
         expect.objectContaining(generated("/usr/bin/git", current)),
         expect.objectContaining({ pattern: "/usr/bin/python3", argPattern: "^script\\.py$" }),
-        // Inactive but manual: Doctor never deletes what allow-always did not write.
         expect.objectContaining({ pattern: "/usr/bin/node", argPattern: "sha256:argv:obsolete" }),
         expect.objectContaining({ pattern: "=node-command:marker", source: "allow-always" }),
       ]);
@@ -105,7 +104,6 @@ it("reads before writing: a store without obsolete grants is not opened for writ
       const holder = new DatabaseSync(path.join(home, ".openclaw", "state", "openclaw.sqlite"));
       holder.exec("BEGIN IMMEDIATE");
       try {
-        // A write transaction would wait out the busy timeout and fail on the held lock.
         expect(countStoredObsoleteGeneratedExecApprovals()).toBe(0);
         expect(repairObsoleteGeneratedExecApprovals()).toBe(0);
       } finally {
@@ -131,7 +129,6 @@ it("goes straight to the write transaction for a store no connection holds, leav
       closeOpenClawStateDatabaseForTest();
       expect(listSqliteSidecars(stateDir)).toEqual([]);
 
-      // A read-only look would create the WAL sidecars and could not remove them.
       expect(repairObsoleteGeneratedExecApprovals()).toBe(0);
       closeOpenClawStateDatabaseForTest();
 
