@@ -71,7 +71,7 @@ suite.define(() => {
           // The rail Home action toggles the dock; full-page navigation belongs to its header.
           await page
             .locator("openclaw-assistant-panel")
-            .getByRole("button", { name: "Open Home full page", exact: true })
+            .getByRole("link", { name: /^Open .+ chat$/ })
             .click();
           await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
           await composer.waitFor({ state: "visible" });

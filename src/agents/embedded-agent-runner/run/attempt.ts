@@ -6,6 +6,7 @@ import {
 } from "../../../context-engine/host-compat.js";
 import { resolveContextEngineOwnerPluginId } from "../../../context-engine/registry.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
+import { registerTurnObject } from "../../../infra/turn-object-census.js";
 import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { runWithAsyncWorkResources } from "../../../shared/async-work-resources.js";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
@@ -26,7 +27,6 @@ import {
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import { resolveAgentDir } from "../../agent-scope.js";
-import { waitForInFlightExec } from "../../bash-process-control.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
@@ -313,6 +313,7 @@ async function runEmbeddedAttemptOwned(
         codeModeSkills,
         installedSkills,
         reviewTranscript: sessionResources.reviewTranscript,
+        getCurrentUserMessages: sessionResources.getCurrentUserMessages,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
       }),
     );
@@ -367,6 +368,7 @@ async function runEmbeddedAttemptOwned(
         }),
       ),
     );
+    registerTurnObject("prepared_tools", preparedBundleTools.tools);
     bundleRuntimes.bundleMcpRuntime = preparedBundleTools.bundleMcpRuntime;
     bundleRuntimes.bundleLspRuntime = preparedBundleTools.bundleLspRuntime;
     const { clientTools, uncompactedEffectiveTools } = preparedBundleTools;
@@ -402,12 +404,12 @@ async function runEmbeddedAttemptOwned(
       getUsageRanking: () =>
         | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
         | undefined,
-      supportsTurnInstructionReferences: boolean | undefined,
+      readTurnInstructionReferenceSupport: () => Promise<boolean | undefined>,
     ) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
           getUsageRanking,
-          supportsTurnInstructionReferences,
+          readTurnInstructionReferenceSupport,
           activeContextEngine,
           attempt: params,
           setup,
@@ -683,9 +685,6 @@ async function runEmbeddedAttemptOwned(
     const releaseTools = async () => {
       const cleanupReason = resolveCleanupReason();
       try {
-        if (params.oneShotCliRun && cleanupReason === "completion") {
-          await waitForInFlightExec(params.sessionKey?.trim() || params.sessionId);
-        }
         await cleanupStep("embedded-registered-resources", async () => {
           try {
             await releasePreparedTools?.(cleanupReason);

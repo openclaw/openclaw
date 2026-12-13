@@ -1,6 +1,3 @@
-// Leaf module for Claude thinking-profile resolution. Kept dependency-light so
-// auto-reply and the plugin-sdk barrel can both import without cycling through
-// `plugin-sdk/provider-model-shared`.
 import {
   CLAUDE_FABLE_5_THINKING_PROFILE,
   CLAUDE_HAIKU_55_THINKING_PROFILE,
@@ -30,17 +27,13 @@ const BASE_CLAUDE_THINKING_LEVELS = [
 ] as const satisfies ProviderThinkingProfile["levels"];
 
 /** @deprecated Anthropic provider-owned model helper; do not use from third-party plugins. */
-export function isClaudeAdaptiveThinkingDefaultModelId(
-  /** Claude model id to check against adaptive-thinking default families. */
-  modelId: string,
-): boolean {
+export function isClaudeAdaptiveThinkingDefaultModelId(modelId: string): boolean {
   const ref = { id: modelId };
   return supportsClaudeAdaptiveThinking(ref) && !supportsClaudeNativeXhighEffort(ref);
 }
 
 /** @deprecated Anthropic provider-owned model helper; do not use from third-party plugins. */
 export function resolveClaudeThinkingProfile(
-  /** Claude model id used to choose available thinking levels and defaults. */
   modelId: string,
   params?: Record<string, unknown>,
   options?: { includeNativeMax?: boolean },
@@ -58,8 +51,6 @@ export function resolveClaudeThinkingProfile(
   if (resolveClaudeMythos5ModelIdentity(ref)) {
     return { ...CLAUDE_FABLE_5_THINKING_PROFILE, defaultLevel: "high" };
   }
-  // Before the generic xhigh branch: Opus 5 defaults thinking on ("high"),
-  // unlike Opus 4.7/4.8 whose omitted-thinking default is off.
   if (resolveClaudeOpus5ModelIdentity(ref)) {
     return CLAUDE_OPUS_5_THINKING_PROFILE;
   }
@@ -71,8 +62,6 @@ export function resolveClaudeThinkingProfile(
   }
   if (requiresClaudeMandatoryAdaptiveThinking(ref)) {
     return {
-      // Mythos Preview requires adaptive thinking but does not expose the
-      // native xhigh/max ladder owned by the released Claude 5 families.
       levels: [...BASE_CLAUDE_THINKING_LEVELS.slice(1), { id: "adaptive" }],
       defaultLevel: "adaptive",
       preserveWhenCatalogReasoningFalse: true,

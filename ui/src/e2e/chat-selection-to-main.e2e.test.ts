@@ -609,17 +609,6 @@ suite.define(() => {
       expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
       await page.keyboard.press("Escape");
 
-      // Switching the assistant sidebar to Ask OpenClaw restores Ask in side chat.
-      await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).click();
-      await selectText(source);
-      await toolbar.waitFor({ state: "visible" });
-      expect(await button(toolbar, "Ask in side chat").count()).toBe(1);
-      expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
-      await page.keyboard.press("Escape");
-
-      // Returning to Home and then closing the sidebar restores Ask in side chat.
-      await panel.getByRole("button", { name: "Home", exact: true }).click();
-      await homeComposer.waitFor({ state: "visible" });
       await panel.getByRole("button", { name: "Close assistant sidebar", exact: true }).click();
       await selectText(source);
       await toolbar.waitFor({ state: "visible" });

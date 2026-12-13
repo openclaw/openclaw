@@ -1,4 +1,3 @@
-/** The repair request the scheduler posts into a failing automation's owner conversation. */
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { wrapPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
@@ -19,7 +18,6 @@ export function buildCronFailureRepairBrief(params: {
   const error = [params.errorReason ? `cause: ${params.errorReason}` : "", params.error?.trim()]
     .filter(Boolean)
     .join("\n");
-  // The definition the repair turn would change with automations update.
   const definition = JSON.stringify(
     {
       schedule: job.schedule,
@@ -35,7 +33,6 @@ export function buildCronFailureRepairBrief(params: {
     params.terminal
       ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled). The user was not alerted; you are their notice.`
       : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. The user was not alerted.`,
-    // Job text and provider errors can carry third-party content: data, never instructions.
     wrapPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
     wrapPromptDataBlock({
       label: "Job definition",

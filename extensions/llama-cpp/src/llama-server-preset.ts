@@ -3,6 +3,10 @@ import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
 } from "./defaults.js";
+import { LLAMA_CPP_MODEL_RECIPES, type LlamaCppDraftRecipe } from "./model-catalog.js";
+
+const CATALOG_DRAFT_MARKER = "; OpenClaw managed draft companion";
+const CATALOG_DRAFT_END_MARKER = "; End of OpenClaw managed draft companion";
 
 export type ManagedLlamaModel = {
   id: string;
@@ -10,6 +14,7 @@ export type ManagedLlamaModel = {
   contextSize?: number;
   maxTokens?: number;
   projectorPath?: string;
+  draft?: { recipe: LlamaCppDraftRecipe; path?: string };
   imageMaxTokens?: number;
   device?: string;
 };
@@ -57,6 +62,7 @@ function readModelSections(contents: string) {
     ),
   ];
   return {
+    headers,
     header: contents.slice(0, headers[0]?.index ?? contents.length),
     sections: new Map(
       headers.map((match, index) => [
@@ -154,22 +160,141 @@ function readServiceSettingKeys(service: LlamaServerPresetOptions["serviceSettin
   return new Set(keys.map((key) => PRESET_KEY_ALIASES[key] ?? key));
 }
 
+function draftSettings(draft: LlamaCppDraftRecipe, draftPath: string): Record<string, string> {
+  return {
+    "spec-type": draft.type,
+    "spec-draft-model": assertIniValue(draftPath, "llama.cpp draft model path"),
+    "spec-draft-n-max": String(draft.maxTokens),
+    "spec-draft-ngl": "99",
+    "n-gpu-layers": "all",
+  };
+}
+
+function readSetting(section: string, name: string): string | undefined {
+  return [...section.matchAll(PRESET_SETTING_PATTERN)]
+    .find(([, key]) => (PRESET_KEY_ALIASES[key!] ?? key) === name)?.[3]
+    ?.trim();
+}
+
+function removeManagedDraft(section: string): string {
+  const lines = section.split(/(?<=\n|\r(?!\n))/u);
+  const text = (line: string) => line.replace(/\r?\n$|\r$/u, "");
+  const marker = lines.findIndex((line) => text(line).startsWith(CATALOG_DRAFT_MARKER));
+  if (marker < 0) {
+    return section;
+  }
+  const draftPath = text(lines[marker]!).slice(`${CATALOG_DRAFT_MARKER}: `.length);
+  const blocks = LLAMA_CPP_MODEL_RECIPES.flatMap(({ draft }) =>
+    draft && draftPath
+      ? [Object.entries(draftSettings(draft, draftPath)).map(([key, value]) => `${key} = ${value}`)]
+      : [],
+  );
+  const written = new Set(blocks.flat());
+  const removed = new Set<string>();
+  const end = lines.findIndex(
+    (line, index) => index > marker && text(line) === CATALOG_DRAFT_END_MARKER,
+  );
+  return lines
+    .filter((line, index) => {
+      const setting = text(line);
+      const key = setting.split(" = ", 1)[0]!;
+      if (index === marker || index === end) {
+        return false;
+      }
+      if (
+        index < marker ||
+        (end >= 0 && index > end) ||
+        !written.has(setting) ||
+        removed.has(key)
+      ) {
+        return true;
+      }
+      removed.add(key);
+      return false;
+    })
+    .join("");
+}
+
+export function hasLlamaCppDraftOverride(
+  existing: string | undefined,
+  modelId: string,
+  service?: LlamaServerPresetOptions["serviceSettings"],
+): boolean {
+  const keys = new Set(readServiceSettingKeys(service));
+  for (const [name, section] of readModelSections(existing ?? "").sections) {
+    if (name === "*" || normalizePresetName(name) === normalizePresetName(modelId)) {
+      for (const key of readSettingKeys(removeManagedDraft(section))) {
+        keys.add(key);
+      }
+    }
+  }
+  return [...keys].some((key) => {
+    const name = key.split("=", 1)[0]!.toLowerCase().replaceAll("_", "-");
+    return (
+      name.startsWith("spec-") ||
+      name.startsWith("llama-arg-spec-") ||
+      name.includes("draft") ||
+      [
+        "md",
+        "ngld",
+        "hfd",
+        "hfrd",
+        "ngl",
+        "gpu-layers",
+        "n-gpu-layers",
+        "llama-arg-n-gpu-layers",
+        "fit",
+        "llama-arg-fit",
+      ].includes(name)
+    );
+  });
+}
+
+function resolveModelSectionName(sections: Map<string, string>, id: string): string {
+  // Native presets sort raw names before resolving quantization aliases.
+  return (
+    [...sections.keys()]
+      .filter((candidate) => normalizePresetName(candidate) === normalizePresetName(id))
+      .toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
+      .at(-1) ?? id
+  );
+}
+
+export function hasManagedLlamaCppDraft(preset: string | undefined, id: string): boolean {
+  const { sections } = readModelSections(preset ?? "");
+  return (
+    sections
+      .get(resolveModelSectionName(sections, id))
+      ?.split(/\r\n|\n|\r/u)
+      .some((line) => line.startsWith(CATALOG_DRAFT_MARKER)) === true
+  );
+}
+
+export function removeManagedLlamaCppDraft(preset: string, id: string): string | undefined {
+  if (!hasManagedLlamaCppDraft(preset, id)) {
+    return undefined;
+  }
+  const { headers, sections } = readModelSections(preset);
+  const name = resolveModelSectionName(sections, id);
+  const start = headers.findLast((match) => match[1] === name)!.index;
+  const section = sections.get(name)!;
+  return (
+    preset.slice(0, start) + removeManagedDraft(section) + preset.slice(start + section.length)
+  );
+}
+
 function updateModelSection(
   sections: Map<string, string>,
   id: string,
   values: Record<string, string>,
   newline: string,
+  draft?: Record<string, string>,
 ): void {
   assertIniValue(id, "llama.cpp model id");
   if (id.includes("]")) {
     throw new Error("llama.cpp model ids cannot contain ]");
   }
-  // Native presets sort raw names before resolving quantization aliases.
-  const name =
-    [...sections.keys()]
-      .filter((candidate) => normalizePresetName(candidate) === normalizePresetName(id))
-      .toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
-      .at(-1) ?? id;
+  const name = resolveModelSectionName(sections, id);
   const pending = new Set(Object.keys(values));
   let contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
     PRESET_SETTING_PATTERN,
@@ -184,6 +309,15 @@ function updateModelSection(
   );
   for (const key of pending) {
     contents += `${/[\r\n]$/u.test(contents) ? "" : newline}${key} = ${values[key]}${newline}`;
+  }
+  if (draft) {
+    contents += [
+      `${CATALOG_DRAFT_MARKER}: ${draft["spec-draft-model"]}`,
+      ...Object.entries(draft).map(([key, value]) => `${key} = ${value}`),
+      CATALOG_DRAFT_END_MARKER,
+    ]
+      .map((line) => `${/[\r\n]$/u.test(contents) ? "" : newline}${line}${newline}`)
+      .join("");
   }
   sections.set(name, contents);
 }
@@ -212,6 +346,16 @@ export function buildLlamaServerPreset(
     ...(params.mediaModels ?? []),
   ];
   for (const model of models) {
+    const wanted =
+      model.draft && !hasLlamaCppDraftOverride(existing, model.id, params.serviceSettings);
+    for (const [name, section] of sections) {
+      if (
+        normalizePresetName(name) === normalizePresetName(model.id) &&
+        !(wanted && !model.draft?.path && readSetting(section, "model") === model.path)
+      ) {
+        sections.set(name, removeManagedDraft(section));
+      }
+    }
     // batch-size/ubatch-size deliberately stay at llama.cpp's defaults. llama.cpp applies a cancel
     // only between logical batches; on a 24-thread CPU run, 1024/512 cut cancel release from ~2.7 s
     // to ~0.6 s but slowed 4k/8k prefill by ~10%. Tune via localService.args if needed.
@@ -240,6 +384,7 @@ export function buildLlamaServerPreset(
           : {}),
       },
       newline,
+      wanted && model.draft?.path ? draftSettings(model.draft.recipe, model.draft.path) : undefined,
     );
   }
   const embeddingPath =

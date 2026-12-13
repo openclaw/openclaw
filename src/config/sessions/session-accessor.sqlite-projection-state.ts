@@ -79,7 +79,6 @@ function readProjectedRemovalEntry(
   return { entry: projected.expectedEntry };
 }
 
-/** The native and worker paths execute the same exact-row batch in their admitted transaction. */
 export function commitProjectedSessionEntryLifecycleMutationInDatabase(
   database: OpenClawAgentDatabase,
   options: ProjectedLifecycleCommitOptions,
@@ -196,16 +195,13 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         ? [removal.sessionKey]
         : [];
     });
-    // A manual context clear ends publication even when the transcript id stays.
     const nextEntry = resetBoundary?.context === "clear" ? clearSessionPublicShare(entry) : entry;
     writeSessionEntry(database, sessionKey, nextEntry, {
-      // Inbound initialization observes activity even without authoritative route facts.
       observeConversation: true,
       publishConversationBinding: relatedRemovalKeys.length > 0,
       allowStoredAliases: options.allowCanonicalRepair === true,
       preserveNodeSuggestions: options.allowCanonicalRepair === true,
       previousEntry: expectedCurrentEntry ?? null,
-      // Reset appends can change entry metadata after the authoritative read above.
       ...(!resetBoundary
         ? {
             canonicalPreviousEntry: currentEntry ?? null,
@@ -287,7 +283,6 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
   return {
     archivedTranscripts,
     beforeCount,
-    // Offline repair and native callbacks can change rows outside the ordinary lifecycle delta.
     afterCount:
       options.allowCanonicalRepair ||
       projected.removals.some(({ removal }) => removal.expectedRawEntryJson !== undefined) ||
@@ -301,7 +296,6 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
   };
 }
 
-/** Adapt prepared lifecycle inputs to the shared transaction kernel. */
 export function commitPreparedSessionEntryLifecycleMutationInDatabase(
   database: OpenClawAgentDatabase,
   input: ProjectedLifecycleCommitInput,

@@ -52,21 +52,10 @@ function SessionSection(params: {
     orderWhileRenaming(directRows(), previous, renameScope.editing),
   );
   const collapsed = createMemo(
-    () =>
-      section().renderHeader &&
-      (section().revealOnOpen || host().collapsedSessionSections.has(section().id)),
+    () => section().renderHeader && host().collapsedSessionSections.has(section().id),
   );
   const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
-  const toggle = () => {
-    const group = section();
-    if (group.revealOnOpen) {
-      host().setVisibleSessionLimit(group.id, group.collapsedVisibleRowCount);
-      if (!host().collapsedSessionSections.has(group.id)) {
-        return;
-      }
-    }
-    host().toggleSection(group.id);
-  };
+  const toggle = () => host().toggleSection(section().id);
   const group = createMemo(() => section().category);
   const personOwner = createMemo(() => section().personOwner);
   const personIdentity = createMemo(() => personOwner()?.identity);
@@ -468,7 +457,6 @@ function SessionSection(params: {
           <Show
             when={
               section().visibleRowCount < section().totalRowCount ||
-              section().canReadRoster ||
               section().visibleRowCount > section().collapsedVisibleRowCount
             }
           >

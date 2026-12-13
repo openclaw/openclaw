@@ -1,4 +1,3 @@
-/** Read-only provider/model auth availability with provider-route selection. */
 import {
   findNormalizedProviderValue,
   normalizeProviderIdForAuth,
@@ -147,11 +146,9 @@ function normalizeModelIdForProvider(provider: string, modelId: string): string 
     : undefined;
 }
 
-/** Builds one snapshot-scoped read-only auth evaluator. */
 export function createModelAuthAvailabilityResolver(
   params: CreateModelAuthAvailabilityResolverParams,
 ): ModelAuthAvailabilityResolver {
-  // Captured catalog policy already owns its immutable authored source.
   const sourceConfig = getRuntimeConfigCapture(params.cfg)?.source;
   const isPluginAuthProvider = (provider: string) =>
     resolveProviderAuthScope({
@@ -346,8 +343,6 @@ export function createModelAuthAvailabilityResolver(
       profileId,
       now,
     });
-    // Runtime execution still rejects unresolved refs. Browse/status keeps them
-    // structurally eligible so the read-only credential classifier can return unknown.
     return eligibility.eligible || eligibility.reasonCode === "unresolved_ref";
   };
   const invalidProfilePin = (provider: string, ref: ModelAuthAvailabilityRef) => {
@@ -492,9 +487,6 @@ export function createModelAuthAvailabilityResolver(
     if (binding.kind === "profile-incompatible") {
       return { availability: false, evidence: "profile" };
     }
-    // Config-backed inline provider keys have no auth profile, so a recorded
-    // billing/auth cooldown must hide them from browse availability the same way
-    // it blocks their resolution — otherwise a cooled key still looks usable.
     const { stats: inlineUsageStats, unusableUntil: inlineKeyUnusableUntil } =
       readInlineProviderApiKeyUsage(store, provider);
     if (inlineKeyUnusableUntil != null && inlineKeyUnusableUntil > now) {
@@ -620,8 +612,6 @@ export function createModelAuthAvailabilityResolver(
     profiles: readonly ProviderModelAuthProfileSource[],
     target: AuthTarget,
   ): AuthSourceEvaluation => {
-    // Selection rejects the entire cooling tier. Its first/preferred profile
-    // need not recover first; invalid or permanently rejected credentials cannot supply a retry time.
     const model = target.modelId ? splitTrailingAuthProfile(target.modelId).model : undefined;
     const retryTimes = profiles.flatMap((profile) => {
       if (profile.readiness === "unavailable" || profile.cooldown !== "active") {
@@ -691,7 +681,6 @@ export function createModelAuthAvailabilityResolver(
         evidence: "profile",
       };
     }
-    // Direct policy adds retry times only for unavailable inline keys; unknown reasons stay hidden.
     const { unavailableReason, ...evaluation } = directEvaluation;
     return {
       ...evaluation,
@@ -729,8 +718,6 @@ export function createModelAuthAvailabilityResolver(
       mode: evaluation.selectedAuthMode,
       availability: evaluation.availability,
       evidence: evaluation.evidence ?? "none",
-      // Match runtime-plan/prepare-auth.ts: only an environment credential
-      // with no authored material is ambient, so browse cannot widen authority.
       authorization:
         evaluation.evidence === "environment" && !hasDirectMaterial ? "ambient" : "declared",
     });
@@ -850,8 +837,6 @@ export function createModelAuthAvailabilityResolver(
     }
     return sourceEvaluation(decision.selection, provider, target, policy.evaluation);
   };
-  // Provider-only availability is the legacy fallback when no route artifact exists;
-  // it never claims a concrete OpenAI endpoint.
   const resolveProviderAuthAvailability = (provider: string, ref: ModelAuthAvailabilityRef = {}) =>
     resolveProviderEvaluation(provider, ref).availability;
   const evaluateModelAuthSources = (
@@ -886,7 +871,9 @@ export function createModelAuthAvailabilityResolver(
         routeResolution: null,
         selectedAuthMode: "native-command",
         evidence: "runtime",
-        ...(available ? { runtimeAuth: { id: "codex", source: "native" } as const } : {}),
+        ...(available
+          ? { runtimeAuth: { id: commandAuth.runtimeId, source: "native" as const } }
+          : {}),
       };
     }
     const pluginAuth = isPluginAuthProvider(provider);
@@ -917,7 +904,6 @@ export function createModelAuthAvailabilityResolver(
         : resolveProviderModelRouteAuthRequirement(configuredAuthMode),
     });
     if (!routeResolution) {
-      // A prepared target is a complete ref, so the provider-only path skips the model scan.
       return provider === OPENAI_PROVIDER_ID
         ? { availability: undefined, routeResolution: null }
         : { ...resolveProviderEvaluation(provider, baseTarget), routeResolution: null };
@@ -954,8 +940,6 @@ export function createModelAuthAvailabilityResolver(
       materializedModelId
         ? params.preparedRuntimeAuthMaterializations?.find(
             (fact) =>
-              // Explicit order remains authoritative: runtime success only satisfies it
-              // when the producer names a profile still admitted by the current order.
               (!orderResolution.hasExplicitOrder ||
                 (fact.authProfileId !== undefined &&
                   orderResolution.profileIds.includes(fact.authProfileId))) &&
@@ -1054,8 +1038,15 @@ export function createModelAuthAvailabilityResolver(
         },
       ),
     });
-    const syntheticCodexOwnsAuth =
-      provider === OPENAI_PROVIDER_ID &&
+    const runtimeAuthOwnerId = [...synthetic].find((runtimeId) =>
+      routeResolution.routes.every((route) =>
+        route.runtimePolicy?.compatibleIds?.some(
+          (compatibleId) => compatibleId.trim().toLowerCase() === runtimeId,
+        ),
+      ),
+    );
+    const runtimeOwnsAuth =
+      runtimeAuthOwnerId !== undefined &&
       !modelLock &&
       !ref.preferredProfileId &&
       !ref.pinnedProfileId &&
@@ -1064,21 +1055,14 @@ export function createModelAuthAvailabilityResolver(
         (policy.binding.kind === "marker" && !policy.markerUsable)) &&
       sourcePlan.kind === "automatic" &&
       !sourcePlan.profiles.explicitOrder &&
-      (sourcePlan.profiles.kind === "empty" || sourcePlan.profiles.kind === "all-unavailable") &&
-      synthetic.has("codex") &&
-      routeResolution.routes.every((route) =>
-        route.runtimePolicy?.compatibleIds?.some(
-          (runtimeId) => runtimeId.trim().toLowerCase() === "codex",
-        ),
-      );
+      (sourcePlan.profiles.kind === "empty" || sourcePlan.profiles.kind === "all-unavailable");
     const routeAuthDecision = selectProviderModelRouteAuth({
       provider,
       resolution: routeResolution,
       sourcePlan,
       configuredAuthMode: automaticRouteAuthMode,
-      ...(syntheticCodexOwnsAuth ? { runtimeAuthOwner: { id: "codex" } } : {}),
-      ...(syntheticCodexOwnsAuth &&
-      resolveMergedModelProviderConfig(params.cfg, provider) === undefined
+      ...(runtimeOwnsAuth ? { runtimeAuthOwner: { id: runtimeAuthOwnerId } } : {}),
+      ...(runtimeOwnsAuth && resolveMergedModelProviderConfig(params.cfg, provider) === undefined
         ? { allowNativeAuthOnSingleRoute: true }
         : {}),
     });
@@ -1094,7 +1078,6 @@ export function createModelAuthAvailabilityResolver(
     if (accountEntitlement) {
       return accountEntitlement;
     }
-    // Past route success proves readiness; the current selector still owns billing preference.
     if (
       materialized &&
       providerModelRouteMaterializationRespectsAuthFence({
@@ -1126,8 +1109,8 @@ export function createModelAuthAvailabilityResolver(
     }
     if (
       routeAuthDecision.kind === "deferred" &&
-      syntheticCodexOwnsAuth &&
-      ref.runtimeId === "codex" &&
+      runtimeOwnsAuth &&
+      ref.runtimeId === runtimeAuthOwnerId &&
       !hasAuthoredProviderRequestParams({
         config: params.cfg,
         provider,
@@ -1135,7 +1118,7 @@ export function createModelAuthAvailabilityResolver(
         agentId: params.agentId,
       })
     ) {
-      const native = params.preparedRuntimeAuthModes?.codex;
+      const native = params.preparedRuntimeAuthModes?.[runtimeAuthOwnerId];
       const mode =
         typeof native === "object" && native.source === "native" ? native.mode : undefined;
       const requirement = resolveProviderModelRouteAuthRequirement(mode);
@@ -1154,10 +1137,10 @@ export function createModelAuthAvailabilityResolver(
           ? { selectedRoute, selectedAuthMode: mode }
           : { unavailableReason: "missing-auth" }),
         evidence: "runtime",
-        runtimeAuth: { id: "codex", source: "native" },
+        runtimeAuth: { id: runtimeAuthOwnerId, source: "native" },
       };
     }
-    if (routeAuthDecision.kind === "deferred" && syntheticCodexOwnsAuth) {
+    if (routeAuthDecision.kind === "deferred" && runtimeOwnsAuth) {
       return {
         availability:
           ref.runtimeId === "openclaw" || params.preparedSyntheticAuthComplete ? false : undefined,
@@ -1172,7 +1155,7 @@ export function createModelAuthAvailabilityResolver(
       ref,
       directUnavailableReason: policy.evaluation.unavailableReason,
       hasDirectFallback: policy.hasDirectFallback,
-      syntheticCodexOwnsAuth,
+      runtimeOwnsAuth,
       evaluateSource: (selection, target) =>
         sourceEvaluation(selection, provider, target, policy.evaluation),
       evaluateRejectedSource: (reason, target) =>

@@ -27,24 +27,11 @@ node .agents/skills/slack-e2e/scripts/user-oauth-smoke.mjs
 node .agents/skills/slack-e2e/scripts/user-oauth-smoke.mjs --smoke
 ```
 
-The default is read-only **in Slack**; both modes acquire, heartbeat, and release
-a Convex lease. `--smoke` creates one synthetic, unmentioned top-level message,
-checks stored authorship, edits it, and deletes that exact message. Existing
-workspace listeners can still observe it. Each command uses a new private
-artifact directory and prints a safe result plus its path.
-
-Read [user OAuth setup and recovery](user-oauth.md) for the pool payload,
-permissions, result interpretation, and failure handling. This skill-owned
-command reuses the existing lease helper; it changes no QA Lab code or release
-lane and starts no Gateway or model. It does not add a user-driver option to
-`qa slack`.
+Both modes acquire, heartbeat and release a Convex lease without a Gateway or model. Only `--smoke` writes to Slack; workspace listeners can see its unmentioned top-level message. Use a new private artifact directory per run. Read [user OAuth setup and recovery](user-oauth.md) for permissions, payload, results and cleanup. `qa slack` still uses bots.
 
 ## Existing Gateway lane
 
-Use the source-checkout QA Lab owner for Gateway proof, not a separate bot
-runner. A run owns a leased driver/SUT pair, a temporary Gateway, native fixture
-receipts, and private artifacts. The driver has no Socket Mode connection:
-the SUT Gateway exclusively owns the app token and event delivery.
+QA Lab owns the leased bot pair, temporary Gateway, native receipts and private artifacts. Only the SUT Gateway uses the Socket Mode app token and receives events.
 
 1. Use the existing Convex login above. No Slack tokens, broker secrets, model
    credentials, app creation, or scope grants belong in the command line.
@@ -55,15 +42,7 @@ the SUT Gateway exclusively owns the app token and event delivery.
    pnpm openclaw qa slack --doctor --output-dir .artifacts/qa-e2e/slack-doctor
    ```
 
-   Doctor checks the **actual lease**: distinct bot identities in one workspace,
-   both bots' channel access, the owned Gateway connection, and advertised OAuth
-   scopes. Known missing scopes fail with their actor and exact names. Missing
-   scope metadata means mutation capability is **unverified**, not granted.
-   Missing optional file/reaction scopes do not block text-only flows; they
-   block the affected native operations before dispatch. Doctor's full lifecycle
-   capability verdict remains separate from mandatory connection readiness.
-   A pool/login/permission failure is an owner prerequisite, not a reason to
-   rotate credentials until one passes. Every subsequent run checks its own lease.
+   Doctor checks distinct bots in one workspace, channel access, the Gateway connection and advertised scopes on the actual lease. Missing metadata means unverified capability. Known missing scopes fail the affected operation before dispatch and name the actor and scope; missing file/reaction scopes do not block text-only flows. Distinguish full lifecycle capability from connection readiness. Every run checks its own lease. Refer access failures to the owner; never cycle credentials.
 
 3. Run the native lifecycle recipe:
 

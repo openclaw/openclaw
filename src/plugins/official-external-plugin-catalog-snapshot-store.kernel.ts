@@ -1,4 +1,3 @@
-/** Connection-bound hosted catalog snapshot SQL and monotonicity checks. */
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -182,7 +181,6 @@ export function readHostedCatalogSnapshotInDatabase(
   return rowToSnapshot(readHostedCatalogSnapshotRow(db, url));
 }
 
-/** Signed feeds keep their current-row check and upsert in the caller's transaction. */
 export function writeHostedCatalogSnapshotInDatabase(
   db: EngineConnection,
   snapshot: HostedOfficialExternalPluginCatalogSnapshot,

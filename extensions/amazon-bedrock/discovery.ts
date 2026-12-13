@@ -12,6 +12,7 @@ import type {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   resolveClaudeModelIdentity,
+  supportsClaude1MContext,
   supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -54,9 +55,6 @@ const DEFAULT_MAX_TOKENS = 4096;
  */
 const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
   "anthropic.claude-3-7-sonnet-20250219-v1:0": 200_000,
-  "anthropic.claude-opus-4-7": 1_000_000,
-  "anthropic.claude-opus-4-6-v1": 1_000_000,
-  "anthropic.claude-sonnet-4-6": 1_000_000,
   "anthropic.claude-sonnet-4-5-20250929-v1:0": 200_000,
   "anthropic.claude-sonnet-4-20250514-v1:0": 200_000,
   "anthropic.claude-opus-4-5-20251101-v1:0": 200_000,
@@ -114,10 +112,7 @@ function resolveKnownContextWindow(modelId: string): number | undefined {
   const stripped = modelId.replace(/^(?:us|eu|ap|apac|au|jp|global)\./, "");
   const candidates = [modelId, stripped];
   for (const candidate of candidates) {
-    if (isClaude5BedrockModel({ id: candidate })) {
-      return 1_000_000;
-    }
-    if (/(?:^|[/.:])anthropic\.claude-opus-4[.-]8(?:$|[-.:/])/i.test(candidate)) {
+    if (isClaude5BedrockModel({ id: candidate }) || supportsClaude1MContext({ id: candidate })) {
       return 1_000_000;
     }
     if (KNOWN_CONTEXT_WINDOWS[candidate] !== undefined) {

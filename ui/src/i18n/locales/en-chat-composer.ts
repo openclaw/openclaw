@@ -56,6 +56,7 @@ const catalog = {
       fallbackSelected: "Selected: {model}",
       fallbackCurrent: "Active: {model}",
       fallbackPrevious: "Previous fallback: {model}",
+      fallbackSpeed: "Speed: {speed}",
       fallbackReason: "Reason: {reason}",
       fallbackAttempts: "Attempts: {attempts}",
       cancelReply: "Cancel reply",
@@ -66,7 +67,7 @@ const catalog = {
       browserAnnotationRegions: "{count} marked regions",
       browserAnnotationRemoved: "Browser annotation removed.",
       browserAnnotationUndoUnavailable:
-        "Undo is unavailable because the browser annotation limit has been reached.",
+        "Couldn’t restore the annotation. It would put this message over the browser annotation limit.",
       preparingAttachments: "Preparing attachments…",
       preparingAttachmentCount: "Preparing {count} attachment",
       preparingAttachmentsCount: "Preparing {count} attachments",
@@ -93,6 +94,11 @@ const catalog = {
         contextWindow: "Context window",
         promptBudget: "Prompt budget",
         latestRun: "Latest run",
+        promptCache: "Prompt cache",
+        cacheWarmFor: "warm for {time}",
+        cacheWarmUntil: "warm until {time}",
+        cacheExpired: "expired",
+        cacheWarmHint: "Prompt cache time left. Replies sent after it runs out cost more.",
         inputShort: "In",
         outputShort: "Out",
         costShort: "Cost",
@@ -159,6 +165,8 @@ const catalog = {
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
+      dictationRecovered: "Partial dictation recovered",
+      dictationInsertRecovered: "Insert",
       dictationInterruptedRecovery: "Text kept in your draft.",
       dictationStartRecovery: "Check microphone access and transcription settings, then try again.",
       dictationFinalizing: "Transcribing…",
@@ -199,7 +207,7 @@ const catalog = {
       memoryOnlyText: "Message text",
       memoryOnlyDiscard: "Discard local copy and refresh",
       memoryOnlyChanged:
-        "The pending input changed or is being edited. Review it before refreshing. It hasn’t been discarded.",
+        "This message changed or is being edited. It hasn’t been discarded. Review it again before refreshing.",
       memoryOnlyUnavailable:
         "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
@@ -207,9 +215,8 @@ const catalog = {
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:
         "Couldn’t save your edit. Keep this tab open. Copy your edit, free browser storage, then try again.",
-      full: "Couldn’t queue this message. Wait for one to send or remove one, then try again.",
-      initialTurnPending:
-        "The first message is unresolved. Reconnect if needed, then review it before sending another.",
+      full: "The message queue is full. Remove a queued message to make room.",
+      initialTurnPending: "Follow-ups are on hold. Check the first message.",
       notSent: "Not sent",
       retry: "Retry",
       retryQueuedMessage: "Retry queued message",
@@ -235,6 +242,8 @@ const catalog = {
         pausedByStop: "Queue paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
+        sending: "Sending…",
+        waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
       },
@@ -250,8 +259,10 @@ const catalog = {
       invitePending: "Invited · pending",
       inviteNew: "Invite someone new…",
       unavailable: "Couldn’t load people. Try again.",
-      accessDenied: "Mention access denied. Sign in or contact an admin.",
-      profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
+      accessDenied:
+        "You don’t have access to search for people here. Sign in or ask an admin for help.",
+      profileUnavailable:
+        "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
       rejected: "Mention search rejected. Check access or use another session.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
@@ -332,10 +343,11 @@ const catalog = {
       htmlPreviewUnavailable:
         "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
       emptyFile: "OpenClaw can’t attach empty files.",
-      readFailed: "Could not attach file. Try again.",
+      readFailed: "Couldn’t attach this file. Try adding it again.",
       imagesOnly: "Side chat accepts image attachments only.",
-      tooLarge: "Too large to send: {names}{more}",
-      tooLargeToast: "File too large. Try a smaller file.",
+      tooLarge:
+        "The attachments exceed the size limit ({names}{more}). Use smaller files or send fewer at once if each fits on its own.",
+      tooLargeToast: "Over the size limit. Try a smaller file.",
       openOriginal: "Open original",
       compressionRequired: "Video is too large to send. Compress a copy or remove it.",
       compressingVideo: "Compressing video…",
@@ -369,7 +381,8 @@ const catalog = {
       video: "Video",
     },
     privateDraftReload: {
-      blocked: "An unsent Incognito draft is keeping this tab open. Review it before refreshing.",
+      blocked:
+        "This page can’t refresh while you have an unsent Incognito draft. Review the draft first.",
       review: "Review private draft",
       title: "Unsent Incognito draft",
       description:
@@ -381,8 +394,7 @@ const catalog = {
         "Some attachments are still being read. Keep this tab open, then review the draft again when they finish.",
       changed:
         "The draft changed while you were reviewing it. It has not been discarded; review the current draft before refreshing.",
-      copyFailed:
-        "The text could not be copied. Select it in the draft field and copy it manually.",
+      copyFailed: "Couldn’t copy the text. Select it in the text field and copy it manually.",
       attachmentUnavailable:
         "This attachment is no longer available to download. Keep the draft open and recover the original file before discarding it.",
       download: "Download {name}",

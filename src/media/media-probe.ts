@@ -12,6 +12,7 @@ import {
   type CommandStdinFile,
 } from "../process/command-stdin-file.js";
 import { runFfprobe } from "./ffmpeg-exec.js";
+import { readImageMetadataFromPrefix } from "./image-header-metadata.js";
 
 export type MediaProbeKind = Extract<MediaKind, "audio" | "video">;
 
@@ -195,7 +196,7 @@ export function toMediaProbeResult(result: PlaybackMediaProbeResult | null): Med
 export async function probeMediaFilesWithinBudget(
   inputs: readonly {
     filePath: string;
-    kind: MediaProbeKind;
+    kind: MediaProbeKind | "image";
   }[],
   options: {
     budgetMs: number;
@@ -216,6 +217,12 @@ export async function probeMediaFilesWithinBudget(
     const batchResults = await Promise.all(
       batch.map(async ({ filePath, kind }) => {
         try {
+          if (kind === "image") {
+            await using file = await openLocalFileSafely({ filePath });
+            const header = Buffer.allocUnsafe(Math.min(file.stat.size, 256 * 1024));
+            const { bytesRead } = await file.handle.read(header, 0, header.length, 0);
+            return readImageMetadataFromPrefix(header.subarray(0, bytesRead)) ?? {};
+          }
           await using input = await openCommandStdinFile(filePath);
           return toMediaProbeResult(
             await probeMediaSource({ stdinFile: input.stdinFile }, kind, { timeoutMs }),

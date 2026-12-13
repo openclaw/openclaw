@@ -73,6 +73,8 @@ const diagnosticUsageOperations = new Set([
   "overview",
   "overview-sql",
   "latency",
+  "logs",
+  "timeseries",
   "refresh",
 ]);
 
@@ -105,13 +107,14 @@ export function createWorkerTaskHost(
   workerClass?: WorkerPoolClass,
 ): WorkerTaskHost {
   const boundedHeap = workerClass && workerClass !== "writer" && workerClass !== "singleton";
+  const canHost = !owner.nativeResource && !owner.dedicated;
   const source = owner.retainedTransport
     ? (owner.nativeSource ?? captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }))
     : undefined;
   return {
     maxWorkers: workerClass ? resolveWorkerPoolSize(workerClass) : undefined,
     createMemoryBudget: (pool, url, maxWorkers) =>
-      createWorkerPoolMemoryBudget(pool, url, maxWorkers, !owner.nativeResource),
+      createWorkerPoolMemoryBudget(pool, url, maxWorkers, canHost),
     requiresReady: owner.retainedTransport,
     isSharedWorker: isHostedWorkerEndpoint,
     sharedReader: (worker) =>
@@ -131,7 +134,7 @@ export function createWorkerTaskHost(
         };
       }
       // Lean: every lane of a core kind is a logical endpoint of the shared host.
-      if (!owner.nativeResource && claimsSharedHostSlot(url)) {
+      if (canHost && claimsSharedHostSlot(url)) {
         const hosted = createHostedWorker(url, workerOptions, {
           ready: owner.retainedTransport === true,
         });

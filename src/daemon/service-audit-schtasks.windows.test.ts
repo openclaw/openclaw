@@ -31,7 +31,6 @@ async function auditXml(f: Fixture, xml: string, env = f.env) {
   return result;
 }
 
-// Task Scheduler may omit these default-valued fields when exporting a registered task.
 function omitDefaults(xml: string): string {
   return xml.replaceAll(
     /<(Enabled|AllowHardTerminate|AllowStartOnDemand)>true<\/\1>|<(StartWhenAvailable|RunOnlyIfNetworkAvailable|RestartOnIdle|Hidden|RunOnlyIfIdle|WakeToRun)>false<\/\2>|<MultipleInstancesPolicy>IgnoreNew<\/MultipleInstancesPolicy>|<RunLevel>LeastPrivilege<\/RunLevel>|<Priority>7<\/Priority>/gu,
@@ -76,6 +75,18 @@ it.each(["omitted", "disabled-task", "disabled-trigger", "native-defaults", "mis
     expectOnlyDrift(result, kind === "omitted" || kind === "native-defaults" ? undefined : { key });
   },
 );
+
+it("recognizes task autostart suspended for maintenance", async () => {
+  const f = await fixture("win32");
+  f.setTask(taskXml(f).replace(/(<Settings>[\s\S]*?<Enabled>)true/u, "$1false"));
+  expectOnlyDrift(
+    await auditGatewayServiceConfig({
+      ...f,
+      platform: "win32",
+      windowsTaskAutoStartSuspended: true,
+    }),
+  );
+});
 
 it.each(["omitted by Windows", "omitted in backup"])(
   "verifies task defaults %s",

@@ -26,6 +26,7 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import {
   isSessionWorkStartInvalidatedError,
+  SessionReplayAdmissionConflictError,
   SessionWorkStartChangedError,
 } from "../../../config/sessions/work-start-error.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
@@ -152,9 +153,14 @@ function replayAdmissionChangedError(params: {
   const leaf = params.sessionManager.getLeafEntry();
   const leafDescription = leaf ? ` leaf=${describeAdmissionEntry(leaf)}` : "";
   const message = `Persisted user turn changed before replay admission. Retry the turn.${expected}${observed}${observedDescription}${leafDescription}`;
-  return params.superseded
-    ? new PersistedUserTurnSupersededError(message)
-    : new SessionWorkStartChangedError(message);
+  if (params.superseded) {
+    return new PersistedUserTurnSupersededError(message);
+  }
+  // Keep the shared replay-conflict identity so terminal handling reports the conflict notice,
+  // while retaining the admission diagnostics that name the selected turn and the leaf.
+  const error = new SessionReplayAdmissionConflictError();
+  error.message = message;
+  return error;
 }
 
 function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {

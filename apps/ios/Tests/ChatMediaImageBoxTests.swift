@@ -511,6 +511,70 @@ struct ChatMediaImageBoxTests {
 
 @MainActor
 final class TranscriptImageShareTests: XCTestCase {
+    func testReadingLineStaysStillWhenClippedPhotoGrows() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let position = ChatReadingPosition()
+        position.setMode(nil)
+        let release = AsyncStream<Void>.makeStream()
+        defer {
+            release.continuation.finish()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let id = UUID().uuidString
+        let ids = (0..<24).map { _ in UUID() }
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 150, height: 450)).pngData { _ in }
+        let photo = ChatMediaImageAttachment(
+            artifactId: id,
+            label: "Portrait",
+            width: nil,
+            height: nil,
+            resolverReady: true,
+            load: { _ in
+                var iterator = release.stream.makeAsyncIterator()
+                _ = await iterator.next()
+                return .data(.init(data: bytes, mimeType: "image/png"))
+            })
+        let host = UIHostingController(rootView: List(0..<ids.count, id: \.self) { index in
+            Group {
+                if index == 2 {
+                    photo
+                } else {
+                    Color.clear.frame(height: 74)
+                }
+            }
+            .background(ChatReadingRowMarker(key: .cell(.row(ids[index])), owner: position))
+        }.listStyle(.plain).environment(\.openClawReadingPosition, position))
+        host.safeAreaRegions = []
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        func collection(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView { return list }
+            return view.subviews.lazy.compactMap { collection(in: $0) }.first
+        }
+        let list = try XCTUnwrap(collection(in: host.view))
+        func row(_ index: Int) throws -> CGRect {
+            try XCTUnwrap(list.layoutAttributesForItem(at: IndexPath(item: index, section: 0))).frame
+        }
+        let placeholder = try row(2)
+        list.setContentOffset(CGPoint(x: 0, y: placeholder.midY), animated: false)
+        list.layoutIfNeeded()
+        position.readerSettled()
+        let before = try row(3).minY - list.contentOffset.y
+        XCTAssertGreaterThan(before, 0)
+        release.continuation.yield()
+        for _ in 0..<100 where try row(2).height <= placeholder.height + 20 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(try row(2).height, placeholder.height + 20)
+        list.layoutIfNeeded()
+        XCTAssertEqual(try row(3).minY - list.contentOffset.y, before, accuracy: 1)
+    }
+
     func testManagedPortraitKeepsItsDimensionsOnRemountBeforeBytesArrive() async throws {
         let id = "portrait-\(UUID().uuidString)"
         let size = CGSize(width: 120, height: 240)

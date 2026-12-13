@@ -15,7 +15,6 @@ export function registerCronSchedulerRefresh(
   };
 }
 
-/** Only services with pending launch contexts receive same-store wake notifications. */
 export function registerCronRunQueue(state: CronServiceState, drain: () => Promise<void>): void {
   pendingQueues.set(state, drain);
 }
@@ -31,7 +30,6 @@ export function listCronRunQueueOwners(state: CronServiceState): CronServiceStat
 
 export function wakeCronRunQueues(state: CronServiceState): void {
   const storeKey = state.deps.storeKey;
-  // A handed-over owner no longer drains, so its slot waiters need the replacement's drain.
   const handedOverWaiting = [...queueTurns.keys()].some(
     (owner) => owner.handedOver && owner.deps.storeKey === storeKey,
   );
@@ -55,10 +53,6 @@ export function wakeCronRunQueues(state: CronServiceState): void {
   }
 }
 
-/**
- * Waits for the next moment a run slot may have freed: a run on this store ended or a tick
- * landed. Also settles on abort; `cancel` withdraws the wait once it is no longer needed.
- */
 export function awaitCronRunQueueTurn(
   state: CronServiceState,
   signal: AbortSignal,
@@ -84,11 +78,9 @@ export function awaitCronRunQueueTurn(
   return { turn, cancel };
 }
 
-/** Wakes slot waiters of every owner on this store: a reload's replacement hands them slots. */
 export function notifyCronRunQueueTurn(state: CronServiceState): void {
   for (const [owner, waiters] of queueTurns) {
     if (owner.deps.storeKey === state.deps.storeKey) {
-      // Each waiter removes itself from the set as it settles.
       for (const settle of waiters) {
         settle();
       }

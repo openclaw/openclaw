@@ -23,6 +23,8 @@ export const runtimeProcessDeclarationEntries = {
     "extensions/codex/session-history-worker-entrypoint.ts",
 };
 export const vitestWorkerDeclarationEntries = {
+  "update/frozen-contract-runtime.test-support":
+    "src/update/frozen-contract-runtime.test-support.ts",
   "talk/client-voice-session-runtime.test-support":
     "src/talk/client-voice-session-runtime.test-support.ts",
   "infra/postgres-sync/locks-runtime.test-support":

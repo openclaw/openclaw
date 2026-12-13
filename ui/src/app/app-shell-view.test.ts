@@ -716,7 +716,16 @@ it("briefly reveals collapsed status transitions without reserving footer space"
   const flag = () => query(".sidebar-connection-flag");
   const footer = () => query(".sidebar-shell__footer .gateway-status");
   await settle();
+  const anchor = query<HTMLElement>(".sidebar-identity-anchor")!;
+  const card = query<HTMLButtonElement>(".sidebar-identity-card")!;
+  anchor.dispatchEvent(new Event("pointerenter"));
+  card.focus();
+  await settle();
   expect(flag()?.hasAttribute("data-open")).toBe(false);
+  expect(card.title).toBe("");
+  expect(card.getAttribute("aria-label")).toContain("Connected");
+  anchor.dispatchEvent(new Event("pointerleave"));
+  card.blur();
   expect(footer()).toBeNull();
   publish({ ...connected, phase: "offline", offlineStable: true });
   await settle();
@@ -737,6 +746,7 @@ it("briefly reveals collapsed status transitions without reserving footer space"
   await settle();
   expect(flag()?.hasAttribute("data-open")).toBe(true);
   expect(flag()?.textContent).toContain("Reconnecting");
+  anchor.dispatchEvent(new Event("pointerenter"));
   publish(connected);
   await settle();
   expect(flag()?.hasAttribute("data-open")).toBe(true);

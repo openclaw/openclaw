@@ -201,6 +201,11 @@ export function createPluginApprovalHandlers(
           turnSourceAccountId: normalizeNullableString(turnSource.turnSourceAccountId),
           turnSourceThreadId: turnSource.turnSourceThreadId ?? null,
         };
+        if (request.mcpTool && request.agentId === "default") {
+          request.allowedDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions(
+            request,
+          ).filter((decision) => decision !== "allow-always");
+        }
 
         // Always server-generate the ID — never accept plugin-provided IDs.
         // Kind-prefix so /approve routing can distinguish plugin vs exec IDs deterministically.

@@ -13,6 +13,7 @@ import {
   resolveSandboxPathMapping,
   toRelativeWorkspacePath,
 } from "../../agents/path-policy.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { createSandboxBridgeReadFile } from "../../agents/sandbox-media-paths.js";
 import {
   assertMediaNotDataUrl,
@@ -145,9 +146,7 @@ type ReplyMediaSourcePreparationParams = {
   allowHostWorkspace?: boolean;
   messageProvider?: string;
   accountId?: string;
-  groupId?: string;
-  groupChannel?: string;
-  groupSpace?: string;
+  requesterOrigin?: RequesterOrigin;
   requesterSenderId?: string;
   requesterSenderName?: string;
   requesterSenderUsername?: string;
@@ -270,9 +269,7 @@ export function createReplyMediaSourcePreparer(
       requesterSenderName: params.requesterSenderName,
       requesterSenderUsername: params.requesterSenderUsername,
       requesterSenderE164: params.requesterSenderE164,
-      groupId: params.groupId,
-      groupChannel: params.groupChannel,
-      groupSpace: params.groupSpace,
+      requesterOrigin: params.requesterOrigin,
     });
     const localMediaMaxBytes = params.localMediaMaxBytes;
     const persistPromise = (async () => {
@@ -586,6 +583,7 @@ export function applyPreparedReplyMedia(
   const seen = new Set<string>();
   let hasTrustedLocalMedia = payload.trustedLocalMedia === true;
   const mediaFailures: ReplyMediaFailure[] = [];
+  const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
   const mediaEntries = collectReplyMediaEntries(payload, mediaList);
   for (const { url: media, attachment } of mediaEntries) {
     const normalized: PreparedReplyMedia[number]["outcome"] = bySource.get(media) ?? {
@@ -594,6 +592,7 @@ export function applyPreparedReplyMedia(
     };
     if ("failure" in normalized) {
       mediaFailures.push(normalized.failure);
+      failureSources.set(normalized.failure, media);
       continue;
     }
     if (!normalized.mediaUrl) {
@@ -658,7 +657,9 @@ export function applyPreparedReplyMedia(
   });
   return setReplyPayloadMetadata(normalized, {
     replyMediaSourceUrls,
-    ...(mediaFailures.length > 0 ? { assistantMediaFailures } : {}),
+    ...(mediaFailures.length > 0
+      ? { assistantMediaFailures, assistantMediaFailureSources: failureSources }
+      : {}),
   });
 }
 

@@ -150,3 +150,68 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
     await state.cleanup();
   }
 });
+
+it("models.authSetApiKey updates an explicit profileId live and rejects mismatched profiles", async () => {
+  const state = await createOpenClawTestState({
+    label: "models-auth-api-key-profile-id",
+    env: { ...MODELS_AUTH_INTEGRATION_ENV },
+  });
+  const token = "api-key-profile-id-fixture-token";
+  const cfg = {
+    agents: {
+      entries: { main: { workspace: state.workspaceDir } },
+    },
+    plugins: { enabled: false },
+    gateway: { mode: "local", auth: { mode: "token", token }, reload: { mode: "off" } },
+  };
+  try {
+    await upsertAuthProfileWithLockOrThrow({
+      profileId: "openrouter:default",
+      credential: { type: "api_key", provider: "openrouter", key: "sk-or-stale-key" },
+    });
+    await upsertAuthProfileWithLockOrThrow({
+      profileId: "other:default",
+      credential: { type: "api_key", provider: "other", key: "sk-other-key" },
+    });
+    const { client, server } = await startGatewayWithClient({
+      cfg,
+      configPath: state.configPath,
+      token,
+      scopes: ["operator.admin"],
+    });
+    try {
+      await server.startupSettled;
+      const saved = await client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
+        provider: "openrouter",
+        apiKey: "sk-or-fresh-key",
+        profileId: "openrouter:default",
+      });
+      expect(validateModelsAuthSetApiKeyResult(saved)).toBe(true);
+      expect(saved).toMatchObject({
+        provider: "openrouter",
+        profileId: "openrouter:default",
+      });
+      const persisted = loadPersistedAuthProfileStore()?.profiles;
+      expect(persisted?.["openrouter:default"]).toMatchObject({
+        type: "api_key",
+        provider: "openrouter",
+        key: "sk-or-fresh-key",
+      });
+      expect(persisted?.["openrouter:manual"]).toBeUndefined();
+
+      // Reject cross-provider profile overwrite.
+      await expect(
+        client.request("models.authSetApiKey", {
+          provider: "openrouter",
+          apiKey: "sk-or-fresh-key",
+          profileId: "other:default",
+        }),
+      ).rejects.toThrow(/another sign-in/i);
+    } finally {
+      await disconnectGatewayClient(client);
+      await server.close({ reason: "API-key profileId contract test complete" });
+    }
+  } finally {
+    await state.cleanup();
+  }
+});

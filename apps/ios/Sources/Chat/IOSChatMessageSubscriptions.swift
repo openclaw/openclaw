@@ -8,7 +8,7 @@ actor IOSChatMessageSubscriptions {
     private var owners: [UUID: OpenClawChatSessionTarget] = [:]
     private var route: GatewayNodeSessionRoute?
     private var subscribed: Set<OpenClawChatSessionTarget> = []
-    private var tail: Task<Void, Never>?
+    private var tail: Task<Void, Error>?
     private var rejectsOpeningPage = false
 
     @discardableResult
@@ -19,14 +19,14 @@ actor IOSChatMessageSubscriptions {
         requestingOpeningPage: Bool = false) async throws -> OpenClawChatOpeningPage?
     {
         let previous = self.tail
-        let task = Task<OpenClawChatOpeningPage?, Error> {
-            await previous?.value
+        let attach = Task<(page: OpenClawChatOpeningPage?, retired: Set<OpenClawChatSessionTarget>), Error> {
+            _ = await previous?.result
             self.owners[owner] = target
             guard let route = await gateway.currentRoute() else {
                 self.route = nil
                 self.subscribed.removeAll()
                 if target != nil { throw URLError(.notConnectedToInternet) }
-                return nil
+                return (nil, [])
             }
             if self.route != route {
                 self.route = route
@@ -81,7 +81,13 @@ actor IOSChatMessageSubscriptions {
                     }
                 }
             }
-            for scope in self.subscribed.subtracting(desired) {
+            return (page, self.subscribed.subtracting(desired))
+        }
+        // Keep the next switch behind cleanup, but let this chat use its opening page immediately.
+        let release = Task {
+            let retired = try await attach.value.retired
+            guard let route = self.route else { return }
+            for scope in retired {
                 let subscription = OpenClawChatGatewayRequests.subscribeSessionMessages(
                     sessionKey: scope.sessionKey, agentID: scope.agentID)
                 _ = try await gateway.request(
@@ -91,10 +97,11 @@ actor IOSChatMessageSubscriptions {
                     ifCurrentRoute: route)
                 self.subscribed.remove(scope)
             }
-            return page
         }
-        self.tail = Task { _ = await task.result }
-        return try await task.value
+        self.tail = release
+        if let page = try await attach.value.page { return page }
+        try await release.value
+        return nil
     }
 
     private static func decodeOpeningPage(_ data: Data) -> OpenClawChatHistoryPayload? {

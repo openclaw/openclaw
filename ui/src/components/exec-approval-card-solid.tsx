@@ -77,7 +77,7 @@ export type ExecApprovalCardProps = {
   presentation?: "mobile";
   queueCount?: number;
   pendingCount?: number;
-  onOpenPending?: () => void;
+  onOpenPending?: (opener: HTMLButtonElement) => void;
   onReviewHeading?: (element: HTMLDivElement) => void;
   renderPendingQueue?: (agentLabel: (id: string) => string) => SolidJSX.Element;
   onDecision: (approvalId: string, decision: ExecApprovalDecision) => void | Promise<void>;
@@ -682,7 +682,7 @@ function ExecApprovalCardContent(
             <button
               class="exec-approval-more"
               type="button"
-              onClick={() => props.onOpenPending?.()}
+              onClick={(event) => props.onOpenPending?.(event.currentTarget)}
             >
               {t("execApproval.morePending", { count: String(props.pendingCount) })}
             </button>

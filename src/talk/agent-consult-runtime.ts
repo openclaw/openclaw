@@ -20,6 +20,10 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeLogger, PluginRuntimeCore } from "../plugins/runtime/types-core.js";
+import {
+  GatewayDrainingError,
+  tryBeginGatewayRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import { isModelSelectionLocked, ModelSelectionLockedError } from "../sessions/model-overrides.js";
@@ -336,6 +340,23 @@ async function consultRealtimeVoiceAgentInternal(
   params: ConsultRealtimeVoiceAgentParams,
   dispatchesInSessionRuntime: boolean,
 ): Promise<RealtimeVoiceAgentConsultResult> {
+  const admission = tryBeginGatewayRootWorkAdmission("realtime-voice-agent-consult");
+  if (!admission) {
+    throw new GatewayDrainingError();
+  }
+  try {
+    return await admission.run(() =>
+      runRealtimeVoiceAgentConsult(params, dispatchesInSessionRuntime),
+    );
+  } finally {
+    admission.release();
+  }
+}
+
+async function runRealtimeVoiceAgentConsult(
+  params: ConsultRealtimeVoiceAgentParams,
+  dispatchesInSessionRuntime: boolean,
+): Promise<RealtimeVoiceAgentConsultResult> {
   params.abortSignal?.throwIfAborted();
   const runsAgentTurn = params.runner === "agent-turn";
   if (runsAgentTurn && params.prepareToolContext) {
@@ -442,6 +463,7 @@ async function consultRealtimeVoiceAgentInternal(
     "Realtime voice agent consult interrupted by a session lifecycle change.",
   );
   const sessionWorkAdmission = await beginSessionEffect({
+    producer: "talk-consult",
     agentId,
     scope: storePath,
     identities: [params.sessionKey, initialSessionEntry?.sessionId],
