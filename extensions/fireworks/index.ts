@@ -145,7 +145,9 @@ export default defineSingleProviderPluginEntry({
           if (
             !cache ||
             usage.cacheTelemetry?.state !== "unavailable" ||
-            usage.input + usage.cacheRead + usage.cacheWrite !== cache.prompt
+            usage.input + usage.cacheRead + usage.cacheWrite !== cache.prompt ||
+            // Header reads come out of the uncached input; the body's billed writes stay.
+            cache.read > usage.input
           ) {
             return;
           }

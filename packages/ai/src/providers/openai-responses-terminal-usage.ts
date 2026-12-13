@@ -13,6 +13,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import type OpenAI from "openai";
 import type { AssistantMessage, StopReason, StreamOptions, Usage } from "../types.js";
+import { resolveOpenAICacheRead } from "./openai-cache-read.js";
 
 /** A known output ceiling can resume sampling after admitted tools have settled. */
 export function isResponsesOutputLimitToolCallError(
@@ -78,9 +79,12 @@ export function mapResponsesTerminalUsage(
   if (!usage) {
     return undefined;
   }
-  const reportedCacheRead = readReportedCount(usage.input_tokens_details?.cached_tokens);
-  const cacheRead = reportedCacheRead ?? 0;
   const cacheWrite = readCount(usage.input_tokens_details?.cache_write_tokens);
+  const { cacheRead, cacheTelemetry } = resolveOpenAICacheRead({
+    read: usage.input_tokens_details?.cached_tokens,
+    write: cacheWrite,
+    prompt: usage.input_tokens,
+  });
   const input = Math.max(0, readCount(usage.input_tokens) - cacheRead - cacheWrite);
   const output = readCount(usage.output_tokens);
   const bucketTotal = input + output + cacheRead + cacheWrite;
@@ -93,19 +97,12 @@ export function mapResponsesTerminalUsage(
     (reportedOutput !== undefined ||
       (reportedTotal !== undefined && reportedTotal >= reportedInput)) &&
     cacheRead + cacheWrite <= reportedInput;
-  // A split larger than the reported prompt keeps its billed buckets but does not measure reuse.
-  const splitExceedsPrompt = reportedInput !== undefined && cacheRead + cacheWrite > reportedInput;
   return {
     input,
     output,
     cacheRead,
     cacheWrite,
-    // A write does not show that nothing was read; only a reported read count measures reuse.
-    ...(reportedCacheRead === undefined
-      ? { cacheTelemetry: { state: "unavailable" } }
-      : splitExceedsPrompt
-        ? {}
-        : { cacheTelemetry: { state: "available" } }),
+    ...(cacheTelemetry ? { cacheTelemetry } : {}),
     contextUsage: hasCoherentContext
       ? {
           state: "available",

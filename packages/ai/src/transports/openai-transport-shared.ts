@@ -13,6 +13,7 @@ import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getAiTransportHost } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import { resolveOpenAICacheRead } from "../providers/openai-cache-read.js";
 import { clampOpenAIPromptCacheKey } from "../providers/openai-prompt-cache.js";
 import { headersToRecord } from "../utils/headers.js";
 import { notifyProviderHttpResponse } from "./transport-stream-shared.js";
@@ -362,21 +363,20 @@ export function parseOpenAICompletionsUsage(
   model: Model,
   options?: { includeReasoningTokens?: boolean },
 ): MutableAssistantOutput["usage"] {
-  const rawCacheRead =
-    rawUsage.prompt_tokens_details?.cached_tokens ??
-    rawUsage.prompt_cache_hit_tokens ??
-    rawUsage.cached_tokens;
-  // Only a valid read count enters the billed buckets; anything else leaves the read unmeasured.
-  const reportedCacheRead =
-    typeof rawCacheRead === "number" && Number.isFinite(rawCacheRead) && rawCacheRead >= 0
-      ? rawCacheRead
-      : undefined;
   const reportedCacheWrite =
     rawUsage.prompt_tokens_details?.cache_write_tokens ??
     rawUsage.prompt_tokens_details?.cache_creation_input_tokens ??
     rawUsage.cache_creation_input_tokens;
-  const cacheRead = reportedCacheRead ?? 0;
   const cacheWrite = reportedCacheWrite ?? 0;
+  // Only a valid read count enters the billed buckets; anything else leaves the read unmeasured.
+  const { cacheRead, cacheTelemetry } = resolveOpenAICacheRead({
+    read:
+      rawUsage.prompt_tokens_details?.cached_tokens ??
+      rawUsage.prompt_cache_hit_tokens ??
+      rawUsage.cached_tokens,
+    write: cacheWrite,
+    prompt: rawUsage.prompt_tokens,
+  });
   const input = Math.max(0, (rawUsage.prompt_tokens || 0) - cacheRead - cacheWrite);
   const output = rawUsage.completion_tokens || 0;
   const reasoningTokens = asFiniteNumber(rawUsage.completion_tokens_details?.reasoning_tokens);
@@ -390,20 +390,12 @@ export function parseOpenAICompletionsUsage(
     ].every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0) &&
     rawUsage.prompt_tokens >= cacheRead + cacheWrite &&
     rawUsage.total_tokens >= rawUsage.prompt_tokens + rawUsage.completion_tokens;
-  // A split larger than the reported prompt keeps its billed buckets but does not measure reuse.
-  const splitExceedsPrompt =
-    typeof rawUsage.prompt_tokens === "number" && rawUsage.prompt_tokens < cacheRead + cacheWrite;
   const usage: MutableAssistantOutput["usage"] = {
     input,
     output,
     cacheRead,
     cacheWrite,
-    // A write does not show that nothing was read; only a valid reported read count measures reuse.
-    ...(reportedCacheRead === undefined
-      ? { cacheTelemetry: { state: "unavailable" } }
-      : splitExceedsPrompt
-        ? {}
-        : { cacheTelemetry: { state: "available" } }),
+    ...(cacheTelemetry ? { cacheTelemetry } : {}),
     // Managed transport exposes reasoning telemetry; the shipped package Usage shape does not.
     ...(options?.includeReasoningTokens !== false && reasoningTokens !== undefined
       ? { reasoningTokens }
