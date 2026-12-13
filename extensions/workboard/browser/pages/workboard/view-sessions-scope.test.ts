@@ -73,11 +73,12 @@ it("keeps the directory with a new Sessions draft until cancelled, even before b
   page.navigate("pending");
   await settle();
   const release = vi.fn();
+  const refresh = vi.fn(async () => undefined);
   const observe = vi
     .mocked(page.fixture.host.sessions.observe)
     .mockImplementation((_query, listener) => {
       listener({ result: null, loading: false, error: "Session list unavailable" });
-      return { refresh: vi.fn(async () => undefined), dispose: release };
+      return { refresh, dispose: release };
     });
   requireButton(page.container, "New board").click();
   await settle();
@@ -91,6 +92,11 @@ it("keeps the directory with a new Sessions draft until cancelled, even before b
   await settle();
   const choices = expectDefined(picker(form, "Add session").closest("fieldset"), "session choices");
   expect(choices.querySelector('[role="alert"]')?.textContent).toBe("Session list unavailable");
+  enter(form, ".workboard-board-draft__name input", "Retry work");
+  requireButton(choices, "Retry").click();
+  await settle();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(observe).toHaveBeenCalledOnce();
   const publish = expectDefined(observe.mock.calls[0]?.[1], "draft window listener");
   publish({
     result: {
@@ -101,6 +107,8 @@ it("keeps the directory with a new Sessions draft until cancelled, even before b
   });
   await settle();
   expect(choices.querySelector('[role="alert"]')).toBeNull();
+  expect(boardForm(page.container)).toBe(form);
+  expect(inputField(form, ".workboard-board-draft__name input").value).toBe("Retry work");
   choose(form, "Add session", "Fix retries");
   await settle();
   page.fixture.connection.connected = false;

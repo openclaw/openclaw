@@ -132,6 +132,7 @@ export function SessionsScopeEditor(props: {
   client: GatewayBrowserClient | null;
   sessions: readonly SessionsScopeChoice[];
   directoryError?: string | null;
+  onRetryDirectory?: () => void;
   onChange: () => void;
 }) {
   const scope = () => {
@@ -404,11 +405,19 @@ export function SessionsScopeEditor(props: {
               />
             </div>
           </Show>
-          <Show when={props.directoryError}>
+          <Show when={picked() && props.directoryError}>
             {(message) => (
-              <p class="workboard-sessions-scope__note" role="alert">
-                {message()}
-              </p>
+              <div class="workboard-sessions__warning">
+                <span role="alert">{message()}</span>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={props.disabled || !props.client}
+                  onClick={() => props.onRetryDirectory?.()}
+                >
+                  {t("common.retry")}
+                </button>
+              </div>
             )}
           </Show>
         </fieldset>

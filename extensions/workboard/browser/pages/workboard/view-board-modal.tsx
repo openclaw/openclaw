@@ -104,6 +104,7 @@ export function BoardModal(props: {
   automation?: BoardAutomationState;
   pageError?: string | null;
   directoryError?: string | null;
+  onRetryDirectory?: () => void;
   onSaveError: (message?: string) => void;
   client: GatewayBrowserClient | null;
   sessions: readonly SessionsScopeChoice[];
@@ -571,6 +572,7 @@ export function BoardModal(props: {
                 client={props.client}
                 sessions={props.sessions}
                 directoryError={props.directoryError}
+                onRetryDirectory={props.onRetryDirectory}
                 onChange={props.onChange}
               />
             ) : undefined}

@@ -1,4 +1,9 @@
-import type { ControlUiHost, ControlUiPanel } from "openclaw/plugin-sdk/control-ui";
+import type {
+  ControlUiHost,
+  ControlUiPanel,
+  ControlUiSession,
+  ControlUiSessionListSubscription,
+} from "openclaw/plugin-sdk/control-ui";
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { browserContract } from "./browser-contract.js";
 import { coalesceChanges } from "./change-refresh.js";
@@ -159,18 +164,50 @@ export function registerSessionPanel(host: ControlUiHost) {
         }),
       );
       const valid = (g: number) => !disposed && !context.signal.aborted && g === generation;
-      function target() {
+      let lookup: ControlUiSessionListSubscription | undefined;
+      let observed: ControlUiSession | undefined;
+      function releaseLookup() {
+        lookup?.dispose();
+        lookup = undefined;
+        observed = undefined;
+      }
+      function sync() {
         const key = host.sessions.normalizeKey(context.props.sessionKey);
-        const row = host.sessions.rows.find((r) => host.sessions.normalizeKey(r.key) === key);
-        return {
+        const matches = (row: ControlUiSession) => host.sessions.normalizeKey(row.key) === key;
+        const row = host.sessions.rows.find(matches);
+        if (
+          row?.sessionId ||
+          !context.presented ||
+          !host.connection.connected ||
+          !host.connection.canRead
+        ) {
+          releaseLookup();
+        } else if (!lookup) {
+          lookup = host.sessions.observe(
+            {
+              search: key,
+              archived: "all",
+              limit: 2,
+              configuredAgentsOnly: false,
+              includeLastMessage: false,
+            },
+            ({ result }) => {
+              observed = result?.sessions.find(matches);
+              if (setTarget(key, observed)) {
+                void load();
+              }
+            },
+          );
+        }
+        return setTarget(key, row?.sessionId ? row : observed);
+      }
+      function setTarget(key: string, row?: ControlUiSession) {
+        const current = {
           key,
           id: row?.sessionId ?? "",
           agent: context.props.agentId ?? row?.agentId ?? /^agent:([^:]+):/.exec(key)?.[1] ?? "",
         };
-      }
-      function sync() {
-        const current = target(),
-          id = JSON.stringify([current.key, current.id, current.agent]);
+        const id = JSON.stringify([current.key, current.id, current.agent]);
         if (id === identity) {
           return false;
         }
@@ -403,7 +440,14 @@ export function registerSessionPanel(host: ControlUiHost) {
         update(nextContext) {
           const opened = !context.presented && nextContext.presented;
           context = nextContext;
+          if (!context.presented && lookup) {
+            releaseLookup();
+            setTarget(sessionKey);
+          }
           if (opened) {
+            if (!sessionId) {
+              sync();
+            }
             void load();
           }
         },
@@ -411,6 +455,7 @@ export function registerSessionPanel(host: ControlUiHost) {
           disposed = true;
           ++generation;
           ++previewGeneration;
+          releaseLookup();
           clearInterval(poll);
           changes.dispose();
           unsubscribe();

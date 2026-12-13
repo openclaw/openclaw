@@ -33,6 +33,7 @@ import {
   stopWorkboardLiveRefresh,
   syncWorkboardReadAccess,
 } from "../../lib/workboard/runtime.ts";
+import { isReservedSessionKey } from "../../lib/workboard/session-links.ts";
 import { createWorkboardSessionResolver } from "../../lib/workboard/session-resolution.ts";
 import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardMetadata } from "../../lib/workboard/types.ts";
 import {
@@ -66,7 +67,7 @@ import { reconcileSelectionScope } from "./view-selection.tsx";
 import { SessionsBoard } from "./view-sessions-board.tsx";
 import { SessionsScopeHeading } from "./view-sessions-scope.tsx";
 import { WorkboardUnavailableTarget } from "./view-unavailable-target.tsx";
-import { WorkboardView } from "./view.tsx";
+import { workboardCardFilters, WorkboardView } from "./view.tsx";
 
 export function createWorkboardPage(
   workboard: WorkboardCapability,
@@ -140,7 +141,6 @@ export function createWorkboardPage(
     const arrivalsError = notice("background", "error");
     const actionResult = notice("action", "info");
     const boardSaveError = notice("action", "error");
-    let tileScope: string | null | undefined;
     let directoryScope: string | null | undefined;
     let directory: ReturnType<typeof host.sessions.observe> | undefined;
     let directoryRows: readonly GatewaySessionRow[] | undefined;
@@ -153,7 +153,9 @@ export function createWorkboardPage(
       directoryError = null;
     };
     let roster: readonly GatewaySessionRow[] | undefined;
-    let sessions = indexWorkboardSessions([]);
+    let indexedDirectory: readonly GatewaySessionRow[] | undefined;
+    let primary = indexWorkboardSessions([]);
+    let sessions = primary;
     const publishPresentation = () => {
       if (disposed || queued) {
         return;
@@ -165,6 +167,17 @@ export function createWorkboardPage(
           update();
         }
       });
+    };
+    const retryDirectory = () => {
+      const current = directory;
+      if (current) {
+        void current.refresh().catch((error: unknown) => {
+          if (directory === current && !disposed && !directoryError) {
+            directoryError = formatUiError(error);
+            publishPresentation();
+          }
+        });
+      }
     };
     const sessionResolver = createWorkboardSessionResolver(host, publishPresentation);
     const sessionsBoard = createSessionsBoardController(host, publishPresentation);
@@ -386,13 +399,70 @@ export function createWorkboardPage(
         connected && context.presented && (showsCards || sessionDraft)
           ? host.sessions.rows
           : undefined;
+      const nextRoster = showsCards ? hostRows : undefined;
+      const rosterChanged = nextRoster !== roster;
+      if (rosterChanged) {
+        roster = nextRoster;
+        primary = indexWorkboardSessions(roster ?? []);
+      }
+      const cardsKnown = state.loaded || state.cards.length > 0;
+      const readError = runtime.loadError ?? state.lastRefreshError ?? undefined;
+      const initialError = showsCards && !cardsKnown ? readError : undefined;
+      const onNewBoard = () => {
+        boardDraft = createNewBoardDraft();
+        publishPresentation();
+      };
+      const workboardProps: WorkboardProps & { onRefresh: () => void } = {
+        getRecoveryStorage: () => host.recoveryStorage,
+        initialError,
+        overlayOpen: Boolean(boardDraft),
+        presented: context.presented,
+        detailBoardAutomation: detailJobId ? automations.get(detailJobId)?.state : undefined,
+        host: workboard,
+        client: connected ? host : null,
+        connected,
+        canWrite: host.connection.canWrite,
+        canGrant: host.connection.canGrant,
+        canModelOverride: host.connection.canAdmin,
+        agentsList,
+        defaultAgentId,
+        sessions,
+        sessionResolution,
+        scopeAgentId: scope,
+        onClearAgentScope: () => host.agents.setScope(null),
+        showAgentFilter: false,
+        onOpenSession: host.sessions.open,
+        onRefresh: () => {
+          for (const read of automations.values()) {
+            read.needsRefresh = true;
+          }
+          void refreshMetadata();
+          sessionResolver.refresh();
+          void refreshCards("manual");
+        },
+        onNavigate: navigateBoard,
+        onNewBoard,
+        onRequestUpdate: publishPresentation,
+      };
+      state.agentFilter = normalizeActiveAgentFilter(
+        buildAgentFilterOptions(agentsList, state.cards),
+        state.agentFilter,
+      );
+      const needsTiles =
+        hostRows &&
+        showsCards &&
+        !unavailableTarget &&
+        (!hostRows.length || directoryScope === scope) &&
+        workboardCardFilters(state, workboardProps)
+          .cardsForFilters(state.attentionFilter.has("stale") ? "attention" : undefined)
+          .some((card) => {
+            const key = workboardCardSessionKey(card);
+            return (
+              key && !isReservedSessionKey(key) && !primary.has(host.sessions.normalizeKey(key))
+            );
+          });
       const nextScope =
-        keepDraftWindow ||
-        (hostRows &&
-          (sessionDraft ||
-            (!unavailableTarget && !hostRows.length && showsCards && tileScope === scope)))
-          ? scope
-          : undefined;
+        keepDraftWindow || (hostRows && sessionDraft) || needsTiles ? scope : undefined;
       if (nextScope !== directoryScope) {
         releaseDirectory();
         directoryScope = nextScope;
@@ -415,9 +485,6 @@ export function createWorkboardPage(
         [metadataError, boardDraft?.kind === "sessions" ? null : directoryError, sessionError]
           .filter(Boolean)
           .join("\n") || undefined;
-      const cardsKnown = state.loaded || state.cards.length > 0;
-      const readError = runtime.loadError ?? state.lastRefreshError ?? undefined;
-      const initialError = showsCards && !cardsKnown ? readError : undefined;
       if (context.presented && showsCards) {
         const manual = runtime.loadSource === "manual";
         const mutationError = state.error !== runtime.loadError ? state.error : null;
@@ -441,53 +508,19 @@ export function createWorkboardPage(
           result ?? undefined,
         );
       }
-      const nextRoster =
-        connected && showsCards ? (hostRows?.length ? hostRows : directoryRows) : undefined;
-      if (nextRoster !== roster) {
-        roster = nextRoster;
-        sessions = indexWorkboardSessions(roster ?? []);
-      }
-      const onNewBoard = () => {
-        boardDraft = createNewBoardDraft();
-        publishPresentation();
-      };
-      const workboardProps: WorkboardProps & { onRefresh: () => void } = {
-        getRecoveryStorage: () => host.recoveryStorage,
-        initialError,
-        overlayOpen: Boolean(boardDraft),
-        presented: context.presented,
-        detailBoardAutomation: detailJobId ? automations.get(detailJobId)?.state : undefined,
-        host: workboard,
-        client: connected ? host : null,
-        connected,
-        canWrite: host.connection.canWrite,
-        canGrant: host.connection.canGrant,
-        canModelOverride: host.connection.canAdmin,
-        agentsList,
-        defaultAgentId,
-        sessions,
-        draftSessions: cardDraft && nextRoster !== directoryRows ? directoryRows : undefined,
-        sessionResolution,
-        scopeAgentId: scope,
-        onClearAgentScope: () => host.agents.setScope(null),
-        showAgentFilter: false,
-        onOpenSession: host.sessions.open,
-        onRefresh: () => {
-          for (const read of automations.values()) {
-            read.needsRefresh = true;
+      const tileRows = connected && showsCards ? directoryRows : undefined;
+      if (rosterChanged || tileRows !== indexedDirectory) {
+        indexedDirectory = tileRows;
+        sessions = primary;
+        if (tileRows?.length) {
+          sessions = indexWorkboardSessions(tileRows);
+          for (const [key, row] of primary) {
+            sessions.set(key, row);
           }
-          void refreshMetadata();
-          sessionResolver.refresh();
-          void refreshCards("manual");
-        },
-        onNavigate: navigateBoard,
-        onNewBoard,
-        onRequestUpdate: publishPresentation,
-      };
-      state.agentFilter = normalizeActiveAgentFilter(
-        buildAgentFilterOptions(agentsList, state.cards),
-        state.agentFilter,
-      );
+        }
+      }
+      workboardProps.sessions = sessions;
+      workboardProps.draftSessions = cardDraft && !connected ? directoryRows : undefined;
       reconcileSelectionScope(workboardProps);
       setPresentation({
         workboardProps,
@@ -646,10 +679,6 @@ export function createWorkboardPage(
                     heading={<PageHeading />}
                     scopeControl={() => <ScopeControl />}
                     onFocusTarget={onFocusTarget}
-                    onSessionTiles={(agentId) => {
-                      tileScope = agentId;
-                      publishPresentation();
-                    }}
                   />
                 }
               >
@@ -695,6 +724,7 @@ export function createWorkboardPage(
                       current().selectedBoard?.kind === "sessions" ? current().pageError : undefined
                     }
                     directoryError={current().directoryError}
+                    onRetryDirectory={retryDirectory}
                     onSaveError={boardSaveError}
                     client={liveClient()}
                     sessions={current().scopeChoices}

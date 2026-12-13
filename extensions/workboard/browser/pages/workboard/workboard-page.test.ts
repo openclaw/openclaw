@@ -138,6 +138,13 @@ it("shares one scoped window across linked tiles and the Sessions picker, then r
     expect.objectContaining({ agentId: "writer", includeDerivedTitles: true, limit: 100 }),
     expect.any(Function),
   );
+  Object.assign(page.fixture.host.sessions, {
+    rows: [createGatewaySession({ key: "agent:writer:other" })],
+  });
+  page.fixture.notify();
+  await vi.advanceTimersByTimeAsync(0);
+  expectTileNames();
+  expect(observe.mock.results[0]?.value.dispose).not.toHaveBeenCalled();
   const publish = expectDefined(observe.mock.calls[0]?.[1], "tile listener");
   publish({ result: null, loading: true, error: null });
   await afterWorkboardUpdate(() =>
@@ -418,6 +425,39 @@ it("suspends the session summary when its page is hidden and resumes on return",
   await afterWorkboardUpdate(() =>
     expect(summaries().some((summary) => summary.presented)).toBe(true),
   );
+});
+
+it("uses a completed exact lookup on the focused tile outside the shared window", async () => {
+  const page = mountPage();
+  const session = createGatewaySession({ key: "agent:main:late", displayName: "Outside window" });
+  const card = createWorkboardCard({ sessionKey: session.key });
+  const observe = vi
+    .mocked(page.fixture.host.sessions.observe)
+    .mockImplementation((query, listener) => {
+      listener({
+        result: { sessions: query.search ? [session] : [], hasMore: !query.search },
+        loading: false,
+        error: null,
+      });
+      return { refresh: vi.fn(async () => undefined), dispose: vi.fn() };
+    });
+  page.cards([card]);
+  page.workboard.state.detailCardId = card.id;
+  page.fixture.connection.connected = true;
+  page.fixture.notify();
+  await openSessionTab(page);
+  await afterWorkboardUpdate(() =>
+    expect(page.container.querySelector(".workboard-detail__session-name")?.textContent).toBe(
+      "Outside window",
+    ),
+  );
+  expect(page.container.querySelector(".workboard-card__session-name")?.textContent).toBe(
+    "Outside window",
+  );
+  expect(
+    page.container.querySelector(".workboard-card__session-marker")?.getAttribute("aria-label"),
+  ).toBe("Running");
+  expect(observe.mock.calls.filter(([query]) => query.search)).toHaveLength(1);
 });
 
 it("resolves an open subagent:workboard-default-writer card independently of the filtered session roster", async () => {

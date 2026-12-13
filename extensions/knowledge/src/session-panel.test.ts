@@ -3,7 +3,7 @@ import type { ControlUiHost, ControlUiPanel } from "openclaw/plugin-sdk/control-
 import { expect, it, onTestFinished, vi } from "vitest";
 import { registerSessionPanel } from "./session-panel.js";
 
-function mountPanel() {
+function mountPanel(cold = false) {
   const sessionKey = "agent:main:main";
   const detail = Promise.withResolvers<unknown>();
   const events = [3, 2, 1].map((sequence) => ({
@@ -30,13 +30,19 @@ function mountPanel() {
   const onEvent = vi.fn<ControlUiHost["onEvent"]>(() => () => {});
   const subscribe = vi.fn<ControlUiHost["subscribe"]>(() => () => {});
   const row = { key: sessionKey, sessionId: "session", agentId: "main" };
-  const readRows = vi.fn(() => [row]);
+  const readRows = vi.fn(() => (cold ? [] : [row]));
+  const release = vi.fn();
+  const observe = vi.fn<ControlUiHost["sessions"]["observe"]>(() => ({
+    refresh: vi.fn(async () => undefined),
+    dispose: release,
+  }));
   const controller = new AbortController();
   const host = {
     pluginId: "knowledge",
     signal: controller.signal,
-    connection: { connected: true },
+    connection: { connected: true, canRead: true },
     sessions: {
+      observe,
       get rows() {
         return readRows();
       },
@@ -63,11 +69,58 @@ function mountPanel() {
     view?.dispose?.();
     document.body.replaceChildren();
   });
-  return { detail, request, events, onEvent, subscribe, row, readRows, view, context };
+  return {
+    detail,
+    request,
+    events,
+    onEvent,
+    subscribe,
+    row,
+    readRows,
+    view,
+    context,
+    observe,
+    release,
+  };
 }
 const cards = () => document.querySelectorAll<HTMLButtonElement>(".knowledge-session-card");
 const preview = () => document.querySelector<HTMLElement>(".knowledge-session-preview")!;
 const back = () => preview().querySelector<HTMLButtonElement>("button")!;
+
+it("loads activity for the exact chat without a navigation roster and retires the read when hidden", async () => {
+  const { view, context, row, observe, request, release } = mountPanel(true);
+  expect(observe).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ search: row.key, limit: 2 }),
+    expect.any(Function),
+  );
+  const publish = observe.mock.calls[0]![1];
+  const unrelated = {
+    ...row,
+    key: `${row.key}-other`,
+    sessionId: "other",
+    kind: "direct" as const,
+    updatedAt: 1,
+  };
+  publish({ result: { sessions: [unrelated] }, loading: false, error: null });
+  expect(request).not.toHaveBeenCalled();
+  publish({
+    result: { sessions: [unrelated, { ...unrelated, ...row }] },
+    loading: false,
+    error: null,
+  });
+  await vi.waitFor(() => expect(cards()).toHaveLength(3));
+  expect(request).toHaveBeenLastCalledWith(
+    "plugins.sessionAction",
+    expect.objectContaining({
+      payload: expect.objectContaining({
+        operation: "session_activity",
+        input: expect.objectContaining({ sessionId: row.sessionId, sessionKey: row.key }),
+      }),
+    }),
+  );
+  view?.update?.({ ...context, presented: false });
+  expect(release).toHaveBeenCalledOnce();
+});
 
 it("reuses the mounted session on render updates and loads its replacement on return", async () => {
   const { view, context, row, readRows, subscribe, request } = mountPanel();
