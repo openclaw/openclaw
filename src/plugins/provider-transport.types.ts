@@ -51,6 +51,7 @@ export type ProviderResolveWebSocketSessionPolicyContext = {
 };
 
 export type ProviderFailoverErrorContext = {
+  hasClassifiedFailure?: boolean;
   provider?: string;
   modelId?: string;
   errorMessage: string;
