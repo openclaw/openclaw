@@ -122,17 +122,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   let cleanupPreservesOutcome = false;
   const executionCleanups = new Set<() => Promise<void>>();
   const terminalProducerFences = createTerminalProducerFenceRegistry(() => ownerSettled);
-  const producerFences = new Set<Parameters<typeof terminalProducerFences.register>[0]>();
-  const registerTerminalProducerFence = (
-    fence: Parameters<typeof terminalProducerFences.register>[0],
-  ) => {
-    const release = terminalProducerFences.register(fence);
-    producerFences.add(fence);
-    return () => {
-      producerFences.delete(fence);
-      release();
-    };
-  };
   let lastCleanup: Pick<ReplyWatchdogCleanupFacts, "cleanup" | "cleanupFailures"> = {
     cleanupFailures: 0,
   };
@@ -344,7 +333,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       logReplyWatchdog(operation, decision, {
         operationPhase: state.phase,
         executionStarted: hasReplyOperationExecutionStarted(operation),
-        producerFences: producerFences.size,
+        producerFences: terminalProducerFences.size,
         ...lastCleanup,
       }),
   });
@@ -396,7 +385,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       turnKind: params.turnKind ?? "visible",
       retireAdmissionAfterFencing,
       forceCleanup,
-      registerTerminalProducerFence,
+      registerTerminalProducerFence: (fence) => terminalProducerFences.register(fence),
       bindAttemptToolAuthoritySnapshot: (snapshot) => toolAuthority.bindAttemptSnapshot(snapshot),
     },
     get key() {
@@ -475,7 +464,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         executionCleanups.delete(cleanup);
       };
     },
-    registerTerminalProducerFence,
+    registerTerminalProducerFence: (fence) => terminalProducerFences.register(fence),
     get terminalProducerBlocked() {
       return terminalProducerFences.blocked;
     },

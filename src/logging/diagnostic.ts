@@ -15,6 +15,7 @@ import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import {
   captureDiagnosticSessionOperation,
   describeMailboxWait,
+  resolveDiagnosticControllerEntry,
 } from "./diagnostic-controller-projection.js";
 import { reconcileDiagnosticGcObserver, stopDiagnosticGcObserver } from "./diagnostic-gc.js";
 import {
@@ -711,6 +712,12 @@ export function startGatewayDiagnosticHeartbeat(
             classification.eventType !== "session.stalled" &&
             !isIncognitoDiagnosticSession(state)
           ) {
+            // Read with this observation; log context enrichment may finish later.
+            const mailboxWait = describeMailboxWait(
+              resolveDiagnosticControllerEntry(operation, observation.sessionKey),
+              stuckSessionWarnMs,
+              now,
+            );
             void logWithSessionDiagnosticContext({
               level:
                 classification.eventType === "session.long_running" && queueDepth <= 0
@@ -720,7 +727,7 @@ export function startGatewayDiagnosticHeartbeat(
               format: (sessionFields) => {
                 const detailFields = [
                   formatSessionActivityLogFields(activity),
-                  describeMailboxWait(observation.sessionKey, stuckSessionWarnMs),
+                  mailboxWait,
                   sessionFields,
                 ]
                   .filter(Boolean)

@@ -13,6 +13,7 @@ import {
   holdSessionControllerSourceWithdrawal,
   submitSessionControllerInput,
 } from "../sessions/session-controller.mailbox.js";
+import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { testing as sessionControllerTesting } from "../sessions/session-controller.test-support.js";
 import {
@@ -315,6 +316,61 @@ describe("stuck session diagnostics threshold", () => {
       expect(lines[0]).not.toContain("activeOperation");
     } finally {
       hold.release();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it.each([
+    { warned: "s1", fields: undefined },
+    { warned: "s2", fields: "mailboxWait=60s mailboxBlocker=active activeOperationPhase=queued" },
+  ])("reads the mailbox of the warned session's own store ($warned)", ({ warned, fields }) => {
+    const target = (storeScope: string, incarnation: string) =>
+      captureSessionTarget({
+        storeScope,
+        sessionKey: session.sessionKey,
+        agentId: "agent",
+        incarnation,
+      });
+    // Two physical stores share the key; only store B has a waiting input.
+    const ownerB = createReplyOperation({
+      sessionKey: session.sessionKey,
+      sessionId: "s2",
+      resetTriggered: false,
+      target: target("/stores/b.sqlite", "s2"),
+    });
+    const source = createQueueTestRun(
+      { prompt: "later" },
+      { sessionKey: session.sessionKey, sessionId: "s2" },
+    );
+    submitSessionControllerInput(
+      session.sessionKey,
+      source,
+      { mode: "followup" },
+      { storePath: "/stores/b.sqlite" },
+    );
+    void claimSessionControllerInput(source).catch(() => {});
+    const ownerA = createReplyOperation({
+      ...session,
+      resetTriggered: false,
+      target: target("/stores/a.sqlite", session.sessionId),
+    });
+    try {
+      startHeartbeat();
+      logSessionStateChange({ sessionId: warned, sessionKey: session.sessionKey, state: "processing" });
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith(`stuck session: sessionId=${warned} `));
+      expect(lines).toHaveLength(1);
+      if (fields) {
+        expect(lines[0]).toContain(fields);
+      } else {
+        expect(lines[0]).not.toContain("mailbox");
+      }
+    } finally {
+      ownerA.complete();
+      ownerB.complete();
       sessionControllerTesting.resetSessionControllerForTest();
     }
   });

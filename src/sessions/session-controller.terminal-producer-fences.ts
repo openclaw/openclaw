@@ -43,5 +43,8 @@ export function createTerminalProducerFenceRegistry(isOwnerSettled: () => boolea
     get blocked(): boolean {
       return blocked;
     },
+    get size(): number {
+      return fences.size;
+    },
   };
 }
