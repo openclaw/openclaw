@@ -8,12 +8,12 @@ import {
   setDiagnosticsEnabledForProcess,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
   claimSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
   submitSessionControllerInput,
 } from "../sessions/session-controller.mailbox.js";
-import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { testing as sessionControllerTesting } from "../sessions/session-controller.test-support.js";
 import {
@@ -356,7 +356,11 @@ describe("stuck session diagnostics threshold", () => {
     });
     try {
       startHeartbeat();
-      logSessionStateChange({ sessionId: warned, sessionKey: session.sessionKey, state: "processing" });
+      logSessionStateChange({
+        sessionId: warned,
+        sessionKey: session.sessionKey,
+        state: "processing",
+      });
       vi.advanceTimersByTime(61_000);
 
       const lines = warnSpy.mock.calls
@@ -371,6 +375,34 @@ describe("stuck session diagnostics threshold", () => {
     } finally {
       ownerA.complete();
       ownerB.complete();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it("names no mailbox when the key's only controller belongs to another session id", () => {
+    // The warned session s1 has no live controller; the key's only controller owns s2.
+    const owner = createReplyOperation({
+      sessionKey: session.sessionKey,
+      sessionId: "s2",
+      resetTriggered: false,
+    });
+    try {
+      void claimSessionControllerInput(
+        createQueueTestRun(
+          { prompt: "later" },
+          { sessionKey: session.sessionKey, sessionId: "s2" },
+        ),
+      ).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toContain("mailbox");
+    } finally {
+      owner.complete();
       sessionControllerTesting.resetSessionControllerForTest();
     }
   });

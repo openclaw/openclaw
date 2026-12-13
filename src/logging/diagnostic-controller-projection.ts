@@ -34,17 +34,28 @@ export function captureDiagnosticSessionOperation(params: {
       : undefined;
 }
 
-/** The warned session's own controller: its operation's owner, else the key's only owner.
- * Physical stores can share a key, so an ambiguous key names no controller. */
+/** The warned session's own controller: its operation's owner, else the key's only owner when
+ * nothing there belongs to another session id. Physical stores can share a key, so an
+ * ambiguous key or a mismatched id names no controller. */
 export function resolveDiagnosticControllerEntry(
   operation: ReplyOperation | undefined,
-  sessionKey: string | undefined,
+  observed: { sessionId?: string; sessionKey?: string },
 ): SessionControllerEntry | undefined {
   if (operation) {
     return getSessionControllerEntryForOperation(operation);
   }
-  const entries = sessionKey ? findSessionControllerEntries(sessionKey) : [];
-  return entries.length === 1 ? entries[0] : undefined;
+  const entries = observed.sessionKey ? findSessionControllerEntries(observed.sessionKey) : [];
+  const entry = entries.length === 1 ? entries[0] : undefined;
+  const sessionId = observed.sessionId;
+  if (!entry || !sessionId) {
+    return entry;
+  }
+  if (entry.active) {
+    return entry.active.hasOwnedSessionId(sessionId) ? entry : undefined;
+  }
+  return entry.mailbox?.entries.some((input) => input.source?.run.sessionId === sessionId)
+    ? entry
+    : undefined;
 }
 
 /** Names how long the controller's oldest unselected input has waited and the selector's last refusal. */
