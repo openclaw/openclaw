@@ -159,7 +159,6 @@ it.each([
   });
   const previousLoggerOverride = loggingState.overrideSettings;
   try {
-    // Logical platform mocks must not initialize a host-specific logging temp root.
     setLoggerOverride({
       file: path.join(root, "diagnostic.log"),
       level: "silent",
