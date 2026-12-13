@@ -17,6 +17,8 @@ import type { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import type { CronRunHistoryWrite } from "../../cron/store/run-history.types.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureUserProfilesSchema } from "../../state/user-profiles-schema.js";
@@ -573,16 +575,31 @@ describe("cron.runs session visibility", () => {
       await expectNoOffer(query, jobId);
     }));
 
-  it.each([
-    ["a cyber access program", { cyberAccessProgram: "standard" }],
-    ["an event schedule", { schedule: { kind: "event", source: "mcp-events", options: {} } }],
-  ] as const)("makes no script offer for a job with %s", (_label, patch) =>
+  it("makes no script offer for a job with a cyber access program", () =>
     withCronHistory(async (fixture) => {
       await recordDiskCheckRuns(fixture);
-      await fixture.cron.update(fixture.jobId, patch);
+      await fixture.cron.update(fixture.jobId, { cyberAccessProgram: "standard" });
       await expectNoOffer(fixture.query, fixture.jobId);
-    }),
-  );
+    }));
+
+  it("makes no script offer for a job with an event schedule", () =>
+    withCronHistory(async (fixture) => {
+      await recordDiskCheckRuns(fixture);
+      const registry = createEmptyPluginRegistry();
+      registry.services.push({
+        id: "script-offer-events",
+        pluginId: "script-offer-events",
+        source: "test",
+        origin: "workspace",
+        service: { id: "script-offer-events", start() {} },
+      });
+      await withPluginRuntimeRegistryScope(registry, () =>
+        fixture.cron.update(fixture.jobId, {
+          schedule: { kind: "event", source: "script-offer-events", options: {} },
+        }),
+      );
+      await expectNoOffer(fixture.query, fixture.jobId);
+    }));
 
   it("withdraws an offer and refuses its saved script after binding the parent workspace", () =>
     withCronHistory(
