@@ -244,11 +244,12 @@ it("identifies a transcript deleted after full refresh selection", async () => {
 
 it.for([
   { selected: false, scanMs: 11_000 },
+  { selected: false, scanMs: 11_000, loseFirst: true },
   { selected: true, scanMs: 11_000 },
   { selected: true, scanMs: 0 },
 ])(
-  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms)",
-  async ({ selected, scanMs }) => {
+  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms, lost $loseFirst)",
+  async ({ selected, scanMs, loseFirst }) => {
     const root = tempDirs.make("usage-batch-quantum-");
     const entry = createUsageTranscriptEntry(7, { cost: 1 });
     Object.assign(entry.message.usage, { output: 3, totalTokens: 10 });
@@ -299,6 +300,9 @@ it.for([
             }
             output = true;
           } else if (isRecord(value) && value.kind === "refresh-session") {
+            if (loseFirst && now === 0) {
+              fs.unlinkSync(files[0]!.filePath);
+            }
             now += scanMs;
           } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {
             output = value.input.map(() => undefined);
@@ -306,11 +310,15 @@ it.for([
           return { input: output, consumed() {} };
         },
       );
-      expect(batches).toEqual(scanMs ? [1] : [2]);
-      expect(written).toEqual((scanMs ? files.slice(0, 1) : files).map((file) => file.filePath));
+      expect(now).toBe(scanMs);
+      expect(batches).toEqual(loseFirst ? [] : scanMs ? [1] : [2]);
+      expect(written).toEqual(
+        loseFirst ? [] : (scanMs ? files.slice(0, 1) : files).map((file) => file.filePath),
+      );
       expect(result).toEqual({
         kind: "refresh",
-        changed: true,
+        changed: !loseFirst,
+        ...(loseFirst ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
         ...(scanMs
           ? {
               remainingFiles: (selected ? requested.slice(1) : files.slice(1)).map((file) => ({
