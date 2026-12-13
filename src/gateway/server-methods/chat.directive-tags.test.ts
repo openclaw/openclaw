@@ -47,6 +47,7 @@ import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/se
 import { resolveSessionTranscriptActiveLeafEntryId } from "../../config/sessions/transcript-tree.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { registerAgentRunContext, clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
@@ -73,6 +74,7 @@ import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shar
 import { markChatAbortTerminalOutcome } from "../chat-abort-lifecycle-internal.js";
 import { consumeCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
+import { resolveEventNotificationIntent } from "../notification-intent.js";
 import { createChatRunState } from "../server-chat-state.js";
 import * as gatewaySessionWorker from "../session-utils-store-worker.js";
 import { STALE_WORKER_BUILD_REASON } from "../worker-environments/admission.js";
@@ -3062,6 +3064,64 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       },
     );
   });
+
+  it.each([
+    {
+      receipt: {
+        assistantTranscriptIdempotencyKey: "saved-key",
+        assistantTranscriptMessageId: "saved-row",
+      },
+      expected: "key:saved-key",
+    },
+    { receipt: { assistantTranscriptMessageId: "saved-row" }, expected: "id:saved-row" },
+  ])(
+    "preserves queued committed identity without inline text ($expected)",
+    async ({ receipt, expected }) => {
+      await createTranscriptFixture("openclaw-queued-completion-identity-");
+      const context = createChatContext();
+      const runId = "queued-final-identity";
+      registerAgentRunContext(runId, { sessionKey: "agent:main:main" });
+      try {
+        const finalize = createChatSendLateReplyFinalizer({
+          context,
+          accountId: undefined,
+          terminalEntry: undefined,
+          session: {
+            cfg: readChatDirectiveConfig(mockState),
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            backingSessionId: mockState.sessionId,
+            clientRunId: runId,
+            sessionLoadOptions: { agentId: "main" },
+          },
+        });
+        await finalize({
+          runId,
+          clientRunId: runId,
+          payloads: [
+            setReplyPayloadMetadata(
+              { text: "Saved final reply" },
+              { assistantTranscriptOwned: true },
+            ),
+          ],
+          completion: { kind: "completed", ...receipt },
+          isCurrent: () => true,
+        });
+        const call = context.broadcast.mock.calls.find(
+          ([, payload]) => (payload as { state?: string })?.state === "final",
+        );
+        expect(call).toBeDefined();
+        const [, payload, opts] = call!;
+        expect(payload).toMatchObject({ state: "final" });
+        expect((payload as { message?: unknown }).message).toBeUndefined();
+        expect(
+          resolveEventNotificationIntent("chat", payload, { ...opts, agentId: "main" })?.completion,
+        ).toMatchObject({ runId, messageId: expected });
+      } finally {
+        clearAgentRunContext(runId);
+      }
+    },
+  );
 
   registerChatSourceMediaTests({
     session: () => ({

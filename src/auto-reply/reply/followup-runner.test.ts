@@ -183,6 +183,40 @@ beforeEach(() => {
 });
 
 describe("createFollowupRunner", () => {
+  it.each(["assistantTranscriptIdempotencyKey", "assistantTranscriptMessageId"] as const)(
+    "preserves committed %s in queued completion",
+    async (field) => {
+      const deliver = attachSource(turn);
+      const execution = createExecution();
+      if (execution.execution.outcome.kind !== "settled") {
+        throw new Error("Expected settled fixture");
+      }
+      execution.execution.outcome.result.meta.agentMeta = {
+        sessionId: "session",
+        provider: "anthropic",
+        model: "claude",
+        terminalReceipt: {
+          runId: "run-1",
+          sessionId: "session",
+          turnId: "turn",
+          requested: { provider: "anthropic", model: "claude" },
+          effective: { provider: "anthropic", model: "claude", responseModel: "claude" },
+          successfulToolNames: [],
+          rerouted: false,
+          terminalDisposition: "visible",
+          [field]: "saved-final",
+        },
+      };
+      state.execute.mockResolvedValue(execution);
+      await createRunner()(turn.queued);
+      expect(deliver).toHaveBeenCalledWith(
+        expect.objectContaining({
+          completion: expect.objectContaining({ kind: "completed", [field]: "saved-final" }),
+        }),
+      );
+    },
+  );
+
   it.each([
     { kind: "pending", failed: false, visible: false },
     { kind: "pending", failed: true, visible: false },

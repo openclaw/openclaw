@@ -112,7 +112,17 @@ function resolveFollowupCompletion(
       ...(classification === "timeout" ? { errorKind: "timeout" } : {}),
     };
   }
-  return { kind: "completed", ...stopReason };
+  const receipt = meta?.agentMeta?.terminalReceipt;
+  return {
+    kind: "completed",
+    ...stopReason,
+    ...(receipt?.assistantTranscriptIdempotencyKey
+      ? { assistantTranscriptIdempotencyKey: receipt.assistantTranscriptIdempotencyKey }
+      : {}),
+    ...(receipt?.assistantTranscriptMessageId
+      ? { assistantTranscriptMessageId: receipt.assistantTranscriptMessageId }
+      : {}),
+  };
 }
 
 /** The dispatch that queued an input sealed its typing on return; the input owns fresh typing. */

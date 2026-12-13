@@ -10,7 +10,10 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureChatAbortRegistrationGuard } from "../chat-abort-lifecycle-internal.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
-import { captureNotificationRunFacts } from "../notification-run-facts.js";
+import {
+  captureNotificationRunFacts,
+  completeNotificationRunFacts,
+} from "../notification-run-facts.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
   extractAssistantDisplayText,
@@ -99,8 +102,15 @@ export function createChatSendLateReplyFinalizer(
         metadata?.assistantTranscriptOwned === true || metadata?.assistantMessageIndex !== undefined
       );
     });
-    const notificationRun =
-      runFacts && replied ? { ...runFacts, replied: true as const } : runFacts;
+    const completionMessageId =
+      completion.kind === "completed"
+        ? completion.assistantTranscriptIdempotencyKey
+          ? `key:${completion.assistantTranscriptIdempotencyKey}`
+          : completion.assistantTranscriptMessageId
+            ? `id:${completion.assistantTranscriptMessageId}`
+            : undefined
+        : undefined;
+    const notificationRun = completeNotificationRunFacts(runFacts, replied, completionMessageId);
     const broadcastParams = {
       // Recovery uses its new run's lifecycle owner, not the original source admission.
       terminalEntry: runId === session.clientRunId ? params.terminalEntry : undefined,
