@@ -101,7 +101,9 @@ export async function runAttachmentEntries(
       reason: String(error),
     });
     attempts.push(decision);
-    failedEntries.push(`${describeModelDecision(decision)} (${describeFailureCategory(error)})`);
+    if (!params.automaticAudio) {
+      failedEntries.push(`${describeModelDecision(decision)} (${describeFailureCategory(error)})`);
+    }
   };
   for await (const candidate of entries) {
     const { entry } = candidate;

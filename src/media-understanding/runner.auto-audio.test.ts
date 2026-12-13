@@ -227,6 +227,7 @@ describe("runCapability audio", () => {
             reason: String(rejected),
           }),
         );
+        expect(logWarn).not.toHaveBeenCalled();
       });
     });
   });
