@@ -306,6 +306,9 @@ export function createMarkdownParser(): MarkdownItParser {
             } catch {
               // Keep the raw href when malformed percent escapes cannot be decoded.
             }
+            decodedHref = decodedHref
+              .replace(/^file:\/\/(?:localhost)?(?=\/)/i, "")
+              .replace(/^\/(?=[A-Za-z]:\/)/, "");
             // Query values may contain URLs; selection parsing owns the destination's scheme check.
             if (env.documentFileLinks === "select" || !decodedHref.includes("://")) {
               const documentTarget = env.documentFileLinks

@@ -47,6 +47,19 @@ it.each([
   expect(render(source, {}).querySelector("a[href], a[data-file-path]")).toBeNull();
 });
 
+it.each([
+  ["[Open](file:///Users/me/ws/hello.html)", "/Users/me/ws/hello.html", "Open"],
+  ["[`hello.html`](file://localhost/srv/ws/hello.html)", "/srv/ws/hello.html", "hello.html"],
+  ["[Doc](file:///C:/ws/my%20doc.html)", "C:/ws/my doc.html", "Doc"],
+])("opens the local file named by a file URL: %s", (source, path, label) => {
+  const link = workspaceLink(render(source), path);
+  expect(link?.textContent).toBe(label);
+});
+
+it("does not open a file URL on another host", () => {
+  expect(fileLinks(render("[Open](file://server/share/hello.html)"))).toHaveLength(0);
+});
+
 it.each<[string, string[], string[]?]>([
   [
     "src/index.TS ./assets/logo.ai `../assets/logo.ai` /tmp/logo.ai [website repository](openclaw/openclaw.ai)",

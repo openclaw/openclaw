@@ -1,3 +1,4 @@
+import { replaceMarkdownFileLinksWithLabels } from "../../../packages/markdown-core/src/link-spans.js";
 import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import type { ChannelOutboundTargetRef } from "../../channels/plugins/types.adapters.js";
@@ -67,6 +68,9 @@ export function normalizePayloadsForChannelDelivery(
         });
       }
     };
+    if (sanitizedPayload.text) {
+      replaceText(replaceMarkdownFileLinksWithLabels(sanitizedPayload.text));
+    }
     if (!handler.preserveMarkdownDetails && sanitizedPayload.text) {
       replaceText(flattenMarkdownDetails(sanitizedPayload.text));
     }

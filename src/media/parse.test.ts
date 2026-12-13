@@ -944,6 +944,11 @@ describe("explicit Markdown file attachments", () => {
     });
   });
 
+  it("keeps a linked HTML page as a link because reply media cannot attach it", () => {
+    const text = "Created [`hello.html`](file:///ws/hello.html) — [Open](file:///ws/Page.HTM).";
+    expect(splitMediaFromOutput(text)).toEqual({ text, segments: [{ type: "text", text }] });
+  });
+
   it("lifts a sandbox path link like the matching file link", () => {
     expect(
       splitMediaFromOutput("Saved [orders.csv](sandbox:/workspace/reports/orders.csv) here."),
