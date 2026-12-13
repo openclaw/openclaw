@@ -13,8 +13,10 @@ Enable the plugin before using the command:
 
 ```bash
 openclaw plugins enable workboard
-openclaw gateway restart
 ```
+
+Enablement applies to a running Gateway automatically; start the Gateway if it
+is offline.
 
 ## Usage
 
