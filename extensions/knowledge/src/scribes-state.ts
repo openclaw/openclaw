@@ -232,19 +232,20 @@ function memoryImportState(
   session: ScribeSession,
   history: ScribeHistory | undefined,
   hasCurrentResult: boolean,
+  fromThisTurn: boolean,
 ): Pick<ScribeSnapshot, "status" | "importRunId"> | undefined {
   const key = setupIdempotencyKey("memory", session.key, "");
   const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
-  if (runs?.length === 1) {
-    const [importRunId] = runs;
-    const live = history?.inFlightRun;
+  const live = history?.inFlightRun;
+  const running = live && runs?.includes(live.runId) ? live : undefined;
+  const importRunId = running?.runId ?? (runs?.length === 1 ? runs[0] : undefined);
+  if (importRunId) {
     const lastMessage = history?.messages?.at(-1);
     const at = messageTime(lastMessage);
     const timedOut =
-      live?.runId.startsWith(key) &&
-      live.startedAt !== undefined &&
+      running?.startedAt !== undefined &&
       at !== undefined &&
-      at >= live.startedAt &&
+      at >= running.startedAt &&
       isRecord(lastMessage) &&
       lastMessage.role === "assistant" &&
       lastMessage.stopReason === "aborted" &&
@@ -255,12 +256,12 @@ function memoryImportState(
   if (runs?.length) {
     return { status: "importing" };
   }
-  if (hasCurrentResult) {
-    return undefined;
-  }
   const lastWasImport = session.lastRunId?.startsWith(key);
   if (session.status === "killed" && lastWasImport) {
-    return { status: "stopped" };
+    return hasCurrentResult && fromThisTurn ? undefined : { status: "stopped" };
+  }
+  if (hasCurrentResult) {
+    return undefined;
   }
   if (session.activeRunIds?.length || lastWasImport === false) {
     return { status: "available" };
@@ -540,11 +541,7 @@ export async function loadScribes(
           at !== undefined && session.startedAt !== undefined
             ? at >= session.startedAt
             : sentIndex >= 0;
-        memory = memoryImportState(
-          session,
-          chat,
-          Boolean(current) && (session.status !== "killed" || fromThisTurn),
-        );
+        memory = memoryImportState(session, chat, Boolean(current), fromThisTurn);
       }
       const snapshot: ScribeSnapshot = {
         scribe,

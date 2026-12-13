@@ -989,15 +989,31 @@ it("keeps the latest import result through later questions until another import 
   const question = userText("What did you find?");
   const messages = [
     start("first"),
-    statusLine("done", "One file read."),
+    { ...statusLine("done", "One file read."), timestamp: 1000 },
     question,
     { role: "assistant", content: "A greenhouse." },
   ];
   const { render, ui } = fixture({ sessions: { [label]: session }, history: { memory: messages } });
   ui.s.scribe = "memory";
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.pop();
+  Object.assign(session, { status: "killed", startedAt: 2000 });
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
   messages.push(start("retry"), question);
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Available");
+});
+
+it("targets only a confirmed running import when two are active", async () => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:running";
+  const session = { key: "memory", displayName: label, activeRunIds: [runId + "-queued", runId] };
+  const inFlightRun = { runId: runId + "-stale", startedAt: 1000 };
+  const { ui, render, calls } = fixture({ sessions: { [label]: session }, inFlightRun });
+  ui.s.scribe = "memory";
+  expect(buttonNamed(await render(), "Stop")).toBeUndefined();
+  inFlightRun.runId = runId;
+  buttonNamed(await render(), "Stop").click();
+  expect(calls.at(-1)).toEqual(["chat.abort", expect.objectContaining({ runId })]);
 });
 
 it("confirms stopping an import queued behind a running question", async () => {
