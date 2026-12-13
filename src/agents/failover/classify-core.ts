@@ -56,6 +56,7 @@ import {
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
 import type { classifyProviderPluginError } from "./provider-patterns.js";
+import { readProxiedErrorMessage } from "./signal-details.js";
 import type {
   FailoverClassification,
   FailoverReason,
@@ -131,11 +132,16 @@ function isTransportHtmlErrorStatus(status: number | undefined): boolean {
   );
 }
 function classifyFailoverClassificationFromMessage(
-  raw: string,
+  message: string,
   provider?: string,
   errorType?: string,
   status?: number,
 ): FailoverClassification | null {
+  const upstream = readProxiedErrorMessage(message);
+  if (upstream && /\bcontent[ _-](?:policy|filter)(?:\b|_)/i.test(upstream)) {
+    return toReasonClassification("format");
+  }
+  const raw = upstream ?? message;
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }
@@ -312,7 +318,13 @@ export function classifyFailoverSignalCore(
   const shouldConsultProviderPlugin =
     hasProviderHookSignal &&
     (hasStructuredDescriptor || hasContextCandidate || !messageClassification);
+  const codeReason =
+    classifyFailoverReasonFromCode(signal.code) ??
+    classifyFailoverReasonFromCode(parseApiErrorInfo(signal.message)?.code);
   const context = {
+    hasClassifiedFailure: Boolean(
+      messageOrDetailClassification || errorTypeClassification || codeReason,
+    ),
     errorMessage: signal.message ?? "",
     provider: signal.provider,
     status: providerHookStatus,
@@ -370,9 +382,6 @@ export function classifyFailoverSignalCore(
   }
   // Message/detail semantics stay ahead of generic structured types so an
   // invalid-request wrapper cannot hide billing, context, or provider policy.
-  const codeReason =
-    classifyFailoverReasonFromCode(signal.code) ??
-    classifyFailoverReasonFromCode(parseApiErrorInfo(signal.message)?.code);
   // A validation code identifies the rejected operation; arbitrary parameter
   // text must not turn it into an unrelated failure through message matching.
   const effectiveMessageClassification = providerPluginReason

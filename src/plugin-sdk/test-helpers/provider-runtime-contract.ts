@@ -578,6 +578,62 @@ export function describeOpenRouterProviderRuntimeContract(
       ).toBe("format");
     });
 
+    it("does not retry a proxied context rejection as a timeout", async () => {
+      const { classifyFailoverSignal } = await import("../../agents/failover/classify.js");
+      const { shouldRetryFailoverSignal } = await import("../../agents/failover/retry-evidence.js");
+      const error = {
+        code: 400,
+        message:
+          "The input (275025 tokens) is longer than the model's context length (262144 tokens).",
+        object: "error",
+        param: null,
+        type: "BadRequestError",
+      };
+      const raw = `${JSON.stringify({ error }, null, "\t")}\n`;
+      const body = {
+        message: "Provider returned error",
+        code: 400,
+        metadata: { raw, provider_name: "Liquid", is_byok: false, provider_error_code: "400" },
+      };
+      const signal = {
+        provider: "openrouter",
+        status: 400,
+        code: "400",
+        message: `400: ${JSON.stringify(body)} ${raw.replace(/\s+/g, " ")}`.slice(0, 500),
+      };
+      const classification = classifyFailoverSignal(signal, {
+        providerPlugin: getProvider("openrouter"),
+      });
+      expect(classification).toEqual({ kind: "context_overflow" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    });
+
+    it.each([
+      ["Invalid API key", "auth"],
+      ["Rate limit exceeded", "rate_limit"],
+      ["Insufficient credits", "billing"],
+      ["Content policy violation", "format"],
+      ["Unknown upstream failure", "timeout"],
+    ])("preserves the cause in OpenRouter body details: %s", async (message, reason) => {
+      const { classifyFailoverSignal } = await import("../../agents/failover/classify.js");
+      const raw = JSON.stringify({ error: { message } });
+      const error = {
+        message: "Provider returned error",
+        metadata: { raw, debug: "context length exceeded" },
+      };
+      expect(
+        classifyFailoverSignal(
+          {
+            provider: "openrouter",
+            status: 400,
+            message: error.message,
+            details: [JSON.stringify({ error })],
+          },
+          { providerPlugin: getProvider("openrouter") },
+        ),
+      ).toEqual({ kind: "reason", reason });
+    });
+
     it("owns dynamic OpenRouter model defaults", () => {
       const provider = getProvider("openrouter");
       const model = resolveFromTemplate(provider, "x-ai/grok-4-1-fast", null);

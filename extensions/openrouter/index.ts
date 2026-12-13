@@ -470,7 +470,7 @@ export default defineSingleProviderPluginEntry({
       normalizeConfig: ({ providerConfig }) => normalizeRouterBaseUrl(providerConfig),
       normalizeResolvedModel: ({ model }) => normalizeOpenRouterResolvedModel(model),
       normalizeTransport: ({ api, baseUrl }) => normalizeRouterBaseUrl({ api, baseUrl }),
-      classifyFailoverReason: ({ provider, errorMessage, status }) => {
+      classifyFailoverReason: ({ provider, errorMessage, status, hasClassifiedFailure }) => {
         if (provider?.trim().toLowerCase() !== PROVIDER_ID) {
           return undefined;
         }
@@ -501,7 +501,9 @@ export default defineSingleProviderPluginEntry({
         ) {
           return "billing";
         }
-        return /provider returned error/i.test(errorMessage) ? "timeout" : undefined;
+        return !hasClassifiedFailure && /provider returned error/i.test(errorMessage)
+          ? "timeout"
+          : undefined;
       },
       buildReplayPolicy: ({ modelId }) => ({
         ...buildPassthroughGeminiSanitizingReplayPolicy(modelId),
