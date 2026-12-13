@@ -223,11 +223,12 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
               },
               model,
-              context,
+              requestContext,
               options,
               requestContext === context ? requestAnchor : undefined,
               fixedTokenPressure,
               assembledView,
+              context.messages,
             );
             assertRequestCurrent();
           }

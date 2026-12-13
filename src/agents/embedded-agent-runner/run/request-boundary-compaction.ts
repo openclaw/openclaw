@@ -144,6 +144,7 @@ export function createRequestBoundaryCompaction(params: {
   requestAnchor?: MeasuredRequestContext,
   fixedTokenPressure?: FixedRequestTokenPressure,
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
+  historyMessages?: Context["messages"],
 ) => Promise<void> {
   let failed = false;
   const engineBoundary =
@@ -157,6 +158,7 @@ export function createRequestBoundaryCompaction(params: {
     requestAnchor,
     fixedTokenPressure,
     assembledView,
+    historyMessages = context.messages,
   ) => {
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
       return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
@@ -254,7 +256,7 @@ export function createRequestBoundaryCompaction(params: {
           phase: "after",
           messageCountAfter: params.session.agent.state.messages.length,
           tokensAfter: compacted.tokensAfter,
-          compactedCount: context.messages.length,
+          compactedCount: historyMessages.length,
           tokensBefore: compacted.result.tokensBefore,
           firstKeptEntryId: compacted.result.firstKeptEntryId,
           summaryLength: compacted.result.summary.length,
@@ -262,9 +264,7 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
       if (params.runId && !idle) {
-        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
-          context.messages,
-        );
+        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(historyMessages);
       }
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
@@ -280,8 +280,8 @@ export function createRequestBoundaryCompaction(params: {
           assertActive,
           phase: "before",
           metrics: {
-            messageCountOriginal: context.messages.length,
-            messageCountBefore: context.messages.length,
+            messageCountOriginal: historyMessages.length,
+            messageCountBefore: historyMessages.length,
             tokenCountOriginal: outgoing.estimatedPromptTokens,
             tokenCountBefore: outgoing.estimatedPromptTokens,
           },
@@ -421,7 +421,7 @@ export function createRequestBoundaryCompaction(params: {
     }
     if (
       !failed &&
-      context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
+      historyMessages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
         "toolResult" &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
@@ -483,7 +483,7 @@ export function createRequestBoundaryCompaction(params: {
                 {
                   ...context,
                   messages: [
-                    ...context.messages,
+                    ...historyMessages,
                     {
                       role: "user",
                       content: [{ type: "text", text: instructions }],

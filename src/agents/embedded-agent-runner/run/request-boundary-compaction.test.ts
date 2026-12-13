@@ -49,6 +49,7 @@ import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import {
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
@@ -303,7 +304,7 @@ async function fixture(
     config?: OpenClawConfig;
     recorder?: UserTurnTranscriptRecorder;
     persistToolResultProjections?: () => Promise<void>;
-    replayCurrentTranscript?: true;
+    replayCurrentTranscript?: true | "with_tool_failure_instruction";
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -442,21 +443,37 @@ const completedCompactions = (events: AgentSessionEvent[]) =>
   events.filter((event) => event.type === "compaction_end" && event.outcome.status === "completed");
 
 describe("warm text compaction at the request boundary", () => {
-  it("sends a fitting request when the tool definitions alone reach the compaction threshold", async () => {
-    const history = SessionManager.inMemory();
-    await history.appendMessageAsync({ role: "user", content: "Look it up", timestamp: 1 });
-    await history.appendMessageAsync(
-      createAssistant(model, "Old detail. ".repeat(250), "stop", 6_100),
-    );
-    const f = await fixture({ history });
-    const description = "Read a record. ".repeat(1_400);
-    f.session.agent.state.tools[0]!.description = description;
+  it.each([
+    { recovery: false, maxTokens: 1_870, compact: false },
+    { recovery: true, maxTokens: 1_820, compact: false },
+    { recovery: true, maxTokens: 1_870, compact: true },
+  ])(
+    "reserves reply space when tools alone reach the threshold (recovery $recovery, reply $maxTokens)",
+    async ({ recovery, maxTokens, compact }) => {
+      const history = SessionManager.inMemory();
+      await history.appendMessageAsync({ role: "user", content: "Look it up", timestamp: 1 });
+      await history.appendMessageAsync(
+        createAssistant(model, "Old detail. ".repeat(250), "stop", 6_100),
+      );
+      const f = await fixture({
+        history,
+        model: { ...model, maxTokens },
+        replayCurrentTranscript: recovery ? "with_tool_failure_instruction" : true,
+      });
+      const description = "Read a record. ".repeat(1_400);
+      f.session.agent.state.tools[0]!.description = description;
+      replies = [compact ? "summary" : "done"];
 
-    await f.submit();
+      await f.submit();
 
-    expect(requests.map(isSummaryRequest)).toEqual([false]);
-    expect(requests[0]?.tools).toMatchObject([{ name: "lookup", description }]);
-  });
+      expect(requests.map(isSummaryRequest)).toEqual([compact]);
+      expect(requests[0]?.tools).toMatchObject([{ name: "lookup", description }]);
+      expect(JSON.stringify(requests[0]?.messages).includes(TOOL_FAILURE_INSTRUCTION)).toBe(
+        recovery && !compact,
+      );
+      expect(f.onCompacted).toHaveBeenCalledTimes(compact ? 1 : 0);
+    },
+  );
 
   it("continues a fitting request with nothing to compact and fails clearly over the window", async () => {
     const f = await fixture({ history: SessionManager.inMemory() });
