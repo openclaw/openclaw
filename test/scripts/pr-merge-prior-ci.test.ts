@@ -285,11 +285,22 @@ describePosix("explicit prior-CI admin landing", () => {
     },
   );
 
-  it("lands fork matrix cancellation while retaining independent UI failure attribution", () => {
+  function forkMatrixCandidate() {
     const f = mixedMatrixCandidate();
+    const fork = f.fork();
     const state = f.state();
     state.priorCi.omitPullRequests = true;
-    state.priorCi.sourceRepository = { id: 123456, full_name: "contributor/repo" };
+    state.retentionForkRepository.delete_branch_on_merge = false;
+    Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
+    f.save(state);
+    return { f, fork };
+  }
+
+  it("verifies and lands fork matrix cancellation without waiving an independent UI failure", () => {
+    const { f, fork } = forkMatrixCandidate();
+    const state = f.state();
+    delete state.retentionForkRepository.delete_branch_on_merge;
+    state.retentionProtected = true;
     f.save(state);
     const result = f.verifyPriorCi(f.path);
     expectResult(f, result);
@@ -300,13 +311,66 @@ describePosix("explicit prior-CI admin landing", () => {
       cancelledJobIds: [604],
       runAssociation: "exact-source-and-current-check",
     });
-    const landed = f.adminPriorCi(f.path);
-    expectResult(f, landed, undefined, 1);
-    expect(f.record().priorCiAdmin.cancellation).toMatchObject({
-      kind: "matrix-fail-fast",
-      workflowJob: "checks-node-core-test-nondist-shard",
-      workflowBlob: f.git(["rev-parse", `${f.base}:.github/workflows/ci.yml`]),
-      jobIds: [604],
+    expectResult(f, f.adminPriorCi(f.path), undefined, 1);
+    expect(f.record()).toMatchObject({
+      version: 1,
+      route: "admin",
+      phase: "complete",
+      head: f.head,
+      priorCiAdmin: {
+        failures: [{ jobId: 601 }, { jobId: 606 }],
+        cancellation: {
+          kind: "matrix-fail-fast",
+          workflowJob: "checks-node-core-test-nondist-shard",
+          workflowBlob: f.git(["rev-parse", `${f.base}:.github/workflows/ci.yml`]),
+          causedBy: [601],
+          jobIds: [604],
+        },
+        cancelledJobIds: [604],
+        runAssociation: "exact-source-and-current-check",
+      },
+    });
+    for (const remote of [fork, f.remote]) {
+      expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    }
+  });
+
+  it("does not dispatch prior-CI admin after fork deletion protection is revoked at intent", () => {
+    const { f, fork } = forkMatrixCandidate();
+    const state = f.state();
+    state.forkMetadataAtIntent = { delete_branch_on_merge: true };
+    f.save(state);
+    const result = f.adminPriorCi(f.path);
+    expect(f.state(), result.output).toMatchObject({
+      forkMetadataAtIntent: null,
+      retentionForkRepository: { delete_branch_on_merge: true },
+      mutations: 0,
+      posts: 0,
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(f.record()).toMatchObject({
+      version: 1,
+      phase: "intent",
+      route: "admin",
+      accepted: false,
+    });
+    for (const remote of [fork, f.remote]) {
+      expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    }
+  });
+
+  it("lands same-repository matrix cancellation with independent UI failure attribution", () => {
+    const f = mixedMatrixCandidate();
+    expectResult(f, f.adminPriorCi(f.path), undefined, 1);
+    expect(f.record().priorCiAdmin).toMatchObject({
+      failures: [{ jobId: 601 }, { jobId: 606 }],
+      cancellation: {
+        kind: "matrix-fail-fast",
+        workflowJob: "checks-node-core-test-nondist-shard",
+        workflowBlob: f.git(["rev-parse", `${f.base}:.github/workflows/ci.yml`]),
+        causedBy: [601],
+        jobIds: [604],
+      },
     });
   });
 

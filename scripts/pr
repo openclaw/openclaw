@@ -1737,8 +1737,11 @@ Usage:
   scripts/pr merge-verify <PR>
   scripts/pr merge-run <PR> [--retain-resources] [--auto-merge] [--body-file <path>] [--admin-evidence <path> --confirmed-operator-admin [--current-workflow]]
     OPENCLAW_PR_MERGE_METHOD=merge|rebase preserves the PR commit series.
-    Contributor forks require --retain-resources for new dispatch; same-repository heads default to cleanup.
-    Retention requires ordinary immediate squash and verified head-branch retention evidence.
+    For a fork PR, default routes verify the exact fork branch/SHA and require the fork to disable
+    auto-delete or enforce deletion protection. Only eligible local resources are cleaned up.
+    --retain-resources keeps the remote branch, native checkout, local PR refs, and workflow binding.
+    It requires ordinary immediate exact-head squash. Only this mode accepts a verified read-only
+    fork merge writer when the setting is omitted, and only with synchronous GraphQL dispatch.
     --auto-merge selects pinned immediate squash for CLEAN, auto for BEHIND/BLOCKED (MERGEABLE only).
     OPENCLAW_PR_GATES_REMOTE=github prepare-run defers required CI to this auto-merge handoff.
     OPENCLAW_PR_AUTO_MERGE=1 is equivalent.
@@ -1775,6 +1778,8 @@ Usage:
   scripts/pr merge-complete <PR> <OUTCOME_OID> --confirmed-operator-completion
     Finish a verified cleanup or retention receipt; never dispatches a merge or deletes resources.
     Cleanup never requires a contributor fork branch to be absent.
+    Once a merge using the read-only writer proof is confirmed, another authorized operator can verify
+    the retained fork branch/SHA and local resources and reconcile the existing marker without reposting.
     Posts a first completion comment only from merged; uncertain comment attempts are lookup-only.
 
   --dev-wrapper permits a mismatched local wrapper only for subcommands

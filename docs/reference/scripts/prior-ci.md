@@ -132,7 +132,10 @@ minutes and 32 rounds, reporting each round's elapsed time. A round must finish
 before that deadline. Persistent mergeability recalculation has a separate
 60-second settle window from the first UNKNOWN projection, with 2-second,
 4-second, then 8-second backoff. Exhausting
-either bound stops before retaining intent or dispatching a merge. In-flight
+either bound during admission stops before intent. A fork admin merge reserves
+one of the 32 rounds to recheck its fork proof and admin authority after intent.
+If that final check fails or expires, the unaccepted intent remains and no merge
+request is sent by that attempt. In-flight
 reads may finish after the deadline, but cannot admit a merge or start another
 round.
 

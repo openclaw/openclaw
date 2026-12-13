@@ -90,7 +90,7 @@ verify_prior_ci_admin() {
   local pr="$1" head="$2" expected_proof="${3:-$MERGE_PRIOR_CI_PROOF}" mode="${4:-verify-cached}" actor proof review_ci result
   [ "${MERGE_REPO_HOST:-}" = github.com ] || { echo "Prior-CI admin admission currently requires github.com." >&2; return 1; }
   actor=$(pr_gh_writer_login "$MERGE_REPO_HOST") || return 1
-  result=$(printf '%s' "${MERGE_PRIOR_CI_IMMUTABLE:-}" | node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" "$mode" "$MERGE_ADMIN_EVIDENCE" "$MERGE_REPO_NAME" "$pr" "$head" "$actor" "$PR_MAIN_SHA" "$MERGE_REPO") || return 1
+  result=$(printf '%s' "${MERGE_PRIOR_CI_IMMUTABLE:-}" | node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" "$mode" "$MERGE_ADMIN_EVIDENCE" "$MERGE_REPO_NAME" "$pr" "$head" "$actor" "${5:-$PR_MAIN_SHA}" "$MERGE_REPO") || return 1
   proof=$(printf '%s\n' "$result" | jq -ce .proof) || return 1
   review_ci=$(read_prepared_ci_failure) || return 1
   # Full proofs (and retained outcomes containing them) travel over stdin, not
@@ -112,6 +112,28 @@ verify_prior_ci_admin() {
   MERGE_PRIOR_CI_IMMUTABLE=$(printf '%s\n' "$result" | jq -ce .immutable) || return 1
   MERGE_PRIOR_CI_QUALIFIED_RESPONSE=$(printf '%s\n' "$result" | jq -c 'if .observation then {transport:"rest",payload:.observation} else null end') || return 1
 }
+
+requalify_fork_prior_ci_dispatch() (
+  local pr="$1" head="$2" expected current mode=verify-cached
+  export GIT_NO_LAZY_FETCH=1
+  [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ] && [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = false ] &&
+    [ -n "$MERGE_PRIOR_CI_PROOF" ] || return 1
+  case "$MERGE_TRANSPORT" in graphql) ;; rest) mode=qualify ;; *) return 1 ;; esac
+  expected=$(jq -ce --arg main "$MERGE_OBSERVED_MAIN" --arg head "$head" '
+    select(.pr.headRefOid == $head and ($main | test("^[0-9a-f]{40}$"))) | .main=$main
+  ' <<< "$MERGE_OBSERVATION") || return 1
+  verify_prior_ci_admin "$pr" "$head" "$MERGE_PRIOR_CI_PROOF" "$mode" "$MERGE_OBSERVED_MAIN" || return 1
+  if [ "$mode" = qualify ]; then
+    [ "$(jq -er .payload.mainBefore <<< "$MERGE_PRIOR_CI_QUALIFIED_RESPONSE")" = "$MERGE_OBSERVED_MAIN" ] || return 1
+    current=$(merge_outcome_normalize "$MERGE_PRIOR_CI_QUALIFIED_RESPONSE" "$pr") || return 1
+  else
+    merge_outcome_read_remote "$pr" true || return 1
+    current="$MERGE_REMOTE_OBSERVATION"
+  fi
+  [ "$current" = "$expected" ] || return 1
+  node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" unchanged \
+    "$MERGE_ADMIN_EVIDENCE" "$(jq -er .evidenceSha256 <<< "$MERGE_PRIOR_CI_PROOF")" >/dev/null || return 1
+)
 
 # Return 0 for relevant drift, 1 for unrelated drift, and 2 for failed evaluation.
 # The caller uses a conditional, so every fallible evidence operation is checked.
@@ -633,7 +655,7 @@ merge_run() {
   local provider_rejection="" stale_head_retirement="" async_failure="" qualified_pending_recovery=false
   local retired_auto_admin=false stale_admin_head=false qualified_immediate_recovery=false
   local MERGE_REQUIRED_CHECKS_PASSED=false
-  local retain_resources="${13:-false}" retention_resources=""
+  local retain_resources="${13:-false}" retention_resources="" retention_reader=retention default_fork_proof=""
   local MERGE_REFUSAL_DIRECTORY=""
   local MERGE_ADMIN_EVIDENCE="${9:-}" confirmed_admin="${10:-false}" MERGE_PRIOR_CI_PROOF=""
   local MERGE_USE_PRIOR_CI_ADMIN=false
@@ -1120,9 +1142,15 @@ merge_run() {
     recovery_actor=$(pr_gh_writer_login "$MERGE_REPO_HOST") || return 1
     [ -n "$recovery_actor" ] || { merge_outcome_stop "cannot identify the operator recovery actor"; return 1; }
   fi
-  if [ "$retain_resources" != true ] && ! merge_outcome_same_repository_ref "$pr" "$PREP_HEAD_SHA" >/dev/null; then
-    merge_outcome_stop "cannot verify the acquired same-repository PR head; fork branches require explicit --retain-resources for a new immediate squash intent. No merge request sent by this attempt."
-    return 1
+  if [ "$retain_resources" != true ]; then
+    case "$(jq -c .isCrossRepository <<< "$MERGE_ENTRY_OBSERVATION")" in
+      false)
+        merge_outcome_same_repository_ref "$pr" "$PREP_HEAD_SHA" >/dev/null || {
+          merge_outcome_stop "cannot verify the acquired same-repository PR head"; return 1;
+        } ;;
+      true) default_fork_proof=$(merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA") || return 1 ;;
+      *) merge_outcome_stop "cannot verify ownership of the acquired PR head"; return 1 ;;
+    esac
   fi
   # Ordinary squash has one final authority observation before intent.
   # Special routes retain their separate admission and admin authority windows.
@@ -1188,6 +1216,9 @@ merge_run() {
       authority_round=$((authority_round + 1))
       round_start=$(pr_merge_now)
       authority_result=0
+      if [ -n "$default_fork_proof" ]; then
+        merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA" "$default_fork_proof" >/dev/null || return 1
+      fi
       if [ "$MERGE_USE_CRABBOX_ADMIN_BYPASS" = true ]; then
         # Materialization invalidates live authority. Every round ends with the
         # full verifier; only a matching exact-main snapshot can authorize intent.
@@ -1322,10 +1353,16 @@ merge_run() {
   local intent attempt
   if [ "$retain_resources" = true ]; then
     [ "$route" = immediate ] || { merge_outcome_stop "retention requires ordinary immediate routing; admin, auto-merge and queues are unsupported"; return 1; }
+    [ "$MERGE_TRANSPORT" != graphql ] || retention_reader=retention-sync
     if [ -n "$retention_resources" ]; then
-      merge_retention_verify "$pr" "$retention_resources" "$PREP_HEAD_SHA" || return 1
+      merge_retention_verify "$pr" "$retention_resources" "$PREP_HEAD_SHA" "$retention_reader" || return 1
     else
-      retention_resources=$(merge_retention_resources "$pr" "$PREP_HEAD_SHA") || return 1
+      retention_resources=$(merge_retention_resources "$pr" "$PREP_HEAD_SHA" "$retention_reader") || return 1
+    fi
+    if [ "$MERGE_TRANSPORT" != graphql ] &&
+      jq -e '.remote.protection.kind == "fork-writer-no-push"' <<< "$retention_resources" >/dev/null; then
+      merge_outcome_stop "writer-specific fork retention requires a synchronous exact-head GraphQL merge by the verified writer; no intent recorded"
+      return 1
     fi
   fi
   attempt=$(node -e 'process.stdout.write(require("node:crypto").randomUUID())') || return 1
@@ -1406,6 +1443,13 @@ merge_run() {
     merge_outcome_stop "admin authority deadline expired before intent/dispatch"
     return 1
   fi
+  if [ "$route" = admin ] && [ -n "$default_fork_proof" ] && [ "$authority_round" -ge 32 ]; then
+    merge_outcome_stop "no remaining authority round for fork admin dispatch; stopped before intent"
+    return 1
+  fi
+  if [ -n "$default_fork_proof" ] && [ "$route" != admin ]; then
+    merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA" "$default_fork_proof" >/dev/null || return 1
+  fi
   mark_pr_operation_side_effects_started
   MERGE_ADMISSION_ACTIVE=false
   if [ -n "$legacy_directory" ]; then
@@ -1415,7 +1459,21 @@ merge_run() {
   fi
   local merge_output=".local/merge-output.$attempt.log"
   if [ "$retain_resources" = true ]; then
-    merge_retention_verify "$pr" "$retention_resources" "$PREP_HEAD_SHA" || return 1
+    merge_retention_verify "$pr" "$retention_resources" "$PREP_HEAD_SHA" "$retention_reader" || return 1
+  elif [ -n "$default_fork_proof" ]; then
+    if [ "$route" = admin ] && [ "$(pr_merge_now)" -ge "$authority_deadline" ]; then
+      merge_outcome_stop "admin authority deadline expired after intent; no merge dispatched"
+      return 1
+    fi
+    merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA" "$default_fork_proof" >/dev/null || return 1
+    if [ "$route" = admin ]; then
+      [ "$(pr_merge_now)" -lt "$authority_deadline" ] &&
+        requalify_fork_prior_ci_dispatch "$pr" "$PREP_HEAD_SHA" &&
+        [ "$(pr_merge_now)" -lt "$authority_deadline" ] || {
+          merge_outcome_stop "fork admin authority no longer matches its admitted snapshot or deadline; intent retained without dispatch"
+          return 1
+        }
+    fi
   fi
   # Both success and failure are reconciled. A killed process leaves intent for
   # the next invocation; an OPEN read can never authorize another dispatch. Each
@@ -1480,7 +1538,14 @@ merge_run() {
   # protects advanced/different-head recreations, but cannot detect same-SHA recreation.
   local cleanup_head cleanup_ref cleanup_complete=true
   cleanup_head=$(merge_outcome_receipt_head) || return 1
-  if ! cleanup_ref=$(merge_outcome_same_repository_ref "$pr" "$cleanup_head"); then
+  if [ -n "$default_fork_proof" ]; then
+    if merge_outcome_default_fork_proof "$pr" "$cleanup_head" "$default_fork_proof" retained-fork >/dev/null; then
+      echo "Contributor fork branch retained; no remote deletion attempted."
+    else
+      cleanup_complete=false
+      echo "Warning: remote cleanup pending; unable to verify the original contributor fork branch at the merged head. No remote deletion attempted."
+    fi
+  elif ! cleanup_ref=$(merge_outcome_same_repository_ref "$pr" "$cleanup_head"); then
     cleanup_complete=false
     echo "Warning: remote cleanup pending; unable to verify the acquired same-repository PR head. No remote deletion attempted."
   else

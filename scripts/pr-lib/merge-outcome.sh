@@ -1606,6 +1606,20 @@ merge_outcome_matches_acquired_head() {
   ' <<< "$1" >/dev/null
 }
 
+merge_outcome_default_fork_proof() {
+  local pr="$1" head="$2" expected="${3:-null}" mode="${4:-retention}" remote
+  remote=$(merge_rest "$mode" "$pr" "$head") &&
+    merge_outcome_matches_acquired_head "$remote" &&
+    jq -ce --argjson expected "$expected" --arg mode "$mode" '
+      if $mode == "retained-fork" then select(. == ($expected | del(.protection)))
+      else select((.protection.kind | IN("auto-delete-disabled","classic","ruleset")) and
+        ($expected == null or . == $expected)) end
+    ' <<< "$remote" || {
+      merge_outcome_stop "cannot verify the original contributor fork and its pinned retention proof; writer-specific proof is only eligible for explicit --retain-resources on immediate squash" >&2
+      return 1
+    }
+}
+
 merge_retention_resources() {
   local pr="$1" head="$2" root path binding refs='{}' branch oid status native_head native_tree native_identity remote
   root=$(repo_root) || return 1
@@ -1626,7 +1640,7 @@ merge_retention_resources() {
     [ "$status" -ne 0 ] || oid=$(pr_git rev-parse --verify "refs/heads/$branch") || return 1
     refs=$(printf '%s\n' "$refs" | jq -c --arg branch "$branch" --arg oid "$oid" '.[$branch] = (if $oid == "" then null else $oid end)') || return 1
   done
-  remote=$(merge_rest retention "$pr" "$head") || return 1
+  remote=$(merge_rest "${3:-retention}" "$pr" "$head") || return 1
   merge_outcome_matches_acquired_head "$remote" || { merge_outcome_stop "retention no longer matches the acquired PR head repository or ref"; return 1; }
   jq -cn --argjson remote "$remote" --argjson refs "$refs" --arg head "$native_head" --arg tree "$native_tree" \
     --arg identity "$native_identity" --arg binding "$binding" --arg ref "refs/openclaw/pr-workflow-bindings/$pr" \
@@ -1635,18 +1649,22 @@ merge_retention_resources() {
 
 merge_retention_verify() {
   local pr="$1" expected="$2" head="$3" actual
-  actual=$(merge_retention_resources "$pr" "$head") || return 1
+  actual=$(merge_retention_resources "$pr" "$head" "${4:-retention}") || return 1
   printf '%s\n%s\n' "$expected" "$actual" | jq -es '.[0] == .[1]' >/dev/null || {
     merge_outcome_stop "retained resources or deletion policy changed; no reset or recreation"; return 1;
   }
 }
 
 merge_retention_complete() {
-  local pr="$1" phase expected head body MERGE_COMPLETION_COMMENT_URL
+  local pr="$1" phase expected head body mode=retention MERGE_COMPLETION_COMMENT_URL
   phase=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .phase) || return 1
-  expected=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c .retention) || return 1
+  expected=$(jq -ce 'select(.phase | IN("merged","commenting","commented","retained")) | .retention' <<< "$MERGE_OUTCOME_RECORD") || return 1
+  if jq -e '.remote.protection.kind == "fork-writer-no-push"' <<< "$expected" >/dev/null; then
+    mode=retained-fork
+    expected=$(jq -c 'del(.remote.protection)' <<< "$expected") || return 1
+  fi
   head=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .head) || return 1
-  merge_retention_verify "$pr" "$expected" "$head" || return 1
+  merge_retention_verify "$pr" "$expected" "$head" "$mode" || return 1
   if [ "$phase" = retained ]; then
     echo "Merge confirmed; resources retained for PR #$pr. No cleanup or binding retirement."
     return 0
@@ -1660,7 +1678,7 @@ merge_retention_complete() {
   else
     merge_outcome_stop "retention completion comment missing or uncertain; no second POST"; return 1
   fi
-  merge_retention_verify "$pr" "$expected" "$head" || return 1
+  merge_retention_verify "$pr" "$expected" "$head" "$mode" || return 1
   merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c '.phase="retained"')" || return 1
   echo "Merge confirmed; resources retained for PR #$pr. Cleanup was not performed."
 }

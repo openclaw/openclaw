@@ -355,6 +355,7 @@ export function createMergeOutcomeFixtureHarness() {
         fork: true,
       } as Record<string, unknown>,
       grantForkPushAtIntent: false,
+      forkMetadataAtIntent: null as Record<string, unknown> | null,
       retentionForkPooledPermissions: { push: true, admin: true, maintain: true },
       retentionAutoDelete: false as boolean | undefined,
       retentionProtected: false,
@@ -706,13 +707,13 @@ else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic","re
   const remote=args.includes("repos/fork/repo/branches/topic")?process.env.FIXTURE_FORK_REMOTE:process.env.FIXTURE_REMOTE;
   out({name:"topic",commit:{sha:git(["--git-dir="+remote,"rev-parse","topic"])},protected:s.retentionProtected});
 }
-else if(args[0]==="api"&&args.includes("repos/fixture/repo/rules/branches/topic?per_page=100")) out([s.retentionRuleset?[{type:"deletion",ruleset_source_type:"Repository",ruleset_source:"fixture/repo",ruleset_id:42}]:[]]);
+else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/rules/branches/topic?per_page=100","repos/fork/repo/rules/branches/topic?per_page=100"].includes(arg))) out([s.retentionRuleset?[{type:"deletion",ruleset_source_type:"Repository",ruleset_source:"fixture/repo",ruleset_id:42}]:[]]);
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/rulesets/42")&&s.retentionRuleset) {
   out({id:42,source:"fixture/repo",source_type:"Repository",target:"branch",enforcement:"active",
     current_user_can_bypass:s.retentionUnknownBypass?undefined:s.retentionBypass?"always":"never",
     bypass_actors:s.retentionBypass?[{actor_type:"RepositoryRole",actor_id:5}]:[],rules:[{type:"deletion"}]});
 }
-else if(args[0]==="api"&&args.includes("repos/fixture/repo/branches/topic/protection")) {
+else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic/protection","repos/fork/repo/branches/topic/protection"].includes(arg))) {
   out({allow_deletions:{enabled:false},enforce_admins:{enabled:!s.retentionBypass}});
 }
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/branches/main/protection")) {
@@ -1037,12 +1038,15 @@ pr_git() {
   fi
   if [ "$1" = update-ref ] && [ "\${3-}" = refs/openclaw/pr-merge-outcomes/123 ]; then
     local crash
-    crash=$(command jq -r .crash "$FIXTURE_STATE")
+    crash=$(command jq -r 'if .forkMetadataAtIntent != null then "change-fork-at-intent" else .crash end' "$FIXTURE_STATE")
     if [ "$crash" = receipt ] && command git show-ref --verify --quiet "$3"; then return 1; fi
     if [ "$crash" = successor ]; then
       command git update-ref "$3" "$(printf 'successor\\n' | command git hash-object -w --stdin)"
     fi
     command git "$@" || return
+    if [ "$crash" = change-fork-at-intent ]; then
+      command node -e 'const fs=require("node:fs");const file=process.env.FIXTURE_STATE;const s=JSON.parse(fs.readFileSync(file,"utf8"));Object.assign(s.retentionSourceRepository,s.forkMetadataAtIntent);Object.assign(s.retentionForkRepository,s.forkMetadataAtIntent);s.forkMetadataAtIntent=null;fs.writeFileSync(file,JSON.stringify(s));'
+    fi
     if [ "$crash" = capture ]; then
       local attempt
       attempt=$(command git show "$4:outcome.json" | command jq -r .attempt)

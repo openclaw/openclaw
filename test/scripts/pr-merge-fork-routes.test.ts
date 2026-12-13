@@ -1,0 +1,217 @@
+import { existsSync } from "node:fs";
+import { expect, it } from "vitest";
+import { configureMerge, expectExit } from "./pr-merge-assertions.test-support.js";
+import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-support.js";
+
+const { describePosix, fixture, outcomeRef } = createMergeOutcomeFixtureHarness();
+const sourceRef = "refs/heads/topic";
+
+function forkFixture(metadata: Record<string, unknown>) {
+  const f = fixture();
+  const fork = f.fork();
+  configureMerge(f, {
+    retentionForkRepository: { ...f.state().retentionForkRepository, ...metadata },
+  });
+  f.traceGit();
+  const assertNoDeletion = (forkHead = f.head) => {
+    expect(f.git(["--git-dir=" + fork, "rev-parse", sourceRef])).toBe(forkHead);
+    expect(f.git(["--git-dir=" + f.remote, "rev-parse", sourceRef])).toBe(f.head);
+    const commands = f.trace().filter(({ event, argv }) => event === "start" && argv);
+    expect(commands.length).toBeGreaterThan(0);
+    expect(
+      commands.filter(
+        ({ argv }) =>
+          argv?.includes("push") &&
+          argv.some((arg) => arg === "--delete" || arg === "-d" || /^:[^:]/u.test(arg)),
+      ),
+    ).toEqual([]);
+    expect(
+      f.state().calls.filter((args) => args.includes("--delete-branch") || args.includes("DELETE")),
+    ).toEqual([]);
+  };
+  return { f, fork, assertNoDeletion };
+}
+
+describePosix("default fork landing", () => {
+  it.each(["auto", "queue"])(
+    "admits a head-pinned %s request without claiming completion",
+    (route) => {
+      const { f, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
+      const auto = route === "auto";
+      configureMerge(f, {
+        mode: "pending",
+        pr: { isMergeQueueEnabled: !auto, mergeStateStatus: auto ? "BEHIND" : "BLOCKED" },
+      });
+      expect(expectExit(f.run(auto)).output).toContain("AUTO/QUEUE PENDING");
+      expect(f.record()).toMatchObject({ version: 1, route, head: f.head, landed: null });
+      const calls = f.state().calls.filter((args) => args[1] === "pr" && args[2] === "merge");
+      expect(calls).toHaveLength(1);
+      const request = calls[0]!;
+      expect(request[request.indexOf("--match-head-commit") + 1]).toBe(f.head);
+      expect(request.includes("--auto")).toBe(auto);
+      expect(f.state()).toMatchObject({ mutations: 1, posts: 0 });
+      expect(existsSync(f.worktree)).toBe(true);
+      assertNoDeletion();
+    },
+  );
+
+  it("completes a merge commit protected from deletion on the fork and retires only local resources", () => {
+    const { f, assertNoDeletion } = forkFixture({ delete_branch_on_merge: true });
+    f.bindWorkflow();
+    configureMerge(f, { retentionProtected: true });
+    expectExit(f.run(false, f.repo, "merge"));
+    const landed = f.git(["--git-dir=" + f.remote, "rev-parse", "refs/heads/main"]);
+    expect(f.git(["show", "-s", "--format=%P", landed])).toBe(`${f.base} ${f.head}`);
+    expect(f.record()).toMatchObject({
+      version: 1,
+      route: "immediate",
+      method: "merge",
+      phase: "complete",
+      head: f.head,
+      landed,
+    });
+    const state = f.state();
+    expect(state).toMatchObject({ mutations: 1, posts: 1 });
+    expect(
+      state.calls.some((call) => call.includes("repos/fork/repo/branches/topic/protection")),
+    ).toBe(true);
+    expect(existsSync(f.worktree)).toBe(false);
+    expect(
+      f.git([
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/heads/pr-123",
+        "refs/heads/pr-123-prep",
+        "refs/openclaw/pr-workflow-bindings/123",
+      ]),
+    ).toBe("");
+    assertNoDeletion();
+  });
+
+  it("refuses a stale fork branch SHA even when the same-name base branch matches", () => {
+    const { f, fork, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
+    f.git(["--git-dir=" + fork, "update-ref", sourceRef, f.base, f.head]);
+    expect(expectExit(f.run(), 1).output).toContain("repository or branch changed");
+    expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+    assertNoDeletion(f.base);
+  });
+
+  it.each([
+    { fault: "repository binding", change: { id: 333, node_id: "R_replacedFork" } },
+    { fault: "deletion policy", change: { delete_branch_on_merge: true } },
+  ])("stops before dispatch when the admitted $fault changes at intent", ({ change }) => {
+    const { f, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
+    configureMerge(f, { forkMetadataAtIntent: change, retentionProtected: true });
+    expectExit(f.run(), 1);
+    expect(f.record()).toMatchObject({
+      version: 1,
+      phase: "intent",
+      accepted: false,
+      head: f.head,
+    });
+    expect(f.state()).toMatchObject({
+      forkMetadataAtIntent: null,
+      retentionForkRepository: change,
+      mutations: 0,
+      posts: 0,
+    });
+    assertNoDeletion();
+  });
+
+  it.each(["immediate", "auto", "retained REST async"])(
+    "does not use writer-only no-push evidence for %s",
+    (route) => {
+      const { f, assertNoDeletion } = forkFixture({
+        permissions: { admin: false, maintain: false, push: false },
+      });
+      if (route === "auto") {
+        configureMerge(f, { pr: { mergeStateStatus: "BEHIND" } });
+      }
+      if (route === "retained REST async") {
+        f.bindWorkflow();
+        configureMerge(f, { restPolicy: "supported", asyncMergeStatus: "pending" });
+      }
+      const result = expectExit(
+        route === "retained REST async" ? f.retain() : f.run(route === "auto"),
+        1,
+      );
+      expect(result.output).toContain(
+        route === "retained REST async" ? "synchronous" : "writer-specific",
+      );
+      expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+      expect(f.state()).toMatchObject({ mutations: 0, posts: 0, asyncPolls: 0 });
+      expect(existsSync(f.worktree)).toBe(true);
+      assertNoDeletion();
+    },
+  );
+});
+
+describePosix("fork deletion protection with an omitted setting", () => {
+  it.each(["auto", "queue"])("admits the protected fork on the default %s route", (route) => {
+    const { f, assertNoDeletion } = forkFixture({
+      permissions: { admin: false, maintain: false, push: route !== "queue" },
+    });
+    configureMerge(f, {
+      retentionProtected: true,
+      mode: "pending",
+      pr: {
+        isMergeQueueEnabled: route === "queue",
+        mergeStateStatus: route === "queue" ? "BLOCKED" : "BEHIND",
+      },
+    });
+    expectExit(f.run(route === "auto"));
+    expect(f.record()).toMatchObject({ version: 1, route, head: f.head });
+    const state = f.state();
+    expect(state.mutations).toBe(1);
+    expect(
+      state.calls.some((call) => call.includes("repos/fork/repo/branches/topic/protection")),
+    ).toBe(true);
+    assertNoDeletion();
+  });
+
+  it("rejects bypassable protection and rules from a different repository", () => {
+    const { f } = forkFixture({ permissions: { admin: false, maintain: false, push: true } });
+    const args = ["retention", JSON.stringify(f.state().repo), "123", f.head];
+    configureMerge(f, { retentionProtected: true, retentionBypass: true });
+    expect(expectExit(f.rest(args), 65).output).toContain("enforced no-deletion branch protection");
+    configureMerge(f, { retentionBypass: false, retentionRuleset: true });
+    expect(expectExit(f.rest(args), 65).output).toContain("deletion ruleset authority unsupported");
+  });
+
+  it("uses a read-only writer only for explicit synchronous retention on a branch without enforced deletion protection", () => {
+    const { f, assertNoDeletion } = forkFixture({
+      permissions: { admin: false, maintain: false, push: false },
+    });
+    f.bindWorkflow();
+    configureMerge(f, { retentionProtected: true, retentionBypass: true });
+    expectExit(f.run(), 1);
+    expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+    expectExit(f.retain());
+    expect(f.record()).toMatchObject({
+      version: 2,
+      phase: "retained",
+      retention: {
+        remote: { protection: { kind: "fork-writer-no-push", writer: f.state().operator } },
+      },
+    });
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+    assertNoDeletion();
+  });
+
+  it("keeps the unprotected fork's no-push proof independent of permissioned rule reads", () => {
+    const { f } = forkFixture({ permissions: { admin: false, maintain: false, push: false } });
+    const result = expectExit(f.rest(["retention", JSON.stringify(f.state().repo), "123", f.head]));
+    expect(JSON.parse(result.stdout).protection).toEqual({
+      kind: "fork-writer-no-push",
+      writer: f.state().operator,
+    });
+    expect(
+      f
+        .state()
+        .calls.flat()
+        .filter((arg) => arg.includes("/rules/branches/") || arg.endsWith("/protection")),
+    ).toEqual([]);
+  });
+});

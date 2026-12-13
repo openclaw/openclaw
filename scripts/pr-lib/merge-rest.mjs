@@ -163,7 +163,7 @@ function readHeadOwnership(repo, pr, head) {
   };
 }
 
-function readRetentionEvidence(repo, pr, head) {
+function readRetentionEvidence(repo, pr, head, mode) {
   const { remote, ownership, headRepo, branchName, metadata } = readHeadOwnership(repo, pr, head);
   const branchPath = `/branches/${encodeURIComponent(branchName)}`;
   const branch = read(headRepo, branchPath);
@@ -171,11 +171,23 @@ function readRetentionEvidence(repo, pr, head) {
     branch.name === branchName && branch.commit?.sha === head,
     "retention repository or branch changed",
   );
+  if (mode === "retained-fork") {
+    requireEvidence(ownership === "fork", "retained contributor fork identity changed");
+    return remote;
+  }
+  const omittedForkSetting =
+    ownership === "fork" && !Object.hasOwn(metadata, "delete_branch_on_merge");
   let protection = { kind: "auto-delete-disabled" };
-  if (ownership === "fork" && !Object.hasOwn(metadata, "delete_branch_on_merge")) {
-    const permissions = metadata.permissions;
+  const permissions = metadata.permissions;
+  const writerCannotPush =
+    permissions?.push === false && permissions.admin === false && permissions.maintain === false;
+  if (
+    omittedForkSetting &&
+    (branch.protected === false ||
+      (mode === "retention-sync" && branch.protected === true && writerCannotPush))
+  ) {
     requireEvidence(
-      permissions?.push === false && permissions.admin === false && permissions.maintain === false,
+      writerCannotPush,
       "cannot verify the merge writer has no write access to the fork",
     );
     const writer = writerLogin(repo.host);
@@ -186,7 +198,7 @@ function readRetentionEvidence(repo, pr, head) {
     protection = { kind: "fork-writer-no-push", writer };
   } else if (metadata.delete_branch_on_merge !== false) {
     requireEvidence(
-      metadata.delete_branch_on_merge === true,
+      metadata.delete_branch_on_merge === true || omittedForkSetting,
       "retention auto-deletion policy unavailable",
     );
     requireEvidence(
@@ -1026,7 +1038,7 @@ async function main([
   expectedObservation,
   ...extra
 ]) {
-  if (mode === "retention" || mode === "head-ownership") {
+  if (["retention", "retention-sync", "retained-fork", "head-ownership"].includes(mode)) {
     requireEvidence(
       /^[1-9][0-9]*$/.test(prValue ?? "") &&
         OID.test(head ?? "") &&
@@ -1041,7 +1053,8 @@ async function main([
       const { remote, ownership } = readHeadOwnership(repo, pr, head);
       process.stdout.write(`${JSON.stringify({ ...remote, ownership })}\n`);
     } else {
-      process.stdout.write(`${JSON.stringify(readRetentionEvidence(repo, pr, head))}\n`);
+      const evidence = readRetentionEvidence(repo, pr, head, mode);
+      process.stdout.write(`${JSON.stringify(evidence)}\n`);
     }
     return;
   }
