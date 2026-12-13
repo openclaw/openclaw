@@ -476,6 +476,29 @@ describe("usage archive identity", () => {
     expect(readRollups("main")).toEqual(rollups);
     expect(readForkRecountCompleteInDatabase(database.db)).toBe(true);
     expect(readCold(database.db, scope.sessionId)).toBeDefined();
+    // A continuation carrying a fork that was cold-stored after it was listed leaves it
+    // unread: with its archive away, a recount would fail, and the recount still completes.
+    executeSqliteQuerySync(
+      database.db,
+      kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),
+    );
+    const coldArchive = resolveSessionColdArchivePath(
+      database.path,
+      expectDefined(readCold(database.db, scope.sessionId), "cold fork archive").archive_name,
+    );
+    await fs.rename(coldArchive, `${coldArchive}.away`);
+    try {
+      await refreshCostUsageCacheForAgent({
+        ...main,
+        sessionFiles: [before.filePath],
+        forkRecount: [before.filePath],
+        waitForRefresh: true,
+      });
+    } finally {
+      await fs.rename(`${coldArchive}.away`, coldArchive);
+    }
+    expect(readRollups("main")).toEqual(rollups);
+    expect(readForkRecountCompleteInDatabase(database.db)).toBe(true);
     const missingScope = scopeFor("missing-usage", scope.storePath);
     await seed(missingScope, 19, false);
     await ageTranscript(missingScope);

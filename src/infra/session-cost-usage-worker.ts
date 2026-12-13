@@ -510,9 +510,12 @@ export async function executeUsageCostWorker(
     );
   const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
   // A carried fork archived or cold-stored since it was listed keeps its usage; only this
-  // batch's forks are read again.
+  // batch's forks are read again. Continuations name their batch in `sessionFiles`.
   if (forkRecount && operation.forkRecount) {
-    const carried = selectedSources.flatMap(([key]) => {
+    const batch = operation.sessionFiles
+      ? requestedFiles.map((file) => file.filePath)
+      : selectedSources.map(([key]) => key);
+    const carried = batch.flatMap((key) => {
       const marker = forkRecount.has(key) ? parseSqliteSessionFileMarker(key) : undefined;
       return marker ? [{ key, marker }] : [];
     });
