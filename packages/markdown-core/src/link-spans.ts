@@ -50,13 +50,12 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
   start: number;
   end: number;
   destination: string;
-  sandbox: boolean;
 }> {
   if (!/file:|sandbox:\//i.test(markdown)) {
     return [];
   }
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
-  const links: Array<{ start: number; end: number; destination: string; sandbox: boolean }> = [];
+  const links: Array<{ start: number; end: number; destination: string }> = [];
   const pending = [tree];
   while (pending.length > 0) {
     const span = pending.pop();
@@ -74,50 +73,11 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
       const start = span.position?.start?.offset;
       const end = span.position?.end?.offset;
       if (start !== undefined && end !== undefined) {
-        links.push({ start, end, destination, sandbox: SANDBOX_PATH_LINK.test(node.url ?? "") });
+        links.push({ start, end, destination });
       }
     } else {
       pending.push(...(node.children ?? []));
     }
   }
   return links.toSorted((left, right) => left.start - right.start);
-}
-
-/** Replaces local file links with their visible label for surfaces that cannot open host files. */
-export function replaceMarkdownFileLinksWithLabels(markdown: string): string {
-  if (!/file:/i.test(markdown)) {
-    return markdown;
-  }
-  const tree: PositionedMarkdownNode = fromMarkdown(markdown);
-  const replacements: Array<{ start: number; end: number; label: string }> = [];
-  const pending = [tree];
-  while (pending.length > 0) {
-    const node = pending.pop();
-    if (!node) {
-      continue;
-    }
-    if (node.type === "link" && node.url && /^file:/i.test(node.url)) {
-      const start = node.position?.start?.offset;
-      const end = node.position?.end?.offset;
-      const labelStart = node.children?.[0]?.position?.start?.offset;
-      const labelEnd = node.children?.at(-1)?.position?.end?.offset;
-      if (start !== undefined && end !== undefined) {
-        replacements.push({
-          start,
-          end,
-          label:
-            labelStart === undefined || labelEnd === undefined
-              ? ""
-              : markdown.slice(labelStart, labelEnd),
-        });
-      }
-      continue;
-    }
-    pending.push(...(node.children ?? []));
-  }
-  let text = markdown;
-  for (const { start, end, label } of replacements.toSorted((a, b) => b.start - a.start)) {
-    text = text.slice(0, start) + label + text.slice(end);
-  }
-  return text;
 }

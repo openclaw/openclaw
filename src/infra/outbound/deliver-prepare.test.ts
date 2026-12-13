@@ -70,30 +70,6 @@ describe("outbound preparation metadata", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("shows a workspace page link as its label instead of a failed attachment or host path", async () => {
-    const send = vi.fn();
-    const plugin = createOutboundTestPlugin({
-      id: "file-link-test",
-      outbound: { deliveryMode: "direct", sendText: send, sendMedia: send },
-    });
-    const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
-    const url = "file:///Users/me/workspace/hello.html";
-    const batch = await withPluginRuntimeRegistryScope(registry, () =>
-      prepareOutboundPayloadBatch(
-        {
-          cfg: {},
-          channel: plugin.id,
-          to: "test-recipient",
-          payloads: [{ text: `Created [\`hello.html\`](${url}) — [Open](${url}).` }],
-        },
-        { hookRunner: createHookRunner(registry) },
-      ),
-    );
-    const entry = batch.entries[0];
-    assert(entry?.status === "accepted", "Expected one accepted payload");
-    expect(entry.payload).toEqual({ text: "Created `hello.html` — Open." });
-  });
-
   it("suppresses whitespace-only payloads without mutating the source", () => {
     const input = setReplyPayloadMetadata({ text: " \n " }, metadata);
     expect(normalizeEmptyPayloadForDelivery(input)).toBeNull();

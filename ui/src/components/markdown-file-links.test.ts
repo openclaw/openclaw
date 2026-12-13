@@ -51,6 +51,9 @@ it.each([
   ["[Open](file:///Users/me/ws/hello.html)", "/Users/me/ws/hello.html", "Open"],
   ["[`hello.html`](file://localhost/srv/ws/hello.html)", "/srv/ws/hello.html", "hello.html"],
   ["[Doc](file:///C:/ws/my%20doc.html)", "C:/ws/my doc.html", "Doc"],
+  ["[Summary](file:///ws/report.html#summary)", "/ws/report.html", "Summary"],
+  ["[Open](file:/ws/report.html)", "/ws/report.html", "Open"],
+  ["[Notes](file:///ws/a%23b.html)", "/ws/a#b.html", "Notes"],
 ])("opens the local file named by a file URL: %s", (source, path, label) => {
   const link = workspaceLink(render(source), path);
   expect(link?.textContent).toBe(label);

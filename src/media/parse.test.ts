@@ -944,9 +944,10 @@ describe("explicit Markdown file attachments", () => {
     });
   });
 
-  it("keeps a linked HTML page as a link because reply media cannot attach it", () => {
-    const text = "Created [`hello.html`](file:///ws/hello.html) — [Open](file:///ws/Page.HTM).";
-    expect(splitMediaFromOutput(text)).toEqual({ text, segments: [{ type: "text", text }] });
+  it("lifts a linked HTML page so the attachment policy decides", () => {
+    expect(
+      splitMediaFromOutput("See [report](file:///tmp/openclaw/report.html#summary).").mediaUrls,
+    ).toEqual(["file:///tmp/openclaw/report.html#summary"]);
   });
 
   it("lifts a sandbox path link like the matching file link", () => {
@@ -977,7 +978,7 @@ describe("explicit Markdown file attachments", () => {
     const parsed = splitMediaFromOutput(`See **[Download ZIP](${url})** for the **full report**.`);
     expect(parsed.segments).toEqual([
       { type: "text", text: "See" },
-      { type: "media", url },
+      { type: "media", url, fileLink: `**[Download ZIP](${url})**` },
       { type: "text", text: "for the **full report**." },
     ]);
   });

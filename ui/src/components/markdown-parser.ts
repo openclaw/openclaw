@@ -302,13 +302,15 @@ export function createMarkdownParser(): MarkdownItParser {
           ) {
             let decodedHref = href;
             try {
-              decodedHref = decodeURIComponent(href);
+              const url = /^file:/i.test(href) ? new URL(href) : undefined;
+              decodedHref = decodeURIComponent(
+                url && /^(localhost)?$/i.test(url.hostname)
+                  ? url.pathname.replace(/^\/(?=[A-Za-z]:\/)/, "")
+                  : href,
+              );
             } catch {
               // Keep the raw href when malformed percent escapes cannot be decoded.
             }
-            decodedHref = decodedHref
-              .replace(/^file:\/\/(?:localhost)?(?=\/)/i, "")
-              .replace(/^\/(?=[A-Za-z]:\/)/, "");
             // Query values may contain URLs; selection parsing owns the destination's scheme check.
             if (env.documentFileLinks === "select" || !decodedHref.includes("://")) {
               const documentTarget = env.documentFileLinks

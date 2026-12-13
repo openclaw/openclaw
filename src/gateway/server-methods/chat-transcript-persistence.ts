@@ -202,18 +202,54 @@ export function buildAssistantDisplayRewrite(params: {
       const parsed = splitMediaFromOutput(block.text);
       const segments = parsed.segments ?? [];
       const visibleText = sanitizeAssistantDisplayText(parsed.text);
-      const hasManagedSlot = segments.some(
-        (segment) =>
-          segment.type === "media" &&
-          params.mediaBySource?.has(normalizeMediaReferenceForComparison(segment.url)),
+      const slots = segments.flatMap((segment) =>
+        segment.type === "media"
+          ? [
+              {
+                segment,
+                group: params.mediaBySource?.get(normalizeMediaReferenceForComparison(segment.url)),
+              },
+            ]
+          : [],
       );
+      const isFailureOnly = (group: readonly AssistantDisplayContentBlock[] | undefined) =>
+        group !== undefined &&
+        group.length > 0 &&
+        group.every((media) => media.type === "attachment_error");
+      const hasManagedSlot = slots.some(({ group }) => group && !isFailureOnly(group));
       const matchingText = prepared.content.filter(
         (candidate) =>
           candidate.type === "text" &&
           typeof candidate.text === "string" &&
           sanitizeAssistantDisplayText(candidate.text) === visibleText,
       );
-      if (hasManagedSlot && (retainOriginalText || matchingText.length > 0 || !visibleText)) {
+      const ownsText = retainOriginalText || matchingText.length > 0 || !visibleText;
+      if (
+        ownsText &&
+        slots.length > 0 &&
+        slots.every(({ segment, group }) => segment.fileLink && isFailureOnly(group))
+      ) {
+        const text = sanitizeAssistantDisplayText(
+          splitMediaFromOutput(block.text, { extractMediaDirectives: false }).text,
+          { preserveBoundaries: true },
+        );
+        if (text) {
+          const { textSignature: _textSignature, ...rest } = block;
+          content.push(text === block.text ? block : { ...rest, text });
+        }
+        for (const { group } of slots) {
+          for (const sourceBlock of group ?? []) {
+            const media = preparedBlocks.get(sourceBlock);
+            if (media) {
+              consumedDisplay.add(media);
+            }
+          }
+        }
+        seenText.add(parsed.text);
+        matchingText.forEach((candidate) => consumedDisplay.add(candidate));
+        continue;
+      }
+      if (hasManagedSlot && ownsText) {
         // Use selected source associations, never positional guesses after normalization.
         // Aliases and duplicate directives consume one prepared group only once.
         for (const segment of segments) {
@@ -221,6 +257,9 @@ export function buildAssistantDisplayRewrite(params: {
             const group = params.mediaBySource.get(
               normalizeMediaReferenceForComparison(segment.url),
             );
+            if (isFailureOnly(group)) {
+              continue;
+            }
             for (const sourceBlock of group ?? []) {
               const media = preparedBlocks.get(sourceBlock);
               if (media && !consumedDisplay.has(media)) {

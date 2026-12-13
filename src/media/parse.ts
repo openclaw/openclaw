@@ -1,4 +1,3 @@
-import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
 import { findMarkdownFileLinkSpans } from "../../packages/markdown-core/src/link-spans.js";
 import { splitMediaOutput } from "./parse-output.js";
@@ -30,17 +29,12 @@ export function splitMediaFromOutput(
             const spans = [
               ...(extractMarkdownImages ? findMarkdownImageSpans(text) : []),
               ...(extractFileLinks
-                ? findMarkdownFileLinkSpans(text)
-                    .filter(
-                      (link) =>
-                        link.sandbox || mimeTypeFromFilePath(link.destination) !== "text/html",
-                    )
-                    .map((link) => ({
-                      start: link.start,
-                      end: link.end,
-                      destination: link.destination,
-                      fileLink: true as const,
-                    }))
+                ? findMarkdownFileLinkSpans(text).map((link) => ({
+                    start: link.start,
+                    end: link.end,
+                    destination: link.destination,
+                    fileLink: true as const,
+                  }))
                 : []),
             ].toSorted((left, right) => left.start - right.start);
             // A linked preview's outer attachment owns the nested image source.
