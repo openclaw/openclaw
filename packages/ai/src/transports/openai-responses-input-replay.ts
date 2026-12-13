@@ -155,7 +155,12 @@ export function createWaivedReplyTracker(
       );
       const isEligibleCompletedReply = isCompletedFixedReply(message) && !hasTiming;
       for (const item of output) {
-        if (("role" in item && item.role === "assistant") || item.type === "function_call") {
+        if (
+          ("role" in item &&
+            item.role === "assistant" &&
+            (!("phase" in item) || item.phase !== "commentary")) ||
+          item.type === "function_call"
+        ) {
           const canonical = canonicalResponsesInputFingerprint(item);
           if (isEligibleCompletedReply) {
             eligibleReplyFingerprints.add(canonical);
