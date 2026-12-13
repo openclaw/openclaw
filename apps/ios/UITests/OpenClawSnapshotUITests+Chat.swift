@@ -772,10 +772,10 @@ extension OpenClawSnapshotUITests {
         let inputBottom = input.frame.maxY
         self.attachScreenshot(named: "send-menu-before-press")
         send.press(forDuration: 0.8)
-        let queueNext = app.buttons["Queue next"].firstMatch
+        let queueNext = app.buttons["Queue Next"].firstMatch
         XCTAssertTrue(queueNext.waitForExistence(timeout: 5))
         self.attachScreenshot(named: "send-menu-open")
-        XCTAssertTrue(queueNext.isHittable, "Queue next must be available in the menu")
+        XCTAssertTrue(queueNext.isHittable, "Queue Next must be available in the menu")
         // UIKit retains an accessibility keyboard even after its keys slide offscreen.
         // A dismissed keyboard also drops the composer to the bottom safe area.
         XCTAssertTrue(keyboard.exists)
