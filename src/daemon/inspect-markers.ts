@@ -77,7 +77,7 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
   return classifyGatewayCommand(programArguments) === "run";
 }
 
-export function detectMarkerLineWithGateway(contents: string): Marker | null {
+function detectMarkerLineWithGateway(contents: string): Marker | null {
   for (const line of splitSystemdLogicalLines(contents)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {

@@ -82,7 +82,8 @@ import {
   uninstallUserSystemdGatewayUnit,
 } from "./systemd.js";
 
-const readFile = fs.readFile.bind(fs);
+const access = fs.access.bind(fs);
+const originalReadFile = fs.readFile.bind(fs);
 const SERVICE_HOME = "/home/test";
 const MANAGED_HOME = "/tmp/openclaw-test-home";
 const GATEWAY_SERVICE = "openclaw-gateway.service";
@@ -1679,12 +1680,12 @@ describe("systemd service install and uninstall", () => {
       const name = "clawdbot-gateway.service";
       const legacy = path.join(path.dirname(unitPath), name);
       await writeUnit(legacy, "[Service]\nExecStart=/usr/bin/clawdbot gateway\n");
-      const readCommand = systemdServiceFiles.readSystemdServiceExecStart;
+      const originalReadCommand = systemdServiceFiles.readSystemdServiceExecStart;
       vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockImplementation(
         async (readEnv, options) =>
           readEnv.OPENCLAW_SYSTEMD_UNIT === name
             ? { programArguments: ["/usr/bin/clawdbot", "gateway"], sourcePath: legacy }
-            : readCommand(readEnv, options),
+            : originalReadCommand(readEnv, options),
       );
       if (current) {
         await writeUnit(unitPath, "[Service]\n");
@@ -2001,7 +2002,7 @@ describe("uninstallLegacySystemdUnits", () => {
       if (pathLikeToString(pathname) === inspectedPath) {
         throw inspectionError;
       }
-      return readFile(pathname, options);
+      return originalReadFile(pathname, options);
     });
     execFileMock.mockImplementation(async (_command, args) =>
       args[0] === "--version"
@@ -2011,7 +2012,7 @@ describe("uninstallLegacySystemdUnits", () => {
     const { write, stdout } = captureOutput();
 
     await expect(uninstallLegacySystemdUnits({ env, stdout })).rejects.toBe(inspectionError);
-    await expect(readFile(inspectedPath, "utf8")).resolves.toBe(definition);
+    await expect(originalReadFile(inspectedPath, "utf8")).resolves.toBe(definition);
     expect(write).not.toHaveBeenCalled();
     expect(execFileMock).not.toHaveBeenCalled();
   });
