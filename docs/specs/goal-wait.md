@@ -38,7 +38,7 @@ weakness - fix the wake path before relying on waits in production.
 
 ### Config
 
-`agents.defaults.experimental.goalWait` (boolean, default **false**) gates whether a run's agent-facing tool surface advertises `goal_wait` (same pattern as the existing `verify_completion` opt-in in goal-tools.ts) and the gate behavior. With the switch off the tool is absent from the agent-facing surface; the static `tools.catalog` inventory still lists the id. With the switch off a stored `wait` is inert: no suppression, no wake, nothing changes for existing goals - with one measured exception on this base: a timer that was already armed while the switch was on resolves its switch when it is armed, not when it fires, so it can still deliver once after the switch is turned off (probe in `reports/2026-12-13-goal-wait-sol-review5.md`).
+`agents.defaults.experimental.goalWait` (boolean, default **false**) gates whether a run's agent-facing tool surface advertises `goal_wait` (same pattern as the existing `verify_completion` opt-in in goal-tools.ts) and the gate behavior. With the switch off the tool is absent from the agent-facing surface; the static `tools.catalog` inventory still lists the id. With the switch off a stored `wait` is inert: no suppression, no wake, nothing changes for existing goals - with one measured exception on this base: a timer that was already armed while the switch was on resolves its switch when it is armed, not when it fires, so it can still deliver once after the switch is turned off (probe in `reports/2026-12-13-goal-wait-sol-pr91.md`).
 
 ## Touched surfaces (verify each on this base)
 
