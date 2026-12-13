@@ -10,6 +10,7 @@ struct StaleGatewayServiceReplacementTests {
 
     private func replacement(
         _ recorder: Recorder,
+        phase: String = "pending",
         restartError: String? = nil,
         publishError: Error? = nil) -> StaleGatewayServiceReplacement
     {
@@ -17,6 +18,7 @@ struct StaleGatewayServiceReplacementTests {
             publish: {
                 recorder.steps.append("publish")
                 if let publishError { throw publishError }
+                return .init(phase: phase)
             },
             restart: { recorder.steps.append("restart")
                 return restartError
@@ -28,6 +30,14 @@ struct StaleGatewayServiceReplacementTests {
         let recorder = Recorder()
         try await self.replacement(recorder).run()
         #expect(recorder.steps == ["publish", "restart", "settle ok"])
+    }
+
+    @Test func `a prior commit cannot settle a refused restart`() async throws {
+        let recorder = Recorder()
+        let replacement = self.replacement(recorder, phase: "committed", restartError: "restart refused")
+        let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) { try await replacement.run() }
+        #expect(error?.message == "restart refused")
+        #expect(recorder.steps == ["publish", "restart"])
     }
 
     @Test func `a restart error is left to the trial settlement`() async throws {

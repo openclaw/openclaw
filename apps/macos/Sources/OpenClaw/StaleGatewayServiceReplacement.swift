@@ -15,7 +15,11 @@ struct StaleGatewayServiceReplacement {
         }
     }
 
-    let publish: () async throws -> Void
+    struct Trial: Decodable {
+        let phase: String
+    }
+
+    let publish: () async throws -> Trial
     let restart: () async -> String?
     /// Receives the restart error, which decides only if the launcher never starts the trial:
     /// the restart's own health wait is shorter than a long migration.
@@ -23,8 +27,13 @@ struct StaleGatewayServiceReplacement {
 
     func run() async throws {
         do {
-            try await self.publish()
-            try await self.settle(self.restart())
+            let trial = try await self.publish()
+            let restartError = await self.restart()
+            if trial.phase == "committed" {
+                if let restartError { throw Failure(message: restartError) }
+                return
+            }
+            try await self.settle(restartError)
         } catch let error as Failure {
             throw error
         } catch is CancellationError {
@@ -100,7 +109,7 @@ struct StaleGatewayServiceReplacement {
                     throw GatewayHostingError(message: error)
                 }
                 try await runtime.publishServiceBun()
-                func run(_ arguments: [String]) async throws {
+                func run(_ arguments: [String]) async throws -> String {
                     try Task.checkCancellation()
                     let result = await ShellExecutor.runDetailed(
                         command: profile.localCLICommand(prefix: runtime.cliCommand, arguments: arguments + ["--json"]),
@@ -112,6 +121,7 @@ struct StaleGatewayServiceReplacement {
                             .compactMap { $0?.nonEmpty }.first ?? "The updated Gateway could not be published."
                         throw GatewayHostingError(message: String(detail.suffix(4000)))
                     }
+                    return result.stdout
                 }
                 func staged() -> Bool {
                     guard let saved = GatewayLaunchAgentManager.installedServiceCLI() else { return false }
@@ -119,17 +129,19 @@ struct StaleGatewayServiceReplacement {
                         saved.prefix.first == runtime.serviceBun.resolvingSymlinksInPath().path
                 }
                 let bun = runtime.serviceBun.path
-                try await run(["update", "publish-app", "--service-runtime", bun])
-                if staged() { return }
+                let output = try await run(["update", "publish-app", "--service-runtime", bun])
+                let trial = try JSONDecoder().decode(Trial.self, from: Data(output.utf8))
+                if staged() { return trial }
                 if let error = GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) {
                     throw GatewayHostingError(message: error)
                 }
-                try await run([
+                _ = try await run([
                     "gateway", "install", "--stage-only", "--force", "--runtime", "bun", "--runtime-path", bun,
                 ])
                 guard staged() else {
                     throw GatewayHostingError(message: "The updated Gateway could not be published.")
                 }
+                return trial
             },
             // The CLI reloads the staged launchd definition; a bare kickstart reuses the loaded one.
             restart: { await GatewayLaunchAgentManager.runDaemonCommand(["restart"], runtime: runtime) },
@@ -145,9 +157,6 @@ struct StaleGatewayServiceReplacement {
         waitForNextPoll: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }) async throws
     {
         let started = Date()
-        struct Trial: Decodable {
-            let phase: String
-        }
         while Date() < deadline {
             try Task.checkCancellation()
             let trial = try? JSONDecoder().decode(
