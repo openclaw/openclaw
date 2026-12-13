@@ -738,6 +738,15 @@ export async function createBuzzRoomMembershipTracker(params: {
     );
   };
 
+  const retireRoom = (room: Room, reason: Error) => {
+    const { channelId } = room;
+    rooms.delete(channelId);
+    room.controller.abort(reason);
+    room.close?.();
+    blockedRooms.add(channelId);
+    params.onMembershipsChanged?.(effectiveMemberships());
+  };
+
   type Restoration = { generation: number; promise: Promise<void> };
   const restorations = new Map<Room, Restoration>();
   const restoreRoom = async (room: Room, state: Restoration): Promise<void> => {
@@ -748,69 +757,38 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     let attempt = 0;
     while (!signal.aborted) {
-      const generation = state.generation;
+      const refresh = refreshes.get(room);
+      if (refresh) {
+        await refresh.promise;
+        signal.throwIfAborted();
+      }
+      const { restoring } = room;
+      const changes = restoring ?? state;
+      const generation = changes.generation;
       const refreshed = await queryMembership(room);
       signal.throwIfAborted();
-      if (generation !== state.generation) {
+      if (generation !== changes.generation || refreshes.has(room)) {
         continue;
       }
       const current = memberships.get(channelId);
-      if (!refreshed || (current && isNewerBuzzRevision(current, refreshed))) {
+      const newerRoster =
+        current && refreshed && isNewerBuzzRevision(current, refreshed) ? current : undefined;
+      if (!refreshed || (!restoring && newerRoster)) {
         const delayMs = MEMBERSHIP_REFRESH_DELAYS_MS[attempt++];
         if (delayMs === undefined) {
-          params.onRoomUnavailable?.(
-            new Error(`Could not confirm a current Buzz roster for room ${channelId}`),
-          );
+          const error = new Error(`Could not confirm a current Buzz roster for room ${channelId}`);
+          if (restoring) {
+            retireRoom(room, error);
+            trackRoom(channelId);
+          }
+          params.onRoomUnavailable?.(error);
           return;
         }
         await sleepWithAbort(delayMs, signal);
         continue;
       }
-      if (!pendingMemberships.get(channelId)?.has(params.botPublicKey)) {
-        blockedRooms.delete(channelId);
-      }
-      if (refreshed.roles.get(params.botPublicKey) !== "bot") {
-        memberships.set(channelId, refreshed);
-        params.onMembershipsChanged?.(effectiveMemberships());
-        return;
-      }
-      replaceMembership(refreshed);
-      signal.throwIfAborted();
-      const restoring: RestoringRoom = {
-        phase: "history",
-        changes: new Map(pendingMemberships.get(channelId)),
-        generation: 0,
-        since: Math.max(
-          params.messageSince(channelId),
-          Math.floor(Date.now() / 1000) - BUZZ_RECOVERY_LOOKBACK_SECONDS,
-        ),
-      };
-      for (const change of restoring.changes.values()) {
-        change.restored = true;
-      }
-      room.restoring = restoring;
-      await subscribeRoom(room);
-      while (!signal.aborted) {
-        // Live invalidations keep their existing bounded refresh and immediate sender denial.
-        const refresh = refreshes.get(room);
-        if (refresh) {
-          await refresh.promise;
-        }
-        signal.throwIfAborted();
-        const reconciliationGeneration = restoring.generation;
-        let confirmed = await queryMembership(room);
-        signal.throwIfAborted();
-        if (reconciliationGeneration !== restoring.generation || refreshes.has(room)) {
-          continue;
-        }
-        const latest = memberships.get(channelId);
-        if (latest && confirmed && isNewerBuzzRevision(latest, confirmed)) {
-          confirmed = latest;
-        }
-        if (!confirmed) {
-          throw new Error(`Buzz room membership missing after restoration for ${channelId}`);
-        }
-        reconcileMembership(confirmed);
+      if (restoring) {
+        reconcileMembership(newerRoster ?? refreshed);
         signal.throwIfAborted();
         const pending = pendingMemberships.get(channelId);
         if (pending && [...pending.values()].some((change) => change.present)) {
@@ -827,7 +805,30 @@ export async function createBuzzRoomMembershipTracker(params: {
         room.restoring = undefined;
         return;
       }
-      return;
+      if (!pendingMemberships.get(channelId)?.has(params.botPublicKey)) {
+        blockedRooms.delete(channelId);
+      }
+      if (refreshed.roles.get(params.botPublicKey) !== "bot") {
+        memberships.set(channelId, refreshed);
+        params.onMembershipsChanged?.(effectiveMemberships());
+        return;
+      }
+      replaceMembership(refreshed);
+      signal.throwIfAborted();
+      room.restoring = {
+        phase: "history",
+        changes: new Map(pendingMemberships.get(channelId)),
+        generation: 0,
+        since: Math.max(
+          params.messageSince(channelId),
+          Math.floor(Date.now() / 1000) - BUZZ_RECOVERY_LOOKBACK_SECONDS,
+        ),
+      };
+      for (const change of room.restoring.changes.values()) {
+        change.restored = true;
+      }
+      await subscribeRoom(room);
+      attempt = 0;
     }
   };
 
@@ -881,12 +882,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (!room) {
         return;
       }
-      rooms.delete(channelId);
-      room.controller.abort(new Error(`Buzz room ${channelId} archived`));
-      room.close?.();
-      // Hide the roster but keep its revision and unresolved denials across a quick restore.
-      blockedRooms.add(channelId);
-      params.onMembershipsChanged?.(effectiveMemberships());
+      retireRoom(room, new Error(`Buzz room ${channelId} archived`));
     },
     handleNotification: (notification: BuzzRoomMembershipNotification) => {
       const { roomId, eventId } = notification;

@@ -397,6 +397,69 @@ it.each(["before", "after"] as const)(
   },
 );
 
+async function exhaustRosterRetries(
+  bus: Awaited<ReturnType<typeof startBus>>,
+  snapshot: ReturnType<BuzzRelayFixture["pauseNextMembershipQuery"]>,
+) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  snapshot.release();
+  await bus.refreshDirectory();
+  for (const delay of [100, 500, 1500, 3000]) {
+    expect(fatal).toEqual([]);
+    const retry = fixture.pauseNextMembershipQuery();
+    await vi.advanceTimersByTimeAsync(delay);
+    await retry.started;
+    retry.release();
+    await bus.refreshDirectory();
+  }
+  vi.useRealTimers();
+}
+
+it("retires only the restored room after empty roster confirmations and accepts a later grant", async () => {
+  const { roomId, senderPublicKey } = fixture;
+  const roster = fixture.events.find(
+    (event) => event.kind === 39002 && event.tags.some(([key, id]) => key === "d" && id === roomId),
+  )!;
+  const unavailable = vi.fn<(error: Error) => void>();
+  const healthy = randomUUID();
+  publishBotRole(healthy, "bot", skipped.createdAt);
+  const delivered = Promise.withResolvers<void>();
+  const bus = await startBus({
+    channelIds: [healthy, roomId],
+    onRoomUnavailable: unavailable,
+    onMessage: async (message) => {
+      messages.push(message.text);
+      delivered.resolve();
+    },
+  });
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  fixture.sendMessage("held until confirmed", skipped.createdAt + 2);
+
+  const history = fixture.pauseNextRoomHistory();
+  await restoreDirectoryRoom(bus, roomId);
+  await history.started;
+  const restored = roomSubscriptionIds(roomId).at(-1)!;
+  fixture.events.splice(fixture.events.indexOf(roster), 1);
+  const snapshot = fixture.pauseNextMembershipQuery();
+  history.release();
+  await snapshot.started;
+  await exhaustRosterRetries(bus, snapshot);
+  expect(fatal).toEqual([]);
+  expect(unavailable).toHaveBeenCalledOnce();
+  expect(unavailable.mock.calls[0]?.[0].message).toContain(roomId);
+  expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+  await bus.sendText({ channelId: healthy, text: "healthy after empty confirmations" });
+  expect(fixture.hasSubscription(restored)).toBe(false);
+  expect(messages).toEqual([]);
+
+  publishBotRole(roomId, "bot", skipped.createdAt + 3);
+  notifyBotMembership(roomId, 44100, skipped.createdAt + 3);
+  await delivered.promise;
+  expect(messages).toEqual(["held until confirmed"]);
+  expect(fixture.authenticatedSessions()).toBe(1);
+});
+
 it("keeps the same 24-hour window through restored subscription and history replay", async () => {
   const { roomId } = fixture;
   const day = 24 * 60 * 60;
@@ -453,17 +516,7 @@ it("replays a confirmed rejoin and stays connected when another removal outlasts
 
   const snapshot = await restoreToReconciliation(bus);
   expect(bus.directory.isMember(roomId, peer)).toBe(false);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  snapshot.release();
-  await bus.refreshDirectory();
-  for (const delay of [100, 500, 1500, 3000]) {
-    const retry = fixture.pauseNextMembershipQuery();
-    await vi.advanceTimersByTimeAsync(delay);
-    await retry.started;
-    retry.release();
-    await bus.refreshDirectory();
-  }
-  vi.useRealTimers();
+  await exhaustRosterRetries(bus, snapshot);
   expect(incomplete).toHaveBeenCalledOnce();
   expect(incomplete.mock.calls[0]?.[0].message).toContain(roomId);
   await bus.sendText({ channelId: skipped.roomId, text: "healthy after retries" });
