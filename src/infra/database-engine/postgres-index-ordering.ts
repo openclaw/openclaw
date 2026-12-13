@@ -1,10 +1,8 @@
-// Generated index DDL quotes identifiers and parenthesizes every key expression.
 const generatedIndexes =
   /CREATE (?:UNIQUE )?INDEX ("(?:[^"]|"")+") ON ("(?:[^"]|"")+") (?:'(?:[^']|'')*'|"(?:[^"]|"")*"|[^;'"])*;/g;
 const orderedKeys = /'(?:[^']|'')*'|"(?:[^"]|"")*"|\) (ASC|DESC)(?=,|\))/g;
 type HistoricalOrdering = "sqlite" | "schema-nullability";
 
-/** Restore a predecessor's index policy; generated table DDL owns column nullability. */
 export function withLegacyPostgresIndexOrdering(
   sql: string,
   policy: HistoricalOrdering = "sqlite",
@@ -52,7 +50,6 @@ export function withLegacyPostgresIndexOrdering(
   });
 }
 
-/** The schema owner runs this under its existing versioned admission transaction. */
 export function postgresIndexOrderingMigration(
   sql: string,
   policy: HistoricalOrdering = "sqlite",

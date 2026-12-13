@@ -59,7 +59,6 @@ function resolveSessionAgentId(
   return parseAgentSessionKey(sessionKey)?.agentId ?? storeAgentId ?? tryResolveDefaultAgentId(cfg);
 }
 
-/** Resolves the currently configured provider/model/runtime route for a session key. */
 function resolveConfiguredDoctorSessionStateRoute(params: {
   agentId: string;
   cfg: OpenClawConfig;
@@ -81,7 +80,6 @@ function resolveConfiguredDoctorSessionStateRoute(params: {
       configuredModelRefs.add(modelKey(parsed.provider, parsed.model));
     }
   }
-  // No configured model selects no plugin harness.
   const runtime = primary
     ? resolveAgentHarnessPolicy({
         provider: primary.provider,
@@ -94,7 +92,6 @@ function resolveConfiguredDoctorSessionStateRoute(params: {
   return {
     defaultProvider,
     configuredModelRefs: [...configuredModelRefs],
-    // An absent policy is not an explicit unrestricted selection policy.
     modelPolicy:
       resolveConfiguredModelPolicyAllow({ cfg: params.cfg, agentId }).configPath === null
         ? undefined
@@ -257,7 +254,6 @@ function scanEntryForOwner(params: {
           params.entry.modelOverrideFallbackOriginModel,
         ),
       });
-      // Child selections carry self-origin provenance; only a moved origin is fallback residue.
       if (activeFallback || !params.route.modelPolicy?.allows(directOverride)) {
         addReason(reasons, "auto model override");
       }
@@ -318,8 +314,6 @@ function scanEntryForOwner(params: {
   };
 }
 
-/** Streams session entries into compact plugin-owned route-state findings. */
-/** Prepare the route-state owners and model policies the synchronous scanner reads. */
 export async function preparePluginSessionStateDoctorScan(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -409,7 +403,6 @@ export function createPluginSessionStateDoctorScanner(params: {
       if (explicitSelections.size === 0) {
         return { repairs, manualReview };
       }
-      // Inspect installed support without making transient auth failures erase user choices.
       const [
         { resolveAgentRuntimePluginLoadPlan },
         { buildAgentHarnessSupportContext },
@@ -526,14 +519,12 @@ function clearRecordKeys(
   return true;
 }
 
-/** Clears stale plugin-owned routing fields from a session entry and refreshes updatedAt. */
 function applySessionRouteStateRepair(params: {
   sessionKey: string;
   entry: Record<string, unknown>;
   repair: DoctorSessionRouteStateRepair;
   now: number;
 }): boolean {
-  // Revalidate at mutation time: the harness may have claimed and locked this row after the scan.
   if (isValidAgentHarnessSessionStoreEntry(params.sessionKey, params.entry)) {
     return false;
   }
@@ -574,7 +565,6 @@ function applySessionRouteStateRepair(params: {
     changed =
       clearRecordKeys(params.entry, "cliSessionIds", params.repair.cliSessionKeys) || changed;
     if (params.repair.cliSessionKeys.includes("claude-cli")) {
-      // Doctor's later binding migration must not restore a conversation this repair cleared.
       clear("claudeCliSessionId");
     }
   }
@@ -593,7 +583,6 @@ type DoctorSessionStateStore =
   | { kind: "legacy"; path: string }
   | { kind: "sqlite"; agentId: string; path: string };
 
-/** Prompts for and applies plugin-owned session route state repairs to the session store. */
 export async function runPluginSessionStateDoctorRepairs(params: {
   scan: DoctorSessionRouteStateScan;
   store: DoctorSessionStateStore;

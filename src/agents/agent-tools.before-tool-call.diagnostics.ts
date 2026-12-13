@@ -125,8 +125,6 @@ export function prepareToolTerminalPresentation({
   }
   let project: ToolTerminalPresentationProjector | undefined;
   if (formatter) {
-    // Formatters observe post-execution mutations, then stay isolated from later middleware.
-    // The pre-execution custody snapshot intentionally cannot replace this capture.
     const formatterParams = observer ? structuredClone(toolParams) : toolParams;
     project = (result) => {
       try {
@@ -151,13 +149,11 @@ export function rememberPendingTerminalPresentation(
   if (!prepared?.observer || !toolCallId) {
     return;
   }
-  // Publish after raw observation succeeds so failed observers own no pending result.
   const key = buildAdjustedParamsKey({ runId, toolCallId });
   pendingTerminalPresentationByToolCall.set(key, prepared);
   pruneMapToMaxSize(pendingTerminalPresentationByToolCall, MAX_PENDING_TERMINAL_PRESENTATIONS);
 }
 
-/** Finalizes a trusted terminal summary after harness result middleware. */
 export function finalizeToolTerminalPresentation(params: {
   toolCallId: string;
   runId?: string;
@@ -229,8 +225,6 @@ export function resolveToolErrorDiagnostic(
 }
 
 export function resolveToolResultTerminalDiagnostic(result: unknown, durationMs: number) {
-  // Tool execution may resolve with a structured failure. Classify that here
-  // so every diagnostic consumer sees one canonical terminal outcome.
   const failureKind = readToolExecutionRefusal(result)
     ? "blocked"
     : resolveToolResultFailureKind(result);
@@ -285,7 +279,6 @@ function canonicalSkillFile(value: string | undefined): string | undefined {
     : undefined;
 }
 
-/** Builds the usage match for one resolved skill, keyed by its canonical SKILL.md file. */
 export function resolvedSkillUsageMatch(params: {
   activation: SkillUsageMatch["activation"];
   skill: Pick<Skill, "name" | "filePath"> & Partial<Pick<Skill, "source" | "sourceInfo">>;
@@ -414,10 +407,6 @@ export function findSkillUsageMatch(params: {
     : undefined;
 }
 
-/**
- * Records one demonstrated skill use: this run's usage receipt (review trigger) and the
- * trusted skill.used event (skill_usage rows, unused-skill archive clock).
- */
 export function recordSkillUsed(params: {
   ctx?: Pick<HookContext, "runId" | "sessionKey" | "sessionId" | "agentId" | "trace">;
   match: SkillUsageMatch;
@@ -439,8 +428,6 @@ export function recordSkillUsed(params: {
   const trace = params.ctx?.trace
     ? freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(params.ctx.trace))
     : undefined;
-  // Skill file paths are trusted-internal accounting data. Public diagnostic
-  // payloads stay path-free even when diagnostics are enabled.
   emitTrustedSkillUsedDiagnosticEvent(
     {
       type: "skill.used",
@@ -543,7 +530,6 @@ export function summarizeToolParams(params: unknown): DiagnosticToolParamsSummar
   return { kind: "other" };
 }
 
-/** Publish one settled outcome to the run's presentation and taint observers. */
 export function observeToolOutcome(args: {
   ctx?: HookContext;
   toolName: string;

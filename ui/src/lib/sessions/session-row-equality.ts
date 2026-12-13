@@ -1,6 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 
-/** Compare presentation values without treating read freshness as a content change. */
 export function isShallowEqualSessionRow(
   incoming: GatewaySessionRow,
   existing: GatewaySessionRow,

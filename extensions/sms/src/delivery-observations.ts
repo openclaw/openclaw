@@ -83,8 +83,6 @@ function fingerprintObservation(params: {
 
 function openDeliveryStore(): PluginStateKeyedStore<SmsDeliveryRecord> {
   const runtime = getSmsRuntime();
-  // This is bounded recent operator state, not an audit ledger. At capacity,
-  // preserve callback availability and evict the least recently updated message.
   if (!deliveryStore || deliveryStoreRuntime !== runtime) {
     deliveryStoreRuntime = runtime;
     deliveryStore = runtime.state.openKeyedStore<SmsDeliveryRecord>({

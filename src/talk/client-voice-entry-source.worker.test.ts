@@ -124,7 +124,6 @@ describe("Talk entry source preparation", () => {
         },
       });
       void second.catch(() => {});
-      // Discovery is held while the later writer has a publication opportunity.
       await nextPublicationWindow(100);
       gate.release();
       await Promise.all([first, second]);

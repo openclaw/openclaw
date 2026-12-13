@@ -451,7 +451,6 @@ it("rejects not-applied effects without failure or with unchanged targets", () =
   const { record } = setup(nativeRecord);
   const native = record.nativeManager!;
   const before = { ...native.original, stopped: true };
-  // Keep the earlier stop and captured running target in the retained history.
   native.effects = [
     observedNativeEffect("stop", native.original, before, 1),
     { ...observedNativeEffect("restore", before, native.original, 3), state: "not-applied" },
@@ -548,7 +547,6 @@ function source() {
   const pathname = openOpenClawStateDatabase(options).path;
   closeOpenClawStateDatabaseForTest();
   using legacy = openNodeSqliteDatabase(pathname);
-  // Older markers on current layout, not a v15 migration fixture.
   legacy.exec(`PRAGMA foreign_keys=OFF;
       PRAGMA user_version=15;
       UPDATE schema_meta SET schema_version=15 WHERE meta_key='primary';`);

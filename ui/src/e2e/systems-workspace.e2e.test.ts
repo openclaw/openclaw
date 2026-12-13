@@ -334,7 +334,6 @@ suite.define(() => {
         const navigate = async (path: "activity" | "systems") => {
           await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
           if (path === "activity") {
-            // Activity heads the Users section; on a phone People only opens its list.
             await page.locator('[data-navigation-view="online"]').click();
             await page.locator(".sidebar-online__overview a").click();
             return;
@@ -342,7 +341,6 @@ suite.define(() => {
           await page.locator("[data-rail-more]").click();
           await page.locator(`.sidebar-pages-menu a[href$="/${path}"]`).click();
           await waitForControlUiRoute(page, { routeId: path });
-          // Systems opens in the phone drawer; dismiss it to measure the page itself.
           await page.keyboard.press("Escape");
         };
         await page.goto(suite.server.baseUrl + "systems");
@@ -365,7 +363,6 @@ suite.define(() => {
             .locator("main.content")
             .evaluate((element) => getComputedStyle(element).paddingInline);
         expect(await inset()).toBe("0px");
-        // New session shows the Sessions drawer, collapsed; Expand sidebar reopens it.
         await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
         await page.locator('.sidebar-recent-session[data-session-key="agent:main:task-0"]').click();
         await page.locator(".chat-thread").waitFor();
@@ -397,7 +394,6 @@ suite.define(() => {
           });
           await page.goto(suite.server.baseUrl + "new");
           await waitForControlUiRoute(page, { routeId: "new-session" });
-          // New session also lists environments for its place picker; hold only the Systems read.
           const inventoryRead = { includeDesktopSetup: true };
           const inventoryReads = await gateway.deferNext("environments.list", inventoryRead);
           await page.evaluate(() => {
@@ -470,7 +466,6 @@ suite.define(() => {
             .poll(() => more.evaluate((element) => element === document.activeElement))
             .toBe(true);
 
-          // Selecting a worker may have no telemetry; the overview keeps its space.
           const picker = page.locator(".systems-mobile-picker");
           if (await picker.isVisible()) {
             await picker.selectOption("worker-one");
@@ -518,7 +513,6 @@ suite.define(() => {
         await stats.waitFor();
         expect(await bodyTop()).toBeGreaterThan(await toolbarBottom());
 
-        // The choice survives leaving the page and overrides the width default.
         await page.evaluate(() => {
           window.openclawControlUi!.navigate("dashboards");
         });
@@ -550,11 +544,9 @@ suite.define(() => {
         await page.setViewportSize({ width: 390, height: 844 });
         await expect.poll(() => stats.count()).toBe(0);
         const samples = (await gateway.getRequests("system.info")).length;
-        // Expire the Date-based sample without advancing the separate polling timer.
         await page.clock.setFixedTime(sampledAt + 10_100);
         await page.setViewportSize({ width: 1280, height: 900 });
         await stats.waitFor();
-        // Revealing stats must request a fresh sample before the 15-second polling tick.
         await expect
           .poll(async () => (await gateway.getRequests("system.info")).length, { timeout: 2_000 })
           .toBeGreaterThan(samples);
@@ -787,7 +779,6 @@ suite.define(() => {
         viewport: { width: 1440, height: 900 },
       },
       async ({ page }) => {
-        // The middle column no longer includes the navigation stack: overflow its own roster.
         await installSystemsGateway(page, 40);
         await page.goto(suite.server.baseUrl + "systems");
         const home = page.locator(".sidebar-rail__bottom .sidebar-footer-bar__home");
@@ -862,7 +853,6 @@ suite.define(() => {
 
       expect(await inventory.getByRole("button", { name: /worker history/ }).count()).toBe(0);
       expect(await inventory.locator(".systems-group .systems-machine").count()).toBe(1);
-      // Leave through a page without a sidebar so the Sessions view and its inventory remain.
       await evaluateControlUiContext(page, (app) => app.navigate("usage"));
       await expect.poll(() => page.locator(".systems-sidebar").count()).toBe(0);
       await evaluateControlUiContext(page, (app) => app.navigate("systems"));

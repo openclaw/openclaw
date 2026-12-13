@@ -25,16 +25,12 @@ import {
 } from "./github-publication-workflows.js";
 
 export type GitHubPublicationTarget = {
-  /** Repository that receives the branch: the origin, or the publisher's fork. */
   pushRepository: string;
-  /** Repository that owns the pull request. */
   repository: string;
-  /** The session's recorded `worktree.branch`; the local branch name is irrelevant. */
   branch: string;
   baseBranch: string;
   pushOwner: string;
   githubHost: string;
-  /** A bound PR being continued; publication updates it instead of finding or creating one. */
   pullRequestUrl?: string;
 };
 
@@ -58,14 +54,11 @@ const CREDENTIAL_ARGS = [
 ];
 const NETWORK_TIMEOUT_MS = 180_000;
 
-/** The single line a user sees: git's `fatal:`/`error:` line or GitHub's message, secrets removed. */
 function gitHubPublicationFailureLine(output: string, secrets: readonly string[] = []): string {
   const lines = output
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean);
-  // GitHub's documented rejection (GH006 protected branch, ...) beats git's summary. Other
-  // remote hook output stays out: it can carry anything, including secrets.
   const remote = lines.find((line) => /^remote:\s*(?:error:\s*)?GH\d{3}:/u.test(line));
   const rejected = lines.find((line) => /^!\s*\[(?:remote )?rejected\]/u.test(line));
   const fatal = lines.find(
@@ -90,11 +83,6 @@ function tokenSecrets(env: NodeJS.ProcessEnv): string[] {
   );
 }
 
-/**
- * Publish a session worktree in one pass: commit what is left, push HEAD to the session branch
- * with a lease, then find or create the pull request. Every step is safe to repeat, so a crash
- * anywhere is recovered by running this again.
- */
 export async function publishGitHubWorktree(params: {
   row: GitHubPublicationContentRow;
   cwd: string;
@@ -102,18 +90,15 @@ export async function publishGitHubWorktree(params: {
   readCurrentEntry: () => InternalSessionEntry | undefined;
   identity: PreparedGitHubPublicationIdentity;
   target: GitHubPublicationTarget;
-  /** The head this session last published to the branch; a lease for rewriting its own history. */
   lastPublishedHead?: string | null;
   requesterProfileId?: string;
   participantDisplayName?: string;
   assertWorkflowChangesAllowed: () => void;
-  /**
-   * Personal confirmation consents to this exact source commit and tree; anything else is
-   * refused, except this request's own recorded head when a restart resumes it.
-   */
   confirmed?: { sourceHeadCommit: string; workspaceTree: string };
-  /** Refuses continuing a found PR the requester may not write to. */
+  materialized?: { sourceHeadCommit: string; workspaceTree: string };
+  assertCurrent?: () => void;
   assertPullRequestReuse?: (url: string) => Promise<void>;
+  recordPush?: (headCommit: string) => Promise<unknown>;
   recordHead?: (facts: {
     sourceHeadCommit: string;
     workspaceTree: string;
@@ -135,7 +120,7 @@ export async function publishGitHubWorktree(params: {
   ) => {
     const result = await runPublicationCommand(argv, {
       ...(argv[0] === "git" ? { cwd } : {}),
-      env: options.env,
+      env: options.env ?? (params.materialized && argv[0] === "git" ? transportEnv : undefined),
       input: options.input,
       timeoutMs: NETWORK_TIMEOUT_MS,
     });
@@ -145,9 +130,12 @@ export async function publishGitHubWorktree(params: {
         { code },
       );
     }
-    return { code: result.code, stdout: result.stdout.toString("utf8").trim() };
+    return {
+      code: result.code,
+      stdout: result.stdout.toString("utf8").trim(),
+      stderr: result.stderr.toString("utf8"),
+    };
   };
-  // The workspace's own config (fsmonitor, hooks) must not run commands on the Gateway.
   const git = async (args: string[], options?: Parameters<typeof run>[2]) =>
     (
       await run(
@@ -175,8 +163,8 @@ export async function publishGitHubWorktree(params: {
       )
     ).stdout.split(/\s/u, 1)[0] ?? "";
 
-  // Step 4: settle the workspace (sandbox writes, admitted paths) and commit what is left.
-  const snapshot = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
+  const snapshot =
+    params.materialized ?? (await captureGitHubPublicationWorkspaceSnapshot({ cwd }));
   const { confirmed } = params;
   if (
     confirmed &&
@@ -196,7 +184,6 @@ export async function publishGitHubWorktree(params: {
     target.githubHost,
     identity.env,
   );
-  // A worktree usually already holds its base; fetch it only when it does not.
   const baseIsLocal =
     (
       await run(["git", "cat-file", "-e", `${baseCommit}^{commit}`], "unavailable", {
@@ -212,6 +199,7 @@ export async function publishGitHubWorktree(params: {
         "--no-tags",
         "--no-write-fetch-head",
         "--recurse-submodules=no",
+        ...(params.materialized ? ["--filter=blob:none"] : []),
         "--",
         baseRemote,
         `refs/heads/${target.baseBranch}`,
@@ -245,12 +233,9 @@ export async function publishGitHubWorktree(params: {
       { code: "workspace_changed" },
     );
   }
-  // A fast-forward or this session's own last head is the push lease (step 5); anything else
-  // someone pushed makes git refuse with "stale info".
   const published = await remoteHead(pushRemote, target.branch);
   const fastForward =
     Boolean(published) && (await isAncestor(published, snapshot.sourceHeadCommit));
-  // Restricted requesters may only carry workflow definitions inherited from the base branch.
   await prepareGitHubPublicationWorkflowGuard(params.assertWorkflowChangesAllowed, async () =>
     hasGitHubPublicationWorkflowChanges({
       cwd,
@@ -266,12 +251,9 @@ export async function publishGitHubWorktree(params: {
   const { login, accountId } = identity.account;
   const email = `${accountId}+${login}@users.noreply.github.com`;
   const signoff = `Signed-off-by: ${login} <${email}>`;
-  // A publication commit ends in a marker, so credit trailers survive even when the agent
-  // committed everything itself. With nothing new and HEAD already carrying the current credit
-  // (a retry, or a repeat request) there is nothing to commit.
   const headMessage = await git(["log", "-1", "--format=%B", headCommit]);
   const content = await prepareGitHubPublicationContent({
-    row,
+    row: { ...row, branch: target.branch },
     requesterProfileId: params.requesterProfileId,
     participantDisplayName: params.participantDisplayName,
     storePath: params.storePath,
@@ -302,19 +284,16 @@ export async function publishGitHubWorktree(params: {
           },
         })
       : headCommit;
-  // Record the head before HEAD moves, so a restart recognizes this request's own commit.
   await params.recordHead?.({
     sourceHeadCommit: snapshot.sourceHeadCommit,
     workspaceTree: snapshot.workspaceTree,
     headCommit: commit,
   });
   if (commit !== headCommit) {
-    // Moves whatever HEAD names (a renamed branch or a detached HEAD), then syncs the index.
     await git(["update-ref", "HEAD", commit, headCommit]);
     await git(["reset", "-q", "--no-refresh"]);
     headCommit = commit;
   }
-  // Read the open PR for this head branch before any write, so a refused reuse writes nothing.
   const findOpenPullRequest = async () => {
     const head = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
     const found = await api(`repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`);
@@ -328,11 +307,11 @@ export async function publishGitHubWorktree(params: {
       await params.assertPullRequestReuse?.(existing);
     }
   }
-  // Step 5: push HEAD to the session branch.
 
+  params.assertCurrent?.();
   if (published !== headCommit) {
     const lease = published && !fastForward ? (params.lastPublishedHead ?? "") : published;
-    await run(
+    const pushed = await run(
       [
         "git",
         ...CREDENTIAL_ARGS,
@@ -350,14 +329,21 @@ export async function publishGitHubWorktree(params: {
         `${headCommit}:refs/heads/${target.branch}`,
       ],
       "push_rejected",
-      { env: transportEnv },
+      { env: transportEnv, allowFailure: true },
     );
+    if (pushed.code !== 0 && (await remoteHead(pushRemote, target.branch)) !== headCommit) {
+      throw new GitHubPublicationKnownFailure(
+        gitHubPublicationFailureLine(pushed.stderr, secrets),
+        { code: "push_rejected" },
+      );
+    }
   }
+  await params.recordPush?.(headCommit);
 
-  // Step 6: the head branch is the idempotency key for the pull request.
   if (existing) {
     return { url: existing, headCommit };
   }
+  params.assertCurrent?.();
   const created = await api(`repos/${target.repository}/pulls`, {
     title: content.title,
     body: content.pullRequestBody(),
@@ -365,7 +351,6 @@ export async function publishGitHubWorktree(params: {
     base: target.baseBranch,
     draft: row.draft !== 0,
   }).catch(async (error: unknown) => {
-    // GitHub may have created the PR and lost the response: look once before failing.
     const found = await findOpenPullRequest().catch(() => undefined);
     if (found) {
       return { html_url: found };

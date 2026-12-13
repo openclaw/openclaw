@@ -98,7 +98,6 @@ async function prepareNativeSend(fixture: AdmissionFixture, c: AdmissionCase) {
   }
   await publishCanonicalUserChannelPolicy(fixture.config.gateway);
   assert(fixture.kernel);
-  // Native work and sessions.abort must share the real Gateway owner, not a synthetic host.
   const owner = {
     channelId: "discord",
     isLive: () => !c.service.signal.aborted,
@@ -110,7 +109,6 @@ async function prepareNativeSend(fixture: AdmissionFixture, c: AdmissionCase) {
     owner,
   );
   return async () => {
-    // Keep the owner last: the collector's source carries the command-owner capability.
     for (const senderId of mixed
       ? ["423456789012345678", "323456789012345678"]
       : ["123456789012345678"]) {
@@ -238,9 +236,6 @@ async function durableDrain(fixture: AdmissionFixture, c: AdmissionCase) {
   assert(c.original?.controllerInput);
   const recorder = c.original.userTurnTranscriptRecorder;
   assert(recorder?.relinquishPendingInput && recorder.waitForPendingInputSettlement);
-  // Transfer custody through its real owners while the predecessor still holds the turn.
-  // Relinquish finishes the old receipt without a terminal write; abandonment cannot
-  // subsequently cancel it. Retiring the original source prevents a second execution.
   recorder.relinquishPendingInput();
   await recorder.waitForPendingInputSettlement();
   queueLifecycle.completeFollowupRunLifecycle(c.original);
@@ -262,8 +257,6 @@ async function durableDrain(fixture: AdmissionFixture, c: AdmissionCase) {
       "legacy-tailscale-narrowed",
     ].includes(c.scenario)
   ) {
-    // Compatibility boundary: erase only the absent historical field from a real,
-    // relinquished persisted row. Never substitute manufactured authority.
     const source = structuredClone(
       decodeQueuedOperatorRecoverySource(JSON.parse(stored.origin_source_json)),
     );
@@ -312,7 +305,6 @@ async function durableDrain(fixture: AdmissionFixture, c: AdmissionCase) {
   }
   assert(fixture.kernel);
   const context = fixture.kernel.gatewayRequestContext;
-  // A real restart loses the process-local ACK cache as well as the retired source.
   context.dedupe.delete(`chat:${c.queuedRunId}`);
   const generationState = context.sharedGatewaySessionGenerationState;
   if (c.scenario === "generation-unavailable") {
@@ -456,7 +448,6 @@ export async function runCase(
       expect(await c.wait(c.terminal(started.runId).promise)).toBe("final");
       const drained = await c.wait(waitForGatewayActiveWork(30_000));
       expect(drained.drained, JSON.stringify(drained.snapshot.blockers)).toBe(true);
-      // The admitted turn finishes; refusing its next start is not a Goal runtime error.
       expect((await readSessionEntryReadOnlyInWorker(c.target))?.goal).toMatchObject({
         status: "active",
         continuationTurns: 0,
@@ -547,14 +538,10 @@ export async function runCase(
         ),
       ).toBeUndefined();
     } else if (row.credential === "channel" || scenario === "live-ocid-grant") {
-      // Native rows lack durable sources; the OCID row deliberately exceeds codec limits.
-      // Both use the ordinary in-memory lifecycle -> prepare/decide boundary.
       c.releaseFirst.resolve();
     } else {
       await durableDrain(fixture, c);
     }
-    // Durable replay queues another source. Revoke at its final memory admission,
-    // so a second preparation cannot mask removal of the synchronous credential check.
     if (scenario === "before-start" && ["principal", "channel"].includes(row.credential)) {
       await c.wait(c.finalAdmissionSettled.promise);
       expect(c.preparedHeld).toBe(true);
@@ -573,7 +560,6 @@ export async function runCase(
         "plugin-resume-mismatch",
         "plugin-authorize-denied",
         "plugin-authorize-replaced",
-        // A configured owner's queued work re-admits against the current owner list.
         "owner-revoked-before-start",
       ].includes(scenario)
     ) {
@@ -581,11 +567,9 @@ export async function runCase(
         await c.wait(c.terminal(first.runId).promise);
       }
       if (scenario === "legacy-method-disabled") {
-        // The durable attempt settled before restoring fallback auth for the observer.
         fallbackEnv.restore();
       }
       if (row.credential === "channel") {
-        // Native input has in-memory custody, not the browser's durable pending row.
         assert(c.original?.controllerInput);
         await c.wait(
           c.original.controllerInput.settlement.promise.catch((error: unknown) => {

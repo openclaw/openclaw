@@ -18,18 +18,8 @@ export type LocalAttachmentExecutionContext = {
   maxChars: number;
 };
 
-// Classification inspects signatures and a bounded text sample, never the full document.
 const ATTACHMENT_HEADER_BYTES = 8192;
 
-function countCodePoints(text: string): number {
-  let count = 0;
-  for (const _ of text) {
-    count++;
-  }
-  return count;
-}
-
-/** Resolve current managed documents for an eligible local host execution only. */
 export async function prepareLocalWorkspaceAttachments(params: {
   media: readonly MediaFact[];
   execution: LocalAttachmentExecutionContext;
@@ -100,13 +90,12 @@ export async function prepareLocalWorkspaceAttachments(params: {
         path: opened.realPath,
         ...(fact.fileName ? { name: fact.fileName } : {}),
       };
-      metadataChars += countCodePoints(JSON.stringify(file)) + 1;
+      metadataChars += JSON.stringify(file).length + 1;
       if (metadataChars > maxChars) {
         break;
       }
       files.push(file);
     } catch {
-      // An unavailable input keeps its extraction outcome; cancellation must still stop dispatch.
       assertCurrent();
     }
   }
@@ -114,12 +103,10 @@ export async function prepareLocalWorkspaceAttachments(params: {
   const note = files.length
     ? [
         "For file tools, use the verified attachment paths below. Media references identify attachments; they are not filesystem paths.",
-        // Keep metadata from requesting skills/plugins while preserving decoded file identities.
         JSON.stringify(files).replaceAll("$", "\\u0024").replaceAll("@", "\\u0040"),
       ].join("\n")
     : undefined;
-  if (metadataChars > maxChars || (note && countCodePoints(note) > maxChars)) {
-    // Optional path metadata must not prevent the admitted request from running.
+  if (metadataChars > maxChars || (note && note.length > maxChars)) {
     return undefined;
   }
   return note;

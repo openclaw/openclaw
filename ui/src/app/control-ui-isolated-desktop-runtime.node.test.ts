@@ -77,7 +77,6 @@ it.each([false, true])(
     const chat = modulePath("../pages/chat/route-loader.ts");
     const composer = modulePath("../pages/chat/components/chat-composer.tsx");
     const composerInteraction = modulePath("../pages/chat/components/chat-composer-slash-menu.tsx");
-    // Real manifest entry IDs and payloads above the production group's minimum size.
     const sidebarValue = "sidebar-value-".repeat(12_000);
     const outboxValue = "outbox-value-".repeat(12_000);
     const chatValue = "chat-value-".repeat(50_000);
@@ -255,7 +254,6 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
       .join("\n"),
   );
   const outDir = local("dist");
-  // Exercise hints independently of the previous measured boot grouping.
   const { chunks, html } = await buildFixture(
     root,
     outDir,

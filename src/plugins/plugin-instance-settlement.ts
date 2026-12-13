@@ -1,6 +1,5 @@
 import { toErrorObject } from "../infra/errors.js";
 
-/** Observers never revoke admitted work; cancellation removes only their waiter. */
 export async function waitForPluginInstanceSettlement(
   pluginId: string,
   waiters: Set<() => void>,

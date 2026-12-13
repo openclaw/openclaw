@@ -21,11 +21,14 @@ type BeforeToolCallMetadata = {
 };
 
 export type BeforeToolCallMetadataScope = {
-  entries: WeakMap<symbol, BeforeToolCallMetadata> | undefined;
+  entries:
+    | {
+        get: (marker: symbol) => BeforeToolCallMetadata | undefined;
+        set: (marker: symbol, metadata: BeforeToolCallMetadata) => void;
+      }
+    | undefined;
 };
 
-// Symbols survive spreads and plugin views without projecting host context.
-// Source-transformed SDK modules and compiled hosts must recognize the same marker.
 const metadataByMarker = resolveGlobalSingleton(
   Symbol.for("openclaw.beforeToolCallMetadata"),
   () => new WeakMap<symbol, BeforeToolCallMetadata | BeforeToolCallMetadataScope>(),
@@ -73,7 +76,6 @@ export function bindBeforeToolCallMetadata(
   retainBeforeToolCallMetadata(marker, metadata, scope);
   Object.defineProperties(tool, {
     [BEFORE_TOOL_CALL_WRAPPED]: { value: marker, enumerable: true },
-    // Reading through a plugin view retains every outer source-execution guard.
     [BEFORE_TOOL_CALL_SOURCE_TOOL]: { value: sourceTool, enumerable: false },
   });
 }
@@ -103,7 +105,6 @@ export function isToolWrappedWithBeforeToolCallHook(tool: BeforeToolCallMetadata
   return marker !== undefined && metadataByMarker.has(marker);
 }
 
-/** Toggle diagnostic event emission on an existing before_tool_call wrapper. */
 export function setBeforeToolCallDiagnosticsEnabled(tool: AnyAgentTool, enabled: boolean): void {
   const options = getBeforeToolCallMetadata(tool)?.options;
   if (options) {
@@ -117,7 +118,6 @@ export function getBeforeToolCallDiagnosticOptions(
   return getBeforeToolCallMetadata(tool)?.options;
 }
 
-/** Preserve exact hook state and the guarded source edge when another wrapper replaces a tool. */
 export function copyBeforeToolCallMetadata(
   source: BeforeToolCallMetadataTool,
   target: AnyAgentTool,
@@ -142,8 +142,6 @@ export function copyBeforeToolCallMetadata(
       scope,
     );
   }
-  // Normalizers may already carry the marker. Reattaching it to a plugin view
-  // invokes plugin admission even though no metadata changes.
   const attached = Object.getOwnPropertyDescriptor(target, BEFORE_TOOL_CALL_WRAPPED);
   if (attached?.value !== marker || !attached.enumerable) {
     Object.defineProperty(target, BEFORE_TOOL_CALL_WRAPPED, { value: marker, enumerable: true });

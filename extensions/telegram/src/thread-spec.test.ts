@@ -1,4 +1,3 @@
-// Telegram tests cover canonical thread-scope resolution and encoding.
 import type { Message } from "grammy/types";
 import { describe, expect, it } from "vitest";
 import {
@@ -28,11 +27,9 @@ describe("resolveTelegramMessageThreadSpec client-created DM topics", () => {
     adoptTelegramDmTopicUpdate({ message: topicCreated }, state);
     const message = rootMessage();
     expect(adoptTelegramDmTopicUpdate({ message }, state)).toBe(500);
-    // Inbound normalization spreads a private message without `is_forum` into a copy.
     const normalized = withResolvedTelegramForumFlag(message, false);
     expect(normalized).not.toBe(message);
     expect(resolveTelegramMessageThreadSpec(normalized)).toEqual({ id: 500, scope: "dm" });
-    // Durable rows carry the fact as explicit payload metadata, never as message state.
     expect(JSON.stringify(message)).toBe(JSON.stringify(rootMessage()));
     expect(resolveTelegramMessageThreadSpec(structuredClone(message))).toEqual({ scope: "dm" });
   });

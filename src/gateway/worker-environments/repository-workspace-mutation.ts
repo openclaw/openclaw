@@ -63,10 +63,7 @@ export function createRepositoryWorkspaceMutationService(options: {
       }
       const store = getSessionRepositoryWorkspaceStore();
       const source = captureOpenClawStateWorkerContext({ path: store.path });
-      // Creation holds the parent's lifecycle. Reuse workspace exclusion without claiming
-      // another turn: a native parent may be spawning from its still-active turn.
       return await options.workspaceOperations.run(authority.environmentId, async () => {
-        // Retain current parent predicates for Git/HTTP effects, not just SQLite writes.
         const currentSource = await prepareSessionSourceAuthority(params.assertCurrent);
         let child: SessionRepositoryWorkspaceRecord | undefined;
         try {
@@ -94,8 +91,6 @@ export function createRepositoryWorkspaceMutationService(options: {
             },
           );
         } catch (error) {
-          // Capture also owns resuming the parent. A failed resume must not leak an
-          // unexposed child after the checkpoint copier already returned it.
           if (child) {
             await store.delete({
               workspaceId: child.workspaceId,
@@ -225,9 +220,7 @@ export function createRepositoryWorkspaceMutationService(options: {
             !isExactAttachedEnvironment(currentEnvironment, current) ||
             (requireReady &&
               (workspace.repository.diskAuthority
-                ? // File commands use the tunnel's current-build admission, not an old turn's
-                  // launch hash. Retained refresh deliberately preserves the placement epoch.
-                  !isWorkerRetainedWindowOpen(currentEnvironment)
+                ? !isWorkerRetainedWindowOpen(currentEnvironment)
                 : !isCurrentActiveWorkerEnvironment(current, currentEnvironment))) ||
             currentEnvironment?.leaseId !== environment?.leaseId
           ) {
@@ -252,8 +245,6 @@ export function createRepositoryWorkspaceMutationService(options: {
           assertWorkerCurrent();
           assertPlacementCurrent(placements.get(params.sessionId), requireReady);
         };
-        // The session mutation and workspace queue are already held, but no result
-        // claim exists yet: runtime refresh must finish before that claim is minted.
         assertOwner(false);
         if (
           workspace.repository.diskAuthority &&
@@ -287,7 +278,6 @@ export function createRepositoryWorkspaceMutationService(options: {
           assertCurrent();
           const result = await params.mutate(assertCurrent);
           assertCurrent();
-          // The retained disk owns editor bytes; only explicit publication/export captures them.
           if (!result.changed || workspace.repository.diskAuthority) {
             await placements.acceptWorkspaceResult(claim, assertWorkerCurrent, currentCheck);
             await placements.completeWorkspaceResultAndReleaseTurn(
@@ -372,8 +362,6 @@ export function createRepositoryWorkspaceMutationService(options: {
             }
           }
         } catch (error) {
-          // The remote write may have completed before transport or capture failed.
-          // Retain its custody so ordinary result recovery can capture it safely.
           if (placements.validateWorkspaceResultClaim(claim)) {
             await placements.handoffWorkspaceResultRecovery(claim);
           }

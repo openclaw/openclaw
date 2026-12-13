@@ -191,10 +191,15 @@ function activateFixture(origin: PluginRecord["origin"] = "bundled") {
 }
 
 function cookieForGrant(
-  overrides: { pluginId?: string; generation?: string; profileId?: string } = {},
+  overrides: {
+    pluginId?: string;
+    generation?: string;
+    profileId?: string;
+    callerScopes?: string[];
+  } = {},
 ): string {
   const response = createResponse();
-  const [grant] = listControlUiPluginTabAuthGrants(["operator.read"]);
+  const [grant] = listControlUiPluginTabAuthGrants(overrides.callerScopes ?? ["operator.read"]);
   if (!grant) {
     throw new Error("Expected scoped Control UI grant");
   }
@@ -224,7 +229,6 @@ afterEach(() => {
 });
 
 beforeAll(async () => {
-  // Compile the real Control UI owner during setup, before the HTTP request deadline starts.
   await import("./control-ui.js");
 });
 
@@ -540,8 +544,6 @@ it("keeps native asset cookies Secure for each independently present forwarded h
   await withConfig(
     async () => {
       activateFixture();
-      // Exercise the post-authentication issuer, not an earlier proxy-attribution
-      // denial. Each header must prevent the HTTP exception on its own.
       for (const header of [
         "forwarded",
         "x-real-ip",
@@ -693,7 +695,6 @@ it("serves hardlinked bundled assets, reloads a hardlinked manifest, and preserv
     expect(
       reportControlUiPluginActivation(browser, activation(third.plugins[0]!.revision, "failed")),
     ).toBe(true);
-    // Failed activations still use the first renderer, including its later imports.
     const retainedChunk = await read(entry.entryUrl.replace(/index\.js$/u, "lazy.js"));
     expect(responseHeader(retainedChunk, "cache-control")).toBe(immutableCache);
     expectBody(retainedChunk, firstChunk);
@@ -878,7 +879,6 @@ it("refuses reloads past 64 MiB without evicting advertised assets", async () =>
     });
     expectBody(original, firstSource);
   });
-  // Selecting an already advertised build needs no additional cache capacity.
   fixture.write("index.js", firstSource);
   expect((await reloadControlUiPluginCatalog("native-ui")).plugins).toEqual(first.plugins);
 });
@@ -926,6 +926,35 @@ it("requires owner-bound read grants and never serves source files, maps, or esc
     ]) {
       expectUncached(await read(prefix + suffix), 404, suffix);
     }
+  });
+});
+
+it("serves the catalog and assets to session-only callers without general reads", async () => {
+  activateFixture();
+  const entry = (await listControlUiPluginCatalog()).plugins[0]!;
+  const sessionOnly = ["operator.sessions.write"];
+  expect(authorizeOperatorScopesForMethod("plugins.controlUi.list", sessionOnly)).toMatchObject({
+    allowed: true,
+  });
+  expect(authorizeOperatorScopesForMethod("plugins.controlUi.report", sessionOnly)).toMatchObject({
+    allowed: true,
+  });
+  expect(authorizeOperatorScopesForMethod("config.get", sessionOnly)).toEqual({
+    allowed: false,
+    missingScope: "operator.read",
+  });
+  for (const scopes of [[], ["operator.approvals"]]) {
+    expect(authorizeOperatorScopesForMethod("plugins.controlUi.list", scopes)).toMatchObject({
+      allowed: false,
+    });
+    expect(listControlUiPluginTabAuthGrants(scopes)).toEqual([]);
+  }
+  expect(listControlUiPluginTabAuthGrants(sessionOnly)).toEqual([
+    expect.objectContaining({ pluginId: "native-ui", scopes: ["operator.sessions.read"] }),
+  ]);
+  await withAssetServer(async (server) => {
+    const cookie = cookieForGrant({ callerScopes: sessionOnly });
+    expectBody(await fetchAsset(server, entry.entryUrl, { headers: { cookie } }), firstSource);
   });
 });
 

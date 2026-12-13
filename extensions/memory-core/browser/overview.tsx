@@ -119,7 +119,7 @@ export function createMemoryOverview(
         </div>
         <div class="memory-overview__status-copy">
           <h2>{headline()}</h2>
-          {/* An embedding failure reads once, on its own row below. */}
+          {}
           <p class={{ "memory-overview__status-error": props.status.kind === "error" }}>
             {description()}
           </p>
@@ -185,7 +185,6 @@ export function createMemoryOverview(
   }
 
   function Schedule(props: { dreaming: DreamingStatus }) {
-    // One sweep runs the phases in this order.
     const phases = createMemo(() =>
       (
         [
@@ -204,7 +203,6 @@ export function createMemoryOverview(
         ),
       })),
     );
-    // A single sweep gives all three the same cadence, so it reads once, above them.
     const sharedDetails = createMemo(() => {
       const [first, ...rest] = phases();
       return first && rest.every((entry) => entry.details === first.details) ? first.details : null;

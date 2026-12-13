@@ -48,7 +48,6 @@ it("loads optional sidebar views on selection without replacing the shell or ret
       });
       expectRegions();
       module.resolve();
-      // The released mock still has to evaluate importOriginal before the view can render.
       await vi.dynamicImportSettled();
     };
     const retainLink = async (selector: string) => {

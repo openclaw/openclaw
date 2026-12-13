@@ -63,7 +63,6 @@ it("signs credential-free ingress connects and reconnects without reading or sto
       protocol: 4,
       auth: {
         role: "operator",
-        // Even an unexpected token must not create reusable ingress credentials.
         deviceToken: "ignored-ingress-token",
         scopes: ["operator.admin"],
         recoveryScope: "grant-principal-recovery",

@@ -141,8 +141,6 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
       if (aspectRatio) {
         body.ratio = aspectRatio;
       }
-      // Seedance API requires lowercase resolution values (e.g. "480p", "720p"); uppercase
-      // variants like "480P" are rejected with InvalidParameter.
       const resolution = normalizeOptionalString(req.resolution)?.toLowerCase();
       if (resolution) {
         body.resolution = resolution;
@@ -164,7 +162,6 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         body.watermark = req.watermark;
       }
 
-      // draft=true forces 480p resolution for faster generation.
       const opts = req.providerOptions ?? {};
       const seed = asSafeIntegerInRange(opts.seed, { min: -1, max: BYTEPLUS_SEED_MAX });
       const draft = opts.draft === true;

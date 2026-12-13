@@ -1,4 +1,4 @@
-// Synthetic Linux profiling only; compile with matching Node headers and -shared -fPIC -ldl.
+
 #include <dlfcn.h>
 #include <node_api.h>
 #include <stdbool.h>

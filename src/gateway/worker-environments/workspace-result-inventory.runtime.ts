@@ -124,8 +124,6 @@ export async function loadStagedWorkerWorkspace(
   ) {
     throw new Error("Cloud workspace staged Git history is invalid");
   }
-  // Inspect accepted receipts without replaying them. Unapplied historical results
-  // must pass the same admission as new publication before materializing any files.
   const nodes = { baseNodes: manifestNodes(base), currentNodes: manifestNodes(current) };
   const changedResult = parseChangedWorkspaceResult(
     base,
@@ -160,8 +158,6 @@ export async function loadStagedWorkerWorkspace(
       throw new Error("Cloud workspace staged result tree is invalid");
     }
     const entryPath = parsed[3]!;
-    // Older receipts can contain caches that the authenticated manifest reader
-    // now excludes. Apply the same rule without rewriting the retained result.
     if (
       isDerivedWorkspacePath(
         entryPath,
@@ -237,7 +233,6 @@ export async function readStagedWorkerWorkspaceEntries(params: {
     return Buffer.alloc(0);
   }
 
-  // Only verified OIDs enter the line protocol; filenames remain in the manifest.
   const result = await runGitBuffered(params.root, ["cat-file", "--batch"], {
     input: Buffer.from(params.entries.map(({ object }) => `${object.objectId}\n`).join("")),
     timeoutMs: PATCH_TIMEOUT_MS,
@@ -279,11 +274,9 @@ export async function readStagedWorkerWorkspaceEntries(params: {
   if (offset !== result.stdout.byteLength) {
     throw new Error("Cloud workspace staged result contains unexpected payload bytes");
   }
-  // Links are validated above; their filesystem representation uses the manifest target.
   return contents.length === 1 ? contents[0]! : Buffer.concat(contents);
 }
 
-/** The private staging directory is host-owned; decoded inventories never cross this boundary. */
 export async function materializeStagedWorkerWorkspace(
   root: string,
   stagingRoot: string | undefined,
@@ -333,7 +326,6 @@ export async function materializeStagedWorkerWorkspace(
       throw result.firstError;
     }
   }
-  // Defer links across every read batch so later file writes cannot follow them.
   const result = await runTasksWithConcurrency({ tasks: symlinks, limit: 4, errorMode: "stop" });
   if (result.hasError) {
     throw result.firstError;

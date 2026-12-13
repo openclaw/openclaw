@@ -67,7 +67,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
 });
 
 setupRunAttemptTestHooks();
-// Load real provider schema policy once; cold plugin discovery is not part of the turn budget.
 useProviderToolSchemaRuntimeForTest(["codex"]);
 
 type Send = (message: unknown) => void;
@@ -182,8 +181,6 @@ describe("Codex native configuration", () => {
         "config/read": () => ({ config: {}, origins: {}, layers: [] }),
         "account/login/start": () => ({ type: "chatgptAuthTokens" }),
         "account/read": () => {
-          // Startup can inspect the bridged account. Only the explicit Access
-          // check follows thread preparation, so these controls reach that owner.
           if (prepared) {
             accessAccountRead = true;
             if (outcome === "missing-account") {
@@ -231,16 +228,12 @@ describe("Codex native configuration", () => {
         "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
         "turn/start": () => turnStartResult("turn-access"),
       });
-      // Only process startup and the daemon's external stdio I/O are fixtures.
-      // Keep the production client, catalog decoder, admission and physical writer.
       vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
       ownCodexInferenceClient(transport.client);
       params.onAgentEvent = (event) => {
         if (event.stream !== "codex_app_server.lifecycle" || event.data.phase !== "turn_starting") {
           return;
         }
-        // This observer runs after account/catalog preparation and immediately
-        // before turn/start enters its awaited native-policy admission.
         revisionBeforeEffect = transport.client.getModelCatalogRevision();
         if (outcome === "revoked-account" || outcome === "replaced-account") {
           account =
@@ -255,8 +248,6 @@ describe("Codex native configuration", () => {
             },
           });
         } else if (outcome === "replaced-catalog") {
-          // A real config mutation invalidates the physical client's catalog
-          // generation before its synthetic daemon response is consumed.
           catalogMutation = transport.client.request("config/value/write", {
             keyPath: "model_catalog_json",
             value: "synthetic-replacement-catalog.json",
@@ -266,7 +257,6 @@ describe("Codex native configuration", () => {
       };
       const abortController = new AbortController();
       params.abortSignal = abortController.signal;
-      // Cold preparation is not part of this test's logical execution deadline.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const run = runCodexAppServerAttempt(params);
       try {
@@ -438,7 +428,6 @@ describe("Codex native configuration", () => {
         }
       },
     );
-    // The controlled stdio fixture represents the managed process returned by startup.
     ownCodexInferenceClient(transport.client);
     vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
     const harness = createCodexAppServerAgentHarness({
@@ -456,7 +445,6 @@ describe("Codex native configuration", () => {
       typeof harness.runAttempt === "function",
       "Registered Codex harness must support run attempts",
     );
-    // Model policy owns this proof; cold preparation must not spend its logical clock.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const runAttempt = harness.runAttempt.bind(harness);
     const run = runInHarnessToolAuthorityForTest(params, "codex", runAttempt);
@@ -523,7 +511,6 @@ describe("Codex native configuration", () => {
     { transport: "stdio", hasAnswer: false, nativeProvider: "openai" },
     { transport: "websocket", hasAnswer: false, nativeProvider: "openai" },
     { transport: "unix", hasAnswer: true, nativeProvider: "copilot", configuredProvider: "openai" },
-    // Earlier releases recorded disabled search for custom native providers.
     { transport: "stdio", hasAnswer: true, nativeProvider: "copilot" },
     { transport: "stdio", hasAnswer: true, nativeProvider: "openai", modelPolicyAction: "deny" },
     { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "red-to-blue" },
@@ -650,8 +637,6 @@ describe("Codex native configuration", () => {
         "modelProvider/capabilities/read": () => ({ webSearch: true }),
         "thread/read": () => ({ thread: { ...nativeResponse.thread, path: rolloutPath } }),
         "thread/resume": (_request, send) => {
-          // Native resume tears down an idle, unsubscribed thread before applying overrides.
-          // A successful response alone cannot prove that its configuration changed.
           send({
             method: "thread/status/changed",
             params: { threadId: "thread-existing", status: { type: "notLoaded" } },
@@ -682,7 +667,6 @@ describe("Codex native configuration", () => {
         },
       );
 
-      // This test owns review-policy projection, not requester-scoped MCP discovery.
       agentHarnessRuntimeMocks.forceModelToolsUnsupported = !nativeSearchEnabled;
       const params = createParams(sessionFile, workspaceDir);
       setCodexTestToolFactory(params, () =>
@@ -746,7 +730,6 @@ describe("Codex native configuration", () => {
           persistentAllowed: true,
         };
       }
-      // Keep the existing attempt budget on the clock owned by this protocol fixture.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const run = runCodexAppServerAttempt(params, {
         pluginConfig,

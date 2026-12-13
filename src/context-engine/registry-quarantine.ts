@@ -1,4 +1,3 @@
-// Authoritative process quarantine and its best-effort persistent health mirror.
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -17,7 +16,6 @@ type ContextEngineRegistryState = {
   quarantinedEngines: Map<string, ContextEngineRuntimeQuarantine>;
 };
 
-// Keep authoritative process quarantine shared across duplicated dist chunks.
 const contextEngineRegistryState = resolveGlobalSingleton<ContextEngineRegistryState>(
   CONTEXT_ENGINE_REGISTRY_STATE,
   () => ({
@@ -34,7 +32,6 @@ export async function recordContextEngineQuarantine(params: {
 }): Promise<ContextEngineRuntimeQuarantine> {
   const existing = contextEngineRegistryState.quarantinedEngines.get(params.engineId);
   if (existing) {
-    // First failure wins so logs and diagnostics point at the root cause, not follow-on fallback use.
     return existing;
   }
 
@@ -52,9 +49,7 @@ export async function recordContextEngineQuarantine(params: {
         throw new Error("Context engine quarantine was cleared");
       }
     });
-  } catch {
-    // Quarantine behavior must not depend on the best-effort health mirror.
-  }
+  } catch {}
   const ownerSuffix = params.owner ? ` owner=${sanitizeForLog(params.owner)}` : "";
   console.error(
     `[context-engine] Context engine "${sanitizeForLog(params.engineId)}"${ownerSuffix} failed during ${sanitizeForLog(params.operation)}: ` +

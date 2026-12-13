@@ -197,7 +197,6 @@ export function createMeetingPluginShellEntry<
     registerCli: (api, config) => {
       api.registerCli(async ({ program }) => (await loadCli())({ program, config }), {
         commands: [options.cli.descriptor.name],
-        // Share the metadata descriptor so help and runtime output policy cannot drift.
         descriptors: [options.cli.descriptor],
       });
     },
