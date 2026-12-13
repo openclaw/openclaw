@@ -70,7 +70,10 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 };
 
 export function renderChatTopbarNotices(
-  props: ChatViewNoticesProps & { onGutterWheel?: (event: WheelEvent) => void },
+  props: ChatViewNoticesProps & {
+    detailsEnabled?: boolean;
+    onGutterWheel?: (event: WheelEvent) => void;
+  },
 ) {
   function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
     onSettled(() => () => {
@@ -123,8 +126,8 @@ export function renderChatTopbarNotices(
 
   return (
     <div
-      class={props.onGutterWheel ? "chat-topbar-notices chat-gutter-stack" : "chat-topbar-notices"}
-      onWheel={props.onGutterWheel}
+      class={props.detailsEnabled ? "chat-topbar-notices chat-gutter-stack" : "chat-topbar-notices"}
+      onWheel={(event) => props.onGutterWheel?.(event)}
     >
       <Show
         when={
