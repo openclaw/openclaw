@@ -113,7 +113,6 @@ describe("Doctor refused-migration maintenance outcome", () => {
     vi.clearAllMocks();
     maintenance.enableSqliteReclamation.mockReset();
     vi.spyOn(doctorMaintenance, "beginDoctorMaintenance").mockResolvedValue(maintenance);
-    // Runtime cleanup scans the host temp directory; these cases observe only its outcome and order.
     vi.spyOn(retainedRuntime, "cleanupRetainedUpdateRuntimesBeforeMaintenance").mockResolvedValue();
     mocks.config.mockReturnValue({});
     mocks.packageRoot.mockReturnValue(undefined);
@@ -249,7 +248,6 @@ describe("Doctor refused-migration maintenance outcome", () => {
         mocks.config.mockReturnValue(cfg);
         const runtime = createDoctorRuntime();
         mocks.runContributions.mockImplementationOnce(async (ctx) => {
-          // The config-flow fixture skips planning; supply the revision observed before repair.
           ctx.configResult.confirmedConfigSource = {
             path: planned.path,
             hash: planned.hash ?? hashConfigRaw(planned.raw),
@@ -427,7 +425,6 @@ describe("Doctor maintenance admission", () => {
             return childIndex < 0 ? [] : [args.slice(childIndex + 1)];
           });
           if (owner === "agent") {
-            // Inspect current WAL leases in a private shared-state image before refusing repair.
             for (const [mode, source, temporaryRoot] of readImages) {
               expect(mode).toBe("sync");
               expect(source).toBe(database.path);
@@ -475,7 +472,6 @@ describe("Doctor maintenance admission", () => {
             expect(failure).toBeInstanceOf(Error);
             expect(String(failure)).toMatch(/Stop.*service|stop.*process/);
           }
-          // Refuse without retrying ownership; snapshot/read startup cost depends on the host.
           expect(gatewayAcquisitions).toHaveBeenCalledOnce();
           expect(readConfig(state.configPath)).toBe(before);
         } finally {

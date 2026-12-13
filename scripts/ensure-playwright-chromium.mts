@@ -32,9 +32,6 @@ type ChromiumInstallOptions = {
   stdio?: "ignore" | "inherit" | "pipe";
   systemExecutablePath?: string;
 };
-/**
- * System Chromium executable paths used before downloading Playwright browsers.
- */
 export const systemChromiumExecutableCandidates = [
   "/snap/bin/chromium",
   "/usr/bin/chromium-browser",
@@ -98,10 +95,6 @@ function resolveLinuxPrivilegePrefix(
   return undefined;
 }
 
-/**
- * Installs a distro Chromium package for CI images newer than Playwright's
- * bundled browser support matrix.
- */
 export function installLinuxSystemChromiumPackage(options: ChromiumInstallOptions = {}) {
   const platform = options.platform ?? process.platform;
   if (platform !== "linux") {
@@ -165,7 +158,6 @@ export function isDirectScriptExecution(
 export function ensurePlaywrightChromium(options: ChromiumInstallOptions = {}) {
   const env = options.env ?? process.env;
   const browserPath = env.PLAYWRIGHT_BROWSERS_PATH;
-  // The installer runs in the UI package; keep its cache aligned with the caller.
   const installEnv =
     browserPath && browserPath !== "0" && !isAbsolute(browserPath)
       ? {
@@ -183,8 +175,6 @@ export function ensurePlaywrightChromium(options: ChromiumInstallOptions = {}) {
   const existsSync = options.existsSync ?? existsSyncImpl;
   const log = options.log ?? console.error;
   const spawnSync = options.spawnSync ?? spawnSyncImpl;
-  // On Linux the dynamic loader names the missing shared library, which
-  // reinstalling the browser cannot supply.
   const logLaunchFailure = (chromiumPath: string) => {
     if (!existsSync(chromiumPath)) {
       return;

@@ -1,4 +1,3 @@
-/** Launch links carry only an address; the Mac app owns authentication and approval. */
 export function buildMacGatewayLaunchUrl(
   gatewayUrl: string,
   controlUiIdentityUrl?: unknown,

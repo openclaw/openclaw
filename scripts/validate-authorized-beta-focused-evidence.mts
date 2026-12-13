@@ -432,7 +432,6 @@ export function assertAuthorizedBetaFocusedCandidate(
   if (actualHead !== policy.candidateSha) {
     fail(`candidate checkout must be ${policy.candidateSha}, got ${actualHead}`);
   }
-  // A shallow boundary hides parents from revision walks, but not from the commit object.
   const [headers] = git(candidateRoot, ["cat-file", "commit", policy.candidateSha]).split(
     "\n\n",
     1,
@@ -662,8 +661,6 @@ async function produceAuthorizedEligibilityPlan(
   const toolingRoot = join(directory, "tooling");
   let worktreeAdded = false;
   try {
-    // The producer binds its execution checkout to toolingSha. Run the frozen
-    // producer in a linked worktree that also sees the frozen candidate objects.
     git(candidateRoot, [
       "-c",
       "core.hooksPath=" + join(directory, "disabled-hooks"),

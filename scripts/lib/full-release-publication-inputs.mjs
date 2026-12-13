@@ -1,4 +1,3 @@
-// One owner normalizes release intent, frozen lane inputs, and the dispatch envelope.
 import { canonicalizeJsonValue, compareAscii } from "./canonical-json.mjs";
 import { validateQualificationBaselines } from "./release-upgrade-baseline.mjs";
 const purposes = ["publish", "main-qualification", "postpublish-confidence"];
@@ -298,8 +297,6 @@ export function publicationDispatchEnvelope(
 export const INITIAL_NPM_PREPARATION_JOB = "Prepare initial release npm artifacts";
 
 export function npmPreparationJobName(inputs) {
-  // Historical plans can predate the envelope. Their single npm producer keeps
-  // its original name; only a recorded scheduling opt-in selects the other slot.
   const envelope = inputs?.trusted_workflow_json && JSON.parse(inputs.trusted_workflow_json);
   return envelope?.laneInputs?.preflight_first === "true"
     ? INITIAL_NPM_PREPARATION_JOB

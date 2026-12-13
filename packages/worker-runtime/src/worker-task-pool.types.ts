@@ -34,7 +34,7 @@ export type WorkerTaskPoolOwnerOptions = {
 export type WorkerTaskResponse = {
   input: unknown;
   transferList?: readonly Transferable[];
-  timeoutMs: number;
+  timeoutMs?: number;
   onConsumed?: () => void;
 };
 

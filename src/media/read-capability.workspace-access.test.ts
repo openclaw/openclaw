@@ -153,7 +153,7 @@ describe("registered workspace outbound media", () => {
     const alias = path.join(f.root, "remote-output");
     const roots = [f.output, alias];
     f.host.outboundMedia!.localRoots = roots;
-    const normalize = f.normalizer(); // Capture before the workspace service starts.
+    const normalize = f.normalizer();
     f.bind();
     roots.push(f.workspace);
     const result = await normalize({ mediaUrl: "output/report.txt" });
