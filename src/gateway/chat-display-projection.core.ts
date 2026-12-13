@@ -600,9 +600,6 @@ export function projectChatDisplayMessagesWithState(
   const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
   recovery.append(catalogDisplay);
   const recoveredErrors = recovery.result();
-  const projectedErrors = projectEmptyAssistantErrorMessages(
-    projectRunFailureNotices(recoveredErrors.messages),
-  );
   const activity =
     options?.activity === false
       ? []
@@ -625,6 +622,22 @@ export function projectChatDisplayMessagesWithState(
       }
     }
   }
+  return {
+    ...projectRecoveredChatMessages(projectRunFailureNotices(recoveredErrors.messages), options),
+    activity,
+    assistantErrorPending: recoveredErrors.pending,
+    assistantErrorRecoveryObserved: recoveredErrors.recoveryObserved,
+  };
+}
+
+export function projectRecoveredChatMessages(
+  messages: Array<Record<string, unknown>>,
+  options?: ChatDisplayProjectionOptions,
+): Pick<
+  ChatDisplayProjectionResult,
+  "messages" | "turnBoundaryPending" | "commentaryFallbacksObserved"
+> {
+  const projectedErrors = projectEmptyAssistantErrorMessages(messages);
   const normalizationMaxChars = projectedErrors.some(
     (message) => message.openclawTtsSupplement || isTranscriptOnlyOpenClawAssistantMessage(message),
   )
@@ -658,19 +671,14 @@ export function projectChatDisplayMessagesWithState(
     options?.maxChars ?? DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
     { toolResultMaxChars: options?.toolResultMaxChars },
   );
-  const result: ChatDisplayProjectionResult = {
-    activity,
+  const result = {
     messages: projectCurrentUserProfileAvatars(
       displayMessages,
       options?.resolveCurrentUserProfileDisplay,
     ),
     turnBoundaryPending: filtered.turnBoundaryPending,
-    assistantErrorPending: recoveredErrors.pending,
-    assistantErrorRecoveryObserved: recoveredErrors.recoveryObserved,
+    ...(commentaryFallbacksObserved && { commentaryFallbacksObserved: true as const }),
   };
-  if (commentaryFallbacksObserved) {
-    result.commentaryFallbacksObserved = true;
-  }
   options?.subagentCoordination?.assertCurrent?.();
   return result;
 }

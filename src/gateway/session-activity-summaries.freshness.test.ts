@@ -86,14 +86,42 @@ afterEach(async () => {
 
 const append = (entries: ReturnType<typeof transcriptMessage>[]) =>
   persistSessionTranscriptTurn(scope, { messages: entries, touchSessionEntry: false });
+const outcomeNotes = (length: number) =>
+  Array.from({ length }, (_, i) => `${i % 2 ? "assistant" : "user"}: Outcome ${i}`);
+const streamFailure = {
+  role: "assistant",
+  stopReason: "error",
+  content: STREAM_ERROR_FALLBACK_TEXT,
+};
+
+it("resolves a failed attempt before committing the batch ending with it", async () => {
+  await messages(63);
+  await append([
+    transcriptMessage("failed", "message-62", streamFailure),
+    transcriptMessage("retry", "failed", { role: "assistant", content: "Booking confirmed." }),
+  ]);
+  await ensure();
+  expect(JSON.parse(complete.mock.calls[0]![0].prompt).messages).toEqual(outcomeNotes(63));
+  expectPrompt(2, recap, ["assistant: Booking confirmed."]);
+});
+
+it("keeps an unresolved run failure before a new user turn", async () => {
+  await append([
+    transcriptMessage("failed", null, { ...streamFailure, __openclaw: { runId: "failed-run" } }),
+    transcriptMessage("question", "failed", { role: "user", content: "Gate hours?" }),
+    transcriptMessage("reply", "question", { role: "assistant", content: "Open until six." }),
+  ]);
+  await ensure();
+  expectPrompt(1, "", [
+    "assistant: The agent run failed before producing a reply.",
+    "user: Gate hours?",
+    "assistant: Open until six.",
+  ]);
+});
 
 it("recaps the final answer without progress or the failed attempt it replaces", async () => {
   await append([
-    transcriptMessage("failed", null, {
-      role: "assistant",
-      stopReason: "error",
-      content: STREAM_ERROR_FALLBACK_TEXT,
-    }),
+    transcriptMessage("failed", null, streamFailure),
     transcriptMessage("retry", "failed", {
       role: "assistant",
       content: [
@@ -127,9 +155,8 @@ it("counts a delivered answer once and refreshes only for different delivery tex
   await deliver("copy", "message-4");
   await deliver("again", "copy");
   await deliver("changed", "again", "Sent by courier.");
-  const notes = [0, 1, 2, 3, 4].map((i) => `${i % 2 ? "assistant" : "user"}: Outcome ${i}`);
   expect(complete.mock.calls.map(([request]) => JSON.parse(request.prompt).messages)).toEqual([
-    notes,
+    outcomeNotes(5),
     ["assistant: Sent by courier."],
   ]);
 });

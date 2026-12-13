@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { projectPreservedCatalogMessageForDisplay } from "../chat/session-catalog-display.js";
 import type {
   SessionActivitySummaryBatchInput,
   SessionActivitySummaryBatchResult,
@@ -11,7 +12,10 @@ import {
 } from "../shared/chat-message-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
+  createChatHistoryRecoveryProjection,
+  isChatHistoryRecoveryUserBoundary,
   projectChatDisplayMessages,
+  projectRecoveredChatMessages,
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
 import { extractProjectedText } from "./chat-display-projection.helpers.js";
@@ -48,16 +52,20 @@ export function selectActivitySummaryBatch(params: {
     previous = undefined;
   }
   const covered = previous?.coveredMessages ?? 0;
-  let batchSize = Math.min(64, snapshot.totalMessages - covered);
   const earlierOmission =
     previous?.omittedContent &&
     (previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION ||
       params.readPage(covered, 0, true).hasOversizedMessages);
-  let page = params.readPage(covered, batchSize);
-  while (batchSize > 1 && page.events.length < page.scannedMessages) {
-    batchSize = Math.max(1, Math.floor(batchSize / 2));
-    page = params.readPage(covered, batchSize);
-  }
+  const readBatch = (start: number) => {
+    let size = Math.min(64, snapshot.totalMessages - start);
+    let page = params.readPage(start, size);
+    while (size > 1 && page.events.length < page.scannedMessages) {
+      size = Math.floor(size / 2);
+      page = params.readPage(start, size);
+    }
+    return page;
+  };
+  const page = readBatch(covered);
   const notes: string[] = [];
   const display: ChatDisplayProjectionOptions = {
     includeCommentaryFallbacks: true,
@@ -82,7 +90,33 @@ export function selectActivitySummaryBatch(params: {
     }
     messages.push(message);
   }
-  const visible = projectChatDisplayMessages(messages, display);
+  const recovery = createChatHistoryRecoveryProjection(display);
+  recovery.append(messages.flatMap(projectPreservedCatalogMessageForDisplay));
+  let next = covered + page.scannedMessages;
+  let remaining = ACTIVITY_SUMMARY_MAX_BYTES;
+  lookahead: while (recovery.pending && next < snapshot.totalMessages) {
+    const newer = readBatch(next);
+    if (!newer.events.length) {
+      break;
+    }
+    for (const { event, seq } of newer.events) {
+      const message = projectTranscriptEntryMessage(event, seq);
+      remaining -= Buffer.byteLength(JSON.stringify(message));
+      if (remaining < 0 || isChatHistoryRecoveryUserBoundary(message)) {
+        break lookahead;
+      }
+      recovery.append(projectPreservedCatalogMessageForDisplay(message));
+      if (!recovery.pending) {
+        break lookahead;
+      }
+    }
+    next += newer.scannedMessages;
+  }
+  const lastSeq = page.events.at(-1)?.seq ?? 0;
+  const current = recovery
+    .result()
+    .messages.filter((message) => (readChatHistoryMessageSeq(message) ?? Infinity) <= lastSeq);
+  const visible = projectRecoveredChatMessages(current, display).messages;
   const answeredSequences = new Set(
     visible
       .filter(
