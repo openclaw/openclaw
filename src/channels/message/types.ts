@@ -1,4 +1,4 @@
-import type { ReplyMediaFailure, ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ReplyToMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundSendDeps } from "../../infra/outbound/send-deps.js";
@@ -211,7 +211,6 @@ export type ChannelMessageSendPayloadContext<TConfig = OpenClawConfig> = Omit<
   "mediaUrl"
 > & {
   payload: ReplyPayload;
-  mediaFailures?: readonly ReplyMediaFailure[];
   mediaUrl?: string;
 };
 

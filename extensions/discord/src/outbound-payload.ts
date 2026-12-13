@@ -342,10 +342,7 @@ const createDiscordOutbound = (
       ? { suppressEmbeds: true, allowedMentions: { parse: [] } }
       : {};
     const filename = normalizeOptionalString(discordData.filename);
-    const componentSpec = await resolveDiscordComponentSpec(
-      payload,
-      mediaUrls.length ? undefined : ctx.mediaFailures,
-    );
+    const componentSpec = await resolveDiscordComponentSpec(payload);
     const nativeComponents =
       !componentSpec && Array.isArray(discordData.components)
         ? (discordData.components as DiscordSendComponents)

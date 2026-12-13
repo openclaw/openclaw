@@ -1,5 +1,4 @@
 // Resolves outbound channel adapters and executes their send lifecycle.
-import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type {
   ChannelMessageAdapterShape,
   ChannelMessageSendAttemptContext,
@@ -461,7 +460,6 @@ function createPluginHandler(
                 kind: "payload",
                 text: payload.text ?? "",
                 mediaUrl: payload.mediaUrl,
-                mediaFailures: getReplyPayloadMetadata(payload)?.assistantMediaFailures,
                 payload,
               },
               messagePayload,

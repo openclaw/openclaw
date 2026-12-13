@@ -7,6 +7,7 @@ import {
   type APIMessageTopLevelComponent,
 } from "discord-api-types/v10";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   createDiscordLoopbackRest,
@@ -547,6 +548,38 @@ it.each([
       missing[0] ?? "permission check did not identify missing ViewChannel/SendMessages",
     ),
   });
+});
+
+it("posts a linked caption once and reports partial delivery when its file is missing", async () => {
+  const { send, postMock } = sendHarness(["answer"]);
+  const onDeliveryResult = vi.fn();
+  vi.mocked(loadWebMedia).mockRejectedValueOnce(
+    new MediaFetchError("http_error", "missing", { status: 404 }),
+  );
+  await expect(
+    send("Answer", {
+      mediaUrl: "https://example.org/missing.pdf",
+      reply: { messageId: "prompt", scope: "first" },
+      onDeliveryResult,
+    }),
+  ).rejects.toMatchObject({ sentBeforeError: true, deliveryResult: { messageIds: ["answer"] } });
+  expect(postMock).toHaveBeenCalledOnce();
+  expect(requestBody(postMock)).toMatchObject({
+    content: "Answer\n\n[File not found. Send a working link or attach the file directly.]",
+    message_reference: { message_id: "prompt" },
+  });
+  expect(onDeliveryResult.mock.calls[0]?.[0].receipt.parts[0].kind).toBe("text");
+});
+
+it.each([
+  ["", 404],
+  ["Answer", 503],
+] as const)("does not post %j after download status %i", async (text, status) => {
+  const { send, postMock } = sendHarness();
+  const error = new MediaFetchError("http_error", "unavailable", { status });
+  vi.mocked(loadWebMedia).mockRejectedValueOnce(error);
+  await expect(send(text, { mediaUrl: "https://example.org/file.pdf" })).rejects.toBe(error);
+  expect(postMock).not.toHaveBeenCalled();
 });
 
 it("preserves implicit reply scope and delivery progress in upload fallback chunks", async () => {

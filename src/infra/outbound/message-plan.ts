@@ -73,13 +73,16 @@ export function planOutboundTextMessageUnits(params: {
   chunkMode?: ChunkMode;
   formatting?: OutboundDeliveryFormattingOptions;
   consumeReplyTo?: PlanReplyToConsumption;
-  followingMedia?: readonly { overrides: OutboundMessageSendOverrides }[];
 }): OutboundTextMessageUnit[] {
   const planTextUnit = (
     text: string,
+    deliveryPartIndex: number,
     chunkedTextFormatting?: OutboundDeliveryFormattingOptions,
   ): OutboundTextMessageUnit => {
-    const overrides = withPlannedReplyTo(params.overrides, params.consumeReplyTo);
+    const overrides = {
+      ...withPlannedReplyTo(params.overrides, params.consumeReplyTo),
+      deliveryPartIndex,
+    };
     return {
       text,
       overrides: chunkedTextFormatting
@@ -90,7 +93,7 @@ export function planOutboundTextMessageUnits(params: {
 
   const units: OutboundTextMessageUnit[] = [];
   if (!params.chunker || params.textLimit === undefined) {
-    units.push(planTextUnit(params.text));
+    units.push(planTextUnit(params.text, 0));
   } else {
     // In newline mode the channel chunker below owns length splits. Splitting a long
     // paragraph here would cut fenced code before a fence-aware chunker sees it.
@@ -109,15 +112,13 @@ export function planOutboundTextMessageUnits(params: {
         ? params.chunker(blockChunk, params.textLimit, { formatting: params.formatting })
         : params.chunker(blockChunk, params.textLimit);
       for (const chunk of chunks.length === 0 && blockChunk ? [blockChunk] : chunks) {
-        units.push(planTextUnit(chunk, params.chunkedTextFormatting));
+        units.push(planTextUnit(chunk, units.length, params.chunkedTextFormatting));
       }
     }
   }
   // Units remain planner-owned until their common fan-out count is finalized.
-  const parts = params.followingMedia?.length ? [...units, ...params.followingMedia] : units;
-  for (const [index, part] of parts.entries()) {
-    part.overrides.deliveryPartIndex = index;
-    part.overrides.deliveryPartCount = parts.length;
+  for (const unit of units) {
+    unit.overrides.deliveryPartCount = units.length;
   }
   return units;
 }

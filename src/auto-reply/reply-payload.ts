@@ -56,7 +56,6 @@ export function shouldSuppressReasoningPayload(payload: ReplyPayload): boolean {
 /** Producer-owned outcome for one attachment that could not be delivered. */
 export type ReplyMediaFailure = {
   code: ReplyMediaFailureCode;
-  remote?: true;
   kind: "image" | "audio" | "video" | "document";
   label: string;
   mimeType?: string;
@@ -117,13 +116,7 @@ const REPLY_MEDIA_FAILURE_MESSAGES: Record<ReplyMediaFailureCode, string> = {
 
 function formatReplyMediaFailures(failures: readonly ReplyMediaFailure[]): string {
   return failures
-    .map((failure) => {
-      const message =
-        failure.remote && failure.code === "file-not-found"
-          ? "File not found. Send a working link or attach the file directly."
-          : REPLY_MEDIA_FAILURE_MESSAGES[failure.code];
-      return `⚠️ ${failure.label}: ${message}`;
-    })
+    .map((failure) => `⚠️ ${failure.label}: ${REPLY_MEDIA_FAILURE_MESSAGES[failure.code]}`)
     .join("\n");
 }
 

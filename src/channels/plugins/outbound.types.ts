@@ -7,7 +7,6 @@ import type { OutboundIdentity } from "../../infra/outbound/identity-types.js";
 import type { MessagePresentation, ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
 import type {
   ChannelMessageSendMediaContext,
-  ChannelMessageSendPayloadContext,
   DurableFinalDeliveryRequirementMap,
 } from "../message/types.js";
 import type {
@@ -27,8 +26,9 @@ export type ChannelOutboundContext = Omit<
   onDeliveryResult?: (result: OutboundDeliveryResult) => Promise<void> | void;
 };
 
-export type ChannelOutboundPayloadContext = ChannelOutboundContext &
-  Pick<ChannelMessageSendPayloadContext, "payload" | "mediaFailures">;
+export type ChannelOutboundPayloadContext = ChannelOutboundContext & {
+  payload: ReplyPayload;
+};
 
 export type ChannelPresentationCapabilities = {
   /** Whether the channel accepts structured presentation payloads at all. */
