@@ -410,6 +410,19 @@ describePosix("default fork landing", () => {
 describePosix("hosted fork retention transport", () => {
   const writerLogin = ["direct", "api", "--hostname", "github.com", "user", "--include"];
 
+  const bypassable = {
+    id: 42,
+    source: "fork/repo",
+    current_user_can_bypass: "always",
+    bypass_actors: [{ actor_type: "RepositoryRole", actor_id: 5, bypass_mode: "always" }],
+  };
+  const enforced = {
+    id: 43,
+    source: "fork/repo",
+    current_user_can_bypass: "never",
+    bypass_actors: [],
+  };
+
   function hostedFork() {
     const result = forkFixture({
       permissions: { admin: false, maintain: false, push: false },
@@ -474,6 +487,37 @@ describePosix("hosted fork retention transport", () => {
       changes: { writerLoginUnavailable: true },
       observed: { calls: expect.arrayContaining([writerLogin]) },
     },
+    ...[
+      { fault: "only a bypassable deletion ruleset", policies: [bypassable], classicBypass: true },
+      {
+        fault: "unknown ruleset bypass status despite classic protection",
+        policies: [{ ...bypassable, current_user_can_bypass: "unknown" }],
+        classicBypass: false,
+      },
+      {
+        fault: "malformed ruleset bypass actors despite classic protection",
+        policies: [{ ...enforced, bypass_actors: null }],
+        classicBypass: false,
+      },
+      {
+        fault: "foreign deletion authority despite classic protection",
+        policies: [{ ...enforced, source: "fixture/repo" }],
+        classicBypass: false,
+      },
+    ].map(({ fault, policies, classicBypass }) => ({
+      fault,
+      changes: {
+        retentionProtected: true,
+        retentionRulesetPolicies: policies,
+        retentionBypass: classicBypass,
+        writerLoginUnavailable: true,
+      },
+      observed: {
+        calls: expect.arrayContaining([
+          expect.arrayContaining(["repos/fork/repo/rules/branches/topic?per_page=100"]),
+        ]),
+      },
+    })),
     {
       fault: "quota at checks",
       changes: { quotaAt: "checks" },
@@ -525,43 +569,105 @@ describePosix("hosted fork retention transport", () => {
     },
   );
 
-  it("retains actor-independent protection with one pinned REST request when GraphQL preview is unavailable", () => {
-    const { f, assertNoDeletion } = hostedFork();
-    configureMerge(f, {
-      retentionProtected: true,
-      writerLoginUnavailable: true,
-      unavailable: true,
-      asyncMergeStatus: "",
-    });
-    expectExit(f.retain());
-    expect(f.record()).toMatchObject({
-      version: 2,
-      phase: "retained",
-      transport: "rest",
-      head: f.head,
-      retention: { remote: { protection: { kind: "classic" } } },
-    });
-    const state = f.state();
-    expect(state).toMatchObject({
-      mutations: 1,
-      posts: 1,
-      graphqlMergePayloads: [],
-      restMergePayload: {
-        sha: f.head,
-        merge_method: "squash",
-        merge_action: "direct_merge",
-        bypass_rules: false,
-      },
-    });
-    expect(
-      state.calls.filter(
-        (call) => call.includes("PUT") && call.includes("repos/fixture/repo/pulls/123/merge-async"),
-      ),
-    ).toHaveLength(1);
-    expect(state.calls.flat().some((arg) => arg.includes("viewerMergeBodyText"))).toBe(false);
-    expect(state.calls).not.toContainEqual(writerLogin);
-    assertNoDeletion();
-  });
+  it.each([
+    {
+      proof: "classic protection",
+      policies: [],
+      classicBypass: false,
+      protection: { kind: "classic" },
+    },
+    {
+      proof: "classic protection after a bypassable ruleset",
+      policies: [bypassable],
+      classicBypass: false,
+      protection: { kind: "classic" },
+    },
+    {
+      proof: "an enforced ruleset after a bypassable ruleset",
+      policies: [bypassable, enforced],
+      classicBypass: true,
+      protection: { kind: "ruleset", ruleset: 43 },
+    },
+  ])(
+    "retains with $proof in one pinned REST request without writer login or GraphQL preview",
+    ({ policies, classicBypass, protection }) => {
+      const { f, assertNoDeletion } = hostedFork();
+      configureMerge(f, {
+        retentionProtected: true,
+        retentionRulesetPolicies: policies,
+        retentionBypass: classicBypass,
+        writerLoginUnavailable: true,
+        unavailable: true,
+        asyncMergeStatus: "",
+      });
+      expectExit(f.retain());
+      expect(f.record()).toMatchObject({
+        version: 2,
+        phase: "retained",
+        transport: "rest",
+        head: f.head,
+        retention: {
+          remote: {
+            repository: {
+              id: 222,
+              nameWithOwner: "fork/repo",
+              url: "https://github.com/fork/repo",
+            },
+            ref: sourceRef,
+            head: f.head,
+            protection,
+          },
+        },
+      });
+      expectExit(f.retain());
+      const state = f.state();
+      expect(state).toMatchObject({
+        mutations: 1,
+        posts: 1,
+        graphqlMergePayloads: [],
+        restMergePayload: {
+          sha: f.head,
+          merge_method: "squash",
+          merge_action: "direct_merge",
+          bypass_rules: false,
+        },
+      });
+      expect(
+        state.calls.filter(
+          (call) =>
+            call.includes("PUT") && call.includes("repos/fixture/repo/pulls/123/merge-async"),
+        ),
+      ).toHaveLength(1);
+      expect(state.calls.flat().some((arg) => arg.includes("viewerMergeBodyText"))).toBe(false);
+      expect(state.calls).not.toContainEqual(writerLogin);
+      assertNoDeletion();
+    },
+  );
+
+  it.each(["default fork", "explicit same-repository"])(
+    "keeps the first bypassable ruleset ineligible for %s landing",
+    (route) => {
+      const fork = route === "default fork" ? hostedFork() : undefined;
+      const f = fork?.f ?? fixture();
+      if (!fork) {
+        f.bindWorkflow();
+      }
+      configureMerge(f, {
+        retentionAutoDelete: true,
+        retentionProtected: true,
+        retentionRulesetPolicies: [{ ...bypassable, source: fork ? "fork/repo" : "fixture/repo" }],
+        writerLoginUnavailable: true,
+      });
+      expectExit(fork ? f.run() : f.retain(), 1);
+      const state = f.state();
+      expect(state.calls.flat()).toContain(
+        fork ? "repos/fork/repo/rulesets/42" : "repos/fixture/repo/rulesets/42",
+      );
+      expect(state).toMatchObject({ mutations: 0, posts: 0 });
+      expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+      fork?.assertNoDeletion();
+    },
+  );
 
   it("retains actor-independent protection through GraphQL when REST policy is unsupported", () => {
     const { f, assertNoDeletion } = hostedFork();

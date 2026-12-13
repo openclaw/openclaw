@@ -656,7 +656,7 @@ merge_run() {
   local refused_fork_source="" fork_source=""
   local retired_auto_admin=false stale_admin_head=false qualified_immediate_recovery=false
   local MERGE_REQUIRED_CHECKS_PASSED=false
-  local retain_resources="${13:-false}" retention_resources="" retention_reader=retention default_fork_proof=""
+  local retain_resources="${13:-false}" retention_resources="" retention_reader=retention-select default_fork_proof=""
   local retention_fork_proof="" MERGE_RETENTION_SYNC_REQUIRED=false
   local MERGE_REFUSAL_DIRECTORY=""
   local MERGE_ADMIN_EVIDENCE="${9:-}" confirmed_admin="${10:-false}" MERGE_PRIOR_CI_PROOF=""

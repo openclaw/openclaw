@@ -163,7 +163,7 @@ function readHeadOwnership(repo, pr, head) {
   };
 }
 
-function readEnforcedDeletionProtection(headRepo, branchName, branchPath) {
+function readEnforcedDeletionProtection(headRepo, branchName, branchPath, checkAlternatives) {
   const pages = read(
     headRepo,
     `/rules/branches/${encodeURIComponent(branchName)}?per_page=100`,
@@ -176,28 +176,41 @@ function readEnforcedDeletionProtection(headRepo, branchName, branchPath) {
   const deletionRules = pages.flat().filter((rule) => rule?.type === "deletion");
   if (deletionRules.length) {
     // Bound scope: repository rulesets only. Unknown inherited/bypass authority refuses.
-    const rule = deletionRules.find(
-      (entry) =>
-        entry.ruleset_source_type === "Repository" &&
-        entry.ruleset_source === headRepo.nameWithOwner &&
-        positiveInteger(entry.ruleset_id),
-    );
-    requireEvidence(rule, "retention deletion ruleset authority unsupported");
-    const policy = read(headRepo, `/rulesets/${rule.ruleset_id}`);
-    requireEvidence(
-      policy.id === rule.ruleset_id &&
-        policy.source === headRepo.nameWithOwner &&
-        policy.source_type === "Repository" &&
-        policy.target === "branch" &&
-        policy.enforcement === "active" &&
-        policy.current_user_can_bypass === "never" &&
-        Array.isArray(policy.bypass_actors) &&
-        policy.bypass_actors.length === 0 &&
-        Array.isArray(policy.rules) &&
-        policy.rules.some((entry) => entry.type === "deletion"),
-      "retention deletion ruleset enforcement or bypass authority uncertain",
-    );
-    return { kind: "ruleset", ruleset: rule.ruleset_id };
+    const ids = deletionRules
+      .filter(
+        (entry) =>
+          entry.ruleset_source_type === "Repository" &&
+          entry.ruleset_source === headRepo.nameWithOwner &&
+          positiveInteger(entry.ruleset_id),
+      )
+      .map((entry) => entry.ruleset_id);
+    requireEvidence(ids.length, "retention deletion ruleset authority unsupported");
+    for (const id of new Set(ids)) {
+      const policy = read(headRepo, `/rulesets/${id}`);
+      requireEvidence(
+        policy.id === id &&
+          policy.source === headRepo.nameWithOwner &&
+          policy.source_type === "Repository" &&
+          policy.target === "branch" &&
+          policy.enforcement === "active" &&
+          ["always", "pull_requests_only", "exempt", "never"].includes(
+            policy.current_user_can_bypass,
+          ) &&
+          Array.isArray(policy.bypass_actors) &&
+          Array.isArray(policy.rules) &&
+          policy.rules.some((entry) => entry.type === "deletion"),
+        "retention deletion ruleset enforcement or bypass authority uncertain",
+      );
+      if (policy.current_user_can_bypass === "never" && policy.bypass_actors.length === 0) {
+        return { kind: "ruleset", ruleset: id };
+      }
+      // A confirmed bypassable ruleset cannot override a separate enforced deletion ban.
+      // Only explicit fork retention searches further; unknown authority never proves protection.
+      requireEvidence(
+        checkAlternatives,
+        "retention deletion ruleset enforcement or bypass authority uncertain",
+      );
+    }
   }
   const policy = read(headRepo, `${branchPath}/protection`);
   requireEvidence(
@@ -235,7 +248,12 @@ function readRetentionEvidence(repo, pr, head, mode) {
   if (branch.protected === true) {
     if (mode !== "retention-sync" || !canUseWriter) {
       try {
-        const protection = readEnforcedDeletionProtection(headRepo, branchName, branchPath);
+        const protection = readEnforcedDeletionProtection(
+          headRepo,
+          branchName,
+          branchPath,
+          mode === "retention-select" && ownership === "fork",
+        );
         return { ...remote, protection };
       } catch (error) {
         if (mode !== "retention-select" || !canUseWriter) {

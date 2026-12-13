@@ -364,6 +364,12 @@ export function createMergeOutcomeFixtureHarness() {
       retentionProtected: false,
       retentionBypass: false,
       retentionRuleset: false,
+      retentionRulesetPolicies: [] as Array<{
+        id: number;
+        source: string;
+        current_user_can_bypass: string;
+        bypass_actors: unknown;
+      }>,
       retentionUnknownBypass: false,
       cleanup: "",
       cleanupHead: "",
@@ -481,6 +487,10 @@ if(quotaRead&&s.quotaFailuresRemaining!==0) {
 }
 const asyncMerge=args[0]==="api"&&args.includes("repos/fixture/repo/pulls/123/merge-async");
 const restMerge=args[0]==="api"&&(args.includes("repos/fixture/repo/pulls/123/merge")||asyncMerge);
+const deletionPolicies=[...s.retentionRulesetPolicies,...(s.retentionRuleset?[{id:42,source:"fixture/repo",
+  current_user_can_bypass:s.retentionUnknownBypass?undefined:s.retentionBypass?"always":"never",
+  bypass_actors:s.retentionBypass?[{actor_type:"RepositoryRole",actor_id:5}]:[]}]:[])];
+const deletionPolicy=args[0]==="api"&&deletionPolicies.find(({id,source})=>args.includes("repos/"+source+"/rulesets/"+id));
 const asyncUuid="630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42";
 const asyncPending=()=>({status:"pending",details:{message:"Merge request is in progress.",uuid:asyncUuid,
   merge_method:"squash",merge_action:"direct_merge",expected_head_sha:s.pr.headRefOid,bypass_rules:false}});
@@ -721,11 +731,11 @@ else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic","re
   const remote=args.includes("repos/fork/repo/branches/topic")?process.env.FIXTURE_FORK_REMOTE:process.env.FIXTURE_REMOTE;
   out({name:"topic",commit:{sha:git(["--git-dir="+remote,"rev-parse","topic"])},protected:s.retentionProtected});
 }
-else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/rules/branches/topic?per_page=100","repos/fork/repo/rules/branches/topic?per_page=100"].includes(arg))) out([s.retentionRuleset?[{type:"deletion",ruleset_source_type:"Repository",ruleset_source:"fixture/repo",ruleset_id:42}]:[]]);
-else if(args[0]==="api"&&args.includes("repos/fixture/repo/rulesets/42")&&s.retentionRuleset) {
-  out({id:42,source:"fixture/repo",source_type:"Repository",target:"branch",enforcement:"active",
-    current_user_can_bypass:s.retentionUnknownBypass?undefined:s.retentionBypass?"always":"never",
-    bypass_actors:s.retentionBypass?[{actor_type:"RepositoryRole",actor_id:5}]:[],rules:[{type:"deletion"}]});
+else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/rules/branches/topic?per_page=100","repos/fork/repo/rules/branches/topic?per_page=100"].includes(arg))) {
+  out([deletionPolicies.map(({id,source})=>({type:"deletion",ruleset_source_type:"Repository",ruleset_source:source,ruleset_id:id}))]);
+}
+else if(deletionPolicy) {
+  out({...deletionPolicy,source_type:"Repository",target:"branch",enforcement:"active",rules:[{type:"deletion"}]});
 }
 else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic/protection","repos/fork/repo/branches/topic/protection"].includes(arg))) {
   out({allow_deletions:{enabled:false},enforce_admins:{enabled:!s.retentionBypass}});

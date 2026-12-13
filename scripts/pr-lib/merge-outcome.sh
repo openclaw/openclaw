@@ -536,7 +536,7 @@ merge_outcome_fork_refusal_guidance() {
 }
 
 merge_outcome_verify_fork_intent() {
-  local record="$1" pr="$2" attempt="$3" proof="$4" version=1 head resources reader=retention
+  local record="$1" pr="$2" attempt="$3" proof="$4" version=1 head resources reader=retention-select
   [ -n "$proof" ] || version=2
   [ "$MERGE_OUTCOME_REF" = "refs/openclaw/pr-merge-outcomes/$pr" ] &&
     head=$(jq -er --argjson pr "$pr" --arg attempt "$attempt" --argjson version "$version" --argjson entry "$MERGE_ENTRY_OBSERVATION" '
@@ -1801,7 +1801,7 @@ merge_retention_verify() {
 }
 
 merge_retention_complete() {
-  local pr="$1" phase expected head body mode=retention MERGE_COMPLETION_COMMENT_URL
+  local pr="$1" phase expected head body mode=retention-select MERGE_COMPLETION_COMMENT_URL
   phase=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .phase) || return 1
   expected=$(jq -ce 'select(.phase | IN("merged","commenting","commented","retained")) | .retention' <<< "$MERGE_OUTCOME_RECORD") || return 1
   if jq -e '.remote.protection.kind == "fork-writer-no-push"' <<< "$expected" >/dev/null; then
