@@ -14,8 +14,8 @@ import * as sqliteReaderMetrics from "./sqlite-reader-metrics.js";
 import { buildWorkerCensus, type WorkerPoolPolicy } from "./worker-census.js";
 import type { WorkerCpuHandle, WorkerMemoryMessage } from "./worker-cpu-types.js";
 import {
-  diagnosticWorkerOptions,
   MAX_DIAGNOSTIC_WORKER_SLOTS,
+  withWorkerRoleName,
   workerScriptName,
 } from "./worker-diagnostic-script.js";
 import {
@@ -93,7 +93,7 @@ export function createCpuTrackedWorker(
     () =>
       new Worker(
         options?.eval ? filename : resolveProcessRuntimeWorkerFile(filename),
-        diagnosticWorkerOptions(filename, options),
+        withWorkerRoleName(filename, options),
       ),
   );
   trackNativeWorkerForCpu(worker, filename, options?.eval);

@@ -18,7 +18,7 @@ import {
   readSqliteDatabaseAdmissions,
   SqliteDatabaseAdmissionRegistry,
 } from "./sqlite-database-admission-record.js";
-import { diagnosticWorkerOptions } from "./worker-diagnostic-script.js";
+import { withWorkerRoleName } from "./worker-diagnostic-script.js";
 import { serveWorkerMemorySamples } from "./worker-memory.js";
 import { encodeNativeWorkerFailure } from "./worker-native-error.js";
 import type { NativeWorkerReply, NativeWorkerRequest } from "./worker-native-lifecycle.types.js";
@@ -179,7 +179,7 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
       request.filename.kind === "url" ? new URL(request.filename.value) : request.filename.value;
     worker = new Worker(
       filename,
-      diagnosticWorkerOptions(filename, {
+      withWorkerRoleName(filename, {
         ...options,
         env: shareEnvironment ? SHARE_ENV : environment,
         workerData: childData,

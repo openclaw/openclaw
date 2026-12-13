@@ -15,7 +15,7 @@ import {
 import { resolveRuntimeProcessEntrypointUrl } from "../runtime-process-url.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../runtime-worker-url.js";
 import { recordPostgresPoolSelfRoot, trackNativeWorkerForCpu } from "../worker-cpu.js";
-import { diagnosticWorkerOptions, workerScriptName } from "../worker-diagnostic-script.js";
+import { withWorkerRoleName, workerScriptName } from "../worker-diagnostic-script.js";
 import {
   closePostgresPool,
   postgresPoolState as state,
@@ -84,7 +84,7 @@ function startPool(): PostgresPoolEndpoints {
     let exited = false;
     const worker = new Worker(
       url,
-      diagnosticWorkerOptions(url, {
+      withWorkerRoleName(url, {
         workerData: {
           host: service.channel.port2,
           signal: service.signal,

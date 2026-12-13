@@ -8,7 +8,12 @@ import type { WorkerLifecycle } from "@openclaw/worker-runtime/lifecycle";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import type { WorkerMemorySample } from "./diagnostic-process-types.js";
+import {
+  createRuntimeProcessEntrypoints,
+  pluginRuntimeProcessManifest,
+} from "./runtime-process-manifest.js";
 import {
   getTrackedWorkerCpuSources,
   getTrackedWorkerLifecycleSnapshot,
@@ -22,7 +27,7 @@ import {
   flushWorkerDiagnostics,
   setTrackedWorkerGcObserver,
 } from "./worker-cpu.js";
-import { diagnosticWorkerScriptForLinuxThread } from "./worker-diagnostic-script.js";
+import { withWorkerRoleName } from "./worker-diagnostic-script.js";
 import {
   getWorkerMessageMetrics,
   type WorkerMessageKind,
@@ -100,39 +105,57 @@ async function roundTrip(
   return reply;
 }
 
-it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
-  "names direct and retained worker roles in Linux procfs",
-  async () => {
-    const file = join(tempDirs.make("worker-role-"), "sqlite-store.worker.mjs");
-    await writeFile(
-      file,
-      `import { readFileSync } from "node:fs";
+it("assigns distinct Linux thread names to the known worker roles", () => {
+  withMockedPlatform("linux", () => {
+    const entries = [
+      ...Object.values(createRuntimeProcessEntrypoints(import.meta.url)),
+      ...Object.values(pluginRuntimeProcessManifest),
+    ];
+    const names = entries.map((entry) => withWorkerRoleName(entry.distWorkerPath)?.name);
+    expect(names).toEqual(names.map(() => expect.stringMatching(/^[a-z0-9._-]{1,15}$/u)));
+    expect(new Set(names).size).toBe(entries.length);
+    expect(withWorkerRoleName("/plugins/@openclaw/logbook/dist/src/store.worker.js")?.name).toBe(
+      "logbook-store",
+    );
+    expect(withWorkerRoleName("extensions/team-reports/src/store.worker.ts")?.name).toBe(
+      "team-reports",
+    );
+    expect(withWorkerRoleName("unknown-session-worker.js")).toBeUndefined();
+    expect(withWorkerRoleName("sqlite-store.worker.js", { eval: true })).toEqual({ eval: true });
+  });
+});
+
+it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun)).each([
+  { name: undefined, expected: "sqlite-store" },
+  { name: "custom-worker", expected: "custom-worker" },
+])("names direct and retained workers $expected in Linux procfs", async ({ name, expected }) => {
+  const file = join(tempDirs.make("worker-role-"), "sqlite-store.worker.mjs");
+  await writeFile(
+    file,
+    `import { readFileSync } from "node:fs";
        import { parentPort } from "node:worker_threads";
        parentPort.on("message", () => {
          parentPort.postMessage(readFileSync("/proc/thread-self/comm", "utf8").trim());
        });`,
-    );
-    const url = pathToFileURL(file);
-    const direct = await createWorker(url);
-    const retained = createRetainedNativeWorker(url);
-    const namedWorkers: WorkerLifecycle[] = [direct, retained];
-    try {
-      for (const worker of namedWorkers) {
-        const reply = Promise.withResolvers<unknown>();
-        worker.on("message", reply.resolve);
-        worker.on("error", reply.reject);
-        worker.postMessage("read-name", []);
-        const name = await reply.promise;
-        expect(typeof name === "string" && diagnosticWorkerScriptForLinuxThread(name)).toBe(
-          "sqlite-store.worker.js",
-        );
-      }
-    } finally {
-      await retained.terminate();
-      await closeDefaultRetainedNativeWorkerSource();
+  );
+  const url = pathToFileURL(file);
+  const direct = createCpuTrackedWorker(url, { name });
+  workers.push(direct);
+  const retained = createRetainedNativeWorker(url, { name });
+  const namedWorkers: WorkerLifecycle[] = [direct, retained];
+  try {
+    for (const worker of namedWorkers) {
+      const reply = Promise.withResolvers<unknown>();
+      worker.on("message", reply.resolve);
+      worker.on("error", reply.reject);
+      worker.postMessage("read-name", []);
+      expect(await reply.promise).toBe(expected);
     }
-  },
-);
+  } finally {
+    await retained.terminate();
+    await closeDefaultRetainedNativeWorkerSource();
+  }
+});
 
 function metricDelta(kind: WorkerMessageKind, direction: WorkerMessageDirection) {
   const before = getWorkerMessageMetrics().find(

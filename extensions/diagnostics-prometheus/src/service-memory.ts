@@ -110,16 +110,6 @@ function recordMemoryMetrics(
       numericValue(memory[field]),
     );
   }
-  const matchedIoMetric = "openclaw_worker_matched_8byte_io_pairs_per_second";
-  store.clearGauges(matchedIoMetric);
-  if (memory.workerMatchedIo) {
-    store.gauge(
-      matchedIoMetric,
-      "Highest Linux worker rate of approximately matched eight-byte reads and writes.",
-      { script: memory.workerMatchedIo.script },
-      memory.workerMatchedIo.pairsPerSecond,
-    );
-  }
   store.clearGauges("openclaw_worker_pool_admitted_tasks");
   store.clearGauges("openclaw_worker_pool_admitted_input_bytes");
   for (const { kind, tasks, inputBytes } of memory.workerPoolAdmission ?? []) {

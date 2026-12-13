@@ -12,7 +12,6 @@ import {
 } from "../infra/diagnostic-events.js";
 import { readProcessMemory } from "../infra/host-memory.js";
 import * as workerMemory from "../infra/worker-cpu.js";
-import { diagnosticWorkerOptions } from "../infra/worker-diagnostic-script.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -58,7 +57,6 @@ const workerLifecycle: ReturnType<
 >["workerLifecycle"] = [
   { script: "sqlite-store.worker.js", started: 3, retired: [{ reason: "closed", count: 3 }] },
 ];
-const procTasks: { readdir(path: string): Promise<string[]> } = fs;
 
 describe("diagnostic memory", () => {
   let events: DiagnosticEventPayload[];
@@ -91,7 +89,6 @@ describe("diagnostic memory", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.spyOn(procTasks, "readdir").mockResolvedValue([]);
     vi.spyOn(process, "availableMemory").mockReturnValue(Number.MAX_SAFE_INTEGER);
     vi.setSystemTime(new Date("2026-04-22T12:00:00.000Z"));
     resetDiagnosticEventsForTest();
@@ -241,59 +238,6 @@ describe("diagnostic memory", () => {
       expect(worker.sampleAgeMs).toBe(42_000);
     },
   );
-
-  it("publishes the fastest matching worker I/O rate from successive Linux samples", async () => {
-    vi.stubGlobal("process", Object.create(process, { platform: { value: "linux" } }));
-    vi.spyOn(process, "memoryUsage").mockReturnValue(memoryUsage({}));
-    const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
-    const workerFixture = (script: string, reads: number, writes: number, size: number) => ({
-      name: diagnosticWorkerOptions(script)?.name,
-      reads,
-      writes,
-      size,
-    });
-    const workers = new Map([
-      ["41", workerFixture("sqlite-store.worker.js", 160_000, 150_000, 8)],
-      ["42", workerFixture("session-transcript.worker.js", 80_000, 80_000, 8)],
-      ["43", workerFixture("read-only.worker.js", 220_000, 220_000, 4096)],
-      ["44", workerFixture("sqlite-store.worker.js", 500_000, 500_000, 8)],
-    ]);
-    vi.spyOn(procTasks, "readdir").mockResolvedValue([...workers.keys()]);
-    let second = false;
-    vi.spyOn(fs, "readFile").mockImplementation(async (path) => {
-      if (typeof path !== "string") {
-        return "";
-      }
-      const [, tid, entry] = path.match(/\/task\/(\d+)\/(stat|io)$/u) ?? [];
-      const worker = workers.get(tid ?? "");
-      if (!worker) {
-        return "";
-      }
-      if (entry === "stat") {
-        const startTime = second && tid === "44" ? 456 : 123;
-        return `${tid} (${worker.name}) S ${"0 ".repeat(18)}${startTime} 0\n`;
-      }
-      if (second) {
-        clock.mockReturnValue(3500);
-      }
-      const reads = second ? worker.reads + 20 : 20;
-      const writes = second ? worker.writes + 15 : 15;
-      return `rchar: ${reads * worker.size}\nwchar: ${writes * worker.size}\nsyscr: ${reads}\nsyscw: ${writes}\n`;
-    });
-    const sampler = createDiagnosticMemorySampler(() => true);
-    sampler.sampleMemory(true);
-    await flushDiagnosticEvents();
-    expect(events).toMatchObject([{ type: "diagnostic.memory.sample" }]);
-    expect(events[0]).not.toMatchObject({ memory: { workerMatchedIo: expect.anything() } });
-
-    second = true;
-    clock.mockReturnValue(3000);
-    sampler.sampleMemory(true);
-    await flushDiagnosticEvents();
-    expect(events[1]).toMatchObject({
-      memory: { workerMatchedIo: { script: "sqlite-store.worker.js", pairsPerSecond: 60_000 } },
-    });
-  });
 
   it("skips proc off Linux and discards a sample after its heartbeat retires", async () => {
     vi.spyOn(process, "memoryUsage").mockReturnValue(memoryUsage({ rss: 2000 }));
