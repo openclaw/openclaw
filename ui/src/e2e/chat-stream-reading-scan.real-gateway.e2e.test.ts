@@ -352,23 +352,43 @@ suite.define(() => {
             );
             expect(driftAfterGrowthPx).toBeLessThan(1);
 
-            await turn.append("Stream section 15: trailing delta while user reads above.\n\n");
+            const trailingText = "Stream section 15: trailing delta while user reads above.";
+            await turn.append(`${trailingText}\n\n`);
             await expect.poll(() => observer.hasDeltaWith("Stream section 15:")).toBe(true);
-            await page.waitForTimeout(120);
+            await expect
+              .poll(() => page.locator(".chat-pane-cache__pane--active .chat-thread").textContent())
+              .toContain(trailingText);
+            await page.evaluate(
+              () =>
+                new Promise<void>((resolve) => {
+                  requestAnimationFrame(() => {
+                    requestAnimationFrame(() => {
+                      resolve();
+                    });
+                  });
+                }),
+            );
 
-            const afterDelta = await page.evaluate(() => {
+            const afterDelta = await page.evaluate((expectedText) => {
+              const thread = document.querySelector(".chat-pane-cache__pane--active .chat-thread");
               const anchor = document.querySelector('[data-proof-anchor="1"]');
               const expansion = document.querySelector('[data-proof-expansion="1"]');
-              if (!(anchor instanceof HTMLElement) || !(expansion instanceof HTMLElement)) {
+              if (
+                !(thread instanceof HTMLElement) ||
+                !(anchor instanceof HTMLElement) ||
+                !(expansion instanceof HTMLElement)
+              ) {
                 return null;
               }
               return {
+                trailingDeltaRendered: (thread.textContent ?? "").includes(expectedText),
                 expansionSurvivedDelta: expansion.isConnected,
                 expansionHeightAfterDelta: expansion.getBoundingClientRect().height,
                 topAfterDelta: anchor.getBoundingClientRect().top,
               };
-            });
+            }, trailingText);
             expect(afterDelta).not.toBeNull();
+            expect(afterDelta!.trailingDeltaRendered).toBe(true);
             expect(afterDelta!.expansionSurvivedDelta).toBe(true);
             expect(afterDelta!.expansionHeightAfterDelta).toBeGreaterThanOrEqual(120);
 
@@ -402,6 +422,7 @@ suite.define(() => {
                     scrollTopDeltaPx: Number(
                       (afterGrowth!.scrollTopAfter - beforeGrowth!.scrollTopBefore).toFixed(2),
                     ),
+                    trailingDeltaRendered: afterDelta!.trailingDeltaRendered,
                     expansionSurvivedDelta: afterDelta!.expansionSurvivedDelta,
                     topBefore: Number(beforeGrowth!.topBefore.toFixed(2)),
                     topAfterGrowth: Number(afterGrowth!.topAfterGrowth.toFixed(2)),
