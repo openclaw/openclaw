@@ -157,8 +157,8 @@ function resolveAssembledReplyPipeline(
   }
   if (!params.replyPipeline) {
     return {
-      dispatcherOptions: params.dispatcherOptions,
-      replyOptions,
+      dispatcherOptions: bindCurrentPluginInstanceCallbacks(params.dispatcherOptions),
+      replyOptions: bindCurrentPluginInstanceCallbacks(replyOptions),
     };
   }
   const { onModelSelected, ...replyPipeline } = createChannelReplyPipeline({
@@ -169,14 +169,14 @@ function resolveAssembledReplyPipeline(
     ...params.replyPipeline,
   });
   return {
-    dispatcherOptions: {
+    dispatcherOptions: bindCurrentPluginInstanceCallbacks({
       ...replyPipeline,
       ...params.dispatcherOptions,
-    },
-    replyOptions: {
+    }),
+    replyOptions: bindCurrentPluginInstanceCallbacks({
       onModelSelected,
       ...replyOptions,
-    },
+    }),
   };
 }
 
@@ -375,10 +375,6 @@ async function dispatchChannelTurnWithDeliveryOwner(
 ): Promise<ChannelTurnResult> {
   const [params, ownership] = args;
   const replyPipeline = resolveAssembledReplyPipeline(params);
-  replyPipeline.dispatcherOptions = bindCurrentPluginInstanceCallbacks(
-    replyPipeline.dispatcherOptions,
-  );
-  replyPipeline.replyOptions = bindCurrentPluginInstanceCallbacks(replyPipeline.replyOptions);
   const adoption = params.turnAdoptionLifecycle ?? params.replyOptions?.turnAdoptionLifecycle;
   const delivery: AnyChannelDeliveryAdapter =
     params.admission?.kind === "observeOnly"
@@ -675,6 +671,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
         } catch (error: unknown) {
           dispatchError = error;
         }
+
         let settlementError: unknown;
         try {
           await settleChannelDeliveryAttempts(
