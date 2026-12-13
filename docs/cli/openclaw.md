@@ -48,6 +48,31 @@ Use `status` for the detailed inventory: config path, docs/source paths, local C
 
 OpenClaw uses the same reference discovery as regular agents: in a Git checkout it points at local `docs/` and the source tree; in an npm install it uses bundled docs and links to [https://github.com/openclaw/openclaw](https://github.com/openclaw/openclaw), with guidance to check source when docs are not enough.
 
+## Read bundled documentation
+
+Ask OpenClaw about setup or behavior without granting file access. Its existing
+`openclaw` tool can search public English bundled docs with `docs` and a `query`,
+or read a known route with `docs` and a `path` such as `cli/doctor`. Supply exactly
+one of those arguments. Results include the public documentation URL.
+
+In the OpenClaw TUI or with `openclaw setup --message`, use:
+
+```text
+docs doctor findings
+read docs cli/doctor
+```
+
+Search returns at most eight matches. A page returns at most 6,000 UTF-16 code
+units, with a truncation notice and link when the full text is longer. Only pages
+listed in the bundled English navigation are eligible. Unpublished, private,
+localized, and symlinked files are not read. Some published pages are web-only
+and unavailable in the local bundle.
+
+This lookup never runs repairs, changes settings, reads arbitrary files or skills,
+or fetches documentation from the network. The app and web setup chats use the
+same bounded tool action; CLI and TUI commands use the same read-only operation.
+The normal `openclaw docs <query>` command still searches the live documentation.
+
 ## Explain an error without a model
 
 In the OpenClaw TUI, type `explain error:` followed by the error message. If you
