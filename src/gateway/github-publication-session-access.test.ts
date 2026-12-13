@@ -33,7 +33,7 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 import { readPublicationCommit } from "./github-publication-git.test-support.js";
-import { prepareGitHubPublicationTaskRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createLocalPublicationFixture,
@@ -503,11 +503,13 @@ describe("local checkout publication", () => {
         if (!created.ok) {
           throw new Error(created.error.message);
         }
-        const transferred = await prepareGitHubPublicationTaskRequester(
-          original.requester,
+        const transferred = await admitGitHubPublicationRequester(
           { agentId: "main", sessionKey: created.key },
-          origin,
-          getRuntimeConfig,
+          {
+            transfer: original.requester,
+            origin,
+            getCommittedRuntimeConfig: getRuntimeConfig,
+          },
         );
         onTestFinished(transferred.release);
         const published = await f.coordinator.requestForSessionV2({

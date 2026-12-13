@@ -117,7 +117,6 @@ export const WorkerToolSurfaceSchema = closedObject({
         executionMode: Type.Optional(Type.Enum(["sequential", "parallel"])),
         catalogMode: Type.Optional(Type.Literal("direct-only")),
         async: Type.Optional(Type.Literal(false)),
-        // Tool-owned repeat-guard exemption: always, or only for the listed `action` values.
         repeatable: Type.Optional(
           Type.Union([
             Type.Literal(true),
@@ -149,7 +148,6 @@ export const WorkerToolSurfaceSchema = closedObject({
     applyPatchContainmentSource: Type.Optional(Type.Enum(["config", "session", "required-root"])),
     modelContextWindowTokens: Type.Optional(Type.Integer({ minimum: 1 })),
     modelHasVision: Type.Optional(Type.Boolean()),
-    // Resolved `tools.loopDetection.enabled`; only `false` turns the repeat guard off.
     toolRepeatGuard: Type.Optional(Type.Boolean()),
     memoryFlushWritePath: Type.Optional(Type.String({ minLength: 1, maxLength: 4_096 })),
     imageSanitization: closedObject({

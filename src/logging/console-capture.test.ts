@@ -1,4 +1,3 @@
-// Console capture tests cover intercepting and restoring console output.
 import { Console } from "node:console";
 import fs from "node:fs";
 import { Writable } from "node:stream";

@@ -145,7 +145,7 @@ export function buildChatItems(
     mode !== "history" && props.persistCommentary === false && (props.runWorking || props.runActive)
       ? normalizeOptionalString(resolveProgress().runId)
       : undefined;
-  const history = displayChatHistory(props);
+  const history = facts?.history ?? displayChatHistory(props);
   if (facts) {
     facts.history = history;
   }
@@ -226,7 +226,9 @@ export function buildChatItems(
     }
     const fallback = readModelFallbackNotice(msg);
     if (fallback) {
-      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}:${fallback.requestedFastMode ?? ""}`;
+      const speed =
+        fallback.phase === "restored" ? fallbackSpeedLabel(fallback.requestedFastMode) : undefined;
+      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}:${speed ?? ""}`;
       if (transition === lastModelTransition) {
         // Preserve separate command rows without repeating their intervening status.
         items.push(buildActivityBoundary(item));
@@ -245,7 +247,7 @@ export function buildChatItems(
         ),
         description:
           [
-            fallbackSpeedLabel(fallback.requestedFastMode),
+            speed,
             fallback.reason
               ? t("chat.composer.fallbackReason", {
                   reason: fallback.reason.replace(/_/g, " "),
@@ -415,6 +417,9 @@ export function buildChatItems(
   const boundToPendingInputs = (
     bounds: TurnInsertionBounds | null | undefined,
   ): TurnInsertionBounds | undefined => {
+    if (pendingKeys.size === 0) {
+      return bounds ?? undefined;
+    }
     const { minimum, maximum } = insertionIndexesForBounds(items, bounds ?? undefined);
     const pending = items.find(
       (item, index) => index >= minimum && index < maximum && pendingKeys.has(item.key),

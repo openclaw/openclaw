@@ -69,19 +69,19 @@ vi.mock("../pages/agents/avatar-picker.tsx", async (importOriginal) => ({
 
 afterEach(() => document.body.replaceChildren());
 
-function dialogContext(): ApplicationContext {
+function mountDialog() {
   const { gateway } = createApplicationGateway();
-  // The picker is mocked; these interactions only read the Gateway and agent roster.
-  return { gateway, agents: { state: { agentsList: null } } } as ApplicationContext;
+  const context = { gateway, agents: { state: { agentsList: null } } } as ApplicationContext;
+  const onCancel = vi.fn();
+  const onCreate = vi.fn();
+  const view = mountSolid(AgentCreateDialog, { context, onCancel, onCreate });
+  document.body.append(view.container);
+  const name = view.container.querySelector<HTMLInputElement>('input[name="name"]')!;
+  return { view, name, onCancel, onCreate };
 }
 
 it.each([false, true])("submits Scout’s selected identity (inherit main: %s)", (inherit) => {
-  const onCancel = vi.fn();
-  const onCreate = vi.fn();
-  const view = mountSolid(AgentCreateDialog, { context: dialogContext(), onCancel, onCreate });
-  document.body.append(view.container);
-
-  const name = view.container.querySelector<HTMLInputElement>('input[name="name"]')!;
+  const { view, name, onCancel, onCreate } = mountDialog();
   const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   expect(view.container.querySelector("h2")?.textContent).toBe("New agent");
   expect(name.placeholder).toBe("Name your agent");
@@ -114,11 +114,7 @@ it.each([false, true])("submits Scout’s selected identity (inherit main: %s)",
 });
 
 it("cancels without creating an agent", () => {
-  const onCancel = vi.fn();
-  const onCreate = vi.fn();
-  const view = mountSolid(AgentCreateDialog, { context: dialogContext(), onCancel, onCreate });
-  document.body.append(view.container);
-
+  const { view, onCancel, onCreate } = mountDialog();
   view.container.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();
 
   expect(onCancel).toHaveBeenCalledOnce();
@@ -135,14 +131,7 @@ it.each(["too-detailed", "unusable", "rejected conversion"] as const)(
       .mockReset()
       .mockReturnValueOnce(pending.promise)
       .mockReturnValueOnce(retry.promise);
-    const onCreate = vi.fn();
-    const view = mountSolid(AgentCreateDialog, {
-      context: dialogContext(),
-      onCancel: vi.fn(),
-      onCreate,
-    });
-    document.body.append(view.container);
-    const name = view.container.querySelector<HTMLInputElement>('input[name="name"]')!;
+    const { view, name, onCreate } = mountDialog();
     const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     name.value = "Scout";
     name.dispatchEvent(new Event("input", { bubbles: true }));
@@ -199,14 +188,7 @@ it.each(["too-detailed", "unusable", "rejected conversion"] as const)(
 
 it("generates first, then saves the named agent with the generated avatar", () => {
   picker.generate.mockClear();
-  const onCreate = vi.fn();
-  const view = mountSolid(AgentCreateDialog, {
-    context: dialogContext(),
-    onCancel: vi.fn(),
-    onCreate,
-  });
-  document.body.append(view.container);
-  const name = view.container.querySelector<HTMLInputElement>('input[name="name"]')!;
+  const { view, name, onCreate } = mountDialog();
   name.value = "Sky helper";
   name.dispatchEvent(new Event("input", { bubbles: true }));
   picker.footerChange!({ mode: "generate", canGenerate: true, generated: false });

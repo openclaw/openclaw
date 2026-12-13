@@ -542,7 +542,6 @@ it("slides durable context within its bounds and reloads only when an admission 
             return actual.snapshot;
           };
 
-          // The cold fence excludes the input, but its total already includes that committed row.
           const first = await admit("first-input", "First input");
           historyReads.mockClear();
           const cold = await read(first);
@@ -601,7 +600,6 @@ it("slides durable context within its bounds and reloads only when an admission 
           });
           expect(historyReads).not.toHaveBeenCalled();
 
-          // An input larger than the read limit must not displace its pre-input history.
           const oversized = await admit("oversized-input", "x".repeat(8192));
           historyReads.mockClear();
           expect(await read(oversized)).toMatchObject({ events: current.events, totalEvents: 9 });
@@ -609,7 +607,6 @@ it("slides durable context within its bounds and reloads only when an admission 
           expect(historyReads).not.toHaveBeenCalled();
           await append("after-oversized", "assistant", "Visible reply after large input");
 
-          // A still larger input exceeds resident slack; its old fence needs canonical storage.
           const evicted = await admit("evicting-input", "y".repeat(600 * 1024));
           historyReads.mockClear();
           expect(await read()).toMatchObject({
@@ -635,7 +632,6 @@ it("slides durable context within its bounds and reloads only when an admission 
 it("rereads an admitted turn from resident context when the target names the session-store locator", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     const fixture = createSessionCompoundWorkerFixture();
-    // CLI runs (and their model fallbacks) name the agent's sessions.json locator.
     const storePath = resolveSessionStorePathCore(undefined, { agentId: "main", env });
     const scope = { ...fixture.scope, env, storePath };
     const limits = { maxBytes: 1024 * 1024, maxEvents: 100 };
@@ -672,7 +668,6 @@ it("rereads an admitted turn from resident context when the target names the ses
           const cold = await read();
           expect(historyReads).toHaveBeenCalled();
           historyReads.mockClear();
-          // A fallback candidate rereads the same admitted turn from the resident replica.
           expect((await read()).snapshot).toEqual(cold.snapshot);
           expect(historyReads).not.toHaveBeenCalled();
         },

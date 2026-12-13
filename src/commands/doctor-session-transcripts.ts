@@ -77,7 +77,6 @@ function parseTranscriptEntries(raw: string): TranscriptEntry[] {
   return entries;
 }
 
-/** Classifies one legacy transcript without changing its contents. */
 async function inspectSessionTranscriptFile(
   filePath: string,
 ): Promise<SessionTranscriptHealthIssue> {
@@ -104,9 +103,7 @@ async function inspectSessionTranscriptFile(
       ? hasBrokenPromptRewriteBranch(entries, activePath.entries)
       : false;
     result.broken = brokenBranch || result.legacyOpenAICodexEntries > 0;
-  } catch {
-    // Unreadable or unclassifiable transcripts do not establish a health issue.
-  }
+  } catch {}
   return result;
 }
 
@@ -177,7 +174,6 @@ export function sessionTranscriptIssueToRepairEffect(
   };
 }
 
-/** Reports or repairs session state through the canonical SQLite migration owner. */
 export async function noteSessionTranscriptHealth(options?: {
   cfg?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -194,8 +190,6 @@ export async function noteSessionTranscriptHealth(options?: {
     env: options?.env ?? process.env,
     shouldRepair: options?.shouldRepair === true,
   };
-  // Public doctor owns the operator-facing SQLite import; the targeted
-  // --session-sqlite subcommand remains the diagnostic/proof surface.
   const { hasRetainedDoctorSessionSources, runDoctorSessionSqlite } =
     await import("./doctor-session-sqlite.js");
   let postSessionPluginReceipt: LegacyStateMigrationStepReceipt | undefined;
@@ -249,14 +243,11 @@ export async function noteSessionTranscriptHealth(options?: {
       integrityCheck: params.integrityCheck,
     };
     const canonicalKeyReport = await repairCanonicalSessionKeys(repairParams);
-    // Preview reuses its read-only inventory; import and key repair can create stores.
     const rowRepairParams = {
       ...repairParams,
       targets: previewTargets ?? listExistingAgentDatabaseTargets(repairParams.cfg, params.env),
     };
-    // Canonical-key ties compare complete entry JSON, so select their winner before stripping it.
     const resolvedSkillsReport = await repairCanonicalSessionResolvedSkills(rowRepairParams);
-    // Import may create the first durable SQLite row for a colliding legacy key.
     const reservedKeyReport = await repairReservedIncognitoSessionKeys(rowRepairParams);
     const deliveryReport = await repairCanonicalSessionDeliveryStates(rowRepairParams);
     await repairLegacySessionExecPolicy(rowRepairParams);
@@ -273,7 +264,6 @@ export async function noteSessionTranscriptHealth(options?: {
     });
     const worktreeWorkspaceReport = await repairLegacySessionWorktreeWorkspaces({
       ...rowRepairParams,
-      // Workspace metadata participates in an unfinished legacy-main source claim.
       apply:
         params.shouldRepair && (!legacyMainSessionResult.armed || legacyMainSessionResult.complete),
     });
@@ -314,7 +304,6 @@ export async function noteSessionTranscriptHealth(options?: {
         config: params.cfg ?? {},
         env: params.env,
         maintenanceAuthority,
-        // The hook also tells the writer that completion certification has a consumer.
         ...(maintenanceAuthority && hasRetainedDoctorSessionSources(report)
           ? {
               beforeCompletion: async (

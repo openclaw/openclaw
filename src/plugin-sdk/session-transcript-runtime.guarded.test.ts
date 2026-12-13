@@ -332,8 +332,6 @@ describe("session transcript runtime read fence", () => {
       AgentId: scope.agentId,
       SessionKey: scope.sessionKey,
       Timestamp: 3_000,
-      // A session-generated chat window still reads the running session's own
-      // transcript; flat history skips it because the session replays it.
       SessionTranscriptContext: { chatWindow: true, historyLimit: 10 },
     };
     let dispatched = false;

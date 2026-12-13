@@ -299,7 +299,6 @@ describe("memory session side-data consumers", () => {
     const engine = contextEngine(async (input) => {
       calls.push(input.advancementKey);
       expect(input.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
-      // Awaiting the same owner here would deadlock if draining held its FIFO.
       await storage.read({ type: "session.history.stats", input: {} }, authority);
       if (calls.length === 1) {
         throw new Error("retry plugin");

@@ -131,7 +131,6 @@ export function selectTranscriptReport(
   };
 }
 
-/** Only a settled visible answer owns buffered text; commentary and mirror receipts do not. */
 export function hasSettledTranscriptAssistant(
   branch: ReturnType<TranscriptReportNavigation["facts"]>,
   readEvent: (seq: number) => Record<string, unknown> | undefined,

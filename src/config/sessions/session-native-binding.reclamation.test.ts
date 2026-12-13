@@ -302,7 +302,6 @@ it.each([false, true])(
         expect(fixture.readBinding()).toBeDefined();
         refuse = false;
         const measured: string[] = [];
-        // Exclude only the test's explicit authority read, not any owner work.
         await withHostDataSql(
           async () => {
             await expect(initializer.rollback(() => fixture.remove())).resolves.toMatchObject({

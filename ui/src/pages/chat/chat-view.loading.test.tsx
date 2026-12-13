@@ -5,7 +5,11 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
-import { createChatProps, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import {
+  createChatProps,
+  getComposerTextarea,
+  renderChatPropsInto,
+} from "./chat-view.test-helpers.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -21,6 +25,34 @@ it("keeps the pre-history chat shell neutral without removing its composer", () 
   const { container } = mountSolid(() => <LoadingState route composer />);
   expect(container.querySelector(".loading-skeleton__message")).toBeNull();
   expect(container.querySelector(".loading-skeleton__composer")).not.toBeNull();
+});
+
+it("shows a late pull request without remounting the composer", async () => {
+  const container = createComposerContainer();
+  const props = createChatProps({ detailsEnabled: false, mobileComposer: false });
+  renderChatPropsInto(container, props);
+  await waitForSolid(() => expect(container.querySelector("textarea")).not.toBeNull());
+  const editor = getComposerTextarea(container);
+  expect(container.querySelector(".chat-prs")).toBeNull();
+
+  renderChatPropsInto(container, {
+    ...props,
+    pullRequests: [
+      {
+        owner: "openclaw",
+        repo: "openclaw",
+        number: 42,
+        branch: "demo",
+        title: "Publish the demo",
+        state: "open",
+        url: "https://github.com/openclaw/openclaw/pull/42",
+      },
+    ],
+  });
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-pr__number")?.textContent).toBe("openclaw/openclaw#42"),
+  );
+  expect(getComposerTextarea(container)).toBe(editor);
 });
 
 it.each([false, true])(

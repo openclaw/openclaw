@@ -62,7 +62,6 @@ function resolveGroupParticipationCandidate(params: Params) {
   return { recorder: run.userTurnTranscriptRecorder, sessionKey, storePath };
 }
 
-/** Decide once before generation; declined input uses the normal transcript owner. */
 export async function prepareGroupParticipation(params: Params & { operation: ReplyOperation }) {
   const candidate = resolveGroupParticipationCandidate(params);
   if (!candidate) {
@@ -122,8 +121,6 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
         assertCurrent,
       },
       async (limits, signal) => {
-        // Bound aggregate input by serialized UTF-8 bytes as well as estimated tokens:
-        // opaque replay data can exceed the provider's token cap under a prose estimate.
         const inputBytes = Math.min(
           decisionJsonLimits.maxBytes,
           limits?.maxStateAndQuestionTokens ?? Infinity,
@@ -140,7 +137,6 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
         if (historyBytes < 0 || historyTokens < 0) {
           return undefined;
         }
-        // Keep native call/result pairs, measuring the serialized evidence the Decision receives.
         const conversation = await readSessionManagerContextAsync(
           {
             agentId: run.run.agentId,
@@ -149,7 +145,6 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
             storePath: candidate.storePath,
           },
           (messages, _header, seed) => {
-            // Reuse primary user-prompt projection; tool calls/results keep their receipt evidence.
             const recent = projectPersistedSenderContext(
               Array.from(messages, (message) =>
                 message.role === "user"
@@ -177,7 +172,6 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
           {
             signal,
             seed: {
-              // Bound hydration separately; model caps apply to the projected evidence above.
               maxBytes: decisionJsonLimits.maxBytes,
               tokenBudget: decisionJsonLimits.maxBytes / 4,
               beforeAdmittedUser: true,
