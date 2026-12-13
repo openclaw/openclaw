@@ -67,8 +67,6 @@ export function installFreshUpdateFixture() {
     const executorRoot = path.join(home, "executor");
     fs.mkdirSync(executorRoot);
     vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(executorRoot);
-    // The macOS test sandbox denies /bin/ps. Keep real lease ownership and liveness,
-    // supplying only the stable self identity that the OS probe cannot read here.
     vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockImplementation((pid) =>
       pid === process.pid ? 1_700_000_000 : null,
     );

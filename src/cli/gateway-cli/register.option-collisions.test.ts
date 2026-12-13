@@ -126,7 +126,6 @@ describe("gateway register option collisions", () => {
       throw new Error("gateway request aborted");
     });
     await work.run(() => parse("call", "system-presence", "--json"));
-    // Ctrl+C owns the exit; an aborted read neither prints a reply nor exits nonzero.
     expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
   });

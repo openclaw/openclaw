@@ -26,7 +26,6 @@ export const AGENT_HARNESS_COMPAT_RECORDS = [
     code: "plugin-unused-registration-capabilities",
     status: "removed",
     owner: "sdk",
-    // Immediate removal approved on October 19; no earlier warning window is claimed.
     removeAfter: "2026-10-18",
     replacement:
       "Use directly loadable media references, provider/backend-owned textTransforms, or externally managed AgentsAPI self_hosted environments. There is no replacement global overlay or controller registrar; migrate controller-owned sessions on the previous host first.",
@@ -63,7 +62,6 @@ export const AGENT_HARNESS_COMPAT_RECORDS = [
     code: "agent-harness-tool-argument-redaction",
     status: "removed",
     owner: "agent-runtime",
-    // Exclusive boundary: immediate removal was approved for October 11.
     removeAfter: "2026-10-10",
     replacement: "None; pass tool arguments unchanged. Secret masking belongs in diagnostics.",
     docsPath: "/plugins/sdk-migration/removed-surfaces#tool-argument-redaction",

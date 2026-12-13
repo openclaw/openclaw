@@ -1,4 +1,3 @@
-// Loaded with the dispatch suite so released visibility contracts share its mocked module graph.
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
@@ -96,7 +95,6 @@ describe("reply dispatch live visibility contracts", () => {
   it.each(["sync", "async"] as const)(
     "exposes live %s group tool-summary state to reply_dispatch hooks",
     async (mode) => {
-      // Group policy needs the loaded fixture's conversation grammar.
       setActivePluginRegistry(createSessionConversationTestRegistry());
       setNoAbort();
       const dispatcher = createDispatcher();

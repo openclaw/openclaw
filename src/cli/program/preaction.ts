@@ -45,7 +45,6 @@ async function runStateStoreGuard(commandPath: string[]): Promise<void> {
     const { checkCliGatewayStateDir } = await import("../state-dir-gateway-check.js");
     outcome = await checkCliGatewayStateDir({ command: `openclaw ${commandPath.join(" ")}` });
   } catch (error) {
-    // A cancelled guard read is the CLI stopping, not a guard failure to diagnose.
     getAsyncWorkSignal()?.throwIfAborted();
     const { formatErrorMessage } = await import("../../infra/errors.js");
     const { logDebug } = await import("../../logger.js");
@@ -59,11 +58,8 @@ async function runStateStoreGuard(commandPath: string[]): Promise<void> {
   }
 }
 
-/** Register global pre-action bootstrap hooks for every non-help command invocation. */
 export function registerPreActionHooks(program: Command, programVersion: string) {
   program.hook("preAction", async (_thisCommand, actionCommand) => {
-    // Present ordinary commands as `openclaw`. Foreground Gateways can retain
-    // their original Linux command line for installation ownership checks.
     if (process.title !== CLI_NAME && !shouldPreserveGatewayProcessArgv(process.argv)) {
       process.title = CLI_NAME;
     }
@@ -119,7 +115,6 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     if (!verbose) {
       process.env.NODE_NO_WARNINGS ??= "1";
     }
-    // Capability discovery precedes staged-update admission and must not migrate live state.
     const [primary, secondary, extra] = commandPath;
     if (
       nativeUpdateExecutorCheck ||
@@ -142,8 +137,6 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       (options.force === true || inheritOptionFromParent<boolean>(actionCommand, "force") === true);
     await runStateStoreGuard(commandPath);
     if (startupPolicy.skipConfigGuard) {
-      // Config validation and plugin activation are independent startup policies.
-      // A cold config read must not suppress a plugin runtime explicitly required by the command.
       await ensureCliExecutionBootstrap({
         runtime: defaultRuntime,
         commandPath,
@@ -154,7 +147,6 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     let beforeStatePreparation: StartupConfigPreflightOptions["beforeStatePreparation"];
     let allowInvalid = primary === "update";
     if (primary === "plugins" && secondary === "install") {
-      // Only installation can recover an invalid config from the requested plugin's metadata.
       const { allowsPluginInstallConfigRecovery } =
         await import("../plugin-install-config-policy.js");
       allowInvalid = allowsPluginInstallConfigRecovery(actionCommand);
