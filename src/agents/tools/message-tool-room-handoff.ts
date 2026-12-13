@@ -313,6 +313,19 @@ export async function executeRoomHandoff(params: {
               },
             },
           ),
+        }).catch(async (error: unknown) => {
+          if (claimed) {
+            const settled = await getConversationDeliveryOperation(
+              scope,
+              operationId,
+              intent,
+            ).catch(() => undefined);
+            if (settled?.status === "rejected" || settled?.status === "suppressed") {
+              receipt.post = "rejected";
+              phase = "post_rejected";
+            }
+          }
+          throw error;
         });
         if (!claimed) {
           phase = "handoff_already_claimed";

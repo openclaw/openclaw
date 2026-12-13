@@ -44,14 +44,6 @@ async function handleConversationWrite(
       | { method: "turn"; timeoutMs: number }
     ),
 ): Promise<void> {
-  if (
-    request.method === "send" &&
-    /^room-post-[0-9a-f]{64}$/.test(request.operationId) &&
-    !request.fence
-  ) {
-    respondError(respond, ErrorCodes.INVALID_REQUEST, "Room handoff requires a bound request.");
-    return;
-  }
   const readCurrentConfig = () => context.getRuntimeConfig();
   const config = readCurrentConfig();
   if (request.sourceSessionKey) {
@@ -77,8 +69,8 @@ async function handleConversationWrite(
       }
     }
   }
-  // Gateway replay and durable delivery share the agent-scoped operation namespace.
-  const operationKey = `conversations.${request.method}:${JSON.stringify([request.agentId, request.operationId])}`;
+  const namespace = request.method === "send" && request.fence ? "roomHandoff" : request.method;
+  const operationKey = `conversations.${namespace}:${JSON.stringify([request.agentId, request.operationId])}`;
   const identityKey = `${operationKey}:identity`;
   const requestIdentity = sha256Hex(
     JSON.stringify([

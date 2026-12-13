@@ -18,6 +18,7 @@ import {
   releaseAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { waitForAgentJob } from "./agent-turn/agent-job.js";
@@ -66,6 +67,8 @@ it("completes an admitted handoff when its message capability expires at the pos
     targetId = "receiver-window";
   const question = "Review the synthetic agenda.",
     answer = "The fixture agenda is ready.";
+  const rejectedText = "Reject this synthetic post.";
+  let rejectedAttempts = 0;
   const writes: Array<{ to: string; text: string }> = [];
   const { nextcloudTalkPlugin } = await loadBundledPluginFacade<{
     nextcloudTalkPlugin: ChannelPlugin;
@@ -82,6 +85,13 @@ it("completes an admitted handoff when its message capability expires at the pos
     outbound: {
       deliveryMode: "direct" as const,
       sendText: async ({ to, text }: { to: string; text: string }) => {
+        if (text === rejectedText) {
+          rejectedAttempts += 1;
+          throw new PlatformMessageNotDispatchedError("permanent fixture refusal", {
+            cause: undefined,
+            retryable: false,
+          });
+        }
         writes.push({ to, text });
         if (text === question) {
           expect(revokeMessageActionTurnCapability(token)).toBe(true);
@@ -159,7 +169,7 @@ it("completes an admitted handoff when its message capability expires at the pos
       toolContext: source,
     });
   let token = mint();
-  const invoke = () =>
+  const invoke = (message = question, requestId = "agenda-1") =>
     withGatewayToolCallerIdentity(
       {
         agentId,
@@ -186,8 +196,8 @@ it("completes an admitted handoff when its message capability expires at the pos
         }).execute("room-call", {
           action: "send_and_run",
           target,
-          message: question,
-          requestId: "agenda-1",
+          message,
+          requestId,
         });
         return result.details;
       },
@@ -225,6 +235,13 @@ it("completes an admitted handoff when its message capability expires at the pos
       turn: "accepted",
       final: "delivered",
     });
+    const rejected = { post: "rejected", turn: "not_started", final: "not_started" };
+    expect(await invoke(rejectedText, "rejected")).toMatchObject({
+      ...rejected,
+      reason: "post_rejected",
+    });
+    expect(await invoke(rejectedText, "rejected")).toMatchObject(rejected);
+    expect(rejectedAttempts).toBe(1);
     expect(agentCommandMock).toHaveBeenCalledTimes(1);
     expect(writes).toHaveLength(2);
   } finally {
