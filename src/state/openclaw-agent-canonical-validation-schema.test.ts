@@ -230,7 +230,6 @@ describe("canonical validation schema admission", () => {
         installFacts();
         await spawn()("ping");
         installFacts(originalFacts);
-        // Native runtime facts are ready; canonical admission has not run in the host.
         db = openNodeSqliteDatabase(pathname);
         db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
         const read = spawn();

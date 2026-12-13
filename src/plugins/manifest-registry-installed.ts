@@ -1,4 +1,3 @@
-/** Builds manifest registry records from installed plugin index snapshots. */
 import path from "node:path";
 import { isRecord, omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -69,8 +68,6 @@ export function resolveInstalledManifestRegistryIndexFingerprint(
   if (cached) {
     return cached;
   }
-  // The immutable installed inventory owns freshness; lifecycle clears publish
-  // a replacement instead of polling manifests or package paths on hot reads.
   const fingerprint = hashStableJson({
     version: index.version,
     hostContractVersion: index.hostContractVersion,
@@ -79,7 +76,6 @@ export function resolveInstalledManifestRegistryIndexFingerprint(
     policyHash: index.policyHash,
     installRecords: index.installRecords,
     diagnostics: index.diagnostics,
-    // Admission receipts and build stamps do not change selection or registration identity.
     plugins: index.plugins.map(
       ({
         doctorContractFile: _doctorContractFile,
@@ -405,7 +401,6 @@ function resolveInstalledPackageMetadata(
   const fallbackPackageManifest = recordPackageChannel
     ? { channel: recordPackageChannel }
     : undefined;
-  // Discovery normalizes absent package metadata to empty dependency maps.
   const fallback = {
     packageDependencies: {},
     packageOptionalDependencies: {},
@@ -485,7 +480,6 @@ function toPluginCandidate(
   );
 }
 
-/** Selects installed owners without projecting unrelated manifest fields. */
 export function selectInstalledPluginManifestRecords(
   index: InstalledPluginIndex,
   registry: PluginManifestRegistry,
@@ -502,14 +496,12 @@ export function selectInstalledPluginManifestRecords(
   );
 }
 
-/** Prepares transient candidates without loading a registry or Doctor artifact bytes. */
 export function prepareInstalledPluginCandidateResolver(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
 }): (plugin: InstalledPluginIndexRecord) => PluginCandidate {
   const env = params.env ?? process.env;
-  // These selections belong to this process, not the persisted installation inventory.
   const sourceRoots = new Set(
     listBundledSourceOverlayDirs({ bundledRoot: resolveBundledPluginsDir(env), env }).map(
       (root) => pluginCacheRealpathSync(root) ?? root,
@@ -529,8 +521,6 @@ export function prepareInstalledPluginCandidateResolver(params: {
   );
   return (plugin) => {
     const candidate = toPluginCandidate(plugin, env);
-    // Explicit managed paths carry the requested workspace during discovery;
-    // restore that same provenance when hydrating the persisted inventory.
     if (
       candidate.origin === "global" &&
       (resolveInstalledPluginIndexInstallOwner(plugin) ||

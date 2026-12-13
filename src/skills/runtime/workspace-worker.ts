@@ -21,7 +21,6 @@ type RemovalRequest = { plan: Uninstall.ClawHubSkillUninstallPlan; reportChange?
 type Decision = { decision: null | { error: string; failureKind?: unknown } };
 type WatchRequest = Pick<WorkspaceSkillSourceRequest, "sourcePlan" | "executionWorkspaceDir">;
 
-/** A dedicated subprocess reuses native Skills owners on either kind of workspace host. */
 export async function serveWorkspaceSkills(options: {
   workspace: string;
   home: string;
@@ -46,8 +45,6 @@ export async function serveWorkspaceSkills(options: {
       const result = await applyExtractedSkillRoot({
         ...request,
         workspaceDir: workspace,
-        // SSH publishers close stdin after their policy reply; paired nodes opt into
-        // keeping it open for authorization at each persistent publication.
         beforePersistentApply:
           request.publicationCheckpoints === true
             ? () => {
@@ -233,12 +230,10 @@ export async function serveWorkspaceSkills(options: {
     );
     return;
   }
-  // These operations retain native error envelopes used by the Gateway callers.
   if (operation.startsWith("clawhub")) {
     const store = await import("../lifecycle/clawhub-store.js");
     const status = await import("../lifecycle/clawhub-status.js");
     const uninstall = await import("../lifecycle/clawhub-uninstall.js");
-    // The provisioned host owns workspaceDir for every paired-adapter request.
     const hostRequest = { ...decoded, workspaceDir: workspace };
     try {
       let result: unknown;

@@ -165,7 +165,6 @@ it("serves fresh request scopes after its replacement creator closes", async () 
 
 it("keeps Gateway readers while shedding the starting turn's async stores", async () => {
   const { session, receipt } = createFirstTurnContextFixture();
-  // Stands in for turn-local stores this listener does not name explicitly.
   const turnLocal = new AsyncLocalStorage<string>();
   const readers = createSqliteReadOnlyWorkerScope();
   const readerContext = readers.run(() => readOnlyWorkerScope.getStore());
@@ -228,7 +227,6 @@ it("keeps each CLI grant's own ceiling for an admin dispatch after a write-only 
       content: [{ type: "text", text: result.ok ? "admin-dispatched" : result.error?.message }],
     };
   });
-  // A write-only restart-recovery run starts the listener with its operator authority.
   await withGatewayScope(scopeFor(writeOnly), () =>
     withOperatorAuthority({ scopes: ["operator.write"] }, ensureMcpLoopbackServer),
   );
@@ -306,7 +304,6 @@ describe("MCP HTTP keepalive", () => {
   beforeEach(async () => {
     execute.mockReset();
     resolveTools.mockImplementation(() => mcp.probeTools("wait_probe", execute));
-    // Keep real network I/O and deadlines; only advance the heartbeat intervals.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     await ensureMcpLoopbackServer();
     const runtime = mcp.runtime();
@@ -501,7 +498,6 @@ it("carries the CLI run's selected model to its tools, so a spawn's completion w
   admissions.push(admission);
   const admittedRunContext = await admission.admit("gateway", runId);
   const requesterModel = { provider: "test-cli", model: "model-b" };
-  // subagent-registry-run-launch records exactly this value as the child's producing run model.
   const seen: unknown[] = [];
   execute.mockImplementation(() => {
     seen.push(getToolCaller()?.sessionEventModel);

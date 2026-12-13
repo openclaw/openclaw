@@ -1,4 +1,3 @@
-// Fail-closed output-root guard shared by build and postbuild mutators.
 import fs from "node:fs";
 
 export const CONTROL_UI_BUILD_PREFIX = "control-ui.build-";
@@ -10,18 +9,12 @@ export function controlUiBuildSiblingPid(name) {
   return match ? Number(match[1]) : null;
 }
 
-/**
- * Throws when a generated output root is a symbolic link. readdir/rm through a
- * symlinked root rewrites the link target — observed deleting a live gateway
- * build tree — so recursive cleanup and replacement must fail closed here.
- */
 export function assertRealOutputRoot(rootPath, params = {}) {
   const fsImpl = params.fs ?? fs;
   let stat;
   try {
     stat = fsImpl.lstatSync(rootPath);
   } catch (error) {
-    // Missing roots are normal on a first build; the build recreates them.
     if (error?.code === "ENOENT") {
       return;
     }

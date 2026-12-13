@@ -24,8 +24,6 @@ export function createGatewayCliStartupTrace(log: Pick<SubsystemLogger, "info">)
     const result = withDiagnosticPhase(name, run).finally(() => {
       completedAt = performance.now();
     });
-    // Attach both outcomes immediately so callers can finish terminal UI before
-    // consuming or rethrowing the measured result without an unhandled rejection.
     const settled = result.then(
       () => {},
       () => {},

@@ -38,7 +38,6 @@ import { updateCleanupCommand } from "./cleanup.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
-  // Resolve the actual handoff store, not just HOME/state. The runner supplies private TMPDIR.
   const handoff = fs.realpathSync(path.dirname(resolveManagedUpdateLeaseDatabasePath()));
   expect(handoff.startsWith(fs.realpathSync(os.tmpdir()) + path.sep)).toBe(true);
   expect(handoff).not.toBe("/private/tmp/openclaw");
@@ -127,7 +126,6 @@ function preserveOriginalTimestamps(file: string) {
   const timestamp = new Date("2026-01-01T00:00:00.000Z");
   fs.utimesSync(file, timestamp, timestamp);
   const original = fs.lstatSync(file, { bigint: true });
-  // Model a runtime whose ctime precision cannot distinguish the in-place rewrite.
   const lstatSync = fs.lstatSync;
   vi.spyOn(fs, "lstatSync").mockImplementation((candidate, options) => {
     const stat = lstatSync(candidate, options);
@@ -274,7 +272,6 @@ it.each([
     fs.writeFileSync(selected, "active WAL");
   } else if (kind === "live-database") {
     selected = path.join(f.stateDir, "state", "openclaw.sqlite");
-    // Deliberately absent: a live pathname cannot be admitted by explicit naming.
   } else {
     const alias = path.join(f.home, "alias-state");
     fs.symlinkSync(path.dirname(selected), alias);

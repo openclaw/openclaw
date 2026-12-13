@@ -258,6 +258,7 @@ jobs:
         with:
           ref: ${{ needs.resolve-base.outputs.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
           submodules: false
 

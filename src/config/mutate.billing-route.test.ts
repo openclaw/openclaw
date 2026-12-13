@@ -21,7 +21,6 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 const billingLog = vi.hoisted(() => ({ warn: vi.fn() }));
 const comparisons = vi.hoisted(() => vi.fn());
 
-// Records each comparison so tests can tell a skipped credential comparison from a quiet one.
 vi.mock("../commands/doctor/shared/model-billing-route-migration.js", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -40,7 +39,6 @@ vi.mock("../commands/doctor/shared/model-billing-route-migration.js", async (imp
 const credentialComparisons = () =>
   comparisons.mock.calls.filter(([params]) => params.authStoreChange !== undefined);
 
-// Every config writer reports billing-route moves through this subsystem's log.
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {
@@ -83,7 +81,6 @@ afterEach(async () => {
   }
 });
 
-// A plan sign-in (token profile) serves `plan/*`; an API key serves `metered/*`.
 const planAndKeyConfig = (model: string): OpenClawConfig => ({
   plugins: { allow: [] },
   auth: {
@@ -139,7 +136,6 @@ it("logs nothing for key saves that leave a plan model on the plan", async () =>
       agentDir: path.join(stateDir, "agents", "main", "agent"),
     });
   }
-  // A key save adds its profile to auth.profiles; with no explicit order the plan stays first.
   expect(billingWarnings()).toEqual([]);
 });
 
@@ -179,9 +175,7 @@ it.each([false, true])(
 
     const saved = await saveKey();
     expect(saved.billingRouteWarnings).toEqual(keyFirstRouteWarnings);
-    // Clients read `warning` as "settings may not be applied", so billing notices stay out of it.
     expect(saved.warning ?? "").not.toContain("Billing route");
-    // Logged once in the saving process; the CLI and Gateway do not print them again.
     expect(billingWarnings()).toEqual(keyFirstRouteWarnings);
     const persisted = JSON.parse(fs.readFileSync(path.join(stateDir, "openclaw.json"), "utf8"));
     expect(persisted.auth.order.plan).toEqual(order);
@@ -192,7 +186,6 @@ it.each([false, true])(
     expect(resaved.billingRouteWarnings).toBeUndefined();
     expect(resaved.warning).toBeUndefined();
     expect(billingWarnings()).toEqual([]);
-    // A healthy key's re-save cannot move a route, so it skips the credential comparison.
     expect(credentialComparisons()).toEqual([]);
   },
 );
@@ -217,7 +210,6 @@ it("warns when re-saving a disabled key-first key moves the plan model to it", a
     profileId: "plan:manual",
     credential: { type: "api_key", provider: "plan", key: "synthetic-rejected-key" },
   });
-  // A rejected key is disabled, so the plan sign-in serves the model until the key is replaced.
   const stored = loadPersistedAuthProfileStore(undefined)!;
   stored.usageStats = {
     "plan:manual": { disabledUntil: Date.now() + 3_600_000, disabledReason: "billing" },
@@ -249,7 +241,6 @@ it("skips the credential comparison when no configured model had a billing route
     agentDir: path.join(stateDir, "agents", "main", "agent"),
   });
 
-  // Only routes that existed before the write can change, so a first key has nothing to compare.
   expect(saved.billingRouteWarnings).toBeUndefined();
   expect(credentialComparisons()).toEqual([]);
   expect(billingWarnings()).toEqual([]);

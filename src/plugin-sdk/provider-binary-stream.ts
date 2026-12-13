@@ -1,6 +1,5 @@
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 
-/** Create a byte-limited stream that owns its source reader and request cleanup. */
 export function createBoundedProviderBinaryStream(
   source: ReadableStream<Uint8Array>,
   options: {
@@ -10,8 +9,6 @@ export function createBoundedProviderBinaryStream(
     cleanup: () => Promise<void>;
   },
 ): { stream: ReadableStream<Uint8Array>; release: () => Promise<void> } {
-  // Keep direct reader ownership: transform writer rejection can leak when
-  // playback cancellation races overflow.
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined = source.getReader();
   let completion: Promise<PromiseSettledResult<void>> | undefined;
   let pendingError: Error | undefined;
@@ -26,8 +23,6 @@ export function createBoundedProviderBinaryStream(
   };
 
   const finalize = (reason?: unknown) => {
-    // Memoize before callbacks can reenter. Start cancellation before request
-    // cleanup, but await both so cleanup can abort a retained capture tee.
     return (completion ??= Promise.resolve().then(async () => {
       const activeReader = reader;
       const [cancellation, cleanup] = await Promise.allSettled([
@@ -85,7 +80,6 @@ export function createBoundedProviderBinaryStream(
             controller.enqueue(chunk.value.subarray(0, remainingBytes));
             pendingError = error;
           }
-          // Preserve the overflow outcome even if request cleanup is delayed or fails.
           void finalize(error).catch(() => undefined);
           if (remainingBytes <= 0) {
             controller.error(error);

@@ -5,7 +5,6 @@ import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-contex
 type SettledFormControl = { locator: Locator } & ({ value: string } | { checked: boolean });
 
 async function waitForStableValue<T>(page: Page, read: () => Promise<T>, expected: T) {
-  // Resolve async probes and require a match on both sides of a render boundary.
   await expect.poll(read).toEqual(expected);
   await page.evaluate(() => new Promise<number>(requestAnimationFrame));
   await expect.poll(read).toEqual(expected);
@@ -53,7 +52,6 @@ export async function isComposerDraftCommitted({ context, expected }: DraftProbe
     return false;
   }
   const gatewayOwner = gateway.connection.gatewayUrl.trim() || "default";
-  // Serialized probe: read the durable key independently of the renderer.
   const database = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(dbName);
     request.addEventListener("success", () => resolve(request.result), { once: true });

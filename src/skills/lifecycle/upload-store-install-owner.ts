@@ -6,7 +6,6 @@ import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { openOpenClawStateWorkerCleanupStore } from "../../state/openclaw-state-worker-store.js";
 
-/** Installation owns its exact lease until the callback and accepted worker work settle. */
 export async function withSkillUploadInstallOwner<T>(
   context: OpenClawStateWorkerContext,
   lease: { uploadId: string; owner: string },
@@ -33,7 +32,6 @@ export async function withSkillUploadInstallOwner<T>(
       ? Promise.resolve()
       : (cleanup ??= (async () => {
           await producer.promise;
-          // Retry a failed transport close before inspecting a possibly replaced path.
           if (store) {
             await store.close();
             store = undefined;

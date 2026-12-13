@@ -1,9 +1,3 @@
-/** Synthetic team-shape fixture; --expose-gc --import ./scripts/tsx.mjs.
- * <fixture> <output.json> <baseline|candidate> <baseline overlay directory|-> [allocation]
- * Run five interleaved A/A/B rounds. Setup and verification are excluded.
- * Measures the actual sweeper/expiry owner with 100 live requester operations.
- * The baseline incorrectly discards the live wait; candidate must retain it.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";

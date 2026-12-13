@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// CI and pre-commit share warn-only reporting; the daily audit stays strict.
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 

@@ -35,14 +35,10 @@ export function isLikelyContextOverflowError(errorMessage?: string): boolean {
     return false;
   }
 
-  // Settle an unsatisfiable request size first: the TPM and rate-limit exclusions below would
-  // otherwise claim the message on its rate-limit wording alone.
   if (isProviderRequestSizeCeilingError(errorMessage)) {
     return isContextOverflowErrorFromTables(errorMessage);
   }
 
-  // Quota, billing, and reasoning failures can contain the same broad token-limit
-  // wording; exclude them before consulting the overflow heuristic or provider.
   if (
     hasRateLimitTpmHint(errorMessage) ||
     isReasoningConstraintErrorMessage(errorMessage) ||

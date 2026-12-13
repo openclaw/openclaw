@@ -1,4 +1,3 @@
-/** Reads installed-index records back into manifest registry records. */
 import fs from "node:fs";
 import path from "node:path";
 import { safeStatSync } from "@openclaw/fs-safe/path";
@@ -109,19 +108,13 @@ function readManagedNpmInstallTimestampMs(params: {
   projectRoot: string;
   sharedLegacyRoot: boolean;
 }): number {
-  // Isolated flat/generation roots have an OpenClaw-owned project manifest that
-  // is rewritten during install. The legacy root is shared, so only its
-  // package-local directory mtime can represent this plugin's install.
   const timestampPaths = params.sharedLegacyRoot
     ? [params.packageDir]
     : [path.join(params.projectRoot, "package.json"), params.projectRoot];
   for (const filePath of timestampPaths) {
     try {
       return fs.statSync(filePath).mtimeMs;
-    } catch {
-      // Recovery already verified the package directory. Missing project
-      // metadata simply leaves the containing directory as the final signal.
-    }
+    } catch {}
   }
   return 0;
 }
@@ -173,7 +166,6 @@ function buildRecoveredManagedNpmInstallCandidatesForRoot(params: {
   return candidates;
 }
 
-/** Lists recoverable managed npm installs without assigning active precedence. */
 export function listRecoveredManagedNpmInstallCandidates(
   options: InstalledPluginIndexStoreOptions = {},
 ): RecoveredManagedNpmInstallCandidate[] {
@@ -259,8 +251,6 @@ function buildRecoveredManagedNpmInstallRecords(
     (candidate) => candidate.pluginId,
   );
   for (const [pluginId, candidates] of candidatesByPluginId) {
-    // The install ledger is the active-generation authority. Directory order,
-    // version, and recency may only break ties when that authority is absent.
     const persistedRecord = getPluginInstallRecordMapEntry(persisted ?? undefined, pluginId);
     const authoritative = candidates.find((candidate) =>
       recordsShareInstallPath(persistedRecord, candidate.installRecord),
@@ -310,8 +300,6 @@ function isUnavailableManagedNpmInstallRecord(params: {
   if (!packageInfo || packageInfo.packageName !== params.recovered.resolvedName) {
     return false;
   }
-  // Persisted Windows paths can differ only by casing. Use filesystem comparison
-  // semantics so a managed generation is not mistaken for a custom install.
   const npmRoot = normalizeInstallPathForComparison(params.npmRoot);
   const projectRoot = normalizeInstallPathForComparison(packageInfo.projectRoot);
   return (
@@ -379,8 +367,6 @@ function isForeignManagedNpmInstallRecord(params: {
   ) {
     return false;
   }
-  // Exact package-specific project shape proves ownership. A directory named
-  // npm or an arbitrary node_modules tree remains operator-owned.
   return isPluginNpmProjectDir({
     packageName: packageInfo.packageName,
     projectDir: packageInfo.projectRoot,
@@ -388,7 +374,6 @@ function isForeignManagedNpmInstallRecord(params: {
   });
 }
 
-/** Lists existing npm projects that could be copied managed state or external installs. */
 export function findForeignManagedNpmInstallRecordPluginIds(
   persisted: Record<string, PluginInstallRecord> | null,
   options: InstalledPluginIndexStoreOptions,
@@ -419,12 +404,9 @@ function mergeRecoveredManagedNpmRecord(params: {
   ) {
     return mergeRecoveredManagedNpmMetadata(params.persisted, params.recovered);
   }
-  // Missing managed paths were recovered above. Any remaining persisted path is
-  // the active ledger choice, including an intentional downgrade or custom install.
   return params.persisted ?? params.recovered;
 }
 
-/** Merges persisted records with managed npm installs recovered from the current root. */
 function mergeRecoveredManagedNpmInstallRecords(
   persisted: Record<string, PluginInstallRecord> | null,
   options: InstalledPluginIndexStoreOptions,
@@ -446,7 +428,6 @@ function mergeRecoveredManagedNpmInstallRecords(
   return merged;
 }
 
-/** Read the committed install ledger through its worker-backed metadata owner. */
 export async function readPersistedInstalledPluginIndexInstallRecordsAsync(
   options: InstalledPluginIndexStoreOptions = {},
 ): Promise<Record<string, PluginInstallRecord> | null> {
@@ -473,7 +454,6 @@ function resolveInstallRecordsCacheKey(options: InstalledPluginIndexStoreOptions
   ].join("\0");
 }
 
-/** Loads installed plugin records, recovering managed npm installs and caching the result. */
 export async function loadInstalledPluginIndexInstallRecords(
   params: InstalledPluginIndexStoreOptions = {},
 ): Promise<Record<string, PluginInstallRecord>> {
@@ -497,7 +477,6 @@ export async function loadInstalledPluginIndexInstallRecords(
   return copyPluginInstallRecordMap(records);
 }
 
-/** Synchronously loads installed plugin records, recovering managed npm installs and caching them. */
 export function loadInstalledPluginIndexInstallRecordsSync(
   params: InstalledPluginIndexStoreOptions = {},
 ): Record<string, PluginInstallRecord> {

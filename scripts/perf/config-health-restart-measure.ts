@@ -1,21 +1,3 @@
-/**
- * Clean, crash, or overlapping restarts on a synthetic teamBoot fixture (never production):
- * node --import ./scripts/tsx.mjs scripts/perf/config-health-restart-measure.ts \
- *   --entry /built/revision/dist/entry.js --fixture-root .local/team-boot \
- *   --runs 5 --output .local/restarts.json
- * Add --mode clean or --mode crash for a stopped predecessor (SIGTERM or SIGKILL).
- * Seed with bench-gateway-startup.ts --case teamBoot --fixture-root ... --seed-only.
- * Keep the predecessor serving until the successor completes environment selection,
- * then pause the successor itself until predecessor shutdown completes. Report both
- * full wall time and time excluding that imposed pause, not production downtime.
- * Config health reads therefore encounter a real live owner. Alternate built revisions on
- * equivalent fixtures; this script never rewrites config or recovery backups.
- * CPU covers the process tree still alive at admission, RSS the Gateway process;
- * neither is main-thread allocation. Raw traces retain server phase/heap measurements.
- * State checks ignore health observation and plugin-index generation timestamps,
- * retaining all other health/plugin facts from the predecessor after its normal
- * plugin-registry maintenance through successor restart, outside measured startup.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -127,7 +109,6 @@ async function stateFingerprint() {
         JSON.stringify(health, (key, value: unknown) => (key === "observedAt" ? undefined : value)),
       )
       .digest("hex");
-    // Each inspection follows external Gateway writes, outside this process's cache lifecycle.
     await using cache = createPluginCache();
     const index = withPluginCache(cache, () =>
       withArtifactPreservingStateReads(() => readPersistedInstalledPluginIndexSync({ env })),
@@ -321,7 +302,6 @@ async function runIteration(index: number) {
     if (mode !== "overlap") {
       const stoppingAt = performance.now();
       if (mode === "crash") {
-        // This exact child was spawned above; never discover or signal another process.
         const exited = once(predecessor.child, "exit");
         assert(predecessor.child.kill("SIGKILL"), "Could not kill the owned predecessor");
         await exited;

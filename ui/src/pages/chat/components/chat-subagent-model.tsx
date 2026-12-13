@@ -11,8 +11,6 @@ export function SubagentModel(props: { label: string; compactLabel?: string; pro
       ? provider
       : undefined;
   };
-  // The compact name leans on the provider's own mark. Configured artwork may stand for anyone, so it
-  // keeps the full name, as does a screen reader.
   const compact = () => {
     const provider = mark();
     return provider &&

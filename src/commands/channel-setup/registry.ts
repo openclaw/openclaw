@@ -4,7 +4,6 @@ import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/t
 
 const setupWizardAdapters = new WeakMap<object, ChannelSetupWizardAdapter>();
 
-/** Resolve the setup wizard adapter exposed by one channel plugin, caching declarative adapters. */
 export function resolveChannelSetupWizardAdapterForPlugin(
   plugin?: ChannelPlugin,
 ): ChannelSetupWizardAdapter | undefined {

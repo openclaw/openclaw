@@ -41,7 +41,6 @@ suite.define(() => {
       const row = page.locator(`.sidebar-recent-session[data-session-key="${plain.key}"]`);
       await toggle.waitFor();
       const toggleBox = (await toggle.boundingBox())!;
-      // Rows without children use the disclosure's edge slot instead of reserving it empty.
       const titleBox = (await row.locator(".sidebar-recent-session__text").boundingBox())!;
       expect.soft(titleBox.x + titleBox.width).toBeGreaterThan(toggleBox.x);
       await row.hover();
@@ -251,7 +250,6 @@ suite.define(() => {
               if (receipt && receipt.status !== "not-found") {
                 throw new Error("confirmed deletion did not leave a durable retirement fence");
               }
-              // New edits must advance the retirement fence even when it leads the wall clock.
               const revision = postConfirmed
                 ? Math.max(Date.now(), (receipt?.revision ?? 0) + 1)
                 : Date.now();
@@ -341,7 +339,6 @@ suite.define(() => {
     suite.withPage(desktopOptions, async ({ page }) => {
       const key = "agent:main:research";
       const nativeDialogs: string[] = [];
-      // Native dialogs must not be required by bridge-less WebViews.
       page.on("dialog", (dialog) => {
         nativeDialogs.push(dialog.message());
         void dialog.dismiss();
@@ -389,7 +386,6 @@ suite.define(() => {
       await ui.visible(row);
       expect(nativeDialogs).toEqual([]);
       if (support.captureUiProofEnabled) {
-        // Supplementary production-dialog rendering; the real sidebar path is exercised above.
         const modules = await page.evaluateHandle<{
           dialog: typeof import("../components/confirm-dialog.ts");
           copy: typeof import("../lib/sessions/session-delete-confirmation.ts");

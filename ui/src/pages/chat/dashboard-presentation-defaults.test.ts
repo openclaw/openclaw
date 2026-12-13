@@ -273,7 +273,6 @@ describe("dashboard default activation and personal layout persistence", () => {
         command: { kind: "set_chat_dock", dock: requested === "expanded" ? "hidden" : "right" },
       });
       expectPresentation(h.state.sidebarLayout, requested === "expanded");
-      // A child update can run before the parent publishes the requested route.
       h.sync();
       h.pane.routeFace = "dashboard";
       h.sync();

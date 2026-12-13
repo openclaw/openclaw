@@ -57,7 +57,6 @@ export async function persistGatewaySessionLifecycleEvent(
   await runOutsideAsyncWorkScope(() => prepareGatewaySessionLifecycleEvent(params)());
 }
 
-/** Capture lookup custody before the lifecycle owner waits for an earlier event. */
 export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
   const phase = resolveLifecyclePhase(params.event);
   if (!phase) {
@@ -78,7 +77,6 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
       (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
     : undefined;
-  // The controller lookup selects one live operation; the lifecycle writer owns target checks.
   const restartOperatorSource = captureSessionRestartOperatorSource(operation);
   const config = getRuntimeConfig();
   const prepared = measureDiagnosticsTimelineSpan(
@@ -92,7 +90,6 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
       }),
     { config, attributes: { runId: runId ?? null, phase }, omitErrorMessage: true },
   );
-  // Queue waits must not leave an early read rejection unobserved.
   void prepared.catch(() => undefined);
   return async () => {
     const sessionEntry = await prepared;
@@ -106,7 +103,6 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         restartOperatorSource,
       );
     } catch (error) {
-      // Drain settlement transfers the outcome to deletion, not to a successful write.
       if (
         phase === "start" ||
         !(error instanceof AgentDeletionPendingError) ||
@@ -117,7 +113,6 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
               agentId: sessionEntry.agentId,
               path: sessionEntry.storePath,
             },
-            // The run has drained. Deletion now owns replay of this captured outcome.
             persist: (assertCommitAllowed) =>
               persistPreparedGatewaySessionLifecycleEvent(
                 { ...params, assertCommitAllowed },
@@ -161,13 +156,9 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     previousEntry.endedAt === undefined &&
     previousEntry.abortedLastRun !== true
   ) {
-    // Fresh plain-input admission already committed the marker. Live events carry backend
-    // timing until settlement persists it; yielded runs still need a resume write.
     return;
   }
   const lifecycleRevision = previousEntry.lifecycleRevision;
-  // Incognito keeps its existing native lifecycle writer. The runtime's private fact
-  // joins that same entry update; public event data cannot introduce a review pause.
   const terminalReview =
     (phase === "error" || (phase === "end" && params.event.data?.stopReason === "error")) &&
     isIncognitoSessionKey(sessionEntry.canonicalKey) &&
@@ -187,7 +178,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     matchesProviderReviewWriter(previousEntry, terminalReview)
       ? terminalReview
       : undefined;
-  // Incognito transcripts stay in the Gateway process; the agent database has no row to read.
   const visibleActivityAt =
     phase === "start" || isIncognitoSessionKey(sessionEntry.canonicalKey)
       ? undefined
@@ -218,7 +208,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       {
         kind: "lifecycle",
         lifecycle: {
-          // Runtime event metadata includes non-enumerable generation and host-only callbacks.
           event: {
             ts: params.event.ts,
             sessionId: params.event.sessionId,
@@ -271,7 +260,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             sessionKey: sessionEntry.canonicalKey,
             agentId: sessionEntry.agentId,
             storePath: sessionEntry.storePath,
-            // The writer already published stored facts; this adapter only projects run state.
             scope: "runtime",
             facts: { kind: "unchanged" },
           });
@@ -295,8 +283,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       summaryAsTitle,
       errorObservation,
     } = failedRun;
-    // Only accepted errors pay for branch navigation; assistant detection and
-    // report deduplication share the appender's authoritative write snapshot.
     const receipt = {
       target: {
         agentId: sessionEntry.agentId,
@@ -316,7 +302,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       errorObservation,
       assertCommitAllowed: params.assertCommitAllowed,
     };
-    // An accepted terminal owns its receipt, independently of an ambient requester turn.
     await measureDiagnosticsTimelineSpan(
       "gateway.session_lifecycle.failure_notice",
       () =>
