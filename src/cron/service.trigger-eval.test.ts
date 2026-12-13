@@ -111,7 +111,7 @@ async function createHarness(
   };
   const beforeStop: Array<() => Promise<unknown>> = [];
   const h = {
-    cron: new CronService(deps),
+    ...createCronServiceWithStateForTest(deps),
     deps,
     enqueueSystemEvent,
     runSessionEvent,
@@ -123,7 +123,7 @@ async function createHarness(
     restart: async (at = Date.now()) => {
       h.cron.stop();
       vi.setSystemTime(at);
-      h.cron = new CronService(deps);
+      Object.assign(h, createCronServiceWithStateForTest(deps));
       await h.cron.start();
     },
   };
@@ -256,7 +256,7 @@ async function finishWatcherRun(
 
   h.cron.stop();
   await params.editAfterTask?.();
-  h.cron = new CronService(h.deps);
+  Object.assign(h, createCronServiceWithStateForTest(h.deps));
   await h.cron.start();
 
   expect(readHistory(h.storePath, jobId)).toEqual(history);
@@ -630,7 +630,11 @@ describe("cron trigger evaluation", () => {
     const { h, jobId } = pending;
     await h.cron.update(jobId, first);
     if (second) {
-      await h.cron.update(jobId, second);
+      await h.cron.updateWithPrecondition(jobId, second, async () => {
+        const editing = h.state.op;
+        pending.complete();
+        await vi.waitFor(() => expect(h.state.op).not.toBe(editing));
+      });
     }
     await finishWatcherRun({ ...pending, recover: false });
     expect(h.cron.getJob(jobId)).toMatchObject({
