@@ -357,7 +357,8 @@ export function applyLocalTsgoPolicy(
     insertBeforeSeparator(nextArgs, "--pprofDir", nextEnv.OPENCLAW_TSGO_PPROF_DIR);
   }
   const coreTsrs =
-    coreProject && resolveTypeCheckTool(process.platform, process.arch, nextEnv, nextArgs) === "tsrs";
+    coreProject &&
+    resolveTypeCheckTool(process.platform, process.arch, nextEnv, nextArgs) === "tsrs";
   if (
     shouldThrottleLocalChecks(
       nextEnv,
