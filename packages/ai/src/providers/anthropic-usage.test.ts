@@ -222,22 +222,25 @@ describe("Anthropic usage", () => {
       ["non-array", { iteration }],
       ["empty", []],
       ["invalid entry", [{ type: "message", input_tokens: 12 }]],
-    ])("leaves cumulative cache counts beside %s iterations without telemetry", (_label, iterations) => {
-      for (const where of ["start", "delta"] as const) {
-        const usage = zeroUsage();
-        const prompt = applyAnthropicMessageStartUsage(usage, {
-          ...start(6000),
-          ...(where === "start" ? { iterations } : {}),
-        });
-        applyAnthropicMessageDeltaUsage(
-          usage,
-          { output_tokens: 8, ...(where === "delta" ? { iterations } : {}) },
-          prompt,
-        );
-        expect(usage).not.toHaveProperty("cacheTelemetry");
-        expect(usage.cacheRead).toBe(6000);
-      }
-    });
+    ])(
+      "leaves cumulative cache counts beside %s iterations without telemetry",
+      (_label, iterations) => {
+        for (const where of ["start", "delta"] as const) {
+          const usage = zeroUsage();
+          const prompt = applyAnthropicMessageStartUsage(usage, {
+            ...start(6000),
+            ...(where === "start" ? { iterations } : {}),
+          });
+          applyAnthropicMessageDeltaUsage(
+            usage,
+            { output_tokens: 8, ...(where === "delta" ? { iterations } : {}) },
+            prompt,
+          );
+          expect(usage).not.toHaveProperty("cacheTelemetry");
+          expect(usage.cacheRead).toBe(6000);
+        }
+      },
+    );
 
     it("keeps iterations seen at start when a later delta omits them", () => {
       const usage = zeroUsage();
@@ -245,7 +248,11 @@ describe("Anthropic usage", () => {
         ...start(6000),
         iterations: [iteration],
       });
-      applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8, cache_read_input_tokens: 6000 }, prompt);
+      applyAnthropicMessageDeltaUsage(
+        usage,
+        { output_tokens: 8, cache_read_input_tokens: 6000 },
+        prompt,
+      );
       expect(usage).not.toHaveProperty("cacheTelemetry");
     });
 
@@ -270,9 +277,11 @@ describe("Anthropic usage", () => {
         });
         applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8 }, prompt);
       }
-      const { cacheTelemetry: _omittedMarker, ...omittedBuckets } = omitted;
-      expect(omittedBuckets).toEqual(explicit);
-      expect(_omittedMarker).toEqual({ state: "unavailable" });
+      const { cacheTelemetry: omittedMarker, ...omittedBuckets } = omitted;
+      const { cacheTelemetry: explicitMarker, ...explicitBuckets } = explicit;
+      expect(omittedBuckets).toEqual(explicitBuckets);
+      expect(omittedMarker).toEqual({ state: "unavailable" });
+      expect(explicitMarker).toEqual({ state: "available" });
     });
   });
 });
