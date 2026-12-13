@@ -56,6 +56,12 @@ extension OpenClawSnapshotUITests {
                 XCTAssertTrue(step.firstMatch.label.contains(verb + " cat " + shelf + ".txt"), step.firstMatch.label)
             }
         }
+        if !reconnect {
+            self.attachScreenshot(named: "active-tool-sheet")
+            app.buttons["chat-tool-sheet-close"].tap()
+            XCTAssertTrue(claw.waitForExistence(timeout: 4))
+            XCTAssertEqual(claw.label, "Running cat west.txt")
+        }
     }
 
     func testWorkingClawNarratesTheOnlyActiveToolRow() throws {

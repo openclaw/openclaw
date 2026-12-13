@@ -40,9 +40,16 @@ struct ChatWorkingProgressTests {
         #expect(!offer(nil, at: 700))
         #expect(offer(nil, at: 800))
         #expect(hold.shown == nil)
-        // A tool's title holds longer, as before.
+        #expect(!hold.isTool)
+        // A tool's title holds longer, as before, and only then does the line point at the sheet.
         #expect(offer("Reading README.md", at: 900, tool: true))
         #expect(hold.until == at(1500))
+        #expect(hold.isTool)
+        // The next phase keeps the call's arrow until it replaces the call's title.
+        #expect(!offer("Thinking", at: 1000))
+        #expect(hold.isTool)
+        #expect(offer("Thinking", at: 1500))
+        #expect(!hold.isTool)
     }
     #endif
 

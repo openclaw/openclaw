@@ -74,19 +74,20 @@ struct ChatTypingIndicatorBubble: View {
                 #if os(iOS)
                 ChatWorkingClawView(artworkSize: 20)
                     .frame(width: self.column.width)
-                ZStack(alignment: .leading) {
-                    // Keep the line's height while it shows the claw alone.
-                    Text(verbatim: " ").hidden()
-                    Text(verbatim: self.visibleStatus)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                ChatToolRowLabel(disclosure: self.openTools != nil && self.hold.isTool ? .zero : nil) {
+                    ZStack(alignment: .leading) {
+                        // Keep the line's height while it shows the claw alone.
+                        Text(verbatim: " ").hidden()
+                        Text(verbatim: self.visibleStatus)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .modifier(ChatTextShimmer(
+                        active: !self.reduceMotion && !self.visibleStatus.isEmpty,
+                        base: Color(uiColor: .secondaryLabel),
+                        highlight: self.reduceMotion ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme
+                            .assistantText))
                 }
-                // One style in every state, the transcript's reading size, as the tool rows beside it.
-                .font(OpenClawChatTypography.transcriptBody)
-                .modifier(ChatTextShimmer(
-                    active: !self.reduceMotion && !self.visibleStatus.isEmpty,
-                    base: Color(uiColor: .secondaryLabel),
-                    highlight: self.reduceMotion ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme.assistantText))
                 .opacity(self.opacity)
                 #else
                 ChatWorkingClawView().frame(width: self.column.width)
@@ -122,7 +123,7 @@ struct ChatTypingIndicatorBubble: View {
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                self.hold = ChatWorkingLabelHold(shown: self.label)
+                self.hold = ChatWorkingLabelHold(shown: self.label, isTool: self.toolLabel != nil)
                 self.opacity = 1
             }
             return
@@ -150,10 +151,12 @@ struct ChatTypingIndicatorBubble: View {
 /// title 0.6 s) so a phase that passes faster is skipped instead of flashed.
 struct ChatWorkingLabelHold: Equatable {
     private(set) var shown: String?
+    private(set) var isTool: Bool
     private(set) var until = ContinuousClock.now
 
-    init(shown: String? = nil) {
+    init(shown: String? = nil, isTool: Bool = false) {
         self.shown = shown
+        self.isTool = isTool
     }
 
     /// Shows `label` once the label on screen has held its time; otherwise keeps it and returns false.
@@ -164,6 +167,7 @@ struct ChatWorkingLabelHold: Equatable {
             self.until = now.advanced(by: .milliseconds(isTool ? 600 : 400))
         }
         self.shown = label
+        self.isTool = isTool
         return true
     }
 }
