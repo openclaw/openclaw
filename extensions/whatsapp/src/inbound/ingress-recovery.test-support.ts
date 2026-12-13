@@ -88,6 +88,7 @@ export async function requeueWhatsAppQuestion(
           const batchedMessages = [
             { id: "dock", body: `Dock 6 ${"d".repeat(500)}` },
             { id: "manifest", body: "a".repeat(1_000) },
+            { id: "route", body: "omitted-route" },
             { id: "gate", body: "omitted-middle" },
             { id: "receipt", body: `${"z".repeat(1_000)} Bring the receipt.` },
           ];
@@ -114,8 +115,12 @@ export async function requeueWhatsAppQuestion(
       const text = saved.parts.map((part) => part.body).join("\n");
       expect(text.length).toBeLessThanOrEqual(2_000);
       expect(text).not.toContain("omitted-middle");
+      expect(text).not.toContain("omitted-route");
+      expect(saved.parts.find((part) => part.id === "manifest")?.body).toContain("…[omitted]…");
+      expect(saved.parts.find((part) => part.id === "route")?.body).toBe("");
       if (restart) {
         await handler(inbound("dock", "Dock 7", "111", true));
+        await handler(inbound("manifest", "Manifest updated.", "111", true));
         await handler(inbound("gate", "Use gate B.", "111", true));
         await handler(inbound("note", "The delivery is Friday.", "111", true));
         await handler(inbound("note", "The delivery is Saturday.", "222", true));

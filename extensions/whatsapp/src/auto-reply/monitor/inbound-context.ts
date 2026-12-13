@@ -19,9 +19,11 @@ import type {
   groupText,
 } from "../../inbound/types.js";
 
+type GroupHistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
+
 export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
-  batchedMessages?: WhatsAppGroupText[];
+  batchedMessages?: GroupHistoryPart[];
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];
@@ -164,9 +166,12 @@ export function editGroupHistory(
   return row ? { row, messageId } : undefined;
 }
 
-function joinGroupText(parts: WhatsAppGroupText[]) {
+function joinGroupText(parts: GroupHistoryPart[]) {
+  const gap = parts.find((part) => part.omission);
   return {
-    body: parts.map((part) => part.body).join("\n"),
+    body: parts
+      .map((part) => (part === gap && part.omission === "hidden" ? "…[omitted]…" : "") + part.body)
+      .join("\n"),
     structuredContext: parts.flatMap((part) => part.structuredContext ?? []),
   };
 }
@@ -183,6 +188,7 @@ function editGroupHistoryEntry(
   for (const part of entry.batchedMessages) {
     if (part.id === messageId) {
       Object.assign(part, replacement);
+      delete part.omission;
     }
   }
   Object.assign(entry, joinGroupText(entry.batchedMessages));

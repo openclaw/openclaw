@@ -157,7 +157,10 @@ export type ReasoningStreamPayload = Pick<
 
 type ProgressCallbackResult = boolean | void;
 
-type GroupHistoryPart = Pick<HistoryEntry, "body" | "structuredContext"> & { id?: string };
+type GroupHistoryPart = Pick<HistoryEntry, "body" | "structuredContext"> & {
+  id?: string;
+  omission?: "marked" | "hidden";
+};
 
 export type GroupHistorySnapshot = {
   entries: readonly {

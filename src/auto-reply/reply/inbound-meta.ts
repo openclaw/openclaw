@@ -199,16 +199,22 @@ function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
   const tail = length - (available - head);
   let offset = 0;
   let remaining = MAX_CONTEXT_JSON_STRING_CHARS - (parts.length - 1);
-  return parts.map(({ id, structuredContext }, i) => {
+  return parts.map(({ id, structuredContext, omission }, i) => {
     const text = bodies[i]!;
     const start = offset;
     offset += text.length + 1;
-    const body =
-      parts.length === 1 || length <= MAX_CONTEXT_JSON_STRING_CHARS
-        ? text
-        : truncateUtf16Safe(text, Math.max(0, head - start)) +
-          (start <= head && offset > head ? marker : "") +
-          sliceUtf16Safe(text, Math.max(0, tail - start));
+    let body = text;
+    let savedOmission = omission;
+    if (parts.length > 1 && length > MAX_CONTEXT_JSON_STRING_CHARS) {
+      const marked = start <= head && offset > head;
+      if (marked || (start < tail && start > head && text.length > 0)) {
+        savedOmission = marked ? "marked" : "hidden";
+      }
+      body =
+        truncateUtf16Safe(text, Math.max(0, head - start)) +
+        (marked ? marker : "") +
+        sliceUtf16Safe(text, Math.max(0, tail - start));
+    }
     const sanitized = sanitizeTranscriptText(body, "body") ?? "";
     const bounded =
       parts.length === 1
@@ -218,6 +224,7 @@ function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
     return {
       id: sanitizeTranscriptText(id) === id ? id : undefined,
       body: bounded,
+      omission: savedOmission,
       structuredContext: structuredContext?.map(({ label, type, source, payload }) => ({
         label: sanitizeTranscriptText(label) ?? "",
         type: sanitizeTranscriptText(type),
