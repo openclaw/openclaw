@@ -76,7 +76,6 @@ export async function readDreamDiary(
       };
     }
     if (stat.isSymbolicLink || !stat.isFile) {
-      // Ignore redirected diaries; doctor actions only operate on real workspace files.
       continue;
     }
     try {

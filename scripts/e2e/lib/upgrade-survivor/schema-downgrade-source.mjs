@@ -1,4 +1,3 @@
-// The previous reader is the real fork point, not a relabeled candidate package.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -48,12 +47,7 @@ function prepareSchemaDowngrade(repo, sourceTarball, directory, base) {
     }),
   );
   assert.equal(packedBuild.commit, head, "candidate tarball is not the tested merge source");
-  receipt.candidateBuild = {
-    ...packedBuild,
-    readerFloorSupported: /export function readStateSchemaMinReader\(/u.test(
-      git("show", `${head}:src/state/openclaw-state-db-schema-version.ts`),
-    ),
-  };
+  receipt.candidateBuild = packedBuild;
   const baselineSchema = path.join(directory, "previous-agent-schema.sql");
   fs.writeFileSync(
     baselineSchema,

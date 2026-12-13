@@ -33,12 +33,10 @@ import {
 
 const captures = updateDoctorMigrationContext;
 
-/** Doctor's existing maintenance interval owns the publication receipt. */
 export function runWithUpdateDoctorMigrationCapture<T>(
   capture: UpdateDoctorMigrationCapture,
   operation: () => T,
 ): T {
-  // A standalone Doctor backup must not replace its installed updater's inventory.
   const context = captures.getStore();
   registerUpdateMigrationAttribution(attribution);
   return context?.capture
@@ -46,19 +44,13 @@ export function runWithUpdateDoctorMigrationCapture<T>(
     : captures.run({ ...context, capture }, () => withArtifactPreservingStateReads(operation));
 }
 
-/** Standalone Doctor supplies its existing artifact owner without a command-layer import. */
 export function runWithDoctorMigrationBackup<T>(
   backup: DoctorMigrationBackup,
   operation: () => T,
-  stateUpgradeLiveStateDir?: string,
 ): T {
-  return captures.run(
-    { ...captures.getStore(), backup, fullBackups: new Map(), stateUpgradeLiveStateDir },
-    operation,
-  );
+  return captures.run({ ...captures.getStore(), backup, fullBackups: new Map() }, operation);
 }
 
-/** Only the general Doctor backup owner admits full images for this maintenance run. */
 export function recordDoctorMigrationFullBackup(
   sourcePath: string,
   backup: DoctorMigrationFullBackup,
@@ -114,7 +106,6 @@ type MigrationObservationStep = {
   readAsync(signal?: AbortSignal): Promise<void>;
 };
 
-/** Retain the source's native exclusion across its commits and isolated postimage read. */
 function runCapturedSqliteMigration<T>(
   ...args: Parameters<typeof updateSqliteMigrationSteps<T>>
 ): T {
@@ -131,7 +122,6 @@ function runCapturedSqliteMigration<T>(
   return step.value;
 }
 
-/** Await observations outside transactions while the native migration owner stays held. */
 async function runCapturedSqliteMigrationAsync<T>(
   ...args: Parameters<typeof updateSqliteMigrationSteps<T>>
 ): Promise<T> {
@@ -188,11 +178,42 @@ function* updateSqliteMigrationSteps<T>(
   if (db.isTransaction) {
     throw new Error("Update migration exclusion must precede the source transaction.");
   }
+  const sharedLedger =
+    context.backup &&
+    typeof expected === "string" &&
+    !options?.retainExclusive &&
+    capture.sharedLedger?.path === key
+      ? capture.sharedLedger
+      : undefined;
+  const runWithDoctorBackup = function* (): Generator<MigrationObservationStep, T, void> {
+    const migrate = () => {
+      const value = captures.run(
+        { ...context, capture: undefined, source: undefined, companions: undefined },
+        operation,
+      );
+      if (isPromiseLike(value) || db.isTransaction) {
+        throw new Error("Update migration must finish its native transaction synchronously.");
+      }
+      assertCurrent();
+      options?.close?.();
+      return value;
+    };
+    const [companion, ...remaining] = options?.companions ?? [];
+    return companion
+      ? yield* updateSqliteMigrationSteps(companion.database, companion.path, migrate, {
+          created: companion.created,
+          retainExclusive: true,
+          companions: remaining,
+        })
+      : migrate();
+  };
+  if (sharedLedger?.readerPinned) {
+    return yield* runWithDoctorBackup();
+  }
   const mode = db.prepare("PRAGMA locking_mode").get()?.locking_mode; // sqlite-allow-raw -- Preserve connection-local policy.
   let outcome: { value: T } | { error: unknown };
   try {
     try {
-      // Maintenance owns the source; concurrent outside writers are unsupported.
       if (expected === null) {
         let files: ReturnType<typeof readSqliteFiles> | undefined;
         yield {
@@ -210,9 +231,6 @@ function* updateSqliteMigrationSteps<T>(
           throw new Error("Created SQLite migration family is no longer empty.");
         }
       }
-      // Empty-reader alternates preserve the shipped admission semantics. Native
-      // descriptor closes belong to the isolated reader while this owner holds locks.
-      // An outside reader can rebuild a retained index over unchanged frames.
       const rebuilt = capture.rebuiltIndex(key);
       let before: string | null | undefined = expected === null ? null : undefined;
       if (expected !== null) {
@@ -231,6 +249,7 @@ function* updateSqliteMigrationSteps<T>(
               await import("./update-candidate-state.inspection.js");
             const pair = await readUpdateSqliteDatabaseGenerationPairIsolated([pathname], {
               signal,
+              verifiedDatabases: capture.verifiedDatabases,
             });
             const observed = pair.committed[pathname];
             before =
@@ -257,11 +276,8 @@ function* updateSqliteMigrationSteps<T>(
       }
       options?.beforeExclusive?.();
       if (mode !== "exclusive") {
-        // Start WAL in normal mode before retaining exclusion so it can be released.
         db.prepare("PRAGMA schema_version").get(); // sqlite-allow-raw -- Attach native WAL coordination before retaining exclusion.
       }
-      // Exclusion needs every other connection closed. Wait out short-lived outside
-      // readers and probes instead of failing on the caller's zero busy timeout.
       try {
         runWithSqliteBusyTimeout(
           db,
@@ -271,6 +287,20 @@ function* updateSqliteMigrationSteps<T>(
       } catch (error) {
         if (!isSqliteLockError(error)) {
           throw error;
+        }
+        if (
+          sharedLedger &&
+          mode === "normal" &&
+          // sqlite-allow-raw -- Only WAL permits a writer alongside the installed driver's idle reader.
+          db.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal"
+        ) {
+          db.exec("PRAGMA locking_mode=NORMAL; BEGIN IMMEDIATE; ROLLBACK;"); // sqlite-allow-raw -- Restore shared WAL coordination and verify writer admission.
+          assertCurrent();
+          capture.refuse(
+            "Another connection still has the shared database open. Doctor will use its own migration backups; automatic database restoration is unavailable for this update.",
+          );
+          sharedLedger.readerPinned = true;
+          return yield* runWithDoctorBackup();
         }
         throw new Error(
           `Update migration could not take exclusive access to ${pathname}: another connection still has it open.`,
@@ -328,7 +358,10 @@ function* updateSqliteMigrationSteps<T>(
         async readAsync(signal) {
           const { readUpdateSqliteDatabaseGenerationPairIsolated } =
             await import("./update-candidate-state.inspection.js");
-          const pair = await readUpdateSqliteDatabaseGenerationPairIsolated([pathname], { signal });
+          const pair = await readUpdateSqliteDatabaseGenerationPairIsolated([pathname], {
+            signal,
+            verifiedDatabases: capture.verifiedDatabases,
+          });
           after = pair.committed[pathname];
         },
       };
@@ -381,7 +414,6 @@ function* updateSqliteMigrationSteps<T>(
   return outcome.value;
 }
 
-/** Unknown companions remain outside an older driver's inventory. Their caller retains custody. */
 function beginUpdateSqliteCompanion(db: DatabaseSync, pathname: string, created: boolean) {
   const context = captures.getStore();
   const capture = context?.capture;
@@ -417,7 +449,6 @@ function beginUpdateSqliteCompanion(db: DatabaseSync, pathname: string, created:
   }
   const before = created && expected === null ? null : readSqliteGeneration(pathname);
   assertCurrent();
-  // Session settlement owns the final postimage of paths this Doctor already opened.
   if (
     !capture.openedSqlitePaths?.has(key) &&
     before !== expected &&
@@ -457,7 +488,6 @@ function beginUpdatePostgresMigration(
   }
   const assertCurrent = migrationAuthority(capture, pathname, assertMigrationCurrent);
   assertCurrent();
-  // The bridge locks tables and sequences before reading, excluding ordinary SQL writers too.
   const before = db.readRecoveryGeneration(true);
   if (before !== expected) {
     capture.refuse("PostgreSQL changed before migration acquired native custody.");
@@ -490,8 +520,6 @@ function beginUpdatePostgresMigration(
     },
     committed() {
       assertCurrent();
-      // The postimage was read under the transaction's native locks. A later writer
-      // is detected by the maintenance interval's existing final generation check.
       publish?.();
     },
   };

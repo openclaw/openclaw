@@ -1,8 +1,8 @@
-// Runs the complete lint pipeline with the selected installed toolchain.
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { main as runControllerGuard } from "./check-control-ui-controllers.mts";
+import { main as runSettingIdCheck } from "./check-control-ui-setting-ids.mts";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { resolveRepoToolBinPath } from "./lib/local-check-runtime.mts";
@@ -24,7 +24,6 @@ await runWithFailedTrailer("lint", async () => {
   );
   let failure = 0;
   const collect = (status: number) => {
-    // Timeouts and cancellation deliberately stop admitting new work.
     const stopped = status === 124 || status >= 128;
     failure = stopped ? status : failure || status;
     process.exitCode = failure;
@@ -39,10 +38,12 @@ await runWithFailedTrailer("lint", async () => {
   if (collect(runControllerGuard(process.cwd(), controllerArgs))) {
     return;
   }
+  if (collect(runSettingIdCheck(process.cwd(), []))) {
+    return;
+  }
   const tsxPath = resolveRepoToolBinPath("tsx");
   const tsxImportSpecifier = pathToFileURL(createRequire(tsxPath).resolve("tsx")).href;
 
-  // Invoke directly: pnpm through a linked node_modules can reconcile its owner's install.
   if (
     collect(
       await runManagedCommand({
@@ -60,10 +61,8 @@ await runWithFailedTrailer("lint", async () => {
   ) {
     return;
   }
-  // Compose the batch so cancellation and final reporting remain with this process.
   if (collect(await runOxlintShards(args.oxlint))) {
     return;
   }
-  // Oxlint does not check stylesheets.
   collect(await runStylelint(["ui/src/**/*.css", "ui/public/themes/*.css"]));
 });

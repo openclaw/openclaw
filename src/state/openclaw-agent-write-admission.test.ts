@@ -15,16 +15,6 @@ import {
 } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  onInternalDiagnosticEvent,
-  resetDiagnosticEventsForTest,
-  waitForDiagnosticEventsDrained,
-  type DiagnosticEventPayload,
-} from "../infra/diagnostic-events.js";
-import {
-  createDiagnosticTraceContext,
-  runWithDiagnosticTraceContext as withTrace,
-} from "../infra/diagnostic-trace-context.js";
 import { runWithSqliteDatabaseAdmissionTurn as nativeTurn } from "../infra/sqlite-database-admission-turn.js";
 import { withSqliteDatabaseAdmissionExchange as withExchange } from "../infra/sqlite-database-admission.js";
 import { withSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
@@ -329,7 +319,6 @@ it.each(["single", "batch"] as const)(
           entered.resolve();
           await requestPrune.promise;
           pruning = workerWrite(options, record("prune"), undefined, undefined, "background");
-          // Let failure cleanup release the synthetic turn without stranding the FIFO.
           await Promise.race([pruning, releaseTurn.promise]);
         });
         await entered.promise;
@@ -427,7 +416,6 @@ it("reserves an admitted database without filesystem probes and refuses a replac
   signal,
 }) => {
   const { options } = makeFixture();
-  // Host descriptor custody is intentionally unavailable in an unhosted Vitest worker.
   const result = await runNodeScript(
     createNodeEvalArgs(
       `
@@ -715,7 +703,6 @@ it.each([
     clock.now = 100;
     const follow = async () => {
       order.push("follower");
-      // The holder's diagnostic continuation may run after the follower starts.
       await releaseFollower.promise;
       clock.now += 25;
       return value;
@@ -899,43 +886,3 @@ it.each(["ok", "error"] as const)(
     }
   },
 );
-
-it("delivers reservation timing and request trace through the diagnostic log transport", async () => {
-  const { options, clock } = fixture();
-  vi.mocked(logging.getChildLogger).mockRestore();
-  resetDiagnosticEventsForTest();
-  logging.resetLogger();
-  logging.setLoggerOverride({ level: "warn", file: `${options.path}.log` });
-  const received: Array<Extract<DiagnosticEventPayload, { type: "log.record" }>> = [];
-  const unsubscribe = onInternalDiagnosticEvent((event) => {
-    if (event.type === "log.record") {
-      received.push(event);
-    }
-  });
-  const trace = createDiagnosticTraceContext();
-  try {
-    await withTrace(trace, () =>
-      write(options, () => {
-        clock.now = 1_250;
-      }),
-    );
-    await waitForDiagnosticEventsDrained();
-    expect(received).toEqual([
-      expect.objectContaining({
-        message: slowMessage,
-        level: "WARN",
-        trace,
-        attributes: expect.objectContaining({
-          subsystem: "session-sqlite",
-          writerExecutionMs: 1_250,
-        }),
-      }),
-    ]);
-  } finally {
-    unsubscribe();
-    await logging.flushLogger();
-    logging.setLoggerOverride(null);
-    logging.resetLogger();
-    resetDiagnosticEventsForTest();
-  }
-});

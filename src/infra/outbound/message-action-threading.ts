@@ -28,7 +28,6 @@ export function resolveAndApplyOutboundThreadId(
   },
 ): string | undefined {
   const threadId = readToolStringParam(actionParams, "threadId");
-  // `topLevel` and explicit null thread ids are caller opt-outs from inherited threading.
   if (!threadId && suppressesImplicitThreading(actionParams)) {
     return undefined;
   }
@@ -40,10 +39,6 @@ export function resolveAndApplyOutboundThreadId(
         accountId: context.accountId,
         to: context.to,
         toolContext: context.toolContext,
-        // An inherited reply names the incoming message, not a user-selected
-        // thread. Let the provider recover its root before canonicalizing it.
-        // Passing a Slack child here suppresses root lookup and posts outside
-        // the conversation. Explicit and unknown reply targets stay intact.
         replyToId: context.replyToIsExplicit === false ? undefined : replyToId,
       });
   const resolvedThreadId = threadId ?? autoResolvedThreadId;
@@ -58,8 +53,6 @@ export function resolveAndApplyOutboundThreadId(
       replyToId,
       replyToIsExplicit: context.replyToIsExplicit,
     })?.replyToId;
-    // Providers that use one canonical root for reply and thread routing opt in
-    // through resolveReplyTransport. Other transports keep message replies intact.
     if (canonicalReplyToId && replyToId !== canonicalReplyToId) {
       actionParams.replyTo = canonicalReplyToId;
     }
@@ -124,7 +117,6 @@ export function resolveAndApplyOutboundReplyToId(
     if (hasRepliedRef?.value) {
       return undefined;
     }
-    // First-reply mode consumes the current inbound message once across batched sends.
     if (hasRepliedRef) {
       hasRepliedRef.value = true;
     }

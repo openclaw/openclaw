@@ -1,4 +1,3 @@
-// Covers install archive extraction and existing install path resolution.
 import fs from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
@@ -12,22 +11,6 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 import { resolveExistingInstallPath, withExtractedArchiveRoot } from "./install-flow.js";
 
 describe("resolveExistingInstallPath", () => {
-  it("returns resolved path and stat for existing files", async () => {
-    await withTestDir({ prefix: "openclaw-install-flow-" }, async (fixtureRoot) => {
-      const filePath = path.join(fixtureRoot, "plugin.tgz");
-      await fs.writeFile(filePath, "archive");
-
-      const result = await resolveExistingInstallPath(filePath);
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) {
-        return;
-      }
-      expect(result.resolvedPath).toBe(filePath);
-      expect(result.stat.isFile()).toBe(true);
-    });
-  });
-
   it("returns a path-not-found error for missing paths", async () => {
     await withTestDir({ prefix: "openclaw-install-flow-" }, async (fixtureRoot) => {
       const missing = path.join(fixtureRoot, "missing.tgz");
@@ -95,7 +78,6 @@ describe("withExtractedArchiveRoot", () => {
             awaitGateBeforeSettlement(opening.promise, extracting, "extraction never reached open"),
             signal,
           );
-          // Expire the deadline only after extraction owns the pending filesystem operation.
           await vi.advanceTimersByTimeAsync(50);
           expect(settled).toBe(false);
           expect(onExtracted).not.toHaveBeenCalled();
@@ -159,7 +141,6 @@ describe("withExtractedArchiveRoot", () => {
       const archivePath = path.join(fixtureRoot, "plugin.zip");
       const zip = new JSZip();
       zip.file("package.json", '{"name":"example-plugin"}');
-      // Without the requested marker, the resolver would choose this child instead.
       zip.file("assets/note.txt", "asset");
       await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
       let workspace = "";

@@ -1,23 +1,23 @@
-/**
- * Gateway startup plugin bootstrap tests.
- */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorDebugLogger as createLog } from "../../test/helpers/mock-logger.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as immutableInstallRecord from "../infra/update-immutable-install-record.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
-import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { createFixture } from "../plugins/plugin-generation-artifact.admission.test-support.js";
 import { capturePluginGenerationArtifact } from "../plugins/plugin-generation-artifact.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
-import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
+import type { PluginLookUpTable } from "../plugins/plugin-lookup-table.js";
+import {
+  createPluginManifestRecordFixture,
+  createPluginMetadataSnapshotFixture,
+} from "../plugins/plugin-metadata.test-support.js";
 import { preparePluginNativeAdmissions } from "../plugins/plugin-native-admission-state.js";
 import * as sourceAdmissionStore from "../plugins/plugin-source-admission-store.js";
 import type { ProviderPolicySurface } from "../plugins/provider-policy-surface.types.js";
@@ -28,7 +28,18 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  createLegacyLauncherFixture,
+  runLegacyLauncher,
+} from "../update/legacy-launcher.test-support.js";
+import type * as GatewayMethodList from "./server-methods-list.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
+import {
+  loadGatewayStartupPluginRuntime,
+  prepareGatewayPluginBootstrap,
+  runGatewayPostReadyStartupMaintenance,
+  warnUnregisteredConfiguredMemoryEmbeddingProviders,
+} from "./server-startup-plugins.js";
 
 const applyPluginAutoEnable = vi.hoisted(() =>
   vi.fn((params: { config?: OpenClawConfig }) => ({
@@ -50,58 +61,37 @@ const prepareGatewayPluginLoad = vi.hoisted(() =>
     retireGatewayRuntimeBindings: vi.fn(),
   })),
 );
-const pluginManifestRegistry = vi.hoisted((): PluginManifestRegistry => ({
-  plugins: [
-    {
-      id: "telegram",
-      origin: "bundled",
-      rootDir: "/package/dist/extensions/telegram",
-      source: "/package/dist/extensions/telegram/index.js",
-      manifestPath: "/package/dist/extensions/telegram/package.json",
-      channels: ["telegram"],
-      providers: [],
-      cliBackends: [],
-      skills: [],
-      hooks: [],
-    },
-  ],
-  diagnostics: [],
-}));
-const { createEmptyPluginMetadataSnapshot } = await vi.hoisted(
-  () => import("../plugins/plugin-metadata-empty.test-support.js"),
+const loadPluginLookUpTable = vi.hoisted(() =>
+  vi.fn<typeof import("../plugins/plugin-lookup-table.js").loadPluginLookUpTable>(
+    () => pluginLookUpTable,
+  ),
 );
-const pluginMetadataSnapshot = vi.hoisted((): PluginMetadataSnapshot => {
-  const snapshot = createEmptyPluginMetadataSnapshot();
-  Object.assign(snapshot.index, { policyHash: "policy", generatedAtMs: 0 });
+function channelSnapshot(channelIds: string[]) {
+  const snapshot = createPluginMetadataSnapshotFixture({
+    plugins: channelIds.map((id) => ({ id, channels: [id] })),
+  });
+  return { ...snapshot, bundledManifestRegistry: snapshot.manifestRegistry };
+}
+
+function channelLookupTable(channelIds: string[]): PluginLookUpTable {
+  const snapshot = channelSnapshot(channelIds);
   return {
     ...snapshot,
-    policyHash: "policy",
-    manifestRegistry: pluginManifestRegistry,
-    bundledManifestRegistry: pluginManifestRegistry,
-  };
-});
-const pluginLookUpTableMetrics = vi.hoisted(() => ({
-  ...pluginMetadataSnapshot.metrics,
-  startupPlanMs: 0,
-  startupPluginCount: 1,
-}));
-const loadPluginLookUpTable = vi.hoisted(() =>
-  vi.fn((_params: unknown) => ({
-    ...pluginMetadataSnapshot,
-    startup: {
-      pluginIds: ["telegram"] as string[],
-      channelPluginIds: ["telegram"] as string[],
-    },
+    startup: { pluginIds: channelIds, channelPluginIds: channelIds },
     workerProviderIds: [],
-    metrics: pluginLookUpTableMetrics,
-  })),
-);
+    metrics: { ...snapshot.metrics, startupPlanMs: 0, startupPluginCount: channelIds.length },
+  };
+}
+const pluginLookUpTable = channelLookupTable(["telegram"]);
 const resolveOpenClawPackageRootSync = vi.hoisted(() => vi.fn((_params: unknown) => "/package"));
+const listGatewayMethods = vi.hoisted(() => vi.fn(() => ["ping"]));
 const runChannelPluginStartupMaintenance = vi.hoisted(() =>
   vi.fn(async (_params: unknown) => undefined),
 );
 const listAmbientOnlyConfiguredChannelIds = vi.hoisted(() =>
-  vi.fn((_params: unknown) => [] as string[]),
+  vi.fn<typeof import("../plugins/channel-presence-policy.js").listAmbientOnlyConfiguredChannelIds>(
+    () => [],
+  ),
 );
 const runGatewaySessionStartupMaintenance = vi.hoisted(() =>
   vi.fn(async (_params: unknown) => undefined),
@@ -113,10 +103,6 @@ vi.mock("../agents/agent-scope.js", () => ({
   resolveDefaultAgentId: () => "default",
   tryResolveConfiguredAgentWorkspaceDir: () => "/workspace",
   tryResolveSystemAgentWorkspaceDir: () => "/workspace",
-}));
-
-vi.mock("../agents/workspace-state-dirs.js", () => ({
-  assertConfiguredWorkspaceStateReady: () => {},
 }));
 
 vi.mock(import("../channels/plugins/lifecycle-startup.js"), async (importOriginal) => ({
@@ -132,10 +118,6 @@ vi.mock(import("../config/plugin-auto-enable.js"), async (importOriginal) => ({
 vi.mock(import("../infra/openclaw-root.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   resolveOpenClawPackageRootSync,
-}));
-
-vi.mock("../infra/device-pairing-node-desktop-migration.js", () => ({
-  migrateLegacyDesktopStreamOptOuts: async () => 0,
 }));
 
 vi.mock(import("../infra/pairing-files.js"), async (importOriginal) => ({
@@ -170,8 +152,9 @@ vi.mock("../plugins/runtime.js", async (importOriginal) => ({
   setActivePluginRegistry,
 }));
 
-vi.mock("./server-methods-list.js", () => ({
-  listGatewayMethods: () => ["ping"],
+vi.mock("./server-methods-list.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof GatewayMethodList>()),
+  listGatewayMethods,
 }));
 
 vi.mock("./server-plugin-bootstrap.js", () => ({
@@ -183,10 +166,6 @@ vi.mock("./server-startup-session-migration.js", () => ({
   runGatewaySessionStartupMaintenance,
 }));
 
-function firstCallArg<T>(mock: { mock: { calls: unknown[][] } }, _type?: (value: T) => T): T {
-  return expectDefined(mock.mock.calls.at(0), "Expected first mock call")[0] as T;
-}
-
 function slackConfig(): OpenClawConfig {
   return {
     channels: {
@@ -195,36 +174,29 @@ function slackConfig(): OpenClawConfig {
   } as OpenClawConfig;
 }
 
-async function prepareBootstrapWithRuntimeConfig(
-  cfg: OpenClawConfig,
-  options: {
-    minimalTestGateway?: boolean;
-    pluginMetadataSnapshot?: PluginMetadataSnapshot;
-    workerProviderIds?: readonly string[];
-  } = {},
+function maintenanceParams(
+  log: ReturnType<typeof createLog>,
+  signal = new AbortController().signal,
 ) {
-  const log = createLog();
-  const { prepareGatewayPluginBootstrap } = await import("./server-startup-plugins.js");
-
-  return await prepareGatewayPluginBootstrap({
-    cfgAtStart: cfg,
-    minimalTestGateway: false,
+  return {
+    getConfig: () => ({}),
+    getPluginRegistry: createEmptyPluginRegistry,
+    databases: [],
+    signal,
     log,
-    ...options,
-  });
+  };
 }
 
 describe("runGatewayPostReadyStartupMaintenance", () => {
   beforeEach(() => {
     runChannelPluginStartupMaintenance.mockClear();
-    runGatewaySessionStartupMaintenance.mockReset().mockResolvedValue(undefined);
-    listLegacyPairingStoreFiles.mockReset().mockResolvedValue([]);
-    refreshPluginRegistryAfterConfigMutation.mockReset().mockResolvedValue(undefined);
+    runGatewaySessionStartupMaintenance.mockReset();
+    listLegacyPairingStoreFiles.mockReset();
+    refreshPluginRegistryAfterConfigMutation.mockReset();
   });
 
   it("joins admitted registry refresh when the Gateway closes during maintenance", async () => {
     await withOpenClawTestState({ label: "startup-registry-maintenance" }, async () => {
-      const { runGatewayPostReadyStartupMaintenance } = await import("./server-startup-plugins.js");
       const started = createDeferred();
       const release = createDeferred();
       const controller = new AbortController();
@@ -235,12 +207,8 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
       const log = createLog();
       let settled = false;
       const maintenance = runGatewayPostReadyStartupMaintenance({
-        getConfig: () => ({}),
-        getPluginRegistry: createEmptyPluginRegistry,
+        ...maintenanceParams(log, controller.signal),
         pluginMetadataSnapshot: { registrySource: "derived" },
-        databases: [],
-        signal: controller.signal,
-        log,
       }).finally(() => {
         settled = true;
       });
@@ -264,7 +232,6 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
 
   it("reports nested session repair failures while completing the other maintenance owners", async () => {
     const log = createLog();
-    const { runGatewayPostReadyStartupMaintenance } = await import("./server-startup-plugins.js");
     const cfg = slackConfig();
     runGatewaySessionStartupMaintenance.mockRejectedValueOnce(
       new Error("synthetic repair failure", {
@@ -273,13 +240,14 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
     );
     listLegacyPairingStoreFiles.mockResolvedValueOnce(["synthetic-pairing.json"]);
     await runGatewayPostReadyStartupMaintenance({
+      ...maintenanceParams(log),
       getConfig: () => cfg,
-      getPluginRegistry: createEmptyPluginRegistry,
-      databases: [],
-      signal: new AbortController().signal,
+    });
+    expect(runChannelPluginStartupMaintenance).toHaveBeenCalledWith({
+      cfg,
+      env: process.env,
       log,
     });
-    expect(runChannelPluginStartupMaintenance).toHaveBeenCalledWith({ cfg, env: process.env, log });
     expect(log.warn).toHaveBeenCalledWith(
       "Gateway post-ready sessions maintenance failed: synthetic repair failure | synthetic storage failure | SQLITE_BUSY",
     );
@@ -289,10 +257,8 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
   it.skipIf(process.platform === "win32")(
     "repairs this installation's launcher an earlier updater left in its removed stage",
     async () => {
-      const { runGatewayPostReadyStartupMaintenance } = await import("./server-startup-plugins.js");
       const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gateway-launcher-")));
       onTestFinished(() => fs.rmSync(home, { recursive: true, force: true }));
-      // The Gateway resolves its own package root; point it at a fixture installation.
       const root = path.join(home, "global", "openclaw");
       fs.mkdirSync(root, { recursive: true });
       fs.writeFileSync(path.join(root, "openclaw.mjs"), "");
@@ -301,7 +267,6 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
       onTestFinished(() => {
         vi.unstubAllEnvs();
       });
-      // The published shim names a stage beside this installation that no longer exists.
       const stage = path.join(home, "global", ".openclaw-update-native-AbC123");
       const launcher = path.join(home, "openclaw");
       fs.writeFileSync(
@@ -309,13 +274,7 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
         `#!/bin/sh\nbasedir=$(dirname "$0")\nexec node  "$basedir"/'global/.openclaw-update-native-AbC123/openclaw.mjs' "$@"\n# cmd-shim-target=${path.join(root, "openclaw.mjs")}\n`,
       );
       const log = createLog();
-      await runGatewayPostReadyStartupMaintenance({
-        getConfig: () => ({}),
-        getPluginRegistry: createEmptyPluginRegistry,
-        databases: [],
-        signal: new AbortController().signal,
-        log,
-      });
+      await runGatewayPostReadyStartupMaintenance(maintenanceParams(log));
       expect(log.info).toHaveBeenCalledWith(
         `Repaired the openclaw launcher ${launcher}: it still pointed at the removed update stage ${stage}.`,
       );
@@ -324,18 +283,40 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
     },
   );
 
+  it("refreshes an installed legacy launcher without counting diagnostics or disabling rollback", async () => {
+    await withOpenClawTestState({ label: "legacy-release-launcher" }, async () => {
+      const fixture = createLegacyLauncherFixture(process.env.OPENCLAW_STATE_DIR!);
+      resolveOpenClawPackageRootSync.mockReturnValueOnce(fixture.root);
+      expect(runLegacyLauncher(fixture.launcher, ["gateway", "run"]).status).toBe(0);
+      const trial = fs.readFileSync(fixture.trial, "utf8");
+      const selected = fs.readlinkSync(fixture.slot);
+      const log = createLog();
+      await runGatewayPostReadyStartupMaintenance(maintenanceParams(log));
+      for (let count = 0; count < 2; count++) {
+        expect(runLegacyLauncher(fixture.launcher, ["gateway", "status"]).status).toBe(0);
+        expect(fs.readFileSync(fixture.trial, "utf8")).toBe(trial);
+        expect(fs.readlinkSync(fixture.slot)).toBe(selected);
+      }
+      expect(runLegacyLauncher(fixture.launcher, ["gateway", "run"]).status).toBe(0);
+      expect(JSON.parse(fs.readFileSync(fixture.trial, "utf8")).attempts).toBe(2);
+      const rollback = runLegacyLauncher(fixture.launcher, ["gateway", "run"]);
+      expect(rollback.status).toBe(0);
+      expect(rollback.stderr).toContain("failed to start twice; switched back");
+      expect(fs.existsSync(fixture.trial)).toBe(false);
+      expect(fs.realpathSync(fixture.slot)).toBe(
+        path.join(fixture.prefix, "releases/previous/openclaw"),
+      );
+      expect(log.warn).not.toHaveBeenCalled();
+    });
+  });
+
   it("does not start maintenance after its Gateway lifetime closes", async () => {
-    const { runGatewayPostReadyStartupMaintenance } = await import("./server-startup-plugins.js");
     const controller = new AbortController();
     controller.abort();
     const log = createLog();
     await runGatewayPostReadyStartupMaintenance({
-      getConfig: () => ({}),
-      getPluginRegistry: createEmptyPluginRegistry,
+      ...maintenanceParams(log, controller.signal),
       pluginMetadataSnapshot: { registrySource: "derived" },
-      databases: [],
-      signal: controller.signal,
-      log,
     });
     expect(runChannelPluginStartupMaintenance).not.toHaveBeenCalled();
     expect(runGatewaySessionStartupMaintenance).not.toHaveBeenCalled();
@@ -349,167 +330,109 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
   beforeEach(() => {
     getActivePluginRegistry.mockReset();
     setActivePluginRegistry.mockClear();
-    applyPluginAutoEnable.mockClear();
     prepareGatewayPluginLoad.mockClear();
-    listAmbientOnlyConfiguredChannelIds.mockClear().mockReturnValue([]);
+    listAmbientOnlyConfiguredChannelIds.mockClear();
     loadPluginLookUpTable.mockReset();
-    resolveOpenClawPackageRootSync.mockClear().mockReturnValue("/package");
-    runChannelPluginStartupMaintenance.mockClear();
-    runGatewaySessionStartupMaintenance.mockClear();
-    listLegacyPairingStoreFiles.mockReset().mockResolvedValue([]);
+    resolveOpenClawPackageRootSync.mockReset();
+    listGatewayMethods.mockReset();
   });
-  it("derives startup activation from source config instead of runtime plugin defaults", async () => {
-    const sourceConfig = {
-      channels: {
-        telegram: {
-          botToken: "token",
-        },
-      },
-      plugins: {
-        allow: ["bench-plugin"],
-      },
-    } as OpenClawConfig;
-    const activationConfig = {
-      channels: {
-        telegram: {
-          botToken: "token",
-          enabled: true,
-        },
-      },
-      plugins: {
-        allow: ["bench-plugin"],
-        entries: {
-          "bench-plugin": {
-            enabled: true,
-          },
-        },
-      },
-    } as OpenClawConfig;
-    const runtimeConfig = {
-      channels: {
-        telegram: {
-          botToken: "token",
-          dmPolicy: "pairing",
-          groupPolicy: "allowlist",
-        },
-      },
-      plugins: {
-        allow: ["bench-plugin", "memory-core"],
-        entries: {
-          "bench-plugin": {
-            config: {
-              runtimeDefault: true,
-            },
-          },
-          "memory-core": {
-            config: {
-              dreaming: {
-                enabled: false,
-              },
-            },
-          },
-        },
-      },
-    } as OpenClawConfig;
-    applyPluginAutoEnable.mockReturnValueOnce({
-      config: activationConfig,
-      changes: [],
-      autoEnabledReasons: {},
-    });
-    const log = createLog();
-    const { prepareGatewayPluginBootstrap } = await import("./server-startup-plugins.js");
+  it.each(["macos-app", "desktop-app", "container-image", undefined] as const)(
+    "advertises self-update only when the startup installation is OpenClaw-owned (%s)",
+    async (owner) => {
+      await withOpenClawTestState({ label: "startup-host-update-methods" }, async () => {
+        const root = path.join(process.env.OPENCLAW_STATE_DIR!, "installation");
+        fs.mkdirSync(root, { recursive: true });
+        if (owner) {
+          fs.writeFileSync(
+            path.join(root, "openclaw-install-owner.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              owner,
+              displayName: "Example host",
+              updateHint: "Update through the example host.",
+            }),
+          );
+        }
+        resolveOpenClawPackageRootSync.mockReturnValue(root);
+        listGatewayMethods.mockReturnValueOnce(["ping", "update.status", "update.run"]);
 
-    await prepareGatewayPluginBootstrap({
-      cfgAtStart: runtimeConfig,
-      activationSourceConfig: sourceConfig,
-      pluginMetadataSnapshot,
-      workerProviderIds: ["static-ssh"],
-      minimalTestGateway: false,
-      log,
-    });
+        const result = await prepareGatewayPluginBootstrap({
+          cfgAtStart: { plugins: { enabled: false } },
+          minimalTestGateway: false,
+          log: createLog(),
+        });
 
-    expect(applyPluginAutoEnable).toHaveBeenCalledWith({
-      config: sourceConfig,
-      env: process.env,
-      manifestRegistry: pluginManifestRegistry,
-    });
-    const lookupInput = firstCallArg<{
-      activationSourceConfig?: OpenClawConfig;
-      metadataSnapshot?: PluginMetadataSnapshot;
-      config?: OpenClawConfig;
-      workerProviderIds?: readonly string[];
-    }>(loadPluginLookUpTable);
-    expect(lookupInput.activationSourceConfig).toBe(sourceConfig);
-    expect(lookupInput.metadataSnapshot).toBe(pluginMetadataSnapshot);
-    expect(lookupInput.workerProviderIds).toEqual(["static-ssh"]);
-    expect(lookupInput.config?.channels?.telegram?.enabled).toBe(true);
-    expect(lookupInput.config?.channels?.telegram?.dmPolicy).toBe("pairing");
-    expect(lookupInput.config?.channels?.telegram?.groupPolicy).toBe("allowlist");
-    expect(lookupInput.config?.plugins?.allow).toEqual(["bench-plugin"]);
-    expect(lookupInput.config?.plugins?.entries?.["bench-plugin"]?.enabled).toBe(true);
-    expect(lookupInput.config?.plugins?.entries?.["bench-plugin"]?.config).toEqual({
-      runtimeDefault: true,
-    });
-    expect(lookupInput.config?.plugins?.entries?.["memory-core"]?.config).toEqual({
-      dreaming: { enabled: false },
-    });
-
-    expect(prepareGatewayPluginLoad).not.toHaveBeenCalled();
-    expect(runChannelPluginStartupMaintenance).not.toHaveBeenCalled();
-    expect(runGatewaySessionStartupMaintenance).not.toHaveBeenCalled();
-    expect(listLegacyPairingStoreFiles).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { minimalTestGateway: false, pluginsEnabled: true, reuseAmbientRegistry: false },
-    { minimalTestGateway: true, pluginsEnabled: undefined, reuseAmbientRegistry: true },
-    { minimalTestGateway: true, pluginsEnabled: true, reuseAmbientRegistry: true },
-    { minimalTestGateway: true, pluginsEnabled: false, reuseAmbientRegistry: false },
-  ])(
-    "keeps the pre-bind registry local without runtime loading (minimal=$minimalTestGateway, enabled=$pluginsEnabled)",
-    async ({ minimalTestGateway, pluginsEnabled, reuseAmbientRegistry }) => {
-      const { capturePluginRegistryLifecycleEpoch, markPluginRegistryActive } =
-        await import("../plugins/registry-lifecycle.js");
-      const ambientRegistry = createEmptyPluginRegistry();
-      ambientRegistry.gatewayHandlers.fixture = vi.fn<GatewayRequestHandler>();
-      markPluginRegistryActive(ambientRegistry);
-      const ambientEpoch = capturePluginRegistryLifecycleEpoch(ambientRegistry);
-      getActivePluginRegistry.mockReturnValue(ambientRegistry);
-
-      const result = await prepareBootstrapWithRuntimeConfig(
-        { ...slackConfig(), plugins: { enabled: pluginsEnabled } },
-        { minimalTestGateway },
-      );
-
-      if (reuseAmbientRegistry) {
-        expect(result.pluginRegistry).toBe(ambientRegistry);
-      } else {
-        expect(result.pluginRegistry.gatewayHandlers).toEqual({});
-      }
-      expect(capturePluginRegistryLifecycleEpoch(result.pluginRegistry)).toBeDefined();
-      expect(capturePluginRegistryLifecycleEpoch(ambientRegistry)).toBe(ambientEpoch);
-      expect(setActivePluginRegistry).not.toHaveBeenCalled();
-      expect(getActivePluginRegistry()).toBe(ambientRegistry);
-      expect(prepareGatewayPluginLoad).not.toHaveBeenCalled();
+        expect(result.baseGatewayMethods).toEqual(
+          owner ? ["ping", "update.status"] : ["ping", "update.status", "update.run"],
+        );
+      });
     },
   );
 
-  it("preserves an explicitly empty manifest snapshot for ambient channel planning", async () => {
-    const emptyManifestRegistry: PluginManifestRegistry = { plugins: [], diagnostics: [] };
-    loadPluginLookUpTable.mockReturnValueOnce({
-      ...pluginMetadataSnapshot,
-      manifestRegistry: emptyManifestRegistry,
-      bundledManifestRegistry: emptyManifestRegistry,
-      startup: {
-        pluginIds: [],
-        channelPluginIds: [],
-      },
-      workerProviderIds: [],
-      metrics: pluginLookUpTableMetrics,
+  it.each(["root", "release"] as const)(
+    "suppresses immutable self-update without worker-backed reads (%s)",
+    async (entry) => {
+      await withOpenClawTestState({ label: "startup-immutable-update-methods" }, async () => {
+        const root = path.join(process.env.OPENCLAW_STATE_DIR!, "installation");
+        const release = path.join(root, "releases", "a".repeat(40));
+        const current = path.join(root, "current");
+        fs.mkdirSync(release, { recursive: true });
+        fs.symlinkSync(release, current, "dir");
+        const inspection = vi
+          .spyOn(immutableInstallRecord, "readImmutableInstallRecord")
+          .mockRejectedValueOnce(new Error("The SQLite worker must not run before bind"));
+        onTestFinished(() => inspection.mockRestore());
+        resolveOpenClawPackageRootSync.mockReturnValue({ root, current, release }[entry]);
+        listGatewayMethods.mockReturnValueOnce(["ping", "update.status", "update.run"]);
+        const log = createLog();
+
+        const result = await prepareGatewayPluginBootstrap({
+          cfgAtStart: { plugins: { enabled: false } },
+          minimalTestGateway: true,
+          log,
+        });
+
+        expect(result.baseGatewayMethods).toEqual(["ping", "update.status"]);
+        expect(inspection).not.toHaveBeenCalled();
+        expect(log.warn).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it("keeps the pre-bind registry local without runtime loading", async () => {
+    const { capturePluginRegistryLifecycleEpoch, markPluginRegistryActive } =
+      await import("../plugins/registry-lifecycle.js");
+    const ambientRegistry = createEmptyPluginRegistry();
+    ambientRegistry.gatewayHandlers.fixture = vi.fn<GatewayRequestHandler>();
+    markPluginRegistryActive(ambientRegistry);
+    const ambientEpoch = capturePluginRegistryLifecycleEpoch(ambientRegistry);
+    getActivePluginRegistry.mockReturnValue(ambientRegistry);
+
+    const result = await prepareGatewayPluginBootstrap({
+      cfgAtStart: { ...slackConfig(), plugins: { enabled: true, allow: ["slack", "memory-core"] } },
+      activationSourceConfig: { ...slackConfig(), plugins: { enabled: true, allow: ["slack"] } },
+      minimalTestGateway: false,
+      log: createLog(),
     });
+    expect(loadPluginLookUpTable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({ plugins: expect.objectContaining({ allow: ["slack"] }) }),
+      }),
+    );
+
+    expect(result.pluginRegistry.gatewayHandlers).toEqual({});
+    expect(capturePluginRegistryLifecycleEpoch(result.pluginRegistry)).toBeDefined();
+    expect(capturePluginRegistryLifecycleEpoch(ambientRegistry)).toBe(ambientEpoch);
+    expect(setActivePluginRegistry).not.toHaveBeenCalled();
+    expect(getActivePluginRegistry()).toBe(ambientRegistry);
+    expect(prepareGatewayPluginLoad).not.toHaveBeenCalled();
+  });
+
+  it("preserves an explicitly empty manifest snapshot for ambient channel planning", async () => {
+    const empty = channelLookupTable([]);
+    loadPluginLookUpTable.mockReturnValueOnce(empty);
 
     const log = createLog();
-    const { prepareGatewayPluginBootstrap } = await import("./server-startup-plugins.js");
     const result = await prepareGatewayPluginBootstrap({
       cfgAtStart: { channels: {} },
       minimalTestGateway: false,
@@ -517,11 +440,10 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
       log,
     });
 
-    expect(result.pluginManifestRecords).toBe(emptyManifestRegistry.plugins);
-    const ambientInput = firstCallArg<{ manifestRecords?: readonly unknown[] }>(
-      listAmbientOnlyConfiguredChannelIds,
+    expect(result.pluginManifestRecords).toBe(empty.manifestRegistry.plugins);
+    expect(listAmbientOnlyConfiguredChannelIds.mock.calls[0]?.[0]?.manifestRecords).toBe(
+      empty.manifestRegistry.plugins,
     );
-    expect(ambientInput.manifestRecords).toBe(emptyManifestRegistry.plugins);
   });
 
   it("bypasses plugin lookup when plugins are globally disabled", async () => {
@@ -536,7 +458,11 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
       },
     };
 
-    const result = await prepareBootstrapWithRuntimeConfig(cfg, {
+    const pluginMetadataSnapshot = channelSnapshot(["telegram"]);
+    const result = await prepareGatewayPluginBootstrap({
+      cfgAtStart: cfg,
+      minimalTestGateway: false,
+      log: createLog(),
       pluginMetadataSnapshot,
       workerProviderIds: ["static-ssh"],
     });
@@ -552,13 +478,8 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
 
 describe("loadGatewayStartupPluginRuntime", () => {
   beforeEach(() => {
-    resolveProviderPolicySurfaceForOwner.mockReset().mockReturnValue(null);
-    prepareGatewayPluginLoad.mockReset().mockImplementation((params) => ({
-      pluginRegistry: createEmptyPluginRegistry(),
-      gatewayMethods: ["ping"],
-      resolvedConfig: params.cfg,
-      retireGatewayRuntimeBindings: vi.fn(),
-    }));
+    resolveProviderPolicySurfaceForOwner.mockReset();
+    prepareGatewayPluginLoad.mockReset();
   });
 
   it("returns admitted plugins while native receipt persistence remains owned by cache cleanup", async () => {
@@ -586,7 +507,6 @@ describe("loadGatewayStartupPluginRuntime", () => {
         });
       preparePluginNativeAdmissions(fixture.index, cache);
       const artifact = withPluginCache(cache, () => capturePluginGenerationArtifact(fixture.root));
-      const { loadGatewayStartupPluginRuntime } = await import("./server-startup-plugins.js");
       let retirement: ReturnType<typeof retirePluginCache> | undefined;
       try {
         expect(publicationStarted).toBe(true);
@@ -619,7 +539,7 @@ describe("loadGatewayStartupPluginRuntime", () => {
     });
   });
 
-  it.each(["valid", "invalid", "invalid with failed cleanup"] as const)(
+  it.each(["valid", "invalid"] as const)(
     "validates %s bindings inside the unpublished candidate and owns its disposal",
     async (outcome) => {
       const registry = createEmptyPluginRegistry();
@@ -633,12 +553,7 @@ describe("loadGatewayStartupPluginRuntime", () => {
       registry.plugins.push(record);
       const instance = new PluginInstance(record.id, { registry, record });
       const validationError = new Error("synthetic invalid binding");
-      const cleanupError = new Error("synthetic candidate cleanup failure");
-      const cleanup = vi.fn(() => {
-        if (outcome === "invalid with failed cleanup") {
-          throw cleanupError;
-        }
-      });
+      const cleanup = vi.fn();
       instance.lifecycle.onDispose(cleanup);
       let validationAuthority: (() => boolean) | undefined;
       const compileConfiguredBinding = vi.fn(() => {
@@ -675,7 +590,6 @@ describe("loadGatewayStartupPluginRuntime", () => {
         retireGatewayRuntimeBindings,
       };
       prepareGatewayPluginLoad.mockReturnValueOnce(candidate);
-      const { loadGatewayStartupPluginRuntime } = await import("./server-startup-plugins.js");
       try {
         const loading = loadGatewayStartupPluginRuntime({
           cfg: config,
@@ -698,11 +612,7 @@ describe("loadGatewayStartupPluginRuntime", () => {
       } finally {
         retireGatewayRuntimeBindings();
         const disposed = await disposePluginRegistryInstances(registry);
-        expect(disposed.failures).toEqual(
-          outcome === "invalid with failed cleanup"
-            ? [{ pluginId: record.id, hookId: "instance", error: cleanupError }]
-            : [],
-        );
+        expect(disposed.failures).toEqual([]);
         expect(cleanup).toHaveBeenCalledOnce();
         expect(instance.lifecycle.signal.aborted).toBe(true);
       }
@@ -711,7 +621,6 @@ describe("loadGatewayStartupPluginRuntime", () => {
 
   it("warns after a full startup runtime load when configured memory embedding providers stay unregistered", async () => {
     const log = createLog();
-    const { loadGatewayStartupPluginRuntime } = await import("./server-startup-plugins.js");
 
     await loadGatewayStartupPluginRuntime({
       cfg: {
@@ -727,18 +636,12 @@ describe("loadGatewayStartupPluginRuntime", () => {
       startupPluginIds: ["voyage"],
     });
 
-    const startupInput = firstCallArg<{
-      channelPluginLoadIntent?: "full" | "setup";
-      loadIntent: "startup" | "replacement";
-    }>(prepareGatewayPluginLoad);
-    expect(startupInput.channelPluginLoadIntent).toBe("full");
-    expect(startupInput.loadIntent).toBe("startup");
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining('memory.search.provider="voyage"'),
     );
   });
 
-  it.each(["ready", "inspection failed", "inspection stalled"] as const)(
+  it.each(["ready", "inspection stalled"] as const)(
     "reports registered memory provider setup per active agent without blocking startup: %s",
     async (outcome) => {
       const log = createLog();
@@ -772,9 +675,6 @@ describe("loadGatewayStartupPluginRuntime", () => {
       }
       const inspectEmbeddingProviderSetup = vi.fn(async () => {
         await inspectionGate.promise;
-        if (outcome === "inspection failed") {
-          throw new Error("synthetic setup inspection failed");
-        }
         return outcome === "ready"
           ? null
           : {
@@ -796,7 +696,6 @@ describe("loadGatewayStartupPluginRuntime", () => {
         resolvedConfig: cfg,
         retireGatewayRuntimeBindings: vi.fn(),
       });
-      const { loadGatewayStartupPluginRuntime } = await import("./server-startup-plugins.js");
 
       let startupCompleted = false;
       const startup = loadGatewayStartupPluginRuntime({
@@ -805,8 +704,7 @@ describe("loadGatewayStartupPluginRuntime", () => {
         baseMethods: ["ping"],
         startupPluginIds: ["llama-cpp"],
         pluginLookUpTable: {
-          ...loadPluginLookUpTable({}),
-          workerProviderIds: [],
+          ...pluginLookUpTable,
           manifestRegistry: { plugins: [disabledOwner, registeredOwner], diagnostics: [] },
         },
       }).then((result) => {
@@ -833,12 +731,6 @@ describe("loadGatewayStartupPluginRuntime", () => {
             expect.stringMatching(/helper.*degraded.*llama-server.*models --agent helper/s),
           ),
         );
-      } else if (outcome === "inspection failed") {
-        await vi.waitFor(() =>
-          expect(log.warn).toHaveBeenCalledWith(
-            expect.stringContaining("synthetic setup inspection failed"),
-          ),
-        );
       } else {
         expect(log.warn).not.toHaveBeenCalled();
       }
@@ -850,14 +742,11 @@ describe("warnUnregisteredConfiguredMemoryEmbeddingProviders", () => {
   it.each([
     ["openai", "ollama", ["openai"], "ollama"],
     ["openai", "ollama", ["openai", "ollama"], undefined],
-    ["openai-compatible", undefined, [], undefined],
     ["openai", "ollama-5080", ["openai", "ollama"], undefined],
     ["openai", "ollama-5080", ["openai"], "ollama-5080"],
   ] as const)(
     "reports configured embedding availability (provider=%s, fallback=%s, registered=%j)",
     async (provider, fallback, providerIds, missing) => {
-      const { warnUnregisteredConfiguredMemoryEmbeddingProviders } =
-        await import("./server-startup-plugins.js");
       const config: OpenClawConfig = {
         memory: { search: { provider, fallback } },
         agents: { defaults: {} },

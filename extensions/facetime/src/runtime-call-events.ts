@@ -8,8 +8,8 @@ import {
   isUnknownCallStatus,
   isVerifiedFaceTimeTransport,
   normalizeFaceTimeHandle,
-  resolveAuthorizedFaceTimeOwner,
-  type AuthenticatedFaceTimeOwner,
+  resolveAuthorizedFaceTimeCaller,
+  type AuthenticatedFaceTimeCaller,
   type FaceTimeCallStatusEvent,
 } from "./call-events.js";
 import type { FaceTimeConfig } from "./config.js";
@@ -67,7 +67,7 @@ export function createFaceTimeCallEventHandler(params: {
   const authorizePendingDial = async (
     event: FaceTimeCallStatusEvent,
     pending: PendingFaceTimeDial,
-  ): Promise<AuthenticatedFaceTimeOwner | undefined> => {
+  ): Promise<AuthenticatedFaceTimeCaller | undefined> => {
     retainFaceTimeDialCallUUID(pending, event.data.call_uuid);
     await params.persistPendingDial();
     if (params.isStopping() || params.getPendingDial() !== pending) {
@@ -76,16 +76,16 @@ export function createFaceTimeCallEventHandler(params: {
     const owner =
       pending.delivery === "cancelling"
         ? undefined
-        : resolveAuthorizedFaceTimeOwner({
+        : resolveAuthorizedFaceTimeCaller({
             event,
-            ownerHandles: params.config.ownerHandles,
+            allowedCallers: params.config.allowedCallers,
           });
     if (owner) {
       return owner;
     }
     if (pending.delivery !== "cancelling") {
       params.logger.warn(
-        "[facetime] cancelling correlated outbound call because its handle is no longer authorized; add it to ownerHandles before dialing again",
+        "[facetime] cancelling correlated outbound call because its handle is no longer authorized; add it to allowedCallers before dialing again",
       );
     }
     try {
@@ -126,7 +126,7 @@ export function createFaceTimeCallEventHandler(params: {
   };
   const answerIncoming = async (
     event: FaceTimeCallStatusEvent,
-    owner: AuthenticatedFaceTimeOwner,
+    owner: AuthenticatedFaceTimeCaller,
     peer?: FaceTimeHelperPeer,
   ) => {
     const callUUID = event.data.call_uuid;
@@ -186,7 +186,7 @@ export function createFaceTimeCallEventHandler(params: {
   };
   const activate = async (
     event: FaceTimeCallStatusEvent,
-    owner?: AuthenticatedFaceTimeOwner,
+    owner?: AuthenticatedFaceTimeCaller,
     peer?: FaceTimeHelperPeer,
     pending?: PendingFaceTimeDial,
   ) => {
@@ -221,8 +221,6 @@ export function createFaceTimeCallEventHandler(params: {
     if (peer) {
       call.carrierPeers.set(peer.processId, peer);
     }
-    // Apple can replace the ringing call object when it becomes active. Keep
-    // lifecycle identity stable, but direct subsequent commands to this owner event's UUID.
     call.promoteCarrierCallUUID(callUUID);
     updateCallStatus(call, event);
     try {
@@ -269,9 +267,9 @@ export function createFaceTimeCallEventHandler(params: {
       return;
     }
     if (isIncomingRingingCall(event)) {
-      const owner = resolveAuthorizedFaceTimeOwner({
+      const owner = resolveAuthorizedFaceTimeCaller({
         event,
-        ownerHandles: params.config.ownerHandles,
+        allowedCallers: params.config.allowedCallers,
       });
       if (owner) {
         await answerIncoming(event, owner, peer);
@@ -335,9 +333,9 @@ export function createFaceTimeCallEventHandler(params: {
         ? await authorizePendingDial(event, authorizedPending)
         : event.data.is_outgoing === true
           ? undefined
-          : resolveAuthorizedFaceTimeOwner({
+          : resolveAuthorizedFaceTimeCaller({
               event,
-              ownerHandles: params.config.ownerHandles,
+              allowedCallers: params.config.allowedCallers,
             });
       if (authorizedPending && (!owner || !canPromotePendingDial(authorizedPending))) {
         return;
@@ -376,7 +374,6 @@ export function createFaceTimeCallEventHandler(params: {
           await clearing;
           return;
         }
-        // Native terminal evidence revokes media immediately, even while SQLite settles.
         endedCall.markCarrierClosed();
         await Promise.all([clearing, params.callControl.closeCall(endedCall, "native-ended")]);
       } else {

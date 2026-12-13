@@ -6,7 +6,6 @@ import type {
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** Prepared data only; the original runtime owner still authorizes the commit. */
 export type PreparedCompactionAppend = {
   scope: SessionTranscriptRuntimeTarget &
     Pick<
@@ -16,6 +15,7 @@ export type PreparedCompactionAppend = {
   event: CompactionEntry;
   appendIntent?: "active-branch";
   expectedMutationAt?: number | null;
+  expectedVersion?: SessionTranscriptContextVersion;
   initializeEntry?: boolean;
 };
 

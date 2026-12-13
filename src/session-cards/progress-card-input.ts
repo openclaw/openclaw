@@ -24,7 +24,6 @@ function isProgressCardStepStatus(value: unknown): value is ProgressCardStep["st
   return value === "pending" || value === "in_progress" || value === "completed";
 }
 
-/** Validates and normalizes the replace-on-write progress-card payload. */
 export function normalizeProgressCardInput(input: {
   markdown?: unknown;
   plan?: unknown;

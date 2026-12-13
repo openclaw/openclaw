@@ -8,6 +8,18 @@ export function formatEnvelopeForText(envelope: CapabilityEnvelope): string {
     `${envelope.capability} via ${envelope.transport}`,
     ...(envelope.provider ? [`provider: ${envelope.provider}`] : []),
     ...(envelope.model ? [`model: ${envelope.model}`] : []),
+    ...(envelope.requestedAuthProfileIdHash
+      ? [`requested account: ${envelope.requestedAuthProfileIdHash}`]
+      : []),
+    ...envelope.attempts.flatMap((attempt) =>
+      typeof attempt.authProfileIdHash === "string"
+        ? [
+            `failed account: ${attempt.authProfileIdHash}${typeof attempt.reason === "string" ? ` (${attempt.reason})` : ""}`,
+          ]
+        : [],
+    ),
+    ...(envelope.authProfileIdHash ? [`answering account: ${envelope.authProfileIdHash}`] : []),
+    ...(envelope.normalization ? [`normalization: ${JSON.stringify(envelope.normalization)}`] : []),
     ...(envelope.ignoredOverrides && envelope.ignoredOverrides.length > 0
       ? [`ignoredOverrides: ${JSON.stringify(envelope.ignoredOverrides)}`]
       : []),

@@ -73,6 +73,39 @@ describe("OpenAI discovered subscription models", () => {
     });
     expect(outcomes.map((outcome) => outcome.status)).toEqual(["unavailable"]);
   });
+  it.each(["gpt-6.2-astra", "gpt-6.3-astra"])(
+    "keeps the GPT-6 context limits when ChatGPT lists only %s",
+    async (id) => {
+      const { provider } = await discoverCodexModels([{ slug: id }]);
+      expect(provider.models).toMatchObject([
+        { id, contextWindow: 1_050_000, contextTokens: 272_000, maxTokens: 128_000 },
+      ]);
+      expect(provider.models[0]).not.toHaveProperty("contextWindows");
+    },
+  );
+  it("does not inherit an active window above the account maximum", async () => {
+    const { provider } = await discoverCodexModels([
+      { slug: "gpt-6.3-astra", max_context_window: 128_000 },
+    ]);
+    expect(provider.models[0]).toMatchObject({ contextWindow: 128_000, contextTokens: 128_000 });
+  });
+
+  it("honors ChatGPT's reported Astra window and reasoning levels", async () => {
+    const { provider } = await discoverCodexModels([
+      {
+        slug: "gpt-6.3-astra",
+        context_window: 128_000,
+        max_context_window: 872_000,
+        supported_reasoning_levels: [{ effort: "medium" }, { effort: "high" }],
+      },
+    ]);
+    expect(provider.models[0]).toMatchObject({
+      contextWindow: 872_000,
+      contextTokens: 128_000,
+      compat: { supportedReasoningEfforts: ["medium", "high"], thinkingLevels: ["medium", "high"] },
+    });
+    expect(provider.models[0]).not.toHaveProperty("contextWindows");
+  });
   it.each([128_000, undefined])(
     "preserves the active window %s and enabled reasoning for discovered GPT-6.1 Sol",
     async (contextWindow) => {

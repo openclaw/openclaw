@@ -32,7 +32,6 @@ export function buildRoster(people: Person[], githubPeople: Person[] = []): Rost
         if (configured || overlaps.size > 1) {
           throw new Error(`Conflicting report identity: ${github.join(", ")}`);
         }
-        // The explicit identity map owns aliases, status, and Discord attribution.
         continue;
       }
       if (github.every(isBotLogin)) {

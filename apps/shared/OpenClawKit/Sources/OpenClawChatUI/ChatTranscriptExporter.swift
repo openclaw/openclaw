@@ -14,7 +14,7 @@ public enum ChatTranscriptExporter {
         timestampFormatter.timeZone = TimeZone(secondsFromGMT: 0)
 
         var sections = ["# \(title)"]
-        for row in ChatTranscriptRow.build(from: messages) {
+        for row in ChatTranscriptRow.build(from: messages.map(\.retiringPrivateCommandDisplay)) {
             switch row {
             case let .message(message):
                 guard let body = self.body(for: message) else { continue }
@@ -98,7 +98,7 @@ public enum ChatTranscriptExporter {
 
     private static func dividerLine(_ divider: ChatTranscriptRow.HistoryDivider) -> String {
         switch divider.kind {
-        case .compaction:
+        case .compaction, .projectMove:
             let text = [divider.label, divider.metric]
                 .compactMap(\.self)
                 .joined(separator: " · ")
@@ -128,9 +128,8 @@ public enum ChatTranscriptExporter {
 
 extension OpenClawChatViewModel {
     public func exportTranscriptMarkdown() -> String {
-        let title = self.sessions.first { $0.key == self.sessionKey }?.displayName
-        return ChatTranscriptExporter.markdown(
-            sessionTitle: title,
+        ChatTranscriptExporter.markdown(
+            sessionTitle: self.currentSessionEntry()?.displayName,
             sessionKey: self.sessionKey,
             messages: self.messages)
     }

@@ -40,9 +40,6 @@ function navigationCandidatesSql(
           eventIds.map((id) => sql`${engineStringPosition(database, member, sql.val(id))} > 0`),
           sql` OR `,
         )})`;
-  // Admit any duplicate root member; JavaScript applies last-key and full trim semantics.
-  // Invalid and SQLite-overdepth rows still reach the existing JSON.parse fallback.
-  // Fence JSON behind the anti-join so indexed payloads are never parsed just to reject them.
   return /* kysely-allow-raw: decoded members only narrow unindexed candidates; JavaScript owns exact matching. */ sql<SqlBool>`CASE WHEN ${identitySeq} IS NOT NULL THEN false
     WHEN ${navigationValid} = 1 AND ${jsonNativeFieldsValid(database, event)} THEN EXISTS (
       SELECT 1 FROM ${jsonObjectStringEntries(database, event)} AS member
@@ -101,7 +98,6 @@ function* navigationRows<Row extends { event_json: string }>(rows: Iterable<Row>
   }
 }
 
-/** Exact legacy handoffs retained raw rows without creating identity ownership. */
 export function* iterateUnindexedTranscriptNavigation(
   projection: CurrentTranscriptProjection,
   options: {
@@ -117,7 +113,6 @@ export function* iterateUnindexedTranscriptNavigation(
   const query = unindexedNavigationQuery(projection, options.eventIds)
     .$if(options.controlsOnly === true, (filtered) =>
       filtered.where((eb) =>
-        // SQLite may evaluate event columns before the anti-join unless identity fences them.
         eb
           .case()
           .when("identity.seq", "is not", null)
@@ -174,7 +169,6 @@ export function* iterateUnindexedActiveTranscriptNavigation(
   yield* navigationRows(iterateSqliteQuerySync(projection.database.db, query));
 }
 
-/** Resolve display navigation without assigning identity or idempotency ownership. */
 export function findUnindexedActiveTranscriptEntry(
   projection: CurrentTranscriptProjection,
   eventId: string,

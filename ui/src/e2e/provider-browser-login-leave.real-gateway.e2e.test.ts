@@ -11,8 +11,6 @@ import {
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
-// A phone user leaves the Control UI for the provider's page: the socket drops, or the
-// browser discards and reloads the tab. The same sign-in must still be there and finish.
 let fixture: Awaited<ReturnType<typeof startProviderBrowserLoginFixture>>;
 const browserArgs: string[] = [];
 const loginLabel = "Fixture browser sign-in";
@@ -73,7 +71,6 @@ async function beginSignIn(page: Page, context: BrowserContext): Promise<Page> {
 }
 
 async function finishSignIn(page: Page, providerPage: Page): Promise<void> {
-  // The dialog the user came back to still waits for this sign-in's provider callback.
   await page.locator("openclaw-modal-dialog").getByText(loginLabel).first().waitFor();
   const callback = providerPage.waitForResponse(
     (response) => new URL(response.url()).pathname === "/oauth/provider/callback",
@@ -82,7 +79,7 @@ async function finishSignIn(page: Page, providerPage: Page): Promise<void> {
   expect((await callback).status()).toBe(200);
   await page
     .locator("openclaw-modal-dialog")
-    .getByRole("heading", { name: `${loginLabel} is ready`, exact: true })
+    .getByRole("heading", { name: `${loginLabel} connected`, exact: true })
     .waitFor();
 }
 

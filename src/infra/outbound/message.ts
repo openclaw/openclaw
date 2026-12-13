@@ -1,3 +1,6 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
@@ -70,7 +73,6 @@ type MessageSendParams = Pick<
   | "preparedMessageId"
   | "deliveryIntentId"
   | "transcriptRoute"
-  | "skipDestinationHistory"
   | "transcriptExpectedGeneration"
   | "transcriptProvenance"
   | "onTranscriptDiagnostic"
@@ -100,9 +102,7 @@ type MessageSendParams = Pick<
     | "requesterSenderE164"
   > & {
     content: string;
-    /** Originating session key used for requester-scoped outbound media policy. */
     requesterSessionKey?: string;
-    /** Actual producing turn; requester identity may instead scope media access only. */
     session?: OutboundSessionContext;
     channel?: string;
     mediaUrl?: string;
@@ -111,7 +111,6 @@ type MessageSendParams = Pick<
     filename?: string;
     contentType?: string;
     asVoice?: boolean;
-    /** Known destination conversation kind prepared by the caller. */
     conversationType?: ChatType;
     replyToId?: string;
     threadId?: string | number;
@@ -139,7 +138,6 @@ export type MessageSendResult = {
   result?: OutboundDeliveryResult | { messageId: string };
   deliveryStatus?: "sent" | "suppressed" | "partial_failed" | "failed";
   suppressionReason?: Extract<DurableMessageBatchSendResult, { status: "suppressed" }>["reason"];
-  /** Formatted send error when deliveryStatus is "failed" or "partial_failed". */
   error?: string;
   sentBeforeError?: boolean;
   payloadOutcomes?: SerializedDurableMessagePayloadOutcome[];
@@ -208,8 +206,6 @@ async function callMessageGateway<T>(params: {
   assertDirectAdapterHandoff?: () => void;
 }): Promise<T> {
   const gateway = resolveOutboundMessageGatewayOptions(params.gateway);
-  // Mint before the local dispatch fence so revocation during RPC is enforced
-  // by the Gateway's live operational-run validator, not token freshness.
   const agentRuntimeIdentityToken = params.gateway?.request
     ? undefined
     : await params.gateway?.resolveAgentRuntimeIdentityToken?.();
@@ -238,8 +234,6 @@ async function callMessageGateway<T>(params: {
     if (params.method !== "send" || !(await isUnsettledGatewayRequestTimeout(error))) {
       throw error;
     }
-    // A slow upload can outlive the caller's timer without cancelling the send.
-    // Reattach once with the unchanged idempotency key so the Gateway joins it.
     assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
     return await request(Math.max(gateway.timeoutMs, GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS));
   }
@@ -299,7 +293,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
             audioAsVoice: params.asVoice === true,
           },
         ];
-  const outboundPlan = createOutboundPayloadPlan(outboundPayloads);
+  const outboundPlan = createOutboundPayloadPlan(outboundPayloads, { cfg });
   const normalizedPayloads = projectOutboundPayloadPlanForDelivery(outboundPlan);
   const mirrorProjection = projectOutboundPayloadPlanForMirror(outboundPlan);
   const mirrorMediaUrls = mirrorProjection.mediaUrls;
@@ -332,8 +326,6 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         requesterSenderUsername: params.requesterSenderUsername,
         requesterSenderE164: params.requesterSenderE164,
       });
-    // Public queuePolicy:"required" is the exact-delivery contract preflighted below.
-    // Lower-level queue-required callers must leave this internal opt-in unset.
     const requireUnknownSendReconciliation =
       params.requireUnknownSendReconciliation ?? params.queuePolicy === "required";
     if (requireUnknownSendReconciliation) {
@@ -389,7 +381,6 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         deliveryIntentId: params.deliveryIntentId ?? params.idempotencyKey,
         deliveryCompletion: params.deliveryCompletion,
         transcriptRoute: params.transcriptRoute,
-        skipDestinationHistory: params.skipDestinationHistory,
         transcriptExpectedGeneration: params.transcriptExpectedGeneration,
         transcriptProvenance: params.transcriptProvenance,
         onTranscriptDiagnostic: params.onTranscriptDiagnostic,
@@ -422,8 +413,6 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
             .find((error) => error !== undefined) ?? findOutboundHandoffRejectedError(send.error))
         : undefined;
     if (handoffRejection) {
-      // Keep the final host handoff fact intact for both ordinary and
-      // best-effort callers instead of normalizing it into a provider result.
       throw handoffRejection;
     }
     const shouldThrowFailure =
@@ -455,7 +444,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     };
   }
 
-  const result = await callMessageGateway<{ messageId: string }>({
+  return await callMessageGateway<{ messageId: string }>({
     gateway: params.gateway,
     method: "send",
     onPlatformSendDispatch: params.onPlatformSendDispatch,
@@ -481,9 +470,26 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       sessionKey: params.requesterSessionKey,
       idempotencyKey: await resolveGatewayIdempotencyKey(params.idempotencyKey),
     },
-  });
-
-  return { ...baseResult, result };
+  }).then(
+    (result): MessageSendResult => ({ ...baseResult, result }),
+    (error: unknown): MessageSendResult => {
+      const details =
+        isGatewayProtocolResponseError(error) && error.gatewayCode === ErrorCodes.INVALID_REQUEST
+          ? asNullableRecord(error.details)
+          : null;
+      if (
+        details?.deliveryStatus !== "suppressed" ||
+        details.suppressionReason !== "cancelled_by_message_sending_hook"
+      ) {
+        throw error;
+      }
+      return {
+        ...baseResult,
+        deliveryStatus: "suppressed",
+        suppressionReason: "cancelled_by_message_sending_hook",
+      };
+    },
+  );
 }
 
 export async function sendPoll(params: MessagePollParams): Promise<MessagePollResult> {

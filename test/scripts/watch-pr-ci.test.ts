@@ -65,7 +65,7 @@ async function replayGh(
     const result = await runWatcher(
       ghProgram(callsPath, `const fixture = ${JSON.stringify(options.fixture)};\n${body}`),
       options.head ?? sha,
-      options.args ?? [],
+      options.args ?? ["--timeout", "1"],
       options.clock,
     );
     const callText = readFileSync(callsPath, "utf8");
@@ -207,7 +207,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       head: placeholderFixture.run.head_sha,
       args:
         evidence.watchTimeout === undefined
-          ? []
+          ? ["--timeout", "1"]
           : [
               "--timeout",
               String(evidence.watchTimeout),
@@ -231,6 +231,7 @@ function replaySummary({
   detailContexts,
   supersededFailure = false,
   completeAfter = 3,
+  args = ["--timeout", "3"],
 }: {
   state?: string;
   counts?: Record<string, unknown>;
@@ -239,6 +240,7 @@ function replaySummary({
   detailContexts?: unknown;
   supersededFailure?: boolean;
   completeAfter?: number;
+  args?: string[];
 }) {
   return replayGh(
     `
@@ -261,7 +263,7 @@ if (args[0] === "browse") {
   value = { workflow_runs: [{ ...identity, id: 201, check_suite_id: 20_000 },
     ...(${supersededFailure} ? [{ ...identity, id: 100, check_suite_id: 10_000 }] : [])] };
 } else if (args[0] === "run" && args[1] === "view") {
-  const completed = ${supersededFailure} ? runReads >= ${completeAfter} : ${runStatus === "completed"};
+  const completed = ${runStatus === "completed"} || (${supersededFailure} && runReads >= ${completeAfter});
   value = { status: completed ? "completed" : ${JSON.stringify(runStatus)}, conclusion: completed ? "success" : null };
 } else if (args[1] === "repos/openclaw/openclaw/actions/runs/100") {
   value = { ...identity, id: 100, check_suite_id: 10_000 };
@@ -290,7 +292,7 @@ if (args[0] === "browse") {
   throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 }
 `,
-    { args: ["--timeout", "3"] },
+    { args },
   );
 }
 
@@ -417,7 +419,7 @@ describe("watch-pr-ci", () => {
       headSha: sha,
       repo: "openclaw/openclaw",
       attachTimeout: 900,
-      timeout: 3600,
+      timeout: undefined,
       interval: 120,
       completion: "rollup",
       once: false,
@@ -547,7 +549,7 @@ if (args[0] === "browse") {
   throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 }
 `,
-      { args: ["--completion", "ci-run"] },
+      { args: ["--completion", "ci-run", "--timeout", "1"] },
     );
     expectRun(result, 16, `STATUS run=queued conclusion=pending ${progress}`);
     expect(result.stdout).toContain("TIMEOUT completion=ci-run");
@@ -674,7 +676,7 @@ if (args[0] === "browse") {
 `,
           ),
           sha,
-          ["--repo", repo, "--completion", "ci-run"],
+          ["--repo", repo, "--completion", "ci-run", "--timeout", "1"],
           slowQuota ? { readClock: readClockPath } : slowPr ? "wall" : "poll",
           notifier ? { OPENCLAW_PR_LOCK_NOTIFY_FD: "3" } : {},
           notifierPath,
@@ -713,6 +715,25 @@ if (args[0] === "browse") {
   // These replay groups own their CLI process, files, and polling clock per case.
   // Vitest bounds concurrent cases; real-deadline coverage stays in serial groups.
   describe.skipIf(process.platform === "win32")("summary polling", () => {
+    it.concurrent.each([
+      { label: "default watch", timeout: [], exitCode: 0 },
+      { label: "explicit deadline", timeout: ["--timeout", "3600"], exitCode: 16 },
+    ])(
+      "honors the $label with a superseded failure and pending check",
+      async ({ timeout, exitCode }) => {
+        const result = await replaySummary({
+          state: "FAILURE",
+          supersededFailure: true,
+          runStatus: "completed",
+          completeAfter: 4,
+          args: ["--interval", "1800", ...timeout],
+        });
+        expectRun(result, exitCode, "STATUS rollup=pending github_rollup=FAILURE pending=1");
+        expect(result.stdout).toContain(exitCode === 0 ? "\nGREEN" : "\nTIMEOUT");
+        expect(result.stdout.match(/ATTACHED run=201/g)).toHaveLength(1);
+      },
+    );
+
     it.concurrent.each<[string, number, Record<string, unknown>, number, number, number]>([
       ["superseded failures", 3, {}, 0, 10, 1],
       [
@@ -843,6 +864,13 @@ if (args[0] === "browse") {
   });
 
   describe.skipIf(process.platform === "win32")("GraphQL quota fallback", () => {
+    it.concurrent("keeps REST cancellations without required markers blocking", async () => {
+      const result = await replayRestRollup({
+        checkPages: checkPages(restCheck(1, { conclusion: "cancelled" })),
+      });
+      expectRun(result, 15, "FAILING checks=check 1", "\nGREEN");
+    });
+
     it.concurrent("stays on REST across pending polls and verifies success without retrying GraphQL", async () => {
       const result = await replayRestRollup({
         runStatuses: ["in_progress", "in_progress", "in_progress", "completed"],
@@ -1116,7 +1144,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 console.log(JSON.stringify(value));
 `,
           sha,
-          ["--completion", completion],
+          ["--completion", completion, "--timeout", "1"],
         );
 
         expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(exitCode);
@@ -1130,6 +1158,82 @@ console.log(JSON.stringify(value));
           expect(result.stdout).toContain(`RETRY phase=${phase}`);
           expect(result.stdout).toContain(error);
           expect(result.stderr).not.toContain("PROXY-AUTH-FAILED");
+        }
+      },
+    );
+  });
+
+  describe.skipIf(process.platform === "win32")("optional cancellations", () => {
+    it.each([
+      {
+        label: "optional target review",
+        event: "pull_request_target",
+        required: false,
+        green: true,
+      },
+      { label: "optional old CI check", event: "pull_request", required: false, green: true },
+      { label: "required review", event: "pull_request_target", required: true, green: false },
+      {
+        label: "unknown requirement",
+        event: "pull_request_target",
+        required: undefined,
+        green: false,
+      },
+      {
+        label: "optional failure",
+        event: "pull_request_target",
+        required: false,
+        green: false,
+        failure: true,
+      },
+      {
+        label: "cancelled attached CI",
+        event: "pull_request_target",
+        required: false,
+        green: false,
+        cancelledCi: true,
+      },
+    ])(
+      "handles $label through the native watcher",
+      async ({ event, required, green, failure, cancelledCi }) => {
+        const cancelled = {
+          ...ownedCheck(1_000, "review", failure ? "FAILURE" : "CANCELLED", 10_000, 100, event),
+          isRequired: required,
+        };
+        if (event === "pull_request_target") {
+          cancelled.checkSuite!.workflowRun!.workflow!.databaseId = 20;
+        }
+        const result = await replayGh(
+          `
+const run = { id: 201, workflow_id: 10, check_suite_id: 20_000, event: "pull_request", head_sha: "${sha}", pull_requests: [{ number: 42, head: { sha: "${sha}" } }], status: "completed", conclusion: fixture.cancelledCi ? "cancelled" : "success" };
+if (args[0] === "browse") { console.log("https://github.com/openclaw/openclaw"); process.exit(0); }
+else if (args.includes("repos/openclaw/openclaw/pulls/42")) value = { state: "open", merged_at: null, mergeable: true, head: { sha: "${sha}" } };
+else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) value = { workflow_runs: [run] };
+else if (args[0] === "run" && args[1] === "view") value = run;
+else if (args[1] === "graphql") {
+  const query = args.find(arg => arg.startsWith("query=")) ?? "";
+  const details = calls.filter(call => call[1] === "graphql" && call.some(arg => arg.startsWith("query=") && !arg.includes("checkRunCountsByState"))).length;
+  const check = { ...fixture.cancelled };
+  if (!query.includes("isRequired(pullRequestNumber:$pr)")) delete check.isRequired;
+  value = { data: { repository: { pullRequest: { state: "OPEN", mergeable: "MERGEABLE", headRefOid: "${sha}", statusCheckRollup: {
+    state: "FAILURE", contexts: query.includes("checkRunCountsByState") ? {} : {
+      totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+        check, { kind: "StatusContext", context: "required gate", state: details ? "SUCCESS" : "PENDING" },
+      ],
+    },
+  } } } } };
+} else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
+`,
+          { fixture: { cancelled, cancelledCi }, args: ["--timeout", "3"] },
+        );
+        expectRun(result, green ? 0 : 15, green ? "\nGREEN" : "FAILING checks=");
+        if (green) {
+          expect(result.stdout).toContain("rollup=pending");
+          expect(
+            result.calls.some((call) =>
+              call[1]?.startsWith("repos/openclaw/openclaw/actions/runs/"),
+            ),
+          ).toBe(false);
         }
       },
     );
@@ -1637,10 +1741,10 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
 `,
           {
             args: completion
-              ? ["--completion", completion]
+              ? ["--completion", completion, "--timeout", "1"]
               : oldRunCount > 1
                 ? ["--timeout", "6"]
-                : [],
+                : ["--timeout", "1"],
             clock: slowMetadata || slowFinalRun || slowWatchPr ? "wall" : "poll",
           },
         );
@@ -2213,6 +2317,21 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       totalCount?: number,
     ]
   >([
+    [
+      "optional cancellation cannot supersede a required failure",
+      [
+        { ...rollupCheck("unit", "FAILURE", 100, 10, 1_000), isRequired: true },
+        { ...rollupCheck("unit", "CANCELLED", 200, 10, 2_000), isRequired: false },
+      ],
+      expectedRollup("FAILING", ["unit"]),
+    ],
+    [
+      "optional cancellation cannot hide uncollected contexts",
+      [{ ...rollupCheck("review", "CANCELLED"), isRequired: false }],
+      expectedRollup("FAILING", ["status rollup", "+1 more contexts not shown"]),
+      "FAILURE",
+      2,
+    ],
     [
       "sanitized failing check and status-context names",
       [

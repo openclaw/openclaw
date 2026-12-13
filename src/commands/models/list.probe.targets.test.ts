@@ -116,6 +116,7 @@ vi.mock("../../agents/auth-profiles.js", () => ({
       .map(([profileId]) => profileId),
   resolveAuthProfileDisplayLabel: ({ profileId }: { profileId: string }) => profileId,
   resolveAuthProfileEligibility: resolveAuthProfileEligibilityMock,
+  isProfileInCooldown: () => false,
 }));
 
 const { buildProbeTargets } = await import("./list.probe.js");
@@ -263,6 +264,39 @@ describe("buildProbeTargets", () => {
       target("ollama", "first-live", "models.json", { useRuntimeAuth: true }),
     ]);
   });
+
+  it.each([true, false])(
+    "selects a compatible catalog model per Google profile (plan model: %s)",
+    async (hasPlanModel) => {
+      mockStore = {
+        version: 1,
+        profiles: {
+          "google:key": createApiKeyCredential("google", "test-key"),
+          "google:plan": {
+            type: "oauth",
+            provider: "google",
+            access: "test-plan",
+            refresh: "test-refresh",
+            expires: Date.now() + 60_000,
+          },
+        },
+      };
+      loadModelCatalogMock.mockResolvedValueOnce([
+        catalogModel("google", "gemini-4-argon"),
+        ...(hasPlanModel ? [catalogModel("google", "gemini-4-neon")] : []),
+      ]);
+      const result = await plan({ providers: ["google"], modelCandidates: [] });
+      expect(result.targets.map(({ profileId, model }) => [profileId, model?.model])).toEqual([
+        ["google:key", "gemini-4-argon"],
+        ...(hasPlanModel ? [["google:plan", "gemini-4-neon"]] : []),
+      ]);
+      expect(result.results).toEqual(
+        hasPlanModel
+          ? []
+          : [expect.objectContaining({ profileId: "google:plan", status: "no_model" })],
+      );
+    },
+  );
 
   it("preserves an explicit retired model and presents its local marker as provider configuration", async () => {
     emptyStore();
@@ -427,6 +461,12 @@ describe("buildProbeTargets", () => {
         target("anthropic", "claude-sonnet-4-6", "profile", { profileId, label: profileId }),
       ),
     );
+    const named = await plan({
+      cfg: providerConfig(ref),
+      options: { profileIds: [ref], selectedProfileApi: "anthropic-messages" },
+    });
+    expect(named.results).toStrictEqual([]);
+    expect(named.targets.map((entry) => entry.profileId)).toStrictEqual([ref]);
   });
 
   it("probes an environment credential with the configured token auth mode", async () => {

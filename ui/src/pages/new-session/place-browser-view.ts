@@ -25,15 +25,12 @@ function filterBrowserEntries(entries: readonly FsDirEntry[], prefix: string): F
   if (!prefix) {
     return [...entries];
   }
-  // macOS stores many names in NFD; NFC comparison keeps typed precomposed queries matching.
   const query = foldSearchCase(prefix).normalize("NFC");
-  // Case-sensitive filesystems can hold `App` and `app`; the typed spelling must win first.
   const spelled: FsDirEntry[] = [];
   const exact: FsDirEntry[] = [];
   const starts: FsDirEntry[] = [];
   const contains: FsDirEntry[] = [];
   for (const entry of entries) {
-    // A leading dot opts into hidden folders while filtering.
     if (entry.hidden && !prefix.startsWith(".")) {
       continue;
     }
@@ -73,5 +70,5 @@ export function resolvePlaceBrowserView(params: {
         entries.length === 0 && !loading ? (split.prefix ? "no-matches" : "no-subfolders") : "none",
     };
   }
-  return { entries: [], empty: loading ? "none" : "no-matches" };
+  return { entries: [], empty: loading || !listing ? "none" : "no-matches" };
 }

@@ -22,5 +22,23 @@ it("reports all deferred and failed outcomes after issue details fill up", () =>
     protectedCount: 71,
   });
   expect(progress.result.issues).toHaveLength(64);
+  expect(progress.result.issues).toContainEqual({
+    id: "failed",
+    stage: "idle",
+    outcome: "failed",
+    reason: expect.stringContaining("snapshot failed"),
+  });
   expect(formatWorktreeGcResult(progress.result)).toContain("deferred 72; failed 1");
+});
+
+it("keeps the first failures when failures alone fill the report", () => {
+  const progress = new WorktreeGcProgress();
+  for (let index = 0; index < 70; index += 1) {
+    progress.error("limits", new Error("removal failed"), `candidate-${index}`);
+  }
+
+  expect(progress.result.failedCount).toBe(70);
+  expect(progress.result.issues.map((issue) => issue.id)).toEqual(
+    Array.from({ length: 64 }, (_, index) => `candidate-${index}`),
+  );
 });

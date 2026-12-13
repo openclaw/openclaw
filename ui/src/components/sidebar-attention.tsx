@@ -40,7 +40,6 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   context.sidebarAttention.activate(SidebarAttentionStoreOwner);
   const routeId = createMemo(() => props.activeRouteId);
   const routeScope = createMemo(() => ({ routeId: routeId() }));
-  // Navigation retires both the open panel and an in-flight lazy open.
   const [panelOpen, setPanelOpen] = createSignal(() => {
     routeScope();
     return false;
@@ -108,7 +107,6 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     if (!isCurrentPanel(generation, scope)) {
       return;
     }
-    context.scopeUpgrade.activate(runtime.ScopeUpgradeOwner);
     panelRuntime = runtime;
     setPanelPosition(runtime.sidebarAttentionPanelPosition(trigger));
     setPanelOpen(true);
@@ -246,7 +244,6 @@ export const SidebarAttention = defineSolidBridge<SidebarAttentionProps, Sidebar
     },
     disconnected: (host) => {
       queueMicrotask(() => {
-        // A same-turn sidebar move retains intent; a detached Inbox retires it.
         if (!host.isConnected) {
           panelDismissals.get(host)?.();
         }

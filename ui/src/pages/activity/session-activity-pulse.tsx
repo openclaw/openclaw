@@ -25,11 +25,15 @@ export function renderSessionActivityPulse(props: {
     const time = props.time;
     const pulse = props.pulse;
     const period = new Intl.DateTimeFormat(undefined, formats[time]);
-    // Few wide buckets (7 days, months) leave room for only three labels.
     const labels = pulse.buckets.length > 12 ? 4 : 2;
     const peak = Math.max(...pulse.buckets);
     return {
-      label: (index: number) => period.format(activityPulseBucketStart(time, pulse.since, index)),
+      label: (index: number) =>
+        period.format(
+          time === "24h"
+            ? pulse.since + index * 3_600_000
+            : activityPulseBucketStart(time, pulse.since, index),
+        ),
       windowLabel: time === "all" ? t("activity.pulse.lastYear") : t(TIME_LABELS[time]),
       sessions: pulse.buckets.reduce((sum, count) => sum + count, 0),
       peak,

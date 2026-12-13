@@ -152,7 +152,6 @@ it("retains failed probe custody until disposal is explicitly settled", async ()
         await dispose(path.join(directory, "openclaw-agent.sqlite"), { env: state.env });
         await fs.promises.rm(directory, { recursive: true, force: true });
       };
-      // The fixture observes the real retained lease; only settled disposal releases it.
       await (retained ? retained.run(settle) : settle());
     }
     retained?.release();

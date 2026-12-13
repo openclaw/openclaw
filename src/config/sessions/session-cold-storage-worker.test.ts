@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { constants, DatabaseSync } from "node:sqlite";
+import { zstdCompressSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { compareValidSemver } from "../../infra/semver.js";
 import * as snapshots from "../../infra/sqlite-transaction.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -22,6 +24,7 @@ import {
   currentId,
   historicalId,
 } from "./session-cold-storage.test-support.js";
+import { TRANSCRIPT_PAYLOAD_SLICE_BYTES } from "./session-transcript-read-bytes.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import * as payloads from "./transcript-payload.js";
 
@@ -64,7 +67,6 @@ function largestEventBytes(events: Fixture["original"]["events"]) {
   return events
     .filter((event) => event.session_id === historicalId)
     .reduce((bytes, event) => {
-      // The original snapshot precedes archival and decodes compressed payloads.
       assert(event.event_json !== null);
       return Math.max(bytes, Buffer.byteLength(event.event_json));
     }, 0);
@@ -73,6 +75,8 @@ function largestEventBytes(events: Fixture["original"]["events"]) {
 it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps a late leftover", () =>
   withFixture(async (fixture) => {
     const lastId = "discovery-09999";
+    const boundaryId = "discovery-00000";
+    const header = '{"type":"session","id":"synthetic","version":3}';
     runOpenClawAgentWriteTransaction(({ db }) => {
       const window = db.prepare(
         "INSERT INTO session_windows(session_id,session_key,created_at,updated_at) VALUES(?,?,1,1)",
@@ -88,18 +92,55 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         window.run(id, fixture.scope.sessionKey);
         const hash = index.toString(16).padStart(64, "0");
         cold.run(id, `${hash}.jsonl.zst`, hash);
-        // Headers intentionally remain inline after successful cleanup.
-        event.run(id, 0, '{"type":"session","id":"synthetic","version":3}', 47, null);
+        event.run(id, 0, header, Buffer.byteLength(header), null);
       }
+      const oversized = JSON.stringify({
+        type: "custom",
+        data: "🦞".repeat(payloads.MAX_COMPRESSED_EVENT_BYTES / 4),
+      });
+      event.run(lastId, 1, oversized, null, null);
       const leftover = '{"type":"message","message":{"role":"user","content":"leftover"}}';
+      event.run(
+        boundaryId,
+        1,
+        leftover.padEnd(payloads.MAX_COMPRESSED_EVENT_BYTES),
+        payloads.MAX_COMPRESSED_EVENT_BYTES + 1,
+        null,
+      );
       const navigation = payloads.prepareColdTranscriptPayload(db, leftover).navigation_json;
       assert(navigation);
-      for (let seq = 1; seq <= 65_537; seq++) {
-        event.run(lastId, seq, seq === 65_537 ? leftover : null, 80, navigation);
+      for (let seq = 1; seq < 65_537; seq++) {
+        event.run(lastId, seq * 2, null, 80, navigation);
       }
+      db.prepare(
+        "INSERT INTO transcript_events(session_id,seq,event_zstd,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,?,?,?,1)",
+      ).run(
+        lastId,
+        65_537 * 2,
+        zstdCompressSync(leftover),
+        Buffer.byteLength(leftover),
+        navigation,
+      );
     }, fixture.options);
+    const fixtureDb = fixture.database();
+    const version = fixtureDb.prepare("SELECT sqlite_version() AS version").get()!.version;
+    assert(typeof version === "string");
+    const streamsFilteredPages = (compareValidSemver(version, "3.47.0") ?? -1) >= 0;
+    let oversizedByteCountReads = 0;
+    if (streamsFilteredPages) {
+      fixtureDb.function("observe_cold_byte_count", (sessionId, seq, bytes) => {
+        if (sessionId === lastId && seq === 1) {
+          oversizedByteCountReads++;
+        }
+        return bytes;
+      });
+      fixtureDb.exec(`CREATE TEMP VIEW transcript_events AS
+        SELECT session_id, seq, created_at, event_json, event_zstd, navigation_json,
+          observe_cold_byte_count(session_id, seq, event_utf8_bytes) AS event_utf8_bytes
+        FROM main.transcript_events`);
+    }
     const decode = vi.spyOn(payloads, "readTranscriptPayload");
-    const counts: { archives: number; events: number }[] = [];
+    const counts: { archives: number; events: number; textBytes: number; blobBytes: number }[] = [];
     const snapshot = snapshots.runSqliteReadSnapshotSync;
     vi.spyOn(snapshots, "runSqliteReadSnapshotSync").mockImplementation(
       (database, run, options) => {
@@ -119,12 +160,17 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         try {
           return snapshot(database, run, options);
         } finally {
-          counts.push({ ...work.rowCounts });
+          counts.push({
+            ...work.rowCounts,
+            textBytes: work.textBytes.events,
+            blobBytes: work.blobBytes.events,
+          });
           work.restore();
         }
       },
     );
     let cleanupCursor: SessionColdCleanupCursor | undefined;
+    let continuedAfterSeq: number | undefined;
     const discovered: string[] = [];
     let passes = 0;
     do {
@@ -141,13 +187,27 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
       });
       assert(batch.found);
       expect(counts.at(-1)!.archives).toBeLessThanOrEqual(128);
-      expect(counts.at(-1)!.events).toBeLessThanOrEqual(65_536);
+      const eventLimit = streamsFilteredPages ? counts.at(-1)!.archives + 1 : 65_536;
+      expect(counts.at(-1)!.events).toBeLessThanOrEqual(eventLimit);
       expect(decode.mock.calls.length).toBeLessThanOrEqual(65_536);
       discovered.push(...batch.value.cleanupSessionIds);
       cleanupCursor = batch.value.cleanupCursor;
+      if (cleanupCursor?.sessionId === lastId && cleanupCursor.afterSeq !== undefined) {
+        continuedAfterSeq = cleanupCursor.afterSeq;
+      }
       expect(++passes).toBeLessThan(100);
     } while (cleanupCursor);
-    expect(discovered).toEqual([lastId]);
+    expect(continuedAfterSeq).toBeGreaterThan(65_536);
+    expect(continuedAfterSeq).toBeLessThan(65_537 * 2);
+    expect(discovered).toEqual([boundaryId, lastId]);
+    if (streamsFilteredPages) {
+      fixtureDb.exec("DROP VIEW temp.transcript_events");
+      expect(oversizedByteCountReads).toBe(0);
+      expect(counts.reduce((bytes, pass) => bytes + pass.textBytes, 0)).toBeLessThanOrEqual(
+        10_000 * Buffer.byteLength(header) + payloads.MAX_COMPRESSED_EVENT_BYTES,
+      );
+      expect(counts.every((pass) => pass.blobBytes === 0)).toBe(true);
+    }
     for (let afterSeq = -1; ;) {
       const result = mutateSessionColdTranscriptInWorker(
         {
@@ -168,8 +228,8 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
     expect(
       fixture
         .database()
-        .prepare("SELECT event_json FROM transcript_events WHERE session_id = ? AND seq = 65537")
-        .get(lastId)!.event_json,
+        .prepare("SELECT event_zstd FROM transcript_events WHERE session_id = ? AND seq = ?")
+        .get(lastId, 65_537 * 2)!.event_zstd,
     ).toBeNull();
   }));
 
@@ -181,7 +241,13 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
         type: "message",
         id: `large-${index}`,
         parentId: index ? `large-${index - 1}` : null,
-        message: { role: "user", content: "synthetic repeated payload ".repeat(100) },
+        message: {
+          role: "user",
+          content:
+            index === 3
+              ? "x".repeat(TRANSCRIPT_PAYLOAD_SLICE_BYTES)
+              : "synthetic repeated payload ".repeat(100),
+        },
       })),
     );
     await waitForSessionTranscriptIndexReconcile(fixture.options);
@@ -197,16 +263,25 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
       sql.startsWith('update "transcript_events"') ? "update" : null,
     );
     try {
-      runOpenClawAgentWriteTransaction(
-        (current) => retainSessionColdNavigationInTransaction(current, historicalId, -1, 3),
-        fixture.options,
-      );
+      const sweep = (afterSeq: number, maxRows: number) =>
+        runOpenClawAgentWriteTransaction(
+          (current) =>
+            retainSessionColdNavigationInTransaction(current, historicalId, afterSeq, maxRows),
+          fixture.options,
+        );
+      const first = sweep(-1, 3);
+      expect(first).toEqual({ rows: 3, afterSeq: before[2]!.seq });
       expect(work.counts.update).toBe(1);
       expect(read()).toEqual(
         before.map((row, index) =>
           index < 3 ? Object.assign({}, row, { event_json: null, event_zstd: null }) : row,
         ),
       );
+      const large = sweep(first.afterSeq, 256);
+      expect(large).toEqual({ rows: 1, afterSeq: before[3]!.seq });
+      expect(read().slice(4)).toEqual(before.slice(4));
+      expect(sweep(large.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
+      expect(read().every((row) => row.event_json === null && row.event_zstd === null)).toBe(true);
     } finally {
       work.restore();
     }
@@ -214,7 +289,6 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
 
 it("defers event size reads until preparation and rejects oversized bytes before snapshotting", () =>
   withFixture(async (fixture) => {
-    // Exercise legacy identity accounting alongside the fixture's compressed event payload.
     fixture
       .database()
       .prepare("UPDATE transcript_events SET event_utf8_bytes = NULL WHERE seq = 0")
@@ -262,7 +336,6 @@ it("bounds UTF-16 stores by UTF-8 bytes instead of stored UTF-16 bytes", () =>
     const batch = await prepare(fixture.options);
     const [oversized] = batch.oversizedTranscripts;
     expect(oversized?.sessionId).toBe(historicalId);
-    // Stored UTF-16 bytes double ASCII text; overestimating skips archivable windows.
     expect(oversized?.lowerBoundBytes).toBeLessThanOrEqual(
       largestEventBytes(fixture.original.events),
     );

@@ -1,18 +1,16 @@
-// Prompt series identity across runs whose bounded transcript window omits an old compaction.
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
-import { memorySessionActorOwners } from "../../../config/sessions/session-actor-memory-owner.js";
-import { acquireSessionActorStorage } from "../../../config/sessions/session-actor-storage-acquisition.js";
-import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
-import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { resolveToolSearchConfig } from "../../tool-search-config.js";
 import {
   clearEmbeddedSessionPromptStates,
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
+import { openSyntheticSqliteSession } from "./attempt-session-runtime-prepare.test-support.js";
 
 const mocks = vi.hoisted(() => ({ prepareSessionManager: vi.fn() }));
 
@@ -48,47 +46,11 @@ const isCheckpoint = (entry: SessionEntry) =>
 const hasCompaction = (manager: SessionManager) =>
   manager.getBranch().some((entry) => entry.type === "compaction");
 
-/** One SQLite-backed session. Each run hydrates its own bounded view and prompt state, as the Gateway does. */
 async function openSession(sessionId: string) {
   sessionIds.add(sessionId);
-  const env = { OPENCLAW_STATE_DIR: `/synthetic/prompt-history-boundary/${sessionId}` };
-  const scope = {
-    agentId: "main",
-    env,
+  const { scope, admittedRunContext } = await openSyntheticSqliteSession(
     sessionId,
-    sessionKey: `agent:main:dashboard:incognito-${sessionId}`,
-    storePath: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env }),
-  };
-  const admission = prepareSystemAgentRunAdmission(
-    {},
-    `run-${sessionId}`,
-    "main",
-    "history-boundary",
-  );
-  onTestFinished(() => admission.close());
-  const admittedRunContext = await admission.admit("embedded");
-  const authority = { assertCurrent() {}, authorize() {} };
-  const binding = await acquireSessionActorStorage(scope, {
-    authority,
-    lifetime: { assertCurrent() {}, assertReadable() {} },
-    create: true,
-  });
-  if (!binding) {
-    throw new Error("Missing incognito fixture actor");
-  }
-  onTestFinished(async () => {
-    await binding.actor.release();
-    memorySessionActorOwners.closeDatabase(binding);
-  });
-  await binding.actor.storage.mutate(
-    {
-      type: "session.entry.create",
-      input: {
-        entry: { sessionId, lifecycleRevision: "initial", updatedAt: 1 },
-        cwd: "/synthetic",
-      },
-    },
-    authority,
+    "prompt-history-boundary",
   );
   const run = async (prompt = "## Skills\nPinned skills", maxBytes = 8_192) => {
     const manager = await SessionManager.openBoundedAsync(scope, { maxBytes, maxEvents: 100 });
@@ -98,7 +60,7 @@ async function openSession(sessionId: string) {
         isOpenAIResponsesApi: true,
         preparedUserTurnMessage: { role: "user", content: "hello" },
         sessionManager: manager,
-        transcriptPolicy: { inHistorySystemUpdates: true },
+        transcriptPolicy: {},
         userMessageBoundary: { getUserTranscriptContexts: () => [] },
       };
     });
@@ -119,8 +81,19 @@ async function openSession(sessionId: string) {
       isRawModelRun: false,
       resolveActiveContextEnginePluginId: vi.fn(),
       setup: { prepStages: { mark: vi.fn() }, sessionAgentId: "main" },
-      toolBase: { codeModeControlsEnabledForRun: false },
-      toolCatalog: { installToolListingPin: async () => false, effectiveTools: [] },
+      toolBase: {
+        codeModeControlsEnabledForRun: false,
+        toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
+        runtimeCapabilityProfile: resolveConversationCapabilityProfile({
+          config: {},
+          agentId: "main",
+        }),
+      },
+      toolCatalog: {
+        installToolListingPin: async () => false,
+        effectiveTools: [],
+        toolSearchRunPlan: { capabilityToolNames: new Set() },
+      },
       bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
       prepareSystemPrompt: async () => ({ systemPromptText: "initial prompt" }),
       sessionLock: {
@@ -146,23 +119,18 @@ async function openSession(sessionId: string) {
   return { run, open: () => SessionManager.openAsync(scope) };
 }
 
-/** A session whose one compaction summary (about 5 KB) fits an 8 KB window until a large turn follows. */
 async function openCompactedSession(sessionId: string) {
   const session = await openSession(sessionId);
   const source = await session.open();
   const kept = await source.appendMessageAsync(makeUserMessage("Earlier turn", 1));
-  await source.appendCompactionAsync("Summary. ".repeat(550), kept!, 10_000);
-  const pushOut = async () =>
-    await (await session.open()).appendMessageAsync(makeUserMessage("x".repeat(5_000), 2));
-  return { ...session, pushOut };
+  await source.appendCompactionAsync("Summary. ".repeat(1_024), kept!, 10_000);
+  return session;
 }
 
 it("keeps the series across runs when the bounded window drops an old compaction", async () => {
   const session = await openCompactedSession("history-boundary-window");
-  const first = await session.run();
+  const first = await session.run(undefined, 65_536);
   expect(hasCompaction(first.manager)).toBe(true);
-  // A later large turn pushes the compaction summary out of the next run's byte window.
-  await session.pushOut();
   const second = await session.run();
   expect(second.manager.getBoundaryCount()).toBe(1);
   expect(hasCompaction(second.manager)).toBe(false);
@@ -171,7 +139,6 @@ it("keeps the series across runs when the bounded window drops an old compaction
     seriesStatus: "pinned",
     systemPrompt: first.prepared.systemPrompt,
   });
-  // A run with a larger window sees the compaction again; the series still holds.
   const third = await session.run(undefined, 65_536);
   expect(hasCompaction(third.manager)).toBe(true);
   expect(third.prepared).toMatchObject({ restart: false, seriesStatus: "pinned" });
@@ -180,7 +147,6 @@ it("keeps the series across runs when the bounded window drops an old compaction
 it("restarts a legacy series once, then keeps it when the boundary returns", async () => {
   const session = await openCompactedSession("history-boundary-legacy");
   const first = await session.run("P1", 65_536);
-  // Before the boundary count was recorded, a window without the compaction wrote historyId null.
   const legacy = first.manager.getBranch().findLast(isCheckpoint);
   if (legacy?.type !== "custom") {
     throw new Error("Missing prompt checkpoint");
@@ -192,7 +158,6 @@ it("restarts a legacy series once, then keeps it when the boundary returns", asy
     ...data,
     historyId: null,
   });
-  await session.pushOut();
   const runs = [];
   for (const maxBytes of [8_192, 65_536, 8_192, 65_536]) {
     const { prepared, manager } = await session.run(`P${runs.length + 2}`, maxBytes);
@@ -209,7 +174,6 @@ it("restarts a legacy series once, then keeps it when the boundary returns", asy
 it("keeps an unknown history when its checkpoint and the boundary return to the window", async () => {
   const session = await openCompactedSession("history-boundary-eviction");
   await session.run("P1", 65_536);
-  // A stable prompt writes no new checkpoint, so the old one leaves the window with the compaction.
   for (const turn of [2, 3]) {
     await (await session.open()).appendMessageAsync(makeUserMessage("y".repeat(4_000), turn));
   }
@@ -219,9 +183,7 @@ it("keeps an unknown history when its checkpoint and the boundary return to the 
     runs.push({ prepared, compaction: hasCompaction(manager) });
   }
   expect(runs).toMatchObject([
-    // Nothing in the window names the history: the series restarts once as unknown:1.
     { prepared: { restart: true }, compaction: false },
-    // The boundary fits again beside the unknown:1 checkpoint of the same count.
     { prepared: { restart: false, seriesStatus: "pinned" }, compaction: true },
     { prepared: { restart: false, seriesStatus: "pinned" }, compaction: false },
   ]);
@@ -234,14 +196,10 @@ it("records the boundary count on a legacy checkpoint that names the visible bou
   if (checkpoint?.type !== "custom") {
     throw new Error("Missing prompt checkpoint");
   }
-  // Written before the count existed, while the window held the compaction.
   const { boundaryCount: _count, ...data } = checkpoint.data as Record<string, unknown>;
   await (await session.open()).appendCustomEntryAsync(checkpoint.customType, data);
   const statuses = [];
   for (const maxBytes of [65_536, 8_192, 65_536]) {
-    if (maxBytes === 8_192) {
-      await session.pushOut();
-    }
     statuses.push((await session.run("P1", maxBytes)).prepared);
   }
   expect(statuses).toMatchObject([
@@ -253,8 +211,6 @@ it("records the boundary count on a legacy checkpoint that names the visible bou
 
 it("keeps the first history's series after a rewind past a later compaction", async () => {
   const session = await openCompactedSession("history-boundary-rewind");
-  await session.pushOut();
-  // Count 1 with the compaction outside the window: the series is named unknown:1.
   const first = await session.run("P1");
   expect(hasCompaction(first.manager)).toBe(false);
   const checkpoint = first.manager.getBranch().findLast(isCheckpoint);
@@ -263,8 +219,6 @@ it("keeps the first history's series after a rewind past a later compaction", as
   const writer = await session.open();
   await writer.appendCompactionAsync("Later summary.", rewindTo, 1_000);
   expect((await session.run("P2")).prepared).toMatchObject({ restart: true, systemPrompt: "P2" });
-  // Rewind to P1's checkpoint and continue there. The abandoned compaction is still stored, but
-  // the active path has one boundary again, so the unknown:1 series of P1 still applies.
   const rewound = await session.open();
   await rewound.branchAsync(rewindTo);
   await rewound.appendMessageAsync(makeUserMessage("Rewound turn", 3));
@@ -276,7 +230,6 @@ it("keeps the first history's series after a rewind past a later compaction", as
 it("restarts at a reset even though the window holds a checkpoint of the earlier history", async () => {
   const session = await openCompactedSession("history-boundary-reset");
   await session.run("P1", 65_536);
-  // The reset is counted, so the checkpoint written at count 1 no longer names the history.
   await (await session.open()).appendResetBoundaryAsync("reset");
   const next = await session.run("P2", 65_536);
   expect(next.manager.getBoundaryCount()).toBe(2);

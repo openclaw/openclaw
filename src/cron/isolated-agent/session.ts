@@ -1,4 +1,3 @@
-/** Resolves session rollover and carried state for isolated cron runs. */
 import crypto from "node:crypto";
 import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -23,6 +22,7 @@ import { preserveCreationStamp } from "../../config/sessions/session-entry-prove
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveCarriedCronModelSelection } from "./session-carried-model.js";
 
 const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
@@ -46,7 +46,6 @@ const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
 ] as const satisfies readonly (keyof SessionEntry)[];
 
 const AMBIENT_SESSION_CONTEXT_FIELDS = [
-  // A persistent workspace keeps its containment and inherited child restrictions.
   "spawnedBy",
   "spawnDepth",
   "subagentRole",
@@ -101,7 +100,7 @@ function preserveUserAuthOverride(target: Partial<SessionEntry>, entry: SessionE
 
 function sanitizeFreshCronSessionEntry(
   entry: SessionEntry,
-  options: { preserveAmbientContext: boolean; carryInference: boolean },
+  options: { preserveAmbientContext: boolean },
 ): Partial<SessionEntry> {
   const next: Partial<SessionEntry> = {};
 
@@ -115,20 +114,12 @@ function sanitizeFreshCronSessionEntry(
     copySessionFields(next, entry, AMBIENT_SESSION_CONTEXT_FIELDS);
     Object.assign(next, preserveSessionInheritedToolPolicy(entry));
   }
-  if (options.carryInference) {
-    Object.assign(next, resolveCarriedCronModelSelection(entry));
-    preserveUserAuthOverride(next, entry);
-  }
+  Object.assign(next, resolveCarriedCronModelSelection(entry));
+  preserveUserAuthOverride(next, entry);
 
   return next;
 }
 
-/**
- * Reads the current cron session row through the canonical agent worker.
- * Lifecycle admission guards compare this against the run's initial entry, so
- * the read must bypass cached store snapshots. Canonical key resolution selects
- * the same row the cron persist path writes.
- */
 export function loadCronSessionEntryLatest(
   storePath: string,
   sessionKey: string,
@@ -140,22 +131,13 @@ type CronSessionParams = {
   cfg: OpenClawConfig;
   sessionKey: string;
   sourceSessionKey?: string;
+  permissionSourceSessionKey?: string;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
   nowMs: number;
   agentId: string;
   forceNew?: boolean;
-  /**
-   * The run executes in a hidden `:run:` row, so the base row's revision names
-   * this run's generation for continuation ownership and must be minted per run.
-   */
   exactRunSession?: boolean;
   hookExternalContentSource?: SessionEntry["hookExternalContentSource"];
-  /**
-   * The job recorded its inference runtime and account at creation. A differing source
-   * row then seeds no model, runtime or account selection, so a creating conversation
-   * that later switches model or runtime does not change the job's runs.
-   */
-  inferenceCaptured?: boolean;
 };
 
 export async function prepareCronSession(params: CronSessionParams) {
@@ -163,26 +145,47 @@ export async function prepareCronSession(params: CronSessionParams) {
     agentId: params.agentId,
   });
   const sourceSessionKey = params.sourceSessionKey?.trim();
+  const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
+  const permissionAgent = parseAgentSessionKey(permissionSourceSessionKey)?.agentId;
+  const foreignPermission =
+    permissionSourceSessionKey && permissionAgent && permissionAgent !== params.agentId
+      ? { agentId: permissionAgent, sessionKey: permissionSourceSessionKey }
+      : undefined;
   const prepared = await readSessionEntriesFromStoreInWorker({
     agentId: params.agentId,
     storePath,
-    sessionKeys: [params.sessionKey, ...(sourceSessionKey ? [sourceSessionKey] : [])].filter(
-      (sessionKey) => !isInternalSessionEffectsKey(sessionKey),
-    ),
+    sessionKeys: [
+      ...new Set([
+        params.sessionKey,
+        ...(sourceSessionKey ? [sourceSessionKey] : []),
+        ...(permissionSourceSessionKey ? [permissionSourceSessionKey] : []),
+      ]),
+    ].filter((key) => !isInternalSessionEffectsKey(key) && key !== foreignPermission?.sessionKey),
     lifecycleSessionKey: params.forceNew ? undefined : sourceSessionKey || params.sessionKey,
   });
+  const foreignPermissionMode = foreignPermission
+    ? (
+        await readSessionEntryInWorker({
+          ...foreignPermission,
+          storePath: resolveSessionStorePathCore(params.cfg.session?.store, foreignPermission),
+          projection: "list",
+          readConsistency: "latest",
+        })
+      )?.permissionMode
+    : undefined;
   return resolveCronSession({
     ...params,
+    foreignPermissionMode,
     store: Object.fromEntries(prepared.entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
     lifecycleTimestamps: prepared.lifecycleTimestamps,
     storePath,
   });
 }
 
-/** Resolves prepared rows for ordinary cron execution. */
 export function resolveCronSession(
   params: CronSessionParams & {
     store: Record<string, SessionEntry>;
+    foreignPermissionMode?: SessionEntry["permissionMode"];
     lifecycleTimestamps: ReturnType<typeof resolveSessionLifecycleTimestamps>;
     storePath?: string;
   },
@@ -195,10 +198,10 @@ export function resolveCronSession(
     });
   const store = params.store;
   const sourceSessionKey = params.sourceSessionKey?.trim();
+  const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
   const sourceSessionDiffers = Boolean(sourceSessionKey && sourceSessionKey !== params.sessionKey);
   const targetEntry = store[params.sessionKey];
   const entry = store[sourceSessionKey || params.sessionKey];
-  // Guard the target row even when a differing source seeds its preferences.
   const sessionWorkStartError = resolveSessionWorkStartError(params.sessionKey, targetEntry);
   if (sessionWorkStartError) {
     throw new Error(sessionWorkStartError);
@@ -210,8 +213,6 @@ export function resolveCronSession(
   let resetBoundaryPending: { reason: "cron-stale"; sessionFile: string } | undefined;
 
   if (!params.forceNew && entry?.sessionId) {
-    // Cron/webhook sessions follow the direct reset policy so scheduled turns
-    // roll over like 1:1 conversations rather than long-lived group contexts.
     const resetPolicy = resolveSessionResetPolicy({
       sessionCfg,
       resetType: "direct",
@@ -249,23 +250,19 @@ export function resolveCronSession(
 
   const baseEntry = entry
     ? isNewSession
-      ? sanitizeFreshCronSessionEntry(entry, {
-          preserveAmbientContext: !params.forceNew,
-          carryInference: !(sourceSessionDiffers && params.inferenceCaptured),
-        })
+      ? sanitizeFreshCronSessionEntry(entry, { preserveAmbientContext: !params.forceNew })
       : entry
     : undefined;
 
-  // Reusing an incarnation in place keeps its revision: spawned children and
-  // memory-audience leases bind to it and treat any change as a new incarnation.
   const reusedLifecycleRevision =
     !isNewSession && !sourceSessionDiffers && !params.exactRunSession
       ? entry?.lifecycleRevision
       : undefined;
   const lifecycleRevision = reusedLifecycleRevision ?? crypto.randomUUID();
+  const permissionSourceEntry = permissionSourceSessionKey
+    ? store[permissionSourceSessionKey]
+    : undefined;
   const sessionEntry: SessionEntry = {
-    // Fresh cron sessions keep user preference/auth overrides but drop resume
-    // handles and auto-fallback model overrides that belong to the old run.
     ...baseEntry,
     skillLibrarySelections: structuredClone(
       targetEntry?.skillLibrarySelections ??
@@ -274,8 +271,6 @@ export function resolveCronSession(
     ),
     sessionId,
     lifecycleRevision,
-    // Preparing a scheduled check is not conversation activity. New rows still
-    // need an initial timestamp; visible results advance existing rows later.
     updatedAt: targetEntry?.updatedAt ?? params.nowMs,
     sessionStartedAt: isNewSession
       ? params.nowMs
@@ -286,6 +281,9 @@ export function resolveCronSession(
       : {}),
     systemSent,
   };
+  if ((params.foreignPermissionMode ?? permissionSourceEntry?.permissionMode) === "read-only") {
+    sessionEntry.permissionMode = "read-only";
+  }
   if (resetBoundaryPending) {
     clearAllCliSessions(sessionEntry);
     sessionEntry.agentHarnessId = undefined;

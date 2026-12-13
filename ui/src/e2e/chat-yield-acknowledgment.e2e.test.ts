@@ -83,7 +83,6 @@ function scenarioData(scenario: Scenario, now: number) {
       expiresAt: now + 1_800_000,
     },
   };
-  // Yielded on sessions_yield while its own background exec keeps running.
   const backgroundJob: ChildFacts = {
     ...done,
     endedAt: yieldedAt + 10_000,
@@ -115,6 +114,7 @@ function scenarioData(scenario: Scenario, now: number) {
     hasActiveRun: false,
     activeRunIds: [],
     hasActiveSubagentRun: !resumed,
+    yieldWaitReasons: resumed ? undefined : ["children"],
     childSessions: children.map((row) => row.key),
     startedAt: resumed ? now - 1_500 : now - 600_000,
     endedAt: resumed ? now - 500 : yieldedAt,
@@ -199,12 +199,10 @@ async function openScenario(page: Page, scenario: Scenario) {
   const thread = pane.locator(".chat-thread");
   const prompt = thread.getByText(REQUEST, { exact: true });
   await prompt.waitFor();
-  // The pane's own child query answers before the wait can name its sessions.
   await gateway.waitForRequest("sessions.list", { match: { spawnedBy: parent.key } });
   return { pane, thread, prompt };
 }
 
-/** Before/after proof only: set OPENCLAW_UI_E2E_ARTIFACT_DIR to keep the frames. */
 async function capture(page: Page, scope: string, pane: Locator, targets: Locator[]) {
   const parent = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
   if (!parent) {
@@ -297,7 +295,6 @@ suite.define(() => {
       expect(await thread.getByText("Interrupted", { exact: true }).count()).toBe(0);
       const rule = thread.locator(".chat-handoff-resume");
       const toggle = rule.locator("button[aria-expanded]");
-      // Closed after resume; it opens to the sessions the handoff waited on.
       await toggle.waitFor();
       expect(await toggle.getAttribute("aria-expanded")).toBe("false");
       await toggle.click();
@@ -315,11 +312,9 @@ suite.define(() => {
         `${FIRST} Done`,
         `${SECOND} Done`,
       ]);
-      // A remaining paused child does not keep an already resumed parent waiting.
       expect(await thread.getByText("Waiting for subagents", { exact: true }).count()).toBe(0);
       expect(await thread.locator(".chat-notice").count()).toBe(0);
       expect(await thread.textContent()).not.toContain(PRIVATE);
-      // A listed child opens its own session in place.
       await rule.locator("li a", { hasText: SECOND }).click();
       await expect
         .poll(() => new URL(page.url()).pathname)

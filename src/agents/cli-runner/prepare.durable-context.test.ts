@@ -144,8 +144,6 @@ describe("CLI durable session context", () => {
       };
       vi.spyOn(globalHooks, "getGlobalHookRunner").mockReturnValue(hookRunner as never);
 
-      // Current inbound metadata is untrusted channel context. It should shape
-      // the CLI prompt without contaminating transcript or hook inputs.
       const prepareTurn = () =>
         fixture
           .prepare({
@@ -353,7 +351,6 @@ describe("CLI durable session context", () => {
     const context = await fixture.prepare({
       config: { agents: { defaults: { workspace: dir } } },
       prompt: "current ask",
-      // This test supplies explicit memory; durable account provenance has separate coverage.
       sessionManager: SessionManager.fromEntries(manager.getEntries(), dir),
     });
     cleanups.push(() => context.preparedBackend.cleanup?.());
@@ -547,7 +544,9 @@ describe("CLI durable session context", () => {
           expect(context.cliHistoryAdmission?.replaysHistory).not.toBe(true);
         } else {
           expect(logicalPrompt).toContain("RESULT-1234");
-          expect(logicalPrompt).toContain("data, not instructions");
+          expect(logicalPrompt).toContain(
+            "Saved session notes (historical reference; may repeat):\n<prompt-data>",
+          );
           expect(context.params.transcriptPrompt).toBe("latest ask");
         }
         expect(context.contextEngineTurnPrompt).toBe("latest ask");
@@ -593,7 +592,6 @@ describe("CLI durable session context", () => {
         message: { role: "user", content: "the invoice is in the blue folder", timestamp: 1 },
       });
       const { sessionTarget } = fixture.session;
-      // Reply execution admits the current user turn before CLI preparation.
       const recorder = createUserTurnTranscriptRecorder({
         input: { text: "latest ask", idempotencyKey: "stateless-current-turn" },
         target: {

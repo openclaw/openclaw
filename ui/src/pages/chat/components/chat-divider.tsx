@@ -17,7 +17,6 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
-import { formatModelLabel } from "./chat-model-picker-options.ts";
 import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
@@ -27,6 +26,7 @@ export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
+  presented?: boolean;
   recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
     Pick<
       ChatThreadProps,
@@ -36,17 +36,20 @@ export type ChatNoticeProps = {
       | "runActive"
       | "runWorking"
       | "onRetryRun"
+      | "retryTimer"
       | "onStartNewSession"
       | "onDismissPendingInput"
     >;
 };
 
-// Text-only notices paint with their transcript row; only interactive cards load later.
 const ChatSkillLearnedNotice = lazy(() => import("./chat-skill-learned-notice.tsx"), {
   export: "ChatSkillLearnedNotice",
 });
 const ModelProviderIcon = lazy(() => import("../../../lib/reactive/provider-presentation.tsx"), {
   export: "ModelProviderIcon",
+});
+const PluginNoticeDisclosure = lazy(() => import("./chat-plugin-notice-disclosure.tsx"), {
+  export: "PluginNoticeDisclosure",
 });
 
 function SystemLine(props: {
@@ -112,7 +115,6 @@ function NoticeBody(props: { text: string }) {
   );
 }
 
-/** Context injected mid-run reads as part of the agent's turn, not as a session divider. */
 function InlineNotice(props: ChatNoticeProps) {
   return (
     <details
@@ -158,10 +160,7 @@ function NoticeModel(props: {
   );
   const name = createMemo(() => {
     const entry = catalogEntry();
-    return formatModelLabel({
-      provider: provider(),
-      label: entry?.name.trim() || entry?.alias?.trim() || reference()?.model || props.value,
-    });
+    return entry?.name.trim() || entry?.alias?.trim() || reference()?.model || props.value;
   });
   const icon = () => (
     <ProviderBrandIcon
@@ -223,7 +222,7 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     <div
       class={[
         "chat-notice",
-        { "chat-notice--model-change": Boolean(props.item.modelChange) },
+        { "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase) },
         props.item.tone === "danger" ? "chat-notice--danger callout danger" : "",
       ]}
       data-chat-row-key={props.item.key}
@@ -279,6 +278,20 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
         />
       }
     >
+      <Match when={props.item.pluginNotice}>
+        <ChatLazyBoundary
+          fallback={<OrdinaryNotice item={props.item} />}
+          errorContent={<OrdinaryNotice item={props.item} />}
+        >
+          <PluginNoticeDisclosure
+            item={props.item}
+            agentId={props.recovery?.fullMessageAgentId ?? props.recovery?.currentAgentId}
+            sessionKey={props.recovery?.sessionKey}
+            presented={props.presented}
+            fallback={<OrdinaryNotice item={props.item} />}
+          />
+        </ChatLazyBoundary>
+      </Match>
       <Match when={props.item.permissionMissing}>
         <div data-chat-row-key={props.item.key} data-ts={String(props.item.timestamp)}>
           <ChatPermissionCard

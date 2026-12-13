@@ -26,9 +26,12 @@ still cancels shared startup.
 
 OpenClaw-owned dynamic tool calls are bounded independently from
 `appServer.requestTimeoutMs`. Ordinary Codex `item/tool/call` requests use the
-first available timeout in this order:
+first available timeout in this order (a tool whose schema allows no extra
+properties and does not declare the timeout argument does not receive it):
 
-- A positive per-call `timeoutMs` argument.
+- A positive per-call `timeoutMs` argument. For `browser`, that value is the
+  browser's own navigation or action wait, so the watchdog adds 30000 ms for the
+  browser to return its result.
 - A positive integer per-call `timeoutSeconds` argument, plus 30000 ms for setup
   and completion.
 - For `image_generate`, `agents.defaults.mediaModels.image.timeoutMs`.
@@ -69,8 +72,9 @@ arguments do not become a whole-call cap. The original parent deadline keeps
 running, including when a pending tool request is replayed; a tool call cannot
 restart it. An unlimited parent adds no execution or response watchdog, while
 Stop and authority revocation still cancel the operation. Canonical helper
-settings and the existing 600-second `openclaw agent exec` default per pass are
-unchanged. Reviews in `/btw` remain within that side question's ten-minute deadline.
+settings are unchanged; a pass without a helper timeout uses `openclaw agent exec`'s
+default deadline (`agents.defaults.timeoutSeconds`). Reviews in `/btw` remain within
+that side question's ten-minute deadline.
 
 On timeout, OpenClaw aborts the tool signal where supported and returns a failed
 dynamic-tool response to Codex so the turn can continue instead of leaving the

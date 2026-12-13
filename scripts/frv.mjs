@@ -97,7 +97,7 @@ const DEFAULT_CHILD_MAX_ATTEMPTS = 2;
 const PLAN_ARTIFACT_PROPAGATION_MS = 2 * 60_000;
 const PLAN_FILENAME = "full-release-execution-plan.json";
 const USAGE =
-  "usage: pnpm frv <status|watch|cancel|continue|rerun|verify|recover> --run <id> [--failed [--wait-for-seal] | --job <child>:<name> [--no-follow] | --child <key|run-id> [--max-attempts <n>]] | pnpm frv logs --job <job-id> [--grep <text>] | pnpm frv prioritize --restore <record> | pnpm frv recover --run <original> --workflow-sha <P> [--request-file <path> [--policy-sha <Q> --policy-admission-run <id>] | --prepare-policy-admission --policy-sha <Q>] | pnpm frv recover --reconcile-request <path>";
+  "usage: pnpm frv <status|watch|cancel|continue|rerun|verify|recover> --run <id> [--failed [--wait-for-seal] | --job <child>:<name> [--no-follow] | --child <key|run-id> [--max-attempts <n>]] | pnpm frv logs --job <job-id> [--grep <text>] | pnpm frv prioritize --restore <record> | pnpm frv recover --run <original> --workflow-sha <P> [--request-file <path> [--policy-admission-run <id> [--policy-sha <Q>]] | --prepare-policy-admission --policy-sha <Q>] | pnpm frv recover --reconcile-request <path>";
 const PACIFIC_TIME_FORMAT = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Los_Angeles",
   year: "numeric",
@@ -230,7 +230,6 @@ function parseArgs(argv) {
   const restoring = command === "prioritize";
   const readingLogs = command === "logs";
   if (restoring && options.restore === undefined) {
-    // Release validation no longer pauses PR CI; only historical records remain.
     throw new Error("prioritize --run is retired; use prioritize --restore <record>");
   }
   if (restoring || readingLogs) {
@@ -385,8 +384,6 @@ async function execGhRead(args, { smallerPageFallback = false, ...options } = {}
 }
 
 async function readGhApi(repository, path, args = [], options = {}, fresh = true) {
-  // Rerun decisions require current attempts and jobs, not a relay's earlier snapshot.
-  // Polling watchers keep the relay's own freshness policy.
   const include = !path.endsWith("/logs");
   const output = await execGhRead(
     [
@@ -398,8 +395,6 @@ async function readGhApi(repository, path, args = [], options = {}, fresh = true
     ],
     options,
   );
-  // gh emits a header block for each paginated response, even with --jq.
-  // Keep successful JSON rows intact while retaining failed-response retry headers.
   return include
     ? output.replace(/^HTTP\/\d+(?:\.\d+)? [^\r\n]+\r?\n(?:[^\r\n]+\r?\n)*\r?\n/gmu, "").trim()
     : output.trim();
@@ -709,9 +704,6 @@ function artifactRecoveryJobs(workflow, inputs, attemptJobs) {
     if (!ARTIFACT_PRODUCER_STAGES.has(stage) || typeof job.name !== "string" || !job.name.trim()) {
       throw new Error("Source workflow artifact producer contract is unsupported");
     }
-    // Candidate acquisition gates later candidate consumers. A failed acquisition
-    // leaves those selected consumers undispatched, so same-parent continuation
-    // cannot recover the complete graph by rerunning the producer alone.
     if (!ARTIFACT_RECOVERY_STAGES.has(stage)) {
       continue;
     }
@@ -852,8 +844,6 @@ async function artifactRecoveryProducers(
           /(?:^|\n)(?:\d{4}-\d\d-\d\dT\S+ )?Artifact preparation npm identity: job ([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)\r?(?=\n|$)/gu,
         ),
       ];
-      // Failed preparation may never emit its identity. Only consumed candidate
-      // bytes require that witness; ambiguous identities are never safe to adopt.
       if (identities.length > 1 || (plan.candidate && identities.length === 0)) {
         throw new Error("Original npm preparation identity is unavailable or ambiguous");
       }
@@ -1020,8 +1010,6 @@ export async function preflightContinuation(
       throw new Error("continuation differs from the authenticated original publication plan");
     }
   }
-  // Explicit byte reuse is independent of whole-verdict reuse. Authenticate it
-  // through the selection owner; retained producers belong to the original parent.
   const selection = sourceAdmission?.coverage.publication_artifact_source_json;
   if (selection) {
     const selected = await selectPublicationArtifactSource(
@@ -1157,7 +1145,6 @@ async function readChildAttemptEvidence(child, client, options) {
           throw new Error(`child changed during attempt materialization: ${child.key}`);
         }
       }
-      // Progress is observational: never add mutable step data to the accepted jobs digest.
       const activeJobs = (attempts.at(-1)?.jobs ?? [])
         .filter((job) => job.status === "in_progress")
         .map((job) => {
@@ -1169,8 +1156,6 @@ async function readChildAttemptEvidence(child, client, options) {
         });
       return { run, evidence, activeJobs };
     } catch (error) {
-      // GitHub briefly returns overlapping job identities while a new attempt
-      // materializes. Retry only identities the shared execution owner cannot resolve.
       if (
         error?.code !== "FRV_DUPLICATE_JOB_IDENTITY" ||
         error.runAttempt !== effectiveRunAttempt ||
@@ -1194,8 +1179,6 @@ async function readChildAttemptEvidence(child, client, options) {
   }
 }
 
-// The bounded publication reader returns the Contents API payload; the ordinary
-// evidence client authenticates that payload itself and returns decoded source.
 async function readReleaseWaiverPolicy(plan, client) {
   const sourceClient = client.getReleaseEvidenceClient?.() ?? client;
   return readReleaseValidationWaiversAsync(async (sourcePath) => {
@@ -1533,7 +1516,6 @@ export function createClient(repository, dependencies = {}) {
         .split("/")
         .map(encodeURIComponent)
         .join("/");
-      // Mutable candidate tips must stay fresh even when watcher job reads use the relay cache.
       return dependencies.apiJson
         ? dependencies.apiJson(`git/ref/${ref}`, options)
         : ghJson(repository, `git/ref/${ref}`, options, true);
@@ -1546,13 +1528,10 @@ export function createClient(repository, dependencies = {}) {
     },
     getParentJobs: (runId, options) => readJobs(`actions/runs/${runId}/jobs?filter=all`, options),
     async getJobLog(jobId, options) {
-      // Octopool's gh shim refuses log bodies with terminal escape sequences even off a TTY;
-      // real gh ignores the flag off-TTY, so the controller works with either binary.
       const path = `actions/jobs/${jobId}/logs`;
       try {
         return await apiText(path, undefined, ["--allow-escape-sequences"], options);
       } catch (error) {
-        // gh before 2.97 rejects this flag before issuing the protected request.
         if (!isUnknownAllowEscapeSequencesFlag(error)) {
           throw error;
         }
@@ -1769,15 +1748,12 @@ function exactTerminalRunState(run, runId) {
 }
 
 async function freezeVerificationAttempts(plan, rootRunId, status, client, operationDeadline) {
-  // Artifact producers are checked independently around verification; the
-  // manifest verifier consumes only parent and selected diagnostic run IDs.
   const diagnosticRunIds = new Set(selectedChildren(plan).map((child) => child.runId));
   const expectedRunAttempts = new Map(
     status.children
       .filter((child) => diagnosticRunIds.has(child.runId))
       .map((child) => [child.runId, child.effectiveRunAttempt]),
   );
-  // Reuse verification rereads its root and selected parent manifests too.
   const parentRunIds = new Set([
     rootRunId,
     ...(plan.evidenceReuse?.requested
@@ -1841,7 +1817,6 @@ export async function clearReleasePriority(client, parentRunId) {
   return true;
 }
 
-// Raw discovery facts bind dispatch without changing legacy pause records.
 function restoreRunFacts(run) {
   const described = describeRun(run);
   if (
@@ -1896,9 +1871,6 @@ async function canRestoreRun(expected, record, client) {
       return false;
     }
   }
-  // Finish awaited attempt/job work before this last, branch-scoped inventory.
-  // It includes the candidate itself, so both its exact attempt and its lane are
-  // revalidated together. Reuse complete capped discovery, not a first-page probe.
   const query = new URLSearchParams({
     created: ">=" + expected.created_at,
     branch: expected.head_branch,
@@ -1917,8 +1889,6 @@ async function canRestoreRun(expected, record, client) {
     ) {
       continue;
     }
-    // Missing PR metadata cannot prove independence for the same source branch.
-    // Distinct PRs (including forks with identical branch names) remain independent.
     const otherLane = describeRun(run).lane;
     if (
       otherLane === lane ||
@@ -1930,14 +1900,11 @@ async function canRestoreRun(expected, record, client) {
       return false;
     }
   }
-  // GitHub has no compare-and-rerun API. This narrows, but cannot atomically
-  // close, races during that last inventory read or between its response and the POST.
   return true;
 }
 
 export async function restoreReleasePriority(recordPath, client, options = {}) {
   const record = readReleasePriorityRecord(recordPath);
-  // Close the pause window first so nothing defers while the batch is collected.
   const cleared = options.dryRun ? false : await clearReleasePriority(client, record.parentRunId);
   const runs = await client.listRuns(`created=${encodeURIComponent(`>=${record.recordedAt}`)}`);
   const deferred = [];
@@ -1952,7 +1919,6 @@ export async function restoreReleasePriority(recordPath, client, options = {}) {
   const observed = new Map(runs.map((run) => [String(run.id), run]));
   const cancelled = [];
   for (const saved of record.cancelled) {
-    // Older records predate lane identity, and a prior restore can have rerun the same ID.
     const current = observed.get(saved.id) ?? (await client.getRun(saved.id));
     if (String(current.id) !== saved.id) {
       throw new Error(`Cancelled workflow run identity changed: ${saved.id}`);
@@ -1964,9 +1930,7 @@ export async function restoreReleasePriority(recordPath, client, options = {}) {
   }
   const candidates = [...cancelled, ...deferred];
   const eligible = new Set(candidates.map((run) => run.id));
-  // Manual dispatches have independent concurrency and cannot replace a PR check.
   const laneRuns = runs.filter((run) => isDeferrableRun(run, record.parentRunId)).map(describeRun);
-  // A newer active or already-executed PR run owns its lane even when it was not deferred.
   const rerun = selectLatestRunsPerLane([...candidates, ...laneRuns]).filter((run) =>
     eligible.has(run.id),
   );
@@ -1991,7 +1955,6 @@ export async function restoreReleasePriority(recordPath, client, options = {}) {
   return { action: "restored", cleared, failures, rerun: attempted, skipped };
 }
 
-// A sealed parent releases hosted-runner priority; a failure here never undoes the seal.
 async function releaseSealedPriority(client, parentRunId) {
   try {
     if (await clearReleasePriority(client, parentRunId)) {
@@ -2069,8 +2032,6 @@ function payloadRerunMessage(child, rerun) {
     : `[frv] ${child.key} run ${child.runId} attempt ${child.effectiveRunAttempt}: rerunning all jobs; payload consumers bind the producer's run attempt and failures outside its dependents need the whole run`;
 }
 
-// continue --failed applies the same exact-job policy as rerun --child, without its
-// attempt budget. Ambiguous or multi-job failures are refused before mutation.
 function normalizedRerunJob(job, runAttempt) {
   return {
     acceptedRunAttempt: runAttempt,
@@ -2159,7 +2120,6 @@ function duplicateJobNames(jobs, runAttempt, allowRunning = false) {
   }
 }
 
-// Wait for unresolved identities, not runnerless copies beside one real execution.
 async function verifyRerunAttemptJobs(child, runAttempt, client, operationDeadline) {
   const deadline = Math.min(
     operationDeadline,
@@ -2364,7 +2324,6 @@ export async function continueFailed(plan, rootRunId, reader, options = {}) {
       await recheckArtifactProducers(artifactProducers, status, client, true, {
         operationDeadline,
       });
-      // Finish admission for the whole batch before any sibling can send a POST.
       await Promise.all(
         requests.map(async ({ child }) => {
           const current = exactTerminalRunState(
@@ -2456,8 +2415,6 @@ export async function continueFailed(plan, rootRunId, reader, options = {}) {
       }
       continue;
     }
-    // One invocation reruns a child once; report a repeat failure now instead of
-    // idling until unrelated siblings settle. The budget is re-derived from attempts.
     const failedAgain = status.failed.find((child) => ownedAttempts.has(child.runId));
     if (failedAgain) {
       if (target?.name !== undefined && failedAgain.key === target.childKey) {
@@ -2650,7 +2607,6 @@ function unsealedParentIdentity(run, options) {
   return identity;
 }
 
-/** Project only authenticated lifecycle facts while the immutable plan is not yet available. */
 export async function inspectUnsealedPlan(options, client) {
   const operationDeadline = options.operationDeadline ?? createOperationDeadline();
   const parent = await client.getRun(options.runId, { operationDeadline });
@@ -3026,8 +2982,6 @@ async function createPublicationReader(repository) {
     findLinuxBuilders(request) {
       requirePublication(request.created_at, "incomplete");
       const title = `Linux App Release request=${request.id} attempt=${request.run_attempt}`;
-      // workflow_run uses current main, which can reject an older request.
-      // Filter by request creation, not SHA, so that rejection remains visible.
       const created = encodeURIComponent(`>=${request.created_at}`);
       return collection(
         `actions/workflows/linux-app-release.yml/runs?event=workflow_run&branch=main&created=${created}`,
@@ -3145,7 +3099,6 @@ async function inspectPublicationStatus(options) {
         maxParentRunAttempt: root.run_attempt,
       });
     });
-    // Authenticate the publication link before unrelated child observations can fail.
     const jobs = await reader.getAttemptJobs(String(publisher.id), publisher.run_attempt);
     observePublicationJobs(publication, publisher, jobs);
     const evidence = await reader.readArtifact(
@@ -3157,7 +3110,6 @@ async function inspectPublicationStatus(options) {
     publication.diagnostics.state = evidence.state;
     let diagnostic;
     if (evidence.state === "available") {
-      // Failed publishers can upload diagnostics. Their job need not pass; its exact upload must.
       requireArtifactUploadJob(
         jobs,
         "Publish plugins, then OpenClaw",
@@ -3415,7 +3367,6 @@ async function inspectPublicationStatus(options) {
         );
         if (terminal.state === "available") {
           const nativeJobs = await reader.getAttemptJobs(String(run.id), run.run_attempt);
-          // Keep pre-split published runs readable through their artifact retention window.
           const evidenceOwner = nativeJobs.some(
             (job) => job.name === "Record detached Windows outcome",
           )
@@ -3439,7 +3390,6 @@ async function inspectPublicationStatus(options) {
     }
     const children = selectedChildren(plan);
     requirePublication(children.length <= PUBLICATION_LIMITS.runs - 2, "limits");
-    // Bound attempt fanout before inspectContinuation allocates its attempt array.
     for (const child of children) {
       if (!hasExactChildRunIdentity(child)) {
         continue;
@@ -3454,7 +3404,6 @@ async function inspectPublicationStatus(options) {
     }
     status = await inspectContinuation(plan, reader);
     for (const child of status.children) {
-      // Keep publication observations within their bounded validation projection.
       delete child.jobs;
       delete child.blockingJobs;
       child.url = child.runId
@@ -3466,7 +3415,6 @@ async function inspectPublicationStatus(options) {
   } catch (error) {
     recordFailure(error);
   }
-  // Partial collection still requires final identity checks within the original budget.
   try {
     reader?.finish();
   } catch (error) {
@@ -3631,7 +3579,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       });
     }
   };
-  // An ordinary failure may become a settled blocker on a later poll.
   const reportFailure = (failure, blockerId) => {
     if (!failure) {
       return;
@@ -3644,7 +3591,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       report(id, message, url);
     }
   };
-  // Transient GitHub failures, including HTML 5xx bodies, never become job results.
   const read = async (label, operation, required = true) => {
     if (state.nextCheckAt > Date.now()) {
       return undefined;
@@ -3689,7 +3635,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
   const parentJobs = await read("parent jobs", () =>
     client.getParentJobs(parentRunId, readOptions),
   );
-  // A relay snapshot can lag the parent run; completion waits for settled jobs and every dispatch log.
   let dispatchPending =
     !parentJobs?.some((job) => Number(job.run_attempt) === Number(parent.run_attempt)) ||
     parentJobs.some((job) => job.status !== "completed");
@@ -3744,8 +3689,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
     }
     state.reported.add(`log:${job.id}`);
   }
-  // The execution plan binds the candidate, not the parent's tooling SHA. Before sealing,
-  // candidate identity is unknown; retained in-process bytes never replace a fresh tip read.
   if (
     !observation.plan &&
     parentJobs?.some(
@@ -3778,7 +3721,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       readReleaseWaiverPolicy(observation.plan, client),
     );
   }
-  // Bounded fanout keeps shared GitHub quota for the rest of the release.
   const childStates = await mapBounded(
     Object.entries(state.children),
     4,
@@ -3809,8 +3751,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       const artifact = child.key.startsWith("artifact:");
       const currentProducer =
         artifact && Number(child.parentAttempt) === Number(parent.run_attempt);
-      // Reuse the evidence owner's partial-rerun view, including names omitted
-      // from the latest listing. A saved scan marker does not settle promotion.
       if ((!artifact || currentProducer) && (currentProducer || current > 1)) {
         const attempts = [];
         for (let attempt = 1; attempt <= current; attempt += 1) {
@@ -3862,7 +3802,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
           }
         }
       }
-      // Earlier attempts are final; scan each once so a late start still reports them.
       let scansComplete = true;
       for (let attempt = 1; attempt <= current; attempt += 1) {
         const scanned = `jobs:${runId}:${attempt}`;
@@ -3874,7 +3813,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
           return false;
         }
         const duplicates = duplicateJobNames(jobs, attempt, !done && attempt === current);
-        // Only resolved, terminal executions settle an inventory.
         const final =
           (attempt < current || done) &&
           jobs.length > 0 &&
@@ -3894,8 +3832,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
             report(...failure);
           }
         }
-        // Attempts briefly list overlapping jobs while GitHub materializes them; only a
-        // final attempt that still holds duplicates is unsealable ghost-job evidence.
         if (duplicates.length > 0 && (final || pending.has(scanned))) {
           report(
             `duplicates:${runId}:${attempt}${final ? ":final" : ""}`,
@@ -3911,8 +3847,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       return done && scansComplete;
     },
   );
-  // Candidate metadata is advisory: absent artifacts or refs stay unknown, never hold
-  // an independently verified terminal tree open or grant qualification authority.
   const candidate =
     (await read(
       "candidate tip",
@@ -3920,7 +3854,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       false,
     )) ?? releaseCandidateIdentity(observation.plan);
   const candidateKey = `candidate:${candidate.sha}:${candidate.tipSha}:${candidate.state}`;
-  // Deduplicate unchanged observations, not historical values: a ref can return to an old tip.
   for (const previous of state.reported) {
     if (previous.startsWith("candidate:") && previous !== candidateKey) {
       state.reported.delete(previous);
@@ -3947,7 +3880,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
   return { complete, events, failedReads };
 }
 
-/** Report parent and child transitions once, resuming from a small local state file. */
 export async function watchRelease(parentRunId, client, options = {}) {
   const repository = client.repository ?? DEFAULT_REPOSITORY;
   const operationDeadline = options.operationDeadline ?? createOperationDeadline();
@@ -4150,14 +4082,8 @@ async function main() {
     });
     print(result, options.json || options.preparePolicyAdmission);
     if (!options.json && !options.preparePolicyAdmission) {
-      console.log(
-        "recovery run: " +
-          (result.runId ?? "unconfirmed") +
-          "; status: " +
-          (result.status ?? "unknown") +
-          "; conclusion: " +
-          (result.conclusion ?? "unknown"),
-      );
+      const runSummary = `recovery run: ${result.runId ?? "unconfirmed"}; status: ${result.status ?? "unknown"}; conclusion: ${result.conclusion ?? "unknown"}`;
+      console.log(result.guidance ?? runSummary);
       if (!result.complete) {
         console.log("next: " + result.nextCommand);
       }
@@ -4210,8 +4136,6 @@ async function main() {
       if (!/\b(?:HTTP|returned status) 404\b/iu.test(String(error?.stderr ?? ""))) {
         throw error;
       }
-      // The archive can be missing while the job runs. A 404 alone cannot distinguish this
-      // from a missing job or expired logs, so only offer a retry for a confirmed active job.
       const job = await ghJson(options.repository, `actions/jobs/${jobId}`, {}, true);
       if (
         job.id !== jobId ||

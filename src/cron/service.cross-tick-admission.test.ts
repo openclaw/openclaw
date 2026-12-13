@@ -17,6 +17,7 @@ import { CommandLane } from "../process/lanes.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import * as clocks from "../test-utils/gateway-scheduler-clock.js";
 import { createTestCronOperatorSource } from "./execution-context.test-support.js";
+import { mockCronAvailableMemory } from "./service.test-harness.js";
 import { handOver, start, stop } from "./service/ops-lifecycle.js";
 import {
   captureCronProviderBackoff,
@@ -54,9 +55,8 @@ function blockedJob(id: string, nowMs: number, nextRunAtMs: number) {
 }
 
 afterEach(work.resetGatewayWorkAdmission);
-// Capacity cases fill the default run slots; no spare memory admits an extra run.
 beforeEach(() => {
-  vi.spyOn(process, "availableMemory").mockReturnValue(0);
+  mockCronAvailableMemory(0);
 });
 
 it("runs the next future wake under its own Gateway root while an earlier batch runs", async () => {
@@ -183,7 +183,6 @@ it("keeps a queued condition check pending through a graceful shutdown and resta
   await running.wake(first);
   await vi.waitFor(() => expect(evaluated).toEqual(["w1", "w2", "w3"]));
 
-  // Shutdown closes admission, then the active checks end and free their places.
   work.markGatewayRestartDraining("stop (SIGTERM)");
   release.resolve();
   await waitForCronRunQueue(first);
@@ -195,7 +194,6 @@ it("keeps a queued condition check pending through a graceful shutdown and resta
   work.resetGatewayWorkAdmission();
   const second = boot();
   try {
-    // The fresh process resumes the same occurrence instead of moving to the next interval.
     await start(second);
     await vi.waitFor(() => expect(evaluated).toEqual(["w1", "w2", "w3", "waiter"]));
     await waitForCronRunQueue(second);
@@ -251,7 +249,6 @@ it.each([true, false])(
       nowMs = dueAtMs;
       await running.wake(state);
       await vi.waitFor(() => expect(evaluated).toEqual(["free"]));
-      // The three waiters stay queued: no running marker, so no run slot and no check.
       const waiting = (await loadCronStore(store.storePath)).jobs.filter(
         (job) => job.id !== "free",
       );
@@ -347,17 +344,14 @@ it("checks conditions while every run slot is busy and runs a fired payload when
   try {
     nowMs = dueAtMs;
     await running.wake(state);
-    // Eight payloads hold every run slot; both conditions are checked all the same.
     await vi.waitFor(() => expect(evaluated).toEqual(["quiet", "fires"]));
     expect(started.toSorted()).toEqual(longs.map((job) => job.id).toSorted());
-    // The fired condition waits for a run slot, holding neither a slot nor a check.
     await vi.waitFor(async () =>
       expect((await fires())?.runSlotWaitReceiptId).toEqual(expect.any(String)),
     );
     expect((await fires())?.conditionCheckReceiptId).toBeUndefined();
     expect(started).not.toContain("fires");
 
-    // A slot frees: the payload runs on the result of the one check.
     release.resolve();
     await vi.waitFor(() => expect(started).toContain("fires"));
     expect(evaluated).toEqual(["quiet", "fires"]);
@@ -410,7 +404,6 @@ it.each([
       ).toEqual(expect.any(String)),
     );
 
-    // After a reload the replacement hands the waiting payload a slot once one frees.
     if (reload) {
       handOver(state);
       await start(replacement);
@@ -447,16 +440,14 @@ it("starts one run past the eight default slots per drain while 1 GiB is free", 
       return { status: "ok" as const, summary: job.id };
     },
   });
-  const free = vi.spyOn(process, "availableMemory").mockReturnValue(1024 ** 3);
+  const free = mockCronAvailableMemory(1024 ** 3);
   const running = await captureCronSchedulerWakeForTest(() => start(state));
   try {
     nowMs = dueAtMs;
     await running.wake(state);
     await vi.waitFor(() => expect(started).toHaveLength(9));
-    // Each drain reads memory again and adds at most one run.
     await running.wake(state);
     await vi.waitFor(() => expect(started).toHaveLength(10));
-    // Under 1 GiB free, the queue keeps the rest waiting.
     free.mockReturnValue(1024 ** 3 - 1);
     await running.wake(state);
     expect(started).toHaveLength(10);
@@ -516,7 +507,7 @@ it("recovers after default runs finish and resumes the same parked condition", a
     nowMs = dueAtMs;
     await wake(state);
     await vi.waitFor(() => expect(started).toHaveLength(8));
-    vi.spyOn(process, "availableMemory").mockReturnValue(1024 ** 3);
+    mockCronAvailableMemory(1024 ** 3);
     for (let count = 9; count <= 16; count++) {
       await wake(state);
       await vi.waitFor(() => expect(started).toHaveLength(count));
@@ -614,7 +605,7 @@ it("moves an extra slot to the fallback provider and limits new runs on that pro
     rateLimited("source");
     rateLimited("destination");
     vi.setSystemTime(Date.now() + 60_000);
-    vi.spyOn(process, "availableMemory").mockReturnValue(1024 ** 3);
+    mockCronAvailableMemory(1024 ** 3);
     await advance(1_000);
     await vi.waitFor(() => expect(started).toContain("switches"));
     fallBack.resolve();
@@ -645,7 +636,6 @@ it("counts hook sessions sharing automation's budget when a provider pushes back
     await vi.waitFor(() =>
       expect(getCommandLaneSnapshot(CommandLane.CronNested).groupActive).toBe(16),
     );
-    // Eight automation runs and eight hook turns are in flight: pushback limits automation.
     rateLimited();
     expect(captureCronProviderBackoff()?.allowances).toEqual([{ provider: "stand-in", slots: 0 }]);
   } finally {
@@ -666,13 +656,10 @@ it("starts the quiet minute again on pushback that cannot lower the limit", asyn
   const stopWatch = watchCronProviderPushback();
   try {
     await vi.waitFor(() => expect(inFlight()).toBe(9));
-    // Nine automation sessions and a rate limit: automation drops to its eight default slots.
     rateLimited();
     expect(captureCronProviderBackoff()?.allowances).toEqual([{ provider: "stand-in", slots: 0 }]);
     ends[0]?.resolve();
     await sessions[0];
-    // Another rate limit at eight sessions cannot lower the limit, but the next run still
-    // needs a full minute without pushback.
     after(50_000);
     rateLimited();
     after(10_000);

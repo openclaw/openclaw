@@ -6,8 +6,8 @@ import type { GatewayInstallationReplacement } from "../../gateway/stale-install
 import { prepareChildRuntimeViability } from "../../infra/child-runtime-viability.js";
 import { startDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { createGatewayActiveWorkSnapshot } from "../../infra/gateway-active-work.js";
 import type { GatewayBootLifecycleCompletion } from "../../infra/gateway-boot-lifecycle.js";
-import { acquireGatewayLock } from "../../infra/gateway-lock.js";
 import { consumeGatewaySuspendHandoff } from "../../infra/gateway-suspend-coordinator.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
@@ -17,6 +17,7 @@ import type { GatewayDrainReason } from "../../process/gateway-work-admission.js
 import { runWithProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { releaseOpenClawStateDatabaseCustody } from "../../state/openclaw-state-db-cache.js";
+import { shouldPreserveGatewayProcessArgv } from "../gateway-run-argv.js";
 import { handOffGatewayStartupSignals, registerSignalExitOwner } from "../signal-exit-barrier.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
 import { createGatewayHostLifecycle } from "./host-lifecycle.js";
@@ -55,12 +56,9 @@ const HARD_EXIT_WATCHDOG_GRACE_MS = 2_000;
 
 export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<number> {
   startDiagnosticsTimeline(params.ownsProcessLifecycle === true);
-  // macOS/BSD process inspection reports process.title instead of the original
-  // argv. Give the long-running Gateway a verifiable identity for lock readers.
-  if (process.title === "openclaw") {
+  if (process.title === "openclaw" && !shouldPreserveGatewayProcessArgv(process.argv)) {
     process.title = "openclaw-gateway";
   }
-  let startupStartedAt: number;
   const initial = await prepareGatewayRunLoop(params, gatewayLog);
   const {
     lifecycleRuntime: eagerLifecycleRuntime,
@@ -95,8 +93,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   const requestWatchdogs = new Set<() => void>();
   let forcedExitStarted = false;
   let restartResolver: (() => void) | null = null;
-  // The HTTP server can report ready before params.start returns its close handle.
-  // Defer lifecycle signals from that window until the loop can close and advance.
   let pendingStartupRequest: GatewayRunSignalRequest | null = null;
   let activeRestartRequest: GatewayRunSignalRequest | null = null;
   const updateSuccessor = new GatewayUpdateSuccessor(gatewayLog, eagerLifecycleRuntime);
@@ -131,8 +127,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     signals.close();
     cleanup.releaseProcessLifetime();
   };
-  // Commit synchronously after the final updater authority check. The loop joins
-  // the requesting job before returning; a signal job must never throw an exit.
   const finishLoop = (code: number) => {
     if (pendingRestartCompletion) {
       completeBoot(
@@ -209,8 +203,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     } catch (error) {
       stabilityFailure = { error };
     }
-    // Exit rescue cannot replay an issued file append; join it before final authority checks.
-    // Reserve half the hard-exit grace for final shutdown bookkeeping.
     await cleanup.flushLogs(HARD_EXIT_WATCHDOG_GRACE_MS / 2);
     if (foregroundUpdateClosed) {
       return;
@@ -292,16 +284,11 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         continue;
       }
       if (installationReplacement) {
-        // The old module graph cannot recover after its package has been replaced.
         return exitReplacedInstallation(installationReplacement);
       }
       if (!updateSuccessor.stopRequested && !hostExitRequested) {
         try {
-          lock = await acquireGatewayLock({
-            port: params.lockPort,
-            listenerMode: supervisorMode ? "supervised" : "foreground",
-            supervisor,
-          });
+          lock = await restartRecovery.reacquireLock();
         } catch (err) {
           if (forcedExitStarted) {
             return;
@@ -360,7 +347,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     const foregroundHandoff =
       expectedOwner && !cancelled && eagerLifecycleRuntime.isForegroundUpdateHandoff(expectedOwner);
     if (foregroundHandoff) {
-      // Finish lazy old-runtime cleanup while activation is still fenced by the helper.
       try {
         await eagerLifecycleRuntime.stopActiveManagedProviderLocalServices();
       } catch (error) {
@@ -379,7 +365,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           await releaseLockIfHeld();
           return finishLoopAfterCleanup(1, expectedOwner, "restore");
         }
-        // Cancellation joins the updater before lock release or reuse of unchanged code.
         cancelled = true;
       }
     }
@@ -398,7 +383,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       completeBoot(loopCompletion.formatHostExitCompletion(Boolean(failure), hostExitReason));
       return finishLoopAfterCleanup(failure ? 1 : 0);
     }
-    // Lock release may yield while a managed update upgrades this restart.
     const restartReason = activeRestartRequest?.restartReason;
     const isUpdateRestart = isUpdateProcessRestartReason(restartReason);
 
@@ -462,7 +446,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         port: params.lockPort,
         host: params.healthHost,
         config: params.healthConfig,
-        // Old-server cleanup must not consume the replacement's readiness window.
         beforeWait: () => forceActiveRestartExit?.(),
       });
       if (accepted || updateSuccessor.stopRequested) {
@@ -474,7 +457,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       return finishLoopAfterCleanup(1);
     }
     if (respawn.mode === "supervised") {
-      // Native service markers belong to the resident launcher, not this child.
       if (!("supervisor" in restartDecision && restartDecision.supervisor === "launcher")) {
         restartTrace.markGatewayRestartTrace("restart.full-process-handoff", [
           ["kind", isUpdateRestart ? "update-process" : "full-process"],
@@ -586,8 +568,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     const restartWithoutSupervisor = action === "restart" && restartDecision.mode === "disabled";
     const acceptedStartupOperations = startupOperations;
     if (acceptedRequest.action === "stop") {
-      // A queued restart still needs startup's close handle. Only an effective
-      // stop cancels preflight, including a stop overriding that queued restart.
       acceptedStartupOperations.close();
     }
     if (action === "restart") {
@@ -624,8 +604,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         );
       }, deadlineMs);
       if (params.ownsProcessLifecycle === true) {
-        // The process lease already retains unfinished cleanup. A future deadline must
-        // not keep a failed-but-settled Gateway alive after that lease is released.
         forceExitTimer.unref();
         hardExitWatchdog = loopExit.armGatewayShutdownHardExitWatchdog(
           deadlineMs + HARD_EXIT_WATCHDOG_GRACE_MS,
@@ -640,8 +618,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       cleanup.retireWatchdog(hardExitWatchdog);
       hardExitWatchdog = null;
     };
-    // Deadline paths keep their safety net until final settlement proves that
-    // the late server handle and all retained shutdown work actually stopped.
     requestWatchdogs.add(clearForceExitTimer);
     if (action === "restart") {
       forceActiveRestartExit = () => {
@@ -658,8 +634,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         restartIntent?.requireFreshProcess &&
         acceptedRequest.restartReason === "gateway.native-worker-unsettled"
       ) {
-        // Native teardown may never finish. Persist this accepted restart before
-        // watchdogs can kill the process and skip its ordinary boot completion.
         completeBoot(loopCompletion.formatRestartCompletion(acceptedRequest, false));
         await cleanup.waitForPersistence(bootCompletion);
       }
@@ -684,15 +658,12 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         | "restored-in-process"
         | "restart-after-exit"
         | undefined;
-      // Managed helpers must reach native parking before either exit watchdog can arm.
       if (!isRestart || !getManagedUpdateOwner()) {
         armForceExitTimer(budget.timeoutMs);
       }
       let shutdownStep = "restart-failure-recovery";
       let startupFailure: { error: unknown } | undefined;
       try {
-        // A stop/restart cancels triage at admission and joins its existing cleanup
-        // before process exit can strand an external fixing agent.
         await cleanup.settleResource("restart.close.triage", () =>
           restartRecovery.waitForCleanup(),
         );
@@ -748,7 +719,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         shutdownStep = "restart-signal-settlement";
         await cleanup.settleResource("restart.close.signals", () => signals.settle());
         shutdownStep = "gateway-server-close";
-        // Natural exit must retire native watchers, not detach them for a forced exit.
+        const updateRunId = managedUpdateOwner
+          ? managedUpdateOwner.updateRunId
+          : activeRestartRequest?.restartIntent?.updateRunId;
         await runWithProcessCleanupBudget(
           budget.cleanupBudget(shutdownDeadline, HARD_EXIT_WATCHDOG_GRACE_MS),
           () =>
@@ -757,6 +730,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
               exitAfterClose: params.ownsProcessLifecycle === true,
               reason: isRestart ? "gateway restarting" : "gateway stopping",
               restartExpectedMs: isRestart ? 1500 : null,
+              ...(isRestart && !hostExitRequested && !managedUpdateCancellation && updateRunId
+                ? { updateRunId }
+                : {}),
             }),
         );
         if (startupFailure) {
@@ -779,8 +755,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
               server = null;
             }
             if (forcedExitStarted) {
-              // A deadline records failure, not permission to abandon cleanup that later settles.
-              // Do not overwrite its boot outcome or start a successor from the old generation.
               await cleanup.drainProcessResources();
             } else if (action === "restart") {
               if (!acceptedRequest.hostedStop) {
@@ -838,15 +812,12 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
             }
           },
         );
-        // Keep deadlines through final cleanup and updater handoff, not merely
-        // server close. The next iteration also joins native watchdog retirement.
         if (!forcedExitStarted && cleanup.canClearRequestWatchdogs()) {
           clearForceExitTimer();
           requestWatchdogs.delete(clearForceExitTimer);
         }
       }
     })().finally(() => {
-      // A settled restart cannot transfer its deadlines to a later request.
       if (action === "restart") {
         forceActiveRestartExit = null;
       }
@@ -950,8 +921,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         currentRestartRequest?.action === "restart" &&
         !currentRestartRequest.restartIntent?.successorOwner
       ) {
-        // A stop that lands while an in-place restart drains must not be lost:
-        // the restart's continuation exits instead of starting a new iteration.
         hostExitRequested = true;
         hostExitReason ??= loopCompletion.formatShutdownReason(acceptedRequest);
       }
@@ -961,8 +930,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       return;
     }
     if (action !== "restart" && signal === "SIGTERM") {
-      // Transfer the exact one-shot authority before host retirement and the
-      // one-way fence discard it; neither operation may precede consumption.
       const handoff =
         signalContext?.suspendHandoff ??
         consumeGatewaySuspendHandoff(hostLifecycle?.capability.externalRestart);
@@ -980,13 +947,14 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         cleanup.retain(retirement);
       }
     }
-    // A restart captured during reset waits for the next close handle.
     const drainReason = loopCompletion.formatShutdownReason(acceptedRequest);
     if (action !== "restart" || !signalContext?.deferRestartDrain || (server && restartResolver)) {
       eagerLifecycleRuntime.markGatewayDraining(drainReason);
     }
     shuttingDown = true;
-    gatewayLog.info(`received ${trigger}; ${isRestart ? "restarting" : "shutting down"}`);
+    gatewayLog.info(
+      `received ${trigger}; ${isRestart ? "restarting" : "shutting down"}${signal === "SIGUSR2" ? `; blockers=${JSON.stringify(createGatewayActiveWorkSnapshot().blockers)}` : ""}`,
+    );
     if (isRestart) {
       restartTrace.startGatewayRestartTrace("restart.signal.received", [
         ["signal", signal],
@@ -1028,7 +996,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     updateSuccessor,
     request,
   });
-  // These handlers own SIGINT/SIGTERM now; retire the startup owner in the same turn.
   handOffGatewayStartupSignals();
   const releaseRuntimeRecovery = eagerLifecycleRuntime.registerGatewayRuntimeRecovery({
     decision: restartDecision,
@@ -1049,7 +1016,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     if (params.ownsProcessLifecycle) {
       releaseOutputOwner = registerSignalExitOwner((code, reason) => {
         hostExitCode ||= Number(code);
-        // Shutdown logs can hit the broken pipe again; only the first failure requests stop.
         if (!hostExitRequested) {
           hostExitRequested = true;
           request("stop", "process exit", reason);
@@ -1130,6 +1096,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         }
         runtimeResetPending = false;
         signals.openStore();
+        restartRecovery.throwPreparationFailure();
         if (installationReplacement) {
           await exitReplacedInstallation(installationReplacement);
           break;
@@ -1137,7 +1104,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         if (await cleanup.waitForStop(iterationStartupOperations)) {
           break;
         }
-        startupStartedAt = Date.now();
+        const startupStartedAt = Date.now();
         startupWork = measureGatewayBootstrapStep("cli.bootstrap.boot-lifecycle", () =>
           params.beginBoot?.(
             startupStartedAt,
@@ -1179,7 +1146,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         iterationStartupOperations.close();
         startupFailedWithoutServerHandle = false;
         if (terminalExitCode !== undefined) {
-          // Final settlement owns a late handle when no accepted Stop already does.
           break;
         }
         await new Promise<void>((resolve, reject) => {

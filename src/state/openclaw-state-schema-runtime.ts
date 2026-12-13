@@ -22,7 +22,6 @@ import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const runtimeSchemaCache = new Map<string, string>();
 
-/** Project canonical SQL to the tables the shared runtime may create during this open. */
 export function getOpenClawStateRuntimeSchema(
   options: {
     includeVersionLazyAdditiveTables: boolean;
@@ -31,8 +30,8 @@ export function getOpenClawStateRuntimeSchema(
   schemaSql = OPENCLAW_STATE_SCHEMA_SQL,
 ): string {
   const { includeVersionLazyAdditiveTables, includeAgentDeletionJournal = true } = options;
-  // Catalog generation interleaves historical sources with current runtime requests.
-  const sourceKey = schemaSql === OPENCLAW_STATE_SCHEMA_SQL ? "current" : schemaSql;
+  const isCurrentSchema = schemaSql === OPENCLAW_STATE_SCHEMA_SQL;
+  const sourceKey = isCurrentSchema ? "current" : schemaSql;
   const key = `${includeVersionLazyAdditiveTables}:${includeAgentDeletionJournal}:${sourceKey}`;
   const cached = runtimeSchemaCache.get(key);
   if (cached !== undefined) {
@@ -47,11 +46,7 @@ export function getOpenClawStateRuntimeSchema(
     ? FIRST_USE_STATE_INDEXES
     : LAZY_ADDITIVE_STATE_INDEXES;
   for (const tableName of omittedTables) {
-    // Historical source layouts can predate today's optional tables.
-    if (
-      schemaSql !== OPENCLAW_STATE_SCHEMA_SQL &&
-      !schema.includes(`CREATE TABLE IF NOT EXISTS ${tableName} (`)
-    ) {
+    if (!isCurrentSchema && !schema.includes(`CREATE TABLE IF NOT EXISTS ${tableName} (`)) {
       continue;
     }
     schema = schema.replace(
@@ -65,6 +60,9 @@ export function getOpenClawStateRuntimeSchema(
     const plainStart = schema.indexOf(`CREATE INDEX IF NOT EXISTS ${indexName}`);
     const uniqueStart = schema.indexOf(`CREATE UNIQUE INDEX IF NOT EXISTS ${indexName}`);
     const start = plainStart >= 0 ? plainStart : uniqueStart;
+    if (start < 0 && !isCurrentSchema) {
+      continue;
+    }
     const end = start >= 0 ? schema.indexOf(";", start) : -1;
     if (start < 0 || end < 0) {
       throw new Error(`lazy additive state schema index is missing for ${indexName}`);
@@ -75,10 +73,23 @@ export function getOpenClawStateRuntimeSchema(
   return schema;
 }
 
-/** Keep runtime predecessor admission and generated catalog inputs on the same transform chain. */
+export function withLegacyWorkshopActivity(schema: string): string {
+  const activityTable = extractSqliteTableSchema(schema, "skill_workshop_activity");
+  return schema.replace(`${activityTable}\n\n`, "");
+}
+
+export function withLegacySessionInbox(schema: string): string {
+  const inbox = extractSqliteTableSchema(schema, "session_inbox", {
+    endMarker: "WHERE state <> 'delivered';",
+  });
+  return schema.replace(`${inbox}\n\n`, "");
+}
+
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
+    [42, withLegacySessionInbox],
+    [42, withLegacyWorkshopActivity],
     [42, withLegacyWorkerLossRecovery],
     [41, withLegacyApprovalProfile],
     [40, withLegacyWorkerProvisionSource],

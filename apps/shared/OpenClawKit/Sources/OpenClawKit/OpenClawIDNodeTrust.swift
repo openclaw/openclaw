@@ -13,6 +13,7 @@ public struct OpenClawIDNodeTrustState: Codable, Sendable, Equatable {
     public let snapshotIssuedAt: Int64
     public let snapshotBindingSequence: Int64
     public let snapshotGatewayKey: String?
+    public let bindingGatewayKey: String?
 
     /// Restores public state; verification rechecks scope and refuses any rollback.
     public init(
@@ -22,7 +23,8 @@ public struct OpenClawIDNodeTrustState: Codable, Sendable, Equatable {
         snapshotSequence: Int64,
         snapshotIssuedAt: Int64,
         snapshotBindingSequence: Int64,
-        snapshotGatewayKey: String? = nil)
+        snapshotGatewayKey: String? = nil,
+        bindingGatewayKey: String? = nil)
     {
         self.clawID = clawID
         self.rootFingerprint = rootFingerprint
@@ -31,6 +33,9 @@ public struct OpenClawIDNodeTrustState: Codable, Sendable, Equatable {
         self.snapshotIssuedAt = snapshotIssuedAt
         self.snapshotBindingSequence = snapshotBindingSequence
         self.snapshotGatewayKey = snapshotGatewayKey
+        self
+            .bindingGatewayKey = bindingGatewayKey ??
+            (snapshotBindingSequence == bindingSequence ? snapshotGatewayKey : nil)
     }
 
     /// A keyless state's snapshot binding_seq may be a K_gw-signed claim, so it is capped at the pin,
@@ -45,7 +50,8 @@ public struct OpenClawIDNodeTrustState: Codable, Sendable, Equatable {
             bindingSequence: self.bindingSequence,
             snapshotSequence: 0,
             snapshotIssuedAt: 0,
-            snapshotBindingSequence: min(self.snapshotBindingSequence, self.bindingSequence))
+            snapshotBindingSequence: min(self.snapshotBindingSequence, self.bindingSequence),
+            bindingGatewayKey: self.bindingGatewayKey)
     }
 
     /// Whether this state orders snapshots of `gatewayKey` (a keyless legacy state counts as any key's).
@@ -63,6 +69,8 @@ public protocol OpenClawIDNodeTrustStore: Sendable {
     /// Atomically refuse scope changes/rollback against the CURRENT row, then persist before returning.
     /// Cancellation/replaced attempt authority must be checked by the app owner at this effect.
     func commit(_ target: OpenClawIDNodeTrustTarget) async throws
+    /// Explicit new enrollment only: replace an old pin after verifying its signed root succession.
+    func prepareEnrollment(_ request: OpenClawIDEnrollmentTrustRequest) async throws
 }
 
 /// Verified node-only dialing facts; construction is restricted to the verifier.
@@ -77,9 +85,9 @@ public struct OpenClawIDNodeTrustTarget: Sendable {
 }
 
 /// Verified observations survive a refused dialing verdict. Persist observation before using verdict.
-public struct OpenClawIDNodeTrustAssessment: Sendable {
-    public let observation: OpenClawIDNodeTrustState?
-    public let verdict: Result<OpenClawIDNodeTrustTarget, OpenClawIDNodeEnrollmentError>
+struct OpenClawIDNodeTrustAssessment: Sendable {
+    let observation: OpenClawIDNodeTrustState?
+    let verdict: Result<OpenClawIDNodeTrustTarget, OpenClawIDNodeEnrollmentError>
 }
 
 /// Which list of a verified snapshot must name the dialing key.
@@ -87,12 +95,11 @@ public enum OpenClawIDAdmission: Sendable {
     case node, owner, member
 }
 
-// periphery:ignore - Verification namespace used through its static members by enrollment and the native trust store.
 /// Strict schema, signature, pin and snapshot verification for the node descriptor response.
-public enum OpenClawIDNodeTrust {
+enum OpenClawIDNodeTrust {
     /// Separates verified nonfuture high-water facts from permission to install a dialable target.
     /// A verified binding remains pinned even when its snapshot is invalid or future-dated.
-    public static func assess(
+    static func assess(
         response: Data,
         link: OpenClawIDNodeEnrollmentLink,
         discoveryOrigin: URL,
@@ -112,7 +119,7 @@ public enum OpenClawIDNodeTrust {
     }
 
     /// A restart refresh is pinned to retained authority, not an invite or stored response.
-    public static func assessRefresh(
+    static func assessRefresh(
         response: Data,
         hostname: String,
         discoveryOrigin: URL,
@@ -133,7 +140,7 @@ public enum OpenClawIDNodeTrust {
 
     /// An owner or member device's own peer key, verified against the pin it got at enrollment
     /// (the root from the sealed handoff or the recovery kit) and the claw's current snapshot.
-    public static func assessDevice(
+    static func assessDevice(
         response: Data,
         hostname: String,
         pin: (clawID: String, rootFingerprint: String),
@@ -174,7 +181,7 @@ public enum OpenClawIDNodeTrust {
             .verdict.get().state.snapshotSequence
     }
 
-    private static func assess(
+    static func assess(
         response: Data,
         hostname expectedHostname: String,
         pin: (clawID: String, rootFingerprint: String),
@@ -196,7 +203,7 @@ public enum OpenClawIDNodeTrust {
         let root = try key(descriptor["root_pub"]!, prefix: "ed25519:")
         let rootBytes = try OpenClawIDNodeIdentity.unhex(root, prefix: "ed25519:")
         guard "fp:" + OpenClawIDNodeIdentity.hex(SHA256.hash(data: rootBytes)) == pin.rootFingerprint else {
-            throw OpenClawIDNodeEnrollmentError.rootMismatch
+            try self.rejectChangedRoot(descriptor: descriptor, hostname: expectedHostname, previous: previous)
         }
         let relay = try OpenClawIDNodeEnrollmentLink.routingURL(descriptor["relay_url"]!.text(), originOnly: false)
         _ = try descriptor["published_at"]!.number()
@@ -235,7 +242,8 @@ public enum OpenClawIDNodeTrust {
             snapshotIssuedAt: previous?.snapshotIssuedAt ?? 0,
             snapshotBindingSequence: previous?
                 .snapshotBindingSequence ?? bindingSequence,
-            snapshotGatewayKey: previous?.snapshotGatewayKey)
+            snapshotGatewayKey: previous?.snapshotGatewayKey,
+            bindingGatewayKey: gateway)
         do {
             let snapshot = try envelope(response["snapshot"]!, type: "MembershipSnapshot", signer: gateway)
             let fields = try validateSnapshot(snapshot)
@@ -253,7 +261,8 @@ public enum OpenClawIDNodeTrust {
                 snapshotSequence: sequence,
                 snapshotIssuedAt: issued,
                 snapshotBindingSequence: bindingSequence,
-                snapshotGatewayKey: gateway)
+                snapshotGatewayKey: gateway,
+                bindingGatewayKey: gateway)
             // Future evidence may refuse a dial, but must never poison durable high-water state.
             let observation = issued <= now + 300 ? try self.mergeObservation(candidate, with: previous) : pinned
             let refusal: OpenClawIDNodeEnrollmentError? = if (previous?.snapshotBindingSequence ?? 0) >
@@ -309,7 +318,7 @@ public enum OpenClawIDNodeTrust {
     /// is per K_gw: for the same key the newest by seq then issued_at wins (including a refused/stale
     /// observation); a new key's order replaces it only under a newer verified binding (a re-bind).
     /// Binding retirement is an independent high-water fact, never erased by newer membership.
-    public static func mergeObservation(
+    static func mergeObservation(
         _ candidate: OpenClawIDNodeTrustState,
         with current: OpenClawIDNodeTrustState?) throws -> OpenClawIDNodeTrustState
     {
@@ -329,7 +338,10 @@ public enum OpenClawIDNodeTrust {
             snapshotIssuedAt: newest.snapshotIssuedAt,
             snapshotBindingSequence: max(candidate.snapshotBindingSequence, current.snapshotBindingSequence),
             snapshotGatewayKey: sameKey ? (candidate.snapshotGatewayKey ?? current.snapshotGatewayKey)
-                : newest.snapshotGatewayKey)
+                : newest.snapshotGatewayKey,
+            bindingGatewayKey: candidate.bindingSequence > current.bindingSequence
+                ? candidate.bindingGatewayKey : (candidate.bindingSequence == current.bindingSequence
+                    ? (candidate.bindingGatewayKey ?? current.bindingGatewayKey) : current.bindingGatewayKey))
     }
 
     private static func olderSnapshot(
@@ -342,7 +354,7 @@ public enum OpenClawIDNodeTrust {
     }
 
     /// Refuses a stale commit against the current row inside the existing state owner's transaction.
-    public static func validateCommit(
+    static func validateCommit(
         _ candidate: OpenClawIDNodeTrustState,
         replacing current: OpenClawIDNodeTrustState?) throws
     {
@@ -404,7 +416,8 @@ public enum OpenClawIDNodeTrust {
             let member = try item.fields(["account_id", "role", "peer_keys"])
             let account = try member["account_id"]!.text()
             guard !account.isEmpty, account.utf16.count <= 256,
-                  try ["operator", "viewer"].contains(member["role"]!.text())
+                  // Roles are opaque signed names (protocol `isMemberRole`); they carry no authority here.
+                  try OpenClawIDNodeEnrollmentLink.matches(member["role"]!.text(), "^[a-z][a-z0-9_-]{0,63}$")
             else { throw OpenClawIDNodeEnrollmentError.malformed }
             _ = try self.strings(member["peer_keys"]!, prefix: "iroh:")
         }
@@ -481,5 +494,131 @@ public enum OpenClawIDNodeTrust {
             _ = try OpenClawIDNodeIdentity.unhex(item, prefix: prefix)
         } }
         return items
+    }
+}
+
+/// A new enrollment's independently supplied root (kit, sealed handoff, or invitation), plus the
+/// Discovery response. Only the durable owner may replace an existing hostname pin with this.
+public struct OpenClawIDEnrollmentTrustRequest: Sendable {
+    public let hostname: String
+    let clawID: String
+    let rootFingerprint: String
+    let discoveryOrigin: URL
+    let response: Data
+    let now: Int64
+
+    public init(
+        hostname: String,
+        clawID: String,
+        rootFingerprint: String,
+        discoveryOrigin: URL,
+        response: Data,
+        now: Int64)
+    {
+        self.hostname = hostname
+        self.clawID = clawID
+        self.rootFingerprint = rootFingerprint
+        self.discoveryOrigin = discoveryOrigin
+        self.response = response
+        self.now = now
+    }
+
+    /// Called with the CURRENT row inside the owner's transaction. Nil means no replacement.
+    public func replacement(for current: OpenClawIDNodeTrustState?) throws -> OpenClawIDNodeTrustState? {
+        guard let current else { return nil }
+        guard current.clawID == self.clawID else { throw OpenClawIDNodeEnrollmentError.wrongClaw }
+        guard current.rootFingerprint != self.rootFingerprint else { return nil }
+        let fields = try OpenClawIDCanonicalJSON.parse(self.response).fields(["descriptor", "snapshot"])
+        let descriptor = try fields["descriptor"]!.fields([
+            "v", "claw_id", "transport", "relay_url", "root_pub", "binding", "published_at",
+        ], optional: ["reset"])
+        do {
+            try OpenClawIDNodeTrust.verifyOwnerReset(descriptor: descriptor, hostname: self.hostname, previous: current)
+        } catch { throw OpenClawIDNodeEnrollmentError.rootMismatch }
+        // The explicit new root still verifies its own binding and fresh snapshot. Reset evidence
+        // alone never supplies a new root, installs a route, or grants membership.
+        return try OpenClawIDNodeTrust.assess(
+            response: self.response,
+            hostname: self.hostname,
+            pin: (self.clawID, self.rootFingerprint),
+            discoveryOrigin: self.discoveryOrigin,
+            listed: ("", nil),
+            previous: nil,
+            now: self.now).verdict.get().state
+    }
+}
+
+extension OpenClawIDNodeTrust {
+    private static func rejectChangedRoot(
+        descriptor: [String: OpenClawIDCanonicalJSON],
+        hostname: String,
+        previous: OpenClawIDNodeTrustState?) throws -> Never
+    {
+        guard let previous else { throw OpenClawIDNodeEnrollmentError.rootMismatch }
+        do {
+            try self.verifyOwnerReset(descriptor: descriptor, hostname: hostname, previous: previous)
+        } catch { throw OpenClawIDNodeEnrollmentError.rootMismatch }
+        throw OpenClawIDNodeEnrollmentError.ownerReset
+    }
+
+    /// Equivalent to the protocol's verifyBindingForPin + verifyRootReset. A copied old root
+    /// cannot invent a predecessor Gateway key: it must be the key this client actually pinned.
+    static func verifyOwnerReset(
+        descriptor: [String: OpenClawIDCanonicalJSON],
+        hostname: String,
+        previous: OpenClawIDNodeTrustState) throws
+    {
+        guard let evidence = descriptor["reset"], let pinnedGateway = previous.bindingGatewayKey else {
+            throw OpenClawIDNodeEnrollmentError.rootMismatch
+        }
+        let reset = try evidence.fields(["previous_root_pub", "previous_binding", "statement"])
+        let oldRoot = try key(reset["previous_root_pub"]!, prefix: "ed25519:")
+        let newRoot = try key(descriptor["root_pub"]!, prefix: "ed25519:")
+        guard try OpenClawIDStatement.fingerprint(oldRoot) == previous.rootFingerprint,
+              oldRoot != newRoot,
+              try self.identifier(descriptor["claw_id"]!) == previous.clawID
+        else {
+            throw OpenClawIDNodeEnrollmentError.rootMismatch
+        }
+        let before = try resetBinding(
+            reset["previous_binding"]!,
+            root: oldRoot,
+            hostname: hostname,
+            clawID: previous.clawID)
+        guard before.gateway == pinnedGateway, before.sequence >= previous.bindingSequence else {
+            throw OpenClawIDNodeEnrollmentError.rootMismatch
+        }
+        let statement = try envelope(reset["statement"]!, type: "RootReset", signer: pinnedGateway)
+            .fields(["claw_id", "new_root_pub", "binding_seq", "issued_at"])
+        let sequence = try statement["binding_seq"]!.number(minimum: 1)
+        _ = try statement["issued_at"]!.number()
+        guard try self.identifier(statement["claw_id"]!) == previous.clawID,
+              try self.key(statement["new_root_pub"]!, prefix: "ed25519:") == newRoot,
+              sequence > before.sequence else { throw OpenClawIDNodeEnrollmentError.rootMismatch }
+        let after = try resetBinding(
+            descriptor["binding"]!,
+            root: newRoot,
+            hostname: hostname,
+            clawID: previous.clawID)
+        guard after.sequence == sequence, after.server == before.server,
+              after.gateway != before.gateway else { throw OpenClawIDNodeEnrollmentError.rootMismatch }
+    }
+
+    private static func resetBinding(
+        _ value: OpenClawIDCanonicalJSON, root: String, hostname: String, clawID: String) throws
+        -> (server: String, gateway: String, sequence: Int64)
+    {
+        let body = try envelope(value, type: "ServerBinding", signer: root).fields([
+            "claw_id", "hostname", "k_srv", "k_gw", "binding_seq", "root_epoch", "issued_at",
+        ])
+        guard try self.identifier(body["claw_id"]!) == clawID,
+              try body["hostname"]!.text() == hostname,
+              OpenClawIDNodeEnrollmentLink.validHostname(hostname),
+              try body["root_epoch"]!.number() == 1 else { throw OpenClawIDNodeEnrollmentError.rootMismatch }
+        _ = try body["issued_at"]!.number()
+        return try (
+            self.key(body["k_srv"]!, prefix: "iroh:"),
+            self.key(body["k_gw"]!, prefix: "ed25519:"),
+            body["binding_seq"]!.number(minimum: 1))
     }
 }

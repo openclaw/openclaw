@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { escapeHtml, runChannelProbe } from "./text-utility-runtime.js";
+import {
+  escapeHtml,
+  formatInternationalPhoneNumber,
+  runChannelProbe,
+} from "./text-utility-runtime.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -10,6 +14,17 @@ describe("escapeHtml", () => {
   it("escapes five HTML-sensitive characters and existing entity markers", () => {
     expect(escapeHtml(`&<>"'`)).toBe("&amp;&lt;&gt;&quot;&#39;");
     expect(escapeHtml("already &amp; escaped")).toBe("already &amp;amp; escaped");
+  });
+});
+
+describe("formatInternationalPhoneNumber", () => {
+  it.each([
+    ["+4930123456", "+49 30 123456"],
+    ["+5561988881234", "+55 61 98888 1234"],
+    ["+123", undefined],
+    ["020 7946 0018", undefined],
+  ])("formats %s through the SDK", (input, expected) => {
+    expect(formatInternationalPhoneNumber(input)).toBe(expected);
   });
 });
 

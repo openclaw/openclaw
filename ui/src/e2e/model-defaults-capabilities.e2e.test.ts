@@ -53,7 +53,6 @@ suite.define(() => {
         expect(await pickers.first().textContent()).not.toContain("API");
         expect(await pickers.first().getAttribute("aria-label")).not.toContain("API");
         expect(await pickers.first().locator(".picker-select__description").count()).toBe(0);
-        // Every picker lines up, the folded ones included.
         await defaults.locator("[data-models-more-settings]").click();
         await defaults.scrollIntoViewIfNeeded();
         const boxes = await pickers.evaluateAll((elements) =>
@@ -86,18 +85,16 @@ suite.define(() => {
           const detailBox = detail.getBoundingClientRect();
           const menuBox = element.closest(".picker-select__menu")!.getBoundingClientRect();
           return {
-            centerOffset: Math.abs(
-              (labelBox.top + labelBox.bottom - detailBox.top - detailBox.bottom) / 2,
-            ),
-            gap: detailBox.left - labelBox.right,
+            verticalGap: detailBox.top - labelBox.bottom,
+            leftOffset: detailBox.left - labelBox.left,
             rightOffset: copy.getBoundingClientRect().right - detailBox.right,
             detailColor: getComputedStyle(detail).color,
             mutedColor: getComputedStyle(trigger).color,
             menuFits: menuBox.left >= 0 && menuBox.right <= innerWidth,
           };
         });
-        expect(metadata.centerOffset).toBeLessThan(1);
-        expect(metadata.gap).toBeGreaterThan(0);
+        expect(metadata.verticalGap).toBeGreaterThanOrEqual(0);
+        expect(Math.abs(metadata.leftOffset)).toBeLessThan(1);
         expect(Math.abs(metadata.rightOffset)).toBeLessThan(1);
         expect(metadata.detailColor).toBe(metadata.mutedColor);
         expect(metadata.menuFits).toBe(true);

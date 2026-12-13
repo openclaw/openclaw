@@ -40,7 +40,6 @@ async function withManagerTestDir(prefix: string, run: (dir: string) => Promise<
     try {
       await run(dir);
     } finally {
-      // Worker leases must settle before the fixture removes their database files.
       await closeOpenClawAgentDatabasesAsync();
       await closeOpenClawStateDatabaseAsync();
     }

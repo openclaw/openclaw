@@ -34,8 +34,6 @@ function createActionRegistry(
   return registry;
 }
 
-// Gateway requests stay pinned to the registry they were admitted with, while the
-// attached method registry follows reload publication.
 function dispatchSessionAction(
   respond: RespondFn,
   admitted: PluginRegistry,

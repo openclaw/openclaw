@@ -17,7 +17,6 @@ function FailureNotice(props: ChatNoticeProps) {
       : undefined;
   };
   const actions = createMemo(() => {
-    // Bind the displayed failure: an open confirmation must not retarget a newer run.
     const initialRunId = failure().runId;
     const initialSummary = failure().summary;
     const recovery = props.recovery;
@@ -45,12 +44,15 @@ function FailureNotice(props: ChatNoticeProps) {
       <ChatRunFailureNotice
         feedback={feedback()}
         summary={failure().summary}
+        summaryAsTitle={failure().summaryAsTitle}
         cause={failure().cause}
         presentation={props.modelCatalog?.find(
           (model) => model.provider === failure().cause?.provider,
         )}
         repeatCount={props.item.repeatCount}
         onRetry={actions()?.onRetry}
+        runId={failure().runId}
+        retryTimer={props.recovery?.retryTimer}
         onStartNewSession={actions()?.onStartNewSession}
       />
     </div>

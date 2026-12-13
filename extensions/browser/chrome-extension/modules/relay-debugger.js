@@ -1,4 +1,3 @@
-/** Physical debugger attachments and cleanup debt belong to exact native acquisitions. */
 export function createRelayDebugger({ policy, requireAutomationAllowed }) {
   function throwCleanupErrors(errors) {
     if (errors.length) {
@@ -38,8 +37,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
       return record.cleaning;
     }
     const cleaning = Promise.resolve().then(async () => {
-      // Access closes immediately; dispatched acquisition/detach still drains
-      // before a successor can use this tab. No evaluation/body read is awaited.
       await Promise.allSettled([record.pending]);
       await record.previousCleanup;
       if (record.native && !record.closed) {
@@ -47,8 +44,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         try {
           await chrome.debugger.detach(target);
         } catch (error) {
-          // GetForId + FindClientHost prove absence of this exact host/client.
-          // NoTab fails before either lookup and never settles native debt.
           if (
             !record.closed &&
             !(
@@ -81,7 +76,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
 
   function nativeDetached(tabId) {
     let record = attachments.get(tabId);
-    // A new acquisition may be waiting on an older native client's cleanup.
     while (record?.previous && !record.previous.closed) {
       record = record.previous;
     }
@@ -169,8 +163,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         await policy.requireTab(tabId, epoch);
         assertAcquisition();
         await chrome.debugger.attach({ tabId }, "1.3");
-        // Mint only on native success. Identity discovery is cleanup authority
-        // even when access/socket closure overtakes the native callback.
         record.native = {};
         if (!record.closed) {
           const result = await chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo", {});

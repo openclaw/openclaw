@@ -38,6 +38,7 @@ type ImageGenerationModeCapabilities = {
   supportsSize?: boolean;
   supportsAspectRatio?: boolean;
   supportsResolution?: boolean;
+  supportsGeometryByModel?: Readonly<Record<string, boolean>>;
 };
 
 export type ImageGenerationNormalization = {

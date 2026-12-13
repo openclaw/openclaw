@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildLlamaCppModel,
@@ -112,7 +113,7 @@ describe("llama.cpp authored model setup", () => {
     ctx.config.memory = { search: { provider: "local" } };
     const before = structuredClone(ctx.config);
 
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
 
     expect(ctx.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ message: expect.stringContaining("Download Selected GGUF") }),
@@ -130,7 +131,7 @@ describe("llama.cpp authored model setup", () => {
   ])("explains why the authored source %s cannot be used", async (source, reason) => {
     const ctx = authoredChatContext(source);
 
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
 
     expect(ctx.prompter.note).toHaveBeenCalledWith(
       expect.stringContaining(reason),

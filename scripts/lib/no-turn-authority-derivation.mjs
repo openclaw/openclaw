@@ -4,25 +4,16 @@ import {
   pathMatchesTypeAssertionRoot,
 } from "./type-assertion-guard-scope.mjs";
 
-// What a turn may do comes from one place: the grant `decideTurnGrant` puts on the admitted
-// operator authority. Entry kinds gather facts; they never decide. Every list below is shrink
-// only, and test/scripts/oxlint-boundary-guards.test.ts pins its ceiling and its staleness.
-
-// Turn-kind flags and second owner deciders. Reading one outside its list fails.
 const TURN_FLAGS = new Set([
   "reconnectResumeRequested",
   "isLinkedOwnerDevice",
   "isAuthenticatedOwner",
-  "recordedOperatorAuthority",
-  "senderIsOwnerByScope",
-  "isHumanTurn",
-  "canPrepareSkillAuthoring",
   "prepareCommandOwnerAuthority",
   "isConfiguredCommandOwner",
 ]);
 export const TURN_FLAG_FILES = new Set([
   "src/agents/tools/gateway-tool.ts",
-  "src/auto-reply/command-auth.ts",
+  "src/auto-reply/command-owner-facts.ts",
   "src/auto-reply/reply/reply-source-admission.ts",
   "src/auto-reply/reply/session-event-target.ts",
   "src/auto-reply/reply/session.ts",
@@ -35,45 +26,27 @@ export const TURN_FLAG_FILES = new Set([
   "src/gateway/server-methods/chat-user-turn-recorder.ts",
   "src/gateway/server-methods/restart.ts",
   "src/gateway/server-methods/update-run.ts",
-  "src/gateway/server-methods/update.ts",
   "src/gateway/update-run-notice-target.ts",
   "src/infra/outbound/delivery-queue-recovery-params.ts",
   "src/infra/update-requester-authority.ts",
 ]);
 
-// Owner status has one producer: `grant.owner`. A value that only passes the same name along,
-// or is `false`/`undefined`, is not a producer. Every entry below still sets the bit itself.
 const OWNER_FIELDS = new Set(["senderIsOwner", "requesterOwner"]);
 export const OWNER_PRODUCER_FILES = new Set([
-  // Principals admission does not see yet: they match their own credential or owner config.
-  "extensions/discord/src/monitor/native-command-auth.ts", // native slash command, no turn yet
-  "extensions/discord/src/voice/speaker-context.ts", // realtime voice speaker, `ownerAllowFrom`
-  // FaceTime callers match the plugin's own `ownerHandles`; moving them into
-  // `commands.ownerAllowFrom` is a config migration that waits on an owner decision.
-  "extensions/facetime/src/call-events.ts",
-  "extensions/facetime/src/talk-consult-controller.ts", // same caller claim
-  // Channel command owner: the `commands.ownerAllowFrom` config match. Asserted-identity owners
-  // and pre-turn senders have no grant yet, so this fact still sets the bit.
-  "src/auto-reply/command-auth.ts",
+  "extensions/discord/src/monitor/native-command-auth.ts",
+  "extensions/discord/src/voice/speaker-context.ts",
   "src/auto-reply/reply/reply-source-admission.ts",
   "src/gateway/agent-turn/agent-run-user-turn.ts",
-  "src/gateway/talk/client-tool-authority.ts", // Talk caller: admin scope + `ownerAllowFrom` match
-  // Scheduled and requester-owner continuations (cron creator authority).
-  "src/agents/openclaw-plugin-tools.ts",
+  "src/channels/plugins/message-action-dispatch.ts",
+  "packages/gateway-protocol/src/schema/agent.ts",
   "src/agents/openclaw-tools.ts",
   "src/agents/scheduled-message-invocation.ts",
-  "src/channels/plugins/message-action-dispatch.ts", // scheduled write: the job's operator
-  "src/cron/execution-context-registry.ts",
-  "src/plugins/tool-factory-context.ts",
-  // Recorded data read back, never decided: protocol field, transcript and lineage receipts.
-  "packages/gateway-protocol/src/schema/agent.ts",
   "src/auto-reply/reply/memory-flush-prepare.ts",
+  "src/cron/execution-context-registry.ts",
   "src/gateway/session-transcript-message.ts",
   "src/plugins/memory-audience.ts",
 ]);
 
-// Capability modules read the grant, never how the turn started. Deny list, because transcript
-// and delivery code read provenance legitimately.
 const CAPABILITY_MODULES = new Set([
   "src/gateway/skill-library-authoring.ts",
   "src/gateway/server-methods/chat-send-question-replacement.ts",
@@ -113,11 +86,6 @@ const propertyName = (node) =>
 const memberName = (node) =>
   node?.type === "MemberExpression" && !node.computed ? propertyName(node.property) : undefined;
 
-/**
- * Passing the same name along, `….grant.owner`, `false` and `undefined` produce nothing. Neither
- * do forms that can only narrow one: `x === true`, a choice between pass-throughs, `x && y` with
- * one side passed along, and a getter that returns a pass-through.
- */
 function passesOwnerAlong(value, field) {
   if (!value) {
     return true;
@@ -184,7 +152,6 @@ export default {
     }
     const reported = new Set();
     const report = (node, message) => {
-      // Shorthand import, export and destructuring specifiers share one span.
       if (!reported.has(node.start)) {
         reported.add(node.start);
         context.report({ node, message });
@@ -219,7 +186,6 @@ export default {
         ) {
           return;
         }
-        // A getter is read as its value: one `return` of a pass-through passes along.
         const [statement, ...rest] = node.kind === "get" ? node.value.body.body : [];
         const value =
           node.kind !== "get"
@@ -248,8 +214,6 @@ export default {
           reportOwner(node, field);
         }
       },
-      // Destructuring and parameter defaults: `{ senderIsOwner = true } = input`, with either
-      // the source property or the destination binding named as an owner field.
       AssignmentPattern(node) {
         const field = [
           node.left.type === "Identifier" ? node.left.name : undefined,

@@ -178,6 +178,10 @@ suite.define(() => {
         await page.mouse.up();
 
         expect(await page.locator("html").getAttribute("data-camera-activation")).toBe("true");
+        const dialog = page.getByRole("dialog", { name: "Take photo", exact: true });
+        await expect.poll(() => cameraButton(page, "Capture").isEnabled()).toBe(true);
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await dialog.waitFor({ state: "hidden" });
       },
     );
   });
@@ -349,13 +353,11 @@ suite.define(() => {
       const trigger = page.getByRole("button", { name: "Add attachment", exact: true });
       const panel = page.locator(".agent-chat__capability-menu-panel");
       await trigger.click();
-      // Opening can finish before the lazy menu content has loaded and been measured.
       await page.getByRole("menuitem", { name: "Skills", exact: true }).waitFor();
       await expect.poll(() => panel.evaluate((surface) => surface.style.height)).not.toBe("");
       await expect.poll(() => panel.getAttribute("data-phase")).toBe("open");
       await page.keyboard.press("Escape");
       await expect.poll(() => panel.getAttribute("data-phase")).toBe("hidden");
-      // Sample every visible entry frame of the second open.
       const heights = page.evaluate(
         () =>
           new Promise<string[]>((resolve) => {
