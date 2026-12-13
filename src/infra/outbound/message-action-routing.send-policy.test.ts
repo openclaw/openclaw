@@ -670,6 +670,54 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
+  // Teams posts a bare send at the channel's top level when the route's reply style says so, and
+  // its thread resolver then reports no thread for it.
+  it.each([
+    { replyStyle: "thread" as const, threadId: undefined, denied: false },
+    { replyStyle: "top-level" as const, threadId: undefined, denied: true },
+    { replyStyle: "top-level" as const, threadId: "1700000000001", denied: false },
+  ])(
+    "judges a confined Teams thread turn's send under the $replyStyle style with thread $threadId",
+    async ({ replyStyle, threadId, denied }) => {
+      const { msteamsPlugin } = await loadBundledPluginFacade<{ msteamsPlugin: ChannelPlugin }>({
+        pluginId: "msteams",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "msteams", plugin: msteamsPlugin, source: "test" }]),
+      );
+      const cfg: OpenClawConfig = {
+        channels: { msteams: { enabled: true, replyStyle } },
+        tools: { message: { crossContext: { confineChatTypes: ["channel"] } } },
+      };
+      const target = "conversation:19:abc@thread.tacv2";
+      const send = runMessageAction({
+        cfg,
+        action: "send",
+        params: {
+          channel: "msteams",
+          target,
+          message: "probe",
+          ...(threadId ? { threadId } : {}),
+        },
+        toolContext: {
+          ...msteamsPlugin.threading?.buildToolContext?.({
+            cfg,
+            context: { To: target, ChatType: "channel", MessageThreadId: "1700000000001" },
+          }),
+          currentChannelProvider: "msteams",
+          currentMessageId: "1700000000002",
+        },
+        dryRun: true,
+      });
+      if (denied) {
+        await expect(send).rejects.toMatchObject({ reasonCode: "message_cross_context_denied" });
+        return;
+      }
+      await expect(send).resolves.toMatchObject({ kind: "send", channel: "msteams" });
+    },
+  );
+
   // Telegram edits and deletes by chat and message id, whatever topic holds the message. A binding
   // can name its topic with a separate thread id or only in its target.
   it.each([

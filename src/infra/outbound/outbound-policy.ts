@@ -207,11 +207,13 @@ function resolveDeniedThreadPlacement(
       ? explicitThread
       : (replyTo ?? resolveDeliveryThreadId(params, to));
   if (thread === undefined) {
-    // Those are all of a message-addressed send's thread selectors, so it reaches the top level.
-    // Elsewhere a bare send is left to the channel's own threading, but an explicit opt-out from
-    // the inherited thread asks for the top level (Matrix's room timeline).
+    // Those are all of a message-addressed send's thread selectors, and a channel that names the
+    // thread a bare send inherits reports none only for a send it posts at the top level (a Teams
+    // route with the top-level reply style). Elsewhere the channel may thread a bare send itself
+    // (Feishu topics), but an explicit opt-out from the inherited thread asks for the top level.
+    const placesBareSends = messageAddressed || threading?.resolveAutoThreadId !== undefined;
     const optsOut = params.args.topLevel === true || params.args.threadId === null;
-    return messageAddressed || optsOut ? "at the top level" : undefined;
+    return placesBareSends || optsOut ? "at the top level" : undefined;
   }
   // Only the root names the thread: Slack takes a reply's ts as thread_ts too, and that post can
   // land outside the thread.
