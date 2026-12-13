@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
+import { stripContinuationSignal } from "../../auto-reply/continuation/signal.js";
 import {
   projectSessionRowTranscriptFields,
   sessionRowPreviewMessage,
@@ -17,8 +18,11 @@ import {
   withoutSqliteDatabaseWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import { defaultRuntime } from "../../runtime.js";
 import { readSessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
+import { isDeliveryMirrorAssistantMessage } from "../../sessions/transcript-visible-record.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preserveSessionEntryCacheAcrossWrite } from "./session-accessor.sqlite-entry-cache.js";
@@ -89,6 +93,68 @@ export {
   updateSqliteTranscriptEventJsonInTransaction,
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 
+function assistantMessageHasDelegateBracket(message: Record<string, unknown>): boolean {
+  if (
+    typeof message.text === "string" &&
+    stripContinuationSignal(message.text).signal?.kind === "delegate"
+  ) {
+    return true;
+  }
+  if (typeof message.content === "string") {
+    return stripContinuationSignal(message.content).signal?.kind === "delegate";
+  }
+  if (!Array.isArray(message.content)) {
+    return false;
+  }
+  return message.content.some(
+    (block) =>
+      isRecord(block) &&
+      block.type === "text" &&
+      typeof block.text === "string" &&
+      stripContinuationSignal(block.text).signal?.kind === "delegate",
+  );
+}
+
+function isSubagentRunCleanupCompletedInStateDb(runId: string): boolean {
+  try {
+    const stateDb = openOpenClawStateDatabase().db;
+    const row = stateDb
+      .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+      .get(runId) as { payload_json?: unknown } | undefined;
+    if (!row || typeof row.payload_json !== "string") {
+      return false;
+    }
+    const parsed = JSON.parse(row.payload_json) as { cleanupCompletedAt?: unknown };
+    return typeof parsed.cleanupCompletedAt === "number";
+  } catch {
+    return false;
+  }
+}
+
+function assertLateSubagentBracketAppendAllowed(event: TranscriptEvent): void {
+  if (!isRecord(event) || event.type !== "message" || !isRecord(event.message)) {
+    return;
+  }
+  const message = event.message;
+  if (message.role !== "assistant" || isDeliveryMirrorAssistantMessage(message)) {
+    return;
+  }
+  const openclawMeta = message["__openclaw"];
+  const rawRunId = isRecord(openclawMeta) ? openclawMeta.runId : undefined;
+  const runId = typeof rawRunId === "string" && rawRunId.trim() ? rawRunId.trim() : undefined;
+  if (!runId || !assistantMessageHasDelegateBracket(message)) {
+    return;
+  }
+  if (isSubagentRunCleanupCompletedInStateDb(runId)) {
+    defaultRuntime.log(
+      `[warn] Refusing late continuation delegate bracket append to completed subagent run ${runId}`,
+    );
+    throw new Error(
+      `Cannot append continuation delegate bracket to completed subagent run ${runId}`,
+    );
+  }
+}
+
 /** Returns the exact committed JSON, or false when an existing identity owns the event. */
 export function appendTranscriptEventInTransaction(
   database: OpenClawAgentDatabase,
@@ -109,6 +175,7 @@ export function appendTranscriptEventInTransaction(
     database.db,
     [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
     () => {
+      assertLateSubagentBracketAppendAllowed(persistedEvent);
       const db = getSessionKysely(database.db);
       const actor = readSessionActorTransactionState(database, scope);
       const initial =

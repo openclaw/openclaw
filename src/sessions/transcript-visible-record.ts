@@ -45,13 +45,29 @@ export function isVisibleAssistantResultEventForRun(event: unknown, runId: strin
   return Boolean(text?.trim()) && !isSilentAssistantTranscriptMessage(event.message);
 }
 
+export function isDeliveryMirrorAssistantMessage(message: unknown): boolean {
+  if (!isRecord(message)) {
+    return false;
+  }
+  return (
+    message.display === true ||
+    message.model === "delivery-mirror" ||
+    isRecord(message.openclawDeliveryMirror) ||
+    Boolean(readTerminalSourceReplyDeliveryMirror(message))
+  );
+}
+
 /** Matches newest-first without resurrecting unsent output after an explicit silent final. */
 export function createVisibleAssistantResultEventMatcher(
   runId: string,
+  options?: { excludeMirrors?: boolean },
 ): (event: unknown) => boolean {
   let silentFinalSeen = false;
   return (event) => {
     if (!isAssistantResultEventForRun(event, runId) || !isRecord(event)) {
+      return false;
+    }
+    if (options?.excludeMirrors && isDeliveryMirrorAssistantMessage(event.message)) {
       return false;
     }
     if (

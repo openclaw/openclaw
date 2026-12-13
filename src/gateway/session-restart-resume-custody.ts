@@ -227,22 +227,20 @@ export function selectPendingRequesterCompletionRuns(
   );
 }
 
-export async function selectPendingRequesterCompletionRunsWithLateBrackets(
+export async function scanCompletedRunsForPersistedLateBrackets(
   sessionKey: string,
   agentId: string,
-  continuationEnabled = false,
 ): Promise<SubagentRunRecord[]> {
-  const base = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);
-  const selectedIds = new Set(base.map((child) => child.runId));
   const reopened: SubagentRunRecord[] = [];
-  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+  const snapshot = [...getSubagentRunsForRequesterSession(sessionKey)];
+  for (const child of snapshot) {
     if (
-      selectedIds.has(child.runId) ||
       child.requesterAgentId !== agentId ||
       !subagentRuns.isCompletionAuthorityRetired(child) ||
       typeof child.execution.endedAt !== "number" ||
       child.cleanupCompletedAt === undefined ||
-      child.execution.outcome?.status !== "ok"
+      child.execution.outcome?.status !== "ok" ||
+      child.continuationBracketResolvedAt !== undefined
     ) {
       continue;
     }
@@ -253,15 +251,20 @@ export async function selectPendingRequesterCompletionRunsWithLateBrackets(
     if (existingRecords.some((record) => record.recordId === bracketRecordId)) {
       continue;
     }
+    let shouldReopen: boolean;
     try {
       const raw = await readSubagentRunAnnounceResult(child, () => child);
-      const hasUnelectedBracket = (raw.continuationParts ?? []).some(
-        (part) => stripContinuationSignal(part).signal?.kind === "delegate",
-      );
-      if (!hasUnelectedBracket) {
-        continue;
+      if (raw.authoritativeSourceUnavailable) {
+        shouldReopen = true;
+      } else {
+        shouldReopen = (raw.continuationParts ?? []).some(
+          (part) => stripContinuationSignal(part).signal?.kind === "delegate",
+        );
       }
     } catch {
+      shouldReopen = true;
+    }
+    if (!shouldReopen) {
       continue;
     }
     const updated = await mutateSubagentRuns([child.runId], (rows) => {
@@ -284,11 +287,10 @@ export async function selectPendingRequesterCompletionRunsWithLateBrackets(
     });
     if (updated) {
       subagentRuns.set(updated.runId, updated);
-      selectedIds.add(updated.runId);
       reopened.push(updated);
     }
   }
-  return [...base, ...reopened];
+  return reopened;
 }
 
 /** Recover the obligation under a fresh exact requester admission, never its stored bearer. */
@@ -308,11 +310,7 @@ async function recoverRequesterCompletionCustody(params: {
   }
   const continuationEnabled =
     getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true;
-  const pending = await selectPendingRequesterCompletionRunsWithLateBrackets(
-    sessionKey,
-    agentId,
-    continuationEnabled,
-  );
+  const pending = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);
   if (!pending.length) {
     return { recovered: [], settledWithoutNotice: 0 };
   }

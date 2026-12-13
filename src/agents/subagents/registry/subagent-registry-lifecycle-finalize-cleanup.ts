@@ -90,9 +90,15 @@ export function needsContinuationElectionCheck(
   return entry.cleanupCompletedAt === undefined;
 }
 
-function clearUnresolvedContinuationElection(draft: SubagentRunRecord): void {
+function clearUnresolvedContinuationElection(
+  draft: SubagentRunRecord,
+  durableBracketDecision = false,
+): void {
   if (draft.continuationElectionPending) {
     draft.continuationElectionPending = undefined;
+  }
+  if (durableBracketDecision && draft.continuationBracketResolvedAt === undefined) {
+    draft.continuationBracketResolvedAt = Date.now();
   }
 }
 
@@ -107,6 +113,7 @@ export const finalizeSubagentCleanup = async (
     skipAnnounce?: boolean;
     skipRequesterDelivery?: boolean;
     continuationElectionResolved?: boolean;
+    durableBracketDecision?: boolean;
   },
 ) => {
   const params = context.options;
@@ -170,6 +177,10 @@ export const finalizeSubagentCleanup = async (
       finalizeDelivery,
     });
   const electionCleared = options?.continuationElectionResolved === true;
+  const durableBracketDecision = options?.durableBracketDecision === true;
+  const recordBracketResolution = (draft: SubagentRunRecord) => {
+    clearUnresolvedContinuationElection(draft, durableBracketDecision);
+  };
   const effectiveOutcome: SubagentAnnounceFlowOutcome =
     hasUnresolvedContinuationElection(entry) && !electionCleared
       ? "election_unresolved"
@@ -188,7 +199,7 @@ export const finalizeSubagentCleanup = async (
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       clearSubagentPendingDelivery(draft);
       if (electionCleared) {
-        clearUnresolvedContinuationElection(draft);
+        recordBracketResolution(draft);
       }
       if (skipRequesterDelivery) {
         const delivery = ensureDeliveryState(draft);
@@ -207,7 +218,7 @@ export const finalizeSubagentCleanup = async (
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
       if (electionCleared) {
-        clearUnresolvedContinuationElection(draft);
+        recordBracketResolution(draft);
       }
       const shouldCreditDelivery =
         resolveAnnounceCleanupOutcome(action, {
@@ -264,7 +275,7 @@ export const finalizeSubagentCleanup = async (
     await commit(
       (draft) => {
         if (electionCleared) {
-          clearUnresolvedContinuationElection(draft);
+          recordBracketResolution(draft);
         }
         draft.cleanupHandled = false;
       },
@@ -313,9 +324,9 @@ export const finalizeSubagentCleanup = async (
     activeDescendants: activeDescendantRuns,
   });
   if (remainingAction === "history") {
-    if (electionCleared && hasUnresolvedContinuationElection(entry)) {
+    if (electionCleared && (hasUnresolvedContinuationElection(entry) || durableBracketDecision)) {
       await commit((draft) => {
-        clearUnresolvedContinuationElection(draft);
+        recordBracketResolution(draft);
       });
     }
     // A result that missed its turn settles into requester history; nothing retries it.
@@ -332,7 +343,7 @@ export const finalizeSubagentCleanup = async (
   await commit(
     (draft) => {
       if (electionCleared) {
-        clearUnresolvedContinuationElection(draft);
+        recordBracketResolution(draft);
       }
       ensureDeliveryState(draft).lastAttemptAt = Date.now();
       draft.wakeOnDescendantSettle = true;

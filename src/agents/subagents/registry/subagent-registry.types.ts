@@ -236,6 +236,11 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
    * `undefined` = unknown (treated conservatively, never `"bracket-free"`).
    */
   continuationBracketPresence?: "present" | "absent";
+  /**
+   * Durable tombstone stamped when this run's bracket election reached a durable custody
+   * decision (elected/quarantined/staged/admitted), surviving the 7-day continuation_records prune.
+   */
+  continuationBracketResolvedAt?: number;
   suppressAnnounceReason?: "steer-restart" | "killed";
   /** Accepted child awaiting exact termination before failed spawn ownership can retire. */
   acceptedSpawnRollback?: SubagentAcceptedSpawnRollback;
