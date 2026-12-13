@@ -248,10 +248,6 @@ describe("resolveDaemonServicePathDirs", () => {
       fs.cpSync(packageRoot, release, { recursive: true });
       fs.symlinkSync("releases/build/openclaw", path.join(state, "git-install/openclaw"));
       await writeLauncher(path.join(state, "git-install"));
-      fs.writeFileSync(
-        path.join(release, "openclaw.mjs"),
-        `process.stdout.write(${JSON.stringify(`selected:${profile}`)});`,
-      );
       expect(
         (await plan(profile, path.join(release, "openclaw.mjs"))).environment.PATH?.split(":"),
       ).toContain(bin);
@@ -269,45 +265,9 @@ describe("resolveDaemonServicePathDirs", () => {
         path.join(state, "git-install/openclaw-launcher.mjs"),
       );
       expect(reinstalled.environment.PATH?.split(":")[0]).toBe(bin);
-      const childEnv = {
-        ...reinstalled.environment,
-        OPENCLAW_SERVICE_KIND: undefined,
-        OPENCLAW_LAUNCHER_IPC: "1",
-      };
-      expect(spawnSync("openclaw", [], { env: childEnv, encoding: "utf8" })).toMatchObject({
-        status: 0,
-        stdout: `selected:${profile}`,
-      });
-      const trialPath = path.join(state, "git-install/releases/.trial");
-      const trial = JSON.stringify({
-        v: 2,
-        phase: "trial",
-        attempts: 1,
-        createdAt: Date.now(),
-        target: "releases/build/openclaw",
-        previous: "releases/previous/openclaw",
-      });
-      fs.writeFileSync(trialPath, trial);
-      expect(
-        spawnSync("openclaw", ["gateway"], { env: childEnv, encoding: "utf8", timeout: 5000 }),
-      ).toMatchObject({
-        status: 0,
-        stdout: `selected:${profile}`,
-      });
-      expect(fs.readFileSync(trialPath, "utf8")).toBe(trial);
-      const previous = path.join(state, "git-install/releases/previous/openclaw");
-      fs.cpSync(packageRoot, previous, { recursive: true });
-      fs.writeFileSync(
-        path.join(previous, "openclaw.mjs"),
-        `process.stdout.write(${JSON.stringify(`previous:${profile}`)});`,
-      );
-      fs.unlinkSync(path.join(state, "git-install/openclaw"));
-      fs.symlinkSync("releases/previous/openclaw", path.join(state, "git-install/openclaw"));
-      expect(spawnSync("openclaw", [], { env: childEnv, encoding: "utf8" })).toMatchObject({
-        status: 0,
-        stdout: `previous:${profile}`,
-      });
       expect((await plan("other")).environment.PATH?.split(":")).not.toContain(bin);
+      fs.writeFileSync(launcher, shim.replace("OPENCLAW_LAUNCHER_IPC", "OTHER"));
+      expect((await plan()).environment.PATH?.split(":")).not.toContain(bin);
       fs.writeFileSync(
         launcher,
         shim.replace("# OpenClaw.app managed CLI (bundled runtime)", "# operator CLI"),

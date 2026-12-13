@@ -281,7 +281,7 @@ struct BundledRuntimeTests {
         let selectedEntry = resident.deletingLastPathComponent().appendingPathComponent("openclaw/openclaw.mjs")
         try FileManager.default.createDirectory(
             at: selectedEntry.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "printf '%s\\n' selected \"$OPENCLAW_SQLITE_LIBRARY\" \"$@\"\n".write(
+        try "printf '%s\\n' \"$OPENCLAW_SQLITE_LIBRARY\" \"$OPENCLAW_RELEASE_LAUNCHER_FORWARDED\" \"$@\"\n".write(
             to: selectedEntry, atomically: true, encoding: .utf8)
         let selected = await ShellExecutor.runDetailed(
             command: [cli.path, "argument with spaces"],
@@ -294,7 +294,7 @@ struct BundledRuntimeTests {
             ],
             timeout: 5)
         #expect(selected.success)
-        #expect(selected.stdout == "selected\nsaved-library\nargument with spaces\n")
+        #expect(selected.stdout == "saved-library\n1\nargument with spaces\n")
         let terminal = await ShellExecutor.runDetailed(command: [cli.path], cwd: nil, env: [:], timeout: 5)
         #expect(terminal.success)
         #expect(terminal.stdout == result.stdout)

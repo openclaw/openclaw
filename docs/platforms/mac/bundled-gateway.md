@@ -156,13 +156,14 @@ Enabling an existing service from the app preserves its saved runtime pin.
 If the pin is invalid, enabling fails with the CLI error; reinstall explicitly with
 `--runtime` or `--runtime-path` to replace the saved pin.
 Disabling it uninstalls the LaunchAgent, which removes the pin.
-When the app owns its profile's CLI launcher, service installation and app updates
-include that launcher directory on `PATH`, so plugins can run `openclaw`. To refresh
-an older default-profile service, run `~/.openclaw/bin/openclaw --profile default gateway install --force`.
+When the app owns its profile's CLI launcher, new services put that launcher first
+on `PATH` so plugins can run `openclaw`. Restarting or refreshing the saved service
+keeps the launcher's existing position. If the launcher is missing from `PATH`,
+the app adds it unless a custom directory already supplies `openclaw`.
+
+To refresh an older default-profile service, run `~/.openclaw/bin/openclaw --profile default gateway install --force`.
 For a named profile, use its own launcher and matching profile, for example
 `~/.openclaw-work/bin/openclaw --profile work gateway install --force`.
-New services prefer the app's launcher. Refreshes preserve an existing PATH order
-when that directory was already present.
 
 In service mode:
 

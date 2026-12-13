@@ -1,11 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
-import { isExecutableFile } from "../infra/executable-path.js";
+import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
-import { shellEscapeBackslash } from "../shared/shell-quote.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { resolveGatewayStateDir } from "./paths.js";
@@ -28,16 +27,14 @@ export async function resolveMacosAppCliBinDir(params: {
     const runtime = fs.realpathSync.native(path.join(state, "runtime"));
     const root = fs.realpathSync.native(params.root);
     const seed = path.relative(runtime, root).split(path.sep);
-    const selectedSlot = readPackageReleaseSlotSync(
-      servingGitReleaseSlot(path.join(state, "git-install")),
-    );
+    const slot = servingGitReleaseSlot(path.join(state, "git-install"));
     if (
       !(
         seed.length === 4 &&
         !seed[0]?.startsWith(".") &&
         seed.slice(1).join("/") === "lib/node_modules/openclaw"
       ) &&
-      selectedSlot?.releaseRoot !== root
+      readPackageReleaseSlotSync(slot)?.releaseRoot !== root
     ) {
       return undefined;
     }
@@ -57,30 +54,16 @@ export async function resolveMacosAppCliBinDir(params: {
     const releaseLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
     if (fs.existsSync(releaseLauncher)) {
       const { isManagedReleaseLauncher } = await import("../update/launcher.js");
-      const selectedRoot = fs.realpathSync.native(
-        servingGitReleaseSlot(path.join(state, "git-install")),
-      );
+      const selectedRoot = fs.realpathSync.native(slot);
       const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
       const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
-      const branch = [
-        `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_LAUNCHER_IPC:-}" = 1 ] && [ -x ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ] && [ -f ${shellEscapeBackslash(releaseLauncher)} ]; then`,
-        '  if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then',
-        `    export OPENCLAW_SQLITE_LIBRARY=${shellEscapeBackslash(path.join(current, "lib/libsqlite3.dylib"))}`,
-        "  fi",
-        `  for entry in ${shellEscapeBackslash(selected)} ${shellEscapeBackslash(legacy)}; do`,
-        '    if [ -f "$entry" ]; then',
-        `      OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} "$entry" "$@"`,
-        "    fi",
-        "  done",
-        "fi",
-      ].join("\n");
       if (
         !(await isManagedReleaseLauncher(releaseLauncher, params.env)) ||
         (await readInstallOwner(selectedRoot))?.owner !== "macos-app" ||
         fs.realpathSync.native(fs.existsSync(selected) ? selected : legacy) !==
           fs.realpathSync.native(path.join(selectedRoot, "openclaw.mjs")) ||
         !isExecutableFile(path.join(state, "runtime/service/bun")) ||
-        !text.includes(`\n${branch}\n`)
+        !/\$\{?OPENCLAW_LAUNCHER_IPC\b/u.test(text)
       ) {
         return undefined;
       }
@@ -111,8 +94,15 @@ export async function resolveMacosAppServicePath(
   if (!bin || params.servicePath?.split(":").includes(bin)) {
     return params.servicePath;
   }
-  const servicePath = params.servicePath?.trim()
-    ? params.servicePath
-    : getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env }).join(":");
-  return [bin, servicePath].filter(Boolean).join(":");
+  const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env });
+  if (!params.servicePath?.trim()) {
+    return [bin, ...defaults].join(":");
+  }
+  const existing = resolveExecutableFromPathEnv("openclaw", params.servicePath, params.env, {
+    useCache: false,
+  });
+  if (existing && !defaults.includes(path.dirname(existing))) {
+    return params.servicePath;
+  }
+  return `${bin}:${params.servicePath}`;
 }
