@@ -217,6 +217,8 @@ export function writeSessionCostUsageRollupsInDatabase(
     removedDates?: string[];
     replacePartitions?: boolean;
     usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
+    /** See `SessionUsageRowsWrite.recount`. */
+    recount?: true;
   }[],
 ): boolean {
   return withSqliteDatabaseWriteScope(db, [ROLLUP_SCOPE], () => {
@@ -240,6 +242,7 @@ export function writeSessionCostUsageRollupsInDatabase(
                 removedDates: row.removedDates,
                 replace: row.replacePartitions === true,
                 untimestamped: row.usage.untimestamped,
+                ...(row.recount ? { recount: row.recount } : {}),
               },
             ]
           : [],

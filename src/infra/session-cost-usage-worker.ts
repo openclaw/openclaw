@@ -7,6 +7,7 @@ import {
 } from "../config/sessions/archive-compression.js";
 import {
   formatSqliteSessionFileMarker,
+  parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -27,6 +28,10 @@ import {
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
 import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
+import {
+  isInheritedHistoryHeader,
+  readForkRecountCompleteInDatabase,
+} from "./session-cost-usage-fork-recount.js";
 import {
   readUsageLatencyInDatabase,
   type UsageLatencyResult,
@@ -456,6 +461,31 @@ export async function executeUsageCostWorker(
       }
     }
   }
+  const forkRecount = operation.sessionFiles ? undefined : await listForksToRecount();
+  async function listForksToRecount(): Promise<Set<string> | undefined> {
+    const complete = await readCacheOrEmpty<boolean | undefined>(
+      readForkRecountCompleteInDatabase,
+      () => undefined,
+    );
+    if (complete !== false) {
+      return undefined;
+    }
+    const forks = new Set<string>();
+    for (const [key, source] of sourcesByPath) {
+      const marker = source.kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
+      if (!marker) {
+        continue;
+      }
+      let header: unknown;
+      await readRows(marker, -1, 0, (_seq, event) => {
+        header = event;
+      });
+      if (isInheritedHistoryHeader(header)) {
+        forks.add(key);
+      }
+    }
+    return forks;
+  }
   const lagging = new Set(
     [...sourcesByPath].flatMap(([key, source]) =>
       behind.rebuild.has(key) ||
@@ -467,11 +497,19 @@ export async function executeUsageCostWorker(
   const selectedSources = [...sourcesByPath]
     .filter(
       ([key, source]) =>
+        forkRecount?.has(key) ||
         quarterGaps.has(key) ||
         (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
     )
-    .toSorted(([left], [right]) => Number(lagging.has(right)) - Number(lagging.has(left)));
-  const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
+    .toSorted(
+      ([left], [right]) =>
+        Number(forkRecount?.has(right) ?? false) - Number(forkRecount?.has(left) ?? false) ||
+        Number(lagging.has(right)) - Number(lagging.has(left)),
+    );
+  // Fork recounts finish in this refresh, so a batch limit never defers one.
+  const deferredSources = maxFiles
+    ? selectedSources.splice(Math.max(maxFiles, forkRecount?.size ?? 0))
+    : [];
   const files = operation.sessionFiles
     ? requestedFiles
     : await readUsageCostTranscriptSourceStats(
@@ -528,6 +566,8 @@ export async function executeUsageCostWorker(
   }
   const ordered = [...filesByPath.values()].toSorted(
     (a, b) =>
+      Number(forkRecount?.has(b.filePath) ?? false) -
+        Number(forkRecount?.has(a.filePath) ?? false) ||
       Number(lagging.has(b.filePath)) - Number(lagging.has(a.filePath)) ||
       a.size - b.size ||
       a.filePath.localeCompare(b.filePath),
@@ -574,10 +614,12 @@ export async function executeUsageCostWorker(
     pendingBytes = 0;
     flushAt = performance.now() + 1_000;
   };
+  const recounted = new Set<string>();
   for (const file of ordered) {
     const { filePath, sourcePath } = file;
+    const recount = forkRecount?.has(filePath) === true;
     const old = minMtimeMs !== undefined && file.mtimeMs < minMtimeMs;
-    if (old && !quarterGaps.has(filePath)) {
+    if (old && !quarterGaps.has(filePath) && !recount) {
       continue;
     }
     const row = await readMetadata(filePath);
@@ -599,9 +641,10 @@ export async function executeUsageCostWorker(
     const envelope = row && decodeEnvelope(row);
     const invalid = rebuildByPath.get(filePath);
     let rebuild =
-      row &&
-      ((invalid?.valueJson === row.valueJson && invalid.updatedAt === row.updatedAt) ||
-        (row.bodyBytes !== undefined && envelope?.body.storedBytes !== row.bodyBytes));
+      recount ||
+      (row &&
+        ((invalid?.valueJson === row.valueJson && invalid.updatedAt === row.updatedAt) ||
+          (row.bodyBytes !== undefined && envelope?.body.storedBytes !== row.bodyBytes)));
     const checkpoint = envelope?.checkpoint;
     const outdated =
       rebuild ||
@@ -610,10 +653,14 @@ export async function executeUsageCostWorker(
           (operation.sessionFiles !== undefined && !envelope.includesTimedUsage) ||
           !isUsageCostRollupFresh({ checkpoint, file })));
     const backfill = !outdated && row && quarterGaps.has(filePath);
-    if ((!outdated || old) && !backfill) {
+    if ((!outdated || old) && !backfill && !recount) {
       continue;
     }
-    if (completedFiles > 0 && (completedFiles === maxFiles || performance.now() >= batchDeadline)) {
+    if (
+      !recount &&
+      completedFiles > 0 &&
+      ((maxFiles !== undefined && completedFiles >= maxFiles) || performance.now() >= batchDeadline)
+    ) {
       remaining.push(file);
       continue;
     }
@@ -758,6 +805,7 @@ export async function executeUsageCostWorker(
       partitions: changedPartitions,
       removedDates,
       replacePartitions,
+      ...(recount ? { recount } : {}),
       usage: {
         pricingFingerprint: entry.pricingFingerprint,
         facts: encodeUsageCostRollupFacts(entry, entry.scannedAt),
@@ -783,10 +831,26 @@ export async function executeUsageCostWorker(
     if (pending.length === 50 || pendingBytes >= 1024 * 1024 || performance.now() >= flushAt) {
       await flush();
     }
+    if (recount) {
+      recounted.add(filePath);
+    }
     changed = true;
     completedFiles++;
   }
   await flush();
+  // The recount completes once every fork still listed committed its recount; a failure or
+  // cancellation before this leaves it to the next refresh, which recounts every fork again.
+  if (forkRecount && [...forkRecount].every((key) => recounted.has(key) || !filesByPath.has(key))) {
+    if (
+      !(await host("write-quarters", {
+        quarters: [],
+        usage: [],
+        forkRecountCompletedAt: Date.now(),
+      }))
+    ) {
+      throw new Error("Usage fork recount completion was not committed");
+    }
+  }
   const remainingPaths = new Set(remaining.map((file) => file.filePath));
   const unscanned = new Set([...remainingPaths, ...deferredSources.map(([filePath]) => filePath)]);
   const canPruneArchive = (key: string) => !retainedArchiveKeys.has(key) && !unscanned.has(key);

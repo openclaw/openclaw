@@ -109,8 +109,11 @@ abandoned branches, so totals reflect actual spend rather than only the active
 conversation path. A session forked from another session, such as a subagent
 started with `context: "fork"`, counts only its own turns: the history it copied,
 and any later rewrite of that copied history, stays counted once in the source
-session. A session whose history was rewritten, or written by an older
-OpenClaw version, is recounted from its stored transcript. Agent databases on
+session. Earlier versions charged a fork again for its copied history; after an
+upgrade, the first full usage refresh recounts each existing fork from its
+stored transcript once. Deleted sessions keep their retained totals. A session
+whose history was rewritten, or written by an older OpenClaw version, is
+recounted from its stored transcript. Agent databases on
 PostgreSQL count the turns in the stored transcript instead, so a turn removed
 from the transcript no longer counts.
 

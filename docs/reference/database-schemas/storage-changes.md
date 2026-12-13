@@ -3101,6 +3101,21 @@ rewritten by an older build never pairs with a stale summary. No table, index or
 schema version changes; older builds ignore the scope, so rollback needs no
 migration.
 
+The `session-cost-usage-fork-recount` scope holds one row per agent database
+(key `inherited-history-v1`) recording that a one-time recount of forked
+sessions finished. Earlier builds charged a fork again for the history it
+copied from its source. Until the row exists, each full usage refresh reads
+the first event of every SQLite transcript and recounts the live sessions whose
+header lists `inheritedThrough`, replacing their month partitions and usage
+rows through the normal rollup write, including rows that transcript appends
+own. Appends committed during the recount rejoin the chain in the same write.
+The row is written only after every listed fork committed; a failed or
+cancelled refresh leaves it absent, and the next full refresh recounts again
+with the same result. Targeted refreshes neither recount nor write it. Once the
+row exists, refreshes read only that key. Deleted and archived sessions,
+JSONL transcripts and PostgreSQL agent databases keep their stored totals. No
+table, index or schema version changes; older builds ignore the scope.
+
 The Usage overview (`sessions.usage` with `projection: "overview"`) and the
 `usage.cost` summary read rollup envelopes and quarter rows only. One worker pass
 per agent folds them column by column per family and report day in the requested

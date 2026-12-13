@@ -189,6 +189,8 @@ type UsageCostPreparedRollup = {
   removedDates?: string[];
   replacePartitions?: boolean;
   usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
+  /** See `SessionUsageRowsWrite.recount`. */
+  recount?: true;
 };
 
 type UsageCostPruneRow = {
@@ -209,6 +211,7 @@ export type UsageCostWorkerHostEffects = {
     input: {
       quarters: UsageCostQuarterBackfillRow[];
       usage: SessionUsageRowsWrite[];
+      forkRecountCompletedAt?: number;
     };
     output: boolean;
   };
