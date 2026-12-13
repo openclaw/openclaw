@@ -52,7 +52,7 @@ export type WorkerWorkspaceReconciliationJournalAdapter = {
 };
 
 export const MAX_RECONCILIATION_ENTRIES = MAX_WORKSPACE_INVENTORY_ENTRIES * 2;
-export const MAX_RECONCILIATION_FILE_BYTES = 64 * 1024 * 1024;
+export { MAX_RECONCILIATION_FILE_BYTES } from "./workspace-inventory-limits.js";
 export const MAX_RECONCILIATION_TOTAL_BYTES = 768 * 1024 * 1024;
 export const MAX_RECONCILIATION_PACK_BYTES = 256 * 1024 * 1024;
 const MANIFEST_REF_PATTERN = /^sha256:([a-f0-9]{64})$/u;
