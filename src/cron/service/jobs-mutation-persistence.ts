@@ -16,6 +16,7 @@ import { findJobOrThrow, isJobEnabled } from "./jobs-scheduling.js";
 import {
   cronJobMessageActionAuthorityInputsEqual,
   cronJobMessageToolAuthorityInputsEqual,
+  resolveCronJobRunRevision,
 } from "./jobs-tool-policy.js";
 import { publishCronRunReceiptMutation } from "./run-receipts.js";
 import { emit, type CronServiceState, type CronAddOptions } from "./state.js";
@@ -89,23 +90,36 @@ export async function persistUpdatedJob(params: {
     },
     afterCommit: () => {
       const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+      const committedJob = scheduleChanged ? findJobOrThrow(state, nextJob.id) : undefined;
+      const oldSource = previousJob.operatorSource?.source;
+      const newSource = committedJob?.operatorSource?.source;
       const intervalOnly =
-        scheduleChanged &&
+        committedJob &&
+        previousJob.ownerProfileId === committedJob.ownerProfileId &&
         previousJob.trigger?.once &&
         previousJob.schedule.kind === "every" &&
         patch?.schedule?.kind === "every" &&
         patch.schedule.everyMs !== previousJob.schedule.everyMs &&
         patch.schedule.anchorMs === undefined &&
-        Object.keys(patch).length === 1 &&
-        previousJob.state.runningScheduleChangeId === undefined;
+        patch.state === undefined &&
+        previousJob.state.runningScheduleChangeId === undefined &&
+        // A browser save can attach the first source or reseal the same device for the new schedule.
+        // A replacement or removed source still belongs to the newer edit.
+        (!oldSource ||
+          isDeepStrictEqual(
+            oldSource,
+            newSource?.kind === "gateway"
+              ? { ...newSource, sourceRunId: oldSource.sourceRunId }
+              : newSource,
+          )) &&
+        resolveCronJobRunRevision({ ...committedJob, schedule: previousJob.schedule }) ===
+          resolveCronJobRunRevision(previousJob);
       publishCronRunReceiptMutation({
         jobId: nextJob.id,
         messageActionAuthorityChanged,
         messageSourceAuthorityChanged,
         scheduleChanged,
-        onceIntervalChangeId: intervalOnly
-          ? findJobOrThrow(state, nextJob.id).state.runningScheduleChangeId
-          : undefined,
+        onceIntervalChangeId: intervalOnly ? committedJob.state.runningScheduleChangeId : undefined,
       });
       try {
         if (previousJob.ownerProfileId !== nextJob.ownerProfileId) {
