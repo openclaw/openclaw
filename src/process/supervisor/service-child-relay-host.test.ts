@@ -46,7 +46,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-// These fixtures model POSIX process-group receipts, not Linux subreaper certificates.
 async function createRelay(platform: "darwin" | "win32" = "darwin", retainLineage = false) {
   mockProcessPlatform(platform);
   return createRelayFixture(
@@ -168,8 +167,6 @@ it.each([
     await grantReached.promise;
     expect(released).toBe(false);
     if (rejected) {
-      // A refusal before launch cancels the waiting anchor, which owns no command and
-      // retires through its pre-spawn startup-error receipt rather than losing identity.
       await vi.waitFor(() =>
         expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"cancel"'))).toBe(
           true,
@@ -217,7 +214,6 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
   const outcome = startRelay().catch((error: unknown) => error);
   const { emit } = relayPeer(stub);
   emit({ type: "startup-error", anchorPid: 1235, error: "spawn synthetic-command ENOENT" });
-  // A closing receipt without native extinction cannot certify cleanup.
   emit({ type: "closing", reason: "lineage-lost", descendantsReaped: undefined });
   stub.control.destroy();
   stub.lineage.end();
@@ -246,8 +242,6 @@ it("bounds a refused launch when the waiting anchor never answers its cancel", a
   relayPeer(stub).emit({ type: "prepared" });
   await nextTurn();
   await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS * 2);
-  // Without the anchor's receipt the refusal cannot prove extinction, so cleanup stays fenced
-  // and its failure follows the refusal that caused it.
   expect(await outcome).toMatchObject({
     message: "launch authority revoked",
     errors: [
@@ -423,7 +417,6 @@ it.each(["fragmented", "completed"] as const)(
   },
 );
 
-// The shared event replay is covered by adapters/child.events.test.ts.
 it("publishes a confirmed cancellation exit and retains it for late subscribers", async () => {
   const f = await createRelay();
   const onExit = vi.fn();
@@ -688,8 +681,6 @@ it.each(["before", "after", "queued", "short"] as const)(
 );
 
 it("bounds lineage EOF after the group KILL under a long shutdown budget", async () => {
-  // A descendant that left the group (setsid, GNU timeout) survives the group
-  // KILL and keeps lineage open; the restart must not wait out its whole budget.
   const f = await createRelay("darwin", true);
   clock();
   const [outcomes, settled] = observeSettlement(
@@ -777,7 +768,6 @@ it.each(["kernel group", "output EOF"])(
     if (leg === "kernel group") {
       relay.groupProbe.mockReturnValue(true);
     }
-    // Adding the fixed grace at this fractional reading loses sub-millisecond precision.
     clock(3192.0055);
     emit({ type: "closing", reason: "lineage-closed" });
     await nextTurn();
@@ -802,7 +792,6 @@ it.each(["kernel group", "output EOF"])(
     expect(results[1 - pendingIndex]?.status).toBe("fulfilled");
     expect(stdout?.destroyed).toBe(true);
     expect(stderr?.destroyed).toBe(true);
-    // Late native/output callbacks cannot replace a rejected join or erase a completed fact.
     relay.endOutput();
     relay.lineage.end();
     relay.exitRelay();
@@ -874,8 +863,6 @@ it("cannot revive lost authority with a late closing receipt while output remain
   expect(await Promise.allSettled([adapter.wait(), adapter.waitForExtinction()])).toEqual(results);
 });
 
-// Bundle serialization/redaction belongs to diagnostic-stability-bundle.test.ts:
-// "preserves redacted shutdown causes and stacks through bundle readback".
 it.each(["lineage", "signal"] as const)(
   "retains payload-free owner evidence after %s failure",
   async (failure) => {

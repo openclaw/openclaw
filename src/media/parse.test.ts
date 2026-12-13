@@ -944,6 +944,30 @@ describe("explicit Markdown file attachments", () => {
     });
   });
 
+  it("lifts a linked HTML page so the attachment policy decides", () => {
+    expect(
+      splitMediaFromOutput("See [report](file:///tmp/openclaw/report.html#summary).").mediaUrls,
+    ).toEqual(["file:///tmp/openclaw/report.html#summary"]);
+  });
+
+  it("keeps selected file links and their nested images as authored text", () => {
+    const text =
+      "[![preview](https://example.com/p.png)](file:///ws/a.html)  [Data](file:///ws/b.csv)\n## Next";
+    expect(
+      splitMediaFromOutput(text, {
+        extractMarkdownImages: true,
+        keepFileLink: (destination) => destination.endsWith(".html"),
+      }),
+    ).toMatchObject({
+      mediaUrls: ["file:///ws/b.csv"],
+      segments: [
+        { type: "text", text: "[![preview](https://example.com/p.png)](file:///ws/a.html)" },
+        { type: "media", url: "file:///ws/b.csv" },
+        { type: "text", text: "## Next" },
+      ],
+    });
+  });
+
   it("lifts a sandbox path link like the matching file link", () => {
     expect(
       splitMediaFromOutput("Saved [orders.csv](sandbox:/workspace/reports/orders.csv) here."),

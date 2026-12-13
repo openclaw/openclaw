@@ -4,10 +4,8 @@ import { isToolCallContentType, resolveToolUseId } from "../../chat/tool-content
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import { extractAssistantPhaseText } from "../../shared/chat-message-content.js";
 
-/** Only this run, root call and delivered native row can stand in for a lost input anchor. */
 export type TranscriptPreambleSource = { runId: string; toolCallId: string; messageId: string };
 
-/** Locate the delivered row that owns a run's cumulative prefix, not a later reply with the same words. */
 export function findTranscriptToolPreamble(
   run: { runId: string; text: string; events?: readonly AgentEventPayload[] },
   beforeEvent: number,
@@ -34,7 +32,6 @@ export function findTranscriptToolPreamble(
       ends.set(data.toolCallId, data.bufferEnd);
     }
   }
-  // Keep worker pages opaque unless a root call actually marked this buffer.
   if (!ends.size) {
     return undefined;
   }
@@ -75,7 +72,6 @@ export function findTranscriptToolPreamble(
         ) {
           continue;
         }
-        // Reconstruct only exact bytes, from a whole prefix or adjacent witnessed paragraphs.
         if (next === previous.text.length && run.text.startsWith(previous.text)) {
           indices.length = 0;
         } else if (!end || run.text.slice(end, next) !== "\n\n" + previous.text) {

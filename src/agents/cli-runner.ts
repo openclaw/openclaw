@@ -1,6 +1,7 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { runWithTurnObjectCensus } from "../infra/turn-object-census.js";
 import type { ImageContent } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -81,6 +82,7 @@ import {
 } from "./harness/lifecycle-hook-helpers.js";
 import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
+import { resolveRunCensusTrigger } from "./run-census-trigger.js";
 import { isAgentRunDirectAbortReason } from "./run-termination.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -217,6 +219,25 @@ async function runCliAgentInternal(
 }
 
 export async function runPreparedCliAgent(
+  context: PreparedCliRunContext,
+  diagnosticLifecycle?: ClaudeCliRunDiagnosticLifecycle,
+): Promise<EmbeddedAgentRunResult> {
+  return await runWithTurnObjectCensus(
+    "cli",
+    resolveRunCensusTrigger(context.params),
+    context,
+    () => runPreparedCliAgentWithCaller(context, diagnosticLifecycle),
+    ({ meta }) =>
+      meta.aborted || meta.timeoutPhase
+        ? "aborted"
+        : meta.agentTerminal?.agentSuccess === "false"
+          ? "error"
+          : "ok",
+    context.params.abortSignal,
+  );
+}
+
+async function runPreparedCliAgentWithCaller(
   context: PreparedCliRunContext,
   diagnosticLifecycle?: ClaudeCliRunDiagnosticLifecycle,
 ): Promise<EmbeddedAgentRunResult> {

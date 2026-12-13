@@ -44,7 +44,6 @@ import {
 } from "./timer-execution-timeout.js";
 import { preparesCronSessionEvents, runsCronMainSessionRoute } from "./timer-session-route.js";
 
-/** Executes a cron job without mutating persisted job state. */
 export async function executeJobCore(
   state: CronServiceState,
   job: CronStoredJob,
@@ -222,7 +221,6 @@ export async function executeJobCore(
         !sessionPreparation?.notices.events.length &&
         isCronScratchEffectivelyEmpty(snapshot?.state.scratch?.content)
       ) {
-        // An empty checklist is a quiet check, not a failure: complete with nothing to deliver.
         return {
           status: "ok",
           summary: "Automation scratch is explicitly empty",
@@ -248,9 +246,6 @@ export async function executeJobCore(
       };
     }
     if (options?.streamScheduleKey !== undefined || options?.streamSourceIdentity !== undefined) {
-      // Defense in depth over the locked admission checks: stream-origin work must
-      // carry both the source definition and logical identity, and both must still
-      // match the execution snapshot.
       if (
         options.streamScheduleKey === undefined ||
         options.streamSourceIdentity === undefined ||
@@ -276,7 +271,6 @@ export async function executeJobCore(
         },
       };
     }
-    // One admission per occurrence, shared by its trigger and payload executors.
     occurrence = await admitCronOccurrence(state, job, agentId);
     const paused = resolvePausedOccurrence(job, occurrence);
     if (paused) {
@@ -305,8 +299,6 @@ export async function executeJobCore(
         executionIdentity: options?.executionIdentity,
       }).catch(cronOperatorSourceRefusal);
       sessionPreparation?.notices.assertCurrent();
-      // Trigger scripts may settle after cancellation; never start payload work
-      // or persist trigger results for a run that has already been aborted.
       if (abortSignal?.aborted) {
         return resolveAbortError();
       }
@@ -330,7 +322,6 @@ export async function executeJobCore(
       if (!evaluation.fire) {
         return { status: "ok", triggerEval };
       }
-      // The wait for a run slot pauses the run's time budget, like a lane wait.
       const runSlot = await options?.onConditionFired?.({
         signal: abortSignal,
         onWait: (waiting) => options.onLaneWait?.({ waiting }),
@@ -352,7 +343,6 @@ export async function executeJobCore(
           state.deps.resolveUserTimezone?.(),
         )
       ) {
-        // The condition already spent this occurrence; skip its payload without replaying it.
         return {
           status: "skipped",
           summary: OUTSIDE_CRON_ACTIVE_HOURS,
@@ -413,7 +403,6 @@ export async function executeJobCore(
         options,
         sessionPreparation,
       );
-      // Trigger execution already spent this occurrence; a later admission deferral cannot replay it.
       return triggerEval ? { ...result, admissionDeferred: false, triggerEval } : result;
     }
 
@@ -604,9 +593,6 @@ async function executeDetachedCronJob(
     admissionDeferred: res.admissionDeferred,
     admissionDeferredReason: res.admissionDeferredReason,
     interruptedByRestart: res.interruptedByRestart,
-    // Forward the post-run delivery failure recorded on an otherwise
-    // successful run so the service can persist it as `lastDeliveryError` and
-    // emit it on the finished event for CLI/UI/API run logs.
     deliveryError: res.deliveryError,
     deliverySuppressionReason: res.deliverySuppressionReason,
     deliveryState: res.deliveryState,
