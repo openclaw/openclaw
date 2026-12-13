@@ -357,11 +357,13 @@ async function runSubagentAnnounceFlowBound(
           kind: "coordinated" as const,
           continuation: {
             findings: candidateText || "(no output)",
-            skipAnnounceDelivery: prepared.skipAnnounceDelivery,
+            skipAnnounceDelivery: Boolean(prepared.skipAnnounceDelivery),
             continuationEnabled: false,
             isContinuationChainDelegate: false,
             ownerAgentId: params.childAgentId ?? "main",
+            originDelegateFlowStatus: undefined,
             bracketElectionResolved: true,
+            bracketElectionUnresolved: false,
           },
         };
       }
