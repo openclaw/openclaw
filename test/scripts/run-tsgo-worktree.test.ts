@@ -52,9 +52,9 @@ function sparseGuard(
   });
 }
 
-it("selects the compiler from the supplied environment instead of the ambient environment", () => {
+it("selects the compiler from the supplied environment instead of the ambient environment", async () => {
   vi.stubEnv("OPENCLAW_TYPECHECKER", "invalid-ambient-compiler");
-  const command = prepareTsgoCommand(["--version"], {
+  const command = await prepareTsgoCommand(["--version"], {
     ...process.env,
     OPENCLAW_TYPECHECKER: "tsgo",
   });
@@ -669,6 +669,7 @@ process.exitCode = result.status ?? 1;
   it("visibly skips a missing sparse project through its own wrapper before creating dependencies or outputs", () => {
     const { root, git } = createLinkedCheckoutFixture();
     git(["config", "core.sparseCheckout", "true"]);
+    fs.rmSync(path.join(root, "packages"), { recursive: true, force: true });
     const result = runTsgoEntry(
       root,
       [

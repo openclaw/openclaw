@@ -333,7 +333,7 @@ export function applyLocalTsgoPolicy(
   args: string[],
   env: Env,
   hostResources: Resources,
-  project?: string,
+  coreProject = false,
 ) {
   const nextEnv = { ...env };
   const nextArgs = [...args];
@@ -357,8 +357,7 @@ export function applyLocalTsgoPolicy(
     insertBeforeSeparator(nextArgs, "--pprofDir", nextEnv.OPENCLAW_TSGO_PPROF_DIR);
   }
   const coreTsrs =
-    project === "tsconfig.core.json" &&
-    resolveTypeCheckTool(process.platform, process.arch, nextEnv, nextArgs) === "tsrs";
+    coreProject && resolveTypeCheckTool(process.platform, process.arch, nextEnv, nextArgs) === "tsrs";
   if (
     shouldThrottleLocalChecks(
       nextEnv,

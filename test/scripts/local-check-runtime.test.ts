@@ -124,7 +124,7 @@ it.runIf(resolveTypeCheckTool(process.platform, process.arch, {}) === "tsrs")(
     const host = { logicalCpuCount: 12, totalMemoryBytes: 32 * GIB, memoryCapacityBytes: 24 * GIB };
     const core = "tsconfig.core.json";
     const policy = (env: NodeJS.ProcessEnv, resources: CheckResources = host, project = core) =>
-      applyLocalTsgoPolicy(["-p", project], env, resources, project);
+      applyLocalTsgoPolicy(["-p", project], env, resources, project === core);
 
     expect(policy({ CI: "1" }).args).not.toContain("--singleThreaded");
     for (const result of [
