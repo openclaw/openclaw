@@ -64,6 +64,10 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 
 const operations = new Map<string, StoreWriterQueue>();
 const cleanupCursors = new Map<string, SessionColdCleanupCursor>();
+const cleanupScans = new Map<
+  string,
+  { identity: string; fingerprint: string; idleUntil?: number }
+>();
 const pendingSweeps = new Map<string, { sessionId: string; afterSeq?: number }>();
 const detachCursors = new Map<string, SessionDetachmentCursor>();
 const log = createSubsystemLogger("session-cold-storage");
@@ -74,6 +78,7 @@ const RESTORE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const MAX_TRANSCRIPTS_PER_PASS = 128;
 const MAX_BATCH_BYTES = 64 * 1024 * 1024;
 const MAX_SWEEP_UNITS_PER_BATCH = 512;
+const CLEANUP_IDLE_RESCAN_MS = 6 * 60 * 60 * 1000;
 
 function workerDatabaseOptions(options: OpenClawAgentDatabaseOptions) {
   const sourceEnv = options.env ?? process.env;
@@ -105,6 +110,17 @@ async function archiveSessionColdBatch(
       assertCurrent();
       const cooled = new Set<string>();
       const now = Date.now();
+      const storeIdentity = [
+        source.readIdentity.key,
+        source.readIdentity.birthtime,
+        source.readIdentity.canonicalPath,
+      ].join("\0");
+      const scan = cleanupScans.get(storePath);
+      cleanupScans.delete(storePath);
+      const idleFingerprint =
+        scan?.identity === storeIdentity && scan.idleUntil !== undefined && scan.idleUntil > now
+          ? scan.fingerprint
+          : undefined;
       for (const cache of [restoredUntil, oversizedUntil]) {
         for (const [key, until] of cache) {
           if (until <= now) {
@@ -116,6 +132,7 @@ async function archiveSessionColdBatch(
       }
       const input: SessionColdBatchInput & { source: SessionColdSource } = {
         cleanupCursor: cleanupCursors.get(storePath),
+        cleanupIdleFingerprint: idleFingerprint,
         source,
         databaseOptions: workerDatabaseOptions(options.databaseOptions),
         admissionIdentities: [
@@ -273,6 +290,30 @@ async function archiveSessionColdBatch(
         cleanupCursors.set(storePath, batch.cleanupCursor);
       } else {
         cleanupCursors.delete(storePath);
+      }
+      const fingerprint = batch.cleanupFingerprint;
+      if (
+        fingerprint !== undefined &&
+        included.length === 0 &&
+        batch.cleanupSessionIds.length === 0 &&
+        !pendingSweeps.has(storePath)
+      ) {
+        if (batch.cleanupSkipped) {
+          if (scan) {
+            cleanupScans.set(storePath, scan);
+          }
+        } else if (
+          input.cleanupCursor === undefined ||
+          (scan?.identity === storeIdentity &&
+            scan.idleUntil === undefined &&
+            scan.fingerprint === fingerprint)
+        ) {
+          cleanupScans.set(storePath, {
+            identity: storeIdentity,
+            fingerprint,
+            ...(batch.cleanupCursor ? {} : { idleUntil: Date.now() + CLEANUP_IDLE_RESCAN_MS }),
+          });
+        }
       }
       const lastDetach =
         batch.detachCandidates?.length === SESSION_DETACH_BATCH_SIZE
@@ -434,6 +475,7 @@ export async function restoreSessionColdTranscript(
       ) {
         throw new Error("Cold transcript metadata changed its owning database while queued");
       }
+      cleanupScans.delete(storePath);
       const result = await runColdMutation(
         {
           kind: "cold-restore",
