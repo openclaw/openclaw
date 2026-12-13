@@ -4,6 +4,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import { captureSessionActorStorageOwner } from "../../config/sessions/session-actor-storage-binding.js";
 import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.js";
+import { saveExecApprovals } from "../../infra/exec-approvals-store.test-support.js";
 import { expectNoMainThreadSql as withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -193,6 +194,15 @@ it("keeps model-selected worker consent within the active owner's native policy"
     });
     expect(stored?.sandbox).toBe("required");
     await check(required).rejects.toThrow("requires a sandbox");
+    await check({ ...owner, execOverrides: { mode: "allowlist" } }).resolves.toBe(false);
+    const capped: OpenClawConfig = {
+      ...config,
+      tools: { byProvider: { [ref]: { exec: { mode: "allowlist" } } } },
+    };
+    await check({ ...owner, config: capped }).resolves.toBe(false);
+    await check({ ...owner, config: capped, modelId: "uncapped" }).resolves.toBe(true);
+    saveExecApprovals({ version: 1, agents: { main: { ask: "always" } } });
+    await withoutMainThreadSql(() => check(owner).resolves.toBe(false));
   });
 });
 

@@ -208,6 +208,7 @@ describe("Muse native MSP harness", () => {
   });
 
   it.each([
+    ["global security", { config: { tools: { exec: { security: "deny" } } } }],
     ["global mode", { config: { tools: { exec: { mode: "deny" } } } }],
     ["override mode", { execOverrides: { mode: "deny" } }],
     [

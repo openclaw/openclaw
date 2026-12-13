@@ -77,14 +77,17 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
 });
 // Owner turn, unset chat modes, remembered setup consent.
-async function prepareRememberedOwnerConsent(inherited = false) {
+async function prepareRememberedOwnerConsent(
+  inherited = false,
+  exec?: NonNullable<OpenClawConfig["tools"]>["exec"],
+) {
   const storePath = path.join(trajectoryTempDirs.make("harness-native-consent-"), "sessions.json");
   const config: OpenClawConfig = {
     session: { store: storePath },
     agents: inherited
       ? { defaults: { nativeRuntimeConsent: ["codex"] }, entries: { main: {} } }
       : { entries: { main: { nativeRuntimeConsent: ["codex"] } } },
-    tools: { fs: { workspaceOnly: !inherited } },
+    tools: { exec, fs: { workspaceOnly: !inherited } },
   };
   const attempt = createAttemptParams(config);
   attempt.agentId = "main";
@@ -112,29 +115,51 @@ async function prepareRememberedOwnerConsent(inherited = false) {
   };
 }
 
-it("runs a native harness in full mode under remembered owner consent", async () => {
-  const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
-  await runAgentHarnessAttempt(attempt);
-  // Native harnesses choose their own approval mode from this field.
-  expect(nativeStart.mock.calls[0]?.[0].permissionMode).toBe("full");
-});
+it.each([
+  [true, { security: "deny" }, undefined],
+  [true, { security: "allowlist" }, undefined],
+  [true, { security: "full", ask: "on-miss" }, undefined],
+  [true, { mode: "full" }, "full"],
+  [false, { security: "deny" }, "full"],
+] as const)(
+  "hands off native consent (inherited=%s, exec=%j) as %s",
+  async (inherited, exec, mode) => {
+    const { attempt, nativeStart } = await prepareRememberedOwnerConsent(inherited, exec);
+    await runAgentHarnessAttempt(attempt);
+    expect(nativeStart).toHaveBeenCalledOnce();
+    const [prepared] = nativeStart.mock.calls[0]!;
+    expect(prepared.permissionMode).toBe(mode);
+    expect(prepared.config?.tools?.exec).toEqual(exec);
+  },
+);
 
-it("dispatches a prepared unrestricted turn after default consent is upgraded to agent consent", async () => {
-  const { attempt, nativeStart } = await prepareRememberedOwnerConsent(true);
-  const original = harnessLifecycle.runAgentHarnessLifecycleAttempt;
-  using dispatch = vi
-    .spyOn(harnessLifecycle, "runAgentHarnessLifecycleAttempt")
-    .mockImplementation(async (harness, prepared, execute) => {
-      setRuntimeConfigSnapshot({
-        ...attempt.config,
-        agents: { entries: { main: { nativeRuntimeConsent: ["codex"] } } },
+it.each(["agent consent", "exec denial"] as const)(
+  "rechecks inherited consent after a live change: %s",
+  async (change) => {
+    const { attempt, nativeStart } = await prepareRememberedOwnerConsent(true, { mode: "full" });
+    const original = harnessLifecycle.runAgentHarnessLifecycleAttempt;
+    using dispatch = vi
+      .spyOn(harnessLifecycle, "runAgentHarnessLifecycleAttempt")
+      .mockImplementation(async (harness, prepared, execute) => {
+        setRuntimeConfigSnapshot({
+          ...attempt.config,
+          ...(change === "agent consent"
+            ? { agents: { entries: { main: { nativeRuntimeConsent: ["codex"] } } } }
+            : { tools: { exec: { security: "deny" } } }),
+        });
+        return original(harness, prepared, execute);
       });
-      return original(harness, prepared, execute);
-    });
-  await runAgentHarnessAttempt(attempt);
-  expect(dispatch).toHaveBeenCalledOnce();
-  expect(nativeStart.mock.calls[0]?.[0].permissionMode).toBe("full");
-});
+    const run = runAgentHarnessAttempt(attempt);
+    if (change === "exec denial") {
+      await expect(run).rejects.toThrow("revoked before dispatch");
+      expect(nativeStart).not.toHaveBeenCalled();
+    } else {
+      await run;
+      expect(nativeStart.mock.calls[0]?.[0].permissionMode).toBe("full");
+    }
+    expect(dispatch).toHaveBeenCalledOnce();
+  },
+);
 
 it.each([
   { inherited: false, missing: false },
