@@ -10,7 +10,7 @@ declare const WORKER_DEPLOY_BUILD: boolean;
 
 const cgroupMount = "/sys/fs/cgroup";
 
-type ExecCgroupPolicy = { directory: string; sessions: boolean };
+type ExecCgroupPolicy = { directory: string; sessions: boolean; memory: boolean };
 let service: {
   resolved?: boolean;
   root?: string;
@@ -63,7 +63,15 @@ function prepareAgentExecCgroupDirectory(leaf: string): string {
   fs.mkdirSync(leaf, { recursive: true });
   // All commands in one session share this ceiling; command cancellation still
   // belongs to its existing process-tree owner. The parent keeps the total budget.
-  const aggregateLimits = fs.readFileSync(path.join(path.dirname(leaf), "io.max"), "utf8").trim();
+  let aggregateLimits: string;
+  try {
+    aggregateLimits = fs.readFileSync(path.join(path.dirname(leaf), "io.max"), "utf8").trim();
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return leaf;
+    }
+    throw error;
+  }
   for (const line of aggregateLimits.split("\n")) {
     const [device, ...fields] = line.split(/\s+/u);
     if (!device) {
@@ -188,7 +196,14 @@ function enqueueCgroupCleanup(
         let reclaimed = false;
         do {
           const current = (
-            await fs.promises.readFile(path.join(directory, "memory.current"), "utf8")
+            await fs.promises
+              .readFile(path.join(directory, "memory.current"), "utf8")
+              .catch((error: unknown) => {
+                if (hasErrnoCode(error, "ENOENT")) {
+                  return "0";
+                }
+                throw error;
+              })
           ).trim();
           if (Number(current) <= 1024 ** 2) {
             break;
@@ -329,8 +344,8 @@ export function resolveGatewayServiceCgroupDirectory(): string | undefined {
   const available = new Set(
     fs.readFileSync(path.join(root, "cgroup.controllers"), "utf8").trim().split(/\s+/u),
   );
-  if (!EXEC_CGROUP_CONTROLLERS.every((controller) => available.has(controller))) {
-    throw new Error("the service has not delegated cpu, io, and memory controllers");
+  if (!available.has("cpu")) {
+    throw new Error("the service has not delegated the cpu controller");
   }
   if (fs.readFileSync(path.join(root, "cgroup.procs"), "utf8").trim()) {
     throw new Error(
@@ -352,7 +367,7 @@ export async function applyAgentExecMemoryBudget(): Promise<void> {
       return;
     }
     const policy = resolveAgentExecCgroupPolicy();
-    if (!policy) {
+    if (!policy?.memory) {
       return;
     }
     const budget = getHostExecMemoryBudget();
@@ -397,14 +412,11 @@ function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
     const directory = path.join(root, "agent-exec");
     fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
     fs.accessSync(path.join(directory, "cgroup.procs"), fs.constants.W_OK);
-    // Delegation retains IO policy; the shared sampler owns command cancellation.
-    const ioPolicy = fs.readFileSync(path.join(directory, "io.max"), "utf8").trim();
+    // An available IO controller retains its policy before CPU readiness is published.
+    const ioPolicy =
+      !enabled.has("io") || fs.readFileSync(path.join(directory, "io.max"), "utf8").trim();
     const cpuWeight = fs.readFileSync(path.join(directory, "cpu.weight"), "utf8").trim();
-    if (
-      EXEC_CGROUP_CONTROLLERS.every((controller) => enabled.has(controller)) &&
-      ioPolicy &&
-      cpuWeight === "10"
-    ) {
+    if (enabled.has("cpu") && ioPolicy && cpuWeight === "10") {
       const delegated = new Set(
         fs
           .readFileSync(path.join(directory, "cgroup.subtree_control"), "utf8")
@@ -413,7 +425,10 @@ function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
       );
       service.policy = {
         directory,
-        sessions: EXEC_CGROUP_CONTROLLERS.every((controller) => delegated.has(controller)),
+        sessions: EXEC_CGROUP_CONTROLLERS.every(
+          (controller) => !enabled.has(controller) || delegated.has(controller),
+        ),
+        memory: enabled.has("memory"),
       };
     }
   } catch {

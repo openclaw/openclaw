@@ -166,7 +166,7 @@ it.each([true, false])(
   "reuses service discovery across exec start/release (delegated=%s)",
   async (delegated) => {
     if (!delegated) {
-      fixture.files[`${root}/cgroup.controllers`] = "cpu memory";
+      fixture.files[`${root}/cgroup.controllers`] = "memory pids";
     }
     await initializeGatewayExecCgroup("/state");
     const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
@@ -204,6 +204,36 @@ it.each([true, false])(
       await supervisor.shutdown();
       warning.mockRestore();
     }
+  },
+);
+
+it.each(["cpu memory pids", "cpu pids"])(
+  "isolates CPU without IO delegation (%s)",
+  async (controllers) => {
+    fixture.files[`${root}/cgroup.controllers`] = controllers;
+    fixture.devices = [];
+    const diagnostic = await initializeGatewayExecCgroup("/state");
+    expect(diagnostic).toContain("cpu.weight=10");
+    expect(diagnostic).toContain("IO controller unavailable");
+    const directory = getAgentExecCgroup("cpu-only");
+    expect(directory).toMatch(new RegExp(`^${exec}/session-[a-f0-9]{32}$`));
+    expect(fixture.files[`${exec}/cpu.weight`]).toBe("10");
+    expect(fixture.files[`${root}/cgroup.subtree_control`]).toBe(controllers.replace(" pids", ""));
+    expect(fixture.write.mock.calls.some(([file]) => file.endsWith("/io.max"))).toBe(false);
+    const handle = { pid: 321 };
+    expect(spawnInAgentExecCgroup(directory, () => handle)).toBe(handle);
+    expect(fixture.write).toHaveBeenLastCalledWith(`${root}/gateway/cgroup.procs`, "0");
+    await applyAgentExecMemoryBudget();
+    expect(fixture.files[`${exec}/memory.high`]).toBe(
+      controllers.includes("memory") ? String(fixture.memoryBytes) : undefined,
+    );
+    fixture.files[`${directory}/cgroup.events`] = "populated 0\n";
+    fixture.files[`${directory}/cgroup.procs`] = "";
+    if (controllers.includes("memory")) {
+      fixture.files[`${directory}/memory.current`] = "0";
+    }
+    await reclaimAgentExecCgroup(directory);
+    expect(fixture.remove).toHaveBeenCalledWith(directory);
   },
 );
 
@@ -612,7 +642,7 @@ it.each(["missing controllers", "populated root", "denied IO policy"])(
   "keeps isolation inactive after %s without failing startup",
   async (failure) => {
     if (failure === "missing controllers") {
-      fixture.files[`${root}/cgroup.controllers`] = "cpu memory";
+      fixture.files[`${root}/cgroup.controllers`] = "memory pids";
     } else if (failure === "populated root") {
       fixture.files[`${root}/cgroup.procs`] = "123";
     } else {
@@ -637,7 +667,7 @@ it.each(["flat service", "foreign scope", "missing controllers", "unwritable", "
     } else if (failure === "foreign scope") {
       fixture.files["/proc/self/cgroup"] = "0::/system.slice/other.scope/gateway\n";
     } else if (failure === "missing controllers") {
-      fixture.files[`${root}/cgroup.controllers`] = "cpu memory";
+      fixture.files[`${root}/cgroup.controllers`] = "memory pids";
     } else if (failure === "unwritable") {
       fixture.writable = false;
     } else {

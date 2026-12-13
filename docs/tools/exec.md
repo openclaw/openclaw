@@ -40,9 +40,15 @@ Sandbox backends retain their own limits. This policy does not apply to remote `
 
 ## Host I/O isolation
 
-When a Linux Gateway service delegates CPU, I/O, and memory controllers, ordinary
-Gateway-hosted agent commands run below a shared I/O ceiling that protects the
-Gateway database. Commands with the same session key share a child ceiling of
+With writable CPU delegation, ordinary Gateway-hosted agent commands run in an
+`agent-exec` sibling with `cpu.weight=10`, leaving the Gateway in its own leaf.
+I/O and memory controllers are used when delegated; their absence does not
+prevent CPU weighting. Missing I/O delegation leaves disk traffic uncapped and
+is reported at startup. No systemd change is needed to use the available CPU
+controller.
+
+When I/O is delegated, commands also run below a shared I/O ceiling that protects
+the Gateway database. Commands with the same session key share a child ceiling of
 half that aggregate read/write bandwidth and IOPS budget. Starting more commands
 in one session does not increase its share. Commands without a session key share
 one separate child ceiling.
