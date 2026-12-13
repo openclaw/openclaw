@@ -92,6 +92,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/plugins/plugin-card.tsx":
     case "ui/src/pages/plugins/catalog-skeleton.tsx":
     case "ui/src/components/solid/middle-truncated.tsx":
+    case "ui/src/pages/plugins/plugin-icon-owner.ts":
       return "plugin-catalog-runtime";
     case "ui/src/components/sandbox-host.ts":
     case "ui/src/components/mcp-app-security.ts":
@@ -198,7 +199,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "deferred-ui-support";
     case "src/agents/core-tool-facts.ts":
     case "ui/src/pages/chat/chat-tool-icon-artwork.ts":
-    case "ui/src/pages/plugins/plugin-icon-owner.ts":
       return "plugin-tool-artwork";
     case "ui/src/styles/panel-loading-skeleton.css":
       return "deferred-ui-support";
