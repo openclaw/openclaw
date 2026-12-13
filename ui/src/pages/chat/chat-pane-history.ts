@@ -235,7 +235,9 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     // The commit's DOM writes are still pending layout. Reading the transcript
     // size now would force an extra layout pass, so read it with the frame's
     // other layout reads. The paint still comes after that read.
-    scheduleLayout(this, () => this.evaluateHistoryEdge());
+    scheduleLayout(this, () => {
+      this.evaluateHistoryEdge();
+    });
     if (this.conversationPresented) {
       // A query can precede the first history page, a reconnect, or a pane reveal.
       void getTranscriptState(this.presentationId).search.resumeEarlierHistory?.();

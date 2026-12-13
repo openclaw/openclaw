@@ -539,7 +539,7 @@ export function observeTextareaOverflow(
     // Other observers in this delivery may have written styles, so use the
     // delivered size; a field missing from the delivery kept its width.
     const nextWidth =
-      entries.find((entry) => entry.target === el)?.borderBoxSize[0].inlineSize ?? width;
+      entries.find((entry) => entry.target === el)?.borderBoxSize[0]?.inlineSize ?? width;
     if (width !== undefined && nextWidth !== width) {
       width = nextWidth;
       if (composerTextareaResizeObservers.get(el) === state && state.adjustmentFrame === null) {
