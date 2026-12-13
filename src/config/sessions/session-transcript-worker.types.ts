@@ -668,7 +668,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readArchivedEvictionCandidates: (
       input: Omit<SessionArchivedEvictionCandidatesWorkerInput, "kind" | "database">,
     ) => Promise<ArchivedSessionEvictionBatch>;
-    readArchivePruning: SessionHistoryReader<"session-archive-pruning", "result">;
+    readArchivePruning: CancellableSessionHistoryReader<"session-archive-pruning", "result">;
     readColdMetadata: CancellableSessionHistoryReader<"cold-metadata">;
     readRuntimeTarget: SessionHistoryReader<"session-runtime-target", "target">;
     readColdStorageInventory: SessionHistoryReader<"cold-storage-inventory">;

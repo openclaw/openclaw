@@ -40,6 +40,23 @@ if (fixture) {
   DatabaseSync.prototype.prepare = function (sql) {
     const statement = prepare.call(this, sql);
     if (
+      process.env.GATEWAY_COLD_STORAGE_FIXTURE_SELECTION === "1" &&
+      /^select "window"\."session_id" from "session_windows" as "window" left join "session_transcript_cold_archives"/i.test(
+        sql,
+      ) &&
+      this.location()?.endsWith("openclaw-agent.sqlite") &&
+      !fs.existsSync(flag("selection-entered"))
+    ) {
+      writeFile(flag("selection-entered"), String(process.pid));
+      prepare
+        .call(
+          this,
+          "WITH RECURSIVE counter(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM counter WHERE n < 80000000) SELECT sum(n) FROM counter",
+        )
+        .get();
+      writeFile(flag("selection-returned"), "");
+    }
+    if (
       !isMainThread &&
       /has_optional_references.*from "session_nodes"/i.test(sql) &&
       this.location()?.endsWith("openclaw-agent.sqlite")

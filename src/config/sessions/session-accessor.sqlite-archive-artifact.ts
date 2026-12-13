@@ -15,6 +15,7 @@ import {
   isSessionArchiveArtifactName,
   type SessionArchiveReason,
 } from "./artifacts.js";
+import { SQLITE_COLD_PREPARATION_CHILD } from "./session-accessor.sqlite-archive-types.js";
 
 export const MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES = 256 * 1024 * 1024;
 
@@ -24,8 +25,11 @@ const MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES = 96;
 
 /** The parent retains temporary-file custody if native termination skips finally blocks. */
 export function trackSqliteArchiveTemporaryFile(filePath: string, retained: boolean): void {
+  const message = { type: "archive-temporary-file", filePath, retained };
   if (workerData?.type === "sqlite-transcript-archive-v2") {
-    parentPort?.postMessage({ type: "archive-temporary-file", filePath, retained }, []);
+    parentPort?.postMessage(message, []);
+  } else if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD) {
+    process.send?.(message);
   }
 }
 

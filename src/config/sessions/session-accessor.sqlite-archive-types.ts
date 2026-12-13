@@ -9,6 +9,8 @@ import type { TranscriptEvent } from "./session-accessor.types.js";
 import type { SessionColdSource } from "./session-cold-storage.types.js";
 import type { SessionArchivePruningRead } from "./session-history-archive-pruning.types.js";
 
+export const SQLITE_COLD_PREPARATION_CHILD = "--openclaw-sqlite-cold-preparation";
+
 export type SessionColdArchive = Selectable<DB["session_transcript_cold_archives"]>;
 type SessionColdChunk = Selectable<DB["session_transcript_cold_archive_chunks"]>;
 export type SessionColdChunkMetadata = Omit<SessionColdChunk, "archive_blob">;

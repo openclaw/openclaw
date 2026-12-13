@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -26,6 +26,102 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.skipIf(process.platform === "win32")(
+  "seals the databases after canceling a cold selection inside a native SQLite call",
+  { timeout: 120_000 },
+  async ({ signal }) => {
+    const fixture = tempDirs.make("gateway-cold-storage-selection-");
+    const flag = (name: string) => path.join(fixture, name);
+    const preload = new URL("./fixtures/gateway-cold-storage-cursor.mjs", import.meta.url);
+    const instance = await createOpenClawTestInstance({
+      name: "gateway-restart-cold-selection",
+      signal,
+      config: {
+        plugins: { allow: [], slots: { memory: "none" } },
+        browser: { enabled: false },
+        update: { checkOnStart: false },
+        session: {
+          maintenance: {
+            resetArchiveRetention: false,
+            coldStorage: { enabled: false },
+          },
+        },
+      },
+      env: {
+        ...restartResumeEnv,
+        NODE_OPTIONS: `--import=${preload.href}`,
+        GATEWAY_COLD_STORAGE_FIXTURE_DIR: fixture,
+        GATEWAY_COLD_STORAGE_FIXTURE_SELECTION: "1",
+        OPENCLAW_SKIP_CHANNELS: "1",
+        OPENCLAW_GATEWAY_RESTART_TRACE: "1",
+      },
+    });
+    let client: GatewayClient | undefined;
+    await runQaGatewayFixture(
+      async () => {
+        instance.state.applyEnv();
+        await createSessionColdStorageFixture(
+          resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env }),
+        );
+        await instance.startGateway();
+        client = await connectRestartClient(instance, { sharedStateMode: "read-only" }, signal);
+        const before = await client.request<{ hash: string }>("config.get", {});
+        await client.request("config.patch", {
+          baseHash: before.hash,
+          raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
+        });
+        void client.request("sessions.storage.run", {}).catch(() => undefined);
+        const selectionPid = await vi.waitFor(
+          async () => {
+            expect(existsSync(flag("selection-entered")), instance.logs()).toBe(true);
+            const pid = Number(await readFile(flag("selection-entered"), "utf8"));
+            expect(pid).toBeGreaterThan(0);
+            return pid;
+          },
+          { timeout: 20_000 },
+        );
+        await writeFile(flag("release"), "");
+        const pid = instance.child?.pid;
+        expect(pid).toBeDefined();
+        expect(
+          writeGatewayRestartIntentSync({
+            env: instance.env,
+            targetPid: pid!,
+            intent: { reason: "gateway.restart", force: true, waitMs: 1000 },
+          }),
+        ).toBe(true);
+        const startedAt = performance.now();
+        expect(process.kill(pid!, "SIGUSR2")).toBe(true);
+        await vi.waitFor(
+          () => {
+            expect(() => process.kill(selectionPid, 0)).toThrowError(
+              expect.objectContaining({ code: "ESRCH" }),
+            );
+          },
+          { timeout: 2_000 },
+        );
+        expect(performance.now() - startedAt).toBeLessThan(2_000);
+        expect(selectionPid).not.toBe(pid);
+        expect(() => process.kill(selectionPid, 0)).toThrowError(
+          expect.objectContaining({ code: "ESRCH" }),
+        );
+        expect(existsSync(flag("selection-returned"))).toBe(false);
+        await vi.waitFor(
+          () => {
+            expect(existsSync(flag("openclaw-agent.sqlite.seal")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw.sqlite.seal")), instance.logs()).toBe(true);
+          },
+          { timeout: 30_000 },
+        );
+        expect(existsSync(flag("selection-returned"))).toBe(false);
+      },
+      () => client?.stopAndWait(),
+      () => instance.cleanup(),
+      () => instance.state.restoreEnv(),
+    );
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "seals both databases after SIGUSR2 interrupts the cold archive writer's reference scan",

@@ -65,9 +65,10 @@ const scope = (sessionKey: string) => ({
   env: state.env,
   sessionKey,
 });
-const prune = (assertCurrent?: () => void) =>
+const prune = (assertCurrent?: () => void, signal?: AbortSignal) =>
   prunePublishedSessionArchivesByRetention({
     assertCurrent,
+    signal,
     scope: options(),
     nowMs: 100,
     rules: [{ reason: "deleted", olderThanMs: 10 }],
@@ -140,6 +141,7 @@ function interceptArchives(
           run(reclaim, assertCurrent, prepared, { ...archives, ...wrap(archives) }),
         assertCallerCurrent,
         args[3],
+        args[4],
       );
     },
   );
@@ -305,6 +307,57 @@ it("admits foreground writes during retention selection and between deletion bat
     release.resolve();
     await Promise.allSettled([work, foreground, selectionWrite]);
   }
+});
+
+it("retires queued retention without releasing the current writer or removing its archive", async ({
+  signal,
+}) => {
+  const archive = seed("queued-retention");
+  const file = path.join(directory, archive.archive_name);
+  fs.writeFileSync(file, "retained");
+  const writerReady = createDeferred();
+  const releaseWriter = createDeferred();
+  const retentionReady = createDeferred();
+  const controller = new AbortController();
+  const stop = new Error("cold maintenance stopped");
+  const writer = runExclusiveSqliteSessionWrite(
+    options(),
+    async () => {
+      writerReady.resolve();
+      await releaseWriter.promise;
+    },
+    "session-entry.patch",
+  );
+  let work: Promise<number> | undefined;
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(writerReady.promise, writer, "writer not held"),
+      signal,
+    );
+    interceptArchives((archives) => ({
+      withWriter: (operation) => {
+        const queued = archives.withWriter(operation);
+        retentionReady.resolve();
+        return queued;
+      },
+    }));
+    work = prune(undefined, controller.signal);
+    const rejected = expect(work).rejects.toBe(stop);
+    await withinTest(
+      awaitGateBeforeSettlement(retentionReady.promise, work, "retention not queued"),
+      signal,
+    );
+    controller.abort(stop);
+    await withinTest(rejected, signal);
+    expect(retainedIds()).toEqual(["queued-retention"]);
+    expect(fs.readFileSync(file, "utf8")).toBe("retained");
+  } finally {
+    releaseWriter.resolve();
+    await Promise.allSettled([writer, work]);
+  }
+  expect(await prune()).toBe(1);
+  expect(retainedIds()).toEqual([]);
+  expect(fs.existsSync(file)).toBe(false);
 });
 
 it.each(["changed", "revoked", "rejected", "policy"])(

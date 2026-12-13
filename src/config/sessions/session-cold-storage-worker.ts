@@ -276,6 +276,7 @@ export function mutateSessionColdTranscriptInWorker(
   sourceGuard?: ReturnType<typeof prepareSessionColdSourceGuard>,
   assertCurrent?: () => void,
 ): SessionColdMutationResult {
+  assertCurrent?.();
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
     (database) => {
@@ -343,6 +344,7 @@ export function mutateSessionColdTranscriptInWorker(
               db.insertInto("session_transcript_cold_archives").values(prepared.archive),
             );
             for (const chunk of prepared.chunks) {
+              assertCurrent?.();
               executeSqliteQuerySync(
                 database.db,
                 db

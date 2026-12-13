@@ -391,6 +391,7 @@ export async function cleanupArchivedSessionTranscripts(opts: {
   rules: readonly SessionArchiveCleanupRule[];
   nowMs?: number;
   removeFile?: (filePath: string) => Promise<void>;
+  assertCurrent?: () => void;
 }): Promise<void> {
   const rules = opts.rules.filter(
     (rule) => Number.isFinite(rule.olderThanMs) && rule.olderThanMs >= 0,
@@ -402,8 +403,10 @@ export async function cleanupArchivedSessionTranscripts(opts: {
   const directories = uniqueStrings(opts.directories.map((dir) => path.resolve(dir)));
 
   for (const dir of directories) {
+    opts.assertCurrent?.();
     const entries = await ignoreMissingArchivePath(() => fs.promises.readdir(dir), []);
     for (const entry of entries) {
+      opts.assertCurrent?.();
       for (const rule of rules) {
         const timestamp = parseSessionArchiveTimestamp(entry, rule.reason);
         if (timestamp == null) {

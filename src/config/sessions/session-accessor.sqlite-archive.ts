@@ -3,7 +3,10 @@ import { performance } from "node:perf_hooks";
 import { isMainThread, threadId, type Worker } from "node:worker_threads";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
-import { getDatabaseEngineSelection } from "../../infra/database-engine/context.js";
+import {
+  getDatabaseEngineInput,
+  getDatabaseEngineSelection,
+} from "../../infra/database-engine/context.js";
 import { captureStateDatabaseAccess } from "../../infra/gateway-state-owner.js";
 import {
   createPostgresPoolEndpoints,
@@ -57,6 +60,7 @@ import {
   type SqliteMutationWorkerValidationOwner,
   type SqliteWorkerWriteAdmission,
 } from "./session-accessor.sqlite-worker-request.js";
+import { prepareColdArchiveInProcess } from "./session-cold-storage-prepare-process.js";
 import type { SessionColdWorkerData } from "./session-cold-storage-worker.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
@@ -321,6 +325,12 @@ export function prepareSqliteColdArchiveBatch(
   signal: AbortSignal,
   commitGate: SharedArrayBuffer,
 ) {
+  if (!getDatabaseEngineInput("agent")) {
+    return runExclusiveSqliteTranscriptArchiveWorker(async () => {
+      assertCurrent();
+      return prepareColdArchiveInProcess(input, signal);
+    }, signal);
+  }
   return withSqliteTranscriptArchiveSession(input.databaseOptions, async () => {
     const result = await runScopedSqliteArchiveOperation(
       { operation: "cold-prepare", input, commitGate },

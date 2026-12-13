@@ -88,6 +88,7 @@ async function archiveSessionColdBatch(
     queues: operations,
     storePath,
     label: "session.cold.archive",
+    signal: options.signal,
     fn: async () => {
       assertCurrent();
       const cooled = new Set<string>();
@@ -137,7 +138,11 @@ async function archiveSessionColdBatch(
         );
       let [batch] = await prepareBatch();
       if (batch?.needsReconcile) {
-        await reconcileSessionTranscriptIndexes({ ...input.databaseOptions, assertCurrent });
+        await reconcileSessionTranscriptIndexes({
+          ...input.databaseOptions,
+          assertCurrent,
+          signal: options.signal,
+        });
         [batch] = await prepareBatch();
       }
       assertCurrent();
@@ -213,6 +218,7 @@ async function archiveSessionColdBatch(
             },
             source,
             assertCurrent,
+            options.signal,
           );
           const unit = swept.sweep!;
           if (unit.rows === 0) {
@@ -237,6 +243,7 @@ async function archiveSessionColdBatch(
           { kind: "cold-maintain", databaseOptions: input.databaseOptions },
           source,
           assertCurrent,
+          options.signal,
         );
       }
       assertCurrent();
@@ -459,6 +466,7 @@ export async function runSessionColdStorageMaintenance(params: {
   const { stores, assertCurrent } = await prepareSessionColdStorageTargets(
     params.config,
     params.assertCurrent,
+    params.signal,
   );
   assertCurrent();
   const start = stores.length ? nextStore % stores.length : 0;
@@ -481,6 +489,7 @@ export async function runSessionColdStorageMaintenance(params: {
         ],
         nowMs,
         assertCurrent,
+        signal: params.signal,
       });
     }
     if (!config.enabled || remainingTranscripts <= 0 || remainingBytes <= 0) {

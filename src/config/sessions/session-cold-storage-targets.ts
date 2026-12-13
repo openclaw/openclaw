@@ -20,6 +20,7 @@ export async function withSessionColdStorageInventory<T>(
     assertCurrent: () => void,
   ) => T | Promise<T>,
   assertCallerCurrent?: () => void,
+  signal?: AbortSignal,
 ) {
   const capture = (agentIds: readonly string[]) =>
     captureSessionStoreTargetInventory(config, agentIds, process.env, "configured");
@@ -28,14 +29,16 @@ export async function withSessionColdStorageInventory<T>(
   const context = captureOpenClawStateReadWorkerContext({ env });
   const registryRead = prepareOpenClawAgentDatabaseRegistrySnapshotRead({ env });
   const assertCurrent = () => {
+    signal?.throwIfAborted();
     assertCallerCurrent?.();
     context.maintenanceScope?.assertAdmission();
     context.admission.assertCurrent();
   };
   assertCurrent();
   // SAFETY: the inventory request always returns its captured selection with qualified candidates.
-  let prepared = (await prepareSessionStoreCandidatesInWorker({ inventory: true, ...captured }))
-    .inventory!;
+  let prepared = (
+    await prepareSessionStoreCandidatesInWorker({ inventory: true, ...captured }, undefined, signal)
+  ).inventory!;
   if (kind === "maintenance") {
     // First use creates an absent agent database; a captured absence would refuse that file, so
     // maintenance leaves such an agent to the next pass. Only an agent-owned locator is decided
@@ -56,45 +59,61 @@ export async function withSessionColdStorageInventory<T>(
     if (present.length < captured.agentIds.length) {
       captured = capture(present);
       // SAFETY: the inventory request always returns its captured selection with qualified candidates.
-      prepared = (await prepareSessionStoreCandidatesInWorker({ inventory: true, ...captured }))
-        .inventory!;
+      prepared = (
+        await prepareSessionStoreCandidatesInWorker(
+          { inventory: true, ...captured },
+          undefined,
+          signal,
+        )
+      ).inventory!;
     }
   }
   assertCurrent();
   registryRead.assertCurrent();
   const { candidates } = prepared;
-  const result = await withSessionHistoryWorkerReadCandidates(candidates, async (discovery) => {
-    const assertDiscoveryCurrent = () => {
-      assertCurrent();
-      registryRead.assertCurrent();
-      discovery.assertCurrent();
-    };
-    const registry = await registryRead.read();
-    assertDiscoveryCurrent();
-    const inventory = await discovery.readTargetInventory({
-      ...prepared,
-      registeredDatabases:
-        registry.result.status === "available"
-          ? registry.result.entries
-          : { status: "unavailable" },
-    });
-    assertDiscoveryCurrent();
-    if (inventory.kind === "session-target-registry-required") {
-      throw new Error(
-        kind === "status"
-          ? "Cold storage inventory did not receive its registry snapshot"
-          : "Cold maintenance did not receive its registry snapshot",
-      );
-    }
-    return operation(inventory, env, assertDiscoveryCurrent);
-  });
+  const result = await withSessionHistoryWorkerReadCandidates(
+    candidates,
+    async (discovery) => {
+      const assertDiscoveryCurrent = () => {
+        assertCurrent();
+        registryRead.assertCurrent();
+        discovery.assertCurrent();
+      };
+      const registry = await registryRead.read(signal);
+      assertDiscoveryCurrent();
+      const inventory = await discovery.readTargetInventory({
+        ...prepared,
+        registeredDatabases:
+          registry.result.status === "available"
+            ? registry.result.entries
+            : { status: "unavailable" },
+      });
+      assertDiscoveryCurrent();
+      if (inventory.kind === "session-target-registry-required") {
+        throw new Error(
+          kind === "status"
+            ? "Cold storage inventory did not receive its registry snapshot"
+            : "Cold maintenance did not receive its registry snapshot",
+        );
+      }
+      return operation(inventory, env, assertDiscoveryCurrent);
+    },
+    undefined,
+    signal,
+  );
   try {
-    await prepareSessionStoreCandidatesInWorker({
-      validate: {
-        candidates,
-        sources: candidates.flatMap(({ path, identity }) => (identity ? [{ path, identity }] : [])),
+    await prepareSessionStoreCandidatesInWorker(
+      {
+        validate: {
+          candidates,
+          sources: candidates.flatMap(({ path, identity }) =>
+            identity ? [{ path, identity }] : [],
+          ),
+        },
       },
-    });
+      undefined,
+      signal,
+    );
   } catch (error) {
     throw new Error(
       kind === "status"
@@ -111,6 +130,7 @@ export async function withSessionColdStorageInventory<T>(
 export async function prepareSessionColdStorageTargets(
   config: OpenClawConfig,
   assertCallerCurrent?: () => void,
+  signal?: AbortSignal,
 ) {
   const { result: stores, assertCurrent } = await withSessionColdStorageInventory(
     config,
@@ -141,6 +161,7 @@ export async function prepareSessionColdStorageTargets(
           : [],
       ),
     assertCallerCurrent,
+    signal,
   );
   return { stores, assertCurrent };
 }

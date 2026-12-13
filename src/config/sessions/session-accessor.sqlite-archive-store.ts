@@ -180,6 +180,7 @@ export async function prunePublishedSessionArchivesByRetention(params: {
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">;
   assertCurrent?: () => void;
   source?: SessionArchivePruningSource;
+  signal?: AbortSignal;
 }): Promise<number> {
   const rules = new Map(
     params.rules
@@ -236,6 +237,7 @@ export async function prunePublishedSessionArchivesByRetention(params: {
         directories: [archiveDirectory],
         rules: params.rules,
         nowMs: now,
+        assertCurrent,
         removeFile: (filePath) =>
           archives.withWriter(async () => {
             assertCurrent();
@@ -250,5 +252,6 @@ export async function prunePublishedSessionArchivesByRetention(params: {
     },
     params.assertCurrent,
     params.source,
+    params.signal,
   );
 }
