@@ -57,6 +57,12 @@ export async function executeRoomHandoff(params: {
   const reject = (reason: string): RoomHandoffReceipt => ({
     ...receipt,
     reason,
+    ...(reason === "room_group_unverified"
+      ? {
+          nextStep:
+            "Ask the operator to check Talk API credentials and access to both group rooms.",
+        }
+      : {}),
     ...(reason === "post_permission_denied" || reason === "turn_permission_denied"
       ? {
           nextStep:

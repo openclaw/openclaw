@@ -267,6 +267,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       post: "not_attempted",
       turn: "not_started",
       reason: "room_group_unverified",
+      nextStep: expect.stringContaining("operator to check Talk API credentials"),
     });
     verified = true;
     const rejected = { post: "rejected", turn: "not_started", final: "not_started" };

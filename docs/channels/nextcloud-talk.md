@@ -226,6 +226,13 @@ local session for a different group room, explicitly include both `send` and
 actions you already allow: this setting is an allowlist, not a list of additions.
 The caller also needs its normal `conversations_send` and `sessions_send` permissions.
 
+Configure `apiUser` and either `apiPassword` or `apiPasswordFile` on the Talk
+account. The API user must have access to both the source and destination
+group rooms. A bot secret alone is not enough: handoffs verify both rooms
+with the Talk API instead of relying on the webhook's room classification.
+If you get `room_group_unverified`, ask the operator to check the API
+credentials, room membership, and that both conversations are groups.
+
 For example, from an authorized Talk turn:
 
 ```json
@@ -247,7 +254,9 @@ Read the three results separately: `post: confirmed` means the request was
 posted; `turn: accepted` means local input was accepted; `final: pending` is not
 proof that an answer was delivered. If a mapping is ambiguous, the caller
 gets `room_binding_ambiguous` with `post: not_attempted` and `turn: not_started`.
-A queued or uncertain post does not start a turn. To check an existing request,
+A queued or uncertain post does not start a turn. After a restart, recovery
+can reconcile an earlier post but won't send a new one or start a turn.
+To check an existing request,
 repeat the same ID, text, and target from the same sending session. Do not
 change IDs to force a resend. A lost acknowledgment can remain unknown, even
 when the server has restarted; check the destination before taking manual action.
