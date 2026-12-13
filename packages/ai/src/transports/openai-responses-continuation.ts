@@ -756,6 +756,49 @@ function compactedToolBaseline(
 
 export class PersistentResponsesTurn {
   #compacted = false;
+  #transitionIndex?: number;
+  readonly reasoning: { effort?: never; experimental: { persistent: { deadline: "24h" } } } = {
+    experimental: { persistent: { deadline: "24h" } },
+  };
+
+  wireRequest(request: OpenAIResponsesRequestParams): OpenAIResponsesRequestParams {
+    const { input, reasoning: _reasoning, tools, ...rest } = request;
+    if (!request.previous_response_id && this.#transitionIndex === undefined) {
+      const deadline = input.findIndex(
+        (item: unknown) => isRecord(item) && item.type === "reasoning_deadline",
+      );
+      const user = input.findLastIndex(
+        (item, index) =>
+          (deadline < 0 || index < deadline) && "role" in item && item.role === "user",
+      );
+      if (
+        user > 0 &&
+        input.some(
+          (item, index) =>
+            index < user &&
+            (("role" in item && item.role === "assistant") || item.type === "function_call"),
+        )
+      ) {
+        this.#transitionIndex = user;
+      }
+    }
+    if (this.#transitionIndex === undefined) {
+      return request;
+    }
+    const base = {
+      ...rest,
+      tools: tools?.filter((tool: unknown) => !isRecord(tool) || tool.type !== "clock"),
+    };
+    if (request.previous_response_id) {
+      return { ...base, input };
+    }
+    const update = {
+      type: "configuration_update" as const,
+      reasoning: this.reasoning,
+      tools: { add: [{ definition: { type: "clock" } }] },
+    };
+    return { ...base, input: input.toSpliced(this.#transitionIndex, 0, update) };
+  }
 
   recordCompaction(messages: readonly Message[]) {
     const response = messages.findLast((message) => message.role === "assistant");
