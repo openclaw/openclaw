@@ -40,7 +40,10 @@ export function stageClientPresence(client: GatewayWsClient): void {
     upsertPresence(
       client.presenceKey,
       { ...buildClientPresence(client), reason: "connect" },
-      { pending: true },
+      {
+        pending: true,
+        personalOwnerProfileId: client.internal?.personalNodeOwnerProfileId ?? null,
+      },
     );
   }
 }
@@ -143,7 +146,9 @@ export function refreshClientPresence(
     if (nextPublication) {
       activityPublications.set(peer, nextPublication);
     }
-    upsertPresence(peer.presenceKey!, buildClientPresence(peer));
+    upsertPresence(peer.presenceKey!, buildClientPresence(peer), {
+      personalOwnerProfileId: peer.internal?.personalNodeOwnerProfileId ?? null,
+    });
   }
   return publish;
 }

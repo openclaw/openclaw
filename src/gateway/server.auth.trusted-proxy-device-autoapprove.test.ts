@@ -1257,7 +1257,7 @@ test("lets a signed-in native device enroll only its own personal node without p
   });
 });
 
-test("publishes personal node presence only to its owner and admins", async () => {
+test("publishes personal node presence and roster rows only to its owner and admins", async () => {
   await closeSharedProxyGateway();
   await writeGatewayAuthConfig({
     mode: "trusted-proxy",
@@ -1288,12 +1288,16 @@ test("publishes personal node presence only to its owner and admins", async () =
     delete headers.origin;
     return headers;
   };
-  const presenceFrames = (ws: WebSocket) => {
+  const presenceFrames = (ws: WebSocket, event = "node.presence") => {
     const frames: unknown[] = [];
     ws.on("message", (data) => {
       const frame = JSON.parse(rawDataToString(data)) as { event?: string; payload?: unknown };
-      if (frame.event === "node.presence") {
-        frames.push(frame.payload);
+      if (frame.event === event) {
+        frames.push(
+          event === "presence"
+            ? (frame.payload as { presence?: unknown })?.presence
+            : frame.payload,
+        );
       }
     });
     return frames;
@@ -1341,6 +1345,8 @@ test("publishes personal node presence only to its owner and admins", async () =
           owner: presenceFrames(owner),
           other: presenceFrames(other),
           admin: presenceFrames(admin),
+          ownerRoster: presenceFrames(owner, "presence"),
+          otherRoster: presenceFrames(other, "presence"),
         };
         const connectNode = (node: WebSocket) =>
           connectReq(node, {
@@ -1367,6 +1373,29 @@ test("publishes personal node presence only to its owner and admins", async () =
           expect(reported, JSON.stringify(reported)).toMatchObject({
             ok: true,
             payload: { handled: true, reason: "updated" },
+          });
+          const rosterNode = (rows: unknown) =>
+            (rows as Array<{ deviceId?: string; roles?: string[] }> | undefined)?.some(
+              (row) => row.deviceId === identity.deviceId && row.roles?.includes("node"),
+            ) ?? false;
+          const roster = async (ws: WebSocket) =>
+            rosterNode((await rpcReq(ws, "system-presence", {})).payload);
+          expect(await roster(owner)).toBe(true);
+          expect(await roster(admin)).toBe(true);
+          expect(await roster(other)).toBe(false);
+          expect(seen.ownerRoster.some(rosterNode)).toBe(true);
+          expect(seen.otherRoster.some(rosterNode)).toBe(false);
+          await withBrowserWs(port, headersFor("other@example.com"), async (late) => {
+            const hello = await connectReq(late, {
+              skipDefaultAuth: true,
+              client: native,
+              scopes: READ_WRITE,
+              deviceIdentityPath: deviceIdentityPath("presence-other-late"),
+            });
+            const snapshot = (hello.payload as { snapshot?: { presence?: unknown } } | undefined)
+              ?.snapshot;
+            expect(snapshot?.presence).toEqual(expect.any(Array));
+            expect(rosterNode(snapshot?.presence)).toBe(false);
           });
         });
         await vi.waitFor(() => {
