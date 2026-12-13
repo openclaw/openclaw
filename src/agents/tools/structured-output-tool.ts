@@ -1,11 +1,213 @@
 import { parseJsonPreservingUnsafeIntegers } from "@openclaw/ai/transports";
+import type { TypeBoxValidationError } from "@openclaw/normalization-core/json-schema";
 import { Type } from "typebox";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
-import { validateJsonSchemaValue } from "../../plugins/schema-validator.js";
+import {
+  validateJsonSchemaValueDetailed,
+  type DetailedJsonSchemaValidationError,
+  type JsonSchemaValidationError,
+} from "../../plugins/schema-validator.js";
 import type { JsonSchemaObject } from "../../shared/json-schema.types.js";
 import type { SwarmStructuredOutputState } from "../subagents/registry/subagent-registry.types.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, ToolInputError } from "./common.js";
+
+const UNION_BRANCH_SEGMENT = /\/(anyOf|oneOf)\/(\d+)(?=\/|$)/g;
+
+function resolveDecodedJsonTypes(value: unknown): readonly string[] {
+  if (value === null) {
+    return ["null"];
+  }
+  if (Array.isArray(value)) {
+    return ["array"];
+  }
+  switch (typeof value) {
+    case "object":
+      return ["object"];
+    case "boolean":
+      return ["boolean"];
+    case "number":
+      return Number.isInteger(value) ? ["number", "integer"] : ["number"];
+    default:
+      return [];
+  }
+}
+
+function hasChildSchemaError(
+  rawErrors: readonly TypeBoxValidationError[],
+  endIndex: number,
+  prefix: string,
+): boolean {
+  for (let i = 0; i < endIndex; i += 1) {
+    if (rawErrors[i]?.schemaPath?.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function shouldPreferDecodedValidationErrors(
+  rawErrors: readonly TypeBoxValidationError[],
+  decodedValue: unknown,
+): boolean {
+  const decodedTypes = resolveDecodedJsonTypes(decodedValue);
+  if (decodedTypes.length === 0 || rawErrors.length === 0) {
+    return false;
+  }
+  let matchedDecodedRootType = false;
+  for (const [index, error] of rawErrors.entries()) {
+    if ((error.instancePath ?? "") !== "") {
+      return false;
+    }
+    if (error.keyword === "type") {
+      const rawType = error.params?.type;
+      const expected = Array.isArray(rawType)
+        ? rawType.filter((entry): entry is string => typeof entry === "string")
+        : typeof rawType === "string"
+          ? [rawType]
+          : [];
+      if (expected.length === 0 || expected.includes("string")) {
+        return false;
+      }
+      if (expected.some((type) => decodedTypes.includes(type))) {
+        matchedDecodedRootType = true;
+      }
+      continue;
+    }
+    if (error.keyword === "boolean") {
+      continue;
+    }
+    if (
+      error.keyword === "const" &&
+      error.params !== undefined &&
+      Object.hasOwn(error.params, "allowedValue") &&
+      typeof error.params.allowedValue !== "string"
+    ) {
+      continue;
+    }
+    if (
+      error.keyword === "enum" &&
+      Array.isArray(error.params?.allowedValues) &&
+      error.params.allowedValues.length > 0 &&
+      error.params.allowedValues.every((entry) => typeof entry !== "string")
+    ) {
+      continue;
+    }
+    if (
+      error.keyword === "anyOf" &&
+      typeof error.schemaPath === "string" &&
+      hasChildSchemaError(rawErrors, index, `${error.schemaPath}/anyOf/`)
+    ) {
+      continue;
+    }
+    if (
+      error.keyword === "oneOf" &&
+      typeof error.schemaPath === "string" &&
+      Array.isArray(error.params?.passingSchemas) &&
+      error.params.passingSchemas.length === 0 &&
+      hasChildSchemaError(rawErrors, index, `${error.schemaPath}/oneOf/`)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return matchedDecodedRootType;
+}
+
+function isFieldValidationError(entry: DetailedJsonSchemaValidationError): boolean {
+  return (
+    (entry.error.valuePath?.length ?? 0) > 0 ||
+    entry.error.additionalProperty !== undefined ||
+    (entry.rawError?.instancePath ?? "") !== ""
+  );
+}
+
+function collectUnionFieldBranches(
+  errorEntries: readonly DetailedJsonSchemaValidationError[],
+): Map<string, Set<string>> {
+  const branchesByUnion = new Map<string, Set<string>>();
+  for (const entry of errorEntries) {
+    const schemaPath = entry.rawError?.schemaPath;
+    if (!isFieldValidationError(entry) || typeof schemaPath !== "string") {
+      continue;
+    }
+    for (const match of schemaPath.matchAll(UNION_BRANCH_SEGMENT)) {
+      if (match.index !== undefined && match[1] && match[2]) {
+        const unionPrefix = `${schemaPath.slice(0, match.index)}/${match[1]}`;
+        const branches = branchesByUnion.get(unionPrefix) ?? new Set<string>();
+        branches.add(match[2]);
+        branchesByUnion.set(unionPrefix, branches);
+      }
+    }
+  }
+  return branchesByUnion;
+}
+
+function isInSiblingUnionBranch(
+  schemaPath: string,
+  fieldBranchesByUnion: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  for (const match of schemaPath.matchAll(UNION_BRANCH_SEGMENT)) {
+    if (match.index !== undefined && match[1] && match[2]) {
+      const activeBranches = fieldBranchesByUnion.get(
+        `${schemaPath.slice(0, match.index)}/${match[1]}`,
+      );
+      if (activeBranches && !activeBranches.has(match[2])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isDemotableUnionAlternativeEntry(
+  entry: DetailedJsonSchemaValidationError,
+  fieldBranchesByUnion: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  const raw = entry.rawError;
+  if (!raw || isFieldValidationError(entry)) {
+    return false;
+  }
+  const schemaPath = typeof raw.schemaPath === "string" ? raw.schemaPath : "";
+  if (
+    (raw.keyword === "anyOf" && fieldBranchesByUnion.has(`${schemaPath}/anyOf`)) ||
+    (raw.keyword === "oneOf" &&
+      Array.isArray(raw.params?.passingSchemas) &&
+      raw.params.passingSchemas.length === 0 &&
+      fieldBranchesByUnion.has(`${schemaPath}/oneOf`))
+  ) {
+    return true;
+  }
+  return isInSiblingUnionBranch(schemaPath, fieldBranchesByUnion);
+}
+
+function orderValidationErrors(
+  errorEntries: readonly DetailedJsonSchemaValidationError[],
+  usedDecoded: boolean,
+): readonly JsonSchemaValidationError[] {
+  if (!usedDecoded || errorEntries.length <= 1) {
+    return errorEntries.map((entry) => entry.error);
+  }
+  const fieldBranchesByUnion = collectUnionFieldBranches(errorEntries);
+  if (fieldBranchesByUnion.size === 0) {
+    return errorEntries.map((entry) => entry.error);
+  }
+  const primary: JsonSchemaValidationError[] = [];
+  const demoted: JsonSchemaValidationError[] = [];
+  const seenPrimaryTexts = new Set<string>();
+  for (const entry of errorEntries) {
+    if (
+      !isDemotableUnionAlternativeEntry(entry, fieldBranchesByUnion) &&
+      !seenPrimaryTexts.has(entry.error.text)
+    ) {
+      seenPrimaryTexts.add(entry.error.text);
+      primary.push(entry.error);
+    } else {
+      demoted.push(entry.error);
+    }
+  }
+  return [...primary, ...demoted];
+}
 
 const states = new Map<string, SwarmStructuredOutputState>();
 const pendingExecutions = new KeyedAsyncQueue();
@@ -70,22 +272,28 @@ export function createStructuredOutputTool(params: {
             error: `structured_output retry budget exhausted: this call was not evaluated and the run completes without a structured result. Last validation error: ${prior.schemaError}`,
           });
         }
-        let validation: ReturnType<typeof validateJsonSchemaValue>;
+        let validation: ReturnType<typeof validateJsonSchemaValueDetailed>;
+        let usedDecoded = false;
         try {
           const input = {
             schema: params.schema as JsonSchemaObject,
             cacheKey: `swarm-structured-output:${params.runId}`,
             value: (args as { result: unknown }).result,
           };
-          validation = validateJsonSchemaValue(input);
+          validation = validateJsonSchemaValueDetailed(input);
           if (!validation.ok && typeof input.value === "string") {
             try {
-              const decoded = validateJsonSchemaValue({
+              const decodedValue = parseJsonPreservingUnsafeIntegers(input.value);
+              const decoded = validateJsonSchemaValueDetailed({
                 ...input,
-                value: parseJsonPreservingUnsafeIntegers(input.value),
+                value: decodedValue,
               });
-              if (decoded.ok) {
+              if (
+                decoded.ok ||
+                shouldPreferDecodedValidationErrors(validation.rawErrors, decodedValue)
+              ) {
                 validation = decoded;
+                usedDecoded = true;
               }
             } catch {}
           }
@@ -99,7 +307,7 @@ export function createStructuredOutputTool(params: {
           return jsonResult({ status: "recorded" });
         }
         const invalidAttempts = (prior?.invalidAttempts ?? 0) + 1;
-        const schemaError = validation.errors
+        const schemaError = orderValidationErrors(validation.errorEntries, usedDecoded)
           .slice(0, 3)
           .map((error) => error.text)
           .join("; ");

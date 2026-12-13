@@ -10,10 +10,16 @@ import {
 } from "./structured-output-tool.js";
 
 const runId = "structured-output-tool-test";
+const thenKey = ["the", "n"].join("");
 const fieldSchema = (key: string, type: string) => ({
   type: "object",
   properties: { [key]: { type } },
   required: [key],
+});
+const summaryObjectSchema = (maxLength = 10) => ({
+  type: "object",
+  properties: { summary: { type: "string", maxLength } },
+  required: ["summary"],
 });
 type ToolOptions = Parameters<typeof createStructuredOutputTool>[0];
 const countSchema = fieldSchema("count", "number");
@@ -79,6 +85,230 @@ describe("structured_output", () => {
     });
     expect(exhausted.details).not.toHaveProperty("schemaError");
     expect(peek(runId)).toEqual(frozen);
+  });
+
+  const fourBranchUnion = [
+    { type: "null" },
+    { type: "boolean" },
+    { type: "array", items: { type: "string" } },
+    summaryObjectSchema(),
+  ];
+  const abcNumbers = {
+    properties: { a: { type: "number" }, b: { type: "number" }, c: { type: "number" } },
+  };
+  const abcConstAnyOf = {
+    anyOf: [{ const: { a: 1, b: 2, c: 3 } }, { const: { a: 4, b: 5, c: 6 } }],
+  };
+
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ["object schema", summaryObjectSchema(), true],
+    [
+      "nullable type-array object schema",
+      { ...summaryObjectSchema(), type: ["object", "null"] },
+      true,
+    ],
+    [
+      "null-first type-array object schema",
+      { ...summaryObjectSchema(), type: ["null", "object"] },
+      false,
+    ],
+    ["anyOf nullable object schema", { anyOf: [summaryObjectSchema(), { type: "null" }] }, true],
+    [
+      "anyOf object schema with disabled false branch",
+      { anyOf: [summaryObjectSchema(), false] },
+      true,
+    ],
+    [
+      "anyOf object schema with leading disabled false branch",
+      { anyOf: [false, summaryObjectSchema()] },
+      false,
+    ],
+    [
+      "anyOf object schema with const null branch",
+      { anyOf: [summaryObjectSchema(), { const: null }] },
+      true,
+    ],
+    ["object-last four-branch anyOf schema", { anyOf: fourBranchUnion }, false],
+    [
+      "wrapped-sibling four-branch anyOf schema",
+      {
+        anyOf: [
+          { allOf: [{ type: "null" }] },
+          { allOf: [{ type: "boolean" }] },
+          { allOf: [{ type: "array" }] },
+          summaryObjectSchema(),
+        ],
+      },
+      false,
+    ],
+    [
+      "allOf-wrapped object-last four-branch anyOf schema",
+      { allOf: [{ anyOf: fourBranchUnion }] },
+      false,
+    ],
+    [
+      "object-last four-branch same-type const anyOf schema",
+      {
+        anyOf: [
+          { const: { kind: "a" } },
+          { const: { kind: "b" } },
+          { const: { kind: "c" } },
+          summaryObjectSchema(),
+        ],
+      },
+      false,
+    ],
+    ["oneOf nullable object schema", { oneOf: [summaryObjectSchema(), { type: "null" }] }, true],
+    [
+      "oneOf object schema with disabled false branch",
+      { oneOf: [summaryObjectSchema(), false] },
+      true,
+    ],
+    ["object-last four-branch oneOf schema", { oneOf: fourBranchUnion }, false],
+  ])("surfaces decoded field diagnostics for %s", async (label, schema, matchDirectOrder) => {
+    const invalid = { summary: "longer than ten characters" };
+    const expected = "summary: must not have more than 10 characters";
+    const runPair = async (id: string, input: unknown) => {
+      const tool = createStructuredOutputTool({ runId: id, schema });
+      const firstErr = await tool
+        .execute("first", { result: input })
+        .catch((e: unknown) => String(e));
+      const retry = await tool.execute("retry", { result: input });
+      consume(id);
+      return { firstErr, retry };
+    };
+    const enc = await runPair(`${runId}-enc-${label}`, JSON.stringify(invalid));
+    expect(enc.firstErr).toContain(expected);
+    expectRejected(enc.retry);
+    expect((enc.retry.details as { schemaError?: string }).schemaError).toContain(expected);
+    if (matchDirectOrder) {
+      const dir = await runPair(`${runId}-dir-${label}`, invalid);
+      expect(enc.firstErr).toBe(dir.firstErr);
+      expect(enc.retry.details).toEqual(dir.retry.details);
+    }
+    const { submit } = makeTool({ schema });
+    await expect(submit(JSON.stringify(invalid))).rejects.toThrow(expected);
+    expect((await submit(JSON.stringify({ summary: "short" }))).details).toEqual({
+      status: "recorded",
+    });
+    expect(consume(runId)).toEqual({ structured: { summary: "short" }, invalidAttempts: 0 });
+  });
+
+  const requiredConstExpected =
+    '<root>: must be equal to constant (allowed: {"a":1,"b":2,"c":3}); <root>: must be equal to constant (allowed: {"a":4,"b":5,"c":6}); <root>: must match a schema in anyOf';
+  const maxPropsSchema = { type: "object", maxProperties: 1, allOf: [abcNumbers] };
+  const literalRootSchema = {
+    anyOf: [
+      ...fourBranchUnion.slice(0, 3),
+      {
+        type: "object",
+        properties: { "<root>": { type: "string", maxLength: 10 } },
+        required: ["<root>"],
+      },
+    ],
+  };
+
+  const abcInvalid = { a: "x", b: "y", c: "z" };
+  const abcInvalidJson = JSON.stringify(abcInvalid);
+  it.each<[string, Record<string, unknown>, unknown, string]>([
+    [
+      "direct maxProperties + allOf",
+      maxPropsSchema,
+      abcInvalid,
+      "<root>: must not have more than 1 properties",
+    ],
+    [
+      "encoded maxProperties + allOf",
+      maxPropsSchema,
+      abcInvalidJson,
+      "<root>: must not have more than 1 properties",
+    ],
+    [
+      "direct allOf required const anyOf",
+      { allOf: [abcConstAnyOf, abcNumbers] },
+      abcInvalid,
+      requiredConstExpected,
+    ],
+    [
+      "encoded allOf required const anyOf",
+      { type: "object", allOf: [abcConstAnyOf, abcNumbers] },
+      abcInvalidJson,
+      requiredConstExpected,
+    ],
+    [
+      "encoded wrapped nullable union with inner required const",
+      {
+        allOf: [
+          { anyOf: [{ type: "object", allOf: [abcConstAnyOf, abcNumbers] }, { type: "null" }] },
+        ],
+      },
+      abcInvalidJson,
+      requiredConstExpected,
+    ],
+    [
+      "encoded literal <root> property in object-last union",
+      literalRootSchema,
+      JSON.stringify({ "<root>": "longer than ten characters" }),
+      "<root>: must not have more than 10 characters",
+    ],
+    [
+      "malformed JSON for object schema",
+      summaryObjectSchema(),
+      "not JSON",
+      "<root>: must be object",
+    ],
+    [
+      "numeric JSON scalar for string minLength",
+      { type: "string", minLength: 4 },
+      "12",
+      "<root>: must not have fewer than 4 characters",
+    ],
+    [
+      "numeric JSON scalar for nullable string minLength",
+      { type: ["string", "null"], minLength: 4 },
+      "12",
+      "<root>: must not have fewer than 4 characters",
+    ],
+    [
+      "JSON object string for string minLength",
+      { type: "string", minLength: 20 },
+      '{"a":1}',
+      "<root>: must not have fewer than 20 characters",
+    ],
+    [
+      "overlapping string oneOf inside outer anyOf with object branch",
+      {
+        anyOf: [
+          { oneOf: [{ type: "string" }, { type: "string", minLength: 1 }] },
+          summaryObjectSchema(2),
+        ],
+      },
+      '{"summary":"abc"}',
+      "<root>: must match exactly one schema in oneOf",
+    ],
+    [
+      "failed conditional then string constraint inside outer anyOf",
+      {
+        anyOf: [
+          { if: { type: "string" }, [thenKey]: { minLength: 20 }, else: false },
+          summaryObjectSchema(2),
+        ],
+      },
+      '{"summary":"abc"}',
+      '<root>: must match "then" schema',
+    ],
+    [
+      "string const branch inside outer anyOf with object branch",
+      { anyOf: [{ const: "NONE" }, summaryObjectSchema(2)] },
+      '{"summary":"abc"}',
+      '<root>: must be equal to constant (allowed: "NONE")',
+    ],
+  ])("preserves expected diagnostic for %s", async (_label, schema, input, expected) => {
+    const { submit } = makeTool({ schema });
+    await expect(submit(input)).rejects.toThrow(expected);
+    const retry = await submit(input);
+    expectRejected(retry);
+    expect((retry.details as { schemaError?: string }).schemaError).toContain(expected);
   });
 
   it.each([{ result: ["one", "two"] }, { result: '["one","two"]' }])(
