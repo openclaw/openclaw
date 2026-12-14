@@ -296,7 +296,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     );
   const startup = command?.startupEntryPaths;
   const noOtherBindings = async () => {
-    if (!(await hasOtherWindowsServiceBindings(invokingEnv, taskName, startup))) {
+    if (!(await hasOtherWindowsServiceBindings(invokingEnv, taskName, npmRoot, startup))) {
       return true;
     }
     defaultRuntime.log("Keeping npm because another Windows service may still need it.");

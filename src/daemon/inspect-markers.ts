@@ -281,7 +281,20 @@ export async function classifyWindowsRecoveryTask(
   return { status: "missing", path: missingPath };
 }
 
-export function detectWindowsServiceExecutionMarker(args: string[], cwd?: string): Marker | null {
+export function detectWindowsServiceExecutionMarker(
+  args: string[],
+  cwd?: string,
+  npmShim?: string,
+): Marker | null {
+  const executable = args[0]?.toLowerCase() === "call" ? args[1] : args[0];
+  if (
+    npmShim &&
+    executable &&
+    path.win32.isAbsolute(executable) &&
+    !path.win32.relative(npmShim, executable)
+  ) {
+    return "openclaw";
+  }
   if (
     classifyOpenClawArgv(args, { command: "gateway", cwd }).kind === "openclaw" ||
     classifyOpenClawArgv(args, { command: "node", cwd }).kind === "openclaw"
@@ -298,24 +311,24 @@ export function detectWindowsServiceExecutionMarker(args: string[], cwd?: string
     : null;
 }
 
-export function detectLauncherGatewayMarker(contents: string, includeNode = false): Marker | null {
+export function detectLauncherGatewayMarker(contents: string, npmShim?: string): Marker | null {
   const environment: Record<string, string> = {};
   for (const line of contents.split(/\r?\n/)) {
-    const command = normalizeLowercaseStringOrEmpty(line);
+    const text = npmShim ? line.trimStart().replace(/^@+\s*/u, "") : line.trimStart();
+    const command = normalizeLowercaseStringOrEmpty(text);
     if (command.startsWith("set ")) {
-      const assignment = parseCmdSetAssignment(line.trimStart().slice(4), true);
+      const assignment = parseCmdSetAssignment(text.slice(4), true);
       if (assignment) {
         environment[assignment.key] = assignment.value;
       }
       continue;
     }
-    if (/^(?:#|;|'|rem\s)/.test(command)) {
+    if (/^(?:#|;|'|rem\s)/.test(command) || (npmShim && /^(?:::|echo\s)/.test(command))) {
       continue;
     }
-    if (includeNode && command.includes("node")) {
-      const marker = detectWindowsServiceExecutionMarker(
-        splitArgsPreservingQuotes(line, { escapeMode: "backslash-quote-only" }),
-      );
+    if (npmShim && (command.includes("node") || command.includes("openclaw.cmd"))) {
+      const args = splitArgsPreservingQuotes(text, { escapeMode: "backslash-quote-only" });
+      const marker = detectWindowsServiceExecutionMarker(args, undefined, npmShim);
       if (marker) {
         return marker;
       }

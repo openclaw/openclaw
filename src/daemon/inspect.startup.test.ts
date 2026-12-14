@@ -665,6 +665,7 @@ it.each(["launcher", "missing launcher metadata"])(
 );
 
 describe("inventory projections", () => {
+  const npmRoot = "C:/npm/node_modules/openclaw";
   let nativeEnv: { APPDATA: string };
   beforeEach(() => {
     nativeEnv = { APPDATA: tempDirs.make("openclaw-windows-inventory-") };
@@ -702,21 +703,26 @@ describe("inventory projections", () => {
           throw new Error("Task Scheduler unavailable");
         });
       }
-      await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(
-        kind !== "none",
-      );
+      await expect(
+        hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
+      ).resolves.toBe(kind !== "none");
     },
   );
 
-  it("checks Startup batch files for npm dependencies without managing them", async () => {
+  it.each([
+    '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run',
+    'call "C:/npm/openclaw.cmd" status',
+  ])("checks a Startup command without managing its batch file: %s", async (command) => {
     const env = environment();
     const directory = path.dirname(resolveStartupEntryPath(env));
     await fs.mkdir(directory, { recursive: true });
     const file = path.join(directory, "OpenClaw Node.bat");
-    const blocked = () => hasOtherWindowsServiceBindings(env, "OpenClaw Gateway");
-    await fs.writeFile(file, "@echo off\r\nwhoami\r\n");
+    const blocked = () => hasOtherWindowsServiceBindings(env, "OpenClaw Gateway", npmRoot);
+    await fs.writeFile(
+      file,
+      `@echo off\r\n@rem ${command}\r\ncall "C:/git/openclaw.cmd" status\r\n`,
+    );
     await expect(blocked()).resolves.toBe(false);
-    const command = '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run';
     await fs.writeFile(file, command);
     await expect(blocked()).resolves.toBe(true);
     await expect(discoverManagedGatewayBindings(env, { requireComplete: true })).resolves.toEqual(
@@ -725,13 +731,22 @@ describe("inventory projections", () => {
     await expect(fs.readFile(file, "utf8")).resolves.toBe(command);
   });
 
+  it("checks the npm command behind a Startup wrapper", async () => {
+    const { scriptPath } = await startup("cmd", "Worker");
+    await fs.writeFile(scriptPath, 'call "C:/npm/openclaw.cmd" status');
+    await expect(
+      hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
+    ).resolves.toBe(true);
+  });
+
   it("exempts only the verified Startup entry from the npm dependency check", async () => {
     const { startupPath, taskName } = await startup("cmd", "OpenClaw Gateway");
     vi.mocked(taskLayout.readScheduledTaskCommand).mockResolvedValue({
       ...(await taskLayout.readStartupEntryCommand(startupPath)),
       startupEntryPaths: [startupPath],
     });
-    const blocked = () => hasOtherWindowsServiceBindings(environment(), taskName, [startupPath]);
+    const blocked = () =>
+      hasOtherWindowsServiceBindings(environment(), taskName, npmRoot, [startupPath]);
     await expect(blocked()).resolves.toBe(false);
     await fs.copyFile(startupPath, path.join(path.dirname(startupPath), "other.cmd"));
     await expect(blocked()).resolves.toBe(true);
@@ -746,9 +761,9 @@ describe("inventory projections", () => {
   ])("limits incomplete node-host checks to npm retirement for $taskPath", async (entry) => {
     vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([entry]);
     vi.mocked(taskLayout.readScheduledTaskCommand).mockRejectedValue(new Error("multiple actions"));
-    await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(
-      true,
-    );
+    await expect(
+      hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
+    ).resolves.toBe(true);
     await expect(
       discoverManagedGatewayBindings(environment(), { requireComplete: true }),
     ).resolves.toEqual([]);
@@ -765,9 +780,9 @@ describe("inventory projections", () => {
       );
       throw new Error("multiple actions");
     });
-    await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(
-      true,
-    );
+    await expect(
+      hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
+    ).resolves.toBe(true);
     await expect(
       discoverManagedGatewayBindings(environment(), { requireComplete: true }),
     ).resolves.toEqual([]);

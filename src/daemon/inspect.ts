@@ -169,7 +169,7 @@ async function scanWindowsStartupEntries(
   env: Record<string, string | undefined>,
   errors: GatewayServiceInventory["errors"],
   deadline: number,
-  includeNode: boolean,
+  npmShim?: string,
 ): Promise<InspectedGatewayService[]> {
   const {
     readScheduledTaskCommand,
@@ -246,7 +246,7 @@ async function scanWindowsStartupEntries(
       errors.push({ source: directory, message: "Startup inventory deadline expired." });
       break;
     }
-    const batch = includeNode && /\.bat$/i.test(entry);
+    const batch = npmShim && /\.bat$/i.test(entry);
     if (!batch && !/\.(?:cmd|vbs)$/i.test(entry)) {
       continue;
     }
@@ -255,12 +255,12 @@ async function scanWindowsStartupEntries(
     const pathIdentity = path.win32.normalize(pathname).toLowerCase();
     let gateway =
       /(?:openclaw|clawdbot).*gateway/i.test(name) ||
-      (includeNode && /openclaw.*node/iu.test(name));
+      (Boolean(npmShim) && /openclaw.*node/iu.test(name));
     let marker: Marker | undefined;
     try {
       if (batch) {
         const { readTaskFile } = await import("./schtasks-inspection-deadline.js");
-        if (detectLauncherGatewayMarker(await readTaskFile(pathname, deadline), true)) {
+        if (detectLauncherGatewayMarker(await readTaskFile(pathname, deadline), npmShim)) {
           errors.push({ source: pathname, message: "A Startup batch file may need OpenClaw." });
         }
         continue;
@@ -268,7 +268,7 @@ async function scanWindowsStartupEntries(
       const command = await readStartupEntryCommand(pathname, {
         deadline,
         onLauncherContent: (content) => {
-          const hint = detectLauncherGatewayMarker(content, includeNode);
+          const hint = detectLauncherGatewayMarker(content, npmShim);
           gateway ||= Boolean(hint);
           marker = hint ?? marker;
         },
@@ -276,13 +276,14 @@ async function scanWindowsStartupEntries(
       const commandMarker = detectWindowsServiceExecutionMarker(
         command.programArguments,
         command.workingDirectory,
+        npmShim,
       );
       const serviceMarker = hasGatewayServiceMarker(command.environment);
       gateway = hasGatewaySubcommandArg(command.programArguments) || serviceMarker;
       marker = serviceMarker ? "openclaw" : (commandMarker ?? undefined);
       const profile = resolveWindowsServiceCommandProfile(command);
       const label = command.environment?.OPENCLAW_WINDOWS_TASK_NAME?.trim() || name;
-      if (!marker || (!gateway && marker !== "clawdbot" && !includeNode)) {
+      if (!marker || (!gateway && marker !== "clawdbot" && !npmShim)) {
         continue;
       }
       services.push({
@@ -313,12 +314,13 @@ async function scanWindowsStartupEntries(
 async function scanGatewayServices(
   env: Record<string, string | undefined>,
   opts: FindExtraGatewayServicesOptions,
-  completeness?: "gateway" | "installer",
+  completeness?: "gateway" | { npmShim: string },
 ): Promise<{ services: InspectedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
   const results: InspectedGatewayService[] = [];
   const errors: GatewayServiceInventory["errors"] = [];
   const requireComplete = completeness !== undefined;
-  const includeNode = completeness === "installer";
+  const npmShim = typeof completeness === "object" ? completeness.npmShim : undefined;
+  const includeNode = npmShim !== undefined;
   const inventory = { services: results, errors };
   const seen = new Set<string>();
   const push = (svc: InspectedGatewayService) => {
@@ -560,7 +562,7 @@ async function scanGatewayServices(
         continue;
       }
       const actionMarkers = actionArgv.map((argv, index) =>
-        detectWindowsServiceExecutionMarker(argv, task.actions?.[index]?.workingDirectory),
+        detectWindowsServiceExecutionMarker(argv, task.actions?.[index]?.workingDirectory, npmShim),
       );
       const hasGatewayAction = actionArgv.some(
         (argv, index) => actionMarkers[index] === "openclaw" && hasGatewaySubcommandArg(argv),
@@ -598,7 +600,7 @@ async function scanGatewayServices(
               profileScope: "registered",
               deadline,
               onLauncherContent: (content) => {
-                recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content, includeNode));
+                recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content, npmShim));
               },
             },
           );
@@ -612,6 +614,7 @@ async function scanGatewayServices(
             ? detectWindowsServiceExecutionMarker(
                 command.programArguments,
                 command.workingDirectory,
+                npmShim,
               )
             : null;
           gateway = Boolean(command && hasGatewaySubcommandArg(command.programArguments));
@@ -688,7 +691,7 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
-    for (const service of await scanWindowsStartupEntries(env, errors, deadline, includeNode)) {
+    for (const service of await scanWindowsStartupEntries(env, errors, deadline, npmShim)) {
       push(service);
     }
     return inventory;
@@ -723,9 +726,11 @@ export async function listManagedOpenClawGatewayServices(
 export async function hasOtherWindowsServiceBindings(
   env: Record<string, string | undefined>,
   selectedTask: string,
+  npmRoot: string,
   selectedStartup: readonly string[] = [],
 ): Promise<boolean> {
-  const inventory = await scanGatewayServices(env, { deep: true }, "installer");
+  const npmShim = path.win32.resolve(npmRoot, "..", "..", "openclaw.cmd");
+  const inventory = await scanGatewayServices(env, { deep: true }, { npmShim });
   if (inventory.errors.length) {
     return true;
   }
