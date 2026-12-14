@@ -228,6 +228,23 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   });
 });
 
+it("keeps distinct source events when both proposed dates are unresolved", async () => {
+  const text = "The gallery opened.";
+  const items = ["2025-04-01", "2025-05-01"].map((occurred_at) => ({
+    kind: "event",
+    text,
+    occurred_at,
+  }));
+  const excerpt = items.map((item) => item.occurred_at + ": " + text).join("\n");
+  const { f, file } = await openImport(excerpt);
+  expect(
+    await f.tool(progress, { operation: "save", file, result: { excerpt, items } }),
+  ).toMatchObject({
+    saved: 2,
+    unresolvedDate: true,
+  });
+});
+
 it("keeps the date on the exact gallery entry only", async () => {
   const text = "Alice and Bob opened the gallery.";
   const excerpt =
@@ -285,6 +302,13 @@ it.each([
     "- 2025-04-01 — " + opening + "\n" + opening + " It rained.",
     "- 2025-04-01 — " + opening + "\n" + opening + " It rained.",
     true,
+  ],
+  ["removed dated entry", "- 2025-04-01 — " + opening + " It rained.\n" + opening, opening, true],
+  [
+    "quoted elsewhere",
+    "- 2025-04-01 — " + opening,
+    "- 2025-04-01 — " + opening + "\nThe newsletter quotes “The gallery opened.” in its headline.",
+    false,
   ],
   ["clipped", april, april, true],
 ] as const)(
@@ -382,9 +406,11 @@ it.each([true, false])(
   },
 );
 
-it("keeps dates from crossing between two verified entries", async () => {
-  const text = "The museum opened.";
-  const excerpt = "- 2025-04-01 — The gallery opened.\n- 2025-04-02 — " + text;
+const combined = "The gallery opened. The museum opened on 2025-04-02.";
+it.each([
+  ["The museum opened.", "- 2025-04-01 — The gallery opened.\n- 2025-04-02 — The museum opened."],
+  [combined, "- 2025-04-01 — " + combined],
+])("keeps dates from crossing between two verified entries (%#)", async (text, excerpt) => {
   const { f, file } = await openImport(excerpt);
   const result = { excerpt, items: [{ kind: "event", text, occurred_at: "2025-04-01" }] };
   expect(await f.tool(progress, { operation: "save", file, result })).toMatchObject({

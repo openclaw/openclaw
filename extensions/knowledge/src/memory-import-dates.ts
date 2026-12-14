@@ -26,6 +26,19 @@ for (const month of ["long", "short"] as const) {
 }
 const listMarker = /^[ \t]*(?:[-*+]|\d+[.)])\s+/u;
 
+export function matchingImportEntries(lines: readonly string[], text: string) {
+  const matches: string[] = [];
+  for (const line of lines) {
+    const entry = line.replace(listMarker, "").replace(/^\S+ — /u, "");
+    for (const { segment } of segmenter.segment(entry)) {
+      if (segment.trim() === text) {
+        matches.push(line);
+      }
+    }
+  }
+  return matches;
+}
+
 function groundedSentence(text: string, value: string, sentences: readonly string[]) {
   if (sentences.filter((sentence) => sentence === text).length !== 1) {
     return false;
@@ -93,6 +106,7 @@ export function memoryImportDates(
     const structured =
       key === "occurred_at" &&
       item.kind === "event" &&
+      Array.from(segmenter.segment(item.text)).length === 1 &&
       (entries.includes(value + " — " + item.text) ||
         entries.includes("- " + value + " — " + item.text));
     if (

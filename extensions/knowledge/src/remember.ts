@@ -7,7 +7,7 @@ import {
   recordOccurrence,
 } from "./claim-occurrence.js";
 import { inspectEvidence } from "./evidence-files.js";
-import { hasUnresolvedImportDate } from "./memory-import-dates.js";
+import { hasUnresolvedImportDate, matchingImportEntries } from "./memory-import-dates.js";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
@@ -266,10 +266,6 @@ function resolveRememberSubject(
 
 type ImportSource = { root: string; lines: readonly string[]; hash: string; clipped: boolean };
 
-function matchingEntries(lines: readonly string[], text: string) {
-  return lines.filter((line) => line.replace(/^- /u, "") === text || line.endsWith(" — " + text));
-}
-
 function sameImportPassage(
   source: ImportSource,
   original: Evidence | undefined,
@@ -279,8 +275,8 @@ function sameImportPassage(
   if (!original) {
     return false;
   }
-  const current = matchingEntries(source.lines, text);
-  if (date && source.lines.join("\n").split(text, 3).length > 2) {
+  const current = matchingImportEntries(source.lines, text);
+  if (date && current.length > 1) {
     return false;
   }
   if (original.sha256 === source.hash && (!date || !source.clipped)) {
@@ -293,7 +289,7 @@ function sameImportPassage(
   if (passage.excerptTruncated) {
     return false;
   }
-  const previous = matchingEntries(passage.excerpt.split(/\r?\n/u), text);
+  const previous = matchingImportEntries(passage.excerpt.split(/\r?\n/u), text);
   if (previous.length !== 1 || current.length !== 1 || previous[0] !== current[0]) {
     return false;
   }
@@ -358,7 +354,7 @@ export function planRemember(
         r.metadata.attribution === input.attribution &&
         r.body.trim() === item.text.trim() &&
         occurrenceEvidence(r.metadata)?.sha256 === input.importSource.hash &&
-        excerpt?.split(item.text, 3).length === 2
+        matchingImportEntries(input.importSource.lines, item.text).length <= 1
       ) {
         retained = retained === undefined ? r : null;
         continue;
@@ -435,7 +431,8 @@ export function planRemember(
     const unresolved = retained && retained === existing ? datedImport : omitted;
     const passage =
       partialDate && !submittedDigest && excerpt !== undefined ? { excerpt } : submittedDigest;
-    const key = JSON.stringify([item.kind, text, entities, assertion, passage]),
+    const batchAssertion = item.kind === "event" ? (proposedAssertion ?? assertion) : assertion;
+    const key = JSON.stringify([item.kind, text, entities, batchAssertion, passage]),
       earlier = keys.indexOf(key);
     keys.push(existing || (partialDate && passage === undefined) ? undefined : key);
     planned.push({
