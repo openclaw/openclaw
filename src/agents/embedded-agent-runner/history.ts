@@ -37,8 +37,11 @@ export function limitHistoryTurns<T extends { role?: string }>(
   }
   const userTurnIndexes: number[] = [];
   for (let i = conversationStart; i < messages.length; i++) {
+    // An attachment that resolved after admission is its own user row; it continues the
+    // admission it belongs to and never starts a turn.
     if (
       messages[i]?.role === "user" &&
+      asOptionalRecord(asOptionalRecord(messages[i])?.__openclaw)?.lateMedia !== true &&
       (!options.groupConsecutiveUserTurns || messages[i - 1]?.role !== "user")
     ) {
       userTurnIndexes.push(i);

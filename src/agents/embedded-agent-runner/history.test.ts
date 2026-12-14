@@ -213,3 +213,22 @@ it("account-scoped limits change the retained transcript without affecting other
   expect(rootTurns).toBeGreaterThan(accountTurns);
   expect(rootTurns).toBeLessThanOrEqual(30);
 });
+
+it("keeps a late-resolved attachment with the admission it belongs to", () => {
+  const user = (content: string) => ({ role: "user", content }) as AgentMessage;
+  const assistant = (content: string) => ({ role: "assistant", content }) as AgentMessage;
+  const lateMedia = {
+    role: "user",
+    content: "",
+    idempotencyKey: "q3:late-media",
+    __openclaw: { lateMedia: true },
+  } as AgentMessage;
+  const earlier = [user("q0"), assistant("a0"), user("q1"), assistant("a1")];
+  const recent = [user("q2"), assistant("a2"), user("describe this photo")];
+  for (const tail of [
+    [lateMedia, assistant("a3")],
+    [assistant("a3"), lateMedia],
+  ]) {
+    expect(limitHistoryTurns([...earlier, ...recent, ...tail], 1)).toEqual([...recent, ...tail]);
+  }
+});
