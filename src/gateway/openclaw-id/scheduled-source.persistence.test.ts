@@ -16,7 +16,7 @@ import { CronService } from "../../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
-import type { CronSchedule } from "../../cron/types.js";
+import type { CronJobPatch, CronSchedule } from "../../cron/types.js";
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
@@ -795,8 +795,9 @@ it("keeps an unchanged Save bound to the original ordinary pairing", async () =>
     };
     persistDevices(stateDir, [firstDevice, secondDevice], "both");
     const scheduler = createTestGatewayScheduler();
+    const storePath = path.join(stateDir, "cron", "jobs.json");
     const cron = new CronService({
-      storePath: path.join(stateDir, "cron", "jobs.json"),
+      storePath,
       scheduler,
       cronEnabled: false,
       defaultAgentId: "main",
@@ -833,11 +834,14 @@ it("keeps an unchanged Save bound to the original ordinary pairing", async () =>
         () => true,
       );
       try {
-        await dispatchGatewayRequestInProcess(
-          "cron.update",
-          { id: job.id, patch: { name: job.name, payload: job.payload } },
-          { client: second.client, context, hasCurrentClientAuthority: capture.isCurrent },
-        );
+        const update = (patch: CronJobPatch, expectedConfigRevision?: string) =>
+          dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: job.id, patch, expectedConfigRevision },
+            { client: second.client, context, hasCurrentClientAuthority: capture.isCurrent },
+          );
+        const unchanged = { name: job.name, payload: job.payload };
+        await update(unchanged, resolveCronJobConfigRevision(job));
         const saved = expectDefined(await cron.readJob(job.id), "unchanged paired job");
         expect(saved.operatorSource).toEqual(job.operatorSource);
         persistDevices(stateDir, [secondDevice], "both");
@@ -848,27 +852,25 @@ it("keeps an unchanged Save bound to the original ordinary pairing", async () =>
             assertCurrent() {},
           }),
         ).rejects.toThrow();
-        await expect(
-          dispatchGatewayRequestInProcess(
-            "cron.update",
-            { id: job.id, patch: { enabled: true } },
-            { client: second.client, context, hasCurrentClientAuthority: capture.isCurrent },
-          ),
-        ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
-        expect(await cron.readJob(job.id)).toEqual(saved);
-        await expect(
-          dispatchGatewayRequestInProcess(
-            "cron.update",
-            { id: job.id, patch: { enabled: true, description: "Updated description" } },
-            { client: second.client, context, hasCurrentClientAuthority: capture.isCurrent },
-          ),
-        ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
-        expect(await cron.readJob(job.id)).toEqual(saved);
-        await dispatchGatewayRequestInProcess(
-          "cron.update",
-          { id: job.id, patch: { payload: { kind: "agentTurn", message: "Changed explicitly" } } },
-          { client: second.client, context, hasCurrentClientAuthority: capture.isCurrent },
-        );
+        for (const patch of [
+          { enabled: true },
+          { enabled: true, description: "Updated description" },
+        ]) {
+          await expect(update(patch)).rejects.toMatchObject({
+            details: { code: "automation-edit-sign-in" },
+          });
+          expect(await cron.readJob(job.id)).toEqual(saved);
+        }
+        const stored = await loadCronStore(storePath);
+        const stale = expectDefined(stored.jobs[0], "paused job");
+        expectDefined(stale.operatorSource, "original source").executionRevision = "stale";
+        await saveCronStore(storePath, stored);
+        const revision = resolveCronJobConfigRevision(stale);
+        await expect(update(unchanged, revision)).rejects.toMatchObject({
+          details: { code: "automation-edit-sign-in" },
+        });
+        expect(await loadCronStore(storePath)).toEqual(stored);
+        await update({ payload: { kind: "agentTurn", message: "Changed explicitly" } }, revision);
         const edited = expectDefined(await cron.readJob(job.id), "new executable consent");
         expect(edited.operatorSource?.source.snapshot.device).toEqual(second.snapshot.device);
         const restored = await restoreGatewayOperatorSource({

@@ -48,6 +48,7 @@ import {
   assertCronOperatorSourceCanResume,
   retainCronControlSource,
 } from "../cron-operator-source.js";
+import { operatorRefusalTypeError } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -274,6 +275,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       | undefined;
     let processSource: CronStoredJob["streamOperatorSource"];
     const sealed = currentJob.operatorSource;
+    let requiresRenewal = false;
     let operatorSourceExecutionRevision: string | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
@@ -492,6 +494,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             "name" in patch ||
             "description" in patch ||
             "displayName" in patch);
+      requiresRenewal = Boolean(authenticatedSave && needsReview);
       if (
         !authenticatedSave &&
         !takingOwnership &&
@@ -732,6 +735,9 @@ export const cronHandlers: GatewayRequestHandlers = {
                     actualConfigRevision,
                   );
                 }
+              }
+              if (requiresRenewal && !operatorSourceCaptured) {
+                throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
               }
               const lockedRequiresStreamExec = cronUpdateRequiresStreamExecAuthority(
                 patch,
