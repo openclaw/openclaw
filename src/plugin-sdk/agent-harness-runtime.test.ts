@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { assembleHarnessContextEngine } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { afterEach, assert, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { log as runnerLog } from "../agents/embedded-agent-runner/logger.js";
@@ -76,6 +77,55 @@ const cleanupWith = (...actions: Array<() => void>) => ({
     }
   },
 });
+it.each(["legacy", "configured"])(
+  "honors the public context-engine precheck before %s assembly",
+  async (id) => {
+    expectTypeOf<Parameters<typeof assembleHarnessContextEngine>[0]>().not.toHaveProperty(
+      "onAssemblyError",
+    );
+    expectTypeOf<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>().not.toHaveProperty(
+      "assembleHarnessContextEngineForRun",
+    );
+    const order: string[] = [];
+    const failure = new Error("SDK prompt precheck refused");
+    const contextEngine: HarnessContextEngine = {
+      info: { id, name: id },
+      ingest: async () => ({ ingested: true }),
+      assemble: async ({ messages }) => {
+        order.push("assemble");
+        return { messages, estimatedTokens: 0 };
+      },
+      compact: async () => ({ ok: true, compacted: false }),
+    };
+    const params = {
+      contextEngine,
+      sessionId: "sdk-assembly",
+      sessionKey: "agent:main:sdk-assembly",
+      modelId: "sdk-model",
+      messages: [],
+      prompt: "Private current prompt",
+    };
+    await expect(
+      assembleHarnessContextEngine({
+        ...params,
+        beforePrompt: async () => {
+          order.push("beforePrompt");
+          throw failure;
+        },
+      }),
+    ).rejects.toBe(failure);
+    expect(order).toEqual(["beforePrompt"]);
+    order.length = 0;
+    await assembleHarnessContextEngine({
+      ...params,
+      beforePrompt: async () => {
+        order.push("beforePrompt");
+      },
+    });
+    expect(order).toEqual(["beforePrompt", "assemble"]);
+  },
+);
+
 function rejectMarkedLegacyRegistration(legacy: AgentHarnessV2, native: AgentHarnessV3): void {
   const markedRun = { ...native, runAttempt: legacy.runAttempt.bind(legacy) };
   const markedClassify = { ...native, classify: legacy.classify?.bind(legacy) };

@@ -208,7 +208,6 @@ type HarnessContextEngineAssemblyParams = Omit<
   modelId: string;
   prompt?: string;
   beforePrompt?: () => Promise<void>;
-  onAssemblyError?: (error: unknown) => void;
   runtimeContext?: ContextEngineRuntimeContext;
   transcriptReadFence?: UserTurnTranscriptAdmissionReceipt;
   promptBudget?: {
@@ -220,18 +219,45 @@ type HarnessContextEngineAssemblyParams = Omit<
   };
 };
 
+type ContextEngineAssemblyErrorHandler = (error: unknown) => void;
+
 function handleContextEngineAssemblyError(
-  params: Pick<HarnessContextEngineAssemblyParams, "onAssemblyError">,
+  onAssemblyError: ContextEngineAssemblyErrorHandler | undefined,
   error: unknown,
 ): undefined {
-  if (!params.onAssemblyError) {
+  if (!onAssemblyError) {
     throw error;
   }
-  params.onAssemblyError(error);
+  onAssemblyError(error);
   return undefined;
 }
 
-export async function assembleHarnessContextEngine(params: HarnessContextEngineAssemblyParams) {
+function noticeAssemblyParams(
+  params: HarnessContextEngineAssemblyParams,
+): HarnessContextEngineAssemblyParams {
+  return isActiveHarnessContextEngine(params.contextEngine)
+    ? params
+    : { ...params, beforePrompt: undefined };
+}
+
+export function assembleHarnessContextEngine(params: HarnessContextEngineAssemblyParams) {
+  return assembleHarnessContextEngineWithErrorHandler(params);
+}
+
+export function assembleHarnessContextEngineForRun(
+  params: HarnessContextEngineAssemblyParams,
+  onAssemblyError: ContextEngineAssemblyErrorHandler,
+) {
+  return assembleHarnessContextEngineWithErrorHandler(
+    noticeAssemblyParams(params),
+    onAssemblyError,
+  );
+}
+
+async function assembleHarnessContextEngineWithErrorHandler(
+  params: HarnessContextEngineAssemblyParams,
+  onAssemblyError?: ContextEngineAssemblyErrorHandler,
+) {
   clearContextEngineAssemblySnapshot();
   const contextEngine = params.contextEngine;
   if (!contextEngine) {
@@ -243,6 +269,7 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
       params,
       contextEngine,
       tokenBudget,
+      onAssemblyError,
     );
     if (!assembly) {
       return undefined;
@@ -259,7 +286,7 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
       );
       return { result: bounded, snapshot: assembly.snapshot };
     } catch (error) {
-      return handleContextEngineAssemblyError(params, error);
+      return handleContextEngineAssemblyError(onAssemblyError, error);
     }
   });
   if (assembled) {
@@ -303,6 +330,7 @@ async function assembleHarnessContextEngineWithinSourceScope(
   params: HarnessContextEngineAssemblyParams,
   contextEngine: ContextEngine,
   tokenBudget: number | undefined,
+  onAssemblyError?: ContextEngineAssemblyErrorHandler,
   inputMessages = params.messages,
 ) {
   const maxOutputTokens = params.promptBudget
@@ -338,36 +366,37 @@ async function assembleHarnessContextEngineWithinSourceScope(
     try {
       section = await prepareMemoryPromptSection(memoryParams);
     } catch (error) {
-      return handleContextEngineAssemblyError(params, error);
+      return handleContextEngineAssemblyError(onAssemblyError, error);
     }
+  }
+  const assemble = async () => {
     if (params.prompt !== undefined) {
       await params.beforePrompt?.();
     }
-  }
-  const assemble = () =>
-    contextEngine.assemble({
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      messages,
-      tokenBudget,
-      ...(params.availableTools ? { availableTools: params.availableTools } : {}),
-      ...(params.citationsMode ? { citationsMode: params.citationsMode } : {}),
-      model: params.modelId,
-      runtimeSettings: {
-        ...runtimeSettings,
-        limits: { ...runtimeSettings.limits, promptTokenBudget: tokenBudget ?? null },
-      },
-      runtimeContext,
-      ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
-    });
-  try {
-    const result = memoryParams
-      ? await runWithPreparedMemoryPromptSection(memoryParams, assemble, { section })
-      : await assemble();
-    return { result: ensureAssembleResultShape(result, contextEngine.info.id), snapshot };
-  } catch (error) {
-    return handleContextEngineAssemblyError(params, error);
-  }
+    try {
+      const result = await contextEngine.assemble({
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        messages,
+        tokenBudget,
+        ...(params.availableTools ? { availableTools: params.availableTools } : {}),
+        ...(params.citationsMode ? { citationsMode: params.citationsMode } : {}),
+        model: params.modelId,
+        runtimeSettings: {
+          ...runtimeSettings,
+          limits: { ...runtimeSettings.limits, promptTokenBudget: tokenBudget ?? null },
+        },
+        runtimeContext,
+        ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
+      });
+      return { result: ensureAssembleResultShape(result, contextEngine.info.id), snapshot };
+    } catch (error) {
+      return handleContextEngineAssemblyError(onAssemblyError, error);
+    }
+  };
+  return memoryParams
+    ? runWithPreparedMemoryPromptSection(memoryParams, assemble, { section })
+    : assemble();
 }
 
 type PreparedHarnessContextEnginePrompt = {
@@ -431,9 +460,10 @@ export async function prepareHarnessContextEnginePrompt(
       params.warn(`context engine assemble failed, using pipeline messages: ${String(error)}`);
     };
     const assembled = await assembleHarnessContextEngineWithinSourceScope(
-      { ...params, onAssemblyError },
+      noticeAssemblyParams(params),
       contextEngine,
       tokenBudget,
+      onAssemblyError,
       pipelineMessages,
     );
     let bounded: AssembleResult;

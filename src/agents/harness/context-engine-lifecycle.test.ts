@@ -21,6 +21,7 @@ import * as pressure from "../embedded-agent-runner/run/preemptive-compaction.js
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../internal-runtime-context.js";
 import {
   assembleHarnessContextEngine,
+  assembleHarnessContextEngineForRun,
   bootstrapHarnessContextEngine,
   prepareHarnessContextEnginePrompt,
 } from "./context-engine-lifecycle.js";
@@ -106,7 +107,7 @@ function toolCallMessage(id: string, timestamp: number) {
 }
 
 describe("harness context engine lifecycle", () => {
-  it.each(["assemble", "prompt"] as const)(
+  it.each(["run", "prompt"] as const)(
     "keeps preparation failures unread and propagates custody failures (%s)",
     async (operation) => {
       onTestFinished(() => clearMemoryPluginState());
@@ -122,18 +123,18 @@ describe("harness context engine lifecycle", () => {
         info: { id: "legacy", name: "Legacy" },
         assemble,
       });
+      const onAssemblyError = vi.fn();
       const params = {
         ...promptDefaults,
         contextEngine,
         messages: [],
         prompt: "one-shot notice",
         beforePrompt,
-        onAssemblyError: vi.fn(),
         warn: vi.fn(),
       };
       const run = () =>
-        operation === "assemble"
-          ? assembleHarnessContextEngine(params)
+        operation === "run"
+          ? assembleHarnessContextEngineForRun(params, onAssemblyError)
           : prepareHarnessContextEnginePrompt(params);
       await run();
       expect(beforePrompt).not.toHaveBeenCalled();
@@ -141,7 +142,7 @@ describe("harness context engine lifecycle", () => {
       contextEngine.info.id = "configured";
       await expect(run()).rejects.toBe(failure);
       expect(assemble).not.toHaveBeenCalled();
-      expect(params.onAssemblyError).not.toHaveBeenCalled();
+      expect(onAssemblyError).not.toHaveBeenCalled();
       expect(params.warn).not.toHaveBeenCalled();
       beforePrompt.mockClear();
       registerMemoryPromptPreparation(
@@ -149,14 +150,12 @@ describe("harness context engine lifecycle", () => {
         vi.fn().mockRejectedValueOnce(new Error("memory unavailable")).mockResolvedValue([]),
       );
       const fallback = await run();
-      expect(operation === "assemble" ? fallback : fallback?.messages).toEqual(
-        operation === "assemble" ? undefined : [],
+      expect(operation === "run" ? fallback : fallback?.messages).toEqual(
+        operation === "run" ? undefined : [],
       );
       expect(beforePrompt).not.toHaveBeenCalled();
       expect(assemble).not.toHaveBeenCalled();
-      expect(
-        operation === "assemble" ? params.onAssemblyError : params.warn,
-      ).toHaveBeenCalledOnce();
+      expect(operation === "run" ? onAssemblyError : params.warn).toHaveBeenCalledOnce();
     },
   );
 
@@ -288,9 +287,7 @@ describe("harness context engine lifecycle", () => {
     const warn = vi.fn();
     const params = { ...promptDefaults, contextEngine: lease.engine, messages, warn };
     if (operation === "assemble") {
-      expect(
-        await assembleHarnessContextEngine({ ...params, onAssemblyError: warn }),
-      ).toBeUndefined();
+      expect(await assembleHarnessContextEngineForRun(params, warn)).toBeUndefined();
       expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(TypeError));
     } else {
       const result = await prepareHarnessContextEnginePrompt(params);

@@ -10,7 +10,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import {
-  assembleHarnessContextEngine,
+  assembleHarnessContextEngineForRun,
   bootstrapHarnessContextEngine,
 } from "../harness/context-engine-lifecycle.js";
 import { beginContextEngineLogicalTurn } from "../harness/context-engine-turn-begin.js";
@@ -103,23 +103,24 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
     return [];
   }
   const historyMessages = await loadCliSessionContextEngineMessages(params);
-  const assembled = await assembleHarnessContextEngine({
-    contextEngine,
-    admittedRunContext: params.admittedRunContext,
-    preparedRunAdmission: params.preparedRunAdmission,
-    sessionId: params.sessionId,
-    sessionKey: params.sessionKey,
-    messages: historyMessages,
-    tokenBudget: context.contextWindowInfo?.tokens,
-    modelId: context.modelId,
-    providerId: params.provider,
-    contextEngineHostSupport,
-    transcriptReadFence,
-    prompt: context.contextEngineTurnPrompt,
-    beforePrompt: params.beforePrompt,
-    onAssemblyError: (error) =>
-      log.warn(`context engine assemble failed: ${formatErrorMessage(error)}`),
-  });
+  const assembled = await assembleHarnessContextEngineForRun(
+    {
+      contextEngine,
+      admittedRunContext: params.admittedRunContext,
+      preparedRunAdmission: params.preparedRunAdmission,
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      messages: historyMessages,
+      tokenBudget: context.contextWindowInfo?.tokens,
+      modelId: context.modelId,
+      providerId: params.provider,
+      contextEngineHostSupport,
+      transcriptReadFence,
+      prompt: context.contextEngineTurnPrompt,
+      beforePrompt: params.beforePrompt,
+    },
+    (error) => log.warn(`context engine assemble failed: ${formatErrorMessage(error)}`),
+  );
   try {
     context.contextEngineSystemPromptAddition =
       assembled?.systemPromptAddition?.trim() || undefined;
