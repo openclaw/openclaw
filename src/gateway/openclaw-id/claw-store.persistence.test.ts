@@ -159,11 +159,12 @@ it("restores browser notices and cancellation receipts without changing membersh
   expect(canceled.current()?.authority).toEqual(before);
 });
 
-it("opens pre-notice v2 rows and adds browser requests without changing schema or other values", async ({
+it("opens pre-notice v2 rows and saves a browser request and pending ACK without advancing the cursor", async ({
   state,
 }) => {
   state.applyEnv();
   const { member_browser_requests: requests, ...record } = fullClaw("Example");
+  record.discovery.mailbox_cursor = "41";
   record.authority!.members = Object.fromEntries(
     Object.entries(record.authority!.members).slice(0, 2),
   );
@@ -208,28 +209,39 @@ it("opens pre-notice v2 rows and adds browser requests without changing schema o
         schema: db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name").all(),
         version: db.prepare("PRAGMA user_version").get(),
         unrelated: db
-          .prepare("SELECT * FROM plugin_state_entries WHERE namespace = 'upgrade-sentinel'")
-          .all(),
+          .prepare(
+            "SELECT * FROM plugin_state_entries WHERE plugin_id = ? AND namespace = ? AND entry_key = ?",
+          )
+          .all("core:openclaw-id", "@retained.upgrade-sentinel", "untouched"),
       };
     });
   const before = inspect();
+  expect(before.unrelated).toHaveLength(1);
   await closeOpenClawStateDatabaseAsync();
   const loaded = await readStoredClaw();
   expect(loaded).toEqual(record);
   expect(inspect()).toEqual(before);
   const [accountId, request] = Object.entries(requests!)[0]!;
-  await writeStoredClaw({ ...loaded!, member_browser_requests: { [accountId]: request } });
+  const pendingAck = { cursor: "42", incorrectEmail: [{ id: id(1), expiresAt: NOW + 60 }] };
+  await writeStoredClaw({
+    ...loaded!,
+    discovery: { ...loaded!.discovery, pending_mailbox_ack: pendingAck },
+    member_browser_requests: { [accountId]: request },
+  });
   await closeOpenClawStateDatabaseAsync();
+  const discovery = { ...record.discovery, pending_mailbox_ack: pendingAck };
   expect(await readStoredClaw()).toEqual({
     ...record,
+    discovery,
     member_browser_requests: { [accountId]: request },
   });
   expect(inspect()).toEqual(before);
-  const rows = new Map((await store.entries()).map(({ key, value }) => [key, value]));
-  for (const [key, value] of Object.entries(priorRows)) {
-    expect(rows.get(key)).toEqual(value);
-  }
-  expect(rows.get("member-browser-requests:0")).toEqual({ [accountId]: request });
+  const rows = Object.fromEntries((await store.entries()).map(({ key, value }) => [key, value]));
+  expect(rows).toEqual({
+    ...priorRows,
+    current: { ...priorRows.current, discovery },
+    "member-browser-requests:0": { [accountId]: request },
+  });
 });
 
 it("moves prior rows without losing bindings and refuses an incomplete partitioned record", async ({
