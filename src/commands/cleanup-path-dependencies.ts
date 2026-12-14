@@ -155,7 +155,7 @@ export async function collectCleanupPathDependencies(targets: readonly string[])
           links.push(via);
           if (!cycle && !followedLinks.has(linkKey)) {
             followedLinks.add(linkKey);
-            chain = [...chain, linkKey];
+            chain = chain.concat(linkKey);
             pending.push({ target, via, chain });
           }
         } catch (error) {
