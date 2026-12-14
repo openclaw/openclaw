@@ -225,6 +225,7 @@ async function deletePersistentEntry<T extends { id: string }>(params: {
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
 }): Promise<boolean> {
   const state = getDiscordComponentRegistryPersistenceState();
+  state.persistentRegistryDisabled = false;
   const store = params.openStore(state);
   if (!store) {
     return false;

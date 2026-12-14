@@ -383,6 +383,71 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
   expect(await b.run(() => readBoth("memory-only"))).toEqual([null, null]);
 });
 
+it("recovers a mixed-persistence group on the same instance without replay", async () => {
+  const f = await fixture();
+  const a = f.instance();
+  await a.run(() => register("unrelated"));
+  const { db } = openOpenClawStateDatabase({ env: f.state.env });
+  const ids = ["memory-choice", "durable-choice"];
+  db.exec(`CREATE TRIGGER reject_discord_mixed_insert
+    BEFORE INSERT ON plugin_state_entries
+    WHEN NEW.plugin_id = 'discord' AND NEW.namespace = 'discord.components'
+      AND NEW.entry_key = 'memory-choice'
+    BEGIN SELECT RAISE(ABORT, 'choice registration unavailable'); END`);
+  try {
+    await a.run(() =>
+      registerDiscordComponentEntries({
+        entries: ids.map((id) =>
+          button(id, { consumptionGroupId: "mixed-choice", consumptionGroupEntryIds: ids }),
+        ),
+        modals: [],
+      }),
+    );
+  } finally {
+    db.exec("DROP TRIGGER reject_discord_mixed_insert");
+  }
+  const rows = () =>
+    db
+      .prepare(
+        "SELECT entry_key FROM plugin_state_entries WHERE plugin_id = 'discord' AND namespace = 'discord.components' AND entry_key IN ('memory-choice', 'durable-choice') ORDER BY entry_key",
+      )
+      .all();
+  expect(rows()).toEqual([{ entry_key: "durable-choice" }]);
+  expect(
+    await a.run(async () => getDiscordComponentRegistryPersistenceState().persistentRegistryDisabled),
+  ).toBe(true);
+  db.exec(`CREATE TRIGGER reject_discord_mixed_delete
+    BEFORE DELETE ON plugin_state_entries
+    WHEN OLD.plugin_id = 'discord' AND OLD.namespace = 'discord.components'
+      AND OLD.entry_key = 'durable-choice'
+    BEGIN SELECT RAISE(ABORT, 'choice cleanup unavailable'); END`);
+  try {
+    expect(await a.run(() => resolveComponent({ id: ids[0] }))).toBeNull();
+    expect(rows()).toEqual([{ entry_key: "durable-choice" }]);
+    expect(await a.run(() => resolveComponent({ id: ids[0], consume: false }))).toMatchObject({
+      id: ids[0],
+    });
+  } finally {
+    db.exec("DROP TRIGGER reject_discord_mixed_delete");
+  }
+  expect(
+    await a.run(() => Promise.all(ids.map((id) => resolveComponent({ id })))),
+  ).toMatchObject([{ id: ids[0] }, null]);
+  expect(rows()).toEqual([]);
+  expect(await a.run(() => resolveComponent({ id: ids[0] }))).toBeNull();
+  await a.dispose();
+  clearProjection();
+  const b = f.instance();
+  expect(await b.run(() => Promise.all(ids.map((id) => resolveComponent({ id }))))).toEqual([
+    null,
+    null,
+  ]);
+  expect(await b.run(() => readBoth("unrelated"))).toMatchObject([
+    { id: "unrelated" },
+    { id: "unrelated" },
+  ]);
+});
+
 it("recovers later live actions after a transient persistence failure", async () => {
   const f = await fixture();
   const a = f.instance();
