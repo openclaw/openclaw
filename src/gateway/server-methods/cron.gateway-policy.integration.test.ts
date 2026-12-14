@@ -530,6 +530,11 @@ it("refuses enabled host command creation for a sandbox-required role without sa
     async (state) => {
       const cfg = rolePolicyConfig();
       expectDefined(cfg.gateway?.roles?.definitions?.write, "writer role").sandbox = "required";
+      for (const role of ["write", "view"] as const) {
+        expectDefined(cfg.gateway?.roles?.definitions?.[role], "creator role").scopes = [
+          "operator.admin",
+        ];
+      }
       setRuntimeConfigSnapshot(cfg);
       const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
       const { cron, context, readJobs } = fixture;
@@ -543,8 +548,9 @@ it("refuses enabled host command creation for a sandbox-required role without sa
             config: cfg,
             context,
             tokenlessDevice: true,
-            scopes: ["operator.read", "operator.write"],
+            scopes: ["operator.admin"],
           });
+          client.internal = { ...client.internal, operatorAccessAuthority: null };
           using device = {
             ...captureGatewayDeviceRevocation(context, { role: "operator" }, () => true),
             [Symbol.dispose]() {
