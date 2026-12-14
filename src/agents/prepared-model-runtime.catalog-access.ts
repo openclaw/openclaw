@@ -90,6 +90,7 @@ export function createPersistentModelCatalogAccess(
       params.pluginGeneration.pluginMetadataSnapshot,
     ),
   );
+  const canRefreshInBackground = (id: string) => !custom.has(id);
   const accountCatalog = createPreparedAccountCatalogAccess(
     params.isCurrent,
     params.retirementSignal,
@@ -128,7 +129,7 @@ export function createPersistentModelCatalogAccess(
     params,
     normalizeProvider,
     eligibleProviders,
-    custom,
+    canRefreshInBackground,
     seedInventory,
   );
   const currentAuth = { ...initialAuth, oauthRefreshProviders: retainedOAuthRefreshProviders };
@@ -270,7 +271,7 @@ export function createPersistentModelCatalogAccess(
         const { input, credentials } = params.agentFacts;
         const live = collectPreparedModelRuntimeProviderIds(input.config, credentials, true, []);
         discoveryIds = (providerIds ?? [...new Set([...eligibleProviders, ...live])]).filter(
-          (id) => !custom.has(id),
+          canRefreshInBackground,
         );
       }
       const {
@@ -294,15 +295,17 @@ export function createPersistentModelCatalogAccess(
         throw new Error("prepared model catalog worker omitted its auth generation");
       }
       const retained = published.inventory;
-      const skipped = new Set<string>();
-      if ((!refresh || changedOnly) && retained) {
-        for (const provider of custom) {
-          if (retained.providers.has(provider) && (!providerIds || scope.has(provider))) {
-            skipped.add(provider);
-            scope.delete(provider);
-          }
-        }
+      const retainedCustom =
+        retained && custom.size > 0 && (!refresh || changedOnly)
+          ? selectPreparedModelCatalogInventory(
+              retained,
+              (id) => !canRefreshInBackground(normalizeProvider(id)),
+            )
+          : undefined;
+      for (const id of retainedCustom?.providers.keys() ?? []) {
+        scope.delete(id);
       }
+      const partial = providerIds !== undefined || Boolean(retainedCustom?.providers.size);
       const retainedAuth =
         getPreparedModelFullCatalogAuth(published.catalog ?? staticCatalog) ?? currentAuth;
       const auth = providerIds
@@ -311,7 +314,7 @@ export function createPersistentModelCatalogAccess(
           )
         : discoveredAuth;
       const { legacyProviders, ...publication } = prepareModelCatalogPublication(
-        providerIds || skipped.size > 0
+        partial
           ? filterPreparedProviderCatalog(workerCatalog, (provider) =>
               scope.has(normalizeProvider(provider)),
             )
@@ -330,7 +333,7 @@ export function createPersistentModelCatalogAccess(
               params.pluginGeneration,
               provider,
               normalizeProvider,
-              custom,
+              canRefreshInBackground,
             );
           providerSources.set(provider, source);
           const expiresAt = providerExpiries.get(provider);
@@ -348,7 +351,7 @@ export function createPersistentModelCatalogAccess(
                 normalizeProvider,
               ),
               ...retry.discoveryDeadline(
-                failed && !custom.has(provider),
+                failed && canRefreshInBackground(provider),
                 expiresAt,
                 retained?.providers.get(provider),
               ),
@@ -365,15 +368,14 @@ export function createPersistentModelCatalogAccess(
         nativeSource,
         providers: completedProviders,
       };
-      const keep = (id: string) => skipped.has(normalizeProvider(id));
-      const previous =
-        !providerIds && retained && skipped.size > 0
-          ? selectPreparedModelCatalogInventory(retained, keep)
-          : retained;
-      const inventory =
-        providerIds || skipped.size > 0
-          ? mergePreparedModelCatalogInventory(previous, acquired, scope, normalizeProvider)
-          : acquired;
+      const inventory = partial
+        ? mergePreparedModelCatalogInventory(
+            providerIds ? retained : retainedCustom,
+            acquired,
+            scope,
+            normalizeProvider,
+          )
+        : acquired;
       accountCatalog.reconcileAuth(discoveredAuth.authStore, (provider) =>
         scope.has(normalizeProvider(provider)),
       );
@@ -686,7 +688,7 @@ export function createPersistentModelCatalogAccess(
           const inventory = retry.recordFailedDiscovery(
             published.inventory,
             (demand.providers ?? [...published.inventory.providers.keys()]).filter(
-              (id) => !custom.has(id),
+              canRefreshInBackground,
             ),
           );
           published = { ...published, inventory };

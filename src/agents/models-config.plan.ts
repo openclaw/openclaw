@@ -427,20 +427,27 @@ export async function planOpenClawModelsJson(params: {
     for (const [id, saved] of Object.entries(normalizeProviderMapKeys(generatedCatalogProviders))) {
       const current = updates[id];
       if (
-        current &&
-        !selected.includes(id) &&
-        !discoveredProviderPluginIds.has(id) &&
-        isRecord(saved) &&
-        Array.isArray(saved.models) &&
-        saved.models.length > 0 &&
-        saved.models.every(
-          (row) =>
-            isRecord(row) &&
-            modelTransportRoutesPhysicallyMatch(
-              { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl },
-              current,
-            ),
-        )
+        !current ||
+        selected.includes(id) ||
+        discoveredProviderPluginIds.has(id) ||
+        !isRecord(saved) ||
+        !Array.isArray(saved.models) ||
+        !saved.models.length
+      ) {
+        continue;
+      }
+      const configured = new Map(current.models?.map((model) => [model.id, model]));
+      if (
+        saved.models.every((row) => {
+          if (!isRecord(row) || typeof row.id !== "string") {
+            return false;
+          }
+          const model = configured.get(row.id);
+          return modelTransportRoutesPhysicallyMatch(
+            { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl },
+            { api: model?.api ?? current.api, baseUrl: model?.baseUrl ?? current.baseUrl },
+          );
+        })
       ) {
         delete updates[id];
       }

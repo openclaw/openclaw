@@ -394,11 +394,14 @@ export class ModelRegistry {
       const source = providers[providerId];
       const inherited = source && captureProviderSource(source, "composed");
       const accepted = new Map(inherited?.models?.map((model) => [model.id, model]));
-      if (customResult.providers[providerId]?.auth === "none") {
-        for (const model of configured.models ?? []) {
+      const current: RegistryProviderSources[string] = {
+        api: configured.api,
+        baseUrl: configured.baseUrl,
+        models: configured.models?.map((model) => {
           const saved = accepted.get(model.id);
           if (
             saved?.contextWindow !== undefined &&
+            customResult.providers[providerId]?.auth === "none" &&
             !modelTransportRoutesPhysicallyMatch(saved, {
               api: model.api ?? configured.api,
               baseUrl: model.baseUrl ?? configured.baseUrl,
@@ -406,18 +409,14 @@ export class ModelRegistry {
           ) {
             delete saved.contextWindow;
           }
-        }
-      }
-      const current: RegistryProviderSources[string] = {
-        api: configured.api,
-        baseUrl: configured.baseUrl,
-        models: configured.models?.map((model) => ({
-          ...model,
-          api: model.api ?? accepted.get(model.id)?.api ?? configured.api,
-          baseUrl: model.baseUrl ?? accepted.get(model.id)?.baseUrl ?? configured.baseUrl,
-          maxTokensSource: "configured",
-          headers: sanitizeModelHeaders(model.headers),
-        })),
+          return {
+            ...model,
+            api: model.api ?? saved?.api ?? configured.api,
+            baseUrl: model.baseUrl ?? saved?.baseUrl ?? configured.baseUrl,
+            maxTokensSource: "configured",
+            headers: sanitizeModelHeaders(model.headers),
+          };
+        }),
       };
       providers[providerId] = inherited
         ? mergeProviderModels(inherited, current, {

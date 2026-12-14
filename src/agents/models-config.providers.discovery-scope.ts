@@ -4,6 +4,7 @@ import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { resolveOwningPluginIdsForProviderRef } from "../plugins/providers.js";
+import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { normalizeProviderMapKeys } from "./models-config.merge.js";
 
@@ -18,7 +19,7 @@ export function servingContextDiscoveryModels(provider: ModelProviderConfig) {
     const api = model.api ?? provider.api;
     return (
       model.contextWindow === undefined &&
-      api === "openai-completions" &&
+      supportsExplicitNoAuthApi(api) &&
       modelTransportRoutesPhysicallyMatch({ api, baseUrl: provider.baseUrl }, model)
     );
   });

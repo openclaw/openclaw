@@ -193,6 +193,10 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
 });
 
 it("keeps an unselected plugin's discovered models during scoped offline refresh", async () => {
+  const pinned = modelDefinition("pinned", {
+    api: "openai-responses",
+    baseUrl: "https://other.example/v1",
+  });
   const models = [...native.models, modelDefinition("discovered")];
   const modelApi = models.map((model) => ({ ...model, api: native.api }));
   await replacePersistedPluginModelCatalogs({
@@ -201,14 +205,14 @@ it("keeps an unselected plugin's discovered models during scoped offline refresh
       "plugins/catalog-owner/catalog.json": JSON.stringify({
         generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
         providers: {
-          fixture: { ...native, models },
+          fixture: { ...native, models: [...models, pinned] },
           "cached-fixture": { baseUrl: native.baseUrl, models: modelApi },
         },
       }),
     },
   });
   const config = configForProviders({
-    fixture: native,
+    fixture: { ...native, models: [...native.models, pinned] },
     "cached-fixture": native,
     custom: manualProvider,
   });
@@ -219,7 +223,7 @@ it("keeps an unselected plugin's discovered models during scoped offline refresh
   const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
   assert(saved);
   const providers = JSON.parse(saved.contents).providers;
-  expect(ids(providers.fixture)).toEqual(["native-model", "discovered"]);
+  expect(ids(providers.fixture)).toEqual(["native-model", "discovered", "pinned"]);
   expect(ids(providers["cached-fixture"])).toEqual(["native-model", "discovered"]);
 });
 

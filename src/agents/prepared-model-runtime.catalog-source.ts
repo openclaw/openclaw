@@ -46,10 +46,10 @@ export function preparedProviderCatalogSource(
   generation: PreparedModelRuntimePluginGeneration,
   provider: string,
   normalize: (provider: string) => string,
-  custom: ReadonlySet<string>,
+  canRefreshInBackground: (id: string) => boolean,
 ): string {
   const { config } = facts.input;
-  const remote = custom.has(provider) ? undefined : generation.remoteCatalog;
+  const remote = canRefreshInBackground(provider) ? generation.remoteCatalog : undefined;
   const pluginIds = generation.pluginMetadataSnapshot.owners.providers.get(provider) ?? [];
   const providerEntries = <T>(entries: Record<string, T> | undefined) =>
     Object.fromEntries(Object.entries(entries ?? {}).filter(([id]) => normalize(id) === provider));
@@ -99,7 +99,7 @@ export function prepareRetainedProviderCatalog(
   params: Omit<PreparedModelRuntimeCatalogAccessParams, "seedInventory">,
   normalizeProvider: (provider: string) => string,
   eligibleProviders: readonly string[],
-  custom: ReadonlySet<string>,
+  canRefreshInBackground: (id: string) => boolean,
   seed?: PreparedModelCatalogInventory,
 ) {
   const facts = params.agentFacts;
@@ -123,7 +123,7 @@ export function prepareRetainedProviderCatalog(
         params.pluginGeneration,
         provider,
         normalizeProvider,
-        custom,
+        canRefreshInBackground,
       ),
     ]),
   );
