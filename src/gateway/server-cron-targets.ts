@@ -213,6 +213,14 @@ export function createGatewayCronTargetResolver(
       agentId: job.agentId,
       sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
     });
+  const currentConversation = async (job: CronStoredJob) => {
+    const { agentId, sessionKey } = resolveReceiver(job);
+    if (!agentId || !sessionKey) {
+      return undefined;
+    }
+    const target = await captureSessionEventTargetForHost(agentId, sessionKey, { env });
+    return conversationFor(job, target);
+  };
   const jobKey = (id: string) => cronDeferredNoticeKey(storeKey(), id);
   const inbox = (key: string) =>
     createCorePluginStateKeyedStore<Notice>({
@@ -298,28 +306,16 @@ export function createGatewayCronTargetResolver(
     const key = jobKey(job.id);
     const store = inbox(key);
     const isDue = (atMs: number) => atMs <= (job.state.runningAtMs ?? -1);
+    const retryThrough =
+      !incoming && !isJobEnabled(job) ? job.state.unreadNoticeThroughMs : undefined;
+    const isParked = (notice: Notice) =>
+      notice.overflowForJobCreatedAtMs === job.createdAtMs && automationEndsAfterSuccess(job);
     const restore = async () => {
-      const entries = await store.entries();
-      const retryThrough =
-        !incoming && !isJobEnabled(job) ? job.state.unreadNoticeThroughMs : undefined;
-      const saved = entries.filter(({ key: id, value }) => {
-        if (
-          value.overflowForJobCreatedAtMs === job.createdAtMs &&
-          automationEndsAfterSuccess(job)
-        ) {
-          if (waitingForRun(job, key, id, value)) {
-            onOverflow?.();
-          }
-          return false;
-        }
-        return (
-          retryThrough === undefined ||
-          (value.notBeforeRunAtMs <= retryThrough &&
-            value.overflowForJobCreatedAtMs === undefined &&
-            waitingForRun(job, key, id, value))
-        );
-      });
-      if (!incoming && !saved.some(({ value }) => isDue(value.notBeforeRunAtMs))) {
+      const saved = await store.entries();
+      if (
+        !incoming &&
+        !saved.some(({ value }) => isDue(value.notBeforeRunAtMs) || isParked(value))
+      ) {
         return undefined;
       }
       const { agentId, sessionKey } = resolveReceiver(job);
@@ -717,6 +713,20 @@ export function createGatewayCronTargetResolver(
             }
             continue;
           }
+          if (isParked(value)) {
+            if (value.custody.kind === "scheduled") {
+              onOverflow?.();
+            }
+            continue;
+          }
+          if (
+            retryThrough !== undefined &&
+            (value.notBeforeRunAtMs > retryThrough ||
+              value.overflowForJobCreatedAtMs !== undefined ||
+              value.custody.kind !== "scheduled")
+          ) {
+            continue;
+          }
           if (dispatched.has(id) || (!incoming && !isDue(value.notBeforeRunAtMs))) {
             continue;
           }
@@ -929,12 +939,7 @@ export function createGatewayCronTargetResolver(
         if (!saved.length) {
           return undefined;
         }
-        const { agentId, sessionKey } = resolveReceiver(job);
-        if (!agentId || !sessionKey) {
-          return undefined;
-        }
-        const target = await captureSessionEventTargetForHost(agentId, sessionKey, { env });
-        const conversation = conversationFor(job, target);
+        const conversation = await currentConversation(job);
         if (
           saved.some(
             ({ key: id, value }) =>
@@ -1094,8 +1099,15 @@ export function createGatewayCronTargetResolver(
         } else if (keepOverflowFor !== "already-cleared") {
           const store = inbox(key);
           const stale: string[] = [];
-          for (const { key: id, value } of await store.entries()) {
-            if (!waitingForRun(keepOverflowFor, key, id, value)) {
+          const entries = await store.entries();
+          const conversation = entries.length
+            ? await currentConversation(keepOverflowFor)
+            : undefined;
+          for (const { key: id, value } of entries) {
+            if (
+              value.conversation !== conversation ||
+              !waitingForRun(keepOverflowFor, key, id, value)
+            ) {
               stale.push(id);
             } else if (value.overflowForJobCreatedAtMs === keepOverflowFor.createdAtMs) {
               overflow.add(id);

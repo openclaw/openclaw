@@ -302,6 +302,8 @@ it.each([
   "unread after rename",
   "recovered one-shot",
   "automatic retry",
+  "automatic retry after reset",
+  "manual retry after reset",
   "force delete",
   "empty scratch",
   "continuation",
@@ -311,6 +313,8 @@ it.each([
 ])("handles overdue overflow after a one-shot is corrected (%s)", async (mode) => {
   const adapter = gateway();
   const unread = mode.startsWith("unread");
+  const automaticRetry = mode.startsWith("automatic retry");
+  const afterReset = mode.endsWith("after reset");
   let failures = mode === "unread repeated retry" ? 2 : unread ? 1 : 0;
   let targetUnavailable = false;
   const start = Date.parse("2030-01-02T09:00:00Z");
@@ -338,7 +342,7 @@ it.each([
             return { status: "error", error: "Invalid input", executionStarted: false };
           }
           notices.start();
-          if (mode === "automatic retry" && turns.length === 1) {
+          if (automaticRetry && turns.length === 1) {
             return { status: "error", error: "429 rate limited" };
           }
           if (mode === "adopted before error" && turns.length === 1) {
@@ -378,7 +382,8 @@ it.each([
     await adapter.deferSessionEvent("future", job, undefined, () => {}, start + 2 * day);
     await cron.update(job.id, {
       schedule: { kind: "at", at: new Date(start + 900_000).toISOString() },
-      deleteAfterRun: ["delete", "force delete", "empty scratch", "automatic retry"].includes(mode),
+      deleteAfterRun:
+        automaticRetry || afterReset || ["delete", "force delete", "empty scratch"].includes(mode),
     });
     now = start + day + 60_000;
     if (mode === "failed preparation" || mode === "failed restore") {
@@ -405,13 +410,30 @@ it.each([
     } else {
       await cron.run(job.id, "due");
     }
-    if (mode === "automatic retry") {
+    if (afterReset) {
+      replaceSessionEntrySync(
+        { sessionKey: SESSION },
+        { sessionId: "replacement", updatedAt: 2, lifecycleRevision: "new-chat" },
+      );
+    }
+    if (automaticRetry) {
       const retryAt = cron.getJob(job.id)?.state.nextRunAtMs;
       expect(retryAt).toBeGreaterThan(now);
       now = retryAt!;
       resetSystemEventsForTest();
       await cron.run(job.id, "due");
       expect(turns.pop()).toEqual([]);
+    }
+    if (afterReset) {
+      if (!automaticRetry) {
+        now += 60_000;
+        await cron.run(job.id, "force");
+        expect(turns.pop()).toEqual([]);
+      }
+      expect(turns).toEqual([[a]]);
+      expect(cron.getJob(job.id)).toBeUndefined();
+      expect(await noticeStore(job.id).count()).toBe(0);
+      return;
     }
     expect(turns).toEqual([[a]]);
     expect(cron.getJob(job.id)).toMatchObject({
