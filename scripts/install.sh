@@ -3135,7 +3135,10 @@ install_openclaw_from_git() {
             ensure_node "$repo_dir" || return 1
             wrapper_node="$(type -P node)" || return 1
         fi
-        capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "${wrapper_entry:-$repo_dir/openclaw.mjs}"
+        if [[ ! -f "$wrapper_entry" ]]; then
+            wrapper_entry="$repo_dir/openclaw.mjs"
+        fi
+        capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "$wrapper_entry"
         if ! gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")"; then
             ui_error "Could not check the Gateway. Check the saved service and try again."
             return 1

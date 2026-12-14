@@ -3420,12 +3420,14 @@ JS
         test -s "$repo/.git/openclaw-launcher"
         (publish_executable_wrapper() { return 1; }; gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         test -s "$repo/.git/openclaw-launcher"
+        rm "$repo/dist/entry.js"
+        touch "$HOME/loaded"
+        echo 'await import(process.env.release + "/dist/entry.js");' > "$repo/openclaw.mjs"
         gateway_before_install="" install_openclaw_from_git "$repo"
         test ! -e "$repo/.git/openclaw-launcher"
       ) >&2
       (
-        rm "$HOME/.local/bin/openclaw"
-        echo 'import "./dist/entry.js";' > "$repo/openclaw.mjs"
+        rm "$HOME/loaded" "$HOME/.local/bin/openclaw"
         checkout_git_openclaw_ref() { echo "Unexpected checkout without wrapper"; exit 92; }
         gateway_before_install="" install_openclaw_from_git "$repo"
       ) && exit 1
