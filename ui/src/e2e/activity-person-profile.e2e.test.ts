@@ -546,12 +546,12 @@ suite.define(() => {
           }),
         ).toEqual(["0px", "rgba(0, 0, 0, 0)", "0px"]);
         const lead = running.locator(".activity-feed__lead");
-        expect(Math.round((await lead.locator(".session-row__agent").boundingBox())!.width)).toBe(
-          32,
-        );
-        expect(Math.round((await lead.locator(".session-owner-chip").boundingBox())!.width)).toBe(
-          16,
-        );
+        const creator = (await lead.locator(".session-owner-chip").boundingBox())!;
+        const agent = (await lead.locator(".session-row__agent").boundingBox())!;
+        expect(creator).toMatchObject({ width: 32, height: 32 });
+        expect(agent).toMatchObject({ width: 15, height: 15 });
+        expect(agent.x + agent.width - (creator.x + creator.width)).toBe(3);
+        expect(agent.y + agent.height - (creator.y + creator.height)).toBe(3);
         expect(await recent.locator(".session-row__unread").count()).toBe(1);
         const note = activity.locator(
           '[data-activity-recap="agent:lumen:changelog"] .activity-feed__note',

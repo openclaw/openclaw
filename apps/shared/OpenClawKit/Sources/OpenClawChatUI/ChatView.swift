@@ -739,7 +739,9 @@ extension OpenClawChatView {
     #if os(iOS)
     /// Older page from the reader's top sentinel or the retry row; the reading position stays put.
     private func loadOlderHistory() {
-        self.olderHistory.load(self.viewModel, readingPosition: self.scroll.readingPosition)
+        let viewModel = self.viewModel
+        guard viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory else { return }
+        Task { @MainActor in await viewModel.loadOlderHistory() }
     }
     #endif
 
@@ -1172,8 +1174,8 @@ extension OpenClawChatView {
                             .Failure(message: viewModel?.errorText ?? String(localized: "Couldn’t send your message."))
                     }
                 }) : nil)
-            .environment(\.openClawOpenToolSheet) {
-                self.selectedWork = .calls($0, source: msg.id, runID: msg.workRunID)
+            .environment(\.openClawOpenToolSheet) { [source = msg.id, runID = msg.workRunID] items in
+                self.selectedWork = .calls(items, source: source, runID: runID)
             }
             #endif
             #if os(iOS)
