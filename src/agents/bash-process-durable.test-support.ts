@@ -60,6 +60,8 @@ import {
   createProcessSession,
   hasExecYieldWake,
   markBackgrounded,
+  markProcessAwaitedByYield,
+  retireExecYieldWake,
   processSessionInstanceId,
   type ProcessSession,
   setExitWakeRecorder,
@@ -482,6 +484,14 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     const adopted = getSession(id)!;
     assert.equal(adopted.independentService, true);
     assert.equal(hasExitWake(adopted), true);
+    const chat = { agentId: "main", sessionKey };
+    markProcessAwaitedByYield(adopted, "restored-wait");
+    assert.equal(hasExecYieldWake(chat), true);
+    retireExecYieldWake("restored-wait", sessionKey, chat.agentId);
+    assert.equal(hasExecYieldWake(chat), false);
+    assert.equal(getSession(id), adopted);
+    markProcessAwaitedByYield(adopted, "new-wait");
+    assert.equal(hasExecYieldWake(chat), true);
     const running = await runWithSpawnBroker(undefined, () =>
       tool.execute("running", { action: "poll", sessionId: id }),
     );

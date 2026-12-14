@@ -620,6 +620,7 @@ function bind(
     (removal ??= exit.promise.then(() => enqueue(() => removeDurableRecord(record, persistence))));
   session.durable = {
     observe: observeStatus,
+    retireWake: () => pendingRestartWakes.delete(record),
     cancel: (assertSource) => {
       pendingRestartWakes.delete(record);
       void cancel("manual-cancel", assertSource).catch(warn);

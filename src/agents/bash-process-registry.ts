@@ -67,6 +67,7 @@ export interface ProcessSession {
   agentId?: string;
   durable?: {
     observe: () => Promise<void>;
+    retireWake?: () => void;
     cancel: (assertCurrent?: () => void) => void;
     remove: () => void;
     finalize: () => Promise<void>;
@@ -278,6 +279,7 @@ export function retireExecYieldWake(runId: string, sessionKey: string, agentId?:
     }
     delete session.yieldWaiterRunId;
     session.resumesYieldedRun = false;
+    session.durable?.retireWake?.();
     removeNotifyOnExit(session);
     queueProcessChange(session);
   }
