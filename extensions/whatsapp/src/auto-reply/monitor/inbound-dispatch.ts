@@ -70,6 +70,8 @@ import {
   type resolveAgentRoute,
 } from "./runtime-api.js";
 
+const UNKNOWN_FORWARDER_LABEL = "unknown sender";
+
 type VisibleReplyTarget = Partial<WhatsAppReplyContext>;
 
 type SenderContext = {
@@ -258,6 +260,7 @@ export async function prepareWhatsAppInboundContext(params: {
             sender: params.visibleReplyTo.sender?.label ?? undefined,
           }
         : undefined,
+      forwarded: params.msg.forwarded ? { from: UNKNOWN_FORWARDER_LABEL } : undefined,
       groupSystemPrompt: params.groupSystemPrompt,
       channelStructuredContext: quotedContact
         ? [
