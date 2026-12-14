@@ -324,7 +324,7 @@ describe("memory-core dreaming phases", () => {
     const result = await sweep();
 
     const error = "worker task timed out (while ingesting signals)";
-    expect(result).toEqual({ narratives: [], failed: true });
+    expect(result).toEqual({ narratives: [], failed: true, publicationFailures: [] });
     expect(logger.error).toHaveBeenCalledWith(`memory-core: light dreaming failed: ${error}`);
     expect(await readMemoryHostEvents({ workspaceDir })).toMatchObject([
       { type: "memory.dream.completed", phase: "light", outcome: "failed", error },
