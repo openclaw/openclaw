@@ -113,9 +113,23 @@ describe("CronService restart catch-up", () => {
         release.resolve({ status, ...(status === "error" ? { error: "synthetic failure" } : {}) });
         await vi.waitFor(() =>
           expect(deps.onEvent).toHaveBeenCalledWith(
-            expect.objectContaining({ jobId: "restart-job", action: "finished", status }),
+            expect.objectContaining({
+              jobId: "restart-job",
+              action: "finished",
+              status,
+              ...(status === "error" ? { error: "synthetic failure" } : {}),
+            }),
           ),
         );
+        expect((await loadCronStore(store.storePath)).jobs).toMatchObject([
+          {
+            id: "restart-job",
+            state: {
+              lastRunStatus: status,
+              ...(status === "error" ? { lastError: "synthetic failure" } : {}),
+            },
+          },
+        ]);
       } finally {
         release.resolve({ status: "ok" });
         await starting;
