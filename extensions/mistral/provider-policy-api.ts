@@ -124,6 +124,7 @@ export function resolveThinkingProfile(
       (row) => row.id === context.modelId,
     )?.compat;
     if (bundled?.defaultThinkingLevel) {
+      const configured = readEffortMap(context.compat?.reasoningEffortMap);
       const mapping = reasoningEffortMap ?? BUNDLED_REASONING_EFFORT_MAPS.get(context.modelId);
       const adaptive = context.compat?.adaptiveThinking ?? bundled.adaptiveThinking;
       const candidates = ["off", ...ENABLED_THINKING_LEVELS, "adaptive"] as const;
@@ -132,7 +133,11 @@ export function resolveThinkingProfile(
           if (level === "adaptive" ? !adaptive : context.thinkingLevelMap?.[level] === null) {
             return false;
           }
-          if (bundled.thinkingLevels && !bundled.thinkingLevels.includes(level)) {
+          if (
+            bundled.thinkingLevels &&
+            !bundled.thinkingLevels.includes(level) &&
+            !configured?.[level]
+          ) {
             return false;
           }
           const effort = level === "adaptive" ? mapping?.high : mapping?.[level];

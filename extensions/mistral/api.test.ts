@@ -461,6 +461,39 @@ describe("Mistral thinking controls", () => {
     }
   });
 
+  it.each(["zai-glm-5-3", "zai-glm-5-4", "deepseek-v4-1-flash-1017"])(
+    "offers explicitly mapped Medium on %s without exposing fallback levels",
+    (modelId) => {
+      const compat = {
+        reasoningEffortMap: { medium: "max" },
+        supportedReasoningEfforts: ["low", "high", "max"],
+      };
+      const profile = resolveThinkingProfile({ ...context, modelId, compat });
+      expect(profile?.levels.map(({ id }) => id)).toEqual(["low", "medium", "high", "max"]);
+      expect(
+        mistralRequestParams({ id: modelId, reasoning: true, compat }, "medium"),
+      ).toMatchObject({
+        reasoning_effort: "max",
+      });
+    },
+  );
+
+  it("respects effort restrictions and explicit exclusions on mapped levels", () => {
+    const row = {
+      ...context,
+      modelId: "zai-glm-5-4",
+      compat: { reasoningEffortMap: { medium: "max" }, supportedReasoningEfforts: ["high"] },
+    };
+    expect(resolveThinkingProfile(row)?.levels).toEqual([{ id: "high" }]);
+    expect(
+      resolveThinkingProfile({
+        ...row,
+        compat: { reasoningEffortMap: { medium: "max" } },
+        thinkingLevelMap: { medium: null },
+      })?.levels,
+    ).not.toContainEqual({ id: "medium" });
+  });
+
   it("hides effort choices without a usable mapping on the direct route", () => {
     const off = { levels: [{ id: "off" }], defaultLevel: "off" };
     expect(resolveThinkingProfile(context)).toEqual(off);
