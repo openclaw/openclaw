@@ -28,7 +28,7 @@ export async function abortControlledSubagents(params: {
   assertCurrent?: () => void;
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
   parentStopAccepted?: () => boolean;
-  stopSource?: ExplicitRunStopSource;
+  stopSource?: ExplicitRunStopSource | "talk";
   prepareSelection?: {
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
     prepare: () => Promise<{
@@ -218,6 +218,7 @@ export async function abortControlledSubagents(params: {
         controller,
         runs: requestSelection.runs,
         requestSelection,
+        includeInteractive: params.stopSource ? undefined : "all",
         suppressTaskDelivery: true,
         deferInertRoots: params.requesterTurnRunId === undefined,
         onCancelled: (entry) => {
@@ -254,7 +255,7 @@ export async function abortControlledSubagents(params: {
     ...registryCancelledRequesters,
     ...(settledNative?.status === "fulfilled" ? settledNative.value.cancelledRequesters : []),
   ];
-  if (params.stopSource) {
+  if (params.stopSource && params.stopSource !== "talk") {
     enqueueStoppedSubagentsNotice({
       source: params.stopSource,
       requesterSessionKey: controller.controllerSessionKey,
