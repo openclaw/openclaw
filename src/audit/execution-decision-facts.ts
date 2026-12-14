@@ -1,5 +1,3 @@
-/** Immutable decision facts for action boundaries without an owner-native record. */
-
 import type { Selectable } from "kysely";
 import { validateDecisionReceiptV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
