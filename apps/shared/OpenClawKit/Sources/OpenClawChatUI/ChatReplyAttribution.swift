@@ -43,12 +43,10 @@ enum ChatReplyAttribution {
                let line = self.explicitLine(for: message, original: originals[id].flatMap { rows[$0].workMessage })
             {
                 lines[message.presentationID] = line
-                if shared, message.role.lowercased() == "assistant",
-                   ChatMessageVisibleText.hasVisibleText(in: message)
-                {
-                    answered = true
+                if shared, message.role.lowercased() == "assistant" {
+                    if ChatMessageVisibleText.hasVisibleText(in: message) { answered = true }
+                    continue
                 }
-                continue
             }
             guard shared else { continue }
             let role = message.role.lowercased()
