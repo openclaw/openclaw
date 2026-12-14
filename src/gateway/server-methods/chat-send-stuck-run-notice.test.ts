@@ -8,12 +8,12 @@ import { withFullRuntimeReplyConfig } from "../../auto-reply/reply/get-reply-fas
 import { clearSessionQueues } from "../../auto-reply/reply/queue/cleanup.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
-import { isSessionControllerInputBehindStuckRun } from "../../sessions/session-controller.state.js";
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
+import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
 import { loadRealChatDispatch } from "./chat-send-authority.test-support.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
+import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 
 installGatewayTestHooks();
 const createFixture = useBrowserFollowupFixture();
@@ -51,6 +51,16 @@ function chatText(fixture: Fixture) {
     .join(" ");
 }
 
+async function readQueuedPage({ client, context, params, scope }: Fixture) {
+  await initializeSessionReadContext(context);
+  const request = historyRpc(context, scope.sessionKey);
+  const { pendingInputs } = historyPayload(await request("chat.history", {}, { client }));
+  expect(pendingInputs).toMatchObject({
+    items: [{ runId: params.idempotencyKey, state: "queued", queued: true }],
+  });
+  return pendingInputs;
+}
+
 async function sendBehindActiveRun(
   sessionKey: string,
   { stuck, mode = "steer" }: { stuck: boolean; mode?: QueueMode },
@@ -77,7 +87,6 @@ async function sendBehindActiveRun(
   });
   await fixture.send();
   await withinTest(dispatched.promise, signal);
-  const queuedInput = () => getRpcSource(`${sessionKey}-input`)?.input;
   const cleanup = () => {
     stopEvents();
     operation.complete();
@@ -92,26 +101,24 @@ async function sendBehindActiveRun(
       }),
     );
   };
-  return { fixture, cleanup, events, queuedInput, operation };
+  return { fixture, cleanup, events, operation };
 }
 
 it.for(["steer", "followup"] as const)(
   "marks the queued row and sends no answer delta behind a run whose cleanup is exhausted (%s mode)",
   async (mode, { signal }) => {
-    const { fixture, cleanup, events, queuedInput, operation } = await sendBehindActiveRun(
+    const { fixture, cleanup, events, operation } = await sendBehindActiveRun(
       `agent:main:dashboard:stuck-run-notice-${mode}`,
       { stuck: true, mode },
       signal,
     );
     try {
-      await vi.waitFor(() => expect(queuedInput()?.queuedBehindStuckRun).toBe(true), {
+      await vi.waitFor(() => expect(events).toContain("agent.input.queue-status"), {
         timeout: 5_000,
       });
-      expect(events).toContain("agent.input.queue-status");
-      const input = expectDefined(queuedInput(), "queued input");
-      expect(isSessionControllerInputBehindStuckRun(input)).toBe(true);
+      expect(await readQueuedPage(fixture)).toHaveProperty("items.0.stuck", true);
       vi.mocked(operation.watchdog.isCleanupExhausted).mockReturnValue(false);
-      expect(isSessionControllerInputBehindStuckRun(input)).toBe(false);
+      expect(await readQueuedPage(fixture)).not.toHaveProperty("items.0.stuck");
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(chatText(fixture)).not.toContain(
         JSON.stringify(REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT).slice(1, -1),
@@ -124,7 +131,7 @@ it.for(["steer", "followup"] as const)(
 );
 
 it("queues quietly behind a healthy run", async ({ signal }) => {
-  const { fixture, cleanup, events, queuedInput } = await sendBehindActiveRun(
+  const { fixture, cleanup, events } = await sendBehindActiveRun(
     "agent:main:dashboard:healthy-run-no-notice",
     { stuck: false },
     signal,
@@ -132,7 +139,7 @@ it("queues quietly behind a healthy run", async ({ signal }) => {
   try {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     expect(chatText(fixture)).not.toContain("is stuck and could not be stopped");
-    expect(queuedInput()?.queuedBehindStuckRun).toBeUndefined();
+    expect(await readQueuedPage(fixture)).not.toHaveProperty("items.0.stuck");
     expect(events).not.toContain("agent.input.queue-status");
     expect(runtime.execute).not.toHaveBeenCalled();
   } finally {
