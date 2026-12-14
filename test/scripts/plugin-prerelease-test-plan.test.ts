@@ -613,6 +613,24 @@ export const createExtensionTestShards = () => [{
     const boatRows = JSON.parse(
       expectDefined(outputs(boatHourly.output).plugin_prerelease_extension_matrix, "Boat matrix"),
     ).include;
+    const releasedFileRows = parseExtensionMatrix(
+      outputs(release.output).plugin_prerelease_extension_matrix,
+    ).filter((row) => ["telegram", "codex"].includes(row.extensions_csv));
+    const hourlyFileRows = parseExtensionMatrix(selected.plugin_prerelease_extension_matrix).filter(
+      (row) => ["telegram", "codex"].includes(row.extensions_csv),
+    );
+    expect(hourlyFileRows.map((row) => row.includePatterns.length)).toEqual(
+      releasedFileRows.map((row) => row.includePatterns.length),
+    );
+    expect(hourlyFileRows.flatMap((row) => row.includePatterns).toSorted()).toEqual(
+      releasedFileRows.flatMap((row) => row.includePatterns).toSorted(),
+    );
+    expect(hourlyFileRows.slice(0, 2).map((row) => row.includePatterns)).toEqual(
+      releasedFileRows.slice(0, 2).map((row) => row.includePatterns),
+    );
+    expect(
+      hourlyFileRows.filter((row) => row.pretest_build_mode === "runtime").length,
+    ).toBeLessThan(releasedFileRows.filter((row) => row.pretest_build_mode === "runtime").length);
     expect(
       boatRows.filter((row: { runner_label: string }) => row.runner_label.startsWith("boat")),
     ).toHaveLength(2);
