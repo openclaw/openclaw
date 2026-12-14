@@ -286,6 +286,7 @@ const recoveryCases = [
   "Unsupported",
   "Role unavailable",
   "Saved invite missing",
+  "Ready invite missing",
 ];
 
 it.each(recoveryCases)("same invite: %s", async (action) => {
@@ -415,6 +416,22 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
     const writeText = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: () => writeText() } });
     const previousCopy = copy()!;
+    if (action === "Ready invite missing") {
+      const restored = { ...link, invites: [{ inviteId: "other", status: "open" }] };
+      request.mockResolvedValueOnce({ link: restored });
+      publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector(".chat-mention-invite [role=alert] p")?.textContent,
+        ).toContain("no longer available"),
+      );
+      expect(copy()).toBeNull();
+      expect(button("Retry")).toBeUndefined();
+      expect(authority).toHaveLength(2);
+      close.click();
+      await expect(done).resolves.toBeUndefined();
+      return;
+    }
     if (action === "Claim") {
       const lookup = Promise.withResolvers<typeof dana>();
       resolvePerson.mockImplementationOnce(() => lookup.promise);
@@ -500,7 +517,16 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   expect(button("Retry")).toBeUndefined();
   expect(button("Mention them")).toBeUndefined();
   expect(document.activeElement?.closest(".chat-mention-invite__card")).not.toBeNull();
+  const heading = document.activeElement;
+  const replacement = Promise.withResolvers<typeof dana>();
+  resolvePerson.mockImplementationOnce(() => replacement.promise);
+  publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
+  await vi.waitFor(() => expect(copy()).toBeNull());
+  await vi.waitFor(() => expect(copy()).not.toBeNull());
   directory.resolve(dana);
+  await vi.waitFor(() => expect(resolvePerson).toHaveBeenCalledTimes(2));
+  expect(document.activeElement).toBe(heading);
+  replacement.resolve(dana);
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
   expect(document.activeElement).toBe(button("Mention them"));
   expect(createInvite).toHaveBeenCalledOnce();

@@ -155,6 +155,7 @@ export function showMentionInviteDialog(params: {
         return true;
       };
       const read = async (isCurrent: () => boolean) => {
+        const inviteAtStart = latest(created)?.invite;
         if (latest(readState)) {
           peopleCurrent = undefined;
           setPeopleState("refreshing");
@@ -185,8 +186,21 @@ export function showMentionInviteDialog(params: {
             return;
           }
           peopleCurrent = isCurrent;
-          if (invite?.publication === "ready" && (resume || made?.lookup)) {
-            void retainInvite(invite, resume);
+          if (invite?.publication === "ready") {
+            if (
+              invite === inviteAtStart &&
+              next.invites?.every((row) => row.inviteId !== invite.registration.inviteId) &&
+              inviteLink.canUse()
+            ) {
+              setError({
+                message: t("chat.mentions.inviteUnavailable"),
+                diagnostic: "",
+                inviteEnded: true,
+              });
+            }
+            if (resume || made?.lookup) {
+              void retainInvite(invite, resume);
+            }
           } else if (resume && !invite) {
             emailInput?.focus();
           }
@@ -256,6 +270,11 @@ export function showMentionInviteDialog(params: {
         }
         if (isCurrent()) {
           setCreated({ invite, person, lookup });
+          onSettled(() => {
+            if (isCurrent() && document.activeElement === heading) {
+              (lookup ? updateButton : completionButton())?.focus();
+            }
+          });
         }
         if (personLookup !== isCurrent) {
           return;
@@ -271,10 +290,10 @@ export function showMentionInviteDialog(params: {
         }
         setBusy(false);
         onSettled(() => {
-          const active = document.activeElement;
           if (
-            active === heading ||
-            (active === document.body && (retryButton || inviteLink.ended()))
+            !ready() &&
+            document.activeElement === document.body &&
+            (retryButton || inviteLink.ended())
           ) {
             (retryButton?.isConnected ? retryButton : completionButton())?.focus();
           }
