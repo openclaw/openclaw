@@ -894,12 +894,14 @@ describe("subagent registry sqlite store", () => {
     ]);
   });
 
-  it("admits pre-upgrade v42 databases and installs maintenance_protected on first write", () => {
+  it("admits pre-upgrade v42 databases across doctor repair and installs maintenance_protected on first write", async () => {
     const legacyRun = createRun({ runId: "pre-upgrade-run", createdAt: 100 });
     saveRuns(legacyRun);
     const dbPath = openOpenClawStateDatabase().path;
     closeOpenClawStateDatabaseForTest();
 
+    await fs.rename(dbPath, `${dbPath}.template`);
+    await fs.copyFile(`${dbPath}.template`, dbPath, fs.constants.COPYFILE_EXCL);
     const raw = new DatabaseSync(dbPath);
     try {
       raw.exec(`
@@ -909,6 +911,14 @@ describe("subagent registry sqlite store", () => {
     } finally {
       raw.close();
     }
+    const legacyPath = `${dbPath}.legacy`;
+    await fs.copyFile(dbPath, legacyPath);
+    await fs.rename(legacyPath, dbPath);
+
+    const firstRepair = repairOpenClawStateDatabaseSchema();
+    expect(firstRepair.warnings).toEqual([]);
+    const secondRepair = repairOpenClawStateDatabaseSchema();
+    expect(secondRepair).toEqual({ changes: [], warnings: [] });
 
     const upgraded = openOpenClawStateDatabase();
     expect([...loadSubagentMaintenanceRunsInDatabase(upgraded).keys()]).toEqual([

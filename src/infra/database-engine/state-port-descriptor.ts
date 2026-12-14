@@ -256,6 +256,9 @@ function createStatePortDescriptor(
     version: sourceVersion,
     minimumPostgresVersion: manifest.minimumPostgresVersion,
     retainedSqliteTables: RETAINED_STATE_TABLES,
+    ...(OPENCLAW_STATE_SCHEMA_VERSION === 42
+      ? { sqliteSourceOnlyColumns: { subagent_runs: ["maintenance_protected"] } }
+      : {}),
     ...eager,
     fragments: metadata.fragments.map((fragment) => {
       const runtime = statePostgresRuntime.fragments.find((entry) => entry.id === fragment.id)!;
@@ -276,7 +279,17 @@ function createStatePortDescriptor(
       return {
         version,
         migrationRequired: false,
-        pendingColumns: pendingSqliteColumns(db, CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS),
+        pendingColumns: pendingSqliteColumns(
+          db,
+          OPENCLAW_STATE_SCHEMA_VERSION === 42
+            ? CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS.filter(
+                (col) =>
+                  !(
+                    col.tableName === "subagent_runs" && col.columnName === "maintenance_protected"
+                  ),
+              )
+            : CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS,
+        ),
       };
     },
     migrateSqliteSource(file, _version, assertCurrent) {

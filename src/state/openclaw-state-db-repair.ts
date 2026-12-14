@@ -583,6 +583,7 @@ function* repairOpenedStateSchemaSteps(
           }
           for (const name of repairCanonicalSqliteIndexes(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {
             verifyPhysicalIntegrity: false,
+            allowMissingColumns: true,
             integrity,
           })) {
             rebuiltIndexNames.add(name);

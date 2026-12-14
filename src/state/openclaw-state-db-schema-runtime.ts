@@ -265,9 +265,18 @@ export function ensureOpenClawStateRuntimeSchema(
             );
           }
         }
-        repairCanonicalSqliteIndexes(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {
-          verifyPhysicalIntegrity: false,
-        });
+        repairCanonicalSqliteIndexes(
+          db,
+          pathname,
+          getOpenClawStateRuntimeSchema({
+            includeVersionLazyAdditiveTables: true,
+            includeAgentDeletionJournal,
+          }),
+          {
+            verifyPhysicalIntegrity: false,
+            allowMissingColumns: true,
+          },
+        );
         writeCurrentStateSchemaMetadata(db, now);
         assertOpenClawStateDatabaseForMaintenance(db, { pathname });
         assertMigratedStateTableIntegrity(db, pathname, previousVersion, true);

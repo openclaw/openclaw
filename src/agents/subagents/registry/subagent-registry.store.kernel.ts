@@ -1,12 +1,14 @@
 import { getPostgresPhysicalFacts } from "../../../infra/database-engine/physical-facts.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../../infra/sql-connection.js";
+import { getCanonicalSqliteNamedIndexContracts } from "../../../infra/sqlite-schema-contract.js";
 import { getAdmittedSqliteSchemaFacts } from "../../../infra/sqlite-schema-facts.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { recordSessionStateEventsInDatabase } from "../../../sessions/session-state-events.kernel.js";
 import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-contract.js";
 import { ensureColumn, readTableColumns } from "../../../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-state-db.generated.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "../../../state/openclaw-state-schema.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunSqliteWriteRow } from "./subagent-registry.store.row.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -15,15 +17,31 @@ type SubagentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "subagent_runs
 const MAX_SUBAGENT_UPSERT_ROWS = 128;
 const MAX_SUBAGENT_DELETE_ROWS = 16;
 const SUBAGENT_MAINTENANCE_INDEX_NAME = "idx_subagent_runs_maintenance_protected";
-const CREATE_SUBAGENT_MAINTENANCE_INDEX_SQL =
-  "CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected ON subagent_runs(created_at, run_id) WHERE maintenance_protected IS NULL OR maintenance_protected != 0;";
+let cachedMaintenanceIndexSql: string | undefined;
+
+function getSubagentMaintenanceIndexSql(): string {
+  if (cachedMaintenanceIndexSql !== undefined) {
+    return cachedMaintenanceIndexSql;
+  }
+  const contract = getCanonicalSqliteNamedIndexContracts(OPENCLAW_STATE_SCHEMA_SQL).find(
+    (index) => index.name === SUBAGENT_MAINTENANCE_INDEX_NAME,
+  );
+  if (!contract) {
+    throw new Error(`Missing canonical index definition for ${SUBAGENT_MAINTENANCE_INDEX_NAME}`);
+  }
+  const create = contract.unique
+    ? "CREATE UNIQUE INDEX IF NOT EXISTS"
+    : "CREATE INDEX IF NOT EXISTS";
+  cachedMaintenanceIndexSql = `${create} ${contract.name} ${contract.definition};`;
+  return cachedMaintenanceIndexSql;
+}
 
 function ensureSubagentMaintenanceIndex(db: EngineConnection): void {
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (schema?.indexes.has(SUBAGENT_MAINTENANCE_INDEX_NAME)) {
     return;
   }
-  db.exec(CREATE_SUBAGENT_MAINTENANCE_INDEX_SQL);
+  db.exec(getSubagentMaintenanceIndexSql());
 }
 
 export function hasParentStoreColumns(db: EngineConnection): boolean {
