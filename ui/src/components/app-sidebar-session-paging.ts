@@ -7,8 +7,8 @@ import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
 import {
   isPrimarySessionListQuery,
   prepareSessionRefreshOptions,
-  supportsWorkerKeyFilter,
 } from "../lib/sessions/session-list-query.ts";
+import { supportsWorkerKeyFilter } from "../lib/sessions/session-requests.ts";
 import type { SessionListSnapshot } from "../lib/sessions/session-types.ts";
 import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
 import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
@@ -124,8 +124,9 @@ export function pageSidebarSessions(
 function openSidebarContinuation(
   owner: SessionDataOwner,
   restore: boolean,
-  retained?: SessionListSnapshot,
+  previousWindow?: SessionListSnapshot,
 ) {
+  let retained = previousWindow;
   const { sessions, gateway, connectionBootstrap } = owner.context;
   const query = owner.sessionListQuery(owner.expandedAgentId());
   const canonical = isPrimarySessionListQuery(query);
@@ -166,7 +167,7 @@ function openSidebarContinuation(
         entry.publish();
       } else if (scope.excludeCron === owner.sessionsShowCron) {
         entry.dispose();
-        openSidebarContinuation(owner, false, snapshot.result ? snapshot : retained);
+        openSidebarContinuation(owner, false, retained ?? snapshot);
       }
     },
     publish() {
