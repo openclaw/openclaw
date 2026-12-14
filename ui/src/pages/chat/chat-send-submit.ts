@@ -278,7 +278,7 @@ export async function handleSendChat(
       }
       host.chatRunError = null;
       recordHistory();
-      await handleAbortChat(host, { scope: "session" });
+      await handleAbortChat(host, { scope: "session", preserveDraft: !fromComposer });
       return undefined;
     }
 
