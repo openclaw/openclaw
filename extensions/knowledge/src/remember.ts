@@ -24,7 +24,6 @@ import {
   type RememberResult,
 } from "./remember-contract.js";
 import { exactLookup } from "./retrieval.js";
-import { digest } from "./scan-primitives.js";
 import { historicalInferenceKey, inferSubject, resolveHint } from "./subject-infer.js";
 import type { SampleVault } from "./vault.js";
 
@@ -265,20 +264,46 @@ function resolveRememberSubject(
   return { subject: "missing" };
 }
 
+type ImportSource = { root: string; lines: ReadonlySet<string>; hash: string | undefined };
+
+function sameImportPassage(
+  source: ImportSource,
+  original: Evidence | undefined,
+  text: string,
+  date: string | undefined,
+) {
+  if (!original) {
+    return false;
+  }
+  if (original.sha256 === source.hash) {
+    return true;
+  }
+  if (!date || !original.size || original.size > REMEMBER_EXCERPT_MAX_BYTES) {
+    return false;
+  }
+  const passage = inspectEvidence(source.root, original, REMEMBER_EXCERPT_MAX_BYTES);
+  const claim = text.trim().replace(/[.!?]$/u, "");
+  return (
+    !passage.excerptTruncated &&
+    passage.excerpt
+      .split(/\r?\n/u)
+      .some((line) => source.lines.has(line) && line.includes(date) && line.includes(claim))
+  );
+}
+
 export function planRemember(
   data: Snapshot,
   active: LoadedRecord[],
   input: {
     items: readonly (RememberItem & { excerpt?: string })[];
     submittedImportItems?: MemoryImportLearning["items"];
-    importEntries?: ReadonlySet<string>;
+    importSource?: ImportSource;
     attribution: string;
     excerpt?: string;
   },
   withdrawn: Set<string>,
 ): PlannedItem[] {
   const claims = active.filter((r) => r.kind === "claim" && r.lifecycle === "active");
-  const importHash = input.importEntries && input.excerpt ? digest(input.excerpt) : undefined;
   const planned: PlannedItem[] = [];
   const keys: Array<string | undefined> = [];
   for (const item of input.items) {
@@ -315,15 +340,12 @@ export function planRemember(
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
       if (
-        importHash &&
+        input.importSource &&
         !item.occurred_at &&
         recorded !== assertion &&
         r.metadata.attribution === input.attribution &&
         r.body.trim() === item.text.trim()
       ) {
-        const original = occurrenceEvidence(r.metadata, stored?.citation);
-        const samePassage = original?.sha256 === importHash;
-        const sameEntry = original && input.importEntries?.has(item.text);
         const sameAssertion =
           proposedAssertion !== undefined
             ? recorded === proposedAssertion
@@ -332,7 +354,15 @@ export function planRemember(
                 owner: r.metadata.owner,
                 valid_until: r.metadata.valid_until,
               }) === assertion;
-        if (sameAssertion && (samePassage || sameEntry)) {
+        if (
+          sameAssertion &&
+          sameImportPassage(
+            input.importSource,
+            occurrenceEvidence(r.metadata, stored?.citation),
+            item.text,
+            occurrence ?? r.metadata.due_at ?? r.metadata.valid_from ?? r.metadata.expires_at,
+          )
+        ) {
           retained = retained === undefined ? r : null;
         }
       }

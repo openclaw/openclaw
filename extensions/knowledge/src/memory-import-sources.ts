@@ -112,12 +112,12 @@ sha256sum < "$1"
     if (index(consumed > bytes ? substr(window, 1, length(window) - 1) : window, quote)) {
       lines = (length(window) == consumed ? "\\n" : "") window
       found = 1
-      if (index(lines, "\\n" quote "\\n") || index(lines, "\\n" quote "\\r\\n")) {
+      if (index(lines, "\\n" quote "\\n") || (consumed <= bytes && index(lines, "\\n" quote "\\r\\n"))) {
         first = last = 1; exit
       }
       if (index(quote, "\\n")) {
         if (index(lines, "\\n" quote)) first = 1
-        if (index(window, quote "\\n") || index(window, quote "\\r\\n")) last = 1
+        if (index(window, quote "\\n") || (consumed <= bytes && index(window, quote "\\r\\n"))) last = 1
       }
     }
     tail = substr(window, length(window) - length(quote)) }

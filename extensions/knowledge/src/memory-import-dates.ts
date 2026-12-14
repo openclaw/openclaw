@@ -13,7 +13,7 @@ export function memoryImportEntries(excerpt: string, verified: VerifiedLines) {
   if (!verified.end) {
     lines.pop();
   }
-  return new Set(lines.map((line) => line.replace(/^- /u, "")));
+  return new Set(lines);
 }
 
 export function memoryImportDates(
@@ -25,7 +25,8 @@ export function memoryImportDates(
       item.kind === "event" &&
       occurred_at &&
       (isOccurrencePeriod(occurred_at) || validSourceDate(occurred_at)) &&
-      entries?.has(occurred_at + " — " + item.text)
+      (entries?.has(occurred_at + " — " + item.text) ||
+        entries?.has("- " + occurred_at + " — " + item.text))
         ? { ...item, occurred_at }
         : item,
   );

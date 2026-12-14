@@ -508,10 +508,9 @@ export class StorageIngestion extends StorageLifecycle {
     authoredExcerpt?: string | null,
     workspace?: string,
   ): Promise<RememberOutput & { unresolvedDate?: true }> {
-    const importEntries =
-      "memoryImport" in submission && submission.verified
-        ? memoryImportEntries(submission.memoryImport.excerpt, submission.verified)
-        : undefined;
+    const verified = "memoryImport" in submission ? submission.verified : undefined;
+    const submitted = "memoryImport" in submission ? submission.memoryImport : submission;
+    const importEntries = verified ? memoryImportEntries(submitted.excerpt, verified) : undefined;
     const input: RememberInput =
       "memoryImport" in submission
         ? {
@@ -542,7 +541,6 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = input.requestId;
     const scope = scopeKey(access.scope);
-    const submitted = "memoryImport" in submission ? submission.memoryImport : input;
     const intent = digest(canonical({ operation: "remember", input: submitted }));
     const prior = this.store.withDatabase(
       (db) =>
@@ -664,7 +662,13 @@ export class StorageIngestion extends StorageLifecycle {
             {
               items: input.items,
               submittedImportItems: "memoryImport" in submission ? submitted.items : undefined,
-              importEntries,
+              importSource: importEntries
+                ? {
+                    root: path.join(this.config.root, scope),
+                    lines: importEntries,
+                    hash: verified?.start && verified.end ? digest(sourceExcerpt) : undefined,
+                  }
+                : undefined,
               attribution: sourceLabel,
               excerpt: document ? document.passage : sourceExcerpt,
             },

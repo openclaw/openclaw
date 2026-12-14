@@ -226,35 +226,49 @@ it("keeps the date on the exact gallery entry only", async () => {
   expect(saved.unresolvedDate).toBeUndefined();
 });
 
-it.each([false, true])(
-  "recognizes a dated Memory claim after editing a note (changed excerpt: %s)",
-  async (extended) => {
-    const text = "The gallery opened on 2025-04-01.";
-    const source = text + "\nNotes: A.";
+it.each(["same", "edited", "different", "clipped"])(
+  "compares the retained Memory passage on re-import (%s)",
+  async (scenario) => {
+    const text = "The gallery opened.";
+    const line = "The gallery opened on 2025-04-01.";
+    const source = line + "\r\nNotes: A.";
     const { f, file, workspace } = await openImport(source);
-    const result = {
-      excerpt: extended ? source : text,
-      items: [{ kind: "event", text, occurred_at: "2025-04-01" }],
-    };
+    const item = { kind: "event", text, occurred_at: "2025-04-01" };
     const bindings = f.context.toolBindings;
     f.context.toolBindings = undefined;
-    f.context.resolveUserMessageExcerpt = () => result.excerpt;
-    const original = await f.write("knowledge_remember", { ...result, attribution: file.path });
+    f.context.resolveUserMessageExcerpt = (quote: string) =>
+      source.includes(quote) ? quote : undefined;
+    const shortQuote = scenario === "same" || scenario === "clipped";
+    const original = await f.write("knowledge_remember", {
+      excerpt: shortQuote ? line : source,
+      items: [item],
+      attribution: file.path,
+    });
     f.context.toolBindings = bindings;
-    const changed = text + "\nNotes: B.";
+    const different = scenario === "different" || scenario === "clipped";
+    const changed =
+      scenario === "clipped"
+        ? "Correction: " + line
+        : different
+          ? text + "\nThe gallery opened on 2025-05-01."
+          : line + "\r\nNotes: B.";
     await writeFile(path.join(workspace, file.path), changed);
-    const updated = { path: file.path, sha256: createHash("sha256").update(changed).digest("hex") };
     const save = await f.tool(progress, {
       operation: "save",
-      file: updated,
-      result: extended ? { excerpt: changed, items: [{ kind: "event", text }] } : result,
+      file: { path: file.path, sha256: createHash("sha256").update(changed).digest("hex") },
+      result:
+        scenario === "same"
+          ? { excerpt: line, items: [item] }
+          : { excerpt: shortQuote ? line : changed, items: [{ kind: "event", text }] },
     });
-    expect(save).toMatchObject({ saved: 0, alreadyKnown: 1 });
+    expect(save).toMatchObject(
+      different ? { saved: 1, alreadyKnown: 0 } : { saved: 0, alreadyKnown: 1 },
+    );
     expect(save.unresolvedDate).toBeUndefined();
-    const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
-    expect(hits).toHaveLength(1);
-    expect(hits[0].id).toBe(original.items[0].id);
-    expect((await f.detail(hits[0].id)).occurredAt).toBe("2025-04-01");
+    expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(
+      different ? 2 : 1,
+    );
+    expect((await f.detail(original.items[0].id)).occurredAt).toBe("2025-04-01");
   },
 );
 
