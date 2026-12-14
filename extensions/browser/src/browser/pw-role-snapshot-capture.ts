@@ -106,23 +106,26 @@ export async function snapshotRoleViaPlaywright(opts: {
             const values = await frame
               .locator(`input[type="password" i]:visible, input[${marker}]:visible`)
               .evaluateAll((inputs, attribute) => {
-                const found: string[] = [];
+                const found: (string | null)[] = [];
                 for (const input of inputs) {
-                  if (Element.prototype.closest.call(input, '[aria-hidden="true"]')) {
-                    continue;
-                  }
-                  if (!Element.prototype.hasAttribute.call(input, attribute)) {
-                    Element.prototype.setAttribute.call(input, attribute, "");
-                  }
-                  const value = Reflect.get(HTMLInputElement.prototype, "value", input);
-                  if (typeof value === "string" && value) {
-                    found.push(value);
+                  try {
+                    if (Element.prototype.closest.call(input, '[aria-hidden="true"]')) {
+                      continue;
+                    }
+                    if (!Element.prototype.hasAttribute.call(input, attribute)) {
+                      Element.prototype.setAttribute.call(input, attribute, "");
+                    }
+                    const value = Reflect.get(HTMLInputElement.prototype, "value", input);
+                    found.push(typeof value === "string" ? value : null);
+                  } catch {
+                    // An unreadable password must not prevent inspection of its siblings.
+                    found.push(null);
                   }
                 }
                 return found;
               }, marker);
             for (const value of values) {
-              sensitive.add(value);
+              sensitive.addPassword(value);
             }
           }),
         );

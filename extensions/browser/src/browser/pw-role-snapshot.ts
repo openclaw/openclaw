@@ -380,7 +380,7 @@ export async function redactAiSnapshotFieldValues(
       }
     }),
   );
-  if (!sensitive.size) {
+  if (!sensitive.needsRedaction) {
     return lines.join("\n");
   }
   for (const [index, line] of lines.entries()) {

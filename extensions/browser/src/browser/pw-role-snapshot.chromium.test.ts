@@ -493,6 +493,18 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
               expect(result.snapshot).toContain("visible@example.test");
             }
           }
+          await page.locator("input[type=text]").evaluate((input) => {
+            input.removeAttribute("role");
+            input.removeAttribute("aria-label");
+            Element.prototype.setAttribute.call(input, "type", "button");
+          });
+          for (const result of [
+            await capture(),
+            await snapshotAriaViaPlaywright({ ...target, cdpPolicy: {} }),
+          ]) {
+            expect(JSON.stringify(result)).not.toContain("SECRET-PIN");
+            expect(JSON.stringify(result)).toContain("visible@example.test");
+          }
         }
       });
     }, 30_000);
@@ -580,6 +592,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             Object.preventExtensions(element);
           });
           const opts = { ...target, cdpPolicy: {} };
+          const guarded = await snapshotRoleViaPlaywright({ ...opts, refsMode: "aria" });
+          expect(JSON.stringify(guarded)).not.toContain("SECRET-PIN");
+          expect(guarded.snapshot).toContain("[redacted]");
           const aria = await snapshotAriaViaPlaywright(opts);
           const role = await snapshotRoleViaPlaywright(opts);
           expect(JSON.stringify([aria, role])).not.toContain("SECRET-PIN");

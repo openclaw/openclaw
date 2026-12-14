@@ -256,6 +256,13 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         const filled = await capture();
         expect(JSON.stringify(filled)).not.toContain("SECRET-PIN");
         expect(JSON.stringify(filled)).toContain("visible@example.test");
+        await page.locator("input[type=text]").evaluate((input) => {
+          input.removeAttribute("role");
+          input.setAttribute("type", "button");
+        });
+        const caption = await capture();
+        expect(JSON.stringify(caption)).not.toContain("SECRET-PIN");
+        expect(JSON.stringify(caption)).toContain("visible@example.test");
 
         await page.setContent(
           `<input id="bad" value="stale">

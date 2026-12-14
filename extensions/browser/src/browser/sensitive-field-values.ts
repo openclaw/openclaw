@@ -96,8 +96,16 @@ export class SensitiveSnapshotValues {
     this.add(rendered);
   }
 
-  get size() {
-    return this.values.size;
+  addPassword(value: string | null) {
+    if (value === null) {
+      this.missingPassword = true;
+    } else {
+      this.add(value);
+    }
+  }
+
+  get needsRedaction() {
+    return this.missingPassword || this.values.size > 0;
   }
 
   add(value: SnapshotValueNode["value"]) {
@@ -128,7 +136,7 @@ export class SensitiveSnapshotValues {
   }
 
   redact(text: string): string {
-    if (!text || !this.values.size) {
+    if (!text || !this.needsRedaction) {
       return text;
     }
     if (this.missingPassword) {
@@ -177,13 +185,18 @@ export function isSensitiveFieldDescriptor(field: FieldDescriptor): boolean {
   return SENSITIVE_AUTOCOMPLETE.test(field.autocomplete ?? "");
 }
 
+// A password changed to type=button exposes its value as a caption alone.
+function isFieldCandidate(role: string, value: SnapshotValueNode["value"]): boolean {
+  return Boolean(value) || role === "button" || VALUE_FIELD_ROLES.has(role);
+}
+
 export function findSnapshotFields<
   T extends Omit<SnapshotValueNode, "children"> & { children?: T[] },
 >(root: T): T[] {
   const fields: T[] = [];
   const pending = [root];
   for (let node = pending.pop(); node; node = pending.pop()) {
-    if (node.value || VALUE_FIELD_ROLES.has(node.role?.trim().toLowerCase() ?? "")) {
+    if (isFieldCandidate(node.role?.trim().toLowerCase() ?? "", node.value)) {
       fields.push(node);
     }
     for (const child of node.children?.toReversed() ?? []) {
@@ -310,15 +323,23 @@ export async function collectSensitiveAXFields(
   };
   await Promise.all(
     nodes
-      .filter(
-        (node) =>
-          (node.backendDOMNodeId && axValue(node.value)) ||
-          VALUE_FIELD_ROLES.has(axValue(node.role).toLowerCase()),
-      )
+      .filter((node) => {
+        const role = axValue(node.role).toLowerCase();
+        return node.backendDOMNodeId
+          ? isFieldCandidate(role, axValue(node.value))
+          : VALUE_FIELD_ROLES.has(role);
+      })
       .map(async (node) => {
         const field = node.backendDOMNodeId
           ? await describeFieldViaCdp(send, node.backendDOMNodeId, unmarkedPasswords)
           : null;
+        if (
+          field?.type === "password" &&
+          field.value === undefined &&
+          axValue(node.role).toLowerCase() === "button"
+        ) {
+          sensitive.addPassword(null);
+        }
         if (
           (axValue(node.value) || field?.value) &&
           (!field || isSensitiveFieldDescriptor(field))
@@ -355,7 +376,7 @@ export async function redactSensitiveAXNodeValues(
 ): Promise<void> {
   const sensitive = new SensitiveSnapshotValues();
   await collectSensitiveAXFields(send, nodes, sensitive);
-  if (!sensitive.size) {
+  if (!sensitive.needsRedaction) {
     return;
   }
   for (const node of nodes) {

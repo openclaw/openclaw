@@ -941,7 +941,14 @@ describe("chrome MCP page parsing", () => {
 
     expect(clickedUid).toBe("uid-a");
     const calls = vi.spyOn(session.client, "callTool").mock.calls.map(([call]) => call.name);
-    expect(calls).toEqual(["list_pages", "take_snapshot", "list_pages", "new_page", "click"]);
+    expect(calls).toEqual([
+      "list_pages",
+      "take_snapshot",
+      "evaluate_script",
+      "list_pages",
+      "new_page",
+      "click",
+    ]);
   });
 
   it("uses native pointer input for coordinate clicks", async () => {
@@ -1646,7 +1653,12 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
     await expect(clickChromeMcpElement({ ...target, uid: oldRef })).rejects.toThrow(/Unknown ref/);
 
     expect(snapshots).toEqual([1, 2, 1]);
-    expect(evaluatedUids).toEqual([["root-1-initial"], ["root-1-new"]]);
+    expect(evaluatedUids).toEqual([
+      ["root-1-initial", "button-1-initial"],
+      ["root-2-initial", "button-2-initial"],
+      ["root-1-initial"],
+      ["root-1-new"],
+    ]);
     expect(clicks).toEqual([[2, "button-2-initial"]]);
   });
 
