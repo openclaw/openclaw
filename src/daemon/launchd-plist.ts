@@ -281,14 +281,15 @@ function* launchdPlistMetadata(
 export async function decodeLaunchdPlistMetadata(
   contents: Uint8Array,
   timeoutMs = 5_000,
-  checkDeadline?: () => void,
+  checkDeadline?: () => number,
 ): Promise<Record<string, unknown> | undefined> {
   const deadline = performance.now() + Math.min(timeoutMs, 5_000);
   const decoder = launchdPlistMetadata(contents);
   let step = decoder.next();
   while (!step.done) {
-    checkDeadline?.();
-    step = decoder.next(await convertPlist(step.value, deadline - performance.now()));
+    const remaining = deadline - performance.now();
+    const timeout = Math.min(remaining, checkDeadline?.() ?? remaining);
+    step = decoder.next(await convertPlist(step.value, timeout));
   }
   return step.value;
 }
