@@ -919,7 +919,6 @@ describe("subagent registry sqlite store", () => {
 
     const firstRepair = repairOpenClawStateDatabaseSchema();
     expect(firstRepair.warnings).toEqual([]);
-    expect(firstRepair.changes.length).toBeGreaterThan(0);
     const secondRepair = repairOpenClawStateDatabaseSchema();
     expect(secondRepair).toEqual({ changes: [], warnings: [] });
     const doctorPlan = await planOpenClawStateDatabaseDoctorRepair({
@@ -928,6 +927,13 @@ describe("subagent registry sqlite store", () => {
     expect(doctorPlan.decision).toBe("none");
 
     const upgraded = openOpenClawStateDatabase();
+    expect(
+      upgraded.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_subagent_runs_child_session_key', 'idx_subagent_runs_maintenance_protected') ORDER BY name ASC",
+        )
+        .all(),
+    ).toEqual([{ name: "idx_subagent_runs_child_session_key" }]);
     expect([...loadSubagentMaintenanceRunsInDatabase(upgraded).keys()]).toEqual([
       "pre-upgrade-run",
     ]);
