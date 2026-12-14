@@ -3,6 +3,7 @@ import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { hasNodeStartupHooks, parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
+import { parseCliContainerArgs } from "../cli/container-target.js";
 import {
   resolveConfigPathCandidate,
   resolveLegacyStateDirs,
@@ -446,7 +447,13 @@ export async function detectGatewayCommandMarker(
     return null;
   }
   const argv = ["node", ...args.slice(entryIndex)];
-  if (getRootOptionAwareCommandPath(argv, 1)[0] !== "gateway") {
+  const container = parseCliContainerArgs(argv);
+  if (
+    !container.ok ||
+    container.container !== null ||
+    environment.OPENCLAW_CONTAINER?.trim() ||
+    getRootOptionAwareCommandPath(argv, 1)[0] !== "gateway"
+  ) {
     return null;
   }
   const subcommand = getCommandPositionalsWithRootOptions(argv, {

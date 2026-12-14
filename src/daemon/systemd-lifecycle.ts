@@ -203,7 +203,7 @@ function projectLegacySystemdIdentityEnvironment(assignments: string[]): Gateway
     const key = assignment.slice(0, separator);
     if (
       separator > 0 &&
-      /^(?:HOME|USERPROFILE|OPENCLAW_HOME|(?:OPENCLAW|CLAWDBOT)_(?:STATE_DIR|CONFIG_PATH|PROFILE)|NODE_OPTIONS)$/.test(
+      /^(?:HOME|USERPROFILE|OPENCLAW_HOME|(?:OPENCLAW|CLAWDBOT)_(?:STATE_DIR|CONFIG_PATH|PROFILE)|OPENCLAW_CONTAINER|NODE_OPTIONS)$/.test(
         key,
       )
     ) {
@@ -525,6 +525,7 @@ export async function uninstallLegacySystemdUnits({
       )) ||
       command.sourcePath !== unit.unitPath ||
       command.reloadPending ||
+      command.stateIdentityUnverified ||
       hasGatewayServiceLauncherOverride(command)
     ) {
       throw legacySystemdOwnershipError(unitName);

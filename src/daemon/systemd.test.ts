@@ -2029,6 +2029,48 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
+  it.each(["--container work", "--container=work"])(
+    "preserves a container-routed Gateway: %s",
+    async (selector) => {
+      const env = { HOME: tempDirs.make("openclaw-container-legacy-") };
+      const entry = fileURLToPath(new URL("../../openclaw.mjs", import.meta.url));
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = legacyCleanupUnit(
+        `ExecStart=${process.execPath} ${entry} ${selector} gateway run`,
+      );
+      await writeUnit(unitPath, definition);
+      await writeUnit(`${unitPath}.bak`, definition);
+      execFileMock.mockResolvedValue(nativeExit());
+      await expect(
+        uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+      ).resolves.toEqual([]);
+      await expectFiles({ [unitPath]: definition, [`${unitPath}.bak`]: definition });
+      expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+    },
+  );
+
+  it("preserves a Gateway with unresolved multiline environment-file identity", async () => {
+    const home = tempDirs.make("openclaw-multiline-identity-");
+    const env = { HOME: home };
+    const unitPath = path.join(home, ".config/systemd/user/clawdbot-gateway.service");
+    const environmentFile = path.join(home, "gateway.env");
+    const definition = legacyCleanupUnit(`EnvironmentFile=${environmentFile}`);
+    await writeUnit(environmentFile, `OPENCLAW_STATE_DIR=\\\n${path.join(home, "separate")}\n`);
+    await writeUnit(unitPath, definition);
+    await writeUnit(`${unitPath}.bak`, definition);
+    mockManager({
+      fragmentPath: unitPath,
+      programArguments: ["/usr/bin/clawdbot", "gateway"],
+      environmentFiles: [[environmentFile, false]],
+    });
+    versionFixture.useLegacyStateResponse = true;
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).rejects.toThrow("unresolved multiline values");
+    await expectFiles({ [unitPath]: definition, [`${unitPath}.bak`]: definition });
+    expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+  });
+
   it("preserves a unit that removes an inherited state selector", async () => {
     const home = tempDirs.make("openclaw-inherited-unset-");
     const env = { HOME: home, OPENCLAW_STATE_DIR: path.join(home, "selected") };

@@ -101,6 +101,7 @@ export function serializeSystemdEnvironmentFile(environment: Record<string, stri
 export async function readSystemdEnvironmentFile(pathname: string) {
   const environment: Record<string, string> = {};
   const literalShellReferenceKeys = new Set<string>();
+  let hasUnresolvedValues = false;
   const content = await fs.readFile(pathname, "utf8");
   for (const rawLine of content.split(/\r?\n/)) {
     const trimmedStart = rawLine.trimStart();
@@ -179,6 +180,7 @@ export async function readSystemdEnvironmentFile(pathname: string) {
     if (state === "unquoted" && trailingWhitespaceStart !== undefined) {
       decoded = decoded.slice(0, trailingWhitespaceStart);
     }
+    hasUnresolvedValues ||= state !== "pre" && state !== "unquoted";
     environment[key] = decoded;
     if (literalDollar && isUnresolvedShellReference(decoded)) {
       literalShellReferenceKeys.add(key);
@@ -186,7 +188,7 @@ export async function readSystemdEnvironmentFile(pathname: string) {
       literalShellReferenceKeys.delete(key);
     }
   }
-  return { environment, literalShellReferenceKeys };
+  return { environment, literalShellReferenceKeys, hasUnresolvedValues };
 }
 
 export async function resolveSystemdEnvironmentFiles(
@@ -215,7 +217,15 @@ export async function resolveSystemdEnvironmentFiles(
     }
     for (const filePath of pathnames) {
       try {
-        Object.assign(resolved, (await readSystemdEnvironmentFile(filePath)).environment);
+        const file = await readSystemdEnvironmentFile(filePath);
+        if (file.hasUnresolvedValues) {
+          failIfUnavailable(
+            new Error("Systemd environment file has unresolved multiline values"),
+            optional,
+          );
+          continue;
+        }
+        Object.assign(resolved, file.environment);
       } catch (error) {
         failIfUnavailable(error, optional);
         continue;
