@@ -519,12 +519,13 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
       expect(recallPayload).toMatchObject({
         input: expect.arrayContaining([
           expect.objectContaining({
-            content: [
+            role: "user",
+            content: expect.arrayContaining([
               {
                 type: "input_text",
                 text: expect.stringContaining(filename),
               },
-            ],
+            ]),
           }),
         ]),
       });
