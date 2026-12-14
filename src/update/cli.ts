@@ -335,8 +335,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   }
   const { channel } = opts;
+  let discovery: ReturnType<typeof resolveStartupInstallStatus> | undefined;
+  const installStatus = () =>
+    (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
   if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
-    const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
+    const { status } = await installStatus();
     if (status.installKind === "package" || switchingToPackage) {
       const selected = await resolveTarget({
         kind: "package",
@@ -372,9 +375,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  const upstreamRef = opts.sha
-    ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
-    : undefined;
+  const upstreamRef = opts.sha ? (await installStatus()).status.git?.upstream : undefined;
   if (opts.sha && !upstreamRef) {
     throw new Error(
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
@@ -404,7 +405,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     let restartConnection: RestartConnection | null | undefined;
     const result = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline, async () => {
+      : await updateWithoutGateway(opts, deadline, installStatus, async () => {
           if (opts.restart) {
             restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
           }
@@ -705,6 +706,7 @@ async function followRun(
 async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
+  installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
   beforeFirstSwitch: () => Promise<void>,
 ) {
   requireUpdateBudget(deadline);
@@ -724,7 +726,7 @@ async function updateWithoutGateway(
     opts.storedChannel ??
     resolveEffectiveUpdateChannel({
       currentVersion: VERSION,
-      ...(await resolveStartupInstallStatus(false, new AbortController().signal)).status,
+      ...(await installStatus()).status,
     }).channel;
   const outcome = await prepareUpdate({
     runId,

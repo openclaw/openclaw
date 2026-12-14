@@ -570,6 +570,39 @@ describe("sessions view", () => {
     expect(queryAll(".session-subagent .session-row__error")).toHaveLength(1);
   });
 
+  it.each([25, 100, 500])(
+    "updates one of %i siblings without recopying earlier children",
+    async (count) => {
+      const parent = createRow("agent:main:parent");
+      const children = Array.from({ length: count }, (_, index) =>
+        createRow("agent:main:subagent:" + index, {
+          spawnedBy: parent.key,
+          label: "Child " + index,
+        }),
+      );
+      await renderSettled([parent, ...children]);
+      const toggle = expectDefined(getButton(".session-subagents-toggle"), "subagent toggle");
+      for (const index of [count - 1, count - 2]) {
+        children[index] = { ...children[index]!, label: "Updated " + index };
+        const rows = [parent, ...children];
+        using writes = vi.spyOn(Map.prototype, "set");
+        renderView(rows);
+        const childBuckets = writes.mock.calls.filter(
+          ([key, bucket]) =>
+            key === parent.key && Array.isArray(bucket) && bucket[0] === children[0],
+        );
+        expect(childBuckets.length).toBeLessThanOrEqual(1);
+        expect(getButton(".session-subagents-toggle")).toBe(toggle);
+      }
+      toggle.click();
+      flush();
+      expectTexts(
+        ".session-subagent .session-row__title",
+        children.map((row) => row.label!),
+      );
+    },
+  );
+
   it("selects in place and acts on the selection", async () => {
     document.body.append(container);
     const props = {

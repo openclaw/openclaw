@@ -53,6 +53,7 @@ import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { capturePresenceToolAuthority } from "../../agents/tools/presence-tool-authority.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
@@ -473,6 +474,11 @@ export async function finalizeWorkerTurnResult(
         ...(parsedReply.replyToCurrent ? { replyToCurrent: true } : {}),
         ...(parsedReply.replyToTag ? { replyToTag: true } : {}),
       });
+  if (!workerFailure && parsedReply.mediaUrls?.length) {
+    setReplyPayloadMetadata(reply, {
+      assistantTranscriptSource: { committedMessageId: terminal.id },
+    });
+  }
   const aborted = params.signal.aborted;
   const finalizeContext = async () => {
     const finalizationManager = turn.onContextEngineTurnCandidate

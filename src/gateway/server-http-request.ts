@@ -694,6 +694,7 @@ export function createGatewayHttpRequestHandler(
           (await getControlUiAssistantMediaHandler(req.url, controlUiBasePath))?.(req, res, {
             ...controlUiRouteOptions,
             agentId: resolveAssistantAgentId(configSnapshot),
+            getGatewayRequestContext: opts.getGatewayRequestContext,
           }) ?? false,
         false,
         "assistant-media",

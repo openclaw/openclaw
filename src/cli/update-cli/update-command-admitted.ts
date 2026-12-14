@@ -1,6 +1,7 @@
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import type { Trial } from "../../update/store.js";
 import { createGatewayRestartDeadline } from "../daemon-cli/restart-health-deadline.js";
 import { createUpdateProgress } from "./progress.js";
 import type { UpdateCommandOptions } from "./shared.js";
@@ -32,7 +33,9 @@ import { withUpdateCommandRecoveryUnwind } from "./update-command-unwind.js";
 
 export async function runAdmittedUpdate(
   inputOpts: UpdateCommandOptions,
-  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>> & {
+    nodeOnlyTrial?: Trial;
+  },
   recoveryState: UpdateCommandRecoveryState,
   invocationCwd: string | undefined,
   env: NodeJS.ProcessEnv,
@@ -91,6 +94,7 @@ export async function runAdmittedUpdate(
           prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" ||
           undefined,
         installKind: prepared.installKind,
+        nodeOnlyTrial: prepared.nodeOnlyTrial,
         onAdmitted: async (admitted) => {
           admittedRun = admitted;
           admitted.executorFence = initializedFence;

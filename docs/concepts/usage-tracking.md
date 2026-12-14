@@ -117,8 +117,17 @@ continue to use the measured usage independently.
 On agent databases stored in SQLite, usage totals count provider-reported tokens
 and estimated costs as each turn is committed, including aborted, rewound or
 abandoned branches, so totals reflect actual spend rather than only the active
-conversation path. A session whose history was rewritten, or written by an older
-OpenClaw version, is recounted from its stored transcript. Agent databases on
+conversation path. A session forked from another session, such as a subagent
+started with `context: "fork"`, counts only its own turns: the history it copied,
+and any later rewrite of that copied history, stays counted once in the source
+session. Earlier versions charged a fork again for its copied history; after an
+upgrade, the first full usage refresh recounts forks with intact database
+transcripts once, including sessions archived in place. Deleted and cold-stored
+sessions and JSONL transcripts keep their retained totals. If you downgrade and
+an older version counts copied history again, upgrading again does not repeat
+the one-time repair. A session
+whose history was rewritten, or written by an older OpenClaw version, is
+recounted from its stored transcript. Agent databases on
 PostgreSQL count the turns in the stored transcript instead, so a turn removed
 from the transcript no longer counts.
 

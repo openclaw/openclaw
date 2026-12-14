@@ -578,6 +578,7 @@ export function runServiceChildGroupAnchor(): void {
         cwd: start.cwd,
         env: start.env,
         argv0: start.argv0,
+        sandboxTransport: start.sandboxTransport,
         stdio,
         detached: start.detachedPayload === true,
         windowsHide: true,
