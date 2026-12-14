@@ -110,6 +110,7 @@ struct ChatGatewayTransportTests {
         })
         #expect(try await transport.requestFullMessage(sessionKey: "main", messageID: "message-1") == nil)
     }
+
     @Test func `branch operations use the platform authority hook and propagate its rejection`() async throws {
         let recorder = RequestRecorder()
         let transport: any OpenClawChatTransport = Transport(
