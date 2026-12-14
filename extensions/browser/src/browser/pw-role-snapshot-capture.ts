@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Frame } from "playwright-core";
 import { snapshotRoleViaCdpSession } from "./cdp-role-snapshot.js";
+import { assertBrowserFramesAllowed } from "./navigation-guard.js";
 import {
   buildRoleSnapshotFromAiSnapshot,
   finalizeRoleSnapshot,
@@ -176,6 +177,14 @@ export async function snapshotRoleViaPlaywright(opts: {
     signal: opts.signal,
     deadlineMs: captureDeadline,
     run: async (assertCurrent) => {
+      if (frame && opts.ssrfPolicy) {
+        await assertBrowserFramesAllowed({
+          urls: [frame.url()],
+          ssrfPolicy: opts.ssrfPolicy,
+          signal: opts.signal,
+        });
+        assertCurrent();
+      }
       const snapshotScope = frame ?? page;
       const locator = snapshotScope.locator(selector || ":root");
       const selectorMatched =

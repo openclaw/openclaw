@@ -121,8 +121,10 @@ export class SensitiveSnapshotValues {
     if (!live && /^[•●]+$/u.test(String(rendered))) {
       this.missingValue = true;
     }
-    this.add(live);
-    this.add(rendered);
+    if (field) {
+      this.add(live);
+      this.add(rendered);
+    }
   }
 
   addObservedValue(value: string | null) {

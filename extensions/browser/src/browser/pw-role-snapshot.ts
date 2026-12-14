@@ -368,10 +368,8 @@ export async function redactAiSnapshotFieldValues(
         }
       }
     }
-    // Observe empty password inputs before autofill. Playwright can also
-    // merge a single text child into an identical accessible name.
-    // A revealed input can expose a value under an explicit non-field role.
-    if (fieldRole || values.length) {
+    // The document scan already observed empty fields and merged names.
+    if (values.length) {
       fields.push({
         ref: parseAiSnapshotRef(parsed.ref),
         fieldRole,

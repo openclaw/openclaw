@@ -691,10 +691,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
         });
         return (server.address() as { port: number }).port;
       };
-      const internal = served("<h1>INTERNAL-SECRET</h1>");
+      const internal = served(
+        '<h1>INTERNAL-SECRET</h1><input type=password value=SECRET-PIN><input value="visible@example.test"><button>Copy SECRET-PIN</button>',
+      );
       const internalPort = await listen(internal);
       const embedder = served(
-        `<p>host</p><iframe src="http://127.0.0.1:${internalPort}/"></iframe><iframe src="http://b.example.localhost:${internalPort}/"></iframe>`,
+        `<p>host</p><iframe id="main" src="http://127.0.0.1:${internalPort}/"></iframe><iframe src="http://b.example.localhost:${internalPort}/"></iframe>`,
       );
       const embedderPort = await listen(embedder);
       try {
@@ -715,6 +717,17 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, ssrfPolicy, refsMode: "aria" }),
           );
           await expectPolicyDenied(snapshotRoleViaCdp({ wsUrl, assertFramesAllowed }));
+          const selected = { ...target, cdpPolicy: {}, frameSelector: "iframe#main" };
+          const input = page.frameLocator("iframe#main").locator("input[type=password]");
+          await expectPolicyDenied(snapshotRoleViaPlaywright({ ...selected, ssrfPolicy }));
+          expect(await input.getAttribute("data-openclaw-password")).toBeNull();
+          const scoped = await snapshotRoleViaPlaywright({
+            ...selected,
+            ssrfPolicy: { ...strict, allowedHostnames: ["a.example.localhost", "127.0.0.1"] },
+          });
+          expect(JSON.stringify(scoped)).not.toContain("SECRET-PIN");
+          expect(scoped.snapshot).toContain("visible@example.test");
+          expect(await input.getAttribute("data-openclaw-password")).toBe("");
           const unguarded = await snapshotRoleViaPlaywright({
             ...target,
             cdpPolicy: {},

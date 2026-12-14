@@ -39,10 +39,16 @@ import {
 
 async function redactChromeMcpSensitiveFieldValues(
   target: ChromeMcpPinnedTarget,
-  targetId: string,
+  params: ChromeMcpTargetOperation,
   root: ChromeMcpSnapshotNode,
   sensitive: SensitiveSnapshotValues,
 ): Promise<void> {
+  const { targetId, signal, timeoutMs } = params;
+  const deadline =
+    performance.now() + (timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_REQUEST_TIMEOUT_MSEC);
+  // One stale handle in 1,024 controls takes at most 20 recovery calls.
+  // Stop if a changing document keeps invalidating entire batches.
+  let retries = 32;
   const groups = new Map<string, Array<{ node: ChromeMcpSnapshotNode; uid: string }>>();
   for (const node of findSnapshotFields(root)) {
     const ref = node.id;
@@ -67,31 +73,49 @@ async function redactChromeMcpSensitiveFieldValues(
     if (documentUid !== target.capturedDocument?.uid) {
       await target.assertDocumentAllowed?.(documentUid);
     }
-    const inspect = async (uids: string[]): Promise<unknown[] | null> => {
+    const inspect = async (uids: string[]): Promise<unknown[]> => {
+      signal?.throwIfAborted();
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) {
+        throw new Error("Browser field inspection timed out. Retry the snapshot.");
+      }
       try {
         const result = extractJsonMessage(
-          await target.callTool("evaluate_script", {
-            pageId: target.pageId,
-            function: `(documentRoot, ...elements) => elements.map(${SNAPSHOT_FIELD_EXPRESSION})`,
-            args: [documentUid, ...uids],
-            waitForStableDom: false,
-          }),
+          await target.callTool(
+            "evaluate_script",
+            {
+              pageId: target.pageId,
+              function: `(documentRoot, ...elements) => elements.map(${SNAPSHOT_FIELD_EXPRESSION})`,
+              args: [documentUid, ...uids],
+              waitForStableDom: false,
+            },
+            { signal, timeoutMs: remaining },
+          ),
         );
-        return Array.isArray(result) ? result : null;
+        if (Array.isArray(result)) {
+          return result;
+        }
       } catch (error) {
+        signal?.throwIfAborted();
         if (target.session.transport.pid === null) {
           throw error;
         }
-        return null;
       }
+      if (uids.length === 1) {
+        return [null];
+      }
+      // MCP resolves all handles before invoking the callback. Bisect a
+      // failed batch so healthy siblings are inspected together.
+      if (retries < 2) {
+        throw new Error("Browser controls changed during inspection. Retry the snapshot.");
+      }
+      retries -= 2;
+      const mid = Math.floor(uids.length / 2);
+      return [...(await inspect(uids.slice(0, mid))), ...(await inspect(uids.slice(mid)))];
     };
     const descriptors = await inspect(group.map(({ uid }) => uid));
-    for (const [index, { node, uid }] of group.entries()) {
-      // MCP resolves all handles before invoking the page callback. Isolate a
-      // bad handle so later passwords can still be observed before reveal.
-      const raw =
-        !descriptors && group.length > 1 ? (await inspect([uid]))?.[0] : descriptors?.[index];
-      const descriptor = parseFieldDescriptor(raw);
+    for (const [index, { node }] of group.entries()) {
+      const descriptor = parseFieldDescriptor(descriptors[index]);
       if (!descriptor || isSensitiveFieldDescriptor(descriptor)) {
         redactSnapshotFieldValue(node, sensitive, descriptor);
       }
@@ -215,7 +239,7 @@ export async function takeChromeMcpSnapshotOnTarget(
   const result = await target.callTool("take_snapshot", { pageId: target.pageId });
   const { root, documentUid } = registerChromeMcpSnapshot(target.session, params.targetId, result);
   target.capturedDocument = { uid: documentUid };
-  await redactChromeMcpSensitiveFieldValues(target, params.targetId, root, sensitive);
+  await redactChromeMcpSensitiveFieldValues(target, params, root, sensitive);
   return root;
 }
 

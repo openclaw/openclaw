@@ -494,6 +494,53 @@ describe("chrome MCP page parsing", () => {
     expect(JSON.stringify(root)).not.toContain("SECRET-PIN");
   });
 
+  it("isolates one stale field in a large snapshot and stops on abort", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    let cancel = false;
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () =>
+        snapshotResult(
+          snapshotWithControls(
+            ...Array.from({ length: 64 }, (_, index) => ({
+              id: String(index),
+              role: "textbox",
+              name: "Contact",
+              value: index === 0 ? "Email" : "ordinary",
+            })),
+            { id: "copy", role: "StaticText", name: "Email us" },
+          ),
+        ),
+      evaluate_script: (call) => {
+        calls++;
+        if (cancel) {
+          controller.abort(new Error("Cancelled snapshot"));
+          return textResult("cancelled", true);
+        }
+        const args = call.arguments?.args;
+        if (!Array.isArray(args) || args.includes("0")) {
+          return textResult("element no longer exists", true);
+        }
+        return textResult(
+          JSON.stringify(
+            args.slice(1).map(() => ({ tagName: "INPUT", type: "text", autocomplete: null })),
+          ),
+        );
+      },
+    });
+    const target = targets[0]!;
+    const root = await takeChromeMcpSnapshot(target);
+    expect(calls).toBe(13);
+    expect(root.children?.[0]?.value).toBe(REDACTED_FIELD_VALUE);
+    expect(root.children?.[1]?.value).toBe("ordinary");
+    expect(root.children?.at(-1)?.name).toBe("Email us");
+    cancel = true;
+    await expect(takeChromeMcpSnapshot({ ...target, signal: controller.signal })).rejects.toThrow(
+      /Cancelled snapshot/,
+    );
+    expect(calls).toBe(14);
+  });
+
   it("wraps deeply nested snapshot refs without recursive traversal", async () => {
     let root: ChromeMcpSnapshotNode = { id: "leaf", role: "text", name: "leaf" };
     for (let index = 0; index < 50_000; index += 1) {

@@ -66,7 +66,7 @@ describe("redactSensitiveAXNodeValues", () => {
       axNode("password", "textbox", { name: "Password", value: "••••", backendDOMNodeId: 3 }),
       axNode("otp", "spinbutton", { name: "Code", value: "123456", backendDOMNodeId: 4 }),
       axNode("notes", "textbox", { name: "Notes", value: "pw", backendDOMNodeId: 5 }),
-      axNode("detached", "searchbox", { name: "Search", value: "gone", backendDOMNodeId: 9 }),
+      axNode("detached", "searchbox", { name: "Search", value: "Email", backendDOMNodeId: 9 }),
       axNode("unbacked", "combobox", { name: "Pick", value: "orphan" }),
       axNode("caption", "button", { name: "SECRET-PIN", backendDOMNodeId: 10 }),
       axNode("copy", "StaticText", { name: "Copy SECRET-PIN" }),
