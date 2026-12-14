@@ -383,7 +383,6 @@ export function mintReplyMessageActionTurnCapability(
       assertDashboardReadCurrent: dashboard?.assertCurrent,
       promptReactionSource:
         promptSource && recorder ? { source: promptSource, recorder } : undefined,
-      expiresWithRun: true,
     });
   }
   if (!context.messageProvider || !context.currentChannelId) {
@@ -414,7 +413,6 @@ export function mintReplyMessageActionTurnCapability(
       hasRepliedRef: context.hasRepliedRef,
       sameChannelThreadRequired: context.sameChannelThreadRequired,
     },
-    expiresWithRun: true,
   });
 }
 
