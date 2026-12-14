@@ -146,8 +146,9 @@ export function detectMarkerLineWithGateway(
     .findLast((line) => /^\s*WorkingDirectory\s*=/u.test(line))
     ?.replace(/^\s*WorkingDirectory\s*=\s*-?/u, "")
     .trimEnd();
-  for (const line of lines) {
-    const match = /^ExecStart\s*=(.*)$/iu.exec(line.trim());
+  const reset = lines.findLastIndex((line) => /^\s*ExecStart\s*=\s*$/iu.test(line));
+  for (let i = reset + 1; i < lines.length; i++) {
+    const match = /^ExecStart\s*=(.*)$/iu.exec(lines[i]!.trim());
     if (!match) {
       continue;
     }

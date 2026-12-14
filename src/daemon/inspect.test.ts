@@ -308,7 +308,10 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
       "Environment=CLAWDBOT_SERVICE_MARKER=clawdbot CLAWDBOT_SERVICE_KIND=gateway",
   );
   await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
-  await write(path.join(userDir, "clawdbot-upgraded.service"), CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+  await writeCommand(
+    "clawdbot-upgraded",
+    "/opt/openclaw/bin/clawdbot gateway\nExecStart=\nExecStart=/usr/bin/openclaw gateway",
+  );
   await write(path.join(home, "clawdbot/package.json"), '{"name":"clawdbot"}');
   await fs.mkdir(path.join(home, "apps"));
   await fs.symlink(path.join(home, "clawdbot"), path.join(home, "apps/openclaw"), "junction");
