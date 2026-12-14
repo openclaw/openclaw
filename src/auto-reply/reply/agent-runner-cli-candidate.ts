@@ -274,10 +274,8 @@ export async function runCliFallbackCandidate(
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
           startedAt: cliLifecycleStartedAt,
-          onAgentRunStart: () => {
-            turn.followupRun.run.internalEventExecution?.onCliLaunch?.();
-            params.notifyAgentRunStart();
-          },
+          onAgentRunStart: params.notifyAgentRunStart,
+          onCliLaunch: turn.followupRun.run.internalEventExecution?.onCliLaunch,
           deferLifecycleStartUntilExecution: turn.followupRun.run.scheduledAutomation
             ? true
             : undefined,

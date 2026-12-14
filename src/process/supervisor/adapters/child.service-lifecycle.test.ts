@@ -95,6 +95,9 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
   ])(
     "settles a scheduled pipe write only after possible delivery (relay=$relay, partial=$partial)",
     async ({ relay, partial }, { signal, onTestFinished }) => {
+      if (relay && process.platform !== "linux") {
+        process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
+      }
       const marker = path.join(tempDirs.make("cli-input-"), "pid");
       const onInputSubmitted = vi.fn();
       const supervisor = createProcessSupervisor();

@@ -383,12 +383,11 @@ describe("process supervisor", () => {
     const later = prepare();
     const firstRun = spawn({ scopeKey: "scope" });
     const resolveArgs = vi.fn(() => ["must-not-resolve"]);
-    const onInputSubmitted = vi.fn();
     const onCancel = vi.fn();
     const replacements = ["child", "pty"].map((mode, index) => {
       const input: SpawnInput =
         mode === "child"
-          ? { mode, argv: ["fixture"], resolveArgs, onInputSubmitted }
+          ? { mode, argv: ["fixture"], resolveArgs }
           : { mode: "pty", argv: ["fixture"] };
       const pending = supervisor.spawn({
         ...input,
@@ -408,7 +407,6 @@ describe("process supervisor", () => {
     expect(child).toHaveBeenCalledTimes(2);
     expect(pty).not.toHaveBeenCalled();
     expect(resolveArgs).not.toHaveBeenCalled();
-    expect(onInputSubmitted).not.toHaveBeenCalled();
     expect(first.killMock).not.toHaveBeenCalled();
     expect(later.killMock).not.toHaveBeenCalled();
     for (const run of cancelled) {
