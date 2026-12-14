@@ -1,7 +1,7 @@
 import {
-  isPreparedModelRuntimePluginLifecycleFailure,
+  getPreparedModelRuntimePluginLifecycleFailureKind,
   PreparedModelRuntimeOwnerNotPublishedError,
-} from "../../agents/prepared-model-runtime.errors.js";
+} from "../../agents/prepared-model-runtime-admission-errors.js";
 import { AsyncWorkScopeClosedError } from "../../shared/async-work-scope.js";
 import { PluginInventoryRetiredError } from "../plugin-instance-error.js";
 import type { LlmCompleteErrorCode } from "./runtime-llm.types.js";
@@ -38,13 +38,23 @@ export function isLlmOperatorAuthorizationError(error: unknown): error is Error 
 }
 
 /** Host reload/retirement refusals: the completion never ran and a fresh plugin operation may retry. */
-export function isLlmRuntimeLifecycleFailure(error: unknown): error is Error {
+export function getLlmRuntimeLifecycleFailureKind(error: unknown) {
+  if (error instanceof AsyncWorkScopeClosedError) {
+    return "work-scope-closed";
+  }
+  if (error instanceof PluginInventoryRetiredError) {
+    return "plugin-inventory-retired";
+  }
   return (
-    error instanceof AsyncWorkScopeClosedError ||
-    error instanceof PluginInventoryRetiredError ||
-    isPreparedModelRuntimePluginLifecycleFailure(error) ||
-    (error instanceof PreparedModelRuntimeOwnerNotPublishedError && error.admissionBlocked)
+    getPreparedModelRuntimePluginLifecycleFailureKind(error) ??
+    (error instanceof PreparedModelRuntimeOwnerNotPublishedError && error.admissionBlocked
+      ? "runtime-admission-blocked"
+      : undefined)
   );
+}
+
+export function isLlmRuntimeLifecycleFailure(error: unknown): error is Error {
+  return getLlmRuntimeLifecycleFailureKind(error) !== undefined;
 }
 
 /** Give plugin callers a stable code for lifecycle refusals; other failures pass through. */

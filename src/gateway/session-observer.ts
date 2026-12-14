@@ -14,7 +14,7 @@ import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/obs
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { isLlmRuntimeLifecycleFailure } from "../plugins/runtime/runtime-llm-error.js";
+import { getLlmRuntimeLifecycleFailureKind } from "../plugins/runtime/runtime-llm-error.js";
 import {
   createSessionObserverAudience,
   createSessionObserverAudienceLifecycle,
@@ -348,11 +348,12 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       return lifecycle.acceptPublication(state, session);
     };
     const pauseForRuntimeReplacement = (error: unknown): boolean => {
-      if (!isLlmRuntimeLifecycleFailure(error)) {
+      const kind = getLlmRuntimeLifecycleFailureKind(error);
+      if (!kind) {
         return false;
       }
       // Runtime replacement is not a provider failure; the next digest needs fresh admission.
-      observerLog.debug(`session observer paused: ${error.name}`, { runId: state.runId });
+      observerLog.debug(`session observer paused: ${kind}`, { runId: state.runId });
       state.preparedPromise = undefined;
       if (final || state.finalPending || state.terminalHealth) {
         retireTerminalState(state);
