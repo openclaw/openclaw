@@ -29,6 +29,7 @@ export default definePluginEntry({
         const next = new DocReviewService({
           dataDir: config.dataDir ?? path.join(ctx.stateDir, "docreview"),
           fileRoots: config.fileRoots,
+          controlUiBasePath: ctx.config.gateway?.controlUi?.basePath,
           defaultAuthor: config.defaultAuthor,
           preAnnotationRequired: config.preAnnotationRequired,
         });
@@ -45,7 +46,7 @@ export default definePluginEntry({
     }
     registerDocReviewMethods(api, requireService);
 
-    // Declares the Control UI tab; the page itself is served from the plugin.
+    // The browser entry owns the tab. A path would advertise a fallback frame.
     api.session.controls.registerControlUiDescriptor({
       surface: "tab",
       id: "docreview",
@@ -56,14 +57,16 @@ export default definePluginEntry({
       icon: "file-text",
       group: "control",
       requiredScopes: ["operator.read"],
-      path: REVIEW_UI_PATH + "/",
     });
-    // The page and the JSON endpoints it uses; auth "gateway" inherits the token check.
+    // Keep authenticated standalone bookmarks independent of the native tab.
     api.registerHttpRoute({
       path: REVIEW_UI_PATH,
       match: "prefix",
       auth: "gateway",
-      handler: createReviewHttpHandler({ basePath: REVIEW_UI_PATH, service: requireService }),
+      handler: createReviewHttpHandler({
+        service: requireService,
+        editorPath: api.rootDir ? path.join(api.rootDir, "src/ui/editor.js") : undefined,
+      }),
     });
   },
 });
