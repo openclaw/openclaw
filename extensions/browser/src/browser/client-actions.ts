@@ -25,6 +25,7 @@ import {
 import {
   DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
   DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+  DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS,
 } from "./constants.js";
 import type { BrowserDownloadResult } from "./download-types.js";
 import type {
@@ -178,11 +179,12 @@ function readBrowserPageJson<T>(
   path: string,
   opts: BrowserActionOptions,
   query: Record<string, string | number | boolean | undefined>,
+  timeoutMs = 20000,
 ): Promise<T> {
   return requestBrowserJson(baseUrl, path, {
     query,
     profile: opts.profile,
-    timeoutMs: browserClientTimeout(baseUrl, undefined, 20000),
+    timeoutMs: browserClientTimeout(baseUrl, undefined, timeoutMs),
     signal: opts.signal,
   });
 }
@@ -233,10 +235,17 @@ export async function browserPageText(
     maxChars: number;
   },
 ): Promise<{ ok: true; targetId: string; url?: string; text: string; truncated: boolean }> {
-  return await readBrowserPageJson(baseUrl, "/text", opts, {
-    ...buildQuery({ targetId: opts.targetId, selector: opts.selector }),
-    maxChars: opts.maxChars,
-  });
+  return await readBrowserPageJson(
+    baseUrl,
+    "/text",
+    opts,
+    {
+      ...buildQuery({ targetId: opts.targetId, selector: opts.selector }),
+      maxChars: opts.maxChars,
+    },
+    // Let the 20s Playwright extraction report its own error before the client watchdog fires.
+    resolveBrowserOperationRequestTimeoutMs(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS),
+  );
 }
 
 export async function browserEmulateSetting(

@@ -12,6 +12,7 @@ import {
   browserNavigate,
   browserPdfSave,
   browserScreenshotAction,
+  resolveBrowserOperationRequestTimeoutMs,
 } from "./client-actions.js";
 import { browserCloseTabByRawTargetId } from "./client-tab-close.runtime.js";
 import {
@@ -21,6 +22,7 @@ import {
   browserStatus,
   browserTabs,
 } from "./client.js";
+import { DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
 
 const baseUrl = "http://127.0.0.1:18791";
 type FetchCall = { url: string; init?: RequestInit & { timeoutMs?: number } };
@@ -240,6 +242,17 @@ describe("browser client", () => {
     expect(url).toBe("http://127.0.0.1:18791/tabs/RAW_TARGET?targetIdMode=raw&profile=openclaw");
     expect(init).toMatchObject({ method: "DELETE" });
     expect(init?.body).toBeUndefined();
+  });
+
+  it("gives browser text extraction time to report its own timeout before the client watchdog", async () => {
+    const calls = captureFetch({ ok: true, targetId: "t1", text: "hello", truncated: false });
+
+    await browserPageText(baseUrl, { targetId: "t1", selector: "#absent", maxChars: 200 });
+
+    expect(calls[0]?.init?.timeoutMs).toBe(
+      resolveBrowserOperationRequestTimeoutMs(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS),
+    );
+    expect(calls[0]?.init?.timeoutMs).toBeGreaterThan(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
   });
 
   it("gives browser act requests enough client timeout for long waits", async () => {
