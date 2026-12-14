@@ -44,7 +44,7 @@ import {
   SystemdInspectionTimeout,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
-import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./service-layout.js";
+import { resolveServiceEntrypointIndex, resolveGatewayServicePackage } from "./service-layout.js";
 import { inspectSystemdProcessMembershipSync } from "./service-process-membership.js";
 import type {
   GatewayServiceCommandConfig,
@@ -72,7 +72,7 @@ import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 type SystemdDiscoveryOptions = Pick<
   GatewayServiceReadOptions,
-  "requireLoaded" | "loadForInspection" | "timeoutMs"
+  "requireLoaded" | "loadForInspection" | "timeoutMs" | "checkDeadline"
 > & {
   requireExclusiveState?: boolean;
   onAccountMismatch?: (mismatch: SystemdServiceAccountMismatch) => void;
@@ -102,6 +102,16 @@ export async function isSystemdServiceAbsent(
       })) === null
     );
   }
+  return (
+    (await areSystemdServicePathsAbsent(env)) &&
+    (await findInstalledSystemdGatewayScope(env)) === null
+  );
+}
+
+export async function areSystemdServicePathsAbsent(
+  env: GatewayServiceEnv,
+  checkDeadline?: () => void,
+): Promise<boolean> {
   if (
     env.DBUS_SESSION_BUS_ADDRESS ||
     env.DBUS_SYSTEM_BUS_ADDRESS ||
@@ -139,6 +149,7 @@ export async function isSystemdServiceAbsent(
       ),
   ];
   for (const candidate of absentPaths) {
+    checkDeadline?.();
     try {
       await fs.lstat(candidate);
       return false;
@@ -148,7 +159,7 @@ export async function isSystemdServiceAbsent(
       }
     }
   }
-  return (await findInstalledSystemdGatewayScope(env)) === null;
+  return true;
 }
 
 function systemdTemplatePrefix(base: string): { template: string; instance: string } | null {
@@ -341,11 +352,16 @@ function unverifiedGatewayState(): ServiceOwnershipRefusalError {
   );
 }
 
+type SystemdGatewayCommand = GatewayServiceCommandConfig & {
+  environment: GatewayServiceEnv;
+  knownLauncher: boolean;
+};
+
 async function readSystemdGatewayCommand(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
   options?: SystemdDiscoveryOptions,
-): Promise<(GatewayServiceCommandConfig & { environment: GatewayServiceEnv }) | null> {
+): Promise<SystemdGatewayCommand | null> {
   let command: GatewayServiceCommandConfig | null;
   const { onAccountMismatch, requireExclusiveState, ...readOptions } = options ?? {};
   const inspectStateIdentity = requireExclusiveState && target.scope === "system";
@@ -413,22 +429,29 @@ async function readSystemdGatewayCommand(
     applyCliProfileEnv({ profile: profile.profile, env: serviceEnv, homedir: accountHome });
   }
   const programArguments = runtime ? profile.argv : [executable, ...profile.argv.slice(2)];
+  options?.checkDeadline?.();
   const entrypointIndex = resolveServiceEntrypointIndex(programArguments);
+  options?.checkDeadline?.();
   if (entrypointIndex !== undefined && programArguments[entrypointIndex + 1] === "node") {
     return null;
   }
-  return { ...command, programArguments, environment: serviceEnv };
+  return {
+    ...command,
+    programArguments,
+    environment: serviceEnv,
+    knownLauncher: runtime || entrypointIndex === 0,
+  };
 }
 
 async function inspectSystemdGatewayCommandLayout(
-  command: GatewayServiceCommandConfig,
+  command: SystemdGatewayCommand,
   failureMessage?: string,
+  checkDeadline?: () => void,
 ): Promise<string> {
-  const executable = command.programArguments[0] ?? "";
-  const runtime = isNodeRuntime(executable) || isBunRuntime(executable);
-  const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
-  const layout = await summarizeGatewayServiceLayout(command);
-  if (!layout?.packageRoot || (!runtime && entrypointIndex !== 0)) {
+  if (
+    !command.knownLauncher ||
+    !(await resolveGatewayServicePackage(command, checkDeadline))?.packageRoot
+  ) {
     throw new Error(
       failureMessage ?? "Systemd Gateway launcher identity is unknown. Set OPENCLAW_SYSTEMD_UNIT.",
     );
@@ -684,18 +707,22 @@ async function findMarkerOwnedSystemSystemdUnit(
   const explicitUnit = Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim());
   const matchesIdentity = (label: string) =>
     systemdUnitMatchesIdentity(label, allowedNames, explicitUnit);
-  const allowCustom =
-    !accept && !explicitUnit && !isNamedProfile(env) && isDefaultInstallIdentity(env);
+  const matchesDefault = (candidate: GatewayServiceEnv) =>
+    !isNamedProfile(candidate) &&
+    isDefaultInstallIdentity(candidate, undefined, undefined, options?.checkDeadline);
+  const allowCustom = !accept && !explicitUnit && matchesDefault(env);
   const custom = new Map<string, SystemdServiceReadTarget>();
 
   const { findSystemGatewayServices } = await import("./inspect.js");
   const services = await findSystemGatewayServices(
     allowCustom ? undefined : matchesIdentity,
+    options?.checkDeadline,
     requiredDirs,
   ).catch(() => {
     throw unverifiedGatewayState();
   });
   for (const svc of services) {
+    options?.checkDeadline?.();
     if (
       svc.platform !== "linux" ||
       svc.scope !== "system" ||
@@ -728,19 +755,21 @@ async function findMarkerOwnedSystemSystemdUnit(
       );
     }
     const command = await readSystemdGatewayCommand(env, target, {
+      checkDeadline: options?.checkDeadline,
       requireLoaded: options?.requireLoaded,
       loadForInspection: options?.loadForInspection,
       onAccountMismatch: options?.onAccountMismatch,
       timeoutMs: remaining ?? options?.timeoutMs,
     });
-    if (
-      !command ||
-      isNamedProfile(command.environment) ||
-      !isDefaultInstallIdentity(command.environment)
-    ) {
+    if (!command || !matchesDefault(command.environment)) {
       continue;
     }
-    const sourcePath = await inspectSystemdGatewayCommandLayout(command);
+    options?.checkDeadline?.();
+    const sourcePath = await inspectSystemdGatewayCommandLayout(
+      command,
+      undefined,
+      options?.checkDeadline,
+    );
     if (found) {
       throw new Error(
         "Multiple systemd Gateway units use this installation. Set OPENCLAW_SYSTEMD_UNIT.",
@@ -768,6 +797,7 @@ export async function findSystemdGatewayScope(
   for (const name of names) {
     const unitName = `${name}.service`;
     for (const dir of directories) {
+      options?.checkDeadline?.();
       const unitPath =
         dir === undefined
           ? resolveSystemdUnitPathForName(env, name)
@@ -783,6 +813,7 @@ export async function findSystemdGatewayScope(
         }
         continue;
       }
+      options?.checkDeadline?.();
       if (
         !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
         name.startsWith("openclaw-node-") &&
@@ -806,6 +837,7 @@ export async function findSystemdGatewayScope(
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return null;
   }
+  options?.checkDeadline?.();
   return await findMarkerOwnedSystemSystemdUnit(env, options, candidates, accept, requiredDirs);
 }
 
@@ -856,7 +888,7 @@ export async function findInstalledSystemdGatewayScope(
   options?: SystemdDiscoveryOptions,
 ): Promise<SystemdServiceReadTarget | null> {
   return await withServiceInspectionBudget<Promise<SystemdServiceReadTarget | null>>(async () => {
-    const user = await findSystemdGatewayScope(env, "user");
+    const user = await findSystemdGatewayScope(env, "user", options);
     if (user) {
       return user;
     }

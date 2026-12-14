@@ -146,6 +146,7 @@ async function scanLaunchdDir(params: {
 
 export async function findSystemGatewayServices(
   includeEntry?: (entry: string) => boolean,
+  checkDeadline?: () => void,
   requiredDirs?: readonly string[],
 ): Promise<ExtraGatewayService[]> {
   if (process.platform !== "linux") {
@@ -156,7 +157,13 @@ export async function findSystemGatewayServices(
   const errors: ServiceFileInspectionError[] = [];
   try {
     for (const dir of requiredDirs ?? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS) {
-      const services = await scanSystemdDir({ dir, scope: "system", includeEntry, errors });
+      const services = await scanSystemdDir({
+        dir,
+        scope: "system",
+        includeEntry,
+        checkDeadline,
+        errors,
+      });
       results.push(...services.map(projectService));
     }
   } catch (error) {

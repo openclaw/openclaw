@@ -176,7 +176,12 @@ struct ChatMathBlockView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(self.block.latex)
             }
-            .defaultScrollAnchor(.center)
+            #if os(iOS)
+            .defaultScrollAnchor(.center, for: .alignment)
+                .modifier(ChatHorizontalOverflowFade())
+            #else
+                .defaultScrollAnchor(.center)
+            #endif
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
         } else {
@@ -479,7 +484,8 @@ struct ChatMarkdownListView: View {
                     ChatStreamingAssistantTextBody(
                         text: ChatStreamingAssistantText(markdown: markdown, kind: kind),
                         markdownVariant: variant,
-                        textColor: ink)
+                        textColor: ink,
+                        isListItem: true)
                 }
             } else {
                 self.markdownRenderer(markdown)

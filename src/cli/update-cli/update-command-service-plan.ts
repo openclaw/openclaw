@@ -158,6 +158,7 @@ export function assertGatewayServiceManagementAllowedForUpdate(
     assertGatewayServiceMutationAllowed(
       "manage the gateway service during update",
       env,
+      undefined,
       installation?.kind === "user"
         ? {
             unitName: installation.user.unitName,

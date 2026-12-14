@@ -63,6 +63,7 @@ export function resolveGatewayServiceInspectionIdentity(env: NodeJS.ProcessEnv):
 export function assertGatewayServiceMutationAllowed(
   action: string,
   env: NodeJS.ProcessEnv = process.env,
+  checkDeadline?: () => void,
   systemdUserUnit?: SystemdUserUnitIdentity,
 ): void {
   if (isGatewayExternallySupervised(env)) {
@@ -108,7 +109,7 @@ export function assertGatewayServiceMutationAllowed(
       `service management skipped: named profiles cannot override ${serviceIdentityConflict.envKey} for ${platformName} service management. Unset ${serviceIdentityConflict.envKey} so OpenClaw derives the native service identity from OPENCLAW_PROFILE to ${action}, or keep this profile runtime-only without a native service.`,
     );
   }
-  if (!isDefaultInstallIdentity(identityEnv)) {
+  if (!isDefaultInstallIdentity(identityEnv, undefined, undefined, checkDeadline)) {
     throw new Error(
       `${NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON}. Rerun with HOME set to the OS account home, OPENCLAW_HOME either unset or pointing at that same home, and OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH either unset or pointing at the canonical paths for that account home and profile to ${action}.`,
     );
@@ -118,9 +119,10 @@ export function assertGatewayServiceMutationAllowed(
 export function resolveGatewayServiceMutationError(
   action: string,
   env: NodeJS.ProcessEnv = process.env,
+  checkDeadline?: () => void,
 ): Error | null {
   try {
-    assertGatewayServiceMutationAllowed(action, env);
+    assertGatewayServiceMutationAllowed(action, env, checkDeadline);
     return null;
   } catch (error) {
     return error instanceof Error ? error : new Error(String(error));

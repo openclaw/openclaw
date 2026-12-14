@@ -115,6 +115,7 @@ export type SessionEventOptions = {
     | "cron_failure_repair";
   contextKey?: string;
   sourceTurnId?: string;
+  internalPluginId?: string;
   sourceRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];

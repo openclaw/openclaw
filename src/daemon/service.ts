@@ -315,9 +315,9 @@ function guardGatewayServiceMutation<
   return async (args) => {
     if (kind === "gateway") {
       const unit = args.definitionTransaction?.systemdUserUnit;
-      assertGatewayServiceMutationAllowed(action, process.env, unit);
+      assertGatewayServiceMutationAllowed(action, process.env, undefined, unit);
       if (args.env && args.env !== process.env) {
-        assertGatewayServiceMutationAllowed(action, args.env, unit);
+        assertGatewayServiceMutationAllowed(action, args.env, undefined, unit);
       }
     }
     const assertCaller = args.assertCurrent;
