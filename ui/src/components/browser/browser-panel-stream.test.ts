@@ -469,9 +469,13 @@ describe("Browser panel streaming", () => {
     const third = createBrowserPanelTestTab("tab-c", NEXT_URL, "Third");
     const survivor = { running: true, tabs: [third] };
     const lists = [{ running: true, tabs: [...both.tabs, third] }, first.promise, second.promise];
-    const { controller } = setup(async ({ path }) => {
+    const { controller, calls } = setup(async ({ path }) => {
       if (path === "/tabs") {
-        return lists.shift() ?? survivor;
+        const list = lists.shift();
+        if (!list) {
+          throw new Error("Offline");
+        }
+        return list;
       }
       return path === "/screencast" ? {} : undefined;
     });
@@ -485,6 +489,7 @@ describe("Browser panel streaming", () => {
     second.resolve(survivor);
     await closeB;
     expect(controller.activeTargetId).toBe("tab-c");
+    expect(calls("/tabs")).toHaveLength(3);
     expect(controller.view?.targetId).toBe("tab-c");
   });
 

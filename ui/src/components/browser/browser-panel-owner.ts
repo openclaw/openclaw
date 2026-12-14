@@ -612,24 +612,22 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         await closeBrowserTab(client, targetId);
         close.confirmed = true;
         operations.forgetNavigation(client, targetId);
-        const current = () => operations.isLive(epoch, client);
-        if (current()) {
-          panel.setState(
-            "tabs",
-            panel.tabs.filter((tab) => tab.id !== targetId),
-          );
+        if (!operations.isLive(operations.epoch, client)) {
+          return;
         }
-        const invocation = operations.beginSnapshot(client);
-        const snapshot = current()
-          ? await snapshots.refreshTabs(client, current, invocation)
-          : "rejected";
-        if (!current()) {
-          if (
-            !operations.isSupersededSnapshot(invocation) &&
-            operations.isLive(operations.epoch, client)
-          ) {
-            await panel.refreshAll(recovery);
-          }
+        operations.invalidateSnapshots();
+        if (epoch !== operations.epoch) {
+          await panel.refreshAll(recovery);
+          return;
+        }
+        panel.setState(
+          "tabs",
+          panel.tabs.filter((tab) => tab.id !== targetId),
+        );
+        const snapshot = await snapshots.refreshTabs(client, () =>
+          operations.isLive(epoch, client),
+        );
+        if (!operations.isLive(epoch, client) || snapshot === "rejected") {
           return;
         }
         if (
@@ -642,11 +640,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         const active = panel.activeTargetId;
         const missing =
-          snapshot === "accepted" &&
           active !== null &&
           !panel.tabs.some((tab) => tab.id === active || tab.targetId === active);
         if (active !== targetId && !missing) {
-          if (snapshot !== "rejected" && !operations.hasPendingCapture) {
+          if (!operations.hasPendingCapture) {
             panel.setState("loading", false);
           }
           return;

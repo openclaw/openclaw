@@ -47,7 +47,7 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
     | undefined;
   let requestedMutation = 0;
   let requestedSnapshot = 0;
-  let acceptedSnapshot = 0;
+  let minimumSnapshotOrder = 0;
   let requestedCapture = 0;
   let requestedInspection = 0;
   let capturePending = false;
@@ -253,8 +253,12 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       return invocation;
     },
 
+    invalidateSnapshots(): void {
+      minimumSnapshotOrder = requestedSnapshot + 1;
+    },
+
     isSupersededSnapshot(invocation: BrowserPanelInvocation): boolean {
-      return invocation.snapshotOrder < acceptedSnapshot;
+      return invocation.snapshotOrder < minimumSnapshotOrder;
     },
 
     acceptSnapshot(
@@ -269,7 +273,7 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       ) {
         return false;
       }
-      acceptedSnapshot = invocation.snapshotOrder;
+      minimumSnapshotOrder = invocation.snapshotOrder;
       return true;
     },
 

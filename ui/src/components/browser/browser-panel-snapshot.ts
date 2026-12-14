@@ -114,8 +114,8 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
   async function refreshTabs(
     client: BrowserRequestClient,
     current: () => boolean,
-    invocation = controller.operations.beginSnapshot(client),
   ): Promise<BrowserPanelSnapshotOutcome> {
+    const invocation = controller.operations.beginSnapshot(client);
     try {
       const snapshot = await listTabs(client);
       if (
