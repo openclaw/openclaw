@@ -1,5 +1,11 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentBindingMatch } from "../config/types.agents.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { resolveRequesterOriginForChild } from "./spawn-requester-origin.js";
 
@@ -167,5 +173,52 @@ describe("resolveRequesterOriginForChild", () => {
     const cfg = { bindings: [binding(ch, "bot-alpha", id ? peer(id, "direct") : undefined)] };
     const base = { cfg, requesterChannel: ch, requesterAccountId: acct, requesterTo: to };
     expectOrigin({ ...base, requesterThreadId: "42", requesterChatType: "group" }, "bot-alpha");
+  });
+
+  it("keeps spawns working with legacy Telegram plugin overrides and skips same-agent loads", () => {
+    const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "telegram-legacy-api-"));
+    const probeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "telegram-skip-load-"));
+    const marker = path.join(probeRoot, "loaded");
+    const withOverride = (rootDir: string, run: () => void) =>
+      withPluginRuntimeRegistryScope(
+        {
+          ...createEmptyPluginRegistry(),
+          plugins: [
+            createPluginRecord({
+              id: "telegram",
+              rootDir,
+              source: path.join(rootDir, "index.js"),
+              channelIds: ["telegram"],
+            }),
+          ],
+        },
+        run,
+      );
+    try {
+      fs.writeFileSync(
+        path.join(legacyRoot, "session-key-api.js"),
+        "export const resolveSessionConversation = () => null;\n",
+      );
+      fs.writeFileSync(
+        path.join(probeRoot, "session-key-api.js"),
+        `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "1");\n`,
+      );
+      const cfg = { bindings: [binding("telegram", "bot-alpha")] };
+      const req = {
+        cfg,
+        requesterChannel: "telegram",
+        requesterTo: "telegram:5550001",
+        requesterThreadId: "42",
+        requesterChatType: "direct" as const,
+      };
+      withOverride(legacyRoot, () => expectOrigin(req, "bot-alpha"));
+      withOverride(probeRoot, () =>
+        expectOrigin({ ...req, targetAgentId: "main", requesterAgentId: "main" }, "bot-beta"),
+      );
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      fs.rmSync(legacyRoot, { recursive: true, force: true });
+      fs.rmSync(probeRoot, { recursive: true, force: true });
+    }
   });
 });

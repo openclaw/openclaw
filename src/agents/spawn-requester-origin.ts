@@ -104,10 +104,17 @@ function isTelegramPrivateTopic(params: {
         }
       : {}),
   };
-  const api = loadFacadeModuleAtLocationSync<{
-    isTelegramPrivateTopicRoute: (params: typeof route) => boolean;
-  }>({ location });
-  return api.isTelegramPrivateTopicRoute(route);
+  let api: { isTelegramPrivateTopicRoute?: (params: typeof route) => boolean } | undefined;
+  try {
+    api = loadFacadeModuleAtLocationSync<{
+      isTelegramPrivateTopicRoute?: (params: typeof route) => boolean;
+    }>({ location });
+  } catch {
+    return false;
+  }
+  return typeof api?.isTelegramPrivateTopicRoute === "function"
+    ? api.isTelegramPrivateTopicRoute(route)
+    : false;
 }
 
 export function resolveRequesterOriginForChild(params: {
@@ -127,15 +134,15 @@ export function resolveRequesterOriginForChild(params: {
     params.requesterChannel,
     params.requesterTo,
   );
+  const isCrossAgent = params.targetAgentId !== params.requesterAgentId;
   const preserveRequesterAccount =
+    isCrossAgent &&
     params.requesterChannel?.trim().toLowerCase() === "telegram" &&
     Boolean(normalizeOptionalString(params.requesterAccountId)) &&
     isTelegramPrivateTopic(params);
   const rawPeerIdAlias = params.requesterTo?.trim();
   const boundAccountId =
-    params.requesterChannel &&
-    params.targetAgentId !== params.requesterAgentId &&
-    !preserveRequesterAccount
+    params.requesterChannel && isCrossAgent && !preserveRequesterAccount
       ? resolveFirstBoundAccountId({
           cfg: params.cfg,
           channelId: params.requesterChannel,
