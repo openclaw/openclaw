@@ -52,13 +52,16 @@ export function scheduledKnowledgeScribeBindings(
     : undefined;
 }
 
+export function scribeMcpSourceIdentity(readers: unknown): string | null | undefined {
+  if (readers === undefined) {
+    return undefined;
+  }
+  return isRecord(readers) && typeof readers.pluginId === "string" ? readers.pluginId : null;
+}
+
 export function scribeMcpSourceAllowed(readers: unknown, ownerPluginId: string | undefined) {
-  return (
-    readers === undefined ||
-    (isRecord(readers) &&
-      typeof readers.pluginId === "string" &&
-      ownerPluginId === readers.pluginId)
-  );
+  const identity = scribeMcpSourceIdentity(readers);
+  return identity === undefined || (identity !== null && ownerPluginId === identity);
 }
 
 export function restrictScribeMcpToolOverrides(

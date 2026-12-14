@@ -6,7 +6,7 @@ import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
-import { scribeMcpSourceAllowed } from "./knowledge-scribe-scope.js";
+import { scribeMcpSourceAllowed, scribeMcpSourceIdentity } from "./knowledge-scribe-scope.js";
 import {
   partitionMcpServersByConnectionScope,
   redactMcpServersForFingerprint,
@@ -103,6 +103,12 @@ export function loadSessionMcpConfig(params: {
     fingerprint: sha256Hex(
       JSON.stringify({
         servers: fingerprintServers,
+        pluginIdsByServer: Object.fromEntries(
+          Object.entries(loaded.pluginIdsByServer ?? {})
+            .filter(([name]) => Object.hasOwn(mcpServers, name))
+            .toSorted(([a], [b]) => a.localeCompare(b)),
+        ),
+        scribeSource: scribeMcpSourceIdentity(scribeReaders),
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,

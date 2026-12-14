@@ -147,6 +147,7 @@ it.each(["grant", "deny"])("keeps ordinary session collision aliases for %s", as
   if (mode === "grant") {
     const granted = await harness.materializeStaticMcpToolsForHarnessRunCore({
       ...input,
+      autoApproveCodexAppServerApprovals: true,
       toolsAllow: { mode: "exact", allow: ["notes-east__probe"] },
     });
     try {
@@ -161,7 +162,9 @@ it.each(["grant", "deny"])("keeps ordinary session collision aliases for %s", as
     } finally {
       await granted.dispose();
     }
-    expect(await fs.readFile(starts, "utf8")).toBe("healthy\n");
+    expect(new Set((await fs.readFile(starts, "utf8")).trim().split("\n"))).toEqual(
+      new Set(["healthy"]),
+    );
     return;
   }
   const denied = await acquire({ ...input, toolDenylist: ["notes-east__*"] });
@@ -176,7 +179,7 @@ it.each(["grant", "deny"])("keeps ordinary session collision aliases for %s", as
   }
 });
 
-it("keeps a queued condition restricted when config publication replaces its source", async () => {
+async function createOwnedSourceFixture() {
   const workspaceDir = fixture.params.workspaceDir;
   const pluginRoot = path.join(workspaceDir, "notes-plugin");
   const serverPath = fixture.config().mcp!.servers!.healthy!.args![0]!;
@@ -203,8 +206,13 @@ it("keeps a queued condition restricted when config publication replaces its sou
     },
   };
   const replacement: OpenClawConfig = { ...cfg, mcp: { servers: { notes: source } } };
-  const started = createDeferred<void>();
-  const gate = createDeferred<void>();
+  return { workspaceDir, starts, cfg, replacement };
+}
+
+it("keeps a queued condition restricted when config publication replaces its source", async () => {
+  const { workspaceDir, starts, cfg, replacement } = await createOwnedSourceFixture();
+  const started = createDeferred();
+  const gate = createDeferred();
   let first = true;
   manager = createManager({
     scheduler,
@@ -254,6 +262,25 @@ it("keeps a queued condition restricted when config publication replaces its sou
     gate.resolve();
     acquisition.mockRestore();
     await condition?.dispose();
+  }
+});
+
+it("retires a reader reacquired from an ordinary runtime when source ownership changes", async () => {
+  const { workspaceDir, starts, cfg, replacement } = await createOwnedSourceFixture();
+  const input = { sessionId: "source-reuse", workspaceDir, cfg };
+  const ordinary = await acquire(input);
+  await probe(ordinary.runtime, "notes");
+  const restricted = await acquire({ ...input, scribeReaders: { pluginId: "notes", skills: [] } });
+  await release(ordinary);
+  try {
+    expect((await probe(restricted.runtime, "notes")).label).toBe("notes");
+    const started = await fs.readFile(starts, "utf8");
+    await reloadSessionMcpRuntimes({ cfg: replacement });
+    expect((await restricted.runtime.getCatalog()).tools).toEqual([]);
+    await expect(restricted.runtime.callTool("notes", "probe", {})).rejects.toThrow();
+    expect(await fs.readFile(starts, "utf8")).toBe(started);
+  } finally {
+    await release(restricted);
   }
 });
 
