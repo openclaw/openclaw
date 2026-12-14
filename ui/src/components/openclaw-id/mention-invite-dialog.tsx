@@ -270,20 +270,15 @@ export function showMentionInviteDialog(params: {
       };
       const retry = async (invite: CreatedInvite) => {
         const isCurrent = peopleCurrent;
-        if (
-          busy() ||
-          modal.settled ||
-          !isCurrent?.() ||
-          !latest(canManage) ||
-          !inviteLink.canUse()
-        ) {
+        const canContinue = () => !modal.settled && isCurrent?.() === true && inviteLink.canUse();
+        if (busy() || !canContinue() || !latest(canManage)) {
           return;
         }
         setBusy(true);
         try {
           const request = host.bindRequest();
           const { link: current } = await request<{ link: Link }>("openclawId.people");
-          if (!isCurrent()) {
+          if (!canContinue()) {
             return;
           }
           setLink(current);
@@ -300,6 +295,7 @@ export function showMentionInviteDialog(params: {
               { ...current, roles: sessionRoles(current.roles ?? []) },
               params.client.gatewayUrl,
               invite,
+              canContinue,
             ),
           );
         } catch (failure) {
