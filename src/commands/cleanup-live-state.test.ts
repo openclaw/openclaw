@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -162,6 +163,20 @@ async function uninstallWorkspaces() {
   } catch (cause) {
     throw new Error(vi.mocked(runtime.error).mock.calls.flat().join("\n"), { cause });
   }
+}
+
+async function writeAliasLegacyMarkers(state: OpenClawTestState, alias: string) {
+  const key = createHash("sha256").update(path.resolve(alias)).digest("hex");
+  const sources = [
+    path.join(state.stateDir, "workspace-attestations", `${key}.attested`),
+    `${alias}.attested`,
+  ];
+  const candidates = sources.flatMap((source) => [source, `${source}.doctor-importing`]);
+  for (const candidate of candidates) {
+    await fs.mkdir(path.dirname(candidate), { recursive: true });
+    await fs.writeFile(candidate, "openclaw-workspace-attestation:v1\n");
+  }
+  return candidates;
 }
 
 function runCleanup(
@@ -516,9 +531,13 @@ it.runIf(process.platform !== "win32").each(["directory", "link"] as const)(
     await fs.writeFile(path.join(target, "AGENTS.md"), "retained instructions");
     await fs.symlink(target, alias, "dir");
     await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    const legacyMarkers = await writeAliasLegacyMarkers(state, alias);
     await state.writeConfig({ agents: { entries: { main: { workspace: alias } } } });
     await uninstallWorkspaces();
     await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const marker of legacyMarkers) {
+      await expect(fs.lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    }
     expect(await fs.readFile(path.join(target, "AGENTS.md"), "utf8")).toBe("retained instructions");
     expect(
       (await readWorkspaceStateSnapshot(target, { readOnly: true })).setup.setupCompletedAt,
@@ -528,6 +547,9 @@ it.runIf(process.platform !== "win32").each(["directory", "link"] as const)(
     if (replacementKind === "link") {
       await fs.symlink(replacement, alias, "dir");
     }
+    await expect(
+      readWorkspaceStateSnapshot(alias, { checkLegacySources: true }),
+    ).resolves.toMatchObject({ setupExists: false });
     await expect(
       mergeWorkspaceSetupState(alias, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
     ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });
@@ -588,6 +610,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     await fs.mkdir(target);
     await fs.symlink(target, alias, "dir");
     await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    const legacyMarkers = await writeAliasLegacyMarkers(state, alias);
     const before = await readWorkspaceStateSnapshot(target, { readOnly: true });
     await state.writeConfig({
       agents: {
@@ -600,8 +623,14 @@ it.runIf(process.platform !== "win32").each([false, true])(
     });
     await uninstallWorkspaces();
     await expect(fs.lstat(container)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const marker of legacyMarkers) {
+      await expect(fs.lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    }
     expect(await readWorkspaceStateSnapshot(target, { readOnly: true })).toEqual(before);
     await fs.mkdir(alias, { recursive: true });
+    await expect(
+      readWorkspaceStateSnapshot(alias, { checkLegacySources: true }),
+    ).resolves.toMatchObject({ setupExists: false });
     await expect(
       mergeWorkspaceSetupState(alias, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
     ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });

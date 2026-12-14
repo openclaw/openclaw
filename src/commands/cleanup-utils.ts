@@ -650,10 +650,9 @@ async function removeWorkspaceEntries(
       removalEntry,
       legacyLabel,
       stateLabel,
-      legacyPlan:
-        scope === "workspace"
-          ? await attempt(legacyLabel, () => prepareLegacyWorkspaceStateReset(workspace))
-          : undefined,
+      legacyPlan: await attempt(legacyLabel, () =>
+        prepareLegacyWorkspaceStateReset(workspace, { scope }),
+      ),
       statePlan: opts?.removeStateRows
         ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace, scope))
         : undefined,

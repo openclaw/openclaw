@@ -1,4 +1,5 @@
 import "../src/test-utils/prepare-compiled-subprocesses.js";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -147,6 +148,20 @@ it.skipIf(process.platform === "win32").for(["nested", "alias", "nested-alias"] 
       setupCompletedAt: "2026-01-01T00:00:00.000Z",
     });
     await mergeWorkspaceSetupState(child, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    const aliasMarkers: string[] = [];
+    if (layout !== "nested") {
+      const key = createHash("sha256").update(path.resolve(alias)).digest("hex");
+      for (const source of [
+        path.join(state.stateDir, "workspace-attestations", `${key}.attested`),
+        `${alias}.attested`,
+      ]) {
+        for (const candidate of [source, `${source}.doctor-importing`]) {
+          await fs.mkdir(path.dirname(candidate), { recursive: true });
+          await fs.writeFile(candidate, "openclaw-workspace-attestation:v1\n");
+          aliasMarkers.push(candidate);
+        }
+      }
+    }
     await state.writeConfig({
       agents: {
         ownership: "explicit",
@@ -166,6 +181,15 @@ it.skipIf(process.platform === "win32").for(["nested", "alias", "nested-alias"] 
           dryRun || layout !== "nested",
         );
       }
+      for (const candidate of aliasMarkers) {
+        if (dryRun) {
+          expect(await fs.readFile(candidate, "utf8")).toContain(
+            "openclaw-workspace-attestation:v1",
+          );
+        } else {
+          await expect(fs.lstat(candidate)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      }
     }
     await expect(
       fs.lstat(layout === "nested" ? parent : layout === "alias" ? alias : container),
@@ -175,6 +199,9 @@ it.skipIf(process.platform === "win32").for(["nested", "alias", "nested-alias"] 
     if (layout !== "nested") {
       await expect(fs.stat(child)).resolves.toBeDefined();
       await fs.mkdir(alias, { recursive: true });
+      await expect(
+        readWorkspaceStateSnapshot(alias, { checkLegacySources: true }),
+      ).resolves.toMatchObject({ setupExists: false });
       await expect(
         mergeWorkspaceSetupState(alias, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
       ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });

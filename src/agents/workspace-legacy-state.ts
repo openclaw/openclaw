@@ -65,6 +65,7 @@ function createLegacyWorkspaceSourcePaths(
   workspaceDir: string,
   canonicalDirectoryPath: string,
   options?: { env?: NodeJS.ProcessEnv; homedir?: () => string },
+  scope: "workspace" | "alias" = "workspace",
 ): LegacyWorkspaceSourcePaths {
   const workspacePath = path.resolve(resolveUserPath(workspaceDir));
   const canonicalIdentity = createWorkspaceStateIdentity(
@@ -72,9 +73,10 @@ function createLegacyWorkspaceSourcePaths(
   );
   const workspaceKeys = [
     createHash("sha256").update(workspacePath).digest("hex"),
-    canonicalIdentity.workspaceKey,
+    ...(scope === "workspace" ? [canonicalIdentity.workspaceKey] : []),
   ];
-  const workspacePaths = [workspacePath, canonicalDirectoryPath];
+  const workspacePaths =
+    scope === "workspace" ? [workspacePath, canonicalDirectoryPath] : [workspacePath];
   const env = options?.env ?? process.env;
   const stateDirs = [
     resolveStateDir(env, options?.homedir),
@@ -82,7 +84,10 @@ function createLegacyWorkspaceSourcePaths(
   ];
   return {
     workspacePath,
-    setupStatePaths: [path.join(canonicalDirectoryPath, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME)],
+    setupStatePaths:
+      scope === "workspace"
+        ? [path.join(canonicalDirectoryPath, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME)]
+        : [],
     stateDirAttestationPaths: [...new Set(stateDirs)].flatMap((stateDir) =>
       [...new Set(workspaceKeys)].map((workspaceKey) =>
         path.join(
@@ -260,10 +265,17 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 
 export async function prepareLegacyWorkspaceStateReset(
   workspaceDir: string,
+  options?: { scope?: "workspace" | "alias" },
 ): Promise<LegacyWorkspaceResetPlan> {
+  // Unlinking an alias retires its lexical claims, not the surviving target's
+  // setup state or canonical claims. It must also work for unresolved targets.
   const sources = createLegacyWorkspaceSourcePaths(
     workspaceDir,
-    await resolveCanonicalWorkspacePathAsync(workspaceDir),
+    options?.scope === "alias"
+      ? path.resolve(resolveUserPath(workspaceDir))
+      : await resolveCanonicalWorkspacePathAsync(workspaceDir),
+    undefined,
+    options?.scope,
   );
   const siblingKeys = await Promise.all(
     sources.siblingAttestationPaths.map(async (candidate) => {

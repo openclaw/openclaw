@@ -153,6 +153,34 @@ describe("legacy workspace reset cleanup", () => {
     );
   });
 
+  it("retires only lexical alias markers before reusing an unlinked alias", async () => {
+    const targetDir = await createAlias();
+    const aliasPlan = await prepareLegacyWorkspaceStateReset(workspaceDir, { scope: "alias" });
+    const aliasMarkers = aliasPlan.candidates.map(({ sourcePath }) => sourcePath);
+    const targetPaths = resolveLegacyWorkspaceSourcePaths(targetDir, options);
+    const targetMarkers = [
+      targetPaths.setupStatePaths[0]!,
+      targetPaths.stateDirAttestationPaths[0]!,
+      targetPaths.siblingAttestationPaths[0]!,
+    ];
+    await writeCandidates(aliasMarkers);
+    await writeCandidates(targetMarkers);
+    await expect(assertNoUnmigratedWorkspaceState({ workspaceDir })).rejects.toThrow();
+    await fs.unlink(workspaceDir);
+
+    const result = await removeLegacyWorkspaceStateForReset(aliasPlan);
+
+    expect(result.warnings).toEqual([]);
+    await expectMissing(aliasMarkers);
+    for (const candidate of targetMarkers) {
+      await expect(fs.readFile(candidate, "utf8")).resolves.toBe(
+        candidate.includes("workspace-state") ? '{"version":1}\n' : marker,
+      );
+    }
+    await fs.mkdir(workspaceDir);
+    await expect(assertNoUnmigratedWorkspaceState({ workspaceDir })).resolves.toBeUndefined();
+  });
+
   it("rechecks every workspace at lifecycle boundaries after runtime cached absence", async () => {
     const workspaceDirs = [workspaceDir, path.join(homeDir, "secondary")];
     const checkReady = () => assertWorkspaceStateMigrationReady({ workspaceDirs, ...options });
