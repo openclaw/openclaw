@@ -96,8 +96,30 @@ function legacyResult<T>(method: string, schema: z.ZodType<T>, value: unknown): 
   return parsed.data;
 }
 
+function withoutMirroredNonObjectStructuredContent(value: CallToolResult): CallToolResult {
+  const { structuredContent, ...rest } = value as CallToolResult & { structuredContent?: unknown };
+  if (structuredContent === undefined || isRecord(structuredContent)) {
+    return value;
+  }
+  const mirrored = rest.content.some((block) => {
+    if (block.type !== "text") {
+      return false;
+    }
+    try {
+      return isDeepStrictEqual(JSON.parse(block.text), structuredContent);
+    } catch {
+      return false;
+    }
+  });
+  return mirrored ? (rest as CallToolResult) : value;
+}
+
 export function toLegacyMcpCallToolResult(value: CallToolResult) {
-  return legacyResult("tools/call", CallToolResultSchema, value);
+  return legacyResult(
+    "tools/call",
+    CallToolResultSchema,
+    withoutMirroredNonObjectStructuredContent(value),
+  );
 }
 
 export function toLegacyMcpListToolsResult(value: ListToolsResult) {
