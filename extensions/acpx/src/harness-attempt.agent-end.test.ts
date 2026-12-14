@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { AcpRuntimeEvent, AcpRuntimeTurnResult } from "acpx/runtime";
 import type { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
 import { estimateTokens, IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
@@ -191,6 +193,7 @@ function makeRuntime() {
   return Object.assign(
     {
       advertisesHttpMcp: vi.fn(async () => false),
+      advertisesAntigravity: vi.fn(async () => false),
       getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
       setModel: vi.fn(async () => {}),
       close: vi.fn(async () => {}),
@@ -1281,6 +1284,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     text: "Read complete",
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
+  const usage: AcpRuntimeEvent = {
+    type: "status",
+    text: "usage updated",
+    tag: "usage_update",
+    used: 10_000,
+    size: 1_048_576,
+  };
   it.each([
     {
       name: "one visible message split into chunks",
@@ -1404,22 +1414,84 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       text: "NO_\n\nREPLY is literal.",
       visible: "NO_\n\nREPLY is literal.",
     },
+    {
+      name: "silent Antigravity wake-up replies after a response",
+      agent: "antigravity",
+      events: [
+        chunk("Started."),
+        usage,
+        chunk("\n\nNO_REPLY"),
+        usage,
+        chunk("\n\nNO_"),
+        chunk("REPLY"),
+        usage,
+      ],
+      text: "Started.",
+      visible: "Started.",
+    },
+    {
+      name: "a wake-up reply that leads with the silent token",
+      agent: "antigravity",
+      events: [
+        chunk("Opened "),
+        chunk("the PR."),
+        usage,
+        chunk("\n\nNO_REPLY"),
+        usage,
+        chunk("\n\nNO_"),
+        chunk("REPLY"),
+        chunk("\n⚠ NOT_FOUND (code 404)\n"),
+        usage,
+      ],
+      text: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+      visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+    },
+    {
+      name: "a visible Antigravity wake-up reply",
+      agent: "antigravity",
+      events: [chunk("Started."), usage, chunk("\n\nAll "), chunk("done."), usage],
+      text: "Started.\n\nAll done.",
+      visible: "Started.\n\nAll done.",
+    },
+    {
+      name: "a usage update inside another agent's anonymous message",
+      events: [chunk("Fir"), usage, chunk("st.")],
+      text: "First.",
+      visible: "First.",
+    },
+    {
+      name: "literal paragraphs in one Antigravity response",
+      agent: "antigravity",
+      events: [chunk("Example:\n\nNO_REPLY\n\nEnd."), usage],
+      text: "Example:\n\nNO_REPLY\n\nEnd.",
+      visible: "Example:\n\nNO_REPLY\n\nEnd.",
+    },
   ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
     streamMock.consume.mockImplementation(
       async (params: {
         onPromptStarted?: () => void;
+        onEvent?: (event: AcpRuntimeEvent) => void;
         onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
       }) => {
         params.onPromptStarted?.();
         for (const event of scenario.events) {
-          await params.onOutputEvent?.(event);
+          if (event.type === "status") {
+            params.onEvent?.(event);
+          } else {
+            await params.onOutputEvent?.(event);
+          }
         }
         return { sawOutput: true, terminalStatus: "completed" };
       },
     );
     const onAgentEvent = vi.fn();
     const onPartialReply = vi.fn();
-    const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
+    const result = await runAttempt(
+      makeInput({ onAgentEvent, onPartialReply }),
+      makeRuntime(),
+      ["fixture"],
+      "agent" in scenario ? scenario.agent : "fixture",
+    );
     expect(result.terminal.kind).toBe("ok");
     expect(result.assistantTexts).toEqual(scenario.text ? [scenario.text] : []);
     expect(result.lastAssistant?.content).toEqual([
@@ -2029,7 +2101,7 @@ describe("runAcpHarnessAttempt context budget", () => {
   ) => {
     const answer = {
       role: "assistant",
-      idempotencyKey: `${lastRequestId.split(":acp-compact:")[0]}:acp:assistant`,
+      idempotencyKey: `${lastRequestId.replace(/:acp-compact:.*$/u, "").replace(/:acp-retry$/u, "")}:acp:assistant`,
       content: [],
       usage: { contextUsage: { state: "available", promptTokens: used, totalTokens: used } },
     } as unknown as AgentMessage;
@@ -2063,6 +2135,15 @@ describe("runAcpHarnessAttempt context budget", () => {
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(sentTexts()[0]).toBe("/compact");
     expect(sentTexts()[1]).toContain(prompt);
+  });
+
+  it("keeps the measured native context after a backend-error retry", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    await runAttempt(
+      makeInput({ contextTokenBudget: 1_000_000, prompt: "hello", timeoutMs: 5_001 }),
+      continuing(860_000, "previous-user:acp:done:acp-retry"),
+    );
+    expect(sentTexts()[0]).toBe("/compact");
   });
 
   it.each([
@@ -2230,11 +2311,13 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     );
     const onPartialReply = vi.fn();
     const input = makeInput({ onPartialReply });
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
 
     const result = await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
       runAcpHarnessAttempt({
         input: prepared as AgentHarnessAttemptParamsV2,
-        runtime: makeRuntime(),
+        runtime,
         agent: "antigravity",
         harnessId: "acp-antigravity",
         label: "Antigravity",
@@ -2259,6 +2342,281 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
     expect(result.assistantTexts).toEqual([]);
     expect(result.replayMetadata).toMatchObject({ replaySafe: true });
+  });
+
+  it("keeps an answer that ends with the verification notice text", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: "Antigravity shows this line when the account needs checking:\n⚠ Verification Required\n",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts[0]).toContain("⚠ Verification Required");
+  });
+
+  it("fails with account guidance when the continuation asks for verification", async () => {
+    let prompts = 0;
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        prompts += 1;
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text:
+            prompts === 1
+              ? "Checking.\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"
+              : "\n⚠ Verification Required\n",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+    expect(prompts).toBe(2);
+    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    expect((result.terminal as { error: Error }).error.cause).toBeInstanceOf(ProviderAuthFailure);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  }, 10_000);
+});
+
+describe("runAcpHarnessAttempt Antigravity backend errors", () => {
+  async function runBackendErrorTurn(flags: string[]) {
+    let outcome:
+      | {
+          result: Awaited<ReturnType<typeof runAttempt>>;
+          history: string[];
+          shown: string[];
+        }
+      | undefined;
+    await withProcessRuntime("acpx-agy-backend-error", async ({ runtime, directory }) => {
+      streamMock.consume.mockImplementation(actualStream.consumeAcpTurnStream);
+      const onPartialReply = vi.fn();
+      const onAgentEvent = vi.fn();
+      const result = await runAttempt(
+        makeInput({ modelId: "initial", timeoutMs: 20_000, onPartialReply, onAgentEvent }),
+        runtime,
+        [process.execPath, ownerAgentScript, directory, "--model-controls", ...flags],
+      );
+      const session = (await fs.readdir(directory)).find((name) => name.endsWith(".json"));
+      outcome = {
+        result,
+        history: JSON.parse(await fs.readFile(path.join(directory, session!), "utf8")).history,
+        shown: [
+          ...onPartialReply.mock.calls.map(([reply]) => reply.text),
+          ...onAgentEvent.mock.calls
+            .filter(([event]) => event.stream === "assistant")
+            .map(([event]) => event.data.text),
+        ],
+      };
+    });
+    return outcome!;
+  }
+
+  it("continues the same chat once and keeps the error out of the reply", async () => {
+    const { result, history, shown } = await runBackendErrorTurn([
+      "--antigravity",
+      "--backend-error=1:NOT_FOUND:404",
+    ]);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(history.at(-1)).toBe("continue");
+    expect(history).toHaveLength(2);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.some((text) => text.includes("⚠"))).toBe(false);
+    const [reply] = result.assistantTexts;
+    expect(reply).toMatch(/^Checking\.\n\n\{/);
+    expect(reply).not.toContain("⚠");
+    expect(transcriptMock.appendStrict).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(transcriptMock.appendStrict.mock.calls)).not.toContain("⚠");
+  }, 25_000);
+
+  it.each([
+    ["2:NOT_FOUND:404", 404, "NOT_FOUND", 2],
+    ["1:PERMISSION_DENIED:403", 403, "PERMISSION_DENIED", 1],
+  ])(
+    "fails with a classified provider error (%s)",
+    async (spec, status, code, prompts) => {
+      const { result, history, shown } = await runBackendErrorTurn([
+        "--antigravity",
+        `--backend-error=${spec}`,
+      ]);
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        source: "prompt",
+        error: {
+          status,
+          code,
+          message: `Fixture ACP backend error: ${code} (code ${status}): Requested entity was not found.`,
+        },
+      });
+      expect(history).toHaveLength(prompts);
+      expect(shown.some((text) => text.includes("⚠"))).toBe(false);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+    25_000,
+  );
+
+  it("leaves warning text alone for agents that are not Antigravity", async () => {
+    const { result, history } = await runBackendErrorTurn(["--backend-error=1:NOT_FOUND:404"]);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(history).toHaveLength(1);
+    expect(result.assistantTexts[0]).toContain(
+      "⚠ NOT_FOUND (code 404): Requested entity was not found.",
+    );
+  }, 25_000);
+
+  it.each([
+    {
+      name: "after a visible reply and a usage update",
+      first: [
+        "Opened the PR.",
+        "usage",
+        "\n\nNO_REPLY\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+      ],
+      reply: "Opened the PR.\n\nGates passed.",
+    },
+    {
+      name: "as the first output after a silent reply",
+      first: ["NO_REPLY", "usage", "\n\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
+      reply: "Gates passed.",
+    },
+  ])(
+    "retries a backend error that follows a silent reply $name",
+    async ({ first, reply }) => {
+      const usage: AcpRuntimeEvent = {
+        type: "status",
+        text: "usage updated",
+        tag: "usage_update",
+        used: 10_000,
+        size: 1_048_576,
+      };
+      const prompts: string[] = [];
+      const requestIds: string[] = [];
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          prompts.push(params.turn.text);
+          requestIds.push(params.turn.requestId);
+          await params.onPromptStarted?.({ authoritative: true });
+          for (const next of prompts.length === 1 ? first : ["Gates passed."]) {
+            if (next === "usage") {
+              await params.onEvent?.(usage);
+            } else {
+              await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: next });
+            }
+          }
+          await params.onEvent?.(usage);
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      vi.mocked(runtime.getStatus).mockImplementation(async () => ({
+        models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+        usage: {
+          perRequest: Object.fromEntries(
+            requestIds.map((id, index) => [
+              id,
+              index === 0
+                ? { inputTokens: 5, outputTokens: 1 }
+                : { inputTokens: 6, outputTokens: 1, totalTokens: 7 },
+            ]),
+          ),
+        },
+      }));
+      const onPartialReply = vi.fn();
+      const result = await runAttempt(
+        makeInput({ onPartialReply }),
+        runtime,
+        ["fixture"],
+        "antigravity",
+      );
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(prompts).toEqual([expect.any(String), "continue"]);
+      expect(result.assistantTexts).toEqual([reply]);
+      expect(result.attemptUsage).toMatchObject({ input: 11, output: 2, total: 13 });
+      expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(
+        /NOT_FOUND|UNAVAILABLE|NO_REPLY/,
+      );
+    },
+    10_000,
+  );
+
+  it("reports a failed approval instead of retrying a later backend error", async () => {
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      requestApproval: vi.fn(async () => {
+        throw new Error("approval service down");
+      }),
+    };
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: (started: { authoritative: boolean }) => Promise<void> | void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.turn.onPermissionRequest(
+          {
+            sessionId: "native-session-1",
+            inferredKind: "edit",
+            raw: {
+              sessionId: "native-session-1",
+              toolCall: { toolCallId: "tool-1", title: "Write notes.md" },
+              options: [
+                { optionId: "allow", kind: "allow_once", name: "Allow" },
+                { optionId: "reject", kind: "reject_once", name: "Reject" },
+              ],
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: "Checking.\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(input, runtime, ["fixture"], "antigravity");
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    expect(result.terminal).toMatchObject({ kind: "failed" });
+    expect((result.terminal as { error: Error }).error.message).toContain("approval service down");
+  });
+
+  it("stops during the retry backoff without sending the continue prompt", async () => {
+    const abort = new AbortController();
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: "\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
+        });
+        setTimeout(() => abort.abort(), 10);
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput({ abortSignal: abort.signal }), runtime);
+    expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 });
 

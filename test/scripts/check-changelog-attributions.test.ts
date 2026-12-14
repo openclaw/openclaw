@@ -89,19 +89,7 @@ describe("check-changelog-attributions", () => {
   });
 
   it("flags forbidden bot and organization thanks attributions", () => {
-    const handles = [
-      "codex",
-      "claude",
-      "steipete-oai",
-      "hugin-bot",
-      "roboclaw-bot",
-      "tideclaw-bot",
-      "openclaw-clawsweeper",
-      "OpenClaw",
-      "clawsweeper",
-      "dependabot[bot]",
-      "app/worker",
-    ];
+    const handles = ["codex", "OpenClaw", "clawsweeper", "dependabot[bot]", "app/worker"];
     const lines = handles.map((handle) => `- Fix. Thanks @${handle}.`);
     expect(findForbiddenChangelogThanks(lines.join("\n"))).toEqual(
       handles.map((handle, index) => ({

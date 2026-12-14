@@ -5,6 +5,7 @@ import { resolveStateDir } from "../config/paths.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import { readIndependentClientCredentialSource } from "./client-credential-native-bootstrap.js";
+import { resolveLegacyClientCredentialSources } from "./client-credential-paths.js";
 import {
   CLIENT_CREDENTIAL_LEGACY_KEYS,
   emptyClientCredentialReceipt,
@@ -147,45 +148,38 @@ function assertClientCredentialLegacyReady(
   const db = database ? getNodeSqliteKysely<ClientCredentialDatabase>(database) : undefined;
   const receipt =
     knownReceipt ?? (database ? readClientCredentialReceipt(database)?.receipt : undefined);
-  const filenames = {
-    primary: "device",
-    node: "node-device",
-    shareExtension: "share-device",
-  } as const;
-  for (const profile of ["primary", "node", "shareExtension"] as const) {
-    for (const kind of ["identity", "auth"] as const) {
-      if (receipt?.legacyImports[`${kind}:${profile}`]) {
-        continue;
-      }
-      const filename = `${filenames[profile]}${kind === "auth" ? "-auth" : ""}.json`;
-      const pathname = path.join(resolveStateDir(env), "identity", filename);
+  for (const {
+    profile,
+    kind,
+    sourcePath,
+    claimPath,
+    nativeClaimPath,
+  } of resolveLegacyClientCredentialSources(resolveStateDir(env))) {
+    if (receipt?.legacyImports[`${kind}:${profile}`]) {
+      continue;
+    }
+    if ([sourcePath, claimPath, nativeClaimPath].some((candidate) => fs.existsSync(candidate))) {
       if (
-        [pathname, `${pathname}.doctor-importing`, `${pathname}.native-importing`].some(
-          (candidate) => fs.existsSync(candidate),
+        kind === "identity" &&
+        database &&
+        db &&
+        executeSqliteQueryTakeFirstSync(
+          database,
+          db
+            .selectFrom("device_identities")
+            .select("identity_key")
+            .where("identity_key", "=", profile),
         )
       ) {
-        if (
-          kind === "identity" &&
-          database &&
-          db &&
-          executeSqliteQueryTakeFirstSync(
-            database,
-            db
-              .selectFrom("device_identities")
-              .select("identity_key")
-              .where("identity_key", "=", profile),
-          )
-        ) {
-          continue;
-        }
-        throw new ClientCredentialMigrationRequiredError(
-          "Legacy client credentials require migration; run openclaw doctor --fix before using this client.",
-        );
+        continue;
       }
-      if (sealAbsent && receipt) {
-        receipt.legacyImports[`${kind}:${profile}`] = { sha256: null };
-        changed = true;
-      }
+      throw new ClientCredentialMigrationRequiredError(
+        "Legacy client credentials require migration; run openclaw doctor --fix before using this client.",
+      );
+    }
+    if (sealAbsent && receipt) {
+      receipt.legacyImports[`${kind}:${profile}`] = { sha256: null };
+      changed = true;
     }
   }
   if (changed && receipt && database) {
