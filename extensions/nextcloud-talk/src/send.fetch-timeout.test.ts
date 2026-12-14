@@ -374,28 +374,31 @@ it("retains ordinary Talk send redirects without the handoff option", async () =
   );
 });
 
-it.each([403, 502])("scopes Talk failure metadata to exact HTTP %i posts", async (status) => {
-  await withServer(
-    (request, response) => {
-      request.resume();
-      response.writeHead(status);
-      response.end("upstream response");
-    },
-    async (baseUrl) => {
-      const plain = await observe(send("message", baseUrl)).result;
-      expect(plain).toBeInstanceOf(Error);
-      expect(plain).not.toHaveProperty("status");
-      expect(plain).not.toHaveProperty("deliveryStatus");
-      const outcome = await observe(send("message", baseUrl, true)).result;
-      expect(outcome).toMatchObject({ status });
-      if (status === 403) {
-        expect(outcome).toMatchObject({ deliveryStatus: "rejected" });
-      } else {
-        expect(outcome).not.toHaveProperty("deliveryStatus");
-      }
-    },
-  );
-});
+it.each([400, 401, 403, 404, 502])(
+  "scopes Talk failure metadata to exact HTTP %i posts",
+  async (status) => {
+    await withServer(
+      (request, response) => {
+        request.resume();
+        response.writeHead(status);
+        response.end("upstream response");
+      },
+      async (baseUrl) => {
+        const plain = await observe(send("message", baseUrl)).result;
+        expect(plain).toBeInstanceOf(Error);
+        expect(plain).not.toHaveProperty("status");
+        expect(plain).not.toHaveProperty("deliveryStatus");
+        const outcome = await observe(send("message", baseUrl, true)).result;
+        expect(outcome).toMatchObject({ status });
+        if (status === 401 || status === 403 || status === 404) {
+          expect(outcome).toMatchObject({ deliveryStatus: "rejected" });
+        } else {
+          expect(outcome).not.toHaveProperty("deliveryStatus");
+        }
+      },
+    );
+  },
+);
 
 it("keeps send error body snippets UTF-16 safe", async () => {
   const prefix = "e".repeat(199);

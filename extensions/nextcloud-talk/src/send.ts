@@ -188,7 +188,7 @@ export async function sendMessageNextcloudTalk(
       const failure = new Error(errorMsg);
       if (opts.requireExactTarget) {
         Object.defineProperty(failure, "status", { value: status });
-        if (status === 400 || status === 401 || status === 403 || status === 404) {
+        if (status === 401 || status === 403 || status === 404) {
           Object.defineProperty(failure, "deliveryStatus", { value: "rejected" });
         }
       }
