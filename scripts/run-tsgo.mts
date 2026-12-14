@@ -18,7 +18,11 @@ import {
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { readPositiveEnvInt } from "./lib/numeric-options.mjs";
 import { findRepoRoot } from "./lib/repo-root.mjs";
-import { TSGO_CORE_TEST_SHARDS, TSGO_ROOT_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
+import {
+  TSGO_CI_ADDITIONAL_GRAPHS,
+  TSGO_CORE_TEST_SHARDS,
+  TSGO_ROOT_TEST_SHARDS,
+} from "./lib/tsgo-core-test-shards.mts";
 import {
   getSparseTsgoGuardError,
   isMetadataOnlyCommand,
@@ -27,7 +31,9 @@ import {
 import { prepareProtocolValidators } from "./prepare-protocol-validators.mjs";
 
 const SERIAL_TEST_CONFIGS = [
-  "test/tsconfig/tsconfig.extensions.test.json",
+  ...TSGO_CI_ADDITIONAL_GRAPHS.filter(({ name }) => name === "extensions-test").map(
+    ({ config }) => config,
+  ),
   ...TSGO_CORE_TEST_SHARDS.map(({ config }) => config),
   ...TSGO_ROOT_TEST_SHARDS.map(({ config }) => config),
 ];
