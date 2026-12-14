@@ -1,7 +1,3 @@
-import {
-  hasOutboundMedia,
-  resolveOutboundMediaUrls,
-} from "../../infra/outbound/reply-payload-parts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type {
   PluginHookReplyPayloadSendingContext,
@@ -48,18 +44,6 @@ export async function runReplyPayloadSendingHook(
     return null;
   }
   const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
-  if (
-    params.kind === "block" &&
-    originalText !== payload.text &&
-    (!payload.text?.trim() || hasOutboundMedia(payload))
-  ) {
-    setReplyPayloadMetadata(payload, { blockTextBeforeHook: originalText ?? "" });
-  }
-  if (params.kind === "block" && getReplyPayloadMetadata(payload)?.replyMediaSelectionChanged) {
-    setReplyPayloadMetadata(payload, {
-      blockMediaBeforeHook: resolveOutboundMediaUrls(params.payload),
-    });
-  }
   const metadata = getReplyPayloadMetadata(params.payload);
   if (
     params.kind === "final" &&

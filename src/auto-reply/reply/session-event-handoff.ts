@@ -693,7 +693,7 @@ export function enqueueSessionEventForHost(
             : () => prepareStart(),
           ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
           onStarted: (runId) => {
-            start();
+            start(runId);
             finishFollowup ??= followupWake?.start(runId, route);
           },
           onTerminalEvent: (event) => {

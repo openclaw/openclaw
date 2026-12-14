@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallGatewayOptions } from "../../gateway/call.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -104,72 +105,6 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
   function expectNoSend() {
     expect(gatewayCalls.find((call) => call.method === "send")).toBeUndefined();
   }
-  it.each(["confirmed", "unsent", "unrelated"])(
-    "reconciles a %s stream with approved text",
-    async (mode) => {
-      const unrelated = mode === "unrelated";
-      const text = unrelated ? "Finished" : "Original revised";
-      await runFlow({
-        ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
-        reply: {
-          ...visibleReply(text),
-          streamedParts: unrelated
-            ? [
-                { sourceText: "Checking", mediaUrls: [], delivery: { status: "rejected" } },
-                { sourceText: text, mediaUrls: [] },
-              ]
-            : [
-                {
-                  sourceText: "Original",
-                  approvedText: text,
-                  mediaUrls: [file],
-                  delivery: mode === "confirmed" ? sent : undefined,
-                },
-              ],
-          finalParts: unrelated ? [] : [{ text, mediaUrls: [file] }],
-        },
-      });
-      expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject(
-        mode === "confirmed" ? [] : [{ params: { message: text } }],
-      );
-    },
-  );
-  it.each(["one delivered", "both owed", "first vetoed"])(
-    "keeps repeated stream occurrences independent (%s)",
-    async (mode) => {
-      const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
-      const digest = sha256Hex("Same");
-      const veto = mode === "first vetoed";
-      const files = veto ? [] : [file];
-      const rejected = { status: "rejected" as const };
-      await runFlow({
-        ...topic,
-        reply: {
-          ...(veto
-            ? visibleReply("Same")
-            : { status: "ok" as const, terminalReply: { disposition: "empty" as const } }),
-          streamedParts: [
-            {
-              sourceText: veto ? { length: 4, digest } : "",
-              mediaUrls: files,
-              delivery: veto ? rejected : mode === "one delivered" ? sent : undefined,
-            },
-            { sourceText: veto ? "Same" : "", mediaUrls: files },
-          ],
-          finalParts: veto
-            ? [{ text: "", delivery: rejected, rejectedTextDigest: digest }, { text: "Same" }]
-            : [],
-        },
-      });
-      const sends = gatewayCalls.filter((c) => c.method === "send").map((c) => c.params);
-      expect(sends).toMatchObject(
-        veto
-          ? [{ message: "Same" }]
-          : Array.from({ length: mode === "both owed" ? 2 : 1 }, () => ({ mediaUrls: [file] })),
-      );
-    },
-  );
-
   it("passes threadId through to gateway send for Telegram forum topics", async () => {
     await runFlow({
       ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
@@ -188,63 +123,132 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
   const sent = { status: "confirmed" as const, route };
   const pending = { status: "pending" as const, route };
   const elsewhere = { ...pending, route: { ...route, threadId: 555 } };
+  const rejected = { status: "rejected" as const };
   const file = "https://example.org/result.png";
+  const upload = { text: "", mediaUrls: [file] };
+  const streamedFile = { sourceText: "", mediaUrls: [file] };
+  type Answer = NonNullable<FlowOptions["reply"]>;
+  async function retry(
+    text: string,
+    streamedParts: Answer["streamedParts"],
+    finalParts: Answer["finalParts"] = [],
+  ) {
+    const start = gatewayCalls.length;
+    const terminal = text
+      ? visibleReply(text)
+      : { status: "ok" as const, terminalReply: { disposition: "empty" as const } };
+    await runFlow({ ...topic, reply: { ...terminal, streamedParts, finalParts } });
+    return gatewayCalls
+      .slice(start)
+      .filter((call) => call.method === "send")
+      .map((call) => call.params);
+  }
+  function block(
+    sourceText: string,
+    delivery?: typeof sent | typeof pending | typeof rejected,
+    assistantMessageIndex?: number,
+  ) {
+    const compact = sourceText.replace(/\s+/gu, "");
+    const value =
+      delivery?.status === "rejected"
+        ? { length: Array.from(compact).length, digest: sha256Hex(compact) }
+        : sourceText;
+    return { sourceText: value, mediaUrls: [], delivery, assistantMessageIndex };
+  }
+  it.each(["confirmed", "unsent", "unrelated"])(
+    "reconciles a %s stream with approved text",
+    async (mode) => {
+      const text = mode === "unrelated" ? "Finished" : "Original revised";
+      const calls =
+        mode === "unrelated"
+          ? await retry(text, [block("Checking", rejected), block(text)])
+          : await retry(
+              text,
+              [
+                {
+                  ...streamedFile,
+                  sourceText: "Original",
+                  approvedText: text,
+                  delivery: mode === "confirmed" ? sent : undefined,
+                },
+              ],
+              [{ ...upload, text }],
+            );
+      expect(calls).toMatchObject(mode === "confirmed" ? [] : [{ message: text }]);
+    },
+  );
+  it.each(["one delivered", "both owed", "first vetoed"])(
+    "keeps repeated stream occurrences independent (%s)",
+    async (mode) => {
+      const digest = sha256Hex("Same");
+      const calls =
+        mode === "first vetoed"
+          ? await retry(
+              "Same",
+              [{ ...block("", rejected), sourceText: { length: 4, digest } }, block("Same")],
+              [{ text: "", delivery: rejected, rejectedTextDigest: digest }, { text: "Same" }],
+            )
+          : await retry("", [
+              { ...streamedFile, delivery: mode === "one delivered" ? sent : undefined },
+              streamedFile,
+            ]);
+      expect(calls).toMatchObject(
+        mode === "first vetoed"
+          ? [{ message: "Same" }]
+          : Array.from({ length: mode === "both owed" ? 2 : 1 }, () => ({ mediaUrls: [file] })),
+      );
+    },
+  );
   it("respects a plugin veto, confirmed delivery and queue custody for each part in a topic", async () => {
-    await runFlow({
-      ...topic,
-      reply: {
-        ...visibleReply("Report"),
-        finalParts: [
-          { text: "Hidden", delivery: { status: "rejected" } },
-          { text: "Uploaded", delivery: sent },
-          { text: "Report", mediaUrls: [file], delivery: { ...pending, mediaRoutes: [undefined] } },
-          {
-            text: "Missing caption",
-            mediaUrls: [file],
-            delivery: { ...pending, route: undefined, mediaRoutes: [route] },
-          },
-          { text: "Another topic", delivery: elsewhere },
-        ],
-      },
-    });
-    expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject([
+    const calls = await retry(
+      "Report",
+      [],
+      [
+        { text: "Hidden", delivery: rejected },
+        { text: "Uploaded", delivery: sent },
+        { ...upload, text: "Report", delivery: { ...pending, mediaRoutes: [undefined] } },
+        {
+          ...upload,
+          text: "Missing caption",
+          delivery: { ...pending, route: undefined, mediaRoutes: [route] },
+        },
+        { text: "Another topic", delivery: elsewhere },
+      ],
+    );
+    expect(calls).toMatchObject([
       { message: "", mediaUrls: [file], threadId: "554" },
       { message: "Missing caption", threadId: "554" },
       { message: "Another topic", threadId: "554", channel: "telegram", to: "-100123" },
     ]);
-    expect(gatewayCalls.filter((c) => c.method === "send")[1]?.params).not.toHaveProperty(
-      "mediaUrls",
-    );
+    expect(calls[1]).not.toHaveProperty("mediaUrls");
   });
   it.each(["confirmed", "vetoed", "rewritten", "partial"])(
     "intersects a pending final caption with a %s stream",
     async (mode) => {
       const text = "alpha beta gamma";
       const captionRemainder = mode === "rewritten" ? "edited" : "beta gamma";
-      await runFlow({
-        ...topic,
-        reply: {
-          ...visibleReply(text),
-          finalParts: [
-            {
-              text,
-              mediaUrls: [file],
-              delivery: { ...pending, route: undefined, mediaRoutes: [route], captionRemainder },
-            },
-          ],
-          streamedParts: text.split(" ").map((sourceText) => ({
-            sourceText,
-            mediaUrls: [],
-            delivery:
-              mode === "vetoed" && sourceText !== "alpha"
-                ? { status: "rejected" as const }
-                : mode === "partial" && sourceText === "gamma"
-                  ? undefined
-                  : sent,
-          })),
+      const stream = text
+        .split(" ")
+        .map((word) =>
+          block(
+            word,
+            mode === "vetoed" && word !== "alpha"
+              ? rejected
+              : mode === "partial" && word === "gamma"
+                ? undefined
+                : sent,
+            5,
+          ),
+        );
+      const calls = await retry(text, stream, [
+        {
+          ...upload,
+          text,
+          assistantMessageIndex: 5,
+          delivery: { ...pending, route: undefined, mediaRoutes: [route], captionRemainder },
         },
-      });
-      expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject(
+      ]);
+      expect(calls).toMatchObject(
         mode === "rewritten"
           ? [{ message: "edited" }]
           : mode === "partial"
@@ -253,312 +257,169 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       );
     },
   );
-
   it.each(["the rest", "updated ending"])(
     "resumes a streamed caption with %s",
-    async (remainder) => {
-      const text = "First 🦞 the rest";
-      await runFlow({
-        ...topic,
-        reply: {
-          ...visibleReply(text + "\nMEDIA:" + file),
-          finalParts: [{ text: "", mediaUrls: [file] }],
-          streamedParts: [
-            {
-              sourceText: text,
-              mediaUrls: [file],
-              delivery: {
-                status: "pending",
-                route: undefined,
-                mediaRoutes: [route],
-                captionRemainder: remainder,
-              },
-            },
-          ],
-        },
-      });
-      const sends = gatewayCalls.filter((c) => c.method === "send");
-      expect(sends).toMatchObject([{ params: { message: remainder, threadId: "554" } }]);
-      expect(sends[0]?.params).not.toHaveProperty("mediaUrls");
+    async (captionRemainder) => {
+      const sourceText = "First 🦞 the rest";
+      const delivery = { ...pending, route: undefined, mediaRoutes: [route], captionRemainder };
+      const calls = await retry(
+        sourceText + "\nMEDIA:" + file,
+        [{ ...streamedFile, sourceText, delivery }],
+        [upload],
+      );
+      expect(calls).toMatchObject([{ message: captionRemainder, threadId: "554" }]);
+      expect(calls[0]).not.toHaveProperty("mediaUrls");
     },
   );
-
   it.each(["final", "block", "rewritten", "removed", "added final", "added block"])(
     "retries a retained file (%s)",
     async (mode) => {
-      const rewritten = mode === "rewritten";
-      const removed = mode === "removed";
-      const final = mode.endsWith("final");
-      const added = mode.startsWith("added");
-      await runFlow({
-        ...topic,
-        reply: {
-          ...(rewritten || removed
-            ? visibleReply("Original")
-            : { status: "ok" as const, terminalReply: { disposition: "empty" as const } }),
-          streamedParts: final
-            ? []
-            : [
-                {
-                  sourceText: mode.endsWith("block") ? "" : "Original",
-                  approvedText: added || rewritten ? "Revised" : removed ? "" : undefined,
-                  mediaUrls: [file],
-                },
-              ],
-          finalParts:
-            final || rewritten ? [{ text: added ? "Revised" : "", mediaUrls: [file] }] : [],
-        },
-      });
-      const sends = gatewayCalls.filter((c) => c.method === "send").map((c) => c.params);
-      expect(sends).toMatchObject([
+      const rewritten = mode === "rewritten",
+        removed = mode === "removed",
+        final = mode.endsWith("final"),
+        added = mode.startsWith("added");
+      const sourceText = mode.endsWith("block") ? "" : "Original";
+      const approvedText = added || rewritten ? "Revised" : removed ? "" : undefined;
+      const calls = await retry(
+        rewritten || removed ? "Original" : "",
+        final ? [] : [{ ...streamedFile, sourceText, approvedText }],
+        final || rewritten ? [{ ...upload, text: added ? "Revised" : "" }] : [],
+      );
+      expect(calls).toMatchObject([
         ...(rewritten ? [{ message: "Revised", threadId: "554" }] : []),
         { message: added ? "Revised" : "", mediaUrls: [file], threadId: "554" },
       ]);
     },
   );
-
   it.each(["block veto", "final veto", "added caption", "rewritten caption", "unchanged caption"])(
     "keeps approved parts independent with %s",
     async (mode) => {
-      const veto = { status: "rejected" as const };
       const caption = mode.endsWith("caption");
-      await runFlow({
-        ...topic,
-        reply: {
-          ...visibleReply("Done"),
-          streamedParts: [
-            {
-              sourceText:
-                mode === "rewritten caption"
-                  ? "Original"
-                  : mode === "unchanged caption"
-                    ? "Log"
-                    : "",
-              mediaUrls: [file],
-              approvedText: caption && mode !== "unchanged caption" ? "Log" : undefined,
-              delivery: mode === "block veto" ? veto : undefined,
-            },
-          ],
-          finalParts: [
-            {
-              text: "Done",
-              mediaUrls: caption ? [] : [file],
-              delivery: mode === "final veto" ? veto : undefined,
-            },
-          ],
-        },
-      });
-      const sends = gatewayCalls.filter((c) => c.method === "send").map((c) => c.params);
-      expect(sends).toMatchObject(
+      const sourceText =
+        mode === "rewritten caption" ? "Original" : mode === "unchanged caption" ? "Log" : "";
+      const approvedText = caption && mode !== "unchanged caption" ? "Log" : undefined;
+      const calls = await retry(
+        "Done",
+        [
+          {
+            ...streamedFile,
+            sourceText,
+            approvedText,
+            delivery: mode === "block veto" ? rejected : undefined,
+          },
+        ],
+        [
+          {
+            text: "Done",
+            mediaUrls: caption ? [] : [file],
+            delivery: mode === "final veto" ? rejected : undefined,
+          },
+        ],
+      );
+      expect(calls).toMatchObject(
         caption
           ? [{ message: "Done" }, { message: "Log", mediaUrls: [file] }]
           : [{ message: mode === "final veto" ? "" : "Done", mediaUrls: [file] }],
       );
     },
   );
-
   it.each(["confirmed", "vetoed", "file"])("keeps later occurrences aligned (%s)", async (mode) => {
-    const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
-    const veto = { status: "rejected" as const };
-    const repeated = { text: "", mediaUrls: [file] };
-    await runFlow({
-      ...topic,
-      reply: {
-        ...(mode === "file"
-          ? { status: "ok" as const, terminalReply: { disposition: "empty" as const } }
-          : visibleReply("alpha beta")),
-        finalParts:
-          mode === "file"
-            ? [repeated, { ...repeated, delivery: sent }]
-            : [{ text: "alpha" }, { text: "beta" }],
-        streamedParts:
-          mode === "file"
-            ? [
-                { sourceText: "", mediaUrls: [file], delivery: veto },
-                { sourceText: "", mediaUrls: [file], delivery: sent },
-              ]
-            : [
-                {
-                  sourceText:
-                    mode === "confirmed" ? "beta" : { length: 4, digest: sha256Hex("beta") },
-                  mediaUrls: [],
-                  delivery: mode === "confirmed" ? sent : veto,
-                },
-              ],
-      },
-    });
-    expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject([
-      mode === "file" ? { mediaUrls: [file] } : { message: "alpha" },
-    ]);
+    const calls =
+      mode === "file"
+        ? await retry(
+            "",
+            [
+              { ...streamedFile, delivery: rejected },
+              { ...streamedFile, delivery: sent },
+            ],
+            [upload, { ...upload, delivery: sent }],
+          )
+        : await retry(
+            "alpha beta",
+            [
+              mode === "confirmed"
+                ? block("beta", sent)
+                : { ...block("", rejected), sourceText: { length: 4, digest: sha256Hex("beta") } },
+            ],
+            [{ text: "alpha" }, { text: "beta" }],
+          );
+    expect(calls).toMatchObject([mode === "file" ? { mediaUrls: [file] } : { message: "alpha" }]);
   });
-
   it.each(["split", "revised"])(
     "subtracts a confirmed stream prefix from %s finals",
     async (mode) => {
-      await runFlow({
-        ...topic,
-        reply: {
-          ...visibleReply("alpha beta"),
-          streamedParts: [{ sourceText: "alpha", mediaUrls: [], delivery: sent }],
-          finalParts:
-            mode === "split" ? [{ text: "alpha" }, { text: "beta" }] : [{ text: "alpha revised" }],
-        },
-      });
-      expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
-        { params: { message: mode === "split" ? "beta" : "revised" } },
-      ]);
+      const calls = await retry(
+        "alpha beta",
+        [block("alpha", sent)],
+        mode === "split" ? [{ text: "alpha" }, { text: "beta" }] : [{ text: "alpha revised" }],
+      );
+      expect(calls).toMatchObject([{ message: mode === "split" ? "beta" : "revised" }]);
     },
   );
-
   it("keeps a replaced attachment out of terminal recovery", async () => {
     const remaining = "https://example.org/other.png";
-    await runFlow({
-      ...topic,
-      reply: {
-        ...visibleReply("done\nMEDIA:" + file + "\nMEDIA:" + remaining),
-        streamedParts: [
-          {
-            sourceText: "done",
-            mediaUrls: ["https://example.org/new.png"],
-            sourceMediaUrls: [file],
-            delivery: sent,
-          },
-        ],
+    const calls = await retry("done\nMEDIA:" + file + "\nMEDIA:" + remaining, [
+      {
+        sourceText: "done",
+        mediaUrls: ["https://example.org/new.png"],
+        sourceMediaUrls: [file],
+        delivery: sent,
       },
-    });
-    expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
-      { params: { mediaUrls: [remaining] } },
     ]);
+    expect(calls).toMatchObject([{ mediaUrls: [remaining] }]);
   });
-
   it.each([
-    "longer word",
-    "independent",
-    "unattributed",
-    "same message",
-    "confirmed elsewhere",
-    "sent independent",
-    "sent same",
-  ])("attributes a streamed prefix (%s)", async (mode) => {
-    const sameMessage = mode === "same message" || mode === "sent same";
-    const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
-    const confirmed = mode === "confirmed elsewhere" || mode.startsWith("sent ");
-    const text =
-      mode === "confirmed elsewhere" || mode === "longer word"
-        ? "Building finished"
-        : "Build finished";
-    await runFlow({
-      ...topic,
-      reply: {
-        ...visibleReply(text),
-        streamedParts: [
-          {
-            assistantMessageIndex: 5,
-            sourceText: confirmed ? "Build" : { length: 5, digest: sha256Hex("Build") },
-            mediaUrls: [],
-            delivery: confirmed ? sent : { status: "rejected" },
-          },
-        ],
-        finalParts: [
-          {
-            text,
-            assistantMessageIndex: sameMessage ? 5 : mode === "unattributed" ? undefined : 6,
-          },
-        ],
-      },
-    });
-    expect(requireGatewayCall("send").params).toMatchObject({
-      message: sameMessage ? "finished" : text,
-    });
-  });
-
+    ["longer word", false, "Building finished", 6],
+    ["independent", false, "Build finished", 6],
+    ["unattributed", false, "Build finished", undefined],
+    ["same message", false, "Build finished", 5],
+    ["confirmed elsewhere", true, "Building finished", 6],
+    ["sent independent", true, "Build finished", 6],
+    ["sent same", true, "Build finished", 5],
+  ] as const)(
+    "attributes a streamed prefix (%s)",
+    async (_mode, confirmed, text, assistantMessageIndex) => {
+      const calls = await retry(
+        text,
+        [block("Build", confirmed ? sent : rejected, 5)],
+        [{ text, assistantMessageIndex }],
+      );
+      expect(calls).toMatchObject([{ message: assistantMessageIndex === 5 ? "finished" : text }]);
+    },
+  );
   it.each([true, false])(
     "respects a text-only fallback at the retry destination (%s)",
     async (same) => {
       const text = "Results";
-      await runFlow({
-        ...topic,
-        reply: {
-          ...visibleReply(text),
-          finalParts: [
-            {
-              text,
-              mediaUrls: [file],
-              delivery: { ...(same ? sent : elsewhere), mediaRoutes: [] },
-            },
-          ],
-        },
-      });
-      expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject(
-        same ? [] : [{ message: text, mediaUrls: [file] }],
+      const calls = await retry(
+        text,
+        [],
+        [{ ...upload, text, delivery: { ...(same ? sent : elsewhere), mediaRoutes: [] } }],
       );
+      expect(calls).toMatchObject(same ? [] : [{ message: text, mediaUrls: [file] }]);
     },
   );
-
   it("limits a stream veto to the matching occurrence", async () => {
-    const rejected = { status: "rejected" as const };
-    await runFlow({
-      ...topic,
-      reply: {
-        status: "ok",
-        terminalReply: { disposition: "empty" },
-        streamedParts: [
-          { sourceText: "", mediaUrls: [file], delivery: rejected },
-          { sourceText: "", mediaUrls: [file] },
-        ],
-      },
-    });
-    await runFlow({
-      ...topic,
-      reply: {
-        ...visibleReply("Finished"),
-        streamedParts: [{ sourceText: "Checking", mediaUrls: [], delivery: rejected }],
-        finalParts: [{ text: "Finished" }],
-      },
-    });
-    expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject([
+    expect(await retry("", [{ ...streamedFile, delivery: rejected }, streamedFile])).toMatchObject([
       { mediaUrls: [file] },
-      { message: "Finished" },
     ]);
+    expect(
+      await retry("Finished", [block("Checking", rejected)], [{ text: "Finished" }]),
+    ).toMatchObject([{ message: "Finished" }]);
   });
-
   it.each([true, false])(
     "keeps a removed caption out of a file retry (preview %s)",
     async (preview) => {
-      await runFlow({
-        ...topic,
-        reply: {
-          ...visibleReply("Removed caption"),
-          streamedParts: preview
-            ? [{ sourceText: "", mediaUrls: ["https://example.org/preview.png"], delivery: sent }]
-            : [],
-          finalParts: [{ text: "", mediaUrls: [file] }],
-        },
-      });
-      expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
-        { params: { message: "", mediaUrls: [file] } },
-      ]);
+      const calls = await retry(
+        "Removed caption",
+        preview
+          ? [{ sourceText: "", mediaUrls: ["https://example.org/preview.png"], delivery: sent }]
+          : [],
+        [upload],
+      );
+      expect(calls).toMatchObject([{ message: "", mediaUrls: [file] }]);
     },
   );
-
-  it("keeps an accepted or vetoed stream prefix out of an eligible final retry", async () => {
-    const text = "alpha beta";
-    for (const delivery of [sent, { status: "rejected" as const }]) {
-      await runFlow({
-        ...topic,
-        reply: {
-          ...visibleReply(text),
-          streamedParts: [{ sourceText: "alpha", mediaUrls: [], delivery }],
-          finalParts: [{ text }],
-        },
-      });
-    }
-    expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject([
-      { message: "beta" },
-      { message: "beta" },
-    ]);
-  });
-
   it.each([
     { start: 0, covered: [0, 1, 2], caption: false, expected: "" },
     { start: 4, covered: [0, 1, 2], caption: false, expected: "alpha beta gamma" },
@@ -568,24 +429,68 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     "sends only uncovered text and media across streamed message boundaries ($expected)",
     async ({ start, covered, caption, expected }) => {
       const text = "alpha beta gamma";
-      const streamedParts = text.split(" ").map((sourceText, i) => ({
-        sourceText,
+      const stream = text.split(" ").map((word, i) => ({
+        sourceText: word,
         mediaUrls: [],
+        delivery: covered.includes(i) ? sent : elsewhere,
         assistantMessageIndex: i * 2,
         assistantMessageStartIndex: i === 2 ? start : 0,
-        delivery: covered.includes(i) ? sent : elsewhere,
       }));
-      await runFlow({
-        ...topic,
-        reply: {
-          ...visibleReply(text + "\nMEDIA:" + file),
-          streamedParts,
-          finalParts: caption ? [{ text, mediaUrls: [file], delivery: elsewhere }] : [],
-        },
-      });
-      expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
-        { params: { message: expected, mediaUrls: [file], threadId: "554" } },
+      const calls = await retry(
+        text + "\nMEDIA:" + file,
+        stream,
+        caption ? [{ ...upload, text, delivery: elsewhere }] : [],
+      );
+      expect(calls).toMatchObject([{ message: expected, mediaUrls: [file], threadId: "554" }]);
+    },
+  );
+
+  it.each(["missing", "confirmed", "vetoed", "held"])(
+    "recovers independent text (%s)",
+    async (mode) => {
+      const text = "Verification passed";
+      const source = "Artifact A is ready";
+      const delivery =
+        mode === "missing"
+          ? undefined
+          : mode === "held"
+            ? pending
+            : mode === "confirmed"
+              ? sent
+              : rejected;
+      const calls = await retry(
+        text,
+        [block(source, delivery, 5)],
+        [{ text, assistantMessageIndex: 6, delivery: sent }],
+      );
+      expect(calls).toMatchObject(mode === "missing" ? [{ message: source, threadId: "554" }] : []);
+    },
+  );
+  it.each(["earlier", "crossing", "file"])(
+    "respects the owner of each final (%s)",
+    async (mode) => {
+      const first = block("A", sent, 5);
+      const second = block("B", sent, 6);
+      const stream =
+        mode === "file"
+          ? [{ ...first, mediaUrls: [file] }]
+          : mode === "crossing"
+            ? [block("AB", sent, 5)]
+            : [first, second];
+      const calls = await retry("AB", stream, [
+        { text: "A", assistantMessageIndex: 5 },
+        { text: "B", assistantMessageIndex: 6, ...(mode === "file" ? { mediaUrls: [file] } : {}) },
       ]);
+      if (mode === "earlier") {
+        expect(calls).toEqual([]);
+      } else {
+        expect(calls).toContainEqual(
+          expect.objectContaining({
+            message: "B",
+            ...(mode === "file" ? { mediaUrls: [file] } : {}),
+          }),
+        );
+      }
     },
   );
 

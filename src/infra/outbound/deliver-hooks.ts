@@ -1,5 +1,9 @@
 import { getGroupThreadDispatchContext } from "../../auto-reply/group-thread-context.js";
-import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import {
   markReplyDispatchBeforeDeliverDeadlineOwned,
@@ -23,6 +27,7 @@ import {
   summarizeOutboundPayloadForTransport,
   type NormalizedOutboundPayload,
 } from "./payloads.js";
+import { resolveOutboundMediaUrls } from "./reply-payload-parts.js";
 
 export type ReplyPayloadSuppressedObserver = (
   payload: ReplyPayload,
@@ -49,6 +54,7 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
     const deliveryContext = group?.ctx ?? finalized;
     const deliveryHookContext = group ? deriveInboundMessageHookContext(group.ctx) : hookCtx;
     const runId = group ? group.runState.runId : runState.runId;
+    const originalText = payload.text;
     const hookedPayload = await runReplyPayloadSendingHook({
       payload,
       kind: info.kind,
@@ -61,6 +67,16 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
     if (!hookedPayload) {
       await onSuppressed?.(payload, info, "cancelled_by_reply_payload_sending_hook");
       return null;
+    }
+    if (onSuppressed && info.kind === "block") {
+      if (originalText !== hookedPayload.text) {
+        setReplyPayloadMetadata(hookedPayload, { blockTextBeforeHook: originalText ?? "" });
+      }
+      if (getReplyPayloadMetadata(hookedPayload)?.replyMediaSelectionChanged) {
+        setReplyPayloadMetadata(hookedPayload, {
+          blockMediaBeforeHook: resolveOutboundMediaUrls(payload),
+        });
+      }
     }
     if (!hasOutboundReplyContent(hookedPayload)) {
       await onSuppressed?.(hookedPayload, info, "empty_after_reply_payload_sending_hook");

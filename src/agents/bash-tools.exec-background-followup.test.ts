@@ -951,11 +951,13 @@ test.for([
   "other destination",
   "plugin veto",
   "empty rewrite",
+  "text rewrite",
   "media only",
 ] as const)("retains a follow-up through a command exit (%s)", async (mode, { signal }) => {
   const key = "agent:main:retained-command";
   const runId = "command-followup";
   const emptied = mode === "empty rewrite";
+  const rewrite = emptied || mode === "text rewrite";
   const otherChat = mode === "other destination";
   await seedOrigin(key);
   const owner = SessionFollowupCompletion.bind({
@@ -966,7 +968,7 @@ test.for([
     custody: { signal, assertCurrent: () => signal.throwIfAborted(), release() {} },
   });
   onTestFinished(() => owner.close());
-  if (mode === "plugin veto" || emptied) {
+  if (mode === "plugin veto" || rewrite) {
     onTestFinished(() => resetGlobalHookRunner());
   }
   const release = path.join(state.workspaceDir, "release-retained-command-" + mode);
@@ -978,7 +980,7 @@ test.for([
     })?.();
   owner.markAccepted(runId);
   const answer = "Command finished";
-  if (mode === "media only" || emptied) {
+  if (mode === "media only" || rewrite) {
     setRuntimeConfigSnapshot({
       ...config,
       agents: {
@@ -1002,18 +1004,22 @@ test.for([
   model.mockImplementationOnce(async (params) => {
     await admitModelTurn(params);
     expect(params.prompt).toContain("WAITER_DONE");
-    if (mode === "plugin veto" || emptied) {
+    if (mode === "plugin veto" || rewrite) {
       const registry = createEmptyPluginRegistry();
       addTestHook({
         registry,
         pluginId: "control",
         hookName: "reply_payload_sending",
         handler: ({ kind }: { kind: string }) =>
-          emptied ? (kind === "block" ? { payload: { text: "" } } : undefined) : { cancel: true },
+          rewrite
+            ? kind === "block"
+              ? { payload: { text: emptied ? "" : "Revised" } }
+              : undefined
+            : { cancel: true },
       });
       initializeGlobalHookRunner(registry);
     }
-    if (emptied) {
+    if (rewrite) {
       await params.onBlockReply?.({ text: "Command" });
       await params.onBlockReplyFlush?.({ reason: "message_end" });
     } else if (mode === "media only") {
@@ -1057,6 +1063,10 @@ test.for([
   if (mode === "plugin veto") {
     expect(routedReplies.routePreparedReply).not.toHaveBeenCalled();
     expect(reply?.finalParts).toMatchObject([{ delivery: { status: "rejected" } }]);
+  } else if (mode === "text rewrite") {
+    expect(reply?.streamedParts).toMatchObject([
+      { sourceText: "Command", approvedText: "Revised" },
+    ]);
   } else if (emptied) {
     const block = reply?.streamedParts?.[0];
     expect(block?.delivery?.status).toBe("rejected");
