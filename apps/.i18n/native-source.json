@@ -6721,6 +6721,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.5936a4a11d4f206a","source":"Expanded"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.215b1994977e90e1","source":"It returns to the composer. Later messages leave this chat."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.400ecf8ff04dbe70","source":"Preparing audio…"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.573011054ba1de40","source":"Reasoning"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.ff2a29a2803bd00a","source":"Rewind"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.eacbf13ebaf338a2","source":"Sending"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.9cd7d0e9b2f577d2","source":"Speaking…"},
