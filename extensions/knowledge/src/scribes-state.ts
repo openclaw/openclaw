@@ -200,7 +200,7 @@ function parseScribeResult(
       ) {
         return { result, index, since: turn.startedAtMs, until: turn.endedAtMs };
       }
-      return { result, index };
+      return { result, index, until };
     }
     if (result && (run || !source)) {
       const prompt = messages[lastSent(messages.slice(0, index))];
@@ -613,7 +613,7 @@ export async function loadScribes(
       const result = job ? (latest?.report ?? fallback?.result) : answer.result;
       const bounds = loaded?.bounds ?? fallback;
       if (settledAt !== undefined) {
-        const sentAt = messageTime(messages[sentIndex]);
+        const sentAt = messageTime(answer.prompt);
         const manualAt =
           sentAt !== undefined && sentAt > settledAt
             ? (messageTime(answer.reply) ?? sentAt)
@@ -625,9 +625,7 @@ export async function loadScribes(
           manualAt === undefined
             ? Boolean(skipped || latest || fallback?.result)
             : manualAt <= outcomeAt;
-        if (!current || superseded) {
-          current = result;
-        }
+        current = superseded ? result : answer.result;
       }
       const snapshot: ScribeSnapshot = {
         scribe,

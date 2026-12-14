@@ -777,6 +777,9 @@ it("counts only the scheduled turn in a shared chat even with a complete summary
     { ...statusLine("needs attention", "Check settings"), timestamp: reviewAt + 90 },
   );
   expect(statusText(await render())).toContain("Needs attention");
+  messages[0] = { ...scheduledReply(), openclawAutomation: { kind: "cron", jobId: reviewJob.id } };
+  messages.push({ ...userText("Any news?"), timestamp: nextReview });
+  expect(statusText(await render())).toContain("Needs attention · Couldn’t check what was saved");
 });
 
 it("ignores manual and unrelated automation replies in a former conversation", async () => {
