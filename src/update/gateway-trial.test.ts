@@ -418,7 +418,7 @@ it.each([
       stdout: JSON.stringify(
         createPostCorePluginUpdateResult({
           status: "ok",
-          changed: !!reloadId || outcome === "changed again",
+          changed: reloadId !== undefined || outcome === "changed again",
           reloadTargets: reloadId ? [{ pluginId: reloadId, installHash: "1".repeat(64) }] : [],
         }),
       ),
