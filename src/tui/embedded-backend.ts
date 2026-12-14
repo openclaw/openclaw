@@ -215,6 +215,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   async stop() {
     this.scheduler.beginClose();
+    this.costWork.beginClose();
     clearEmbeddedPluginApprovalBroker(this.pluginApprovalBroker);
     clearEmbeddedQuestionBroker(this.questionBroker);
     const maintenancePromises: Promise<void>[] = [];
@@ -793,6 +794,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
     const { cfg, agentId, canonicalKey, storePath, entry } =
       await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: getRuntimeConfig(),
+        signal: this.costWork.signal,
         key: opts.sessionKey,
         ...(opts.agentId ? { agentId: opts.agentId } : {}),
       });
