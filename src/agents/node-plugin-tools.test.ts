@@ -2,6 +2,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/index.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { NodeMcpElicitationRegistry } from "../gateway/node-mcp-elicitation.js";
@@ -556,6 +557,41 @@ describe("materializeNodeTools", () => {
     const guestResult = await runCodeMode(codeModeTools, "return await MCP.docs.fail({})");
 
     expect(guestResult.value).toEqual({ content: [], isError: true });
+  });
+
+  it("returns a node invoke policy denial to the Code Mode guest as an MCP error result", async () => {
+    const reason = "The MCP tool invocation was not approved.";
+    connectTool(docsTool("write", "Write node-local docs", { type: "object", properties: {} }));
+    vi.mocked(callGatewayTool).mockRejectedValueOnce(
+      new GatewayClientRequestError({
+        code: "INVALID_REQUEST",
+        message: reason,
+        details: { code: "APPROVAL_DENIED", nodeCommandDispatched: false, policyDenied: true },
+      }),
+    );
+
+    const { codeModeTools } = createCodeModeHarness(materializeNodeTools({}));
+    const guestResult = await runCodeMode(codeModeTools, "return await MCP.docs.write({})");
+
+    expect(guestResult.value).toEqual({ content: [{ type: "text", text: reason }], isError: true });
+  });
+
+  it.each([
+    { name: "after dispatch", details: { nodeCommandDispatched: true, policyDenied: true } },
+    { name: "before dispatch without a policy denial", details: { nodeCommandDispatched: false } },
+  ])("rejects the Code Mode guest call when a node invoke fails $name", async ({ details }) => {
+    connectTool(docsTool("write", "Write node-local docs", { type: "object", properties: {} }));
+    vi.mocked(callGatewayTool).mockRejectedValueOnce(
+      new GatewayClientRequestError({ code: "UNAVAILABLE", message: "node disconnected", details }),
+    );
+
+    const { codeModeTools } = createCodeModeHarness(materializeNodeTools({}));
+    const guestResult = await runCodeMode(
+      codeModeTools,
+      'try { await MCP.docs.write({}); return "resolved"; } catch (error) { return String(error); }',
+    );
+
+    expect(guestResult.value).toContain("node disconnected");
   });
 
   it("disambiguates gateway-node and node-node MCP server collisions", async () => {
