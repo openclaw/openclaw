@@ -1,4 +1,3 @@
-/** Tests attempt-local settings. */
 import { describe, expect, it } from "vitest";
 import { SettingsManager } from "./settings-manager.js";
 

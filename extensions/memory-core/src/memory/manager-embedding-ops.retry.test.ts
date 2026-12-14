@@ -241,16 +241,11 @@ describe("memory embedding query retry cancellation", () => {
 
   it("reaches caller fallback within the memory_search deadline after a hinted 429", async () => {
     vi.useFakeTimers();
-    const waits: number[] = [];
     const embedQuery = vi
       .fn<MemoryEmbeddingProvider["embed"]>()
       .mockRejectedValue(rateLimitError());
-    const manager = Object.assign(createEmbeddingQueryRetryHarness(embedQuery), {
-      waitForEmbeddingRetry: async (delayMs: number, _action: string, signal?: AbortSignal) => {
-        waits.push(delayMs);
-        await sleepWithAbort(delayMs, signal);
-      },
-    }) as EmbeddingQueryRetryHarness;
+    const manager = createEmbeddingQueryRetryHarness(embedQuery);
+    const retry = vi.spyOn(manager, "waitForEmbeddingRetry");
     const fallback = vi.fn(async () => [0, 1, 0, 0]);
 
     const pending = manager.embedQueryWithRetry("search terms").catch(fallback);
@@ -259,6 +254,7 @@ describe("memory embedding query retry cancellation", () => {
     await expect(pending).resolves.toEqual([0, 1, 0, 0]);
     expect(embedQuery).toHaveBeenCalledTimes(3);
     expect(fallback).toHaveBeenCalledOnce();
+    const waits = retry.mock.calls.map(([delay]) => delay);
     expect(waits.every((delayMs) => delayMs <= 8_000)).toBe(true);
     expect(waits.reduce((total, delayMs) => total + delayMs, 0)).toBeLessThan(15_000);
   });
@@ -330,49 +326,39 @@ describe.each(["text", "structured"])("memory embedding batch retry boundary (%s
     }
   });
 
-  it("splits a provider row-cap error without retrying oversized requests", async () => {
+  async function splitOversizedBatch(tooLarge: (texts: string[]) => boolean, message: string) {
     const items = Array.from({ length: 33 }, (_, index) => `item-${index}`);
     const embedBatch = vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async (inputs) => {
       const texts = inputs.map((input) => (typeof input === "string" ? input : input.text));
-      if (texts.length > 10) {
-        throw new Error(
-          'openai-compatible embeddings failed: HTTP 400: {"error":{"message":"<400> InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents","type":"InvalidParameter","code":"InvalidParameter"}}',
-        );
+      if (tooLarge(texts)) {
+        throw new Error(message);
       }
       return texts.map((text) => [Number.parseInt(text.slice(5), 10)]);
     });
     const manager = createEmbeddingBatchRetryHarness(embedBatch);
-
     await expect(manager.embedBatchWithRetry(batchInputs(items))).resolves.toEqual(
       items.map((_, index) => [index]),
     );
-    expect(embedBatch.mock.calls.map(([texts]) => texts.length)).toEqual([33, 10, 10, 10, 3]);
     expect(manager.waitForEmbeddingRetry).not.toHaveBeenCalled();
     expect(manager.markEmbeddingProviderFailure).not.toHaveBeenCalled();
+    return embedBatch.mock.calls.map(([inputs]) => inputs.length);
+  }
+
+  it("splits a provider row-cap error without retrying oversized requests", async () => {
+    const sizes = await splitOversizedBatch(
+      (texts) => texts.length > 10,
+      'openai-compatible embeddings failed: HTTP 400: {"error":{"message":"<400> InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents","type":"InvalidParameter","code":"InvalidParameter"}}',
+    );
+    expect(sizes).toEqual([33, 10, 10, 10, 3]);
   });
 
-  // Mistral rejects the whole batch by aggregate tokens, not by item count.
   it("splits an aggregate-token rejection recursively until every batch fits", async () => {
-    const items = Array.from({ length: 33 }, (_, index) => `item-${index}`);
-    const embedBatch = vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async (inputs) => {
-      const texts = inputs.map((input) => (typeof input === "string" ? input : input.text));
-      if (texts.join("").length > 60) {
-        throw new Error(
-          'openai-compatible embeddings failed: HTTP 400: {"object":"error","message":"Too many tokens overall, split into more batches.","type":"invalid_request_prompt","code":"3210"}',
-        );
-      }
-      return texts.map((text) => [Number.parseInt(text.slice(5), 10)]);
-    });
-    const manager = createEmbeddingBatchRetryHarness(embedBatch);
-
-    await expect(manager.embedBatchWithRetry(batchInputs(items))).resolves.toEqual(
-      items.map((_, index) => [index]),
+    const sizes = await splitOversizedBatch(
+      (texts) => texts.join("").length > 60,
+      'openai-compatible embeddings failed: HTTP 400: {"object":"error","message":"Too many tokens overall, split into more batches.","type":"invalid_request_prompt","code":"3210"}',
     );
-    const sizes = embedBatch.mock.calls.map(([texts]) => texts.length);
     expect(sizes[0]).toBe(33);
     expect(sizes.slice(1).every((size) => size < 33)).toBe(true);
-    expect(manager.waitForEmbeddingRetry).not.toHaveBeenCalled();
-    expect(manager.markEmbeddingProviderFailure).not.toHaveBeenCalled();
   });
 
   it.each([

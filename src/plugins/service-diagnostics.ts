@@ -11,6 +11,7 @@ import {
   getOutboundHttpBodyMetrics,
   observeOutboundHttpBodies,
 } from "../infra/net/outbound-http-body-metrics.js";
+import { readTurnObjectCensus } from "../infra/turn-object-census.js";
 import { onWorkerRequestMetrics } from "../infra/worker-request-diagnostics.js";
 import {
   recordDiagnosticExporterHealth,
@@ -44,6 +45,10 @@ export function createPluginServiceDiagnostics(
   const isOtelExporter = entry.id === "diagnostics-otel";
   return {
     ...(!isOtelExporter && {
+      readTurnObjectCensus: () => {
+        lease.assertActive("turn object census");
+        return readTurnObjectCensus();
+      },
       collectOutboundHttpBodyMetrics: () => {
         lease.assertActive("outbound HTTP body metrics");
         const stop = lease.retain(observeOutboundHttpBodies());

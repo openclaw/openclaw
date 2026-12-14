@@ -1,10 +1,18 @@
 import type { SessionProjectionScope } from "@openclaw/gateway-client/browser";
+import { findUniqueSnapshotTerminalMatch } from "../../../../packages/gateway-client/src/session-projection-final-identity.js";
+import {
+  readSessionMessageIdentity,
+  sameTranscriptIdentity,
+} from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
 import { t } from "../../i18n/index.ts";
 import {
   nativeHistoryMessageSourceId,
   nativeHistoryMessageSourceIdentity,
 } from "../../lib/chat/history-message-identity.ts";
-import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
+import {
+  isVisibleChatHistoryMessage,
+  visibleChatHistoryMessages,
+} from "../../lib/chat/message-visibility.ts";
 import {
   prepareChatHistoryPages,
   oldestPositionedHistoryMessage,
@@ -22,7 +30,7 @@ import {
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
 import { MAX_RESIDENT_SEGMENTS, prepareChatHistoryPacket } from "./chat-history-window.ts";
-import type { ChatState } from "./chat-state-contract.ts";
+import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   getChatSessionProjection,
   ownsChatSessionProjectionScope,
@@ -162,7 +170,6 @@ function heldHistoryGapCursor(options: {
     : 0;
   const gap =
     omittedPrefix === undefined ? undefined : next.totalMessages - next.nextOffset - omittedPrefix;
-  // Raw counts bound one authoritative read, never certify the held ancestry.
   return gap !== undefined && gap >= 0 && gap <= CHAT_HISTORY_REQUEST_LIMIT * MAX_RESIDENT_SEGMENTS
     ? next.olderCursor
     : null;
@@ -278,4 +285,81 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
     cursor = next.pagination.hasMore ? (next.pagination.olderCursor ?? null) : null;
   }
   return result === tail ? { result } : { result, pagination: prepared.pagination };
+}
+
+export function resetHistoryVisibility(
+  state: ChatHistoryHost,
+  beforeCursorRead: ReturnType<typeof getChatSessionProjection>,
+  response: Pick<ChatHistoryResult, "inFlightRun" | "sessionInfo">,
+  authoritativeMessages: unknown[],
+) {
+  const previousLive = beforeCursorRead.entries.filter((entry) => entry.live && !entry.pending);
+  if (previousLive.length === 0) {
+    return isVisibleChatHistoryMessage;
+  }
+  const activeRunId =
+    response.inFlightRun?.runId ??
+    (response.sessionInfo?.hasActiveRun === true ? state.chatRunId : undefined);
+  const current = getChatSessionProjection(state);
+  const completedMessages = new Set<unknown>();
+  for (const [runId, previous] of Object.entries(beforeCursorRead.runs)) {
+    const finished = current.runs[runId];
+    if (previous.status !== "streaming" || finished?.status !== "completed") {
+      continue;
+    }
+    const primary = finished.primary;
+    const recordedIdentity =
+      primary === undefined
+        ? readSessionMessageIdentity(finished.message, { runId })
+        : primary.identity;
+    const identity =
+      recordedIdentity?.runId === null ? { ...recordedIdentity, runId } : recordedIdentity;
+    if (identity?.role !== "assistant" || identity.isImported || identity.runId !== runId) {
+      continue;
+    }
+    const candidates = current.entries.filter(
+      (entry) =>
+        entry.live &&
+        !entry.pending &&
+        entry.identity?.role === "assistant" &&
+        entry.identity.runId === runId &&
+        !entry.identity.isImported,
+    );
+    const exact = candidates.filter((entry) => sameTranscriptIdentity(identity, entry.identity));
+    const terminal =
+      exact.length === 1
+        ? exact[0]
+        : exact.length === 0
+          ? findUniqueSnapshotTerminalMatch(
+              { live: true, identity, message: finished.message },
+              candidates,
+              finished,
+              current.entries,
+              primary,
+            )?.entry
+          : undefined;
+    if (terminal) {
+      completedMessages.add(terminal.message);
+    }
+  }
+  const stale = new Set<unknown>();
+  for (const entry of current.entries) {
+    if (
+      entry.live &&
+      !entry.pending &&
+      entry.identity?.role === "assistant" &&
+      !completedMessages.has(entry.message) &&
+      !(activeRunId && entry.identity.runId === activeRunId) &&
+      previousLive.some(
+        (previous) =>
+          previous === entry || sameTranscriptIdentity(previous.identity, entry.identity),
+      )
+    ) {
+      stale.add(entry.message);
+    }
+  }
+  for (const message of authoritativeMessages) {
+    stale.delete(message);
+  }
+  return (message: unknown) => !stale.has(message) && isVisibleChatHistoryMessage(message);
 }

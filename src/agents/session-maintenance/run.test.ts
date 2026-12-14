@@ -85,7 +85,7 @@ it.each([false, true])(
           );
           schedule(waitForOwner ? ownerSettles : undefined);
           const checkpoint = waitForSessionMaintenance(scope.sessionKey).then(() => record("read"));
-          await drainContinuations(); // Drain no-I/O admission/checkpoint continuations.
+          await drainContinuations();
           expect(events).toEqual(["read"]);
           await checkpoint;
         });

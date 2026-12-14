@@ -2,7 +2,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { mcpRuntimeCopy } from "./en-mcp.ts";
 import { en } from "./en.ts";
 
-// Preserve canonical translation-memory order across the boot and lazy catalogs.
 const enMcp = {
   mcpServers: {
     signIn: "Sign in",

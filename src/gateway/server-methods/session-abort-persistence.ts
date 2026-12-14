@@ -9,7 +9,6 @@ import type { ChatRef } from "../../sessions/chat-ref.js";
 import { recordYieldedAgentJobStop } from "../agent-turn/agent-job.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 
-/** Capture the session writer and lifecycle generation before cancellation can yield. */
 export function createSessionAbortPersistence(params: {
   sessionKey: string;
   agentId?: string;
@@ -39,7 +38,6 @@ export function createSessionAbortPersistence(params: {
       },
     };
     if (yielded) {
-      // Retiring the wake stops its job, even if compaction replaced the transcript.
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
       recordYieldedAgentJobStop(yielded.chat, event);
       let lease: TranscriptLease | undefined;
@@ -52,7 +50,6 @@ export function createSessionAbortPersistence(params: {
         lease.assertCurrent();
         yielded.publish();
       } catch (error) {
-        // Do not wake a reset or recreated chat about the old job.
         if (!isSessionDeliveryGenerationRevokedError(error)) {
           throw error;
         }
@@ -60,7 +57,6 @@ export function createSessionAbortPersistence(params: {
         lease?.release();
       }
     }
-    // Only the original physical writer may change the row.
     await persistGatewaySessionLifecycleEvent({
       sessionKey: yielded?.chat.sessionKey ?? params.sessionKey,
       agentId: yielded?.chat.agentId ?? params.agentId,

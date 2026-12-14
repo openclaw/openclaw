@@ -16,8 +16,6 @@ export const NESTED_TOOL_ACTIVITY_CUSTOM_TYPE = "openclaw.nested-tool.v1";
 
 const omittedResultText = "[Nested tool output omitted: exceeds display limit]";
 
-// Provider tool-call ids can carry encoded thought signatures (thousands of chars); keep them
-// whole for correlation, under the same string bound the trajectory recorder applies.
 const correlationId = z.string().min(1).max(TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS);
 const activityDetails = z
   .object({
@@ -58,13 +56,11 @@ const activitySchema = z.object({
 let compiledActivitySchema: typeof activitySchema | undefined;
 
 function getActivitySchema() {
-  // Ordinary transcript rows never pay the one-time compilation cost.
   return (compiledActivitySchema ??= z.compile(activitySchema));
 }
 
 export type NestedToolActivity = z.infer<typeof activitySchema>;
 
-/** Validate correlation slots separately from the payloads that always require redaction. */
 export function readNestedToolActivity(value: unknown): NestedToolActivity | undefined {
   if (asOptionalRecord(value)?.customType !== NESTED_TOOL_ACTIVITY_CUSTOM_TYPE) {
     return undefined;
@@ -73,16 +69,11 @@ export function readNestedToolActivity(value: unknown): NestedToolActivity | und
   return parsed.success ? parsed.data : undefined;
 }
 
-/**
- * Reads the run's own activity even after a hidden turn (for example child coordination)
- * cleared its display flag. Display readers keep using readNestedToolActivity.
- */
 export function readOwnNestedToolActivity(value: unknown): NestedToolActivity | undefined {
   const record = asOptionalRecord(value);
   return readNestedToolActivity(record?.display === false ? { ...record, display: true } : value);
 }
 
-/** Keep each terminal activity bounded independently of provider context. */
 export function createNestedToolActivity(
   details: Omit<NestedToolActivity["details"], "result"> & { result: unknown },
 ): NestedToolActivity {
@@ -125,7 +116,6 @@ export function createNestedToolActivity(
   });
 }
 
-/** Display omission retains no evidence that the invocation finished. */
 export function isNestedToolActivityResultOmitted({ details }: NestedToolActivity): boolean {
   const { result } = details;
   const content = asOptionalRecord(result.content[0]);
@@ -137,7 +127,6 @@ export function isNestedToolActivityResultOmitted({ details }: NestedToolActivit
   );
 }
 
-/** Tool-card content for public history. */
 export function nestedToolActivityContent({ details }: NestedToolActivity) {
   const { input, result, ...call } = details;
   return [
@@ -154,7 +143,6 @@ export function nestedToolActivityContent({ details }: NestedToolActivity) {
   ] as const;
 }
 
-/** Hooks retain call/result evidence; model snapshots and context engines stay unchanged. */
 export function projectNestedToolActivityForHooks(
   messages: readonly unknown[],
   activities: readonly NestedToolActivity[],
@@ -163,7 +151,6 @@ export function projectNestedToolActivityForHooks(
     ...messages,
     ...activities.map((activity) => ({
       ...activity,
-      // Role/content observers need distinct invocations, not fabricated model turns.
       content: JSON.stringify({
         scopeId: activity.details.scopeId,
         toolCallId: activity.details.toolCallId,

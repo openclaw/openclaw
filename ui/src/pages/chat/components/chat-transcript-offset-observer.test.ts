@@ -93,18 +93,10 @@ it("keeps a shorter end request smooth while the native viewport is still travel
   element.scrollTop = 921;
   const nativeScroll = vi.fn();
   element.scrollTo = nativeScroll;
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    estimateSize: () => 120,
-    getScrollElement: () => element,
-    scrollToFn: vi.fn(),
-    observeElementRect: vi.fn(),
-    observeElementOffset: vi.fn(),
-  });
+  const virtualizer = createOffsetVirtualizer(element, { estimateSize: () => 120 }, false);
   virtualizer.scrollElement = element;
   const state = new TranscriptOffsetState();
   state.scrollCommand = { target: "end", behavior: "smooth", offset: 960 };
-  // Virtual-core requests an automatic final approach within one viewport.
   scrollTranscriptOffset(
     state,
     { layout: new TranscriptLayoutOwner(vi.fn()), contentElement: null },
@@ -451,7 +443,6 @@ it.each([
   element.dispatchEvent(new Event("scroll"));
   onOffset.mockClear();
   state.scrollCommand = { target: "end", behavior: "smooth", offset: 20 };
-  // Native smooth settling can move backward without new reader input.
   element.scrollTop = 10;
   element.dispatchEvent(new Event("scroll"));
   expect(cancelScroll).not.toHaveBeenCalled();
@@ -461,7 +452,6 @@ it.each([
   expect(isTranscriptProgrammaticScroll(state, element)).toBe(false);
   element.dispatchEvent(new Event("scroll"));
   expect(onOffset).toHaveBeenCalledExactlyOnceWith(0);
-  // Actual input retires the command before its native movement reaches the observer.
   virtualizer.scrollOffset = 19;
   element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1, bubbles: true, cancelable: true }));
   expect(state.nativeInputActive).toBe(true);
@@ -492,9 +482,6 @@ it.each([
   expect(state.nativeInputActive).toBe(false);
 });
 
-// WebKit starts a keyboard scroll a frame after keydown. The previous movement's idle can
-// land in between; ending the key's gesture there lets row corrections write through the
-// smooth scroll and stop it short of the top, so older history never loads.
 it("keeps a scroll key's native input until its own scroll goes idle", () => {
   vi.useFakeTimers();
   onTestFinished(() => {
@@ -505,14 +492,7 @@ it("keeps a scroll key's native input until its own scroll goes idle", () => {
     clientHeight: { value: 200 },
     scrollHeight: { value: 1000 },
   });
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    getScrollElement: () => element,
-    estimateSize: () => 40,
-    scrollToFn: vi.fn(),
-    observeElementRect: vi.fn(),
-    observeElementOffset: vi.fn(),
-  });
+  const virtualizer = createOffsetVirtualizer(element, { estimateSize: () => 40 }, false);
   virtualizer.scrollElement = element;
   virtualizer.targetWindow = window;
   const state = new TranscriptOffsetState();
@@ -523,7 +503,6 @@ it("keeps a scroll key's native input until its own scroll goes idle", () => {
       vi.fn(),
     ),
   );
-  // The initial end placement scrolls; its idle is still pending when the reader presses Home.
   element.scrollTop = 800;
   element.dispatchEvent(new Event("scroll"));
   element.dispatchEvent(
@@ -531,7 +510,6 @@ it("keeps a scroll key's native input until its own scroll goes idle", () => {
   );
   vi.advanceTimersByTime(1_000);
   expect(state.nativeInputActive).toBe(true);
-  // The key's own scroll, once idle, ends the gesture.
   element.scrollTop = 0;
   element.dispatchEvent(new Event("scroll"));
   vi.advanceTimersByTime(1_000);
@@ -557,7 +535,9 @@ it.each([
     chatScrollElement: () => element,
     chatLastScrollTop: 400,
     chatHasAutoScrolled: true,
-    chatUserNearBottom: false,
+    chatFollowLocked: false,
+    chatReadingHistory: false,
+    chatNewMessagesBelow: false,
     chatHistoryPagination: { hasMore: false },
     chatIsProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
   });
@@ -591,7 +571,6 @@ it.each([
   update();
   element.dispatchEvent(new Event("scroll"));
 
-  // ResizeObserver can synchronize physical movement before the native scroll event.
   scrollHeight += testCase.growthBeforeArrival;
   element.scrollTop = testCase.offset;
   state.syncNativeOffset?.();
@@ -616,7 +595,6 @@ it.each([
   expect(element.scrollTop).toBe(300);
   expect(state.readNativeOffset?.()).toBe(300);
 
-  // Separate observer deliveries must retain compensation until the sizer commits.
   await Promise.resolve();
   if (command) {
     virtualizer.scrollToOffset(300, { behavior: "instant" });

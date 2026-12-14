@@ -28,7 +28,7 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
-  getAcceptedChatHistorySession,
+  ownsChatInputHistory,
   ownsHistoryRequest,
   acceptsHistoryResult,
   resetChatHistoryProjection,
@@ -78,6 +78,15 @@ import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identi
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
+const rejectedCursors = new WeakMap<
+  NonNullable<ChatState["chatHistoryCursor"]>,
+  {
+    client: NonNullable<ChatState["client"]>;
+    connectionEpoch: number;
+    projection: ReturnType<typeof getChatSessionProjection>;
+  }
+>();
+
 export async function hydrateChatHistory(
   state: ChatHistoryHost,
   client: NonNullable<ChatState["client"]>,
@@ -87,7 +96,10 @@ export async function hydrateChatHistory(
   requestAgentId: string | undefined,
   method: "chat.history" | "chat.startup",
   inputRunIds: string[],
-  requestKeyPrefix: string,
+  historyKey: (
+    cursor: string | undefined,
+    history: ReturnType<typeof readChatHistoryState>,
+  ) => string,
   sourceReceipt?: { emptySource?: ChatHistoryStartCapability },
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
@@ -104,9 +116,8 @@ export async function hydrateChatHistory(
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
   const previousRunId = state.chatRunId;
-  // A new pane can already own the dock’s composer before its first history arrives.
   if (
-    (requests.acceptedHistory && !getAcceptedChatHistorySession(state)) ||
+    (requests.acceptedHistory && !ownsChatInputHistory(state)) ||
     requests.windowReset?.isCurrent()
   ) {
     state.resetChatInputHistoryNavigation?.();
@@ -132,14 +143,12 @@ export async function hydrateChatHistory(
     );
   };
   const request = (cursor?: string, compactOpening = false) => {
-    // Keep the exact request check: changed input-run receipts need a fresh read.
     const requestedCursor = matchesOpeningReceipt(compactOpening) ? undefined : cursor;
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
     const historyState = readChatHistoryState(state, requestedCursor);
-    const key = `${requestKeyPrefix}${requestedCursor === undefined ? "page" : `cursor:${requestedCursor}`}${JSON.stringify(historyState?.stateRevision ?? null)}`;
+    const key = historyKey(requestedCursor, historyState);
     const load = requests.historyLoad;
-    // Keep pane-level coalescing aligned with the cursor actually sent.
     if (load.phase === "in-flight") {
       load.key = key;
     }
@@ -171,8 +180,6 @@ export async function hydrateChatHistory(
   try {
     let admission = requests.subscriptionReady;
     while (admission) {
-      // Subscription admission owns live/approval custody. Release this read's
-      // wait without aborting that independent subscription's acknowledgement.
       const pendingAdmission = admission;
       const ready = await waitForReadDependency(() => pendingAdmission);
       if (!isCurrent()) {
@@ -202,13 +209,12 @@ export async function hydrateChatHistory(
       }
       admission = requests.subscriptionReady;
     }
-    // Use a restored cursor when ready, but never hold live history on browser storage.
     if (!isCurrent()) {
       return undefined;
     }
-    // The snapshot covers activity emitted before the foreground observer was
-    // admitted; subsequent activity arrives through its acknowledged full stream.
     const cursor = readChatHistoryCursor(state);
+    const receipt = state.chatHistoryCursor;
+    let beforeCursorRead = cursor === undefined ? undefined : getChatSessionProjection(state);
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
@@ -257,8 +263,14 @@ export async function hydrateChatHistory(
     if (cursorReset) {
       compactPageRequested = false;
       delete requests.compactOpeningSessionKey;
-      // Retain the rejected cursor until publication so a superseding read
-      // repeats the reset and fills any held prefix before adopting its tail.
+      if (receipt && beforeCursorRead) {
+        const prior = rejectedCursors.get(receipt);
+        if (prior?.client === client && prior.connectionEpoch === connectionEpoch) {
+          beforeCursorRead = prior.projection;
+        } else {
+          rejectedCursors.set(receipt, { client, connectionEpoch, projection: beforeCursorRead });
+        }
+      }
       response = await request();
       if (!isCurrent()) {
         return undefined;
@@ -269,14 +281,17 @@ export async function hydrateChatHistory(
     }
     // Prefix receipts index this exact wire page, never the later held-gap projection.
     let runResponse = response;
+    const heldGapRuntime =
+      cursorReset && !isHistoryCursor(response)
+        ? await waitForReadDependency(() => import("./chat-history-held-gap.ts"))
+        : undefined;
+    if (!isCurrent()) {
+      return undefined;
+    }
+    const resetHistoryVisibility = heldGapRuntime?.resetHistoryVisibility;
     // Compaction and Stop cursor resets can cut a transcript this pane shows; a window reset asks for a fresh window instead.
-    if (cursorReset && !isHistoryCursor(response) && !requests.windowReset?.isCurrent()) {
-      const { fillHeldHistoryGap } = await waitForReadDependency(
-        () => import("./chat-history-held-gap.ts"),
-      );
-      if (!isCurrent()) {
-        return undefined;
-      }
+    if (heldGapRuntime && !isHistoryCursor(response) && !requests.windowReset?.isCurrent()) {
+      const { fillHeldHistoryGap } = heldGapRuntime;
       const filled = await fillHeldHistoryGap(
         state,
         client,
@@ -371,14 +386,12 @@ export async function hydrateChatHistory(
     ) {
       state.resetChatInputHistoryNavigation?.();
     }
-    // Live history wins even if a pending IndexedDB read settles in the next microtask.
     retireInitialChatSnapshot(state);
     const previousMessages = state.chatMessages;
     const previousPagination = state.chatHistoryPagination;
     const previousSessionId = state.currentSessionId ?? null;
     const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId;
     const previousHistoryState = readChatHistoryState(state, readChatHistoryCursor(state));
-    // Preserve wire metadata before the display and roster owners derive their projections.
     const historyState = response.stateRevision
       ? {
           stateRevision: {
@@ -392,7 +405,6 @@ export async function hydrateChatHistory(
           sessionInfo: response.sessionInfo,
         }
       : null;
-    // Fence lifecycle changes before either kind of authoritative history is applied.
     const runProjectionsBeforeApply = readRuns();
     const applyRun = (
       currentRunProjections: ReturnType<typeof getChatSessionProjection>["runs"],
@@ -443,8 +455,6 @@ export async function hydrateChatHistory(
         state.chatDisplayedLeafEntryId = response.sessionInfo.activeLeafEntryId?.trim() || null;
       }
       state.currentSessionId = response.sessionInfo.sessionId?.trim() || previousSessionId;
-      // An accepted delta advances the same transcript generation, not a branch replacement.
-      // Carry ownership across its leaf advance; reseeding loses attributed pending sends and runs.
       publishChatSessionProjection(state, {
         ...historyProjection,
         scope: { ...historyProjection.scope, ...readChatSessionProjectionScope(state) },
@@ -558,15 +568,21 @@ export async function hydrateChatHistory(
               prepareChatHistoryPacket(visibleMessages, nextPagination, res.newerCursor),
             ));
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
-    // Only the pane-owned reducer proves which live and pending rows survive;
-    // terminal-renderer cleanup must not reclassify them as history. A new
-    // session or leaf starts empty.
     const historyProjection = reduceChatSessionProjection(
       state,
       {
         type: "snapshotLoaded",
         messages: authoritativeMessages,
-        options: { shouldIncludeMessage: isVisibleChatHistoryMessage },
+        options: {
+          shouldIncludeMessage:
+            cursorReset &&
+            beforeCursorRead &&
+            resetHistoryVisibility &&
+            !nextPagination.hasMore &&
+            !nextPagination.hasNewer
+              ? resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
+              : isVisibleChatHistoryMessage,
+        },
       },
       {
         scope,
@@ -617,8 +633,6 @@ export async function hydrateChatHistory(
         );
       pruneKeyed();
       const parts = visibleAssistantStreamParts(state, streamReconciliation);
-      // The live snapshot already excludes durable bytes. Equal text can be a
-      // distinct new occurrence, so only item identity can retire its live copy.
       const historyReplacedStream =
         !res.inFlightRun &&
         historyReplacedVisibleStream(state.chatMessages, parts, streamReconciliation);

@@ -208,7 +208,10 @@ the job records a human owner, the channel identity must still belong to that
 person; removing or reassigning the link ends that job's channel authority. This
 also applies to older scripts and conditions without a Gateway source. An
 explicitly configured command owner keeps its owner grant; ordinary unlinked
-channel jobs keep their existing account-scoped behavior.
+channel jobs keep their existing account-scoped behavior. A job whose creator is
+a channel sender with no recorded owner runs in the sandbox that sender would get
+if they sent a message now: none for a command owner, their linked profile's role,
+or `gateway.roles.default` when they are not linked.
 
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
@@ -370,8 +373,9 @@ report every custom model catalog's default history limit. If the
 revision changes, discard the pages and start again. An OpenClaw Code Mode call without
 `offset` or `maxChars` still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
-from that read. If the prompt says scratch was shortened, reread the complete
-content before replacing it. On a revision conflict, read again and reconcile
+from that read. If the prompt says scratch was shortened, read the complete
+content with the `automations` tool's `scratch_get` action before replacing it.
+On a revision conflict, read again and reconcile
 the content instead of overwriting another edit.
 
 Use a normal final reply for a visible result and `NO_REPLY` for silence.
@@ -435,6 +439,12 @@ On `automations edit`, `--command-env` replaces all stored environment overrides
 Delivered text is derived from process output: non-empty stdout wins; if stdout is empty and stderr is non-empty, stderr is delivered; if both are present, the scheduler sends a small `stdout:` / `stderr:` block. Exit code `0` records the run `ok`; non-zero exit, signal, timeout, or no-output timeout records `error` and can trigger failure alerts. A command that prints only `NO_REPLY` uses the normal automation silent-token suppression and posts nothing back to chat.
 
 When the run deadline stops a command, run history retains its captured output and command timeout reason after bounded process cleanup. Completion delivery does not start after that deadline.
+
+If a Linux Gateway crashes during a command, its native process owner stops the command and its descendants. For ordinary jobs using a spawn broker or a build that lacks the native owner, cleanup covers the command’s original process group. The next Gateway records the interrupted run without replaying it.
+
+On Linux, the command starts as the leader of its own process group. After an ordinary command exits successfully and its output pipes close, the Gateway stops children that remain in that group. A service started in a new session with `setsid` can keep running.
+
+Scheduled backups on Linux require a native process owner that can confirm every descendant has stopped. If only process-group cleanup is available, the backup fails before its command starts. [Install and start the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative), then retry the backup there. Once a backup starts, maintenance waits for confirmed cleanup, including when the backup is canceled during startup.
 
 ### Script payloads
 

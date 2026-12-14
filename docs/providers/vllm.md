@@ -80,7 +80,7 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 When `VLLM_API_KEY` is set (or an auth profile exists) and `models.providers.vllm` is **not** defined, OpenClaw queries `GET http://127.0.0.1:8000/v1/models` and converts the returned IDs into model entries.
 
-Setup and discovery recognize DeepSeek V4 and Nemotron 3 Nano, Super, and Ultra aliases like `yk_deepseek_v4` and `yk_nemotron-3-super`. A saved `reasoning: false` disables thinking; set it to `true` in `models.providers.vllm.models` to enable it.
+Setup and discovery mark a model as reasoning when an OpenClaw bundled catalog lists the same model as reasoning, for example `deepseek-ai/DeepSeek-V4-Flash`, `nvidia/nemotron-3-super` or `Qwen/Qwen3-32B`. Other IDs, including renamed aliases like `yk_deepseek_v4`, start with `reasoning: false`. A saved `reasoning: false` disables thinking; set it to `true` in `models.providers.vllm.models` to enable it.
 
 <Note>
 If you set `models.providers.vllm` explicitly, OpenClaw uses only your declared models. Add `"vllm/*": {}` to `agents.defaults.models` to make OpenClaw also query that configured provider's `/models` endpoint and include all advertised vLLM models.

@@ -25,13 +25,11 @@ export function isAppendOnlySessionHistoryDelta(
     !delta.hasMore &&
     !delta.events.some(({ event }) => {
       const type = asOptionalRecord(event)?.type;
-      // Leaf appends can remove cached rows without changing the raw generation.
       return type === "reset" || type === "compaction" || type === "leaf";
     })
   );
 }
 
-/** Inline projection asks at most one source or run question, without transferring message bodies. */
 export function readSessionHistorySubagentLookup(
   message: unknown,
 ): SessionHistorySubagentLookup | undefined {
@@ -95,7 +93,6 @@ export function prepareSessionHistorySubagentFacts(
   return { sessions: [...sessions], runMessages };
 }
 
-/** Prepare only the visibility decisions requested by this bounded delta's messages. */
 export function prepareSessionHistoryDelta(
   delta: SessionTranscriptDisplayDeltaResult,
   resolver: SubagentCoordinationDisplayResolver,
@@ -116,7 +113,6 @@ export function prepareSessionHistoryDelta(
           row.displayPosition,
         );
         if (message) {
-          // Recovery normalizes custom failures and nested-tool run IDs before visibility.
           createChatHistoryRecoveryProjection({ subagentCoordination: recording }).append([
             message,
           ]);
@@ -124,7 +120,6 @@ export function prepareSessionHistoryDelta(
       }
     },
     (facts, error) => {
-      // Join reader retirement before the host consumes partial facts or an earlier reset.
       throw new SessionHistoryDeltaPreparationError({ delta, subagentCoordination: facts }, error);
     },
   );

@@ -51,7 +51,6 @@ function terminalEvent(
   return undefined;
 }
 
-/** Only a scheduler invocation and its terminal host result are evidence, never prose or a tool preview. */
 export function automationCreationToolEvents(
   messages: readonly unknown[],
   onEvent?: (event: AutomationCreationEvent, source: unknown, runId?: string) => void,
@@ -101,7 +100,6 @@ export function automationCreationToolEvents(
     const nested =
       m.role === "custom" && m.customType === "openclaw.nested-tool.v1" && m.display !== false;
     if (nested && m.content === "") {
-      // Before Gateway projection Code Mode persists input/result together in its custom row.
       const activity = asOptionalRecord(m.details);
       const args = automationCreationCall(activity?.input);
       if (
@@ -151,8 +149,6 @@ export function automationCreationToolEvents(
       }
       const name = block.toolName ?? block.tool_name ?? block.name;
       const scheduler = typeof name === "string" && isAutomationsToolName(name);
-      // Ordinary transcripts do not have a scheduler call to match. Avoid parsing unrelated
-      // tool arguments or allocating per-invocation keys on this hot projection path.
       if (!scheduler && !calls.size) {
         continue;
       }
@@ -183,7 +179,6 @@ export function automationCreationToolEvents(
       }
     }
   }
-  // A durable add can be scanned before a declaration still held in the live tool stream.
   for (const { call, details } of unbound) {
     if (call.runId && declarations.has(call.runId)) {
       emit(call, details, false);

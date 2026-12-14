@@ -35,6 +35,7 @@ it("retains closed Details through header updates without reading transcript fac
     open: expect.any(Function),
     close: expect.any(Function),
     focusReturnedProcess: expect.any(Function),
+    focusTrigger: expect.any(Function),
   });
   expect(elements.frame.querySelector(".chat-details")).not.toBeNull();
 

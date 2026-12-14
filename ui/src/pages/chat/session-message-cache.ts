@@ -151,7 +151,6 @@ export function createChatDisplayFacts(
           if (!row) {
             return;
           }
-          // Oversized replies recover live instead of becoming a first-paint payload.
           if (
             row.recoveredMessage &&
             new TextEncoder().encode(JSON.stringify(row.recoveredMessage)).byteLength > 64 * 1024
@@ -194,7 +193,6 @@ export function createChatWidgetLayout() {
     layouts(cache, [resolveChatSnapshotKey(host, target), host.currentSessionId], () => {
       const [rowRevision, setRowRevision] = createSignal(0);
       const cacheKey = resolveChatSnapshotKey(host, target);
-      // Reserve admitted geometry until reload without retaining replaceable message bodies.
       let admitted = captureWidgetLayoutReservation(cache.get(cacheKey)?.snapshot);
       const current = () => {
         const snapshot =
@@ -483,8 +481,6 @@ export function cacheChatSessionSnapshot(
   const existing = getSessionCacheValue(cache, cacheKey);
   const retained =
     existing?.snapshot.sessionId === incoming.sessionId ? existing.snapshot : undefined;
-  // History refreshes preserve independently recorded display facts. Boards belong
-  // to the scoped conversation even when its transcript incarnation changes.
   const snapshot = existing
     ? {
         ...incoming,
@@ -547,7 +543,7 @@ export function cacheChatSessionSnapshot(
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
     return;
   }
-  const bounded = boundChatSessionSnapshot(snapshot);
+  const bounded = boundChatSessionSnapshot(snapshot, existing);
   if (!bounded) {
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
     return;
@@ -581,7 +577,7 @@ function trimChatSessionSnapshotCache(cache: ChatMessageCache, updatedKey: strin
   for (const [key, cached] of [...cache].toReversed()) {
     const snapshot = boundChatThumbnails(cached.snapshot, budget);
     if (snapshot !== cached.snapshot) {
-      const bounded = boundChatSessionSnapshot(snapshot);
+      const bounded = boundChatSessionSnapshot(snapshot, cached);
       if (bounded) {
         cache.set(key, bounded);
         if (key !== updatedKey) {

@@ -18,7 +18,6 @@ export function groupChatDisplayItems(
 ): Array<ChatItem | MessageGroup> {
   const projectYields = (source: ChatItem[], complete?: ChatItem[]) =>
     projectSessionsYieldItems(source, props.showToolCalls, complete);
-  // Keep real user boundaries even when search hides their rows.
   const completionHidden = hidden ? new Set(hidden) : undefined;
   const items = projectRunFailureStreaks(
     projectSubagentCompletions(
@@ -42,7 +41,6 @@ export function groupChatDisplayItems(
   }
   const complete = hidden ? projectYields(coalesceToolActivityMessages(items)) : undefined;
   const projected = projectYields(coalesceToolActivityMessages(items, completionHidden), complete);
-  // Empty streams count as a resumed handoff. Seed only after that projection, without one.
   const onset =
     streamOnset &&
     !complete &&

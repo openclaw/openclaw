@@ -27,7 +27,6 @@ export function positionRailWindowIndexes(
   for (let index = start; index < end; index++) {
     indexes.add(index);
   }
-  // Roving Tab entry and an explored focus survive an independently scrolled rail.
   for (const id of retainedIds) {
     const index = id ? markerIndexes.get(id) : undefined;
     if (index !== undefined) {
@@ -56,12 +55,9 @@ export function resolvePositionRailReaderViewport(
   const state = { ...previous, viewport };
   let scheduleLayout = false;
   if (previous.viewport && viewport.height !== previous.viewport.height) {
-    // Intersections can precede resize compensation. Preserve the reader's
-    // rail offset while keeping any keyboard-focused marker in view.
     state.followingResize = true;
     state.followActive ||= focused;
     scheduleLayout ||= state.followActive;
-    // A measured end supersedes startup's non-end estimate; smooth follow may still be pending.
     const atEnd = state.resizeTarget?.atEnd || previous.viewport.anchorToEnd;
     const maxOffset = Math.max(0, measured.scrollHeight - viewport.height);
     state.resizeTarget = {
@@ -69,11 +65,8 @@ export function resolvePositionRailReaderViewport(
       atEnd,
     };
   }
-  // Navigation and a resize can arrive in the same observer delivery.
   if (previous.viewport && viewport.scrollTop !== previous.viewport.scrollTop) {
     const target = state.resizeTarget?.offset;
-    // Smooth resize compensation crosses intermediate offsets before its target.
-    // The transcript input owner retires it when the reader takes over.
     const compensating =
       target !== undefined &&
       (Math.abs(viewport.scrollTop - target) <= 1 ||
@@ -91,7 +84,6 @@ export function resolvePositionRailReaderViewport(
   return { state, scheduleLayout };
 }
 
-/** Row offsets start below the scroll padding plus the in-flow history header. */
 export function resolveTranscriptScrollMargin(
   scrollElement: Element | null,
   headerHeight: number,
@@ -132,25 +124,21 @@ export function isTranscriptRangeCommitted(
     return (
       node !== undefined &&
       inner?.contains(node) === true &&
-      // This records the committed size without feeding it back into the row's styles.
       (node.dataset.streamingRow === "true" ||
         Math.abs(Number.parseFloat(node.dataset.rowSize ?? "") - row.size) < 1)
     );
   });
 }
 
-export function transcriptRowLayoutHeight(element: HTMLElement): number {
-  // Rows are border-boxes; CSS layout height stays fractional and unscaled
-  // inside board/sidebar transitions.
-  const height = Number.parseFloat(getComputedStyle(element).height);
-  return Number.isFinite(height) ? height : element.offsetHeight;
+export function transcriptRowLayoutHeight(row: HTMLElement): number {
+  const height = Number.parseFloat(getComputedStyle(row).height);
+  return Number.isFinite(height) ? height : row.offsetHeight;
 }
 
 export function readConnectedTranscriptRows(
   scrollElement: HTMLDivElement | null,
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
   rowElements: Iterable<HTMLElement>,
-  onMeasured?: (row: HTMLElement, height: number) => void,
 ): (() => boolean) | null {
   const rect = scrollElement?.getBoundingClientRect();
   if (
@@ -161,26 +149,17 @@ export function readConnectedTranscriptRows(
   ) {
     return null;
   }
-  // Width changes and retired smooth commands can have undelivered sizes.
-  // Ordinary row refs stay on TanStack's observer path; never clear its cache.
-  const measurements: Array<{ row: HTMLElement; index: number; height: number }> = [];
+  const measurements: Array<{ index: number; height: number }> = [];
   for (const row of rowElements) {
     if (scrollElement.contains(row) && row.dataset.preparedRow !== "true") {
       measurements.push({
-        row,
         index: virtualizer.indexFromElement(row),
         height: transcriptRowLayoutHeight(row),
       });
     }
   }
-  // Refs can arrive out of order during prepends; apply captured indexes in DOM order.
   measurements.sort((left, right) => left.index - right.index);
   return () => {
-    // A positioning owner accounts for these native facts before virtual writes can
-    // notify or retire it. Persisted virtual footprints are not native measurements.
-    for (const { row, height } of measurements) {
-      onMeasured?.(row, height);
-    }
     let changed = false;
     for (const { index, height } of measurements) {
       const key = virtualizer.options.getItemKey(index);
@@ -212,8 +191,6 @@ export function measureTranscriptRow(
       return size;
     }
   }
-  // Parked rows have no visible extent. Retain their geometry until preparation or
-  // presentation resumes, also while a whole pane is hidden or awaiting layout.
   const index = virtualizer.indexFromElement(element);
   return (
     virtualizer.itemSizeCache.get(virtualizer.options.getItemKey(index)) ??
@@ -281,8 +258,6 @@ export function createPositionRailGutter(
         sync();
       }
     });
-    // The virtual column has no flow height. Observing the owned range instead
-    // feeds row measurements back into shallower ResizeObserver delivery.
     resizeObserver.observe(column, { box: "border-box" });
     resizeObserver.observe(region, { box: "border-box" });
   };
@@ -295,8 +270,6 @@ export function createPositionRailGutter(
     }
     const left = viewport.getBoundingClientRect().left + viewport.clientLeft;
     const gutter = inner.getBoundingClientRect().left - left;
-    // Publish the resolved, unscaled column width: a saved percentage cannot be
-    // reused inside a descendant table without changing its containing block.
     const columnWidth = inner.clientWidth;
     const region = viewport.closest<HTMLElement>(".chat-main__conversation") ?? viewport;
     return { viewport, gutter, columnWidth, regionHeight: region.clientHeight };
@@ -310,10 +283,7 @@ export function createPositionRailGutter(
     if (columnWidth > 0) {
       viewport.style.setProperty("--chat-transcript-column-width", `${columnWidth}px`);
     }
-    // The conversation region stays fixed when its composer resizes the scrollport.
     viewport.style.setProperty("--chat-position-rail-viewport-height", `${regionHeight}px`);
-    // Reserve room for the compact left rail and breathing space, including
-    // when a saved width fills the pane.
     viewport.toggleAttribute("data-position-rail-gutter", gutter >= 68);
   };
 

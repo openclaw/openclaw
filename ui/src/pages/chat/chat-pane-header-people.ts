@@ -17,7 +17,6 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import type { ChatSessionSnapshot } from "./session-snapshot-contract.ts";
 
-/** Retain each people projection independently of unrelated header updates. */
 export class ChatPaneHeaderPeople {
   private readonly people = new ChatPaneHeaderMemo<ReturnType<typeof projectChatMobilePeople>>();
   private readonly viewers = new ChatPaneHeaderMemo<ReturnType<typeof projectPresenceViewers>>();
@@ -39,7 +38,6 @@ export class ChatPaneHeaderPeople {
     const { session, sharing, presence, sessionKey, mentionableUsers } = input;
     const host = input.host;
     const target = { sessionKey };
-    // First-pane hydration admits this record with the transcript before attach.
     const saved = host && readChatSessionSnapshot(host.chatMessagesBySession, host, target);
     const cached = saved?.headerViewers;
     const showOwnerChip =
@@ -98,7 +96,6 @@ export class ChatPaneHeaderPeople {
       saved.sessionId === host.currentSessionId &&
       !chatHistoryRequests(host).initialSnapshotHydration
     ) {
-      // Only bounded display facts persist; collaboration still reads live presence.
       const headerViewers = this.snapshot.read([viewers, ownerViewing], () => ({
         users: (viewers ?? [])
           .slice(0, CHAT_HEADER_VIEWER_LIMIT)

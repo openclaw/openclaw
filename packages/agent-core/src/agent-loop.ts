@@ -79,10 +79,8 @@ import type {
   StreamFn,
 } from "./types.js";
 
-/** Callback used by synchronous loop runners to publish agent lifecycle events. */
 export type { AgentEventSink } from "./agent-stream-response.js";
 
-/** Run a prompt-started loop and emit events through a caller-owned sink. */
 export async function runAgentLoop(
   prompts: AgentMessage[],
   context: AgentContext,
@@ -103,8 +101,6 @@ export async function runAgentLoop(
     resetToolRepeatState(repeatState),
   );
   if (inputPrompts.length > 0 && newMessages.length === 0) {
-    // A drained queue batch can be cancelled while turn_start listeners settle.
-    // Close without a provider call so cancelled input cannot become an empty continuation.
     await emit({ type: "agent_end", messages: [] });
     return [];
   }
@@ -121,7 +117,6 @@ export async function runAgentLoop(
   );
 }
 
-/** Continue an existing loop context and emit only newly produced messages. */
 export async function runAgentLoopContinue(
   context: AgentContext,
   config: AgentLoopConfig,
@@ -140,10 +135,6 @@ export async function runAgentLoopContinue(
   return runAgentLoop([], context, config, emit, signal, streamFn, runtime);
 }
 
-/**
- * Own one replaceable context slot so this async frame does not retain earlier
- * contexts after a next-turn hook replaces them.
- */
 async function runLoop(
   state: { context: AgentContext },
   newMessages: AgentMessage[],
@@ -170,8 +161,6 @@ async function runLoop(
     if (runtime?.isLocalError?.(signal.reason)) {
       throw signal.reason;
     }
-    // Persist an aborted assistant outcome so session post-processing does not
-    // compact or continue from the preceding toolUse message.
     const abortedMessage = turnTaint.markAssistant(
       createFailureMessage(
         config.model,
@@ -222,8 +211,6 @@ async function runLoop(
       if (pendingMessages.length > 0) {
         injectedMessage = await commitPendingMessages();
         if (!injectedMessage && !hasMoreToolCalls) {
-          // The entire drained batch was cancelled before transcript commit.
-          // Re-evaluate the loop instead of issuing an empty provider continuation.
           continue;
         }
       }
@@ -256,8 +243,6 @@ async function runLoop(
         }
       }
 
-      // Preparation can admit input after the previous checkpoint. Keep one drained
-      // batch per request so one-at-a-time steering retains its delivery order.
       if (!injectedMessage) {
         const steering = getSteeringAtCheckpoint(config);
         pendingMessages = Array.isArray(steering) ? steering : await steering;
@@ -444,7 +429,6 @@ async function runLoop(
         return newMessages;
       }
       if (nextTurnSnapshot?.stop) {
-        // The old owner is about to close; commit accepted steering before re-admission.
         await commitPendingMessages();
         await emit({ type: "agent_end", messages: newMessages });
         return newMessages;
@@ -453,7 +437,6 @@ async function runLoop(
 
     pendingMessages = (await config.getFollowUpMessages?.()) || [];
     if (pendingMessages.length === 0) {
-      // Recheck after the awaited follow-up drain so agent_end cannot strand an accepted steer.
       const finalSteering = getSteeringAtCheckpoint(config);
       pendingMessages = Array.isArray(finalSteering) ? finalSteering : await finalSteering;
     }
@@ -523,7 +506,10 @@ async function executeToolCalls(
       }
     }
   }
-  const sequential = config.toolExecution === "sequential" || hasSequentialToolCall;
+  const sequential =
+    config.toolExecution === "sequential" ||
+    hasSequentialToolCall ||
+    getInternalSteeringQueueObserver(config.getSteeringMessages)?.hasPendingInput?.() === true;
   if (sequential && scheduling) {
     await scheduling.waitForPrevious();
   }
@@ -581,8 +567,6 @@ async function executeToolCallGroups(
       return finalized;
     };
     try {
-      // Sequential groups commit before preparing the next call. Parallel groups
-      // prepare together, then commit in source order after their started work settles.
       try {
         while (cursor < toolCalls.length) {
           const toolCall = toolCalls[cursor++];
@@ -619,8 +603,6 @@ async function executeToolCallGroups(
       fatal = launched?.rejected ? { error: launched.rejected.error } : undefined;
       started = launched?.started ?? [];
       const startedIndices = new Set(started.map(({ index }) => index));
-      // Streamed batches serialize admission until source execution begins.
-      // Parallel bodies may overlap; exclusive tools retain the gate until finalization.
       if (!sequential && launched?.started.length && !launched.rejected) {
         batch.onParallelStarted?.();
       }
@@ -641,8 +623,6 @@ async function executeToolCallGroups(
         if (!entry || !("kind" in entry) || startedIndices.has(index) || ordered[index]) {
           continue;
         }
-        // A sequential admission failure retains preparation until its synthetic
-        // transcript commits; parallel and steering skips release before outcome hooks.
         if (!sequential) {
           entry.execution.dispose();
         }
@@ -654,7 +634,6 @@ async function executeToolCallGroups(
         });
       }
       if (launched) {
-        // A later admission rejection cannot settle the batch before its active prefix.
         const settled = await Promise.allSettled(
           started.map(async ({ index, entry, outcome }) => settle(index, entry, await outcome)),
         );
@@ -675,7 +654,6 @@ async function executeToolCallGroups(
     } catch (error) {
       thrown = mergeToolExecutionFailure(fatal, error);
     } finally {
-      // A local persistence failure cannot release another accepted tool while it still runs.
       thrown =
         (await drainToolCallGroup(
           started,
@@ -696,7 +674,6 @@ async function executeToolCallGroups(
     }
   }
 
-  // Steering accepted while tools ran must outrank the stop hook in either mode.
   if (!fatal && !batch.signal?.aborted && steeringMessages.length === 0) {
     const steering = getSteeringAtCheckpoint(batch.config);
     steeringMessages = Array.isArray(steering) ? steering : await steering;
@@ -797,7 +774,6 @@ async function resolveToolCallTool(
         },
         batch.signal,
       );
-      // Keep execution and lifecycle/audit identity aligned with the original model call.
       if (resolvedTool && resolvedTool.name !== toolCall.name) {
         throw new Error(
           `Deferred tool resolver returned "${resolvedTool.name}" for requested "${toolCall.name}"`,

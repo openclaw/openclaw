@@ -43,7 +43,6 @@ function checkSummary(checks: ControlUiSessionPullRequest["checks"]): string | u
   );
 }
 
-/** The caller admits publication; this projects only its recorded and already cached facts. */
 export function resolvePublicSessionCardFacts(params: {
   cfg: OpenClawConfig;
   record: MaterializedRow;
@@ -95,7 +94,6 @@ export function resolvePublicSessionCardFacts(params: {
     entry.worktree || entry.projectId
       ? resolveProjectedControlUiSessionPrTarget(cfg, record)
       : undefined;
-  // A cold public card must never discover a checkout or start a GitHub request.
   const snapshot = target ? params.pullRequests?.readPrepared(target, () => false) : undefined;
   const branch = cardText(entry.worktree?.branch, 180);
   const branchFacts =

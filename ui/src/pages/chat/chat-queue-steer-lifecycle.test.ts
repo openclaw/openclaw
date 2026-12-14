@@ -45,12 +45,11 @@ it.each([
   vi.useFakeTimers();
   vi.setSystemTime(10_000);
   const sessionKey = "agent:main:queue-steer";
-  const original = {
-    role: "user",
-    content: "Original prompt",
-    timestamp: 1,
-    __openclaw: { id: "original", seq: 1, idempotencyKey: "active-run:user" },
-  };
+  const original = nativeMessage("user", "Original prompt", 1, {
+    id: "original",
+    seq: 1,
+    idempotencyKey: "active-run:user",
+  });
   const queued = {
     id: "queued-steer",
     text: "Take over the other work too",
@@ -93,8 +92,6 @@ it.each([
       },
     },
   });
-  // Queue actions return after admission. Observe the pane's transport owner
-  // releasing the request so ACK assertions cannot race its async continuation.
   let transport = createDeferred();
   let chatSending = host.chatSending;
   Object.defineProperty(host, "chatSending", {
@@ -311,8 +308,6 @@ it.each([
       ).toMatchObject({ pendingInputs: [], queuedInputs: [] });
     }
     if (ackMode === "remount" || ackMode === "deferred-remount") {
-      // The producer has persisted the prefix; an older page still omits the
-      // submitted steer when the pane is recreated from its actual cache.
       history.messages = [
         original,
         nativeMessage("assistant", "Already visible output.", 5_000, {
@@ -356,17 +351,12 @@ it.each([
       continueOutput();
     }
     expect.soft(snapshot(), "continued output").toEqual(expected());
-    const steer = {
-      role: "user",
-      content: queued.text,
-      timestamp: 10_000,
-      __openclaw: {
-        id: "persisted-steer",
-        seq: 3,
-        idempotencyKey: `${queued.sendRunId}:user`,
-        steerTargetRunId: "active-run",
-      },
-    };
+    const steer = nativeMessage("user", queued.text, 10_000, {
+      id: "persisted-steer",
+      seq: 3,
+      idempotencyKey: `${queued.sendRunId}:user`,
+      steerTargetRunId: "active-run",
+    });
     deferred = false;
     applySessionMessagePayload(host, { message: steer }, true, {
       kind: "live",
@@ -393,12 +383,11 @@ it.each([
         runId: "active-run",
       }),
       steer,
-      {
-        role: "assistant",
-        content: "Later output.",
-        timestamp: 11_000,
-        __openclaw: { id: "post-steer", seq: 4, runId: "active-run" },
-      },
+      nativeMessage("assistant", "Later output.", 11_000, {
+        id: "post-steer",
+        seq: 4,
+        runId: "active-run",
+      }),
     ];
     history.inFlightRun = undefined;
     history.sessionInfo = {

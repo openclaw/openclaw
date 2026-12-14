@@ -45,7 +45,9 @@ import {
 import { isTrustedOfficialInstallRecordForCandidate } from "./missing-configured-plugin-install.records.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "./update-phase.js";
 
-export type InstallCandidateRepairReason = "stale-version-bound-runtime";
+export type InstallCandidateRepairReason =
+  | "stale-version-bound-runtime"
+  | "source-checkout-replacement";
 type InstallContext = Awaited<ReturnType<typeof resolveConfiguredPluginInstallContext>>;
 
 export function resolveConfiguredPluginRepairVersions(params: {
@@ -76,7 +78,6 @@ export function resolveConfiguredPluginRepairVersions(params: {
     installRecords: records,
     config: params.cfg,
   });
-  // A missing payload cannot supply currentVersion to the updater's downgrade guard.
   const newerRecordedPluginIds = new Set(
     updateChannel === "stable" || updateChannel === "beta"
       ? Object.keys(cohortSpecs).filter((pluginId) => {
@@ -108,7 +109,6 @@ export function resolveConfiguredPluginRepairVersions(params: {
           ) {
             return [];
           }
-          // Package-id migrations also change authored policy; the plugin command owns that write.
           if (
             resolveTrustedSourceLinkedOfficialNpmInstall({ pluginId, record })?.replacementPluginId
           ) {
@@ -144,7 +144,6 @@ export function resolveRecordedInstallCandidate(params: {
             packageName,
       );
     if (officialReleasePackage) {
-      // Formerly bundled plugins have no recorded selector; restore the core's release cohort.
       return { ...params.candidate, versionBoundToOpenClaw: true };
     }
   }
@@ -157,8 +156,6 @@ export function resolveRecordedInstallCandidate(params: {
   const declaredSource = recordedSource
     ? resolvePluginInstallSources(params.candidate, recordedSource)[0]
     : undefined;
-  // Only the admitted cohort repair replaces a recorded target. Its new artifact
-  // uses the declared source's integrity; ordinary payload repair retains both pins.
   const recordedSpec = staleRuntimeRepair
     ? declaredSource?.spec
     : (record?.spec ?? declaredSource?.spec);
@@ -179,7 +176,6 @@ export function resolveRecordedInstallCandidate(params: {
     : params.candidate;
 }
 
-/** Keep stale-runtime pin replacement behind the same repair admission as doctor. */
 export function resolveConfiguredPluginCandidateRepair(params: {
   candidate: DownloadableInstallCandidate;
   records: Record<string, PluginInstallRecord>;
@@ -192,6 +188,7 @@ export function resolveConfiguredPluginCandidateRepair(params: {
     | "installedPluginIdsWithStaleVersionBoundRuntimePackages"
     | "installedPluginIdsWithRepairablePackageDiagnostics"
     | "configuredPluginIdsWithStaleDescriptors"
+    | "sourceCheckoutReplacements"
   >;
 }):
   | { shouldReplaceBrokenOfficialInstall: boolean; repairReason?: InstallCandidateRepairReason }
@@ -199,6 +196,12 @@ export function resolveConfiguredPluginCandidateRepair(params: {
   const { candidate, context } = params;
   if (context.bundledPluginsById.has(candidate.pluginId)) {
     return undefined;
+  }
+  if (context.sourceCheckoutReplacements.has(candidate.pluginId)) {
+    return {
+      shouldReplaceBrokenOfficialInstall: false,
+      repairReason: "source-checkout-replacement",
+    };
   }
   const shouldReplaceBrokenOfficialInstall = context.officialReplacementPluginIds.has(
     candidate.pluginId,
@@ -234,7 +237,6 @@ type ConfiguredNpmPluginTarget = Parameters<typeof resolveNpmInstallSpecsForUpda
   pluginId: string;
 };
 
-/** Metadata-only inventory for the same npm targets used by post-core sync and repair. */
 export async function collectConfiguredNpmPluginTargets(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;

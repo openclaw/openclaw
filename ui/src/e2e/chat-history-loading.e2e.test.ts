@@ -360,8 +360,6 @@ suite.define(() => {
     await page.getByText("Conversation message 480", { exact: true }).waitFor();
     await expectHistoryBoundaryState(pane, false);
     const action = pane.locator(".chat-history-boundary__action");
-    // Chromium keeps reporting a control that turns disabled as focused until its
-    // next rendering step; without two frames the busy check passes on the old code.
     const actionFocused = async () => {
       await page.evaluate(
         () =>
@@ -371,8 +369,6 @@ suite.define(() => {
       );
       return action.evaluate((element) => element === document.activeElement);
     };
-    // Scrolling the control into view is reader intent: it starts the automatic
-    // load and arms the next one. Focus without scrolling so Enter is the trigger.
     await action.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
     await page.keyboard.press("Enter");
     await gateway.waitForRequest("chat.history");

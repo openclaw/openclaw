@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { directoryIdFilter } from "./rolldown-id-filter.mts";
 
-/** Keep dependency-owned native loaders and assets anchored to their installed package. */
 export function createPackageRuntimeUrlBuildPlugin(packageName: string) {
   const require = createRequire(import.meta.url);
   const packageRoot = path.dirname(fs.realpathSync(require.resolve(`${packageName}/package.json`)));
@@ -32,7 +31,6 @@ export function createPackageRuntimeUrlBuildPlugin(packageName: string) {
               ) {
                 return call;
               }
-              // Keep the installed manifest explicit in the emitted package dependency graph.
               return `require(${JSON.stringify(`${packageName}/package.json`)})`;
             },
           );

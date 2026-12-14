@@ -18,14 +18,10 @@ export type TranscriptReadContinuityResult = TranscriptReadContinuity & { accept
 export type TranscriptAnchorPageOptions = {
   continuity?: TranscriptReadContinuity;
   messageId: string;
-  /** Reopen the interval before a closing reset anchor, excluding that reset marker. */
   closedResetInterval?: boolean;
-  /** Includes the anchor unless closedResetInterval excludes its closing reset; directional reads never backfill. */
   maxMessages: number;
-  /** Optional response bound enforced before a worker returns the page. */
   maxBytes?: number;
   direction?: "older" | "newer";
-  /** Continue an anchor-only byte-limited page without rereading its payload. */
   excludeAnchor?: boolean;
   captureReadWindow?: boolean;
   expectedReadWindow?: TranscriptReadWindow;
@@ -80,12 +76,6 @@ export function resolveHistoryAnchorPageRange(
   };
 }
 
-/**
- * Admit a contiguous range around the anchor before loading any payloads.
- * A row above `standInAboveBytes` is served as a bounded stand-in, so it is charged
- * that bound at every position: charging its real size would truncate the window at an
- * oversized neighbor and drop the rows past it with nothing disclosed to the client.
- */
 export function boundHistoryAnchorPageRange(
   range: ReturnType<typeof resolveHistoryAnchorPageRange>,
   anchorPosition: number,

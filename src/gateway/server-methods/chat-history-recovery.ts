@@ -45,7 +45,6 @@ export function resumeHistoryToolEvents(
   ) {
     return;
   }
-  // A controller can span transcript replacement. Only resume a source on the published transcript.
   if (
     !listRpcSourceEntriesForSession({
       sessionKeys: target.aliases,
@@ -88,7 +87,6 @@ export function selectEmbeddedAgentRecoveryRun(
     aliases: [params.requestedSessionKey],
     agentId: params.agentId ?? params.defaultAgentId,
   });
-  // The chat's controller entry owns its active turn; a rewind or reset does not move it.
   const operations = findSessionControllerEntries(chat.sessionKey, chat).flatMap((entry) =>
     entry.target !== undefined &&
     entry.active &&
@@ -103,8 +101,6 @@ export function selectEmbeddedAgentRecoveryRun(
   if (!owner) {
     return undefined;
   }
-  // Queued execution has its own runtime ID; history must retain the client
-  // identity used by its live events and final reply.
   const registration = params.chatRunState.registry.peek(owner.runId);
   const source =
     registration &&
@@ -116,7 +112,6 @@ export function selectEmbeddedAgentRecoveryRun(
   return { runId, startedAtMs: owner.startedAtMs };
 }
 
-/** Retry a history read only when ownership of its live text changed. */
 export function captureHistoryRunCut(
   scope: Parameters<typeof selectEmbeddedAgentRecoveryRun>[0] & {
     chatRunState: ChatRunState;
@@ -133,7 +128,6 @@ export function captureHistoryRunCut(
   return (physicalPaths: SessionRuntimeScope["physicalPaths"]) => {
     const after = select({ ...scope, physicalPaths });
     const current = bufferFor(after);
-    // First output can join the page. Retry a retirement or the loss of a buffer that already held text.
     if (
       epoch !== current?.liveTextEpoch ||
       (owner && owner !== (current?.assistantItems ?? current?.liveTextGroup))

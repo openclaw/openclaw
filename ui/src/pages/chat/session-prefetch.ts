@@ -19,7 +19,6 @@ import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-e
 import { resolveChatSnapshotKey, resolveChatSnapshotSessionKey } from "./session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
-// Coalesce navigation intent while leaving time to warm history before a click.
 const SESSION_PREFETCH_INTENT_DELAY_MS = 75;
 const SESSION_PREFETCH_COOLDOWN_MS = 30_000;
 
@@ -51,7 +50,6 @@ type SessionPrefetchSnapshot = {
   listRevision: number;
   openSessionKeys: readonly string[];
   intentSessionKey: string | null;
-  /** False while a presented pane is still fetching its transcript. */
   presentedTranscriptsReady: boolean;
   rows: readonly GatewaySessionRow[] | null;
   snapshotHost: ChatSnapshotKeyHost;
@@ -80,7 +78,6 @@ function mayPrefetchHistory(
   );
 }
 
-// Synchronous request/cache owner; the page adapter below owns its lifetime.
 class SessionPrefetcher {
   private connected = false;
   private snapshot: SessionPrefetchSnapshot | null = null;
@@ -111,8 +108,6 @@ class SessionPrefetcher {
         key &&
         (sessionKey ? key === sessionKey : !scopePrefix || key.startsWith(scopePrefix))
       ) {
-        // Publication fencing alone leaves the obsolete socket read alive.
-        // Retire only this target; unrelated cache churn keeps its reader.
         this.retireCycle();
       }
     });
@@ -173,7 +168,6 @@ class SessionPrefetcher {
   private retireCycle(): void {
     const cycle = this.running;
     cycle?.controller.abort();
-    // Cancellation did not warm history. A later intent may retry immediately.
     if (cycle?.candidate) {
       this.lastAttemptAt.delete(cycle.candidate.snapshotKey);
     }
@@ -232,8 +226,6 @@ class SessionPrefetcher {
 
   private async prefetchIntendedSession(cycle: SessionPrefetchCycle): Promise<void> {
     const snapshot = cycle.snapshot;
-    // A presented transcript still in flight owns the socket; the pane's
-    // loading-changed event reschedules this cycle, so waiting costs no polling.
     if (
       !snapshot?.client ||
       !snapshot.rows ||
@@ -253,8 +245,6 @@ class SessionPrefetcher {
     if (cycle.controller.signal.aborted || !this.isCurrent(snapshot)) {
       return;
     }
-    // Refresh presented snapshots through their LRU owner before background writes
-    // so a full cache evicts stale entries instead of visible conversation panes.
     for (const sessionKey of snapshot.openSessionKeys) {
       const snapshotKey = resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey });
       const presented = getSessionCacheValue(this.cache, snapshotKey);
@@ -284,16 +274,12 @@ class SessionPrefetcher {
 
   private selectCandidate(snapshot: SessionPrefetchSnapshot): SessionPrefetchCandidate | null {
     const now = Date.now();
-    // Only attempts within the cooldown affect admission; old session keys
-    // must not accumulate across a long-lived page's navigation history.
     for (const [key, attemptedAt] of this.lastAttemptAt) {
       if (now - attemptedAt >= SESSION_PREFETCH_COOLDOWN_MS) {
         this.lastAttemptAt.delete(key);
       }
     }
     const row = snapshot.rows?.find((candidate) => candidate.key === snapshot.intentSessionKey);
-    // The presented pane owns transient run adoption and replay. Prefetch only
-    // warms durable history after navigation intent.
     if (!row || isSessionRunStateActive(row)) {
       return null;
     }
@@ -347,8 +333,6 @@ class SessionPrefetcher {
     if (!candidate) {
       return true;
     }
-    // Warm history is best effort; opening the pane revalidates its cursor.
-    // Cache invalidation and the final open-pane check still own publication.
     return (
       current.rows?.some(
         (row) => row.key === candidate.sessionKey && row.sessionId === candidate.sessionId,
@@ -375,7 +359,6 @@ class SessionPrefetcher {
   }
 }
 
-/** Owns page-lifetime observation; history requests and cache custody stay synchronous. */
 export function createSessionPrefetch(
   host: HTMLElement,
   cache: ChatMessageCache,
@@ -403,7 +386,6 @@ export function createSessionPrefetch(
       clearSubscriptions();
       context = next;
       if (context) {
-        // Retire obsolete request scopes on each publication, even while rendering is parked.
         subscriptions = [
           context.gateway.subscribe(syncSnapshot),
           context.sessions.subscribe(syncSnapshot),
@@ -415,7 +397,6 @@ export function createSessionPrefetch(
       return;
     }
     const source = context;
-    // The shell owns these sibling panes, whose public host properties describe readiness.
     const panes = chatPanesWithin(paneRoot).filter(
       (pane) => pane.closest("openclaw-app-shell") === paneRoot.closest("openclaw-app-shell"),
     );
@@ -465,7 +446,6 @@ export function createSessionPrefetch(
   }
 
   function sync(): void {
-    // Solid constructs the page before attachment; its commit supplies the shell.
     const root = host.closest("openclaw-app-shell") ?? host;
     if (root !== paneRoot) {
       paneListeners?.abort();
@@ -485,7 +465,6 @@ export function createSessionPrefetch(
     clearSubscriptions();
     prefetcher.disconnect();
   });
-  // Start with the page owner, before its first commit can trigger sibling work.
   sync();
   prefetcher.connect();
   return sync;

@@ -166,8 +166,6 @@ describe("rewind composer ownership", () => {
     },
   );
 
-  // The restored prompt is the next action after a rewind; waiting for the reload
-  // left the composer empty for the whole read.
   it("refills the composer before the rewind history reload resolves", async () => {
     const history = createDeferred<ChatHistoryResult>();
     const started = createDeferred();
@@ -256,7 +254,6 @@ describe("rewind composer ownership", () => {
         chatQueue: [],
         selectedChatSessionIncognito: false,
       };
-      // A stored revision may exceed the local clock before any edit is allocated here.
       persistChatComposerState(source, source.sessionKey, {
         draft: "",
         draftRevision: Date.now() + 60_000,

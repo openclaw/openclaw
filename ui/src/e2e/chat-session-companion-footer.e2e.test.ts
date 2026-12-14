@@ -17,7 +17,6 @@ const exchanges = [
   { question: "Did it run the tests?", answer: "Yes, the UI suite passed." },
 ];
 
-// Everything a transcript shows around its messages: footer tree and the space between groups.
 const transcriptShape = (surface: Locator) =>
   surface.evaluate((root) => {
     const groups = [...root.querySelectorAll<HTMLElement>(".chat-group")];
@@ -93,7 +92,6 @@ suite.define(() => {
           expect(await side.getByRole("button", { name: "Rewind", exact: true }).count()).toBe(0);
           expect(await transcriptShape(side)).toEqual({ ...mainShape, dividers: 0 });
           expect(await side.getByText(/^as of /).count()).toBe(0);
-          // The panel has no avatar gutter: answers start at the exchange edge.
           const inset = await side
             .locator(".chat-session-rail__exchange")
             .last()
@@ -114,7 +112,6 @@ suite.define(() => {
               await writeFile(path.join(suite.artifactDir, `${name}.png`), frame.png);
             };
             await capture("rest");
-            // Footers are hover-disclosed in both surfaces; capture each revealed.
             for (const [name, surface] of [
               ["main", main],
               ["side", side],

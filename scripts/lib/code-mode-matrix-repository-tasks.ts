@@ -54,7 +54,6 @@ function invoiceInput(rows: readonly InvoiceSeed[]): string {
     .join("");
 }
 
-// Expected totals start from integer seed facts, never the candidate's decimal parser.
 function expectedSummary(rows: readonly InvoiceSeed[]) {
   const open = rows.filter((invoice) => invoice.status === "open");
   const groups = open.filter(
@@ -315,7 +314,6 @@ async function evaluateInvoiceRepository(
     checks.heldOutBalances = await probe("balances", heldOut);
     checks.heldOutOrderIndependent = await probe("reordered", heldOut.toReversed());
     checks.emptyInput = await probe("empty", []);
-    // Candidate tests cannot prepare a different implementation for the independent probes.
     checks.testsPass = await run(nativeTestRunnerArgs(tests));
     const regressions = tests.filter((name) => !(name in original));
     if (checks.testsPass && regressions.length > 0) {

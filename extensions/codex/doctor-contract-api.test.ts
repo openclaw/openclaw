@@ -155,7 +155,6 @@ async function bindingFixture(
 }
 
 afterEach(async () => {
-  // Agent leases depend on shared state. Close in this order before removing Windows fixtures.
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawAgentDatabasesForTest();
@@ -751,14 +750,11 @@ describe("codex doctor contract", () => {
       threadId: "thread-escaped",
     });
     await fs.symlink(outsideDir, path.join(outerDir, "escaped"));
-    // A missing transcript through an escaping symlink must resolve its existing ancestor.
     await writeJson(externalStore, {
       "agent:main:foreign": legacySession("foreign", { sessionFile: "escaped/foreign.jsonl" }),
     });
     const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const params = {
-      // The store directory is exactly stateDir's parent. It stays indexed-only,
-      // and its explicit locator cannot escape that directory.
       config: { session: { store: externalStore } },
       env,
       stateDir,

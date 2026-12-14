@@ -154,7 +154,6 @@ it("renders the first row delivered to an initially empty transcript", async () 
 it.each(["resize clamp", "native return"] as const)(
   "distinguishes a %s after same-range reader scrolling before composer layout",
   async (movement) => {
-    // The frame fixture must restore native rAF after the fake clock is uninstalled.
     vi.useFakeTimers({ toNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     const flushFrames = stubAnimationFrames();
     transcriptDomState.measuredRowHeight = 1000;
@@ -178,7 +177,6 @@ it.each(["resize clamp", "native return"] as const)(
     );
     const rows = [contentRow("long-run", "Long transcript run")];
     const commitRequestedUpdate = async () => {
-      // TanStack queues its host notification behind updateComplete.
       await Promise.resolve();
       if (updateRequested) {
         updateRequested = false;
@@ -190,7 +188,6 @@ it.each(["resize clamp", "native return"] as const)(
         );
         transcript.update();
       }
-      // Connected row refs measure after their two owned microtask checkpoints.
       await Promise.resolve();
       await Promise.resolve();
       flushFrames();
@@ -204,7 +201,6 @@ it.each(["resize clamp", "native return"] as const)(
 
     nativeScroll(container, 200);
     await commitRequestedUpdate();
-    // Both offsets stay in one long row and away from the physical end.
     nativeScroll(container, 550);
     await commitRequestedUpdate();
     onReaderScroll.mockClear();
@@ -214,7 +210,6 @@ it.each(["resize clamp", "native return"] as const)(
       viewportHeight = 500;
       container.scrollTop = 500;
     } else {
-      // Native movement can reach the old end before its scroll event.
       container.scrollTop = 600;
       viewportHeight = 300;
     }
@@ -259,8 +254,6 @@ it.each([
       }
     });
     if (nativeResize !== "none") {
-      // beforeinput records intent without measuring. The native edit then
-      // changes the viewport before either the overflow or resize observer.
       publishTranscriptScroll(container, { type: "composer-input" });
       Object.defineProperty(container, "clientHeight", {
         configurable: true,
@@ -404,7 +397,6 @@ it.each([
     policy.chatLastScrollTop = 1600;
     container.dispatchEvent(input());
     expectReader(policy, away);
-    // The next content receipt may request follow before the key's native scroll arrives.
     expect(transcript.scrollToEnd({ source: "auto" })).toBe(!away);
     expect(container.scrollTop).toBe(1600);
   },
@@ -504,10 +496,8 @@ it("keeps native reader movement before a queued message-anchor restoration", as
   expect(transcript.isPositionSettled).toBe(true);
   expect(container.scrollTop).toBe(800);
   expect(bubble.getBoundingClientRect().top).toBe(200);
-  session.preserveReaderPosition();
   renderRows(rows);
 
-  // The browser moves first; its scroll event can follow the queued geometry commit.
   container.scrollTop = 776;
   expect(bubble.getBoundingClientRect().top).toBe(224);
   await Promise.resolve();
@@ -552,8 +542,6 @@ it.each(["native return", "resize clamp"] as const)(
       value: () => new DOMRect(0, -200, 800, 120),
     });
 
-    // Neither movement has delivered its native scroll event yet. A shrink
-    // reaches the end from above; only the reader's positive return grants follow.
     if (movement === "native return") {
       container.scrollTop = originalEnd;
     } else {
@@ -605,8 +593,6 @@ it.each([
   ],
   ["transcript text", "PageUp", () => <span>History</span>, false],
   ["readonly content", "End", () => <div contenteditable="false">History</div>, false],
-  // The pane keyboard suite covers native-control/platform variants.
-  // Retain downward nested scrolling and media boundaries in restoration.
   ["native video", "End", () => <video controls />, true],
   ["native audio paging", "PageDown", () => <audio controls />, false],
   ...nativeControlNavigationCases.filter(

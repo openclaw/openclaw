@@ -71,7 +71,6 @@ function invalidateFacts(projection: Projection, query: { agentId: string; key: 
   });
 }
 
-// Hold GatewayScheduler timeouts so WAL maintenance stays outside the request SQL budget.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => {
   vi.useRealTimers();
@@ -219,7 +218,6 @@ it("refuses held row facts after configured-alias close", async ({ signal }) => 
       await projection.ensureMaterialized();
       expect(projection.snapshot(query).row?.agentRuntime).toMatchObject({ id: "original" });
       const materialized = projection.materializedCount;
-      // Retire warm discovery aliases before the fresh row owner must route its own close.
       await closeOpenClawAgentDatabaseByPathAsync(storePath, query.agentId);
       await closeOpenClawAgentDatabaseByPathAsync(fs.realpathSync(storePath), query.agentId);
       gate = holdRowFacts(true);
@@ -262,7 +260,6 @@ it("preserves a keyed replacement while an older worker reply is pending", async
       sessionChanges.emit({ agentId: query.agentId, sessionKey: query.key });
       reading = projection.ensureMaterialized();
       await gate.entered.promise;
-      // The committed replacement retires authority before the older reply returns.
       seedRow(query, { ...entry, sessionId: "replacement" });
       expect(projection.isCurrent(original!)).toBe(false);
       const respond = vi.fn();
@@ -338,7 +335,6 @@ it.each([false, true])(
         const generation = projection.capture(b)?.generation;
         expect(generation).toBeDefined();
         if (structuralPending) {
-          // A committed category delta cannot resolve another row's unknown lineage.
           sessionChanges.emit({ sessionKey: c.key, factsInvalidated: true });
           expect(projection.capture(c)?.unresolvedDatabaseFacts).toBe(true);
         }
@@ -372,7 +368,6 @@ it.each([false, true])(
                 : [query],
             (read) => read.describe(query)?.entry,
           );
-        // Capture A's real database reply before B's independent committed mutation.
         sessionChanges.emit({ agentId: a.agentId, sessionKey: a.key });
         const readingA = describe(a);
         pending.push(readingA);
@@ -406,7 +401,6 @@ it.each([false, true])(
                         const result = await operation.execute(command, options);
                         if (command.type === "category.apply") {
                           applies++;
-                          // The native receipt survives losing the ordinary result message.
                           throw failure;
                         }
                         return result;
@@ -632,7 +626,6 @@ it.each([
       if (changesSibling) {
         const sibling = { agentId: unrelated.agentId, key: unrelated.sessionKey };
         expect(projection.capture(sibling)?.storedEntry?.label).toBe("Current sibling");
-        // Off-page metadata stays current; display facts are prepared when that row is read.
         expect(
           await withReadySessionRows(
             projection,

@@ -138,7 +138,6 @@ suite.define(() => {
       } else if (change === "role definition") {
         await gateway.emitGatewayEvent("config.changed", {});
       } else {
-        // users.setRole closes the named reader through the Gateway policy owner.
         const sockets = await gateway.getSocketCount();
         await gateway.closeLatest(4001, "operator role changed");
         await expect.poll(() => gateway.getSocketCount()).toBeGreaterThan(sockets);

@@ -67,7 +67,6 @@ function preparedGroup(key: string, message: unknown): MessageGroup {
   return requireGroup(groupMessages([{ kind: "message", key, message }])[0]);
 }
 
-// Display fixtures need provenance markers for inbound-metadata stripping.
 const SENDER_METADATA_BLOCK = `${markInboundContextLabel("Sender:")}\n\`\`\`json\n{"label":"openclaw-control-ui","id":"openclaw-control-ui"}\n\`\`\``;
 
 const user = chatMessage.bind(null, "user");
@@ -232,6 +231,42 @@ it("keeps the widget at its durable result when a live terminal repeats that vie
     .flatMap(normalizedBlocks)
     .flatMap((b) => (b.type === "canvas" ? [b.preview.title] : b.type === "text" ? [b.text] : []));
   expect(labels).toEqual(["Compare both routes", "North Ridge", "More prose"]);
+});
+
+it("retains the live MCP App at its tool result when history projects it onto the answer", () => {
+  const runId = "run-live";
+  const prompt = nativeUser(runId, "Show projects.", 10, { runId });
+  const live = mcpAppLiveResult("projects", "list", 20);
+  const result = {
+    ...mcpAppResult("projects", "list", 20),
+    __openclaw: { id: "list", seq: 2, runId },
+  };
+  const answer = nativeMessage(
+    "assistant",
+    [
+      textBlock("Found projects."),
+      mcpAppCanvasBlock("projects", "list"),
+      mcpAppCanvasBlock("details", "detail"),
+    ],
+    30,
+    { id: "answer", seq: 3, runId },
+  );
+  const views = (messages: unknown[], toolMessages: unknown[] = []) =>
+    messageGroups({ messages, toolMessages, showToolCalls: false }).flatMap((group) =>
+      group.messages.flatMap(({ message, key }) =>
+        normalizeMessage(message).content.flatMap((block) =>
+          block.type === "canvas" && block.preview.mcpApp
+            ? [[block.preview.mcpApp.viewId, key]]
+            : [],
+        ),
+      ),
+    );
+  const initial = views([prompt], [live]);
+  const finalOnly = views([prompt, answer]);
+  expect(initial).toEqual([["projects", expect.any(String)]]);
+  expect(finalOnly.map(([viewId]) => viewId)).toEqual(["projects", "details"]);
+  expect(views([prompt, result])).toEqual(initial);
+  expect(views([prompt, result, answer])).toEqual([...initial, finalOnly[1]]);
 });
 
 function messageGroups(props: Partial<CachedChatItemsProps>): MessageGroup[] {

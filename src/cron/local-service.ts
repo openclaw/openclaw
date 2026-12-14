@@ -7,7 +7,6 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { CronService } from "./service.js";
 import { resolveCronJobsStorePathAsync } from "./store.js";
 
-/** Offline custody is supplied by the caller; this owner never starts scheduled execution. */
 export async function withLocalCronService<T>(
   getRuntimeConfig: () => OpenClawConfig,
   run: (service: CronService) => Promise<T>,

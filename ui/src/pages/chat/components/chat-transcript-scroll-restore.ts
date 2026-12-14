@@ -10,7 +10,7 @@ import type { TranscriptInitialRange } from "./chat-transcript-initial-range.ts"
 import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
 import type { TranscriptMessageElements } from "./chat-transcript-message-elements.ts";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
-import type { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
+import type { TranscriptReadingPosition } from "./chat-transcript-reading-position.ts";
 import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "./chat-transcript-scroll-events.ts";
 import {
   type TranscriptCallbacks,
@@ -49,7 +49,8 @@ type TranscriptScrollCancellationOwner = {
   >;
   readonly initialRange: Pick<TranscriptInitialRange, "finishEnd" | "finishEndWhenSettled">;
   readonly endAnchor: Pick<TranscriptEndAnchor, "capture" | "clear">;
-  readonly prependAnchor: Pick<TranscriptPrependAnchor, "clear">;
+  clearReadingPosition(): void;
+  retireReaderShift(): void;
   readonly scrollRestoreHost: Pick<TranscriptScrollRestoreHost, "pendingScrollFrame">;
   getScrollElement(): HTMLDivElement | null;
   getLifecycle(): unknown;
@@ -77,7 +78,7 @@ export function cancelTranscriptScroll(
   } else {
     owner.endAnchor.clear();
   }
-  owner.prependAnchor.clear();
+  owner.clearReadingPosition();
   if (!preserveEnd || unissuedEnd) {
     // Retire the vendor target before range work can admit a replacement.
     // Unissued preparation must not manufacture a native offset target.
@@ -100,6 +101,14 @@ export function cancelTranscriptScroll(
   // Replay them before reader input; only an issued target needs a native stop.
   if (command?.behavior === "smooth") {
     owner.measureRowsWithoutScrollAdjustment();
+  }
+  if (
+    preserveEnd &&
+    !owner.offsetState.hasPendingCommand &&
+    element === owner.getScrollElement() &&
+    lifecycle === owner.getLifecycle()
+  ) {
+    owner.retireReaderShift();
   }
   if (
     !unissuedEnd &&
@@ -200,7 +209,6 @@ function settlePendingScroll(owner: TranscriptScrollRestoreHost, scrollTop: numb
         ? owner.isContentReady() && owner.getRowCount() === 0
         : maxScrollTop - scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   });
-  // Publish the restored reader before queued hydration/resize follow runs.
   owner.onReaderScroll();
 }
 
@@ -210,7 +218,7 @@ type TranscriptLayoutRestoreHost = {
   scrollElement: HTMLDivElement | null;
   threadInnerElement: HTMLDivElement | null;
   callbacks: TranscriptCallbacks;
-  prependAnchor: TranscriptPrependAnchor;
+  readingPosition: Pick<TranscriptReadingPosition, "pinMessage">;
   offsetState: TranscriptOffsetState;
   initialRange: TranscriptInitialRange;
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>;
@@ -249,12 +257,12 @@ export function completeTranscriptLayout(owner: TranscriptLayoutRestoreHost): vo
     } else {
       const rowKey = owner.messageReveal.committed.byKey.get(bookmark.messageKey);
       const index = rowKey ? rowIndexes.get(rowKey) : undefined;
-      if (index !== undefined && owner.scrollElement) {
-        // Reuse the measured prepend owner after a remount; cached pixels
-        // alone cannot identify a reader in a different resident window.
+      if (rowKey && index !== undefined && owner.scrollElement) {
+        // Pin the recorded message in the current reading-position owner; cached
+        // pixels alone cannot identify a different resident window.
         owner.offsetState.pendingScrollOffset = null;
         owner.initialRange.finish();
-        owner.prependAnchor.restoreBookmark(bookmark);
+        owner.readingPosition.pinMessage(bookmark.messageKey, rowKey, bookmark.offset);
         owner.virtualizer.scrollToIndex(index, { align: "start", behavior: "instant" });
         // A saved reader owns follow policy even while the initial range is clamped.
         owner.callbacks.onReaderScroll?.(false, "bookmark");
@@ -304,13 +312,20 @@ export function completeTranscriptLayout(owner: TranscriptLayoutRestoreHost): vo
   }
   if (
     canFollowTranscriptEnd(owner.bookmarkState, owner.offsetState, owner.callbacks) &&
-    !(owner.offsetState.pendingInteractionAnchor || owner.offsetState.touchActive)
+    !owner.offsetState.touchActive
   ) {
     const behavior = owner.offsetState.scrollCommand?.behavior ?? "instant";
     owner.scrollToEnd({ source: "auto", behavior });
     owner.offsetState.syncNativeOffset?.();
   }
   if (isTranscriptRangeCommitted(owner.threadInnerElement, owner.virtualizer)) {
+    if (
+      canFollowTranscriptEnd(owner.bookmarkState, owner.offsetState, owner.callbacks) &&
+      !owner.offsetState.touchActive &&
+      owner.callbacks.deferInitialReveal?.()
+    ) {
+      return;
+    }
     applyRail?.();
     owner.initialRange.complete();
     owner.renderer.syncInitialPosition();

@@ -1,5 +1,3 @@
-/** Browser-safe identity and replay rules shared by Gateway conversation clients. */
-
 import { asNullableRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as readNonemptyString } from "@openclaw/normalization-core/string-coerce";
 import { entryMatches } from "./session-projection-entry-match.js";
@@ -84,7 +82,6 @@ export type SessionProjectionRunStatus =
 export type SessionProjectionRun = {
   runId: string;
   seq?: number;
-  /** Connection-local event order of the live message, independent of source execution numbering. */
   eventSeq?: number;
   status: SessionProjectionRunStatus;
   message?: unknown;
@@ -217,10 +214,6 @@ export function projectLiveSessionMessage(
     const durable = existing.identity?.id ? existing : incoming.identity.id ? incoming : null;
     const provisional = durable === existing ? incoming : existing;
     if (durable && isToolUsePersistedFinalRow(durable.message)) {
-      // Exact durable identities and persistence receipts never need inference.
-      // For provisional adoption,
-      // use the snapshot owner in both arrival orders, excluding the live copy
-      // itself from the history that can contradict the terminal position.
       const history = state.entries.filter((entry) => entry !== provisional);
       const snapshot = durable === incoming ? insertEntry(history, durable) : history;
       const runId = provisional.identity?.runId;
@@ -230,8 +223,6 @@ export function projectLiveSessionMessage(
         return withEntries(state, insertEntry(state.entries, incoming, state.runs));
       }
       if (terminalMatch.inferred && durable.identity && runId && run) {
-        // Keep the original live entry until authoritative history confirms
-        // the inference or restores it after revealing a later assistant row.
         const inferredSnapshotTerminal = { entry: provisional, matchedIdentity: durable.identity };
         state = {
           ...state,
@@ -251,8 +242,6 @@ export function projectLiveSessionMessage(
     return state;
   }
   if (!existing.pending && existing.identity?.id && !incoming.identity.id) {
-    // A terminal projection carries no transcript identity; adopting it over the
-    // durable row would lose the ID every later snapshot reconciles against.
     return state;
   }
   if (
@@ -279,7 +268,6 @@ export function projectLiveSessionMessage(
   return withEntries(state, state.entries.toSpliced(existingIndex, 1, incoming));
 }
 
-/** Only observed live events and this client's pending turns may survive an older snapshot. */
 export function reconcileSessionProjectionSnapshot(
   state: SessionProjectionState,
   messages: readonly unknown[],
@@ -325,7 +313,6 @@ export function reconcileSessionProjectionSnapshot(
         current.identity?.runId &&
         run
       ) {
-        // Tentative history matches retain their original live ordering until confirmed.
         runs[current.identity.runId] = {
           ...run,
           revision: Symbol("run"),
@@ -344,7 +331,6 @@ export function reconcileSessionProjectionSnapshot(
     if (!inferred) {
       continue;
     }
-    // Removal and visibility policy retire a candidate; neither contradicts its identity.
     const candidateRemains = entries.some((entry) =>
       sameTranscriptIdentity(entry.identity, inferred.matchedIdentity),
     );
@@ -388,7 +374,6 @@ function updateRun(
     delete normalizedIncoming.errorMessage;
   }
   const current = state.runs[incoming.runId];
-  // Only newer run-event order can distinguish resumed output from buffered stale deltas.
   const resumesErrorProjection =
     current?.status === "error" &&
     incoming.status === "streaming" &&
@@ -410,7 +395,6 @@ function updateRun(
       canAcceptFinal &&
       incomingFinalIdentity !== null &&
       !hasSessionProjectionAcceptedFinal(current, incoming.message);
-    // Distinct valid finals are remembered; the first delivered reply remains immutable.
     const recoverMessage = acceptFinal && !currentHasDisplayableMessage;
     const recoverError =
       !current.suppressErrorNotice &&
@@ -477,7 +461,6 @@ function updateRun(
         ),
       )
     : state;
-  // Completing a previously active run moves it behind older completed diagnostics.
   const previousRuns =
     current && current.status === "streaming" && incoming.status !== "streaming"
       ? Object.fromEntries(Object.entries(state.runs).filter(([runId]) => runId !== incoming.runId))
@@ -517,19 +500,16 @@ function updateRun(
   };
   return {
     ...resumedState,
-    // Continuing a run changes neither membership nor the retention partition.
     runs: current?.status === incoming.status ? runs : retainSessionProjectionRuns(runs),
   };
 }
 
-/** Reduces durable events, snapshots, and transport lifecycle without client-specific policy. */
 export function reduceSessionProjection(
   state: SessionProjectionState,
   event: SessionProjectionEvent,
 ): SessionProjectionState {
   const scope = readEventScope(event);
   if (event.type === "snapshotLoaded") {
-    // A delayed response cannot switch this reducer back into a reset or abandoned epoch.
     return scopesMatch(state.scope, scope)
       ? reconcileSessionProjectionSnapshot(state, event.messages, scope, event.options)
       : state;
@@ -562,8 +542,6 @@ export function reduceSessionProjection(
         return state;
       }
       const seed = state.entries.find((entry) => entry.message === event.message);
-      // Explicit send ownership may promote its same native seed. Durable and
-      // imported rows stay authoritative so send failure cannot remove them.
       if (
         seed &&
         !seed.pending &&
@@ -586,7 +564,6 @@ export function reduceSessionProjection(
       const runId = normalizeSessionProjectionRunId(event.idempotencyKey ?? event.runId);
       const previousRunId = normalizeSessionProjectionRunId(event.previousRunId);
       if (!runId || !previousRunId || previousRunId === runId) {
-        // An acknowledgement is not transcript evidence; retain pending until persistence.
         return state;
       }
       let changed = false;
@@ -636,7 +613,6 @@ export function reduceSessionProjection(
     case "transportGap":
       return state.hasTransportGap ? state : { ...state, hasTransportGap: true };
     case "reconnected":
-      // A successful reconnect cannot clear a known gap before authoritative history arrives.
       return state;
     default:
       return state;

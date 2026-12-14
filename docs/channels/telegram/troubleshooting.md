@@ -4,6 +4,7 @@ read_when:
   - The bot does not reply in a Telegram group
   - Commands are missing or the token is rejected at startup
   - Long polling stalls or Telegram API calls fail
+  - Group replies arrive slowly or logs show Telegram flood control
 title: "Telegram troubleshooting"
 sidebarTitle: "Troubleshooting"
 ---
@@ -83,6 +84,15 @@ Symptom-first checks for a Telegram bot that is not behaving.
 
   </Accordion>
 
+  <Accordion title="Group replies arrive slowly or logs show flood control">
+
+    Telegram lets a bot send about 20 new messages per minute in each group. All topics in a forum share that limit. OpenClaw paces each group to 20 new messages and 20 edits or other calls in any rolling minute. Calls over the limit wait their turn, and stream previews are skipped rather than queued.
+
+    - `Telegram flood control on <method>: all calls for this bot wait Ns` means Telegram returned 429. OpenClaw pauses every call for that bot until the wait ends, then retries final replies.
+    - With `/verbose on`, each tool summary is a separate message, so a tool-heavy turn can use the whole group limit and later replies wait. Use `/verbose off` to keep tool progress in the edited progress message.
+
+  </Accordion>
+
   <Accordion title="Polling or network instability">
 
     The `Node 22+` references below describe Node networking behavior, not OpenClaw's
@@ -91,6 +101,7 @@ Symptom-first checks for a Telegram bot that is not behaving.
     - Node 22+ with a custom fetch/proxy can trigger immediate abort behavior if `AbortSignal` types mismatch.
     - Some hosts resolve `api.telegram.org` to IPv6 first; broken IPv6 egress causes intermittent API failures.
     - Logs with `TypeError: fetch failed` or `Network request for 'getUpdates' failed!` are retried as recoverable network errors.
+    - After transient typing failures, reply typing cues pause during a bot-wide cooldown. Locally skipped cues do not log API errors or stop the reply's typing keepalive; cues can resume when the cooldown expires while the reply is still active.
     - During polling startup, OpenClaw reuses the successful startup `getMe` check for grammY so the runner does not need a second `getMe` before the first `getUpdates`.
     - If `deleteWebhook` fails with a transient network error during polling startup, OpenClaw continues into long polling instead of making another pre-poll control-plane call. A still-active webhook then surfaces as a `getUpdates` conflict; OpenClaw rebuilds the transport and retries webhook cleanup.
     - `Polling stall detected` in logs means OpenClaw restarts polling and rebuilds the transport after 120 seconds without completed long-poll liveness by default.

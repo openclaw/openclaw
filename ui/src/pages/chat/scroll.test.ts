@@ -56,13 +56,11 @@ function createScrollHost(
     chatLastScrollTop: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
-    chatUserNearBottom: true,
     chatFollowLocked: false,
     chatReadingHistory: false,
     chatNewMessagesBelow: false,
     chatIsProgrammaticScroll: () => false,
     chatScrollToEnd: vi.fn<(options: ChatScrollToEndOptions) => boolean>(() => {
-      // Record the owner's requested end, independently of viewport clamping.
       container.scrollTop = container.scrollHeight;
       return true;
     }),
@@ -143,7 +141,7 @@ describe("handleChatScroll", () => {
     expect(host.chatFollowLocked).toBe(true);
     scroll(host, 1400, 600);
     scroll(host, 1400, 600);
-    expect(host).toMatchObject({ chatFollowLocked: true, chatUserNearBottom: false });
+    expect(host).toMatchObject({ chatFollowLocked: true });
     Object.defineProperty(container, "clientHeight", { value: 600 });
     container.scrollTop = 1400;
     handleChatScrollTakeover(host);
@@ -153,7 +151,6 @@ describe("handleChatScroll", () => {
       chatReadingHistory: false,
       chatNewMessagesBelow: false,
       chatFollowLocked: false,
-      chatUserNearBottom: true,
     });
   });
 });
@@ -212,7 +209,6 @@ describe("scheduleChatScroll", () => {
   it("preserves a locked viewport across the same resize", () => {
     const { host, container } = createScrollHost({ scrollTop: 1100, clientHeight: 900 });
     host.chatHasAutoScrolled = true;
-    host.chatUserNearBottom = false;
     host.chatFollowLocked = true;
     host.chatLastScrollHeight = 2000;
     Object.defineProperty(container, "clientHeight", { value: 400 });
@@ -227,7 +223,7 @@ describe("scheduleChatScroll", () => {
     host.chatIsProgrammaticScroll = () => true;
     host.chatLastScrollTop = 1600;
     scroll(host, 1589);
-    expect(host).toMatchObject({ chatFollowLocked: true, chatUserNearBottom: false });
+    expect(host).toMatchObject({ chatFollowLocked: true });
     Object.defineProperty(container, "scrollHeight", { value: 2050 });
     scheduleChatScroll(host);
     expect(container.scrollTop).toBe(1589);
@@ -237,7 +233,6 @@ describe("scheduleChatScroll", () => {
     scroll(host, 1600);
     expect(host).toMatchObject({
       chatFollowLocked: false,
-      chatUserNearBottom: true,
       chatNewMessagesBelow: false,
     });
   });
@@ -299,13 +294,11 @@ describe("scheduleChatScroll", () => {
 it("resets state for new chat session", () => {
   const { host } = createScrollHost();
   host.chatHasAutoScrolled = true;
-  host.chatUserNearBottom = false;
   host.chatFollowLocked = true;
   host.chatLastScrollTop = 300;
   resetChatScroll(host);
   expect(host).toMatchObject({
     chatHasAutoScrolled: false,
-    chatUserNearBottom: true,
     chatFollowLocked: false,
     chatLastScrollTop: 0,
   });
@@ -321,7 +314,6 @@ describe("programmatic scroll ownership", () => {
     scroll(host, 1510);
     expect(host).toMatchObject({
       chatFollowLocked: false,
-      chatUserNearBottom: true,
       chatNewMessagesBelow: false,
     });
 
@@ -329,7 +321,6 @@ describe("programmatic scroll ownership", () => {
     handleChatScrollTakeover(host);
     expect(host).toMatchObject({
       chatFollowLocked: true,
-      chatUserNearBottom: false,
       chatNewMessagesBelow: true,
     });
   });
@@ -374,7 +365,6 @@ describe("programmatic scroll ownership", () => {
     const { host } = createScrollHost({ scrollTop: 500 });
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true }));
     host.chatHasAutoScrolled = true;
-    host.chatUserNearBottom = false;
     scheduleChatScroll(host, true, true, { source: "manual" });
     frames.runNext();
     expect(host.chatScrollToEnd).toHaveBeenCalledWith({ behavior: "auto", source: "manual" });
@@ -395,7 +385,6 @@ describe("programmatic scroll ownership", () => {
     expect(host).toMatchObject({
       chatHasAutoScrolled: true,
       chatFollowLocked: true,
-      chatUserNearBottom: false,
       chatNewMessagesBelow: true,
     });
   });
@@ -410,11 +399,10 @@ it("retires pending follow at the physical end until the reader returns", () => 
   expect(frames.pending.size).toBe(0);
   expect(host).toMatchObject({
     chatFollowLocked: true,
-    chatUserNearBottom: false,
     chatHasAutoScrolled: true,
     chatReadingHistory: false,
     chatNewMessagesBelow: false,
   });
   handleChatScrollTakeover(host, true);
-  expect(host).toMatchObject({ chatFollowLocked: false, chatUserNearBottom: true });
+  expect(host).toMatchObject({ chatFollowLocked: false });
 });

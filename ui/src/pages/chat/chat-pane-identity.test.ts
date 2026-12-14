@@ -40,16 +40,6 @@ import {
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import type { ChatSessionSnapshot } from "./session-snapshot-contract.ts";
 
-function createLiveSessionContext(client: GatewayBrowserClient, sessions?: SessionCapability) {
-  const initial = createInitializationContext();
-  const live = createSessionContext(client, sessions);
-  return {
-    ...initial,
-    ...live,
-    config: { ...initial.config, current: { ...initial.config.current, ...live.config.current } },
-  };
-}
-
 function makeApproval(
   id: string,
   request: Partial<ExecApprovalRequest["request"]>,
@@ -198,6 +188,12 @@ describe("chat pane assistant identity snapshots", () => {
           method: string,
           params?: { key?: string; agentId?: string; initialHistory?: unknown },
         ) => {
+          if (method === "sessions.list") {
+            return sessionsResult([], 1);
+          }
+          if (method === "models.list") {
+            return { models: [] };
+          }
           if (method === "sessions.messages.subscribe") {
             return {
               key: params?.key,
@@ -214,10 +210,9 @@ describe("chat pane assistant identity snapshots", () => {
         },
       );
       const client = { request } as unknown as GatewayBrowserClient;
-      const context = createLiveSessionContext(client);
+      const { pane } = createTestChatPane({ client });
+      const context = pane.context;
       Object.assign(context.agents, { ensureList: vi.fn(async () => null) });
-      const { pane } = createTestChatPane({ client, sessions: context.sessions });
-      pane.context = context;
       pane.connectedClient = null;
       pane.sessionKey = "global";
       pane.agentId = paneAgentId;
@@ -267,7 +262,6 @@ describe("chat pane assistant identity snapshots", () => {
       const nextClient = replace ? createGatewayBrowserClientFixture() : client;
       for (const phase of ["reconnecting", "connected"] as const) {
         pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client: nextClient, phase });
-        // Only an unscoped name remains a fallback across Gateways.
         expect(state).toMatchObject({
           assistantName: expected,
           assistantAvatar: replace ? null : "⚓",
@@ -376,7 +370,7 @@ function createGlobalFeaturePane(
     reconcile: vi.fn(),
     think: () => undefined,
   });
-  const context = createLiveSessionContext(client, sessions);
+  const context = createSessionContext(client, sessions);
   context.gateway.snapshot.hello = gatewayHelloForMethods(methods);
   const pane = createRenderTestChatPane();
   const state = pane.initialize(context);
@@ -407,11 +401,6 @@ function createGlobalFeaturePane(
         kind: "global",
       },
     });
-    state.sessionsResultAgentId = agentId;
-    state.sessionsResult = sessionsResult(
-      [{ key: "global", agentId, sessionId: `${agentId}-parent`, kind: "global", updatedAt: 1 }],
-      1,
-    );
   };
   select("research");
   connectPaneTestView(pane);
@@ -712,7 +701,6 @@ describe("chat pane message cuts", () => {
       } else if (change === "reconnect") {
         state.connectionEpoch = ++pane.connectionGeneration;
       } else {
-        // A -> B -> A retains A's component, session key, and connection.
         pane.presented = false;
         pane.presented = true;
       }

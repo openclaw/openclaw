@@ -22,7 +22,7 @@ import {
   SettingsValue,
 } from "../../components/solid/settings-ui.tsx";
 import { registerMemoryImportEnglish } from "../../i18n/locales/en-memory-import.ts";
-import { normalizeAgentLabel } from "../../lib/agents/display.ts";
+import { countAgentLabels, normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
@@ -440,6 +440,19 @@ function Confirmation(props: { view: MemoryImportViewProps; backfill?: boolean }
 }
 
 function IntroSection(props: { view: MemoryImportViewProps }) {
+  const agentOptions = createMemo(() => {
+    const agents = props.view.agents;
+    const counts = countAgentLabels(agents);
+    return agents.map((agent) => {
+      const label = normalizeAgentLabel(agent);
+      return {
+        value: agent.id,
+        label,
+        agent,
+        description: label !== agent.id && (counts.get(label) ?? 0) > 1 ? agent.id : undefined,
+      };
+    });
+  });
   const busy = () =>
     props.view.loading ||
     props.view.applyingProviderId !== null ||
@@ -467,13 +480,9 @@ function IntroSection(props: { view: MemoryImportViewProps }) {
           title={t("memoryImport.agent")}
           control={
             <openclaw-agent-select
-              class="agent-select--settings"
+              class="agent-select--settings agent-select--workspace-target"
               name="memory-import-agent"
-              prop:options={props.view.agents.map((agent) => ({
-                value: agent.id,
-                label: normalizeAgentLabel(agent),
-                agent,
-              }))}
+              prop:options={agentOptions()}
               prop:value={props.view.selectedAgentId ?? ""}
               prop:placeholder={t("memoryImport.chooseAgent")}
               prop:accessibleLabel={t("memoryImport.agent")}

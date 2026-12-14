@@ -67,7 +67,6 @@ export function renderTranscriptSearch(paneId: string) {
   return new NativeFixture(paneId, true);
 }
 
-/** Retain native components between commits, including moves of session-owned row roots. */
 export function render(value: NativeContent, container: HTMLElement): void {
   const transcript = value instanceof NativeFixture ? value.thread?.transcript : undefined;
   transcript?.start();

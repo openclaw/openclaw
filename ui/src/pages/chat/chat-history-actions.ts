@@ -198,6 +198,7 @@ function captureRewindChatHistory(
   state: RewindChatHistoryState,
   entryId: string,
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
+  onIncompleteRestore?: () => void,
 ) {
   const view = captureChatHistoryView(state);
   const readComposer = () =>
@@ -212,6 +213,7 @@ function captureRewindChatHistory(
     state,
     entryId,
     attachmentReads,
+    onIncompleteRestore,
     view,
     readComposer,
     sessions: state.sessions,
@@ -226,11 +228,12 @@ export async function rewindChatHistory(
   state: RewindChatHistoryState,
   entryId: string,
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
+  onIncompleteRestore?: () => void,
 ): Promise<{ editorText?: string } | null> {
   if (!state.client || !state.connected) {
     return null;
   }
-  const operation = captureRewindChatHistory(state, entryId, attachmentReads);
+  const operation = captureRewindChatHistory(state, entryId, attachmentReads, onIncompleteRestore);
   const actions = await loadChatHistoryActions(state, operation.view);
   return actions ? actions.rewindChatHistory(operation) : null;
 }

@@ -10,13 +10,11 @@ export function readChatThreadMessageIdentity(message: unknown) {
   return readSessionMessageIdentity(message, { messageId: surfaceId });
 }
 
-/** Causal boundaries follow execution ownership, which can differ from the submit key. */
 export function userTurnRunId(message: unknown): string | null {
   const identity = readChatThreadMessageIdentity(message);
   return identity?.role === "user" ? identity.runId : null;
 }
 
-/** Submission proof uses the recorded key, never execution correlation. */
 export function findChatSubmissionMessage(
   messages: unknown,
   runId: string | undefined,
@@ -34,7 +32,6 @@ export function findChatSubmissionMessage(
       (identity.idempotencyKey === runId || identity.idempotencyKey === `${runId}:user`)
     ) {
       match = identity;
-      // A durable user receipt supersedes a local display copy in the same batch.
       if (identity.id !== null || identity.sequence !== null) {
         return identity;
       }
@@ -43,7 +40,6 @@ export function findChatSubmissionMessage(
   return match;
 }
 
-/** Gateway anchor IDs also belong to roleless status and compaction rows. */
 export function nativeHistoryMessageSourceId(message: unknown): string | null {
   const id = asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.id;
   return typeof id === "string" && id ? id : null;
@@ -78,7 +74,5 @@ export function nativeHistoryMessageIdentity(message: unknown): string | null {
   if (metadata) {
     projection["__openclaw"] = projectionMetadata;
   }
-  // History timestamps and provider replay data are not display identity.
-  // Keep every other projection byte so siblings from one transcript row stay distinct.
   return `${sourceIdentity}:${JSON.stringify(projection)}`;
 }
