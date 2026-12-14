@@ -246,6 +246,41 @@ describe("agents bind/unbind commands", () => {
     });
   });
 
+  it("keeps a legacy bare rule when a bare unbind selects all of several accounts", async () => {
+    const config = {
+      agents: explicitAgents,
+      channels: {
+        discord: {
+          enabled: true,
+          accounts: { default: { enabled: true }, work: { enabled: true } },
+        },
+      },
+      bindings: [route("discord", undefined, "ops")],
+    } as OpenClawConfig;
+    setConfig(config);
+    await update("unbind", { agent: "ops", bind: ["discord"], json: true });
+    expect(writeConfigFileMock).not.toHaveBeenCalled();
+    expect(json.mock.lastCall?.[0]).toEqual(
+      expect.objectContaining({ removed: [], missing: ["discord accountId=*"] }),
+    );
+  });
+
+  it.each([[["discord:work", "discord"]], [["discord", "discord:work"]]])(
+    "removes only work when one batch names work twice (%j)",
+    async (bind) => {
+      const config = { agents: explicitAgents, channels: workOnlyChannels } as OpenClawConfig;
+      setConfig({
+        ...config,
+        bindings: [route("discord", "work", "ops"), route("discord", undefined, "ops")],
+      });
+      await update("unbind", { agent: "ops", bind });
+      expect(writeConfigFileMock).toHaveBeenLastCalledWith({
+        ...config,
+        bindings: [route("discord", undefined, "ops")],
+      });
+    },
+  );
+
   it.each(["telegram", "discord"])(
     "binds default and the bare %s in one batch, then a bare unbind removes only work",
     async (channel) => {

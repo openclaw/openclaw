@@ -163,9 +163,15 @@ export function removeAgentBindings(
       }
       conflictingAgentId = currentAgentId;
     }
-    // Bare selectors also reach the rule an older CLI saved for the same request,
-    // but only when the inferred rule itself is absent.
-    for (const fallback of matchedIndex < 0 ? (options?.fallbacks?.[bindingIndex] ?? []) : []) {
+    // Bare selectors also reach the rule an older CLI saved for the same request, but only
+    // when the inferred rule was not saved at all, so batch order cannot widen the removal.
+    const inferredRuleSaved = existingRoutes.some(
+      (current) =>
+        normalizeAgentId(current.agentId) === desiredAgentId &&
+        bindingMatchKey(current.match) === key,
+    );
+    const fallbacks = inferredRuleSaved ? [] : (options?.fallbacks?.[bindingIndex] ?? []);
+    for (const fallback of matchedIndex < 0 ? fallbacks : []) {
       matchedIndex = existingRoutes.findIndex(
         (current, i) =>
           !removeIndexes.has(i) &&
@@ -208,13 +214,25 @@ export function removeAgentBindings(
   };
 }
 
+type BindingAccountSource = "explicit" | "plugin" | "all-accounts" | "default-account" | "none";
+
 function buildChannelBinding(params: {
   channel: ChannelId;
   config: OpenClawConfig;
   agentId: string;
   explicitAccountId?: string;
 }): AgentRouteBinding {
+  return resolveChannelBinding(params).binding;
+}
+
+function resolveChannelBinding(params: {
+  channel: ChannelId;
+  config: OpenClawConfig;
+  agentId: string;
+  explicitAccountId?: string;
+}): { binding: AgentRouteBinding; source: BindingAccountSource } {
   let accountId = params.explicitAccountId?.trim();
+  let source: BindingAccountSource = accountId ? "explicit" : "none";
   if (!accountId) {
     const plugin =
       getLoadedChannelPlugin(params.channel) ?? getBundledChannelSetupPlugin(params.channel);
@@ -226,8 +244,10 @@ function buildChannelBinding(params: {
     });
     if (pluginAccountId?.trim()) {
       accountId = pluginAccountId.trim();
+      source = "plugin";
     } else if (plugin && plugin.config.listAccountIds(params.config).length > 1) {
       accountId = "*";
+      source = "all-accounts";
     } else if (plugin) {
       // A binding without an account matches only the literal `default` account,
       // so pin it when the channel's default account has another id.
@@ -237,6 +257,7 @@ function buildChannelBinding(params: {
         normalizeAccountId(defaultAccountId) !== DEFAULT_ACCOUNT_ID
       ) {
         accountId = defaultAccountId;
+        source = "default-account";
       }
     }
   }
@@ -244,7 +265,7 @@ function buildChannelBinding(params: {
   if (accountId) {
     match.accountId = accountId;
   }
-  return { type: "route", agentId: params.agentId, match };
+  return { binding: { type: "route", agentId: params.agentId, match }, source };
 }
 
 export function buildChannelBindings(params: {
@@ -353,10 +374,9 @@ function buildBareSelectorFallbacks(params: {
   if (!normalizeOptionalString(params.built.match.accountId)) {
     return [];
   }
-  const fallbacks: AgentRouteBinding[] = [];
   // Some channels count accounts named only by saved bindings; infer as a bind on a
   // binding-free config would, so a bare unbind still finds the rule a bare bind saved.
-  const withoutRoutes = buildChannelBinding({
+  const { binding: withoutRoutes, source } = resolveChannelBinding({
     channel: params.channel,
     config: {
       ...params.config,
@@ -364,10 +384,12 @@ function buildBareSelectorFallbacks(params: {
     },
     agentId: params.agentId,
   });
-  if (
-    normalizeOptionalString(withoutRoutes.match.accountId) &&
-    bindingMatchKey(withoutRoutes.match) !== bindingMatchKey(params.built.match)
-  ) {
+  // Older CLIs saved a bare rule only where this one pins the sole named default account.
+  if (source !== "default-account") {
+    return [];
+  }
+  const fallbacks: AgentRouteBinding[] = [];
+  if (bindingMatchKey(withoutRoutes.match) !== bindingMatchKey(params.built.match)) {
     fallbacks.push(withoutRoutes);
   }
   // Rules saved without an account by CLIs that did not infer one.
