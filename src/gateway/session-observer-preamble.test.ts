@@ -174,3 +174,24 @@ it("saves an unfinished live headline once when a model digest intervenes", asyn
   expect(persist).toHaveBeenCalledTimes(2);
   expect(session.previousDigest?.headline).toBe("Checking files");
 });
+
+it("finishes a second ID-less stream with the same text without replaying its end", async () => {
+  const { session, publisher, persist, publish } = fixture("Previous work");
+  const send = (phase: string, progressText: string) =>
+    publisher.handle(session, {
+      runId: session.runId,
+      seq: 1,
+      stream: "item",
+      ts: Date.now(),
+      data: { kind: "preamble", phase, progressText },
+    });
+  await send("end", "OK");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await send("update", "O");
+  expect(session.previousDigest?.headline).toBe("O");
+  await send("end", "OK");
+  await send("end", "OK");
+  expect(session.previousDigest?.headline).toBe("OK");
+  expect(publish).toHaveBeenCalledTimes(3);
+  expect(persist).toHaveBeenCalledTimes(2);
+});

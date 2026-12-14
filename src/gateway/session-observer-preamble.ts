@@ -109,7 +109,9 @@ export function createSessionObserverPreamblePublisher(params: {
       const ending = event.data.phase === "end";
       const itemId = typeof event.data.itemId === "string" ? event.data.itemId : undefined;
       const last = state.lastCompletedPreamble;
-      if (last?.headline === headline && last.itemId === itemId) {
+      if (event.data.phase === "update" && !itemId && !last?.itemId) {
+        state.lastCompletedPreamble = undefined;
+      } else if (last?.headline === headline && last.itemId === itemId) {
         return true;
       }
       if (
