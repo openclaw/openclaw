@@ -22,6 +22,8 @@ import * as cliRunner from "../../agents/cli-runner.js";
 import * as cliPreparation from "../../agents/cli-runner/prepare.runtime.js";
 import * as cliHistory from "../../agents/cli-runner/session-history.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { prepareHarnessContextEnginePrompt } from "../../agents/harness/context-engine-lifecycle.js";
+import { createContextEngine } from "../../agents/harness/context-engine-lifecycle.test-support.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -257,6 +259,10 @@ const noticeExposureCases = [
   "hook read",
   "embedded preparation failure",
   "embedded dispatch read",
+  "embedded context engine read",
+  "embedded context engine handoff failure",
+  "CLI context engine read",
+  "CLI context engine handoff failure",
   "CLI preparation failure",
   "CLI bootstrap interruption",
   "CLI bootstrap dispatch read",
@@ -284,7 +290,14 @@ it.for(noticeExposureCases)(
       const config = completionConfig(state.workspaceDir);
       const cli = phase.startsWith("CLI");
       const embedded = phase.startsWith("embedded");
+      const contextEngineCase = phase.includes("context engine");
       const readers: string[] = [];
+      const contextEngine = createContextEngine({
+        assemble: async ({ prompt }) => {
+          readers.push(prompt ?? "");
+          throw new Error("Interrupted context engine");
+        },
+      });
       const hookReaders: string[] = [];
       const authorizedReaders: string[] = [];
       const authorizedOnlyInterruption = phase === "CLI authorized preparation failure";
@@ -341,6 +354,9 @@ it.for(noticeExposureCases)(
                         }
                       : {}),
                     async *execute(input) {
+                      if (contextEngineCase) {
+                        throw new Error("Interrupted after context engine");
+                      }
                       readers.push(input.prompt);
                       yield { type: "result", result: "NO_REPLY" };
                       throw new Error("Interrupted after CLI dispatch");
@@ -476,6 +492,12 @@ it.for(noticeExposureCases)(
         if (phase === "CLI preparation failure") {
           preparation.mockRejectedValueOnce(new Error("Interrupted CLI preparation"));
         }
+        if (cli && contextEngineCase) {
+          preparation.mockImplementationOnce(async (params) => ({
+            ...(await prepareCli(params)),
+            contextEngine,
+          }));
+        }
         const prepare = pendingInputs.preparePendingInputStore;
         using store = vi.spyOn(pendingInputs, "preparePendingInputStore");
         if (!read && !cli && !embedded) {
@@ -489,7 +511,22 @@ it.for(noticeExposureCases)(
           model.mockImplementationOnce(async (params) => {
             await params.onExecutionStarted?.();
             await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
-            if (read) {
+            if (contextEngineCase) {
+              await prepareHarnessContextEnginePrompt({
+                ...params,
+                contextEngine,
+                messages: [],
+                modelId: "test-model",
+                promptBudget: {
+                  reserveTokens: 0,
+                  systemPrompt: "",
+                  prompt: params.prompt,
+                },
+                repairToolUseResultPairing: false,
+                isOpenAIResponsesApi: false,
+                warn() {},
+              });
+            } else if (read) {
               await params.beforePrompt?.();
               readers.push(params.prompt);
             }
@@ -616,7 +653,9 @@ it.for(noticeExposureCases)(
             }
           }
         } else if (embedded) {
-          expect(outcome.error).toContain("Interrupted embedded preparation");
+          expect(outcome.error).toContain(
+            handoffFails ? "Notice inbox is busy" : "Interrupted embedded preparation",
+          );
           expect(readers).toEqual(read ? [expect.stringContaining(text)] : []);
           expect(outcome.executionStarted).toBe(read);
         } else {

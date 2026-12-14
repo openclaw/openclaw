@@ -203,6 +203,8 @@ type HarnessContextEngineAssemblyParams = Omit<
   memoryProjectKey?: string;
   modelId: string;
   prompt?: string;
+  beforePrompt?: () => Promise<void>;
+  onAssemblyError?: (error: unknown) => void;
   runtimeContext?: ContextEngineRuntimeContext;
   transcriptReadFence?: UserTurnTranscriptAdmissionReceipt;
   promptBudget?: {
@@ -227,6 +229,9 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
       contextEngine,
       tokenBudget,
     );
+    if (!assembly) {
+      return undefined;
+    }
     const bounded = boundContextEngineAssembly(
       assembly.result,
       params.contextEngineHostSupport?.id === "codex-app-server" &&
@@ -238,8 +243,10 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
     );
     return { result: bounded, snapshot: assembly.snapshot };
   });
-  recordContextEngineAssemblySnapshot(assembled.snapshot);
-  return assembled.result;
+  if (assembled) {
+    recordContextEngineAssemblySnapshot(assembled.snapshot);
+  }
+  return assembled?.result;
 }
 
 function resolveAssemblyHistoryTokenBudget(
@@ -296,6 +303,9 @@ async function assembleHarnessContextEngineWithinSourceScope(
     tokenBudget,
   };
   const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext, params);
+  if (contextEngine.info.id !== "legacy" && params.prompt !== undefined) {
+    await params.beforePrompt?.();
+  }
   const assemble = () =>
     contextEngine.assemble({
       sessionId: params.sessionId,
@@ -312,21 +322,29 @@ async function assembleHarnessContextEngineWithinSourceScope(
       runtimeContext,
       ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
     });
-  const result =
-    contextEngine.info.id === "legacy"
-      ? await assemble()
-      : await runWithPreparedMemoryPromptSection(
-          {
-            availableTools: params.availableTools ?? new Set(),
-            citationsMode: params.citationsMode,
-            agentId: params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey),
-            agentSessionKey: params.sessionKey,
-            sandboxed: params.sandboxed,
-            projectKey: params.memoryProjectKey,
-          },
-          assemble,
-        );
-  return { result: ensureAssembleResultShape(result, contextEngine.info.id), snapshot };
+  try {
+    const result =
+      contextEngine.info.id === "legacy"
+        ? await assemble()
+        : await runWithPreparedMemoryPromptSection(
+            {
+              availableTools: params.availableTools ?? new Set(),
+              citationsMode: params.citationsMode,
+              agentId: params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey),
+              agentSessionKey: params.sessionKey,
+              sandboxed: params.sandboxed,
+              projectKey: params.memoryProjectKey,
+            },
+            assemble,
+          );
+    return { result: ensureAssembleResultShape(result, contextEngine.info.id), snapshot };
+  } catch (error) {
+    if (!params.onAssemblyError) {
+      throw error;
+    }
+    params.onAssemblyError(error);
+    return undefined;
+  }
 }
 
 type PreparedHarnessContextEnginePrompt = {
@@ -386,18 +404,23 @@ export async function prepareHarnessContextEnginePrompt(
         tokenBudget,
       );
     };
+    const onAssemblyError = (error: unknown) => {
+      params.warn(`context engine assemble failed, using pipeline messages: ${String(error)}`);
+    };
+    const assembled = await assembleHarnessContextEngineWithinSourceScope(
+      { ...params, onAssemblyError },
+      contextEngine,
+      tokenBudget,
+      pipelineMessages,
+    );
     let bounded: AssembleResult;
     try {
-      const assembled = await assembleHarnessContextEngineWithinSourceScope(
-        params,
-        contextEngine,
-        tokenBudget,
-        pipelineMessages,
+      bounded = prepareAssembly(
+        assembled?.result ?? { messages: pipelineMessages, estimatedTokens: 0 },
       );
-      bounded = prepareAssembly(assembled.result);
-      snapshot = assembled.snapshot;
+      snapshot = assembled?.snapshot;
     } catch (error) {
-      params.warn(`context engine assemble failed, using pipeline messages: ${String(error)}`);
+      onAssemblyError(error);
       bounded = prepareAssembly({ messages: pipelineMessages, estimatedTokens: 0 });
     }
     const authority = bounded.promptAuthority ?? "assembled";

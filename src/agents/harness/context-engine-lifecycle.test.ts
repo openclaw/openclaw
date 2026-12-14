@@ -106,6 +106,38 @@ function toolCallMessage(id: string, timestamp: number) {
 }
 
 describe("harness context engine lifecycle", () => {
+  it.each(["assemble", "prompt"] as const)(
+    "keeps local legacy preparation unread and propagates custody failures (%s)",
+    async (operation) => {
+      const failure = new Error("notice custody unavailable");
+      const beforePrompt = vi.fn(async () => {
+        throw failure;
+      });
+      const contextEngine = createContextEngine({ info: { id: "legacy", name: "Legacy" } });
+      const params = {
+        ...promptDefaults,
+        contextEngine,
+        messages: [],
+        prompt: "one-shot notice",
+        beforePrompt,
+        onAssemblyError: vi.fn(),
+        warn: vi.fn(),
+      };
+      const run = () =>
+        operation === "assemble"
+          ? assembleHarnessContextEngine(params)
+          : prepareHarnessContextEnginePrompt(params);
+      await run();
+      expect(beforePrompt).not.toHaveBeenCalled();
+      vi.mocked(contextEngine.assemble).mockClear();
+      contextEngine.info.id = "configured";
+      await expect(run()).rejects.toBe(failure);
+      expect(contextEngine.assemble).not.toHaveBeenCalled();
+      expect(params.onAssemblyError).not.toHaveBeenCalled();
+      expect(params.warn).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["assemble", "prompt", "fallback"] as const)(
     "shares the history budget without rescanning the rendered prompt (%s)",
     async (operation) => {

@@ -103,25 +103,23 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
     return [];
   }
   const historyMessages = await loadCliSessionContextEngineMessages(params);
-  try {
-    const assembled = await assembleHarnessContextEngine({
-      contextEngine,
-      admittedRunContext: params.admittedRunContext,
-      preparedRunAdmission: params.preparedRunAdmission,
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      messages: historyMessages,
-      tokenBudget: context.contextWindowInfo?.tokens,
-      modelId: context.modelId,
-      providerId: params.provider,
-      contextEngineHostSupport,
-      transcriptReadFence,
-      prompt: context.contextEngineTurnPrompt,
-    });
-    context.contextEngineSystemPromptAddition =
-      assembled?.systemPromptAddition?.trim() || undefined;
-  } catch (error) {
-    log.warn(`context engine assemble failed: ${formatErrorMessage(error)}`);
-  }
+  const assembled = await assembleHarnessContextEngine({
+    contextEngine,
+    admittedRunContext: params.admittedRunContext,
+    preparedRunAdmission: params.preparedRunAdmission,
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    messages: historyMessages,
+    tokenBudget: context.contextWindowInfo?.tokens,
+    modelId: context.modelId,
+    providerId: params.provider,
+    contextEngineHostSupport,
+    transcriptReadFence,
+    prompt: context.contextEngineTurnPrompt,
+    beforePrompt: params.beforePrompt,
+    onAssemblyError: (error) =>
+      log.warn(`context engine assemble failed: ${formatErrorMessage(error)}`),
+  });
+  context.contextEngineSystemPromptAddition = assembled?.systemPromptAddition?.trim() || undefined;
   return historyMessages;
 }
