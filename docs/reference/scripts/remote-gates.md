@@ -9,7 +9,7 @@ title: "Remote PR gates"
 
 Use PR CI for broad proof. Prefer focused local checks for trusted, bounded work when dependencies and current host capacity are qualified; local execution is optional. Deliberate remote proof can cover expensive checks, a busy or unqualified local host, another OS/device, live providers/channels, long E2E, or heavy benchmarks. Acquire when the command is ready and use the smallest proven profile. If queued, stop only task-owned allocation and use PR CI or a safe local scope; keep uncovered platform-specific proof pending. Never force heavy local checks or chain provider fallbacks. Keep untrusted code in secretless isolation, credentials scoped, and Gateway/state isolated. Read CI failure classification before attributing a red; never rerun or re-push just for green.
 
-For AWS work through `crabbox-wrapper.mjs`, use a bounded `warmup --ttl` and then `run --id` when a job needs to reuse a lease. A one-shot AWS run uses automatic cleanup or `--stop-after always`. The wrapper rejects retention flags and conditional cleanup for newly created one-shot AWS leases.
+For AWS work through `crabbox-wrapper.mjs`, use a bounded `warmup --ttl` and then `run --id` when the workload permits lease reuse. A one-shot AWS run uses automatic cleanup or `--stop-after always`. The wrapper rejects retention flags and conditional cleanup for newly created one-shot AWS leases.
 
 ## Testbox command checkout
 

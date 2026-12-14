@@ -3915,7 +3915,7 @@ if (canonicalProvider === "aws" && ["run", "warmup"].includes(normalizedArgs[0] 
     (stopAfter === "never" || stopAfter === "success" || stopAfter === "failure");
   if (retentionFlag || leavesNewLease) {
     console.error(
-      `[crabbox] AWS orchestration disallows retention via --${retentionFlag ?? "stop-after"}. Use automatic cleanup for a one-shot run, or use a bounded warmup --ttl and reuse the lease with run --id.`,
+      `[crabbox] AWS orchestration disallows retention via --${retentionFlag ?? "stop-after"}. Use a one-shot run with automatic cleanup. Where the workload permits reuse, use a bounded warmup --ttl and then run --id.`,
     );
     process.exit(2);
   }
