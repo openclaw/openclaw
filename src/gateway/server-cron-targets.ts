@@ -102,10 +102,15 @@ function conversationFor(
   ]);
 }
 
-function interruptedNotice(job: Pick<CronJob, "state">, notice: Notice) {
+function isParkedOverflow(job: CronStoredJob, notice: Notice) {
+  return notice.overflowForJobCreatedAtMs === job.createdAtMs && automationEndsAfterSuccess(job);
+}
+
+function interruptedNotice(job: CronStoredJob, notice: Notice) {
   return (
     notice.custody?.kind === "scheduled" &&
     job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
+    !isParkedOverflow(job, notice) &&
     (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs
   );
 }
@@ -312,13 +317,11 @@ export function createGatewayCronTargetResolver(
         : undefined;
     const isDue = (atMs: number) =>
       atMs <= (job.state.runningAtMs ?? -1) && (!paused || atMs <= (retryThrough ?? -1));
-    const isParked = (notice: Notice) =>
-      notice.overflowForJobCreatedAtMs === job.createdAtMs && automationEndsAfterSuccess(job);
     const restore = async () => {
       const saved = await store.entries();
       if (
         !incoming &&
-        !saved.some(({ value }) => isDue(value.notBeforeRunAtMs) || isParked(value))
+        !saved.some(({ value }) => isDue(value.notBeforeRunAtMs) || isParkedOverflow(job, value))
       ) {
         return undefined;
       }
@@ -717,7 +720,7 @@ export function createGatewayCronTargetResolver(
             }
             continue;
           }
-          if (isParked(value)) {
+          if (isParkedOverflow(job, value)) {
             if (value.custody.kind === "scheduled") {
               onOverflow?.();
             }

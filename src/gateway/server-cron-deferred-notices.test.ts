@@ -302,6 +302,7 @@ it.each([
   "unread after rename",
   "recovered one-shot",
   "automatic retry",
+  "automatic retry interrupted",
   "automatic retry after reset",
   "manual retry after reset",
   "queued retry after reset",
@@ -323,6 +324,7 @@ it.each([
     );
   let failures = mode === "unread repeated retry" ? 2 : unread ? 1 : 0;
   let targetUnavailable = false;
+  let interrupt = mode === "automatic retry interrupted" || mode.startsWith("interrupted");
   const start = Date.parse("2030-01-02T09:00:00Z");
   const day = 86_400_000;
   const schedule = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
@@ -350,6 +352,14 @@ it.each([
           notices.start();
           if (automaticRetry && turns.length === 1) {
             return { status: "error", error: "429 rate limited" };
+          }
+          if (interrupt && turns.length === 2) {
+            interrupt = false;
+            return {
+              status: "error",
+              error: STARTUP_INTERRUPTED_ERROR,
+              errorClassification: { kind: "permanent" },
+            };
           }
           if (mode === "adopted before error" && turns.length === 1) {
             return { status: "error", error: "Invalid input", executionStarted: true };
@@ -452,7 +462,12 @@ it.each([
     expect(turns).toEqual([[a]]);
     expect(cron.getJob(job.id)).toMatchObject({
       enabled: false,
-      state: { lastRunStatus: unread || mode === "adopted before error" ? "error" : "ok" },
+      state: {
+        lastRunStatus:
+          unread || mode === "adopted before error" || mode === "automatic retry interrupted"
+            ? "error"
+            : "ok",
+      },
     });
     if (mode === "adopted before error" || mode === "unread with overflow") {
       cron.stop();
@@ -500,13 +515,29 @@ it.each([
       ).rejects.toThrow("edit rejected");
       expect(cron.getJob(job.id)?.enabled).toBe(false);
     } else if (mode.startsWith("interrupted")) {
-      now += 60_000;
+      const next = start + 2 * day;
+      await cron.update(job.id, { schedule, enabled: true });
       await cron.update(job.id, {
-        state: { lastRunAtMs: now, lastError: STARTUP_INTERRUPTED_ERROR },
+        schedule: { kind: "at", at: new Date(next).toISOString() },
+        deleteAfterRun: false,
       });
+      now = next;
+      const operations = await import("../plugin-state/plugin-state-operation.js");
+      {
+        using _ = vi
+          .spyOn(operations, "deletePluginStateKeys")
+          .mockRejectedValue(new Error("busy"));
+        await cron.run(job.id, "due");
+      }
+      expect(turns.pop()).toEqual([b]);
+      expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+      expect(await noticeStore(job.id).count()).toBe(1);
+      cron.stop();
+      await cron.waitForIdle();
+      resetSystemEventsForTest();
+      cron = createCron(gateway());
       if (mode !== "interrupted") {
         now += 60_000;
-        const operations = await import("../plugin-state/plugin-state-operation.js");
         using _ = vi
           .spyOn(operations, "deletePluginStateKeys")
           .mockRejectedValueOnce(new Error("busy"));
@@ -593,7 +624,7 @@ it.each([
       ]);
     }
     await cron.run(job.id, "force");
-    now = mode === "unread repeated retry" ? start + 3 * day : start + 2 * day;
+    now = now >= start + 2 * day ? start + 3 * day : start + 2 * day;
     await cron.run(job.id, "due");
     now += day;
     await cron.run(job.id, "due");

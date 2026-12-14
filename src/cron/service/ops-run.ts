@@ -38,18 +38,8 @@ async function requestManualCronRun(
     if (!preflight.ok || "reason" in preflight) {
       return preflight;
     }
-    const pending =
-      !preflight.job.enabled && canReceiveDeferredSessionEvents(preflight.job)
-        ? await state.deps.discardDeferredSessionEvents?.(id, preflight.job)
-        : undefined;
-    const retainedNoticeIds = pending?.overflow;
-    if (retainedNoticeIds?.size) {
-      await state.deps.rescheduleDeferredSessionEvents?.(
-        id,
-        retainedNoticeIds,
-        Number.MAX_SAFE_INTEGER,
-        preflight.job.createdAtMs,
-      );
+    if (!preflight.job.enabled && canReceiveDeferredSessionEvents(preflight.job)) {
+      await state.deps.discardDeferredSessionEvents?.(id, preflight.job);
     }
     const [requested] = await commitCronRunRequests(state, [preflight.job], {
       ...tracking,
