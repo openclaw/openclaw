@@ -1,5 +1,9 @@
 import { mutateConfigFileWithRetry } from "../../config/mutate.js";
-import { rememberNativeRuntimeConsent } from "../../config/native-runtime-consent.js";
+import {
+  hasRememberedNativeRuntimeConsent,
+  rememberNativeRuntimeConsent,
+} from "../../config/native-runtime-consent.js";
+import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "../../infra/plugin-approvals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -8,6 +12,8 @@ import { createGatewayApprovalBroker } from "./gateway-approval-broker.js";
 import { nativeRuntimeConsentDescription, nativeRuntimeConsentTitle } from "./setup-consent.js";
 
 const log = createSubsystemLogger("agents/harness");
+const ACTIVATION_TIMEOUT_MS = 10_000;
+const ACTIVATION_POLL_MS = 100;
 
 // One ask per chat and runtime per Gateway process: a declined, expired or unroutable
 // card falls back to per-action approvals for that chat without asking again.
@@ -16,7 +22,8 @@ const asked = new Set<string>();
 /**
  * Asks the owner once, at turn start, to remember native-permission consent for an
  * auto-enabled host-only runtime (the same choice the runtime's enable step records).
- * Returns true after the consent was written; the caller re-runs preflight.
+ * Returns true once the written consent is active in the runtime config; the caller
+ * re-runs preflight.
  */
 export async function offerNativeRuntimeConsent(params: {
   config: OpenClawConfig | undefined;
@@ -100,5 +107,21 @@ export async function offerNativeRuntimeConsent(params: {
       draft.agents = rememberNativeRuntimeConsent(draft, params.agentId, params.harness.id).agents;
     },
   });
+  // A Gateway applies saved config through its reloader shortly after the write; this
+  // turn's preflight and dispatch checks read the runtime config, so wait for it.
+  const deadline = Date.now() + ACTIVATION_TIMEOUT_MS;
+  while (
+    !hasRememberedNativeRuntimeConsent(readRuntimeConfig(), params.agentId, params.harness.id)
+  ) {
+    if (Date.now() >= deadline) {
+      log.warn(
+        `${params.harness.label} permission consent was saved but is not active yet; it applies from the next turn.`,
+      );
+      return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, ACTIVATION_POLL_MS));
+    params.signal?.throwIfAborted();
+    params.assertActive();
+  }
   return true;
 }

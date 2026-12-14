@@ -6,7 +6,10 @@ const broker = vi.hoisted(() => ({
   requestApproval: vi.fn(),
   waitForApproval: vi.fn(),
 }));
-const written = vi.hoisted(() => ({ config: undefined as OpenClawConfig | undefined }));
+const written = vi.hoisted(() => ({
+  config: undefined as OpenClawConfig | undefined,
+  active: undefined as OpenClawConfig | undefined,
+}));
 
 vi.mock("./gateway-approval-broker.js", () => ({
   createGatewayApprovalBroker: () => broker,
@@ -21,7 +24,14 @@ vi.mock("../../config/mutate.js", () => ({
     const draft: OpenClawConfig = { agents: { entries: { main: { name: "Main" } } } };
     params.mutate(draft);
     written.config = draft;
+    // Like the Gateway reloader: the saved config becomes active after the write returns.
+    setTimeout(() => {
+      written.active = draft;
+    }, 150);
   },
+}));
+vi.mock("../../config/runtime-snapshot.js", () => ({
+  readRuntimeConfig: () => written.active ?? { agents: { entries: { main: { name: "Main" } } } },
 }));
 
 const { offerNativeRuntimeConsent } = await import("./native-consent-offer.js");
@@ -43,11 +53,14 @@ beforeEach(() => {
   broker.requestApproval.mockReset().mockResolvedValue({ id: "approval-1" });
   broker.waitForApproval.mockReset();
   written.config = undefined;
+  written.active = undefined;
 });
 
 it("remembers consent for the agent when the owner chooses Always allow", async () => {
   broker.waitForApproval.mockResolvedValue({ decision: "allow-always" });
   await expect(offer("allow")).resolves.toBe(true);
+  // The caller re-runs preflight from the runtime config right away.
+  expect(written.active?.agents?.entries?.main?.nativeRuntimeConsent).toEqual(["acp-antigravity"]);
   expect(broker.requestApproval).toHaveBeenCalledWith(
     expect.objectContaining({
       title: "Use Google Antigravity’s native permissions?",
