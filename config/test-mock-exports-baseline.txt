@@ -3812,7 +3812,6 @@
 ["src/flows/doctor-health-contributions.test.ts","./doctor-repair-flow.js","bd030ae0101e5e0e9c44e8dde98279df793b43e96c18419878ce61969a3657aa",1]
 ["src/flows/doctor-health-contributions.windows-cloud-state.test.ts","../../packages/terminal-core/src/note.js","336fc791de8ce9b19eba2b7bc282f83250c9743ee50617878e94ae793b1f1113",1]
 ["src/flows/doctor-health.update-budget.test.ts","../../packages/terminal-core/src/note.js","336fc791de8ce9b19eba2b7bc282f83250c9743ee50617878e94ae793b1f1113",1]
-["src/flows/doctor-health.update-budget.test.ts","./doctor-auth-health.js","60d63a999567fcc11741212a0d8059143b0a7533b69d87f793a6cc854bffe65c",1]
 ["src/flows/doctor-health.update-scope.test.ts","../../packages/terminal-core/src/note.js","dc87f8ae7cc62db6e0c2ffab549af92f3721e37207358dd8011600fc055441f1",1]
 ["src/flows/doctor-health.update-scope.test.ts","../agents/agent-scope.js","b0030d097a221038b6505278a1700316b7f1857063f1e8b3d30a764f71dd49b0",1]
 ["src/flows/doctor-health.update-scope.test.ts","../commands/backup-health.js","321d110c41accd37612e921a4cd566c80feb71a93bfa113331ab7cb4dbe8749b",1]

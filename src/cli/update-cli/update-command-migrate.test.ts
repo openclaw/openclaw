@@ -159,7 +159,7 @@ it.each(["sqlite", "postgres"] as const)(
     const dsnKey = "OPENCLAW_TEST_FINISH_UNAVAILABLE_DSN";
     const env = { [dsnKey]: undefined };
     await withOpenClawTestState({ scenario: "minimal", env }, async (state) => {
-      vi.spyOn(doctor, "runDoctorHealthFlow").mockResolvedValue();
+      vi.spyOn(doctor, "runDoctorHealthFlow").mockResolvedValue(undefined);
       const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
       const backupRoot = state.path("supervised-update", "native");
       const sqlitePath = openOpenClawStateDatabase({ env: state.env }).path;
@@ -726,7 +726,7 @@ it.each([false, true])(
           warnings: [],
         };
       });
-      vi.spyOn(doctor, "runDoctorHealthFlow").mockResolvedValue();
+      vi.spyOn(doctor, "runDoctorHealthFlow").mockResolvedValue(undefined);
       const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
       await updateMigrateCommand(backupRoot);
       const discard = vi

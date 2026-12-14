@@ -26,7 +26,8 @@ vi.mock("./doctor-repair-flow.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../commands/doctor-heartbeat-retirement.js", () => ({
+vi.mock("../commands/doctor-heartbeat-retirement.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/doctor-heartbeat-retirement.js")>()),
   maybeMigrateHeartbeatCadenceToCron: mocks.maybeMigrateHeartbeatCadenceToCron,
 }));
 
