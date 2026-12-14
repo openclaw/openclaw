@@ -1,4 +1,5 @@
 import { Api, HttpError } from "grammy";
+import { createTypingCallbacks } from "openclaw/plugin-sdk/channel-outbound";
 import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   getOrCreateAccountThrottler,
@@ -121,6 +122,66 @@ const typingContext = async (api: Api, token: string) => {
   assert(context);
   return context;
 };
+
+it.each([false, true])(
+  "keeps typing alive through a local cooldown (recovered topic=%s)",
+  async (recoveredTopic) => {
+    const token = `123:cooldown-${recoveredTopic}`;
+    const fetch = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    const api = new Api(token, { fetch: asTelegramClientFetch(fetch) });
+    api.config.use(
+      getOrCreateAccountThrottler(
+        token,
+        () => (prev, method, payload, signal) => prev(method, payload, signal),
+      ).transformer,
+    );
+    let context = await typingContext(api, token);
+    if (recoveredTopic) {
+      context.ctxPayload.MessageThreadId = 77;
+      context = await resolveDispatchTelegramContext({
+        context: { ...context, threadSpec: { scope: "forum", id: 1 } },
+      });
+    }
+    vi.useFakeTimers();
+    onTestFinished(async () => {
+      vi.useRealTimers();
+      await releaseAccountThrottler(token);
+    });
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await expect(context.sendTyping()).rejects.toBeInstanceOf(HttpError);
+      if (attempt < 5) {
+        vi.setSystemTime(Date.now() + 300_000);
+      }
+    }
+    expect(logs.apiError).toHaveBeenCalledTimes(6);
+    logs.apiError.mockClear();
+    fetch.mockImplementation(async () => Response.json({ ok: true, result: true }));
+    const onStartError = vi.fn();
+    const typing = createTypingCallbacks({
+      start: context.sendTyping,
+      onStartError,
+      keepaliveIntervalMs: 4_000,
+      maxConsecutiveFailures: 5,
+      maxDurationMs: 0,
+    });
+    onTestFinished(() => typing.onCleanup?.());
+    await typing.onReplyStart();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(logs.apiError).not.toHaveBeenCalled();
+    expect(onStartError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetch.mock.calls.length).toBeGreaterThan(6);
+    const lastPayload = JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+    expect(lastPayload).toMatchObject({
+      chat_id: 42,
+      action: "typing",
+      ...(recoveredTopic ? { message_thread_id: 77 } : {}),
+    });
+    expect(logs.apiError).not.toHaveBeenCalled();
+    expect(onStartError).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   [
