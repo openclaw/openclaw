@@ -359,7 +359,7 @@ function devStatus(root: string, sha: string, upstreamSha: string): UpdateCheckR
 it("retains an available Dev target when a real commit subject exceeds the optional log cap", async () => {
   const root = await fs.realpath(directories.make("git-subject-cap-"));
   const git = async (...args: string[]) => {
-    const result = await runCommandWithTimeout(["git", "-C", root, ...args], {
+    const commandResult = await runCommandWithTimeout(["git", "-C", root, ...args], {
       timeoutMs: 5000,
       env: {
         GIT_CONFIG_NOSYSTEM: "1",
@@ -367,8 +367,8 @@ it("retains an available Dev target when a real commit subject exceeds the optio
         GIT_CONFIG_COUNT: "0",
       },
     });
-    expect(result.code, result.stderr).toBe(0);
-    return result.stdout.trim();
+    expect(commandResult.code, commandResult.stderr).toBe(0);
+    return commandResult.stdout.trim();
   };
   await git("init");
   await git("config", "user.name", "OpenClaw Test");

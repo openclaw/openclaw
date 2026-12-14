@@ -357,9 +357,9 @@ export async function resolveDevGitCommits(params: {
       maxOutputBytes: { stdout: DEV_COMMIT_LOG_MAX_OUTPUT_BYTES, stderr: 1024 },
     },
   )
-    .then(async (result) => {
-      await assertSettledGitResult(result, params.signal);
-      return result;
+    .then(async (observation) => {
+      await assertSettledGitResult(observation, params.signal);
+      return observation;
     })
     .catch((error: unknown) => ignoreUnavailableGitObservation(error, params.signal));
   if (

@@ -133,7 +133,7 @@ it.each(["cleanup", "signal"] as const)(
       '{"name":"openclaw","packageManager":"pnpm@10.0.0"}',
     );
     mocks.root.mockResolvedValue(root);
-    const timedOut = createDeferredCore<void>();
+    const timedOut = createDeferredCore();
     const failure =
       kind === "cleanup"
         ? new CommandProcessCleanupError()

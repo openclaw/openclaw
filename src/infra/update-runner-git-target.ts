@@ -349,9 +349,9 @@ export async function readBranchName(
   const result = await runCommand(["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"], {
     timeoutMs,
   })
-    .then(async (result) => {
-      await assertCompleteGitResult(result);
-      return result;
+    .then(async (observation) => {
+      await assertCompleteGitResult(observation);
+      return observation;
     })
     .catch(ignoreUnavailableGitObservation);
   return result?.code === 0 ? result.stdout.trim() || null : null;
@@ -366,9 +366,9 @@ async function resolveChannelTag(
   const result = await runCommand(["git", "-C", root, "tag", "--list", "v*", "--sort=-v:refname"], {
     timeoutMs,
   })
-    .then(async (result) => {
-      await assertCompleteGitResult(result);
-      return result;
+    .then(async (observation) => {
+      await assertCompleteGitResult(observation);
+      return observation;
     })
     .catch(ignoreUnavailableGitObservation);
   const tags = result?.code === 0 ? result.stdout.split("\n") : [];

@@ -304,19 +304,20 @@ async function runUpdateGitCommand(root: string, args: string[], options: GitUpd
     operation: "update.inspect",
     killProcessTree: true,
   })
-    .then(async (result) => {
-      if (result.termination === "timeout" && args[0] !== "fetch") {
-        onGitProbeTimeout?.(result.timeoutMs);
+    .then(async (observation) => {
+      if (observation.termination === "timeout" && args[0] !== "fetch") {
+        onGitProbeTimeout?.(observation.timeoutMs);
       }
       try {
-        await assertCompleteGitResult(result, options.signal);
+        await assertCompleteGitResult(observation, options.signal);
       } catch (error) {
         ignoreUnavailableGitObservation(error, options.signal);
-        return result.termination === "timeout" || result.termination === "no-output-timeout"
-          ? result
+        return observation.termination === "timeout" ||
+          observation.termination === "no-output-timeout"
+          ? observation
           : null;
       }
-      return result;
+      return observation;
     })
     .catch((error: unknown) => ignoreUnavailableGitObservation(error, options.signal));
   return result;
