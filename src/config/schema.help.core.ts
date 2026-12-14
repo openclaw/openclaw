@@ -397,7 +397,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "agents.defaults.skills":
     "Optional default skill allowlist inherited by agents that omit agents.entries.*.skills. Omit for unrestricted skills, set [] to give inheriting agents no skills, and remember explicit agents.entries.*.skills replaces this default instead of merging with it.",
   "agents.defaults.subagents.delegationMode":
-    'Prompt-only sub-agent delegation strength. Defaults to "prefer" in each agent\'s main session and "suggest" elsewhere; "prefer" strongly instructs the agent to delegate non-trivial work via sessions_spawn.',
+    'Prompt-only sub-agent delegation strength. Defaults to "prefer" in each agent\'s main session and "suggest" elsewhere; "prefer" adds a Delegation section: stay responsive, delegate via sessions_spawn when asked, for independent parallel work, or when the agent lacks the tool, and otherwise run its own builds and tests.',
   "agents.entries.*.subagents.delegateToolsTo":
     "Add a worker by name to let it use tools this agent blocks. Also include the worker under Allow agents. If this agent allows only certain tools, first enable delegation beyond that list in the configuration file. A profile or a separate list of allowed tools can prevent the handoff. Tools blocked elsewhere stay blocked. The worker keeps its own limits.",
   "agents.entries.*.subagents.delegationMode":

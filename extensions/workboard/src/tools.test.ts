@@ -321,6 +321,23 @@ describe("workboard tools", () => {
     );
   });
 
+  it("creates one parent link when given both the short and full card ID", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const parent = await store.create({ title: "Write release notes" });
+    const tools = toolSet(store);
+    const { card } = await runTool(tools, "create", {
+      title: "Publish release notes",
+      parents: [parent.id.slice(0, 8), parent.id],
+    });
+
+    expect(card).toMatchObject({
+      metadata: {
+        automation: { createdByCardId: parent.id },
+        links: [expect.objectContaining({ type: "parent", targetCardId: parent.id })],
+      },
+    });
+  });
+
   it("accepts the same unique short card ID in read, claim, comment, and move", async () => {
     const store = createWorkboardSqliteTestStore();
     const card = await store.create({ title: "Short ID card" });

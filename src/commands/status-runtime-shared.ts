@@ -5,23 +5,30 @@ import type { OpenClawConfig } from "../config/types.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
 import { formatServiceLabel } from "../daemon/runtime-format.js";
+import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
   inspectGatewayServiceInstallationDrift,
+  resolveGatewayServicePackage,
   summarizeGatewayServiceLayout,
   type GatewayServiceLayoutSummary,
 } from "../daemon/service-layout.js";
 import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
-import type { GatewayServiceLoadState } from "../daemon/service-types.js";
+import type { GatewayServiceLoadState, SystemdServiceReadTarget } from "../daemon/service-types.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import type { HeartbeatEventPayload } from "../infra/heartbeat-events.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { HealthSummary } from "./health.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
 import { formatDaemonRuntimeShort } from "./status.format.js";
-import { resolveStatusGatewayProbeTimeoutMs } from "./status.gateway-probe-budget.js";
+import {
+  resolveStatusGatewayProbeTimeoutMs,
+  type StatusGatewayProbeBudget,
+} from "./status.gateway-probe-budget.js";
 
 export async function resolveStatusSecurityAudit(params: {
   config: OpenClawConfig;
@@ -233,27 +240,71 @@ async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeou
 export async function reportStatusScanFailureUnlessInterrupted(
   error: unknown,
   runtime: RuntimeEnv,
-  timeoutMs?: number,
+  budget: StatusGatewayProbeBudget,
 ): Promise<undefined> {
   const signal = getAsyncWorkSignal();
   if (signal?.aborted && error === signal.reason) {
     return undefined;
   }
-  return await reportStatusScanFailure(error, runtime, timeoutMs);
-}
-
-async function reportStatusScanFailure(
-  error: unknown,
-  runtime: RuntimeEnv,
-  timeoutMs?: number,
-): Promise<never> {
-  try {
-    const { installationDrift } = await buildDaemonStatusSummary(
-      "gateway",
-      timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS,
+  const deadline = budget.gatewayProbeDeadlineMs;
+  const checkDeadline = (limit = deadline) => {
+    const remaining = limit - performance.now();
+    if (remaining <= 0) {
+      throw error;
+    }
+    return remaining;
+  };
+  const inspectInstallation = async () => {
+    const activeRoot = await resolveOpenClawPackageRoot({
+      moduleUrl: import.meta.url,
+      argv1: process.argv[1],
+      signal: resolveCommandProcessSignal(),
+      checkDeadline,
+    });
+    if (!activeRoot) {
+      return undefined;
+    }
+    const timeoutMs = Math.min(
+      budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS,
+      checkDeadline(),
     );
-    if (installationDrift) {
-      runtime.error(sanitizeTerminalText(installationDrift));
+    const serviceDeadline = Math.min(deadline, performance.now() + timeoutMs);
+    let target: SystemdServiceReadTarget | undefined;
+    const command = await resolveGatewayService().readCommand(process.env, {
+      timeoutMs,
+      checkDeadline: () => checkDeadline(serviceDeadline),
+      onCommandInspection: (inspection) => {
+        if (inspection.kind === "present") {
+          target = inspection.systemdReadTarget;
+        }
+      },
+      ...(process.platform === "win32" ? { requireLoaded: true, deadline: serviceDeadline } : {}),
+    });
+    if (!command) {
+      return undefined;
+    }
+    checkDeadline(serviceDeadline);
+    const layout = await resolveGatewayServicePackage(command, checkDeadline);
+    checkDeadline();
+    const drift = await inspectGatewayServiceInstallationDrift(layout, activeRoot, checkDeadline);
+    return drift && { command, drift, target };
+  };
+  try {
+    const result = await withCommandProcessScope(
+      () => awaitWithinDeadline(inspectInstallation, deadline, () => performance.now()),
+      signal,
+    );
+    if (result && result !== ABSOLUTE_DEADLINE_EXPIRED) {
+      const env = mergeGatewayServiceEnv(process.env, result.command, result.target);
+      checkDeadline();
+      const warning = formatGatewayServiceInstallationDrift(result.drift, env, {
+        command: result.command,
+        checkDeadline,
+      });
+      checkDeadline();
+      const message = sanitizeTerminalText(warning);
+      checkDeadline();
+      runtime.error(message);
     }
   } catch {}
   throw error;
