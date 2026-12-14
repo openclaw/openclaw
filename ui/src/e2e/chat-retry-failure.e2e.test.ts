@@ -79,12 +79,13 @@ suite.define(() => {
   it("keeps a failed reply dismissed after discarding a rejected memory-only send", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       await page.addInitScript(() => {
-        const setItem = Storage.prototype.setItem;
+        const setLocalItem = localStorage.setItem.bind(localStorage);
+        const setSessionItem = sessionStorage.setItem.bind(sessionStorage);
         Storage.prototype.setItem = function (key: string, value: string) {
           if (key.startsWith("openclaw.control.chatComposer.v4:")) {
             throw new DOMException("Synthetic outbox quota", "QuotaExceededError");
           }
-          return setItem.call(this, key, value);
+          (this === localStorage ? setLocalItem : setSessionItem)(key, value);
         };
       });
       const runId = "before-volatile-discard";
