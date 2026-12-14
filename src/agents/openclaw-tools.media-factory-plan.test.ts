@@ -119,7 +119,7 @@ function installSnapshot(
 }
 
 describe("optional media tool factory planning", () => {
-  it("registers view_image when the run's catalog lists the default model with image input", () => {
+  it("registers view_image when the run's catalog lists a usable vision default", () => {
     const config: OpenClawConfig = {
       agents: { defaults: { model: { primary: "deepseek/deepseek-vl" } } },
     };
@@ -128,10 +128,11 @@ describe("optional media tool factory planning", () => {
       entries: [{ provider: "deepseek", id: "deepseek-vl", name: "deepseek-vl", input }],
       routeVariants: [],
     });
-    const available = (admitted: Array<"text" | "image">) =>
+    const available = (admitted: Array<"text" | "image">, authStore: AuthProfileStore) =>
       resolveImageToolFactoryAvailable({
         config,
         agentDir: "/agent",
+        authStore,
         preparedModelRuntime: {
           ...createEmptyPreparedModelRuntimeFixture({
             agentDir: "/agent",
@@ -147,8 +148,9 @@ describe("optional media tool factory planning", () => {
         },
       });
 
-    expect(available(["text", "image"])).toBe(true);
-    expect(available(["text"])).toBe(false);
+    expect(available(["text", "image"], createAuthStore(["deepseek"]))).toBe(true);
+    expect(available(["text", "image"], createAuthStore())).toBe(false);
+    expect(available(["text"], createAuthStore(["deepseek"]))).toBe(false);
   });
 
   it("requires a filesystem bridge for sandboxed media tools", () => {
