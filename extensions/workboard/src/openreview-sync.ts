@@ -79,8 +79,8 @@ function sha256Hex(value: string | Uint8Array): string {
 
 /**
  * CARDLINK-NACHZUG-20261214: free-text references inside a card's notes and comments. The
- * scan mirrors `openclaw-fuer-david/src/documents.ts` (Node side) so the Workboard automation
- * links the same references the "Fuer David" detail shows: http(s) URLs, absolute paths and
+ * scan mirrors the sidecar document-view plugin (Node side) so the Workboard automation
+ * links the same references the card detail view shows: http(s) URLs, absolute paths and
  * file-like relative paths; fenced and 4-column code blocks are examples, Markdown punctuation
  * is trimmed.
  */
