@@ -5634,6 +5634,7 @@
     {"path":"apps/ios/Sources/Gateway/GatewayProblemView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.16fb03dd371bd728","source":"Command copied"},
     {"path":"apps/ios/Sources/Gateway/GatewayProblemView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ced38fc56823d748","source":"Copied"},
     {"path":"apps/ios/Sources/Gateway/GatewayProblemView.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.27360ac3d141b7c6","source":"Connection problem"},
+    {"path":"apps/ios/Sources/Gateway/GatewayProblemView.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.c320a0e023d0c65c","source":"Copy command"},
     {"path":"apps/ios/Sources/Gateway/GatewayProblemView.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.41d7e23ccfedd849","source":"Copy request ID"},
     {"path":"apps/ios/Sources/Gateway/GatewayProblemView.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.fa5e201261404bf9","source":"Copy technical details"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTalkActivityViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.723530f14a4181f3","source":"Microphone muted"},

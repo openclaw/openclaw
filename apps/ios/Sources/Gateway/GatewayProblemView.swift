@@ -132,8 +132,8 @@ struct GatewayProblemBanner: View {
 }
 
 /// What went wrong, the fix in the Gateway's words, and one action under the thumb: the one that solves the
-/// problem. A command to run on the Gateway is copied from there; otherwise it is the app's own action for the
-/// problem (Open Settings, Retry…), the same one the banner offers.
+/// problem. A command that fixes it on the Gateway is copied from there; otherwise it is the app's own action
+/// (Open Settings, Retry…), the same one the banner offers, and an alternate command is copied from its label.
 struct GatewayProblemDetailsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openClawToastPresenter) private var toastPresenter
@@ -176,7 +176,10 @@ struct GatewayProblemDetailsSheet: View {
                             .font(OpenClawType.mono)
                             .textSelection(.enabled)
                     } header: {
-                        self.header("Gateway command")
+                        self.header(
+                            "Gateway command",
+                            copying: self.copiesCommandAtBottom ? nil : actionCommand,
+                            label: "Copy command")
                     }
                 }
 
@@ -226,8 +229,13 @@ struct GatewayProblemDetailsSheet: View {
         }
     }
 
+    private var copiesCommandAtBottom: Bool {
+        self.problem.actionCommand != nil
+            && (self.problem.commandIsTheFix || self.primaryActionTitle == nil || self.onPrimaryAction == nil)
+    }
+
     @ViewBuilder private var action: some View {
-        if let actionCommand = self.problem.actionCommand {
+        if self.copiesCommandAtBottom, let actionCommand = self.problem.actionCommand {
             Button {
                 self.copy(actionCommand, confirmation: String(localized: "Command copied"))
             } label: {
