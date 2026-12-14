@@ -373,10 +373,13 @@ function matchesFor(
       for (const part of rendered) {
         part.clip = part.clip ?? entry.clip;
       }
-      if (reveal && equationRange && !equationRange.collapsed && mixed?.size) {
-        reveal.setStart(equationRange.startContainer, equationRange.startOffset);
-        reveal.setEnd(equationRange.endContainer, equationRange.endOffset);
-        equationReveal = rendered;
+      if (reveal && mixed?.size) {
+        if (equationRange && !equationRange.collapsed) {
+          reveal.setStart(equationRange.startContainer, equationRange.startOffset);
+          reveal.setEnd(equationRange.endContainer, equationRange.endOffset);
+          equationReveal = [];
+        }
+        equationReveal?.push(...rendered);
       }
       return rendered;
     }

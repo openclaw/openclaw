@@ -431,9 +431,15 @@ describe("Control UI lazy LaTeX rendering", () => {
     ).toBe("25 ms elapsed");
   });
 
-  it("reveals each equation scroll group in a mixed Find phrase", async () => {
-    const label = " measured against the calibrated reference interval".repeat(8);
-    const content = String.raw`Rate \(x = \text{25 ms${label}}\)`;
+  const wideLabel = " measured against the calibrated reference interval".repeat(8);
+  it.each([
+    ["Rate x = 25 ms", "25 ms", String.raw`Rate \(x = \text{25 ms${wideLabel}}\)`],
+    [
+      "25 ms then 40 ms",
+      "40 ms",
+      String.raw`\(\text{${wideLabel.trimStart()} 25 ms}\) then \(\text{40 ms${wideLabel}}\)`,
+    ],
+  ])("reveals each equation scroll group for %s", async (query, label, content) => {
     const host = mount(content);
     host.className = "chat-text";
     host.style.width = "180px";
@@ -442,12 +448,12 @@ describe("Control UI lazy LaTeX rendering", () => {
     const groups = host.querySelectorAll<HTMLElement>(".markdown-math-inline-group");
     expect(groups).toHaveLength(2);
     const viewport = groups[1]!;
-    const target = compileTranscriptSearch("25 ms").highlightMatcher!.firstMatch(host)!;
+    const target = compileTranscriptSearch(label).highlightMatcher!.firstMatch(host)!;
     viewport.scrollLeft = viewport.scrollWidth;
     expect(target.range.getBoundingClientRect().right).toBeLessThan(
       viewport.getBoundingClientRect().left,
     );
-    const match = compileTranscriptSearch("Rate x = 25 ms").highlightMatcher!.firstMatch(host)!;
+    const match = compileTranscriptSearch(query).highlightMatcher!.firstMatch(host)!;
     for (const { range, clip } of match.inlineClips ?? [match]) {
       if (clip) {
         revealInlineInScrollRegion(clip, range);
