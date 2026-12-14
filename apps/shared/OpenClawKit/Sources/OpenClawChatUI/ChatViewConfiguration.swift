@@ -11,7 +11,6 @@ extension EnvironmentValues {
     @Entry public var openClawChatInteractionsDisabled = false
     @Entry public var openClawChatDraftIdentity: AnyView?
     @Entry public var openClawChatShowsDisconnectNotice = true
-    @Entry public var openClawChatNewSessionOptionsPresented: Binding<Bool>?
     /// Pulling the transcript past its end opens this; nil turns the pull off.
     @Entry public var openClawChatEndPull: OpenClawChatEndPull?
 }

@@ -943,6 +943,13 @@ extension OpenClawChatView {
             ChatHistoryDividerRow(divider: divider)
                 .frame(maxWidth: .infinity)
         #if os(iOS)
+        case let .delegatedActivity(activity):
+            ChatDelegatedActivityRow(activity: activity, viewModel: self.viewModel)
+        #else
+        case .delegatedActivity:
+            EmptyView()
+        #endif
+        #if os(iOS)
         case let .completedWork(work) where work.isActivityRun:
             let live = Set(work.messages.compactMap(\.workRunID)).flatMap { inputs.liveToolCalls[$0] ?? [] }
             ChatToolGroupRow(work: work, liveTools: live) { self.selectedWork = .work(work) }
@@ -963,7 +970,8 @@ extension OpenClawChatView {
         // The transcript decides whether the bubble shows (from live-content shape), in the same
         // pass that adds the durable row replacing it. Deciding inside the bubble's own observation
         // scope removed it a layout pass early and collapsed the transcript for a frame.
-        if self.hasVisibleStreamingAssistantText {
+        let streaming = self.visibleStreamingAssistantContent
+        if streaming != .empty {
             ChatLiveAssistantText(viewModel: self.viewModel) { text in
                 let preparedText = ChatStreamingAssistantText(
                     sourceText: text,
@@ -993,6 +1001,7 @@ extension OpenClawChatView {
                 ChatTypingIndicatorBubble(
                     showsAssistantAvatar: self.showsAssistantAvatars,
                     status: self.viewModel.runWorkingLabel,
+                    isAnswering: streaming == .response && self.viewModel.streamingAssistantRunID == run,
                     toolLabel: pending?.stepTitle(chatName: name),
                     openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } })
                     .id(self.viewModel.workingIndicatorIdentity)
@@ -1488,9 +1497,13 @@ extension OpenClawChatView {
     }
 
     private var hasVisibleStreamingAssistantText: Bool {
-        self.viewModel.liveAssistantTextShape.map {
-            AssistantTextParser.hasVisibleContent(in: $0, includeThinking: self.displayOptions.contains(.reasoning))
-        } ?? false
+        self.visibleStreamingAssistantContent != .empty
+    }
+
+    private var visibleStreamingAssistantContent: AssistantTextParser.Visibility {
+        guard let text = self.viewModel.liveAssistantTextShape else { return .empty }
+        let visibility = AssistantTextParser.visibility(in: text)
+        return visibility == .thinking && !self.displayOptions.contains(.reasoning) ? .empty : visibility
     }
 
     private var showsWorkingIndicator: Bool {

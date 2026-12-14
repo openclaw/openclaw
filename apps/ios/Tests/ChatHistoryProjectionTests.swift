@@ -709,6 +709,97 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(self.checked(self.inputs(model)).rows.last?.workMessage?.rawText, "Task finished.")
     }
 
+    func testMacPermissionFailureStaysVisibleAfterTheAnswer() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Take a screenshot.","timestamp":1},
+          {"role":"assistant","provider":"openai","model":"test-model","timestamp":2,
+           "content":[{"type":"toolCall","id":"capture","name":"computer"}]},
+          {"role":"toolResult","toolCallId":"capture","toolName":"computer","isError":true,"timestamp":3,
+           "content":"Capture failed.","details":{"status":"error","permissionMissing":{
+             "nodeId":"mac-1","nodeName":"Field notebook","command":"screen.snapshot",
+             "capabilities":["screenRecording"],"state":"denied"}}},
+          {"role":"assistant","provider":"openai","model":"test-model","timestamp":4,
+           "phase":"final_answer","content":"I couldn’t take a screenshot."}
+        ]
+        """#.utf8))
+        model.replaceMessages(messages)
+        let rows = self.checked(self.inputs(model)).rows
+        XCTAssertEqual(rows.compactMap(\.workMessage).map(\.id), [messages[0].id, messages[1].id, messages[3].id])
+        let refusal = try XCTUnwrap(rows[1].workMessage)
+        let request = try XCTUnwrap(ChatToolActivity.items(message: refusal).first?.permissionRequest)
+        XCTAssertEqual(request.nodeName, "Field notebook")
+        XCTAssertEqual(request.capabilities, ["screenRecording"])
+        XCTAssertEqual(request.state, .denied)
+
+        let repeated = AnyCodable(["permissionMissing": AnyCodable([
+            "nodeId": AnyCodable("mac-1"),
+            "command": AnyCodable("screen.snapshot"),
+            "capabilities": AnyCodable([AnyCodable("camera"), AnyCodable("camera")]),
+            "state": AnyCodable("denied"),
+        ])])
+        XCTAssertNil(ChatToolActivity.permissionRequest(in: repeated))
+        let nullName = AnyCodable(["permissionMissing": AnyCodable([
+            "nodeId": AnyCodable("mac-1"),
+            "nodeName": AnyCodable(NSNull()),
+            "command": AnyCodable("screen.snapshot"),
+            "capabilities": AnyCodable([AnyCodable("screenRecording")]),
+            "state": AnyCodable("denied"),
+        ])])
+        XCTAssertNil(ChatToolActivity.permissionRequest(in: nullName))
+
+        // Two refusals of the same call each keep their notice instead of folding into one attempt row.
+        XCTAssertNil(try ChatToolRepeats.key(for: XCTUnwrap(ChatToolActivity.items(message: refusal).first)))
+
+        func recovery(_ state: String, _ capabilities: String) throws -> ChatPermissionNotice.Recovery {
+            let json = #"{"nodeId":"mac-1","command":"camera.list","capabilities":"# + capabilities +
+                #","state":""# + state + #""}"#
+            return try ChatPermissionNotice.recovery(
+                for: JSONDecoder().decode(NodePermissionRequest.self, from: Data(json.utf8)))
+        }
+        XCTAssertEqual(try recovery("denied", #"["screenRecording"]"#), .permissions)
+        XCTAssertEqual(try recovery("stale-grant", #"["accessibility"]"#), .permissions)
+        XCTAssertEqual(try recovery("not-determined", #"["camera"]"#), .permissions)
+        XCTAssertEqual(try recovery("disabled-in-openclaw", #"["cameraEnabled"]"#), .capabilities)
+        XCTAssertEqual(try recovery("disabled-in-openclaw", #"["location"]"#), .permissions)
+        XCTAssertEqual(try recovery("restart-required", #"["screenRecording"]"#), .relaunch)
+    }
+
+    func testLiveMacPermissionRefusalStandsAloneWhileHistoryHoldsOnlyTheCall() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Read the notes, then take a screenshot.","timestamp":1},
+          {"role":"assistant","timestamp":2,"__openclaw":{"id":"read-call","runId":"run"},
+           "content":[{"type":"toolCall","id":"read","name":"read","arguments":{"path":"notes.md"}}]},
+          {"role":"toolResult","toolCallId":"read","toolName":"read","timestamp":3,
+           "__openclaw":{"id":"read-result","runId":"run"},"content":"Notes"},
+          {"role":"assistant","timestamp":4,"__openclaw":{"id":"capture-call","runId":"run"},
+           "content":[{"type":"toolCall","id":"capture","name":"computer"}]}
+        ]
+        """#.utf8))
+        model.replaceMessages(messages)
+        var call = OpenClawChatPendingToolCall(
+            toolCallId: "capture", name: "computer", args: nil, startedAt: 4, isError: true, runID: "run")
+        call.isComplete = true
+        call.result = AnyCodable(["details": AnyCodable(["permissionMissing": AnyCodable([
+            "nodeId": AnyCodable("mac-1"),
+            "command": AnyCodable("screen.snapshot"),
+            "capabilities": AnyCodable([AnyCodable("screenRecording")]),
+            "state": AnyCodable("denied"),
+        ])])])
+        model.turnToolCallsById[call.id] = call
+
+        // The saved call, not a live copy, carries the refusal out of the activity group.
+        let rows = self.checked(self.inputs(model)).rows.compactMap(\.workMessage)
+        let capture = try XCTUnwrap(rows.first { $0.id == messages[3].id })
+        XCTAssertTrue(capture.standsAlone)
+        XCTAssertEqual(rows.count { $0.content.contains { $0.id == "capture" } }, 1)
+    }
+
     func testDisplayFiltersSearchAndCollapsePreserveReceiptOrder() throws {
         let model = self.model()
         defer { model.detachTransport() }

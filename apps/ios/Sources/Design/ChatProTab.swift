@@ -6,7 +6,6 @@ import SwiftUI
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -45,14 +44,24 @@ struct ChatProTab: View {
     @State private var linkedSession: OpenClawChatSessionLink?
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
+    @State private var changesAvailable: ChatChangesAvailability?
+
+    private var changesAvailability: ChatChangesAvailability? {
+        guard self.childKey == nil, !self.isMainChat, !self.isGatewayTransitionPending,
+              self.appModel.chatPresentation.ownerID == self.appModel.chatViewModelOwnerID,
+              let model = self.viewModel, !model.isNewChatDraft,
+              self.appModel.chatPresentation.activeSessionPresentation?.checkout != nil else { return nil }
+        return ChatChangesAvailability(
+            target: model.currentSessionTarget,
+            gatewayID: self.appModel.chatTranscriptCacheGatewayID,
+            presentationID: self.appModel.chatPresentation.presentationID)
+    }
 
     private var checkoutRead: ChatInfoCheckoutRead? {
         guard self.childKey == nil, !self.isMainChat, !self.isGatewayTransitionPending,
               self.appModel.chatPresentation.ownerID == self.appModel.chatViewModelOwnerID,
               let model = self.viewModel, !model.isNewChatDraft,
               let checkout = self.appModel.chatPresentation.activeSessionPresentation?.checkout else { return nil }
-        let branch = OpenClawChatInfoPullRequests.checkoutBranch(for: model)
-        guard branch?.additions == nil, branch?.deletions == nil else { return nil }
         return ChatInfoCheckoutRead(
             target: model.currentSessionTarget,
             gatewayID: self.appModel.chatTranscriptCacheGatewayID,
@@ -60,7 +69,6 @@ struct ChatProTab: View {
             branch: checkout.branch)
     }
 
-    @State private var showsNewSessionOptions = false
     @State private var speech: OpenClawChatSpeechController?
     var childKey: String?
     var childName: String?
@@ -190,6 +198,12 @@ struct ChatProTab: View {
                       !Task.isCancelled else { return }
                 self.checkoutChanges = (read, changes)
             }
+            .task(id: self.changesAvailability) {
+                self.changesAvailable = nil
+                guard let availability = self.changesAvailability, await availability.check(in: self.appModel),
+                      !Task.isCancelled else { return }
+                self.changesAvailable = availability
+            }
             .onChange(of: self.viewModel?.currentSessionTarget) { _, target in
                 if let visit = self.infoVisit, target != visit.target { self.infoVisit = nil }
             }
@@ -219,18 +233,6 @@ struct ChatProTab: View {
                 self.showsPeople = false
                 self.showsShare = false
             }
-            .sheet(isPresented: self.$showsNewSessionOptions) {
-                if let viewModel {
-                    ScrollView {
-                        ChatNewSessionOptionsPopover(viewModel: viewModel) {
-                            self.showsNewSessionOptions = false
-                        }
-                    }
-                    .disabled(self.isGatewayTransitionPending)
-                    .presentationDetents(self.dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
-                    .presentationDragIndicator(.visible)
-                }
-            }
     }
 
     /// The header opens the info page only for a saved chat that is not mid-handoff.
@@ -252,7 +254,8 @@ struct ChatProTab: View {
             avatar: self.agentAvatarImage,
             gatewayID: self.appModel.chatTranscriptCacheGatewayID,
             agentID: self.currentAgentID,
-            uncommittedChanges: self.checkoutChanges.flatMap { $0.read == self.checkoutRead ? $0.value : nil })
+            uncommittedChanges: self.checkoutChanges.flatMap { $0.read == self.checkoutRead ? $0.value : nil },
+            reviewsChanges: self.changesAvailable != nil && self.changesAvailable == self.changesAvailability)
     }
 
     /// Pulling up past the end of the chat is off until it is turned on in Settings > Chat; then it goes
@@ -424,9 +427,6 @@ struct ChatProTab: View {
                             agentName: self.agentDisplayName)
                             .id(viewModel.sessionKey)))
                 .environment(\.openClawChatShowsDisconnectNotice, self.startFirstGatewaySetup != nil)
-                .environment(
-                    \.openClawChatNewSessionOptionsPresented,
-                    self.areSessionActionsDisabled ? nil : self.$showsNewSessionOptions)
                 // A pending connection disables the transcript and composer, while the sidebar
                 // stays usable so the person can get to Gateway settings.
                 .environment(\.openClawChatInteractionsDisabled, self.isGatewayTransitionPending)
@@ -504,7 +504,7 @@ struct ChatProTab: View {
                             viewModel.startNewChatDraft(agentID: agentID)
                         })) {
                             ForEach(agents, id: \.id) { agent in
-                                Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                                AgentMenuLabel(agent: agent)
                                     .font(OpenClawType.body)
                                     .tag(agent.id)
                             }

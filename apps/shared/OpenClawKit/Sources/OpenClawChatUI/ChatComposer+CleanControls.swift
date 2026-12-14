@@ -758,24 +758,3 @@ struct SlashPanelHeightKey: PreferenceKey {
         value = max(value, nextValue())
     }
 }
-
-struct ChatNewSessionSlashOption: View {
-    let optionsPresented: Binding<Bool>
-    let dismissInput: () -> Void
-
-    var body: some View {
-        Divider()
-        Button {
-            self.optionsPresented.wrappedValue = true
-            self.dismissInput()
-        } label: {
-            Label("New session options…", systemImage: "slider.horizontal.3")
-                .font(OpenClawChatTypography.footnoteSemiBold)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 14)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("chat-new-session-options")
-    }
-}

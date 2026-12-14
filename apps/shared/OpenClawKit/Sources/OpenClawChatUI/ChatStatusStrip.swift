@@ -124,6 +124,8 @@ public enum OpenClawChatStatusPriority {
     public static let composerReplacement = 65
     /// A failed reply left the chat in a state the next message would run into.
     public static let runBlocked = 50
+    /// Your turn waits for the session creator's approval.
+    public static let participantApproval = 30
     /// The cloud session is getting the update it needs before the next reply.
     public static let preparingSession = 20
     /// The cloud session's disk is critically full.

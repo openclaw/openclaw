@@ -498,9 +498,18 @@ export function createColdCheckpointRequest(params: {
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
+
+  constructor(
+    message: string,
+    readonly hasRequestFailure: boolean,
+  ) {
+    super(message);
+  }
 }
 
-type Attempt = { text: string; historyDropped: boolean } | { failure: string };
+type Attempt =
+  | { text: string; historyDropped: boolean }
+  | { failure: string; requestFailed: boolean };
 
 async function ask(
   request: CheckpointRequest,
@@ -512,18 +521,19 @@ async function ask(
     reply = await request(instruction, signal);
   } catch (error) {
     signal.throwIfAborted();
-    return { failure: formatErrorMessage(error) };
+    return { failure: formatErrorMessage(error), requestFailed: true };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
     return {
       failure: `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`,
+      requestFailed: reply.stopReason === "error" || reply.stopReason === "aborted",
     };
   }
   const text = readCheckpointReplyText(reply);
   return text
     ? { text, historyDropped: reply.historyDropped === true }
-    : { failure: "the reply was empty" };
+    : { failure: "the reply was empty", requestFailed: false };
 }
 
 export function readCheckpointReplyText(reply: CheckpointReply): string | undefined {
@@ -612,6 +622,7 @@ export async function runCheckpointCompaction(params: {
     };
   };
   const failures: string[] = [];
+  let hasRequestFailure = false;
   const attempts = params.warm
     ? ([
         ["warm", params.warm],
@@ -627,6 +638,7 @@ export async function runCheckpointCompaction(params: {
     }
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
+      hasRequestFailure ||= attempt.requestFailed;
       failures.push(`${variant} summary: ${attempt.failure}`);
       continue;
     }
@@ -640,6 +652,7 @@ export async function runCheckpointCompaction(params: {
       signal,
     );
     if ("failure" in attempt) {
+      hasRequestFailure ||= attempt.requestFailed;
       failures.push(`${variant} summary retry: ${attempt.failure}`);
       continue;
     }
@@ -651,5 +664,6 @@ export async function runCheckpointCompaction(params: {
   }
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
+    hasRequestFailure,
   );
 }

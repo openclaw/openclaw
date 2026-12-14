@@ -154,7 +154,6 @@ private struct ChatActivityPillButton: View {
         case .goal: "chat-activity-pill-goal"
         case .progress: "chat-activity-pill-progress"
         case let .pullRequest(id): "chat-activity-pill-pr-\(id)"
-        case .approvalWaiting: "chat-activity-pill-approval-waiting"
         case let .suggestion(id): "chat-activity-pill-suggestion-\(id)"
         }
     }
