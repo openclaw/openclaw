@@ -316,7 +316,7 @@ async function resolveBundledWebProviders(params: {
   sourceConfig: OpenClawConfig;
   context: ResolverContext;
   configuredBundledPluginId?: string;
-  declaredOwnerPluginId?: string;
+  declaredOwnerPluginIds?: string[];
   hasCustomPluginRisk: boolean;
   installRecords: Record<string, PluginInstallRecord>;
   loadMigrationReadiness: () => ReturnType<typeof readPluginStateMigrationReadinessAsync>;
@@ -362,7 +362,8 @@ async function resolveBundledWebProviders(params: {
       ? providers.resolvePluginWebSearchProviders
       : providers.resolvePluginWebFetchProviders;
   const scopedPluginIds =
-    onlyPluginIds ?? (params.declaredOwnerPluginId ? [params.declaredOwnerPluginId] : undefined);
+    onlyPluginIds ??
+    (params.declaredOwnerPluginIds?.length ? params.declaredOwnerPluginIds : undefined);
   return resolve({
     config: params.sourceConfig,
     env,
@@ -454,19 +455,19 @@ export async function resolveRuntimeWebTools(params: {
     const metadata = webTools[kind];
     const isSearch = kind === "search";
     let configuredBundledPluginId = configuredBundledPluginIdHint;
-    const resolveManifestOwner = async (anyOrigin = false) => {
+    const resolveManifestOwner = async () => {
       const { resolveManifestContractOwnerPluginId } = await loadRuntimeWebToolsManifest();
       return resolveManifestContractOwnerPluginId({
         contract,
         value: rawProvider,
-        ...(anyOrigin ? {} : { origin: "bundled" as const }),
+        origin: "bundled",
         config: params.sourceConfig,
         env: { ...process.env, ...params.context.env },
         manifestRecords: params.context.manifestRegistry?.plugins,
       });
     };
     const providerInstallRecords = installRecords;
-    let declaredOwnerPluginId: string | undefined;
+    let declaredOwnerPluginIds: string[] | undefined;
     const resolveProviders = async () =>
       sortPluginEntriesForAutoDetect(
         await resolveBundledWebProviders({
@@ -474,7 +475,7 @@ export async function resolveRuntimeWebTools(params: {
           sourceConfig: params.sourceConfig,
           context: params.context,
           configuredBundledPluginId,
-          declaredOwnerPluginId,
+          declaredOwnerPluginIds,
           hasCustomPluginRisk,
           installRecords: providerInstallRecords,
           loadMigrationReadiness,
@@ -483,7 +484,14 @@ export async function resolveRuntimeWebTools(params: {
     if (!configuredBundledPluginId && rawProvider) {
       configuredBundledPluginId = await resolveManifestOwner();
       if (!configuredBundledPluginId && hasCustomPluginRisk) {
-        declaredOwnerPluginId = await resolveManifestOwner(true);
+        const { resolveManifestContractOwnerPluginIds } = await loadRuntimeWebToolsManifest();
+        declaredOwnerPluginIds = resolveManifestContractOwnerPluginIds({
+          contract,
+          value: rawProvider,
+          config: params.sourceConfig,
+          env: { ...process.env, ...params.context.env },
+          manifestRecords: params.context.manifestRegistry?.plugins,
+        });
       }
     }
     let allProviders = await resolveProviders();

@@ -88,6 +88,10 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-registry.js")>()),
   resolveManifestContractPluginIds: manifestIds,
   resolveManifestContractOwnerPluginId: manifestOwner,
+  resolveManifestContractOwnerPluginIds: (params: { value: string; origin?: string }) => {
+    const owner = manifestOwner(params);
+    return owner ? [owner] : [];
+  },
 }));
 
 // mock-isolation: Installed-plugin records come from the fixture, not host state.

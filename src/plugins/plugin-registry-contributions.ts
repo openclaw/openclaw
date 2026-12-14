@@ -224,18 +224,26 @@ export function resolveManifestContractPluginIds(
     .toSorted((left, right) => left.localeCompare(right));
 }
 
+export function resolveManifestContractOwnerPluginIds(
+  params: ResolveManifestContractOwnerPluginIdParams,
+): string[] {
+  const normalizedValue = (params.value ?? "").trim().toLowerCase();
+  if (!normalizedValue) {
+    return [];
+  }
+  return loadManifestContractRecords(params)
+    .filter(
+      (plugin) =>
+        (!params.origin || plugin.origin === params.origin) &&
+        plugin.contracts?.[params.contract]?.some(
+          (candidate) => candidate.trim().toLowerCase() === normalizedValue,
+        ),
+    )
+    .map((plugin) => plugin.id);
+}
+
 export function resolveManifestContractOwnerPluginId(
   params: ResolveManifestContractOwnerPluginIdParams,
 ): string | undefined {
-  const normalizedValue = (params.value ?? "").trim().toLowerCase();
-  if (!normalizedValue) {
-    return undefined;
-  }
-  return loadManifestContractRecords(params).find(
-    (plugin) =>
-      (!params.origin || plugin.origin === params.origin) &&
-      plugin.contracts?.[params.contract]?.some(
-        (candidate) => candidate.trim().toLowerCase() === normalizedValue,
-      ),
-  )?.id;
+  return resolveManifestContractOwnerPluginIds(params)[0];
 }
