@@ -261,7 +261,7 @@ const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
 export function selectDirectMcpToolNames(
   tools: readonly AnyAgentTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
-): ReadonlySet<string> {
+): Set<string> {
   const nameCounts = new Map<string, number>();
   for (const tool of tools) {
     nameCounts.set(tool.name, (nameCounts.get(tool.name) ?? 0) + 1);

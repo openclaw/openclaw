@@ -431,6 +431,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           entries.some((entry) => entry.source === "mcp")
             ? selectDirectMcpToolNames(tools, undefined)
             : undefined;
+        if (firstMcp && legacyRefusalAliases) {
+          for (const name of legacyRefusalAliases) {
+            firstMcp.delete(name);
+          }
+        }
         const next = restored.names ?? previous ?? firstMcp;
         catalogRef.sessionPinnedToolNames = next;
         if (!catalogChanged) {

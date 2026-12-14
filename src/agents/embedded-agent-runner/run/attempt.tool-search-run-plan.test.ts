@@ -465,6 +465,9 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         const pin = pinInput();
         const list = await installPin(catalog, pin);
         const listed = list();
+        if (mode === "verified-search-policy") {
+          expect(catalog.effectiveTools.some((tool) => tool.name === alias)).toBe(false);
+        }
         const offline = offlineRebuild && tools.length === 0;
         if (offline) {
           expect(listed).toEqual([]);
