@@ -387,6 +387,7 @@ export async function prepareEmbeddedAttemptHistory(
             }
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
+      const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
       // The admitted turn travels apart from the history, but its tool work is route evidence.
       const view = selectSwitchView({
         messages: activeTurn ? [...limited, ...activeTurn] : limited,
@@ -405,8 +406,9 @@ export async function prepareEmbeddedAttemptHistory(
           }),
         maxBytes: handoffMaxBytes(
           attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
-          resolveMaxActiveTranscriptBytes(attempt.config),
+          transcriptMaxBytes,
         ),
+        transcriptMaxBytes,
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its

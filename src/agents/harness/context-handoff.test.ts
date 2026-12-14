@@ -433,4 +433,31 @@ it("keeps a compaction summary larger than the cap in a switch view", () => {
   const view = viewOf(history, B)!;
   expect(view.omitted).toBeGreaterThan(0);
   expect(view.messages[1]).toBe(summary);
+  // Over the configured transcript limit no request can carry it: recent turns take its place.
+  const limited = selectSwitchView({
+    messages: history,
+    pendingStart: history.length,
+    route: B,
+    maxBytes: 20_000,
+    transcriptMaxBytes: 20_000,
+    now: clock,
+    cacheLifetimeMs: lifetime,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+  })!;
+  expect(limited.messages).not.toContain(summary);
+  expect(limited.messages).toContain(history.at(-1));
+  expect(JSON.stringify(limited.messages[0])).toContain("compaction summary is omitted");
+});
+
+it("replays the whole history on a warm return to a model whose run was served it", () => {
+  const onA = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // B read the whole history (a build before switch views were recorded), then one C exchange.
+  const away = [...onA, ...exchange(B, 40), ...exchange(B, 41), ...exchange("openai/other", 42)];
+  const returning = [...away, userTurn("question 43")];
+  expect(viewOf(returning, B, away.length)).toBeUndefined();
+  // B's cache is gone after ten minutes: a fresh bounded view.
+  clock += 10 * 60_000;
+  const cold = [...away, userTurn("question 44")];
+  expect(viewOf(cold, B, away.length)?.switched).toBe(true);
 });
