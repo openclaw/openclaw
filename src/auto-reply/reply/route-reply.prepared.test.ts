@@ -111,6 +111,7 @@ describe("prepared reply routing", () => {
     "progress",
     "conflicting progress",
     "conflicting first",
+    "file receipt only",
     "caption",
   ])("recovers only the unsent attachments after a partial send (%s)", async (mode) => {
     const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
@@ -130,6 +131,20 @@ describe("prepared reply routing", () => {
                 });
               }
               if (mediaUrl === mediaUrls[0]) {
+                if (mode === "file receipt only") {
+                  throw createChannelPartialDeliveryError(
+                    new PlatformMessageNotDispatchedError("not dispatched", { cause: undefined }),
+                    {
+                      visibleReplySent: true,
+                      content: "Res",
+                      mediaProgress: { accepted: 1, attempted: 1 },
+                      receipt: createMessageReceiptFromOutboundResults({
+                        results: [{ channel: "matrix", messageId: "file", roomId: room.to }],
+                        kind: "media",
+                      }),
+                    },
+                  );
+                }
                 if (mode === "conflicting first") {
                   const progress = {
                     channel: "matrix",
@@ -186,6 +201,15 @@ describe("prepared reply routing", () => {
     if (mode === "held") {
       expect(result.queueCustody).toBe("held");
       expect(delivery).toEqual({ status: "pending", route: room });
+      return;
+    }
+    if (mode === "file receipt only") {
+      expect(delivery).toMatchObject({
+        status: "pending",
+        route: undefined,
+        mediaRoutes: [room, undefined],
+        captionRemainder: "ults",
+      });
       return;
     }
     if (mode === "conflicting first") {
