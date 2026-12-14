@@ -454,12 +454,12 @@ export async function resolveRuntimeWebTools(params: {
     const metadata = webTools[kind];
     const isSearch = kind === "search";
     let configuredBundledPluginId = configuredBundledPluginIdHint;
-    const resolveManifestOwner = async (origin: "bundled" | undefined = "bundled") => {
+    const resolveManifestOwner = async (anyOrigin = false) => {
       const { resolveManifestContractOwnerPluginId } = await loadRuntimeWebToolsManifest();
       return resolveManifestContractOwnerPluginId({
         contract,
         value: rawProvider,
-        origin,
+        ...(anyOrigin ? {} : { origin: "bundled" as const }),
         config: params.sourceConfig,
         env: { ...process.env, ...params.context.env },
         manifestRecords: params.context.manifestRegistry?.plugins,
@@ -483,7 +483,7 @@ export async function resolveRuntimeWebTools(params: {
     if (!configuredBundledPluginId && rawProvider) {
       configuredBundledPluginId = await resolveManifestOwner();
       if (!configuredBundledPluginId && hasCustomPluginRisk) {
-        declaredOwnerPluginId = await resolveManifestOwner(undefined);
+        declaredOwnerPluginId = await resolveManifestOwner(true);
       }
     }
     let allProviders = await resolveProviders();
