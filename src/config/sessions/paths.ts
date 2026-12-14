@@ -336,6 +336,16 @@ export class SessionStoreAgentIdRequiredError extends Error {
   }
 }
 
+export function expandSessionStoreAgentId(store: string, agentId?: string): string {
+  if (!store.includes("{agentId}")) {
+    return store;
+  }
+  if (!agentId?.trim()) {
+    throw new SessionStoreAgentIdRequiredError();
+  }
+  return store.replaceAll("{agentId}", normalizeAgentId(agentId));
+}
+
 export function resolveSessionStorePathCore(
   store?: string,
   opts?: { agentId?: string; env?: NodeJS.ProcessEnv },
@@ -348,14 +358,7 @@ export function resolveSessionStorePathCore(
     }
     return `${resolveSessionTranscriptsDirForAgent(opts.agentId, env, homedir)}${path.sep}sessions.json`;
   }
-  let expandedStore = store;
-  if (expandedStore.includes("{agentId}")) {
-    if (!opts?.agentId?.trim()) {
-      throw new SessionStoreAgentIdRequiredError();
-    }
-    const agentId = normalizeAgentId(opts.agentId);
-    expandedStore = expandedStore.replaceAll("{agentId}", agentId);
-  }
+  let expandedStore = expandSessionStoreAgentId(store, opts?.agentId);
   if (expandedStore.startsWith("~")) {
     expandedStore = expandHomePrefix(expandedStore, {
       home: resolveRequiredHomeDir(env, homedir),

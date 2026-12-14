@@ -7,7 +7,10 @@ import {
 } from "../agents/agent-scope-config.js";
 import { listWorkspaceStateAliases } from "../agents/workspace-state-store.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
-import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import {
+  expandSessionStoreAgentId,
+  resolveSessionStorePathCore,
+} from "../config/sessions/paths.js";
 import { listSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../config/types.openclaw.js";
@@ -28,7 +31,10 @@ import { resolveSkillLibraryRoot } from "../skills/library/paths.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomeInString } from "../utils.js";
-import { admitRetainedConfigPaths } from "./cleanup-config-paths.js";
+import {
+  admitRetainedConfigPaths,
+  assertExpandedSessionStorePath,
+} from "./cleanup-config-paths.js";
 import {
   assertCleanupUnlistedLinkCurrent,
   captureCleanupPath,
@@ -198,9 +204,16 @@ async function retainedPaths(
       ? listConfiguredSessionStoreAgentIds(cfg)
       : [undefined];
   const storePaths = new Set(
-    storeAgents.map((agentId) =>
-      resolveSessionStorePathCore(admitted.sessionStore, { agentId, env }),
-    ),
+    storeAgents.map((agentId) => {
+      const store =
+        admitted.sessionStore === undefined
+          ? undefined
+          : expandSessionStoreAgentId(admitted.sessionStore, agentId);
+      if (store !== undefined) {
+        assertExpandedSessionStorePath(store);
+      }
+      return resolveSessionStorePathCore(store, { agentId, env });
+    }),
   );
   const sessionDatabases = [...storePaths].flatMap((storePath) => {
     try {
@@ -237,7 +250,7 @@ async function retainedPaths(
     ),
   );
   const dotEnvPaths = listSecretsDotEnvPaths(state);
-  // The default-layout env file follows retained state, not the cleanup HOME.
+  // Preserve the potential legacy env location; this does not establish Gateway HOME.
   const gatewayEnvPath = resolveGatewayDotEnvPath(
     path.join(state.stateDir, ".env"),
     path.dirname(state.stateDir),

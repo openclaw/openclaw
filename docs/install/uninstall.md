@@ -119,6 +119,16 @@ do not substitute the shell's path. Literal relative `session.store` paths remai
 relative to the selected state directory, and `{agentId}` templates remain supported.
 Plugin discovery requires literal fully qualified load and workspace paths.
 
+This cleanup check also refuses a home-relative workspace when the current shell
+expands it to the expected directory: that alone does not establish the retained
+Gateway's home. Pin the same workspace path before retrying; ordinary Gateway
+configuration continues to support home-relative paths.
+
+When a selected state directory ends in `.openclaw`, cleanup conservatively
+protects the sibling `.config/openclaw/gateway.env` as a potential legacy Gateway
+environment file. This also applies to a custom state override whose parent is
+not the current home; it does not establish that the file is currently loaded.
+
 For a file provider that uses `~`, a relative path, or environment substitutions:
 
 1. Inspect the Gateway's actual service definition or foreground launch context.

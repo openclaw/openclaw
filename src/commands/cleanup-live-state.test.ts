@@ -26,6 +26,7 @@ import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { resolveUserPath, withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { createNonExitingRuntime, defaultRuntime } from "../runtime.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
@@ -1059,6 +1060,73 @@ it("retains the layout-defined gateway.env even when cleanup HOME differs", asyn
     { HOME: cliHome, USERPROFILE: cliHome, OPENCLAW_HOME: cliHome, OPENCLAW_STATE_DIR: stateDir },
     async () => {
       await expectWorkspaceRefusalPreserves([state.configPath, gatewayEnv]);
+    },
+  );
+});
+
+it.runIf(process.platform === "win32")(
+  "refuses a session template that becomes drive-relative",
+  async () => {
+    const state = await makeState();
+    const workspace = state.path("selected-workspace");
+    await fs.mkdir(workspace);
+    const marker = path.join(workspace, "MEMORY.md");
+    await fs.writeFile(marker, "workspace bytes");
+    await state.writeConfig({
+      agents: { entries: { c: { workspace } } },
+      session: { store: "{agentId}:history.json" },
+    });
+    await expectWorkspaceRefusalPreserves([state.configPath, marker], "session.store");
+  },
+);
+
+it("requires a pinned workspace path even when the current shell uses the same home", async () => {
+  const state = await makeState();
+  const home = state.path("shared-home");
+  const workspace = path.join(home, "project");
+  await fs.mkdir(workspace, { recursive: true });
+  const marker = path.join(workspace, "MEMORY.md");
+  await fs.writeFile(marker, "workspace bytes");
+  await fs.writeFile(
+    state.configPath,
+    JSON.stringify({ agents: { entries: { main: { workspace: "~/project" } } } }),
+  );
+  await withEnvAsync({ HOME: home, USERPROFILE: home, OPENCLAW_HOME: home }, async () => {
+    expect(resolveUserPath("~/project")).toBe(workspace);
+    await expectWorkspaceRefusalPreserves(
+      [state.configPath, marker],
+      "agents.entries.main.workspace",
+    );
+    await state.writeConfig({ agents: { entries: { main: { workspace } } } });
+    await uninstallWorkspaces(true);
+    expect(await fs.readFile(marker, "utf8")).toBe("workspace bytes");
+    await uninstallWorkspaces();
+    await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+it("conservatively retains a potential legacy env file beside a custom .openclaw state", async () => {
+  const state = await makeState();
+  const layout = state.path("custom-layout");
+  const stateDir = path.join(layout, ".openclaw");
+  const workspace = path.join(layout, ".config");
+  const potentialEnv = path.join(workspace, "openclaw", "gateway.env");
+  const currentHome = state.path("unrelated-home");
+  await fs.mkdir(path.dirname(potentialEnv), { recursive: true });
+  await fs.mkdir(stateDir);
+  await fs.mkdir(currentHome);
+  await fs.writeFile(potentialEnv, "POTENTIAL_LEGACY_ENV=one\n");
+  expect(resolveGatewayDotEnvPath(path.join(stateDir, ".env"), currentHome)).toBeUndefined();
+  await state.writeConfig({ agents: { entries: { main: { workspace } } } });
+  await withEnvAsync(
+    {
+      HOME: currentHome,
+      USERPROFILE: currentHome,
+      OPENCLAW_HOME: currentHome,
+      OPENCLAW_STATE_DIR: stateDir,
+    },
+    async () => {
+      await expectWorkspaceRefusalPreserves([state.configPath, potentialEnv]);
     },
   );
 });

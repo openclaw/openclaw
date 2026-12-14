@@ -1,10 +1,14 @@
 import path from "node:path";
 import { expect, it } from "vitest";
-import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import {
+  expandSessionStoreAgentId,
+  resolveSessionStorePathCore,
+} from "../config/sessions/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import {
   admitRetainedConfigPaths,
+  assertExpandedSessionStorePath,
   isAnchoredCleanupPath,
   listRetainedSecretFileProviderPaths,
 } from "./cleanup-config-paths.js";
@@ -181,4 +185,31 @@ it.each([
       session: { store: "{agentId}/history.json" },
     } as OpenClawConfig),
   ).toThrow("Cannot verify retained path field");
+});
+
+it.each([
+  { template: "{agentId}:history.json", agentId: "c", accepted: false },
+  { template: "sessions/{agentId}/history.json", agentId: "Work/Team", accepted: true },
+  { template: "C:\\sessions\\{agentId}\\history.json", agentId: "c", accepted: true },
+  { template: "\\\\server\\share\\{agentId}\\history.json", agentId: "c", accepted: true },
+])("checks expanded Windows session template $template", ({ template, agentId, accepted }) => {
+  const expanded = expandSessionStoreAgentId(template, agentId);
+  expect(expanded).not.toContain("{agentId}");
+  if (accepted) {
+    expect(() => assertExpandedSessionStorePath(expanded, path.win32)).not.toThrow();
+  } else {
+    expect(path.win32.parse(template).root).toBe("");
+    expect(path.win32.parse(expanded).root).toBe("c:");
+    expect(() => assertExpandedSessionStorePath(expanded, path.win32)).toThrow("session.store");
+  }
+});
+
+it("does not substitute an escaped literal again after expanding the agent token", () => {
+  const template = path.join(path.resolve("retained"), "$${CLEANUP_LITERAL}", "{agentId}.json");
+  const admitted = admitRetainedConfigPaths({ session: { store: template } });
+  const expanded = expandSessionStoreAgentId(admitted.sessionStore!, "Work/Team");
+  expect(expanded).toBe(
+    path.join(path.resolve("retained"), "${CLEANUP_LITERAL}", "work-team.json"),
+  );
+  expect(() => assertExpandedSessionStorePath(expanded)).not.toThrow();
 });

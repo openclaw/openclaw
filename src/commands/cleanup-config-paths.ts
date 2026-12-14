@@ -29,17 +29,34 @@ function literalPath(value: unknown, field: string, stateRelative = false): stri
     return invalidField(field, "a path string");
   }
   const literal = containsEnvVarReference(value) ? undefined : resolveConfigEnvVars(value, {});
+  return requirePathShape(literal, field, stateRelative);
+}
+
+function requirePathShape(
+  literal: unknown,
+  field: string,
+  stateRelative: boolean,
+  pathApi: Pick<typeof path, "isAbsolute" | "parse" | "sep"> = path,
+): string {
   if (
     typeof literal !== "string" ||
     !literal.trim() ||
-    (!isAnchoredCleanupPath(literal) &&
-      !(stateRelative && !/^~(?=$|[\\/])/.test(literal) && !path.parse(literal).root))
+    (!isAnchoredCleanupPath(literal, pathApi) &&
+      !(stateRelative && !/^~(?=$|[\\/])/.test(literal) && !pathApi.parse(literal).root))
   ) {
     throw new Error(
       `Cannot verify retained path ${field} from this process's environment or home. Set a literal ${stateRelative ? "state-relative or fully qualified" : "fully qualified"} path to the same existing location used by the Gateway's actual service or launch context. Do not infer it from this shell. Stop if that context is unknown.`,
     );
   }
   return literal;
+}
+
+export function assertExpandedSessionStorePath(
+  store: string,
+  pathApi: Pick<typeof path, "isAbsolute" | "parse" | "sep"> = path,
+): void {
+  // Expansion can introduce a Windows drive. Do not decode escaped env text again.
+  requirePathShape(store, "session.store", true, pathApi);
 }
 
 function optionalRecord(value: unknown, field: string): Record<string, unknown> | undefined {
