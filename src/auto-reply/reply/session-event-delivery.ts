@@ -35,7 +35,10 @@ type SessionEventDeliveryParams = Pick<
 
 function suppressedText(text: string) {
   const source = text.replace(/\s+/gu, "");
-  return { length: Array.from(source).length, digest: sha256Hex(source) };
+  return {
+    length: Array.from(source).length,
+    digest: sha256Hex(text.trim().replace(/\s+/gu, " ")),
+  };
 }
 
 function createRetainedAnswer() {

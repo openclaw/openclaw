@@ -151,7 +151,10 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     const compact = sourceText.replace(/\s+/gu, "");
     const value =
       delivery?.status === "rejected"
-        ? { length: Array.from(compact).length, digest: sha256Hex(compact) }
+        ? {
+            length: Array.from(compact).length,
+            digest: sha256Hex(sourceText.trim().replace(/\s+/gu, " ")),
+          }
         : sourceText;
     return { sourceText: value, mediaUrls: [], delivery, assistantMessageIndex };
   }
@@ -260,13 +263,27 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       );
     },
   );
-  it.each(["vetoed", "rewritten", "different message"])(
+  it.each(["online", "on line", "on   line"])(
+    "checks internal veto boundaries in %s",
+    async (word) => {
+      const text = "Status: " + word + " now";
+      const calls = await retry(
+        text,
+        [block("on line", rejected, 5)],
+        [{ text, assistantMessageIndex: 5 }],
+      );
+      expect(calls).toMatchObject([{ message: word === "online" ? text : "Status: now" }]);
+    },
+  );
+  it.each(["vetoed", "rewritten", "already revised", "confirmed revision", "different message"])(
     "keeps a %s block separate after inserted text",
     async (mode) => {
-      const text = "alpha middle beta";
+      const confirmed = mode === "confirmed revision";
+      const revised = confirmed || mode === "already revised";
+      const text = revised ? "alpha middle updated" : "alpha middle beta";
       const second =
-        mode === "rewritten"
-          ? { ...block("beta", undefined, 5), approvedText: "updated" }
+        mode === "rewritten" || revised
+          ? { ...block("beta", confirmed ? sent : undefined, 5), approvedText: "updated" }
           : block("beta", rejected, mode === "different message" ? 6 : 5);
       const calls = await retry(
         text,
@@ -276,11 +293,31 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       expect(calls).toMatchObject([
         {
           message:
-            mode === "rewritten" ? "middle updated" : mode === "vetoed" ? "middle" : "middle beta",
+            confirmed || mode === "vetoed"
+              ? "middle"
+              : mode === "different message"
+                ? "middle beta"
+                : "middle updated",
         },
       ]);
     },
   );
+  it("keeps the shared pending tail of a stream and a final", async () => {
+    const text = "alpha beta";
+    const delivery = {
+      ...pending,
+      route: undefined,
+      mediaRoutes: [route],
+      captionRemainder: "beta",
+    };
+    const calls = await retry(
+      text,
+      [{ ...streamedFile, sourceText: text, delivery }],
+      [{ ...upload, text, delivery }],
+    );
+    expect(calls).toMatchObject([{ message: "beta" }]);
+    expect(calls[0]).not.toHaveProperty("mediaUrls");
+  });
   it.each(["confirmed", "vetoed"])("keeps a %s block out of a disjoint caption", async (mode) => {
     const text = "First middle last";
     const calls = await retry(
@@ -505,7 +542,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
           text: "",
           assistantMessageIndex: 6,
           delivery: rejected,
-          rejectedTextDigest: sha256Hex("Buildready"),
+          rejectedTextDigest: sha256Hex(text),
         },
       ],
     );

@@ -129,8 +129,12 @@ function remainingStreamText(
       if (end > chars.length) {
         return undefined;
       }
-      const candidate = chars.slice(from, end).join("").replace(/\s+/gu, "");
-      if (typeof value === "string" ? candidate !== value : sha256Hex(candidate) !== value.digest) {
+      const candidate = chars.slice(from, end).join("");
+      if (
+        typeof value === "string"
+          ? candidate.replace(/\s+/gu, "") !== value
+          : sha256Hex(candidate.trim().replace(/\s+/gu, " ")) !== value.digest
+      ) {
         return undefined;
       }
       if (!fallback) {
@@ -152,14 +156,17 @@ function remainingStreamText(
       }
       return end;
     };
+    const matchAt = (from: number) => {
+      const originalEnd = matches(source, from);
+      const approvedEnd = rewritten ? matches(rewritten, from) : undefined;
+      return originalEnd === undefined ? approvedEnd : Math.max(originalEnd, approvedEnd ?? 0);
+    };
     let end: number | undefined;
     for (const from of [offset, ...starts]) {
       if (from < offset) {
         continue;
       }
-      const originalEnd = matches(source, from);
-      const approvedEnd = rewritten ? matches(rewritten, from) : undefined;
-      end = originalEnd === undefined ? approvedEnd : Math.max(originalEnd, approvedEnd ?? 0);
+      end = matchAt(from);
       if (end !== undefined) {
         offset = from;
         break;
@@ -174,7 +181,7 @@ function remainingStreamText(
           if (!/^\s/u.test(chars[pos] ?? "")) {
             continue;
           }
-          const next = matches(source, pos);
+          const next = matchAt(pos);
           if (
             next !== undefined &&
             (next === span.end || (next < span.end && /^\s/u.test(chars[next] ?? "")))
@@ -201,8 +208,19 @@ function remainingStreamText(
     if (replyPartOutcome(block.delivery, target)) {
       chars.fill("", offset, end);
     } else if (end > offset && approved !== undefined) {
-      chars[offset] = (chars[offset]?.match(/^\s*/u)?.[0] ?? "") + approved;
-      chars.fill("", offset + 1, end);
+      if (
+        block.delivery?.status === "pending" &&
+        block.delivery.captionRemainder === approved &&
+        rewritten &&
+        typeof source === "string" &&
+        source.endsWith(rewritten) &&
+        end - offset === Array.from(source).length
+      ) {
+        chars.fill("", offset, end - Array.from(rewritten).length);
+      } else {
+        chars[offset] = (chars[offset]?.match(/^\s*/u)?.[0] ?? "") + approved;
+        chars.fill("", offset + 1, end);
+      }
     }
     offset = end;
   }
