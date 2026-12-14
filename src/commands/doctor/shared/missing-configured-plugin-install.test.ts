@@ -756,11 +756,8 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(mockCallArg(installClawHub, 1)).toMatchObject({
       spec: "clawhub:@openclaw/plugin-matrix",
     });
-    expect(result.notices).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining("No clawhub:@openclaw/plugin-matrix@beta release is published"),
-      ]),
-    );
+    expect(result.notices).not.toContainEqual(expect.stringContaining("release is published"));
+    expect(result.warnings).toEqual([]);
   });
 
   it("preserves ClawHub-only install metadata and review notices", async () => {
