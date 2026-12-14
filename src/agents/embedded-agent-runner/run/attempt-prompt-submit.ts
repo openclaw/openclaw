@@ -77,6 +77,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
+    | "beforePrompt"
     | "abortSignal"
   >;
   registration?: ActiveEmbeddedRunAttachment;
@@ -331,6 +332,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
       ? activeSession[agentSessionQueuePromptContext](input.runtimeContextMessage)
       : () => {};
     try {
+      await attempt.beforePrompt?.();
+      attempt.abortSignal?.throwIfAborted();
+      input.assertHostActive?.();
       await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {
       cleanupRuntimeContextMessage();

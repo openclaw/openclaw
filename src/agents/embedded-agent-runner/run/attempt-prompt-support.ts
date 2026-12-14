@@ -203,6 +203,7 @@ export function applyPromptBuildToolsAllow<
 
 type AttemptPromptObservabilityParams = Pick<
   EmbeddedRunAttemptParams,
+  | "beforePrompt"
   | "channelContext"
   | "chatId"
   | "currentChannelId"
@@ -223,7 +224,7 @@ type AttemptPromptObservabilityParams = Pick<
 >;
 type TrajectoryTool = Parameters<typeof toTrajectoryToolDefinitions>[0][number];
 
-export function observeEmbeddedAttemptPrompt(input: {
+export async function observeEmbeddedAttemptPrompt(input: {
   attempt: AttemptPromptObservabilityParams;
   cacheTrace: Pick<NonNullable<ReturnType<typeof createCacheTrace>>, "recordStage"> | null;
   contextTokenBudget: number;
@@ -253,7 +254,7 @@ export function observeEmbeddedAttemptPrompt(input: {
   transcriptLeafId: string | null;
   transport: AgentSession["agent"]["transport"];
   uncompactedEffectiveTools: readonly TrajectoryTool[];
-}): { skipPromptSubmission: boolean } {
+}): Promise<{ skipPromptSubmission: boolean }> {
   const { attempt } = input;
   let skipPromptSubmission = input.skipPromptSubmission;
 
@@ -361,6 +362,7 @@ export function observeEmbeddedAttemptPrompt(input: {
     !input.isRawModelRun &&
     input.hookRunner?.hasHooks("llm_input")
   ) {
+    await attempt.beforePrompt?.();
     void input.hookRunner
       .runLlmInput(
         {

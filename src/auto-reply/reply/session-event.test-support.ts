@@ -58,8 +58,9 @@ export async function recordWatchEvents(child: string, sessionId: string) {
 export async function startEmbeddedTurn(params: RunEmbeddedAgentParams, label: string) {
   const admission = expectDefined(params.preparedRunAdmission, label);
   const context = await admission.admit("gateway", params.runId);
-  params.onExecutionPhase?.({ phase: "model_call_started" });
   await params.onExecutionStarted?.();
+  await params.beforePrompt?.();
+  params.onExecutionPhase?.({ phase: "model_call_started" });
   await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
   return context;
 }

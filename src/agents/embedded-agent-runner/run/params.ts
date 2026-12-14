@@ -138,6 +138,7 @@ export type RunEmbeddedAgentParams = Pick<
   execApprovalContinuationPromptRange?: ExecApprovalContinuationPromptRange;
   execApprovalContinuationTranscriptPromptRange?: ExecApprovalContinuationPromptRange;
   conversationRecall?: ConversationRecallContext;
+  beforePrompt?: () => Promise<void>;
   onExecutionStarted?: (info?: { lifecycleGeneration?: string; backend?: string }) => unknown;
   onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
   onLaneWait?: (info: { waitMs: number; queuedAhead: number; waiting?: boolean }) => void;

@@ -220,6 +220,9 @@ export async function runEmbeddedAttemptPromptPhase(
     runAbortController.signal.throwIfAborted();
     promptAssembly.assertHostActive?.();
     if (attempt.operation !== "settled-tool-finalization") {
+      if (hookRunner?.hasHooks("before_agent_run", hookCtx)) {
+        await attempt.beforePrompt?.();
+      }
       const block = await runBeforeAgentRunGate(
         hookRunner,
         {
@@ -302,7 +305,7 @@ export async function runEmbeddedAttemptPromptPhase(
       contextBudgetStatus: promptState.contextBudgetStatus,
       promptError: terminal.promptError,
       promptErrorSource: terminal.promptErrorSource,
-      skipPromptSubmission: observeEmbeddedAttemptPrompt({
+      skipPromptSubmission: (await observeEmbeddedAttemptPrompt({
         ...promptContext,
         cacheTrace,
         diagnosticTrace,
@@ -324,7 +327,7 @@ export async function runEmbeddedAttemptPromptPhase(
         sessionMessages: activeSession.messages,
         skipPromptSubmission,
         transcriptLeafId,
-      }).skipPromptSubmission,
+      })).skipPromptSubmission,
     };
     publishDispatchState(state);
 

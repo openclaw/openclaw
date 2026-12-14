@@ -155,6 +155,14 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
     messages: promptBuildMessages,
   };
+  if (
+    !preserveExactPrompt &&
+    (input.hookRunner?.hasBeforePromptBuildHooks(hookCtx) ||
+      (attempt.pluginRuntimeRefreshUserPrompt === undefined &&
+        input.hookRunner?.hasHooks("agent_turn_prepare", hookCtx)))
+  ) {
+    await attempt.beforePrompt?.();
+  }
   const hookResult = preserveExactPrompt
     ? undefined
     : await resolvePromptBuildHookResult({
@@ -231,6 +239,14 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     }
   }
   const hookRunner = input.hookRunner;
+  if (
+    !preserveExactPrompt &&
+    hasAuthorizedHooks &&
+    attempt.toolAuthorityFingerprint &&
+    assertHostActive
+  ) {
+    await attempt.beforePrompt?.();
+  }
   const authorizedHookResult =
     preserveExactPrompt || !hookRunner || !attempt.toolAuthorityFingerprint || !assertHostActive
       ? undefined

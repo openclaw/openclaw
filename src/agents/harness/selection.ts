@@ -353,6 +353,9 @@ export async function runAgentHarnessAttempt(
               params.cyberAccessProgram,
             );
           }
+          if (!selection.builtIn) {
+            await internalParams.beforePrompt?.();
+          }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);
           }
@@ -639,6 +642,7 @@ function withoutPluginHarnessPrivateState(
   },
 ) {
   const {
+    beforePrompt: _beforePrompt,
     admittedRunContext: _admittedRunContext,
     thinkingExplicit: _thinkingExplicit,
     runtimePluginToolGrant: _runtimePluginToolGrant,

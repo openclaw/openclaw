@@ -229,6 +229,13 @@ export async function runEmbeddedFallbackCandidate(
         onDeferredLifecycleOwner: params.deferredLifecycle.adopt,
         onDeferredLifecycleAbort: params.deferredLifecycle.abort,
         onRetryWait: params.deferredLifecycle.beginRetryWait,
+        beforePrompt: turn.followupRun.run.scheduledAutomation?.beforeNoticeExposure
+          ? async () => {
+              await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
+                params.runId,
+              );
+            }
+          : undefined,
         onExecutionStarted: async (info) => {
           if (info?.lifecycleGeneration) {
             params.onLifecycleGeneration(info.lifecycleGeneration);

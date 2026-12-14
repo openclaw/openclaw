@@ -27,7 +27,7 @@ import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
 
 type PromptObservabilityInput = Parameters<typeof observeEmbeddedAttemptPrompt>[0];
 
-function observe(overrides: Partial<PromptObservabilityInput> = {}, skipped = false) {
+async function observe(overrides: Partial<PromptObservabilityInput> = {}, skipped = false) {
   const sessionMessages: AgentMessage[] = [
     { role: "user", content: [{ type: "text", text: "history" }], timestamp: 1 },
   ];
@@ -68,15 +68,15 @@ function observe(overrides: Partial<PromptObservabilityInput> = {}, skipped = fa
     uncompactedEffectiveTools: [{ name: "visible-tool" }, { name: "deferred-tool" }],
     ...overrides,
   };
-  expect(observeEmbeddedAttemptPrompt(input)).toEqual({ skipPromptSubmission: skipped });
+  expect(await observeEmbeddedAttemptPrompt(input)).toEqual({ skipPromptSubmission: skipped });
   return input;
 }
 
 describe("observeEmbeddedAttemptPrompt", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("records the assembled prompt boundary and dispatches a cloned llm_input snapshot", () => {
-    const input = observe();
+  it("records the assembled prompt boundary and dispatches a cloned llm_input snapshot", async () => {
+    const input = await observe();
     expect(hoisted.emitTrustedDiagnosticEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "context.assembled",
@@ -101,20 +101,20 @@ describe("observeEmbeddedAttemptPrompt", () => {
     );
   });
 
-  it("keeps an already-blocked prompt out of cache, trajectory, and hook dispatch", () => {
-    observe({ skipPromptSubmission: true }, true);
+  it("keeps an already-blocked prompt out of cache, trajectory, and hook dispatch", async () => {
+    await observe({ skipPromptSubmission: true }, true);
     expect(hoisted.recordStage).not.toHaveBeenCalled();
     expect(hoisted.recordTrajectoryEvent).not.toHaveBeenCalled();
     expect(hoisted.runLlmInput).not.toHaveBeenCalled();
   });
 
-  it("ignores unrecorded tool metadata", () => {
+  it("ignores unrecorded tool metadata", async () => {
     const tool = {
       get name(): string {
         throw new Error("unrecorded tool metadata must not be read");
       },
     };
-    observe({
+    await observe({
       effectiveTools: [tool],
       uncompactedEffectiveTools: [tool],
       trajectoryRecorder: null,

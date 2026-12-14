@@ -471,8 +471,10 @@ async function runEmbeddedAgentForSession(
                 trigger: params.trigger,
                 event: { cleanedBody: params.prompt },
                 context: hookCtx,
-                onDispatch: () =>
-                  notifyExecutionPhase("before_agent_reply", { provider, model: modelId }),
+                onDispatch: async () => {
+                  await params.beforePrompt?.();
+                  notifyExecutionPhase("before_agent_reply", { provider, model: modelId });
+                },
                 onDeclined: () =>
                   notifyExecutionPhase("runtime_plugins", { provider, model: modelId }),
                 onProgress: noteLaneTaskProgress,

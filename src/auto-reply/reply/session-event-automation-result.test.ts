@@ -255,6 +255,8 @@ const noticeExposureCases = [
   "before staging",
   "snapshot failure, next webhook during retry",
   "hook read",
+  "embedded preparation failure",
+  "embedded dispatch read",
   "CLI preparation failure",
   "CLI bootstrap interruption",
   "CLI bootstrap dispatch read",
@@ -281,6 +283,7 @@ it.for(noticeExposureCases)(
     runEventFixture("edited-notice", onTestFinished, async (state) => {
       const config = completionConfig(state.workspaceDir);
       const cli = phase.startsWith("CLI");
+      const embedded = phase.startsWith("embedded");
       const readers: string[] = [];
       const hookReaders: string[] = [];
       const authorizedReaders: string[] = [];
@@ -475,11 +478,22 @@ it.for(noticeExposureCases)(
         }
         const prepare = pendingInputs.preparePendingInputStore;
         using store = vi.spyOn(pendingInputs, "preparePendingInputStore");
-        if (!read && !cli) {
+        if (!read && !cli && !embedded) {
           store.mockImplementationOnce(async (...args) => {
             const input = await prepare(...args);
             vi.spyOn(input, "read").mockRejectedValueOnce(new Error("Interrupted snapshot"));
             return input;
+          });
+        }
+        if (embedded) {
+          model.mockImplementationOnce(async (params) => {
+            await params.onExecutionStarted?.();
+            await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
+            if (read) {
+              await params.beforePrompt?.();
+              readers.push(params.prompt);
+            }
+            throw new Error("Interrupted embedded preparation");
           });
         }
         const block = vi.fn((_event: unknown) => ({ block: true }));
@@ -493,7 +507,7 @@ it.for(noticeExposureCases)(
                 : undefined;
         globalHooks.initializeGlobalHookRunner(
           createMockPluginRegistry(
-            cli
+            cli || embedded
               ? hookName
                 ? [
                     {
@@ -601,6 +615,10 @@ it.for(noticeExposureCases)(
               });
             }
           }
+        } else if (embedded) {
+          expect(outcome.error).toContain("Interrupted embedded preparation");
+          expect(readers).toEqual(read ? [expect.stringContaining(text)] : []);
+          expect(outcome.executionStarted).toBe(read);
         } else {
           if (read) {
             expect(JSON.stringify(block.mock.calls)).toContain(text);

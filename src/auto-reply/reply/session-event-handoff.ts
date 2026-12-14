@@ -239,7 +239,7 @@ export function enqueueSessionEventForHost(
     }
     assertCurrent();
   };
-  const start = () => {
+  const commitStart = () => {
     assertCurrent();
     if (started) {
       return;
@@ -249,6 +249,11 @@ export function enqueueSessionEventForHost(
     input.configPolicy.start();
     started = true;
     accept();
+  };
+  const start = () => {
+    if (!options.scheduledAutomation?.beforeNoticeExposure || started) {
+      commitStart();
+    }
   };
   const prepareStart = async (runId?: string) => {
     await prepareCurrent();
@@ -265,7 +270,7 @@ export function enqueueSessionEventForHost(
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      onReady: handoff ? () => handoff(assertCurrent).then(bootstrapStart) : bootstrapStart,
+      onReady: handoff ? () => handoff(assertCurrent).then(commitStart) : bootstrapStart,
     });
   };
   const finish = () => {
