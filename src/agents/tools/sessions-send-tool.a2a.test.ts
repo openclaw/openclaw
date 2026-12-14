@@ -431,38 +431,46 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     ]);
   });
 
-  it.each(["longer word", "independent", "unattributed", "same message", "confirmed elsewhere"])(
-    "attributes a vetoed prefix (%s)",
-    async (mode) => {
-      const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
-      const confirmed = mode === "confirmed elsewhere";
-      const text = confirmed || mode === "longer word" ? "Building finished" : "Build finished";
-      await runFlow({
-        ...topic,
-        reply: {
-          ...visibleReply(text),
-          streamedParts: [
-            {
-              assistantMessageIndex: 5,
-              sourceText: confirmed ? "Build" : { length: 5, digest: sha256Hex("Build") },
-              mediaUrls: [],
-              delivery: confirmed ? sent : { status: "rejected" },
-            },
-          ],
-          finalParts: [
-            {
-              text,
-              assistantMessageIndex:
-                mode === "same message" ? 5 : mode === "unattributed" ? undefined : 6,
-            },
-          ],
-        },
-      });
-      expect(requireGatewayCall("send").params).toMatchObject({
-        message: mode === "same message" ? "finished" : text,
-      });
-    },
-  );
+  it.each([
+    "longer word",
+    "independent",
+    "unattributed",
+    "same message",
+    "confirmed elsewhere",
+    "sent independent",
+    "sent same",
+  ])("attributes a streamed prefix (%s)", async (mode) => {
+    const sameMessage = mode === "same message" || mode === "sent same";
+    const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+    const confirmed = mode === "confirmed elsewhere" || mode.startsWith("sent ");
+    const text =
+      mode === "confirmed elsewhere" || mode === "longer word"
+        ? "Building finished"
+        : "Build finished";
+    await runFlow({
+      ...topic,
+      reply: {
+        ...visibleReply(text),
+        streamedParts: [
+          {
+            assistantMessageIndex: 5,
+            sourceText: confirmed ? "Build" : { length: 5, digest: sha256Hex("Build") },
+            mediaUrls: [],
+            delivery: confirmed ? sent : { status: "rejected" },
+          },
+        ],
+        finalParts: [
+          {
+            text,
+            assistantMessageIndex: sameMessage ? 5 : mode === "unattributed" ? undefined : 6,
+          },
+        ],
+      },
+    });
+    expect(requireGatewayCall("send").params).toMatchObject({
+      message: sameMessage ? "finished" : text,
+    });
+  });
 
   it.each([true, false])(
     "respects a text-only fallback at the retry destination (%s)",
