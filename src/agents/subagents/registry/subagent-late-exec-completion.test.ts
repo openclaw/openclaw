@@ -10,6 +10,8 @@ import {
   updateSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import { decideChannelOwnerPrincipal } from "../../../gateway/operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import * as recovery from "../../../gateway/operator-run-recovery.js";
 import {
@@ -30,6 +32,7 @@ import { hasNetworkChildResult } from "../../../sessions/session-controller.chil
 import { adoptSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { ensureGatewayOwnerProfile } from "../../../state/user-profiles.js";
+import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
 import * as output from "../announce/subagent-announce-output.js";
 import * as announceRuntime from "../announce/subagent-announce.runtime.js";
 import {
@@ -114,8 +117,12 @@ describe("late command completion", () => {
     const persisted = () =>
       expectDefined(loadSubagentRegistryFromSqlite().get(run.runId), "saved assignment");
     const original = persisted();
-    const bind = (continuationRunId: string, sourceRunId = run.runId) =>
-      bindLateExecCompletion({
+    const completions = new Map<
+      string,
+      NonNullable<Awaited<ReturnType<typeof bindLateExecCompletion>>>
+    >();
+    const bind = async (continuationRunId: string, sourceRunId = run.runId) => {
+      const complete = await bindLateExecCompletion({
         sourceRunId,
         continuationRunId,
         child: chatRef({
@@ -124,6 +131,34 @@ describe("late command completion", () => {
           storePath: requester.target.storePath,
         }),
         assertCurrent() {},
+      });
+      if (complete) {
+        completions.set(continuationRunId, complete);
+      }
+    };
+    const finish = async (
+      runId: string,
+      result: EmbeddedAgentRunResult = {
+        meta: {
+          durationMs: 0,
+          terminalReply: { disposition: "visible", text: "Confirmed result" },
+        },
+      },
+      status: "ok" | "failed" = "ok",
+    ) =>
+      expectDefined(
+        completions.get(runId),
+        "bound continuation",
+      )({
+        runId,
+        outcome: {
+          kind: "settled",
+          status,
+          result,
+          resolved: { provider: "test", model: "test" },
+          fallback: { exhausted: false, attempts: [] },
+          autoCompactionCount: 0,
+        },
       });
     const deliver = () => deliverLateExecCompletion(current(), () => context);
     return {
@@ -136,6 +171,7 @@ describe("late command completion", () => {
       persisted,
       original,
       bind,
+      finish,
       deliver,
     };
   }
@@ -154,7 +190,7 @@ describe("late command completion", () => {
         .spyOn(output, "readSubagentRunFinalAnswerEvidence")
         .mockImplementation(async (run) => {
           return completed && run.runId === finalRunId
-            ? { text: "Verified command result", completedAt: Date.now(), turnTainted: true }
+            ? { text: "Verified command result", turnTainted: true }
             : undefined;
         });
       let consumed = false;
@@ -245,6 +281,7 @@ describe("late command completion", () => {
       }
       completed = true;
       await f.childState(finalRunId, "done");
+      await f.finish(finalRunId);
       await f.deliver();
       expect(dispatch).toHaveBeenCalledOnce();
       const frozen = f.persisted().lateExecCompletion;
@@ -274,15 +311,76 @@ describe("late command completion", () => {
     },
   );
 
+  it("keeps a correction through policy outage but retires a removed channel owner", async () => {
+    const f = await setup();
+    const sender = { channelId: "discord", accountId: "default", senderId: "123456789012345678" };
+    const config = { commands: { ownerAllowFrom: [`discord:${sender.senderId}`] } };
+    f.requester.setConfig(config);
+    const principal = expectDefined(
+      decideChannelOwnerPrincipal(config, sender),
+      "listed channel owner",
+    );
+    const original = captureChannelOperatorRunAuthority({
+      ...principal,
+      getRuntimeConfig: f.context.getRuntimeConfig,
+    });
+    const source = expectDefined(
+      captureQueuedOperatorRecoverySource(original),
+      "saved owner source",
+    );
+    expect(source.kind).toBe("channel-owner");
+    const accepted = await recovery.restoreGatewayQueuedOperatorRecovery({
+      source,
+      context: f.context,
+      assertCurrent() {},
+    });
+    accepted.release();
+    await addSubagentRunForTests({ ...f.current(), requesterOperatorSource: source });
+    await f.bind("C1");
+    await f.childState("C1", "done");
+    vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
+      text: "Confirmed task result",
+      turnTainted: true,
+    });
+    const dispatch = vi.spyOn(announceRuntime, "dispatchGatewayMethodInProcess");
+    await f.finish("C1");
+    const getConfig = f.context.getRuntimeConfig;
+    let unavailable = true;
+    f.context.getRuntimeConfig = () => {
+      if (unavailable) {
+        throw new GatewayOperatorAccessUnavailableError();
+      }
+      return getConfig();
+    };
+    await f.deliver();
+    expect(f.persisted().lateExecCompletion?.pendingMessage).toContain("Confirmed task result");
+    expect(f.persisted().lateExecCompletion?.settled).not.toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    unavailable = false;
+    f.requester.setConfig({ commands: { ownerAllowFrom: [] } });
+    await expect(
+      recovery.restoreGatewayQueuedOperatorRecovery({
+        source,
+        context: f.context,
+        assertCurrent() {},
+      }),
+    ).rejects.toMatchObject({ refusal: "owner-removed" });
+    await f.deliver();
+    expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(f.persisted().execution).toEqual(f.original.execution);
+    expect(f.persisted().delivery).toEqual(f.original.delivery);
+  });
+
   it("parent Stop retires a correction held by temporary admission failure", async () => {
     const f = await setup();
     await f.bind("C1");
     await f.childState("C1", "done");
     vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
       text: "Late successful result",
-      completedAt: Date.now(),
       turnTainted: true,
     });
+    await f.finish("C1");
     const admission = vi
       .spyOn(recovery, "restoreGatewayQueuedOperatorRecovery")
       .mockRejectedValue(new GatewayOperatorAccessUnavailableError());
@@ -322,12 +420,13 @@ describe("late command completion", () => {
         .spyOn(output, "readSubagentRunFinalAnswerEvidence")
         .mockImplementation(async (run) =>
           run.runId === "C1"
-            ? { text: "Retained successful C1 result", completedAt: Date.now(), turnTainted: true }
+            ? { text: "Retained successful C1 result", turnTainted: true }
             : { text: "Failed C2 progress" },
         );
       const dispatch = vi
         .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
         .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+      await f.finish("C1");
       await f.bind("C2", "C1");
       await f.childState("C2", "failed");
       await f.deliver();
@@ -376,6 +475,35 @@ describe("late command completion", () => {
       .mockResolvedValue({ text: "Nonterminal C1 progress" });
     const dispatch = vi.spyOn(announceRuntime, "dispatchGatewayMethodInProcess");
     await f.bind("C1");
+    for (const result of [
+      {
+        meta: {
+          durationMs: 0,
+          yielded: true,
+          terminalReply: { disposition: "visible" as const, text: "Checkpoint" },
+        },
+      },
+      {
+        meta: {
+          durationMs: 0,
+          continuationPending: true as const,
+          terminalReply: { disposition: "visible" as const, text: "Checkpoint" },
+        },
+      },
+      {
+        meta: {
+          durationMs: 0,
+          terminalReply: { disposition: "visible" as const, text: "Failed progress" },
+        },
+      },
+    ]) {
+      await f.finish(
+        "C1",
+        result,
+        result.meta.yielded || result.meta.continuationPending ? "ok" : "failed",
+      );
+      expect(f.persisted().lateExecCompletion?.pendingMessage).toBeUndefined();
+    }
     await f.childState("unrelated-latest-run", "done");
     await f.deliver();
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ runId: "C1" }));

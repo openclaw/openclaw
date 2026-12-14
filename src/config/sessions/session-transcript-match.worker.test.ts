@@ -516,16 +516,22 @@ it("stops cold matches after verifying the matching archive chunk", () =>
     expect(staleError).toBeInstanceOf(SessionTranscriptColdError);
   }));
 
-it("recognizes successful native terminal evidence without an optional runTerminal tag", () =>
+it("distinguishes confirmed terminal evidence from unmarked checkpoints", () =>
   withOpenClawTestState({ label: "native-terminal-success-evidence" }, async (state) => {
     await captureRuntimeConfigAsyncReader()();
     const scope = transcriptScope(state, "native-terminal-success");
-    const reasons = ["stop", "error", "aborted"] as const;
+    const reasons = ["stop", "error", "aborted", "confirmed"] as const;
     await createSessionEntryWithTranscript(scope, () => ({
       ok: true,
       entry: { sessionId: scope.sessionId, updatedAt: Date.now() },
       transcriptEvents: reasons.map((stopReason) =>
-        assistant(stopReason, stopReason, { stopReason, timestamp: 123 }),
+        assistant(stopReason, stopReason, {
+          stopReason: stopReason === "confirmed" ? "stop" : stopReason,
+          timestamp: 123,
+          ...(stopReason === "confirmed"
+            ? { __openclaw: { runId: stopReason, runTerminal: true } }
+            : {}),
+        }),
       ),
     }));
     for (const stopReason of reasons) {
@@ -547,7 +553,7 @@ it("recognizes successful native terminal evidence without an optional runTermin
           findTranscriptEvent({ ...target, env: state.env }, match),
         findSessionTranscriptArchiveEventReadOnly,
       });
-      expect(answer?.completedAt).toBe(stopReason === "stop" ? 123 : undefined);
+      expect(answer?.completedAt).toBe(stopReason === "confirmed" ? 123 : undefined);
       if (stopReason === "stop") {
         expect(answer?.text).toBe("Complete answer stop");
       }

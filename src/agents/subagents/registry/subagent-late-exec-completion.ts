@@ -1,3 +1,4 @@
+import type { AgentTurnExecutionResult } from "../../../auto-reply/reply/agent-runner-execution.types.js";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import {
   acquireTranscriptLease,
@@ -78,12 +79,47 @@ async function updateLateExecCompletion(
   );
 }
 
+async function freezeLateExecCompletion(
+  observed: SubagentRunRecord,
+  runId: string,
+  answer: { text: string; turnTainted?: true },
+  assertCurrent: () => void,
+) {
+  return updateLateExecCompletion(
+    observed,
+    (entry) => {
+      const correction = entry.lateExecCompletion;
+      if (correction?.pendingMessage || correction?.settled) {
+        return correction;
+      }
+      if (
+        !correction ||
+        ![correction.runId, ...(correction.previousRunIds ?? [])].includes(runId) ||
+        !permitsLateExecCompletion(entry) ||
+        Date.now() >= (entry.execution.endedAt ?? Date.now()) + SESSION_DELIVERY_DEADLINE_MS
+      ) {
+        return undefined;
+      }
+      return {
+        runId,
+        pendingMessage: [
+          "[Subagent Context] The same task completed after the earlier failure. Review the corrected result below; this is not a new assignment. Keep the result in this parent session. If the current conversation is the OpenClaw chat and your permitted message tool can reply to it, report the reviewed outcome with a final reply to the current chat, without a channel or target. Do not send this correction elsewhere.",
+          wrapPromptDataBlock({ label: "Task", text: entry.task }),
+          wrapPromptDataBlock({ label: "Report", text: answer.text }),
+        ].join("\n"),
+        ...(answer.turnTainted ? { turnTainted: true } : {}),
+      };
+    },
+    assertCurrent,
+  );
+}
+
 export async function bindLateExecCompletion(params: {
   sourceRunId: string;
   continuationRunId: string;
   child: ChatRef;
   assertCurrent: () => void;
-}): Promise<void> {
+}): Promise<((result: AgentTurnExecutionResult) => Promise<void>) | undefined> {
   const sources = [
     ...getSubagentRunsForChildSession(params.child.sessionKey, params.child.agentId),
   ].filter((entry) =>
@@ -95,7 +131,7 @@ export async function bindLateExecCompletion(params: {
   );
   const source = sources.length === 1 ? sources[0] : undefined;
   if (!source || !permitsLateExecCompletion(source) || !source.childSessionIdentity?.sessionId) {
-    return;
+    return undefined;
   }
   let child: TranscriptLease | undefined;
   try {
@@ -104,7 +140,7 @@ export async function bindLateExecCompletion(params: {
       lifecycleRevision: source.childSessionIdentity.lifecycleRevision,
     });
     const lease = child;
-    await updateLateExecCompletion(
+    const bound = await updateLateExecCompletion(
       source,
       (current) => {
         const correction = current.lateExecCompletion;
@@ -130,6 +166,53 @@ export async function bindLateExecCompletion(params: {
         lease.assertCurrent();
       },
     );
+    if (!bound?.lateExecCompletion || bound.lateExecCompletion.settled) {
+      return undefined;
+    }
+    // The execution owner confirms completion. A plain assistant stop in the
+    // transcript is insufficient: it can be a checkpoint from an interrupted run.
+    return async ({ outcome }) => {
+      if (
+        outcome.kind !== "settled" ||
+        outcome.status !== "ok" ||
+        outcome.result.meta?.yielded ||
+        outcome.result.meta?.continuationPending ||
+        outcome.result.unfinishedPlanSaved ||
+        outcome.result.meta?.terminalReply?.disposition !== "visible"
+      ) {
+        return;
+      }
+      const completedChild = await acquireTranscriptLease(params.child, {
+        sessionId: source.childSessionIdentity!.sessionId,
+        lifecycleRevision: source.childSessionIdentity!.lifecycleRevision,
+      });
+      try {
+        const assertCompletedCurrent = () => {
+          params.assertCurrent();
+          completedChild.assertCurrent();
+        };
+        assertCompletedCurrent();
+        const answer = await readSubagentRunFinalAnswerEvidence({
+          ...source,
+          runId: params.continuationRunId,
+        });
+        if (!answer?.text) {
+          return;
+        }
+        const frozen = await freezeLateExecCompletion(
+          source,
+          params.continuationRunId,
+          answer,
+          assertCompletedCurrent,
+        );
+        if (frozen?.lateExecCompletion?.pendingMessage) {
+          const { scheduleSubagentRegistrySweep } = await import("./subagent-registry.js");
+          scheduleSubagentRegistrySweep({ delayMs: 0 });
+        }
+      } finally {
+        completedChild.release();
+      }
+    };
   } catch (error) {
     if (!isSessionDeliveryGenerationRevokedError(error)) {
       throw error;
@@ -137,6 +220,7 @@ export async function bindLateExecCompletion(params: {
   } finally {
     child?.release();
   }
+  return undefined;
 }
 
 const delivering = new Set<string>();
@@ -190,6 +274,7 @@ export async function deliverLateExecCompletion(
   try {
     assertCurrent();
     let current = subagentRuns.get(observed.runId)!;
+    correction = current.lateExecCompletion!;
     if (
       !permitsLateExecCompletion(current) ||
       !current.completionRequesterSessionId ||
@@ -258,29 +343,11 @@ export async function deliverLateExecCompletion(
         if (!answer?.text || answer.completedAt === undefined) {
           continue;
         }
-        const message = [
-          "[Subagent Context] The same task completed after the earlier failure. Review the corrected result below; this is not a new assignment. Keep the result in this parent session. If the current conversation is the OpenClaw chat and your permitted message tool can reply to it, report the reviewed outcome with a final reply to the current chat, without a channel or target. Do not send this correction elsewhere.",
-          wrapPromptDataBlock({ label: "Task", text: observed.task }),
-          wrapPromptDataBlock({ label: "Report", text: answer.text }),
-        ].join("\n");
-        const frozen = await updateLateExecCompletion(
-          observed,
-          (entry) =>
-            entry.lateExecCompletion?.pendingMessage || entry.lateExecCompletion?.settled
-              ? entry.lateExecCompletion
-              : permitsLateExecCompletion(entry)
-                ? {
-                    runId,
-                    pendingMessage: message,
-                    ...(answer.turnTainted ? { turnTainted: true } : {}),
-                  }
-                : undefined,
-          () => {
-            assertCurrent();
-            parentCurrent!.assertCurrent();
-            childCurrent!.assertCurrent();
-          },
-        );
+        const frozen = await freezeLateExecCompletion(observed, runId, answer, () => {
+          assertCurrent();
+          parentCurrent!.assertCurrent();
+          childCurrent!.assertCurrent();
+        });
         if (!frozen?.lateExecCompletion) {
           return;
         }

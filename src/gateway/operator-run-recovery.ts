@@ -55,7 +55,7 @@ export function isDefiniteRecoveryRefusal(error: unknown): boolean {
   if (!(error instanceof OperatorRefusalError)) {
     return false;
   }
-  if (error.refusal === "requester-source-unavailable") {
+  if (error.refusal === "requester-source-unavailable" || error.refusal === "owner-removed") {
     return true;
   }
   const cause = error.cause;

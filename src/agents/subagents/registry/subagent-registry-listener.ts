@@ -19,10 +19,7 @@ import {
 } from "./subagent-lifecycle-events.js";
 import { prepareSubagentTerminalObservation } from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
-import {
-  getSubagentRunsForChildSession,
-  getSubagentRunsForRequesterSession,
-} from "./subagent-registry-memory.js";
+import { getSubagentRunsForRequesterSession } from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -41,7 +38,6 @@ export function createSubagentRegistryListener(config: {
   runs: Map<string, SubagentRunRecord>;
   pendingLifecycle: ReturnType<typeof createPendingLifecycleScheduler>;
   resumeRequesterSettleWake: (runId: string, entry: SubagentRunRecord) => void;
-  onLateExecCompleted?: () => void;
   adoptPausedSubagentRunIntoSuccessor: (entry: SubagentRunRecord) => Promise<boolean>;
   completeSubagentRunWithRecovery: (
     params: SubagentCompletionRequest,
@@ -83,21 +79,6 @@ export function createSubagentRegistryListener(config: {
         const phase = evt.data?.phase;
         let entry = runs.get(evt.runId);
         if (!entry) {
-          if (
-            phase === "end" &&
-            evt.sessionKey &&
-            [...getSubagentRunsForChildSession(evt.sessionKey)].some(
-              (owner) =>
-                owner.lateExecCompletion &&
-                !owner.lateExecCompletion.settled &&
-                [
-                  owner.lateExecCompletion.runId,
-                  ...(owner.lateExecCompletion.previousRunIds ?? []),
-                ].includes(evt.runId),
-            )
-          ) {
-            config.onLateExecCompleted?.();
-          }
           return;
         }
         const lifecycleGeneration = getAgentEventLifecycleGeneration();
