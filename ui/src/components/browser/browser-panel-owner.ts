@@ -478,7 +478,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     async selectTab(
       targetId: string,
       route?: BrowserRoute,
-      options?: { focusBrowserTab?: boolean },
+      options?: { focusBrowserTab?: boolean; passive?: boolean },
     ): Promise<void> {
       const fixed = host.fixedTab;
       if (
@@ -489,17 +489,20 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       ) {
         return;
       }
+      const preserveClose = options?.passive && !canDismissAfterClose();
       native.cancelPendingActivation(targetId);
       const nativeTab = native.tabs.find((tab) => tab.id === targetId);
       if (nativeTab) {
-        pendingCloses = [];
+        if (!preserveClose) {
+          pendingCloses = [];
+          panel.setState("errorText", null);
+        }
         invalidateViewOperations();
         panel.exitCaptureModes();
         panel.setState("activeTargetId", targetId);
         panel.setState("view", null);
         panel.setState("urlDraft", nativeTab.url);
         panel.setState("loading", native.activeTab?.loading ?? false);
-        panel.setState("errorText", null);
         native.presentation.renew();
         return;
       }
@@ -528,11 +531,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("view", null);
       panel.exitCaptureModes();
       if (!route && panel.clearUnavailableView()) {
-        pendingCloses = [];
-        panel.setState("errorText", null);
+        if (!preserveClose) {
+          pendingCloses = [];
+          panel.setState("errorText", null);
+        }
         return;
       }
-      const selectionSucceeded = await panel.runAction(async (actionClient) => {
+      const selectRemoteTab = async (actionClient: BrowserRequestClient) => {
         if (route) {
           const refreshed = await snapshots.refreshTabs(actionClient, () =>
             operations.isLive(epoch, actionClient),
@@ -573,7 +578,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         ) {
           operations.forgetNavigation(actionClient, selectedTargetId);
         }
-      }, false);
+      };
+      const selectionSucceeded = await panel.runAction(selectRemoteTab, false, {
+        passive: preserveClose,
+      });
       if (!selectionSucceeded && operations.isLive(epoch) && panel.activeTargetId === targetId) {
         if (operations.hasPendingNavigation(client, previous.targetId)) {
           panel.setState("activeTargetId", null);
@@ -593,7 +601,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return false;
       }
       if (native.tabs.some((tab) => tab.id === targetId)) {
-        return native.send({ type: "close", tabId: targetId });
+        return (await native.send({ type: "close", tabId: targetId })) && canDismissAfterClose();
       }
       const close = { confirmed: false, offerStart: false };
       const closeRemoteTab = async (client: BrowserRequestClient) => {
@@ -630,7 +638,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         const next = panel.tabs.find((tab) => !tab.urlUnavailableReason) ?? panel.tabs[0] ?? null;
         if (next?.kind === "native") {
-          await panel.selectTab(next.id);
+          await panel.selectTab(next.id, undefined, { passive: true });
           return;
         }
         invalidateViewOperations();
@@ -645,7 +653,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       };
       await panel.runAction(closeRemoteTab, false, { close });
       await host.updateComplete;
-      return close.confirmed && pendingCloses.length === 0 && !panel.closeRecovery;
+      return close.confirmed && canDismissAfterClose();
     },
 
     toggleControl(): void {
@@ -794,6 +802,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   const native = createBrowserPanelNative(panel);
   const viewport = new BrowserPanelViewportOwner(panel);
   const snapshots = createBrowserPanelSnapshot(panel);
+
+  function canDismissAfterClose(): boolean {
+    return pendingCloses.length === 0 && !panel.closeRecovery;
+  }
 
   function invalidateViewOperations(): void {
     download.cancel();

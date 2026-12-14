@@ -51,7 +51,7 @@ interface BrowserPanelNativeHost extends BrowserPanelStateWriter<
   readonly addressInput?: HTMLInputElement;
   readonly pendingInput: Pick<BrowserPanelPendingInput, "queueInspection">;
   readonly input: Pick<BrowserPanelInputOwner, "paintOverlay" | "elements">;
-  selectTab(targetId: string): Promise<void>;
+  selectTab(targetId: string, route?: undefined, options?: { passive: boolean }): Promise<void>;
   syncUrlDraft(url: string): void;
   reportError(error: unknown, retry?: () => Promise<unknown>): void;
   exitCaptureModes(): void;
@@ -391,12 +391,12 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
       controller.setState("view", null);
       controller.exitCaptureModes();
       if (next && !pendingActivation) {
-        void controller.selectTab(next.id);
+        void controller.selectTab(next.id, undefined, { passive: true });
       } else if (!next) {
         controller.syncUrlDraft("");
       }
     } else if (!controller.activeTargetId && !pendingActivation && firstNative) {
-      void controller.selectTab(firstNative.id);
+      void controller.selectTab(firstNative.id, undefined, { passive: true });
     }
     const active = native.activeTab;
     if (active) {

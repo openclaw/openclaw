@@ -22,6 +22,7 @@ import {
   streamFixture,
 } from "./browser-panel-stream.test-support.ts";
 import { screencastFrame, TestScreencastSocket } from "./browser-screencast-test-support.ts";
+import { fakeNativeBrowser, nativeTab } from "./test-helpers/native-browser.ts";
 
 const NEXT_URL = "https://example.test/next";
 const otherRoute = { target: "host", profile: "other", targetId: "raw-tab-a" } as const;
@@ -461,6 +462,35 @@ describe("Browser panel streaming", () => {
     await refresh;
     expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
   });
+
+  it.each([false, true])(
+    "keeps a remote close pending across a native close (successor: %s)",
+    async (successor) => {
+      const bridge = fakeNativeBrowser([
+        nativeTab("mac-one"),
+        ...(successor ? [nativeTab("mac-two")] : []),
+      ]);
+      bridge.postMessage.mockResolvedValue({ ok: true });
+      const closing = createDeferred();
+      const lists = [remaining, { running: true, tabs: [] }];
+      const { controller } = setup(async ({ path }) =>
+        path === "/tabs" ? lists.shift() : path === "/tabs/tab-a" ? closing.promise : undefined,
+      );
+      const detach = controller.native.mount();
+      try {
+        await controller.refreshAll();
+        const pending = controller.closeTab("tab-a");
+        await controller.refreshAll();
+        const dismiss = await controller.closeTab("mac-one");
+        closing.reject(new Error("Unconfirmed"));
+        await pending;
+        expect(dismiss).toBe(false);
+        expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+      } finally {
+        detach?.();
+      }
+    },
+  );
 
   it.each(["survivor", "second pending", "first pending"])(
     "keeps overlapping closes recoverable (%s)",
