@@ -30,7 +30,7 @@ import type { AssistantDeliveryTtsFacts } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
-import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
+import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
@@ -560,17 +560,18 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
             workspaceRoots.some((root) =>
               isPathInside(path.resolve(root), path.resolve(localPath)),
             );
-          // The Gateway cannot reconstruct the sender's read policy for relative paths.
           const turnRead =
             input.requesterOrigin &&
             (localPath ? !resolveManagedMediaRoot(localPath) : isLocalMessageMediaSource(mediaUrl));
           if (!workspaceRead && !turnRead) {
             return mediaUrl;
           }
-          const staged = await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, {
-            mediaAccess,
-            optimizeImages: sendPayload.forceDocument ? false : undefined,
-          });
+          const staged = await stageOutboundAttachmentFromUrl(
+            mediaUrl,
+            maxBytes,
+            { mediaAccess },
+            sendPayload.forceDocument,
+          );
           return staged.path;
         }),
       );

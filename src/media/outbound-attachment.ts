@@ -7,19 +7,27 @@ export async function resolveOutboundAttachmentFromUrl(
   maxBytes: number,
   options?: {
     mediaAccess?: OutboundMediaAccess;
-    optimizeImages?: boolean;
     localRoots?: readonly string[];
     readFile?: (filePath: string) => Promise<Buffer>;
     sourceRoot?: string;
     htmlPublication?: "explicit";
   },
 ): Promise<{ path: string; contentType?: string }> {
+  return stageOutboundAttachmentFromUrl(mediaUrl, maxBytes, options);
+}
+
+export async function stageOutboundAttachmentFromUrl(
+  mediaUrl: string,
+  maxBytes: number,
+  options: Parameters<typeof resolveOutboundAttachmentFromUrl>[2],
+  forceDocument = false,
+): Promise<{ path: string; contentType?: string }> {
   const { loadWebMedia, markTrustedGeneratedHtmlPath } = await import("./web-media.js");
   const media = await loadWebMedia(mediaUrl, {
     ...buildOutboundMediaLoadOptions({
       maxBytes,
       mediaAccess: options?.mediaAccess,
-      optimizeImages: options?.optimizeImages,
+      optimizeImages: forceDocument ? false : undefined,
       mediaLocalRoots: options?.localRoots,
       mediaReadFile: options?.readFile,
     }),
