@@ -64,7 +64,7 @@ function hasUnresolvedProfileCarrier(args: string[]): boolean {
     args.some(
       (arg) =>
         isEnvAssignmentToken(arg) &&
-        /^(?:HOME|USERPROFILE|(?:OPENCLAW|CLAWDBOT)_(?:HOME|PROFILE|STATE_DIR|CONFIG_PATH)|OPENCLAW_CONTAINER|NODE_OPTIONS)=/.test(
+        /^(?:HOME|USERPROFILE|(?:OPENCLAW|CLAWDBOT)_(?:HOME|PROFILE|STATE_DIR|CONFIG_PATH)|NODE_OPTIONS)=/.test(
           arg,
         ),
     ) ||
