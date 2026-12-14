@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
@@ -85,6 +86,27 @@ it.each([
     summary: status === "ok" ? "completed" : "failed",
     result: { payloads: [{ text }] },
   });
+});
+
+it("retries an agent turn against a refused Gateway connection before failing", async () => {
+  const root = tempDirs.make("openclaw-agent-refused-");
+  // Take a free port and close it again, so that connecting to it is refused.
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  server.close();
+  await once(server, "close");
+  const fixture = await remoteFixture(root, { url: `ws://127.0.0.1:${port}`, token: TEST_TOKEN });
+
+  const result = await runIsolatedGatewayCli({
+    args: ["agent", "--agent", "main", "--message", "ping", "--json"],
+    ...fixture,
+  });
+
+  expect(result.code).not.toBe(0);
+  expect(result.stderr.match(/Gateway refused the connection; retrying/g)).toHaveLength(3);
+  expect(result.stderr).not.toContain("may still be running");
 });
 
 it("lists nodes with an explicit positive timeout", async () => {
