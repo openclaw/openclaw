@@ -255,6 +255,25 @@ describe("Matrix public message actions", () => {
     expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["pageToken", { pageToken: "next-batch" }],
+    ["page_token alias", { page_token: "next-batch" }],
+  ])("keeps an exact-message read working with a leftover %s", async (_label, params) => {
+    mocks.readMatrixMessage.mockResolvedValueOnce(makeMessage("$older", "older"));
+    const result = await runScoped("read", { roomId, messageId: "$older", ...params });
+    expect(mocks.readMatrixMessage).toHaveBeenCalledWith(
+      "!room:example",
+      "$older",
+      expect.objectContaining({ accountId: "ops" }),
+    );
+    expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
+    expect(result.details).toMatchObject({
+      ok: true,
+      roomId: "!room:example",
+      messages: [{ eventId: "$older" }],
+    });
+  });
+
   it("does not fall back to history when the exact event cannot be summarized", async () => {
     mocks.readMatrixMessage.mockRejectedValueOnce(
       new Error("Matrix message $missing was not found in room !room:example."),
