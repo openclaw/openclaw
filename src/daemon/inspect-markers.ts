@@ -364,7 +364,7 @@ export async function isSelectedLegacyGatewayInstance(
   return false;
 }
 
-export function resolveGatewayCommandProfile(command: {
+function resolveGatewayCommandProfile(command: {
   programArguments: string[];
   environment?: GatewayServiceEnv;
 }): ServiceCommandProfile {
