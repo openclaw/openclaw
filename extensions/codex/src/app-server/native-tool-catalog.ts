@@ -87,7 +87,12 @@ export async function loadCodexAttemptNativeToolCatalog(
   }
 }
 
-/** Pinned serde omits empty catalogs and false deferLoading; declarations remain native-owned. */
+/**
+ * Pinned serde omits empty catalogs and false deferLoading; declarations remain
+ * native-owned. Codex CLI 0.177 emits a null outputSchema on every serialized
+ * function, including functions nested in a namespace; a null is tolerated and
+ * excluded from the canonical declaration, while any other value keeps failing.
+ */
 export function parseCodexNativeToolCatalog(
   metadata: unknown,
   threadId: string,
@@ -116,8 +121,12 @@ export function parseCodexNativeToolCatalog(
       typeof value.description !== "string" ||
       !isJsonObject(value.inputSchema) ||
       (value.deferLoading !== undefined && typeof value.deferLoading !== "boolean") ||
+      (value.outputSchema !== undefined && value.outputSchema !== null) ||
       Object.keys(value).some(
-        (key) => !["type", "name", "description", "inputSchema", "deferLoading"].includes(key),
+        (key) =>
+          !["type", "name", "description", "inputSchema", "deferLoading", "outputSchema"].includes(
+            key,
+          ),
       ) ||
       names.has(value.name) ||
       names.size >= 2000
