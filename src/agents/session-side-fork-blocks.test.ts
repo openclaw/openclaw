@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { setBlockReplyDelivery } from "../auto-reply/reply/block-reply-delivery.js";
-import { createSideForkBlockDelivery } from "./session-side-fork.js";
+import { createSideForkBlockDelivery } from "./session-side-fork-blocks.js";
 
 const blockReplyChunking = { minChars: 10, maxChars: 100 };
 
