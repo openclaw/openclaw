@@ -296,7 +296,7 @@ export class PublicationFiles {
     }
     for (const change of changes) {
       destinations.add(path.dirname(this.guard(change.path)));
-      stages.add(path.dirname(this.guard(change.stage)));
+      stages.add(path.dirname(this.guard(change.stage, !grouped && pending.length === 0)));
     }
     for (const dir of destinations) {
       this.sync(dir);
