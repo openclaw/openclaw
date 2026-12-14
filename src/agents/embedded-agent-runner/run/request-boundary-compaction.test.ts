@@ -294,6 +294,7 @@ async function fixture(
     extension?: NonNullable<Parameters<typeof createTestSession>[0]>["extension"];
     model?: Parameters<ReturnType<typeof createRequestBoundaryCompaction>>[1];
     maxOutputTokens?: number;
+    contextTokenBudget?: number;
     systemPrompt?: string;
     runtimeContext?: string;
     timeoutMs?: number;
@@ -305,6 +306,7 @@ async function fixture(
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
   const activeModel = options.model ?? model;
+  const contextTokenBudget = options.contextTokenBudget ?? 8_000;
   const sessionManager = options.history ?? SessionManager.inMemory();
   if (!options.history) {
     sessionManager.appendMessage({ role: "user", content: "remember copper", timestamp: 1 });
@@ -365,8 +367,8 @@ async function fixture(
           session,
           engineRequest: options.engineRequest,
           maxOutputTokens: options.maxOutputTokens,
-          contextTokenBudget: 8_000,
-          reserveTokens: 2_000,
+          contextTokenBudget,
+          reserveTokens: contextTokenBudget / 4,
           isToolBoundarySafe: () => options.toolSafe ?? true,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
@@ -394,7 +396,7 @@ async function fixture(
         replayCurrentTranscript: options.replayCurrentTranscript,
       },
       activeSession: session,
-      contextTokenBudget: 8_000,
+      contextTokenBudget,
       ...(boundary ? { compactBeforeRequest: boundary } : {}),
       images: [],
       modelPrompt: prompt,
@@ -498,6 +500,13 @@ describe("warm text compaction at the request boundary", () => {
   );
 
   it.each([
+    ["anthropic-messages", model.id, 128_000, undefined, undefined, 0, 110_000],
+    ["anthropic-messages", model.id, 128_000, 50_000, undefined, 1, 110_000],
+    ["openai-completions", "local", 1_200, undefined, undefined, 0],
+    ["openai-responses", "local", 3_000, undefined, undefined, 1],
+    ["openai-responses", "local", 1_200, undefined, undefined, 0],
+    ["google-generative-ai", "gemini-2.5-pro", 1_200, undefined, undefined, 1],
+    ["google-vertex", "gemini-2.5-pro", 1_200, undefined, undefined, 1],
     ["ollama", "local", 1_200, 3_000, 1_024, 1],
     ["ollama", "local", 3_000, 1_200, 1_024, 0],
     ["anthropic-messages", model.id, 1_200, 3_000, undefined, 1],
@@ -509,8 +518,8 @@ describe("warm text compaction at the request boundary", () => {
     ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 0],
     ["google-vertex", "gemini-2.5-pro", 3_000, 1_200, 1_024, 1],
   ] as const)(
-    "reserves the reply on %s/%s (%i to %i, thinking budget %s)",
-    async (api, id, limit, maxTokens, budget, count) => {
+    "reserves the reply on %s/%s (%i to %s, thinking budget %s)",
+    async (api, id, limit, maxTokens, budget, count, contextTokenBudget = 8_000) => {
       const history = SessionManager.inMemory();
       await history.appendMessageAsync({
         role: "user",
@@ -519,9 +528,19 @@ describe("warm text compaction at the request boundary", () => {
       });
       const f = await fixture({
         history,
-        model: { ...model, api, id, reasoning: true, maxTokens: limit },
+        contextTokenBudget,
+        model: {
+          ...model,
+          api,
+          id,
+          reasoning: true,
+          maxTokens: limit,
+          contextWindow: contextTokenBudget,
+        },
       });
-      f.session.agent.state.tools[0]!.description = "Read a record. ".repeat(1_400);
+      f.session.agent.state.tools[0]!.description = "Read a record. ".repeat(
+        contextTokenBudget === 8_000 ? 1_400 : 19_774,
+      );
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
         .mockResolvedValue(undefined);

@@ -1,12 +1,17 @@
-import type { Api, Model, StreamFn } from "@openclaw/llm-core";
+import type { Api, Model, SimpleStreamOptions, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
 import {
-  applyAnthropicThinkingOptions,
+  resolveAnthropicTransportOptions,
   resolveCompletionTokenReservation,
 } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
+import { resolveMaxTokensParam } from "./model-max-tokens-params.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
+import {
+  resolveResponsesMaxTokens,
+  sanitizeOpenAICodexResponsesParams,
+} from "./openai-responses-params-internal.js";
 import { resolveOpenAIResponsesRequestServiceTier } from "./openai-responses-payload-policy.js";
 import {
   createAzureOpenAIResponsesTransportStreamFn,
@@ -56,24 +61,26 @@ function createProviderOwnedGoogleTransportStreamFn(
     : undefined;
 }
 
+type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thinkingBudgets">;
 type OutputReservation = (
-  ...args: Parameters<typeof resolveCompletionTokenReservation>
-) => number | Promise<number>;
+  model: Model,
+  options: OutputOptions,
+) => number | undefined | Promise<number | undefined>;
 
-const reserveGenerateContent: OutputReservation = async (
-  model,
-  maxTokens,
-  reasoning,
-  thinkingBudgets,
-) => {
-  if (!model.reasoning) {
-    return maxTokens;
+const reserveGenerateContent: OutputReservation = async (model, options) => {
+  if (!options.maxTokens || !model.reasoning) {
+    return options.maxTokens;
   }
   const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
     await import("../providers/google-shared.js");
-  const thinking = buildGoogleSimpleThinking(model, { reasoning, thinkingBudgets });
-  return buildGoogleGenerationConfig(model, thinking, maxTokens).maxOutputTokens ?? maxTokens;
+  const thinking = buildGoogleSimpleThinking(model, options);
+  return buildGoogleGenerationConfig(model, thinking, options.maxTokens).maxOutputTokens;
 };
+
+const reserveResponses: OutputReservation = (model, options) =>
+  sanitizeOpenAICodexResponsesParams(model, {
+    max_output_tokens: resolveResponsesMaxTokens(model, options),
+  }).max_output_tokens;
 
 type TransportDispatch = {
   reserveOutput?: OutputReservation;
@@ -81,31 +88,36 @@ type TransportDispatch = {
   cachePrewarm?: true;
 };
 
+const responsesTransport: TransportDispatch = {
+  create: createOpenAIResponsesTransportStreamFn,
+  cachePrewarm: true,
+  reserveOutput: reserveResponses,
+};
+
 const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
-  ["openai-responses", { create: createOpenAIResponsesTransportStreamFn, cachePrewarm: true }],
+  ["openai-responses", responsesTransport],
+  ["openai-chatgpt-responses", responsesTransport],
   [
-    "openai-chatgpt-responses",
-    { create: createOpenAIResponsesTransportStreamFn, cachePrewarm: true },
+    "openai-completions",
+    {
+      create: createOpenAICompletionsTransportStreamFn,
+      reserveOutput: (model, options) =>
+        options.maxTokens || resolveMaxTokensParam(model.params) || model.maxTokens,
+    },
   ],
-  ["openai-completions", { create: createOpenAICompletionsTransportStreamFn }],
   [
     "azure-openai-responses",
-    { create: createAzureOpenAIResponsesTransportStreamFn, cachePrewarm: true },
+    { ...responsesTransport, create: createAzureOpenAIResponsesTransportStreamFn },
   ],
   [
     "anthropic-messages",
     {
       create: createAnthropicMessagesTransportStreamFn,
       cachePrewarm: true,
-      reserveOutput(model, maxTokens, reasoning, thinkingBudgets) {
-        const resolved = { maxTokens };
-        applyAnthropicThinkingOptions(
-          model as Model<"anthropic-messages">,
-          resolved,
-          { reasoning, thinkingBudgets },
-          "transport",
-        );
-        return resolved.maxTokens;
+      reserveOutput(model, options) {
+        // SAFETY: This callback is selected only by the anthropic-messages API entry.
+        return resolveAnthropicTransportOptions(model as Model<"anthropic-messages">, options)
+          .maxTokens;
       },
     },
   ],
@@ -120,13 +132,21 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
 ]);
 
 export async function resolveRequestOutputTokens(
-  ...args: Parameters<typeof resolveCompletionTokenReservation>
-): Promise<number> {
-  const [model, maxTokens] = args;
+  model: Model,
+  options: OutputOptions,
+): Promise<number | undefined> {
   const reserve = TRANSPORT_STREAM_FACTORIES.get(model.api)?.reserveOutput;
-  return reserve
-    ? reserve(...args)
-    : Math.max(maxTokens, resolveCompletionTokenReservation(...args));
+  if (reserve) {
+    return reserve(model, options);
+  }
+  const { maxTokens, reasoning, thinkingBudgets } = options;
+  if (!maxTokens) {
+    return undefined;
+  }
+  return Math.max(
+    maxTokens,
+    resolveCompletionTokenReservation(model, maxTokens, reasoning, thinkingBudgets),
+  );
 }
 
 function createSupportedTransportStreamFn(

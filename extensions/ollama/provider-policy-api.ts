@@ -59,15 +59,11 @@ export function normalizeResolvedModel({
   }
   const hosted = isHostedRoute({ provider, modelId: model.id, baseUrl });
   const output = model.params?.num_predict;
-  if (hosted && output === undefined) {
-    return undefined;
-  }
   return {
     ...model,
     ...(!hosted ? { compactionThinkingDefault: "off" as const } : {}),
-    ...(output !== undefined
-      ? { compactionOutputTokens: asPositiveFiniteNumber(output) ?? null }
-      : {}),
+    compactionOutputTokens:
+      output === undefined ? model.maxTokens : (asPositiveFiniteNumber(output) ?? null),
   };
 }
 

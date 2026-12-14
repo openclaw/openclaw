@@ -220,6 +220,7 @@ describe("ollama compaction policy", () => {
     expected: undefined,
   } as const;
   it.each([
+    { ...localRoute, providerBaseUrl: cloudBaseUrl, output: undefined, reservation: 8_192 },
     { ...localRoute, providerBaseUrl: cloudBaseUrl, output: -1, reservation: null },
     {
       ...localRoute,

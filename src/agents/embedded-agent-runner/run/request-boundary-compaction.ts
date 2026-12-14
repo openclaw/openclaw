@@ -375,21 +375,23 @@ export function createRequestBoundaryCompaction(params: {
     if (conservativeInputTokens < softTriggerTokens) {
       return undefined;
     }
-    const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
-    const defaultOutputTokens =
-      model.compactionOutputTokens === null
-        ? windowTokens
-        : (model.compactionOutputTokens ?? model.maxTokens);
-    const maxOutputTokens = await resolveRequestOutputTokens(
-      model,
-      requestedMaxTokens || defaultOutputTokens,
-      options?.reasoning,
-      options?.thinkingBudgets,
-    );
+    const requestedMaxTokens =
+      (options?.maxTokens ?? params.maxOutputTokens) || model.compactionOutputTokens;
+    const reservation =
+      requestedMaxTokens === null
+        ? undefined
+        : await resolveRequestOutputTokens(model, {
+            maxTokens: requestedMaxTokens,
+            reasoning: options?.reasoning,
+            thinkingBudgets: options?.thinkingBudgets,
+          });
+    const maxOutputTokens =
+      reservation ?? (requestedMaxTokens === null ? windowTokens : model.maxTokens);
     if (
       !requestAnchor &&
-      maxOutputTokens > 0 &&
-      outgoing.estimatedPromptTokens + maxOutputTokens <= contextTokens &&
+      reservation !== undefined &&
+      reservation > 0 &&
+      outgoing.estimatedPromptTokens + reservation <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
