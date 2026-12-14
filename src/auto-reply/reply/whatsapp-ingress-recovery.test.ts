@@ -99,7 +99,7 @@ describe("WhatsApp ingress recovery into model input", () => {
         );
         const prompts: string[] = [];
         scheduleFollowupDrain(key, async (run) => {
-          consumePendingGroupHistory(run);
+          run.currentInboundContext = consumePendingGroupHistory(run);
           prompts.push(promptFor(run));
         });
         await queued!.controllerInput!.settlement.promise;

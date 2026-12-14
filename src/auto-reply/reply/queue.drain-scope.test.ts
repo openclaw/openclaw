@@ -124,7 +124,7 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
     notifyEdit?.();
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
-      consumePendingGroupHistory(run);
+      run.currentInboundContext = consumePendingGroupHistory(run);
       calls.push(run);
     });
     operation.complete();

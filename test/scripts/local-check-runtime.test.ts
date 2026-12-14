@@ -119,14 +119,26 @@ it("applies tsgo policy for a single CPU", () => {
 });
 
 it.runIf(resolveTypeCheckTool(process.platform, process.arch, {}) === "tsrs")(
-  "uses the smaller parallel budget only for core tsrs checks",
+  "uses the smaller parallel budget only for production core and extension tsrs checks",
   () => {
     const host = { logicalCpuCount: 12, totalMemoryBytes: 32 * GIB, memoryCapacityBytes: 24 * GIB };
     const core = "tsconfig.core.json";
     const policy = (env: NodeJS.ProcessEnv, resources: CheckResources = host, project = core) =>
-      applyLocalTsgoPolicy(["-p", project], env, resources, project === core);
+      applyLocalTsgoPolicy(
+        ["-p", project],
+        env,
+        resources,
+        project === core
+          ? "core"
+          : project === "tsconfig.extensions.json"
+            ? "extensions"
+            : undefined,
+      );
 
     expect(policy({ CI: "1" }).args).not.toContain("--singleThreaded");
+    expect(policy({ CI: "1" }, host, "tsconfig.extensions.json").args).not.toContain(
+      "--singleThreaded",
+    );
     for (const result of [
       policy({}, { ...host, logicalCpuCount: 11 }),
       policy({}, { ...host, memoryCapacityBytes: 24 * GIB - 1 }),
@@ -139,6 +151,25 @@ it.runIf(resolveTypeCheckTool(process.platform, process.arch, {}) === "tsrs")(
     ]) {
       expect(result.args).toContain("--singleThreaded");
     }
+  },
+);
+
+it.each([{ OPENCLAW_TYPECHECKER: "tsgo" }, { OPENCLAW_TSGO_PPROF_DIR: ".artifacts/profiles" }])(
+  "preserves extension Go sizing for %j",
+  (env) => {
+    const resources = {
+      logicalCpuCount: 16,
+      totalMemoryBytes: 64 * GIB,
+      memoryCapacityBytes: 32 * GIB,
+    };
+    const result = applyLocalTsgoPolicy(
+      ["-p", "tsconfig.extensions.json"],
+      env,
+      resources,
+      "extensions",
+    );
+    expect(result.args).not.toContain("--singleThreaded");
+    expect(result.env.GOMAXPROCS).toBeUndefined();
   },
 );
 
@@ -452,3 +483,27 @@ it("loads the explicitly configured npm toolchain", () => {
   expect(resolveTsxImport(checkout)).toBe(entry);
   expect(fs.realpathSync(path.join(checkout, "node_modules"))).toBe(modules);
 });
+
+it.runIf(resolveTypeCheckTool(process.platform, process.arch, {}) === "tsrs")(
+  "uses the lower capacity threshold for a serial test graph",
+  () => {
+    const config = ["-p", "test/tsconfig/tsconfig.extensions.test.json"];
+    const host = { logicalCpuCount: 8, totalMemoryBytes: 32 * GIB, memoryCapacityBytes: 24 * GIB };
+    expect(applyLocalTsgoPolicy(config, {}, host, "test").args).not.toContain("--singleThreaded");
+    expect(applyLocalTsgoPolicy(config, {}, host).args).toContain("--singleThreaded");
+    for (const resources of [
+      { ...host, logicalCpuCount: 7 },
+      { ...host, memoryCapacityBytes: 24 * GIB - 1 },
+    ]) {
+      expect(applyLocalTsgoPolicy(config, {}, resources, "test").args).toContain(
+        "--singleThreaded",
+      );
+    }
+    expect(
+      applyLocalTsgoPolicy(config, { OPENCLAW_TYPECHECKER: "tsgo" }, host, "test").args,
+    ).toContain("--singleThreaded");
+    expect(
+      applyLocalTsgoPolicy(config, {}, { ...host, memoryCapacityBytes: null }, "test").args,
+    ).toContain("--singleThreaded");
+  },
+);

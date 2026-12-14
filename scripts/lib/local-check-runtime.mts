@@ -300,7 +300,7 @@ export function applyLocalTsgoPolicy(
   args: string[],
   env: Env,
   hostResources: Resources,
-  coreProject = false,
+  boundedProject?: "core" | "extensions" | "test",
 ) {
   const nextEnv = { ...env };
   const nextArgs = [...args];
@@ -323,21 +323,30 @@ export function applyLocalTsgoPolicy(
   if (localCheckEnabled && nextEnv.OPENCLAW_TSGO_PPROF_DIR && !hasFlag(nextArgs, "--pprofDir")) {
     insertBeforeSeparator(nextArgs, "--pprofDir", nextEnv.OPENCLAW_TSGO_PPROF_DIR);
   }
-  const coreTsrs =
-    coreProject &&
+  const boundedTsrs =
+    boundedProject !== undefined &&
     resolveTypeCheckTool(process.platform, process.arch, nextEnv, nextArgs) === "tsrs";
+  // The extension and test capacity probes only qualify the Rust checker.
+  // Keep the existing host-based limits for their Go and profiling paths.
+  const checkResources =
+    boundedProject !== undefined && boundedProject !== "core" && !boundedTsrs
+      ? { ...hostResources, memoryCapacityBytes: undefined }
+      : hostResources;
   if (
     shouldThrottleLocalChecks(
       nextEnv,
-      hostResources,
+      checkResources,
       "auto",
-      coreTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+      boundedTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+      boundedProject === "test" && boundedTsrs
+        ? CI_PARALLEL_MIN_CPUS
+        : DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS,
     ) ||
-    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(hostResources))
+    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(checkResources))
   ) {
     insertBeforeSeparator(nextArgs, "--singleThreaded");
     insertBeforeSeparator(nextArgs, "--checkers", "1");
-    applyThrottledGoRuntimeEnv(nextEnv, hostResources);
+    applyThrottledGoRuntimeEnv(nextEnv, checkResources);
   }
 
   return { env: nextEnv, args: nextArgs };
@@ -414,6 +423,7 @@ function shouldThrottleLocalChecks(
   hostResources: Resources | undefined,
   defaultMode: LocalCheckMode = "throttled",
   minimumMemoryBytes = DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+  minimumCpuCount = DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS,
 ) {
   if (!isLocalCheckEnabled(env)) {
     return false;
@@ -430,7 +440,7 @@ function shouldThrottleLocalChecks(
   const resolvedHostResources = resolveHostResources(hostResources);
   return (
     resolveCheckMemoryCapacityBytes(resolvedHostResources) < minimumMemoryBytes ||
-    resolvedHostResources.logicalCpuCount < DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS
+    resolvedHostResources.logicalCpuCount < minimumCpuCount
   );
 }
 
