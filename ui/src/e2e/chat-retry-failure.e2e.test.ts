@@ -76,6 +76,63 @@ async function receipt(
 }
 
 suite.define(() => {
+  it("keeps a failed reply dismissed after discarding a rejected memory-only send", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      await page.addInitScript(() => {
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key: string, value: string) {
+          if (key.startsWith("openclaw.control.chatComposer.v4:")) {
+            throw new DOMException("Synthetic outbox quota", "QuotaExceededError");
+          }
+          return setItem.call(this, key, value);
+        };
+      });
+      const runId = "before-volatile-discard";
+      const now = Date.now();
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [{ key: sessionKey, status: "failed", lastRunId: runId, lastRunError: summary }],
+        historyMessages: [
+          message("user", prompt, now - 2, ["input", 1, runId]),
+          message("assistant", partial, now - 1, ["partial", 2, runId]),
+          message("custom", summary, now, ["failure", 3, runId], {
+            customType: "run-failed-before-reply",
+            openclawRunError: { runId, summary },
+          }),
+        ],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const failedReply = page.locator(".chat-run-failure-row");
+      await failedReply.getByRole("button", { name: "Try again", exact: true }).waitFor();
+      const draft = "Summarize the partial reply.";
+      await gateway.deferNext("chat.send");
+      await page.locator(".agent-chat__input textarea").fill(draft);
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      expect(await gateway.waitForRequest("chat.send")).toMatchObject({
+        params: { message: draft },
+      });
+      await failedReply.waitFor({ state: "detached" });
+      await gateway.resolveDeferred("chat.send", {
+        __mockError: { code: "INVALID_REQUEST", message: "Synthetic pre-admission rejection" },
+      });
+      const outgoing = page.locator('.chat-send-status[data-send-state="failed"]');
+      await outgoing.getByText("Not sent", { exact: true }).waitFor();
+      expect(await failedReply.count()).toBe(0);
+      await outgoing.getByRole("button", { name: "Discard", exact: true }).click();
+      await outgoing.waitFor({ state: "detached" });
+      await paragraph(page, partial).waitFor();
+      expect(await paragraph(page, draft).count()).toBe(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      await page.screenshot({
+        path: path.join(suite.artifactDir, "volatile-discard.png"),
+        clip: (await page.locator(".chat-thread").boundingBox()) ?? undefined,
+        mask: [page.locator(".chat-avatar.user, .chat-group.user .chat-avatar-slot")],
+        maskColor: "#f6f6f6",
+        animations: "disabled",
+      });
+      expect(await failedReply.count()).toBe(0);
+    });
+  });
   it.each([false, true])(
     "recovers the failed-reply chunk without violating retirement: %s",
     async (retireBeforeLoad) => {

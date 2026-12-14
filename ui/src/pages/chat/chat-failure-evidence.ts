@@ -11,7 +11,7 @@ import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts
 type FailureEvidence = {
   decision: Map<string, boolean>;
   pending: readonly string[];
-  privateRetired?: Set<string>;
+  memoryRetired?: Set<string>;
 };
 const chatFailureEvidence = new WeakMap<ChatComposerScope, Map<string, FailureEvidence>>();
 
@@ -39,7 +39,7 @@ export function forgetEmptyChatFailureEvidence(
   scope: StoredChatOutboxScope,
   evidence: FailureEvidence,
 ) {
-  if (!evidence.decision.size && !evidence.privateRetired?.size) {
+  if (!evidence.decision.size && !evidence.memoryRetired?.size) {
     chatFailureEvidence.get(host)?.delete(chatOutboxDeliveryKey(host, scope));
   }
 }
@@ -50,9 +50,20 @@ export function retirePrivateChatFailure(
   runId: string | undefined,
   inline: readonly string[] | undefined,
 ) {
-  if ((runId || inline?.length) && isIncognitoSessionKey(scope.sessionKey)) {
+  if (isIncognitoSessionKey(scope.sessionKey)) {
+    retireChatFailureInMemory(host, scope, runId, inline);
+  }
+}
+
+export function retireChatFailureInMemory(
+  host: ChatComposerScope,
+  scope: StoredChatOutboxScope,
+  runId: string | undefined,
+  inline?: readonly string[],
+) {
+  if (runId || inline?.length) {
     const evidence = ensureChatFailureEvidence(host, scope);
-    const retired = (evidence.privateRetired ??= new Set());
+    const retired = (evidence.memoryRetired ??= new Set());
     if (runId) {
       retired.add(runId);
     }

@@ -48,7 +48,7 @@ export function projectChatFailureRetirements(
       return entry.runId;
     }),
   );
-  for (const runId of evidence?.privateRetired ?? []) {
+  for (const runId of evidence?.memoryRetired ?? []) {
     retired.add(runId);
   }
   for (const item of queue) {
