@@ -3,6 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerMaintenanceCommands } from "../cli/program/register.maintenance.js";
@@ -354,6 +355,81 @@ it("preserves a live unmanaged Gateway workspace when uninstall selects service 
   await expect(fs.access(state.workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(fs.access(state.configPath)).resolves.toBeUndefined();
 });
+
+describe.each(["missing", "valid-main-only", "dangling-link"] as const)(
+  "state-only uninstall retry with %s config",
+  (configKind) => {
+    it("preserves default workspace files through preview and retry until explicitly selected", async (context) => {
+      const state = await makeState({
+        OPENCLAW_WORKSPACE_DIR: undefined,
+        OPENCLAW_PROFILE: undefined,
+      });
+      await state.writeConfig({
+        agents: { ownership: "explicit", entries: { main: {}, support: {} } },
+      });
+      const files = ["main", "support"].flatMap((agentId) =>
+        ["AGENTS.md", "MEMORY.md"].map((name) => state.statePath(`workspace-${agentId}`, name)),
+      );
+      for (const file of files) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(
+          file,
+          `Retain ${path.basename(path.dirname(file))}/${path.basename(file)}`,
+        );
+      }
+      const bytes = await readFiles(files);
+      openOpenClawStateDatabase({ env: state.env });
+      const databasePath = state.statePath("state", "openclaw.sqlite");
+      await expect(fs.access(databasePath)).resolves.toBeUndefined();
+      const runtime = quietRuntime();
+      const uninstall = (options: { dryRun?: boolean; workspace?: boolean } = {}) =>
+        uninstallCommand(runtime, { state: true, yes: true, nonInteractive: true, ...options });
+
+      await expect(uninstall()).resolves.toBeUndefined();
+      await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.access(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readFiles(files)).resolves.toEqual(bytes);
+
+      const missingConfig = state.path("missing-config.json");
+      if (configKind === "valid-main-only") {
+        await state.writeConfig({ agents: { ownership: "explicit", entries: { main: {} } } });
+      } else if (configKind === "dangling-link") {
+        try {
+          await fs.symlink(missingConfig, state.configPath, "file");
+        } catch (error) {
+          if (
+            process.platform === "win32" &&
+            (hasNodeErrorCode(error, "EPERM") || hasNodeErrorCode(error, "EACCES"))
+          ) {
+            return context.skip();
+          }
+          throw error;
+        }
+      }
+      const configBytes =
+        configKind === "valid-main-only" ? await fs.readFile(state.configPath) : undefined;
+
+      await expect(uninstall({ dryRun: true })).resolves.toBeUndefined();
+      await expect(readFiles(files)).resolves.toEqual(bytes);
+      await expect(fs.access(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+      if (configKind === "valid-main-only") {
+        await expect(fs.readFile(state.configPath)).resolves.toEqual(configBytes);
+      } else if (configKind === "dangling-link") {
+        await expect(fs.readlink(state.configPath)).resolves.toBe(missingConfig);
+      } else {
+        await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+
+      await expect(uninstall()).resolves.toBeUndefined();
+      await expect(readFiles(files)).resolves.toEqual(bytes);
+      await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(uninstall({ workspace: true })).resolves.toBeUndefined();
+      for (const file of files) {
+        await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
+  },
+);
 
 it.skipIf(process.platform !== "linux")(
   "uninstalls state and workspace with no manager or installed service",
