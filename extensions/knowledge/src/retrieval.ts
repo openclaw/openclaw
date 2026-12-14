@@ -440,11 +440,12 @@ const TEMP_CORPUS_CACHE_MAX = 4;
 const tempCorpusCaches = new WeakMap<DatabaseSync, Map<string, string>>();
 
 function tempTableExists(db: DatabaseSync, name: string): boolean {
-  return (
-    db
-      .prepare("SELECT 1 FROM temp.sqlite_master WHERE type='table' AND name=? LIMIT 1")
-      .get(name) !== undefined
-  );
+  try {
+    db.prepare(`SELECT 1 FROM temp.${name} LIMIT 0`).get();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function cachedTemporaryCorpus(
