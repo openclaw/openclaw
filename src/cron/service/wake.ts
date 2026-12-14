@@ -85,7 +85,7 @@ export function resolveDeferredReceiver(
   }
   const notBeforeRunAtMs = runningAtMs === undefined ? runAt : Math.max(next, runningAtMs + 1);
   const activeHours = job.activeHours;
-  if (activeHours && hookAction === "wake" && preserveEveryAnchor && runningAtMs === undefined) {
+  if (activeHours && hookAction === "wake" && preserveEveryAnchor) {
     const pending = Math.max(nowMs, runAt);
     if (!isCronWithinActiveHours(activeHours, pending, userTimezone)) {
       const resumed = computeJobNextRunAtMs(job, pending, { preserveEveryAnchor });

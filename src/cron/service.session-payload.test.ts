@@ -279,7 +279,9 @@ describe("deferred wakes during scheduled and manual runs", () => {
   } as const;
 
   async function reminder(anchor: number, input: Partial<CronJobCreate>) {
-    const defer = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
+    const defer = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>(
+      (_text, _job, _target, _assert, _cutoff, coalescing) => coalescing?.onOutcome("queued"),
+    );
     const move = vi.fn<NonNullable<CronServiceDeps["rescheduleDeferredSessionEvents"]>>();
     const { cron, clock, run, tick } = await service(
       {
@@ -455,6 +457,35 @@ describe("deferred wakes during scheduled and manual runs", () => {
     await tick(next);
     expect(run).toHaveBeenCalledTimes(3);
     expect(current().state.lastRunAtMs).toBe(next);
+  });
+
+  it("does not repeat a skipped retry during manual recovery", async () => {
+    const anchorMs = at("11T08:59");
+    const { cron, clock, job, current, cutoffs, duringRun, tick, run } = await reminder(anchorMs, {
+      schedule: { kind: "every", everyMs: 12 * hour, anchorMs },
+      activeHours: { ...activeHours, end: "20:59" },
+    });
+    for (const time of ["11T20:53:40", "11T20:54:10", "11T20:55:10"]) {
+      run.mockResolvedValueOnce(timeout);
+      await tick(at(time));
+    }
+    expect(current().state.nextRunAtMs).toBe(at("11T21:00:10"));
+    clock.setTime(at("11T20:56"));
+    await duringRun(
+      () => cron.run(job.id, "force"),
+      async () => {
+        const result = await cron.deferHookWake({
+          hookAction: "wake",
+          agentId: "main",
+          text: notice.text,
+          commitGuard: () => {},
+        });
+        expect(result).toMatchObject({ ok: false });
+        expect(cutoffs()).toEqual([]);
+        clock.setTime(at("11T20:57"));
+      },
+    );
+    expect(current().state.nextRunAtMs).toBe(at("11T20:59"));
   });
 
   it("keeps a paced interval notice eligible for the next actual run", async () => {
