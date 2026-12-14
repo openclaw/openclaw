@@ -77,12 +77,12 @@ it.skipIf(process.platform === "win32")(
         const selection = await vi.waitFor(
           async () => {
             expect(existsSync(flag("selection-entered")), instance.logs()).toBe(true);
-            const selection = JSON.parse(await readFile(flag("selection-entered"), "utf8")) as {
+            const receipt = JSON.parse(await readFile(flag("selection-entered"), "utf8")) as {
               pid: number;
               ppid: number;
             };
-            expect(selection.pid).toBeGreaterThan(0);
-            return selection;
+            expect(receipt.pid).toBeGreaterThan(0);
+            return receipt;
           },
           { timeout: 20_000 },
         );

@@ -27,7 +27,9 @@ async function measure(mode: "direct" | "broker") {
           stdio: ["ignore", "ignore", "pipe", "ipc"],
         });
   const mainThreadMs = performance.now() - start;
-  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const closed = new Promise<void>((resolve) => {
+    child.once("close", () => resolve());
+  });
   try {
     await once(child, "spawn");
     return { mainThreadMs, spawnEventMs: performance.now() - start };
