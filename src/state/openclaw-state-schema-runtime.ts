@@ -91,37 +91,18 @@ export function withLegacySessionInbox(schema: string): string {
   return schema.replace(`${inbox}\n\n`, "");
 }
 
-// Continuation (karmaterminal): target_agent_id was added to fold-cohort targets after B e52f7658.
-export function withLegacyContinuationFoldCohortTargetAgentId(schema: string): string {
-  const from =
-    "  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1)),\n  target_agent_id TEXT\n) STRICT, WITHOUT ROWID;";
-  const to =
-    "  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))\n) STRICT, WITHOUT ROWID;";
-  const start = schema.indexOf("CREATE TABLE IF NOT EXISTS continuation_fold_cohort_targets (");
-  const colIdx = start >= 0 ? schema.indexOf(from, start) : -1;
-  if (start < 0 || colIdx < 0) {
-    throw new Error(
-      "Canonical state schema markers are missing for continuation fold cohort target_agent_id",
-    );
-  }
-  return `${schema.slice(0, colIdx)}${to}${schema.slice(colIdx + from.length)}`;
-}
-
 // Continuation (karmaterminal): the fold-cohort target incarnation table was added after R7.
 export function withLegacyContinuationFoldCohortTargets(schema: string): string {
-  const normalized = schema.includes("  target_agent_id TEXT\n) STRICT, WITHOUT ROWID;")
-    ? withLegacyContinuationFoldCohortTargetAgentId(schema)
-    : schema;
-  const start = normalized.indexOf("CREATE TABLE IF NOT EXISTS continuation_fold_cohort_targets (");
+  const start = schema.indexOf("CREATE TABLE IF NOT EXISTS continuation_fold_cohort_targets (");
   const endMarker =
-    "  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))\n) STRICT, WITHOUT ROWID;\n\n";
-  const end = normalized.indexOf(endMarker, start);
+    "  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1)),\n  target_agent_id TEXT\n) STRICT, WITHOUT ROWID;\n\n";
+  const end = schema.indexOf(endMarker, start);
   if (start < 0 || end < 0) {
     throw new Error(
       "Canonical state schema markers are missing for continuation fold cohort targets",
     );
   }
-  return `${normalized.slice(0, start)}${normalized.slice(end + endMarker.length)}`;
+  return `${schema.slice(0, start)}${schema.slice(end + endMarker.length)}`;
 }
 
 // Continuation (karmaterminal): the fold-cohort tables came after every v42 layout a released

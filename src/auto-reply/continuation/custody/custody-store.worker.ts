@@ -17,7 +17,7 @@ import {
   type ContinuationSpawnAttempt,
 } from "../../../shared/continuation-run-key.js";
 import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-contract.js";
-import { ensureColumn, tableExists } from "../../../state/openclaw-state-db-schema-helpers.js";
+import { tableExists, tableHasColumn } from "../../../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-db.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../../state/openclaw-state-feature-schema.js";
 import type { WorkerOperationContext } from "../../../state/worker-operation-registry.js";
@@ -118,20 +118,16 @@ export function ensureContinuationCustodySchema(
       }
     }
   }
-  installContinuationCustodySchema(database, runWrite);
   if (
     !isPostgresSqlConnection(database) &&
-    tableExists(database, CONTINUATION_FOLD_COHORT_TARGETS_TABLE)
+    tableExists(database, CONTINUATION_FOLD_COHORT_TARGETS_TABLE) &&
+    !tableHasColumn(database, CONTINUATION_FOLD_COHORT_TARGETS_TABLE, "target_agent_id")
   ) {
-    const ensureTargetAgentIdColumn = (conn: EngineConnection) => {
-      ensureColumn(conn, CONTINUATION_FOLD_COHORT_TARGETS_TABLE, "target_agent_id TEXT");
-    };
-    if (runWrite) {
-      runWrite(ensureTargetAgentIdColumn);
-    } else {
-      ensureTargetAgentIdColumn(database);
-    }
+    throw new Error(
+      `Unsupported ${CONTINUATION_FOLD_COHORT_TARGETS_TABLE} schema: missing required column target_agent_id. Store preserved untouched for diagnosis.`,
+    );
   }
+  installContinuationCustodySchema(database, runWrite);
 }
 
 function withFoldCohorts(db: EngineConnection, record: ContinuationRecord): ContinuationRecord {

@@ -1235,8 +1235,8 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     });
   });
 
-  it("upgrades a populated B-era 3-column continuation_fold_cohort_targets table idempotently, visibly holds ownerless global rows without inferring main, and reconciles addressed ops/global", async () => {
-    const out = execFileSync(
+  it("preserves target_agent_id across claim (unpaid -> paying) and SIGKILL so cold upkeep settles ops/global instead of erasing the address", async () => {
+    const child = spawn(
       "node",
       [
         "--import",
@@ -1245,18 +1245,13 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         `import path from "node:path"; import { pathToFileURL } from "node:url";
          const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
          setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
-         const { openOpenClawStateDatabase, closeOpenClawStateDatabaseForTestAsync } = await import(pathToFileURL(path.join(process.cwd(), "src/state/openclaw-state-db.ts")).href);
-         const { upgradeStateOnGatewayStart } = await import(pathToFileURL(path.join(process.cwd(), "src/state/state-upgrade-startup.ts")).href);
-         const { ensureContinuationCustodySchema } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.worker.ts")).href);
-         const { annotateContinuationFoldCohort, hydrateContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.ts")).href);
-         const { maintainContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody-boot.ts")).href);
-         const { payContinuationFoldCohorts, continuationFoldEventCohortId, continuationFoldRequesterCohortId } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
          const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
-         const { replaceSessionEntrySync, loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
-
+         const { replaceSessionEntrySync } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { annotateContinuationFoldCohort, claimContinuationFoldPayment, hydrateContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.ts")).href);
+         const { continuationFoldEventCohortId } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
+         await hydrateContinuationCustody();
          const opsStore = resolveSessionStorePathCore(undefined, { agentId: "ops" });
          const mainStore = resolveSessionStorePathCore(undefined, { agentId: "main" });
-         const childStore = resolveSessionStorePathCore(undefined, { agentId: "research" });
          replaceSessionEntrySync({ agentId: "ops", storePath: opsStore, sessionKey: "global" }, {
            sessionId: "sess-ops-global", lifecycleRevision: "ops-rev", updatedAt: 1,
            continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 100,
@@ -1265,76 +1260,86 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
            sessionId: "sess-main-global", lifecycleRevision: "main-rev", updatedAt: 1,
            continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 50,
          });
-         replaceSessionEntrySync({ agentId: "research", storePath: childStore, sessionKey: "agent:research:subagent:b-era-r2" }, {
-           sessionId: "sess-child-r2", lifecycleRevision: "child-r2-rev", updatedAt: 1,
-           continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 0,
-         });
-
-         // Seed exact B-era (e52f7658) 3-column continuation_fold_cohort_targets populated with an unpaid ownerless "global" row.
-         const st = openOpenClawStateDatabase({ env: process.env });
-         ensureContinuationCustodySchema(st.db);
-         st.db.exec("DROP TABLE continuation_fold_cohort_targets;");
-         st.db.exec(\`CREATE TABLE continuation_fold_cohort_targets (
-           cohort_id TEXT NOT NULL PRIMARY KEY REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
-           target_lifecycle_revision TEXT,
-           amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))
-         ) STRICT, WITHOUT ROWID;\`);
-         const legacyCohortId = continuationFoldEventCohortId("global", "b-era-ownerless-run");
-         const createdAt = Date.now() - 10_000;
-         st.db.prepare(
-           "INSERT INTO continuation_fold_cohorts (cohort_id, owner_session_key, amount, origin, state, payer, target_session_id, target_chain_id, created_at, updated_at) VALUES (?, ?, ?, 'event', 'unpaid', NULL, ?, ?, ?, ?)"
-         ).run(legacyCohortId, "global", 250, "sess-ops-global", "qr", createdAt, createdAt);
-         st.db.prepare(
-           "INSERT INTO continuation_fold_cohort_targets (cohort_id, target_lifecycle_revision, amount_unknown) VALUES (?, ?, 0)"
-         ).run(legacyCohortId, "ops-rev");
-         await closeOpenClawStateDatabaseForTestAsync?.();
-
-         // Upgrade through gateway-start + repeated custody schema ensure (idempotent).
-         await upgradeStateOnGatewayStart(process.env, () => true);
-         const st2 = openOpenClawStateDatabase({ env: process.env });
-         ensureContinuationCustodySchema(st2.db);
-         ensureContinuationCustodySchema(st2.db);
-         const cols = (st2.db.prepare("PRAGMA table_info(continuation_fold_cohort_targets)").all() as Array<{ name: string }>).map((c) => c.name);
-         await hydrateContinuationCustody();
-
-         // Also write a new addressed ops/global cohort to prove new-column writes work on the upgraded table.
-         const childCohortId = continuationFoldEventCohortId("agent:research:subagent:b-era-r2", "b-era-run-2");
-         const reqCohortId = continuationFoldRequesterCohortId("agent:research:subagent:b-era-r2", "b-era-run-2");
+         const cohortId = continuationFoldEventCohortId("global", "claim-sigkill-333");
          await annotateContinuationFoldCohort({
-           cohortId: childCohortId,
-           ownerSessionKey: "agent:research:subagent:b-era-r2",
-           amount: 500,
-           targetSessionId: "sess-child-r2",
+           cohortId,
+           ownerSessionKey: "global",
+           amount: 333,
+           targetSessionId: "sess-ops-global",
            targetChainId: "qr",
-           targetLifecycleRevision: "child-r2-rev",
-           targetAgentId: "research",
-           requesterCohort: {
-             cohortId: reqCohortId,
-             ownerSessionKey: "global",
-             targetSessionId: "sess-ops-global",
-             targetChainId: "qr",
-             targetLifecycleRevision: "ops-rev",
-             targetAgentId: "ops",
-           },
+           targetLifecycleRevision: "ops-rev",
+           targetAgentId: "ops",
            records: [],
+           now: Date.now() - 10_000,
+         });
+         await claimContinuationFoldPayment({
+           ownerSessionKey: "global",
+           recordIds: [],
+           cohortIds: [cohortId],
+           excludeCohortIds: [],
+           payer: "dead-payer-before-sigkill",
+           targetSessionId: "sess-ops-global",
+           targetChainId: "qr",
+           targetLifecycleRevision: "ops-rev",
            now: Date.now() - 5_000,
          });
-         await payContinuationFoldCohorts({
-           scope: { agentId: "research", sessionKey: "agent:research:subagent:b-era-r2", storePath: childStore },
-           cohortIds: [childCohortId],
-           expectedTarget: { sessionId: "sess-child-r2", chainId: "qr", lifecycleRevision: "child-r2-rev" },
-         });
+         console.log("CLAIM_READY_FOR_SIGKILL");
+         setInterval(() => {}, 60_000);`,
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    await new Promise<void>((resolveReady, rejectReady) => {
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString();
+        if (stdout.includes("CLAIM_READY_FOR_SIGKILL")) {
+          child.kill("SIGKILL");
+          resolveReady();
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk.toString();
+      });
+      child.on("exit", (code, sig) => {
+        if (!stdout.includes("CLAIM_READY_FOR_SIGKILL")) {
+          rejectReady(
+            new Error(
+              `claim SIGKILL fixture exited early: code=${code} sig=${sig} stderr=${stderr}`,
+            ),
+          );
+        }
+      });
+    });
 
+    const reopenRaw = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
+         const { openOpenClawStateDatabase } = await import(pathToFileURL(path.join(process.cwd(), "src/state/openclaw-state-db.ts")).href);
+         const { maintainContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody-boot.ts")).href);
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { continuationFoldEventCohortId } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
+         const cohortId = continuationFoldEventCohortId("global", "claim-sigkill-333");
+         const st = openOpenClawStateDatabase({ env: process.env });
+         const preTargetAgent = (st.db.prepare("SELECT target_agent_id FROM continuation_fold_cohort_targets WHERE cohort_id = ?").get(cohortId) as { target_agent_id: string | null } | undefined)?.target_agent_id;
          await maintainContinuationCustody({ aliveSince: Date.now(), now: Date.now() });
-
-         const legacyState = (st2.db.prepare("SELECT state FROM continuation_fold_cohorts WHERE cohort_id = ?").get(legacyCohortId) as { state: string } | undefined)?.state;
-         const legacyTargetRow = st2.db.prepare("SELECT target_lifecycle_revision, target_agent_id FROM continuation_fold_cohort_targets WHERE cohort_id = ?").get(legacyCohortId);
-         const ops = loadSessionEntry({ sessionKey: "global", storePath: opsStore, readConsistency: "latest", hydrateSkillPromptRefs: false });
-         const main = loadSessionEntry({ sessionKey: "global", storePath: mainStore, readConsistency: "latest", hydrateSkillPromptRefs: false });
-         console.log("B_ERA_UPGRADE_RESULT=" + JSON.stringify({
-           hasTargetAgentIdCol: cols.includes("target_agent_id"),
-           legacyState,
-           legacyTargetRow,
+         const postState = (st.db.prepare("SELECT state FROM continuation_fold_cohorts WHERE cohort_id = ?").get(cohortId) as { state: string } | undefined)?.state;
+         const ops = loadSessionEntry({ sessionKey: "global", storePath: resolveSessionStorePathCore(undefined, { agentId: "ops" }), readConsistency: "latest", hydrateSkillPromptRefs: false });
+         const main = loadSessionEntry({ sessionKey: "global", storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }), readConsistency: "latest", hydrateSkillPromptRefs: false });
+         console.log("CLAIM_REOPEN_RESULT=" + JSON.stringify({
+           preTargetAgent,
+           postState,
            opsTokens: ops?.continuationChainTokens,
            opsReceipts: ops?.continuationChainFoldReceipts?.length ?? 0,
            mainTokens: main?.continuationChainTokens,
@@ -1348,16 +1353,133 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         encoding: "utf8",
       },
     );
-    const line = out.split("\n").find((l) => l.startsWith("B_ERA_UPGRADE_RESULT="));
+    const line = reopenRaw.split("\n").find((l) => l.startsWith("CLAIM_REOPEN_RESULT="));
     expect(line).toBeDefined();
-    expect(JSON.parse(line!.slice("B_ERA_UPGRADE_RESULT=".length))).toEqual({
-      hasTargetAgentIdCol: true,
-      legacyState: "held",
-      legacyTargetRow: { target_lifecycle_revision: "ops-rev", target_agent_id: null },
-      opsTokens: 600,
+    expect(JSON.parse(line!.slice("CLAIM_REOPEN_RESULT=".length))).toEqual({
+      preTargetAgent: "ops",
+      postState: "paid",
+      opsTokens: 433,
       opsReceipts: 1,
       mainTokens: 50,
       mainReceipts: 0,
+    });
+  });
+
+  it("visibly holds ownerless unprefixed global cohorts even with a literal session.store path, and refuses an unsupported 3-column targets table on repeated gateway-start, maintenance, custody, and Postgres admission", async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { replaceSessionEntrySync, loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { annotateContinuationFoldCohort, hydrateContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.ts")).href);
+         const { maintainContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody-boot.ts")).href);
+         const { continuationFoldEventCohortId } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
+         const { openOpenClawStateDatabase, closeOpenClawStateDatabaseForTestAsync } = await import(pathToFileURL(path.join(process.cwd(), "src/state/openclaw-state-db.ts")).href);
+         const { upgradeStateOnGatewayStart } = await import(pathToFileURL(path.join(process.cwd(), "src/state/state-upgrade-startup.ts")).href);
+         const { ensureContinuationCustodySchema } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.worker.ts")).href);
+         const { assertOpenClawStateDatabaseForMaintenance } = await import(pathToFileURL(path.join(process.cwd(), "src/state/openclaw-state-db-maintenance.ts")).href);
+         const { assertPostgresCatalog } = await import(pathToFileURL(path.join(process.cwd(), "src/infra/database-engine/postgres-catalog.ts")).href);
+         const { statePostgresRuntime } = await import(pathToFileURL(path.join(process.cwd(), "src/state/postgres-schema.generated/runtime.ts")).href);
+
+         const mainStore = resolveSessionStorePathCore(undefined, { agentId: "main" });
+         // Configure a LITERAL session.store path pointing at main's store!
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" }, session: { store: mainStore } });
+         replaceSessionEntrySync({ agentId: "main", storePath: mainStore, sessionKey: "global" }, {
+           sessionId: "sess-main-global", lifecycleRevision: "main-rev", updatedAt: 1,
+           continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 50,
+         });
+         await hydrateContinuationCustody();
+         const ownerlessCohortId = continuationFoldEventCohortId("global", "literal-store-ownerless-80");
+         await annotateContinuationFoldCohort({
+           cohortId: ownerlessCohortId,
+           ownerSessionKey: "global",
+           amount: 80,
+           targetSessionId: "sess-main-global",
+           targetChainId: "qr",
+           targetLifecycleRevision: "main-rev",
+           records: [],
+           now: Date.now() - 10_000,
+         });
+         await maintainContinuationCustody({ aliveSince: Date.now(), now: Date.now() });
+         const st = openOpenClawStateDatabase({ env: process.env });
+         const ownerlessState = (st.db.prepare("SELECT state FROM continuation_fold_cohorts WHERE cohort_id = ?").get(ownerlessCohortId) as { state: string } | undefined)?.state;
+         const mainAfter = loadSessionEntry({ sessionKey: "global", storePath: mainStore, readConsistency: "latest", hydrateSkillPromptRefs: false });
+
+         // Now test fail-closed refusal of an unsupported 3-column continuation_fold_cohort_targets table.
+         st.db.exec("DROP TABLE continuation_fold_cohort_targets;");
+         st.db.exec(\`CREATE TABLE continuation_fold_cohort_targets (
+           cohort_id TEXT NOT NULL PRIMARY KEY REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
+           target_lifecycle_revision TEXT,
+           amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))
+         ) STRICT, WITHOUT ROWID;\`);
+         st.db.prepare("INSERT INTO continuation_fold_cohort_targets (cohort_id, target_lifecycle_revision, amount_unknown) VALUES (?, ?, 0)").run(ownerlessCohortId, "main-rev");
+         let custodyErr = null;
+         try { ensureContinuationCustodySchema(st.db); } catch (e) { custodyErr = String(e); }
+         let maintenanceErr = null;
+         try { assertOpenClawStateDatabaseForMaintenance(st.db, { pathname: st.path }); } catch (e) { maintenanceErr = String(e); }
+         await closeOpenClawStateDatabaseForTestAsync?.();
+
+         let gw1Err = null;
+         try { await upgradeStateOnGatewayStart(process.env, () => true); } catch (e) { gw1Err = String(e); }
+         let gw2Err = null;
+         try { await upgradeStateOnGatewayStart(process.env, () => true); } catch (e) { gw2Err = String(e); }
+
+         // Verify Postgres catalog admission refuses a 3-column targets table (missing target_agent_id).
+         const expectedCatalog = statePostgresRuntime.expectedCatalog;
+         const expectedTargets = expectedCatalog.find(
+           (e) => e.table === "continuation_fold_cohort_targets" && e.kind === "column" && e.value?.name === "target_agent_id",
+         );
+         const legacyInstalled = expectedCatalog.filter(
+           (e) => !(e.table === "continuation_fold_cohort_targets" && e.kind === "column" && e.value?.name === "target_agent_id"),
+         );
+         let pgCurrentOk = false;
+         try {
+           assertPostgresCatalog(expectedCatalog, expectedCatalog, { allowAdditive: true });
+           pgCurrentOk = true;
+         } catch {
+           pgCurrentOk = false;
+         }
+         let pgErr = null;
+         try {
+           assertPostgresCatalog(legacyInstalled, expectedCatalog, { allowAdditive: true });
+         } catch (e) {
+           pgErr = String(e);
+         }
+
+         console.log("LITERAL_AND_FAILCLOSED_RESULT=" + JSON.stringify({
+           ownerlessState,
+           mainTokens: mainAfter?.continuationChainTokens,
+           mainReceipts: mainAfter?.continuationChainFoldReceipts?.length ?? 0,
+           custodyRefused: Boolean(custodyErr && custodyErr.includes("continuation_fold_cohort_targets") && custodyErr.includes("target_agent_id")),
+           maintenanceRefused: Boolean(maintenanceErr && maintenanceErr.includes("continuation_fold_cohort_targets")),
+           gw1Refused: Boolean(gw1Err && gw1Err.includes("continuation_fold_cohort_targets") && gw1Err.includes("target_agent_id")),
+           gw2Refused: Boolean(gw2Err && gw2Err.includes("continuation_fold_cohort_targets") && gw2Err.includes("target_agent_id")),
+           pgRefused: Boolean(expectedTargets && pgCurrentOk && pgErr && pgErr.includes("PostgreSQL catalog differs from its generated contract")),
+         }));
+         process.exit(0);`,
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        encoding: "utf8",
+      },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("LITERAL_AND_FAILCLOSED_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("LITERAL_AND_FAILCLOSED_RESULT=".length))).toEqual({
+      ownerlessState: "held",
+      mainTokens: 50,
+      mainReceipts: 0,
+      custodyRefused: true,
+      maintenanceRefused: true,
+      gw1Refused: true,
+      gw2Refused: true,
+      pgRefused: true,
     });
   });
 

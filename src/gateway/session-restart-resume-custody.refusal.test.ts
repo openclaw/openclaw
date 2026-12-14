@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
@@ -395,7 +396,7 @@ it("does not rediscover settled-discarded refusals or duplicate refusal notices 
 
     await restartRecovery();
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
-    expect(subagentRuns.get(child.runId)?.cleanupCompletedAt).toBeTypeOf("number");
+    expect(subagentRuns.get(child.runId)?.completion).toEqual(child.completion);
     expect(await notices(chat)).toHaveLength(1);
     expect(attemptsFor(child)).toBe(1);
 
@@ -449,7 +450,7 @@ it("does not rediscover settled-discarded refusals or duplicate refusal notices 
           details: {
             source: "restart-completion-refused",
             resultsKey: "prior-crash-digest",
-            runIds: [crashedChild.runId],
+            runIdDigests: [createHash("sha256").update(crashedChild.runId).digest("hex")],
           },
         }),
       },
@@ -478,4 +479,139 @@ it("does not rediscover settled-discarded refusals or duplicate refusal notices 
     await restartRecovery();
     expect(subagentRuns.get(crashedChild.runId)?.delivery?.status).toBe("discarded");
     expect(await notices(crashedChat)).toHaveLength(1);
+  }));
+
+it("credits an unchanged named-chain requester through restart discovery without substituting the unnamed sentinel", () =>
+  withState(async () => {
+    const chat = openChat("named-requester-credit");
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: chat.sessionKey },
+      {
+        sessionId: chat.sessionId,
+        lifecycleRevision: chat.lifecycleRevision,
+        updatedAt: 1,
+        continuationChainId: "named-chain-1",
+        continuationChainCount: 1,
+        continuationChainTokens: 1_000,
+      },
+    );
+    const child = owedChild(chat, "named-requester-child", Date.now() - DAY_MS);
+    child.task = "[continuation:chain-hop:1] named-credit-task";
+    child.childSessionIdentity = {
+      sessionId: "child-named-sess",
+      lifecycleRevision: "child-rev",
+      continuationChainId: "named-chain-1",
+    };
+    child.completion = {
+      ...child.completion,
+      required: true,
+      usage: { inputTokens: 400, outputTokens: 100 },
+    };
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: child.childSessionKey },
+      {
+        sessionId: "child-named-sess",
+        lifecycleRevision: "child-rev",
+        updatedAt: 1,
+        continuationChainId: "named-chain-1",
+        continuationChainCount: 1,
+        continuationChainTokens: 0,
+        inputTokens: 400,
+        outputTokens: 100,
+        totalTokens: 500,
+      },
+    );
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
+    restore.mockRejectedValue(refusal("grant-revoked"));
+
+    await restartRecovery();
+
+    const updatedRequester = loadSessionEntry({
+      sessionKey: chat.sessionKey,
+      storePath: target().storePath,
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    expect(updatedRequester?.continuationChainTokens).toBe(1_500);
+    expect(updatedRequester?.continuationChainFoldReceipts?.length).toBe(1);
+    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
+    expect(await notices(chat)).toHaveLength(1);
+  }));
+
+it("never debits an unnamed root replacement or posts old refusal notices to a replacement across cold starts", () =>
+  withState(async () => {
+    const chat = openChat("replaced-before-cold-start");
+    const child = owedChild(chat, "replaced-cold-child", Date.now() - DAY_MS);
+    child.task = "[continuation:chain-hop:1] replaced-cold-task";
+    child.childSessionIdentity = {
+      sessionId: "child-cold-sess",
+      lifecycleRevision: "child-rev",
+      continuationChainId: "orig-chain",
+    };
+    child.completion = {
+      ...child.completion,
+      required: true,
+      usage: { inputTokens: 400, outputTokens: 100 },
+    };
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: child.childSessionKey },
+      {
+        sessionId: "child-cold-sess",
+        lifecycleRevision: "child-rev",
+        updatedAt: 1,
+        continuationChainId: "orig-chain",
+        continuationChainCount: 1,
+        continuationChainTokens: 0,
+        inputTokens: 400,
+        outputTokens: 100,
+        totalTokens: 500,
+      },
+    );
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
+
+    // Install an unnamed root replacement at the same key BEFORE recovery runs (simulating death before first accounting write).
+    const replacementChat = {
+      sessionKey: chat.sessionKey,
+      sessionId: "unnamed-repl-sess",
+      lifecycleRevision: "unnamed-repl-rev",
+      updatedAt: 2,
+    };
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: chat.sessionKey },
+      {
+        ...replacementChat,
+        continuationChainTokens: 200,
+      },
+    );
+    restore.mockRejectedValue(refusal("grant-revoked"));
+
+    // Cold start #1 + Cold start #2.
+    await restartRecovery();
+    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
+    subagentRuns.clear();
+    clearSubagentRunsReadCacheForTest();
+    await initSubagentRegistry();
+    await restartRecovery();
+
+    const repl = loadSessionEntry({
+      sessionKey: chat.sessionKey,
+      storePath: target().storePath,
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    expect(repl?.sessionId).toBe("unnamed-repl-sess");
+    expect(repl?.continuationChainTokens).toBe(200);
+    expect(repl?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(await notices(replacementChat)).toEqual([]);
+
+    const stateDbPath = join(process.env.OPENCLAW_STATE_DIR!, "state", "openclaw.sqlite");
+    const db = new DatabaseSync(stateDbPath, { readOnly: true });
+    try {
+      const wrongCohorts = db
+        .prepare("SELECT cohort_id FROM continuation_fold_cohorts WHERE target_session_id = ?")
+        .all("unnamed-repl-sess");
+      expect(wrongCohorts).toEqual([]);
+    } finally {
+      db.close();
+    }
   }));

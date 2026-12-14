@@ -76,6 +76,7 @@ import { readExistingAgentSchemaMeta } from "./openclaw-agent-db-schema-read.js"
 import { agentReaderFloor, OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import {
   readStateSchemaVersionMetadata,
   readStateSchemaMinReader,
@@ -156,25 +157,36 @@ export async function discoverDatabases(
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
       // One read snapshot: a serving Gateway may commit between these statements.
-      return runSqliteReadSnapshotSync(db, () => ({
-        anchor: readEngineAnchorIdentity(db, pathname),
-        ...readVersion(db, kind),
-        minReader:
-          kind === "state"
-            ? readStateSchemaMinReader(db)
-            : (readExistingAgentSchemaMeta(db)?.minReader ?? readSqliteUserVersion(db)),
-        state:
-          kind === "state"
-            ? {
-                metadataRows: readPluginMetadataStateRowsInDatabase(db, [
-                  "plugins.installedIndex",
-                  "plugins.bundledDiscovery",
-                ]),
-                retainedIds: new Set(readRetainedAgentDeletionIds(db)),
-                registered: readAgentDatabasePreflightTargets(db, pathname),
-              }
-            : undefined,
-      }));
+      return runSqliteReadSnapshotSync(db, () => {
+        if (
+          kind === "state" &&
+          tableExists(db, "continuation_fold_cohort_targets") &&
+          !tableHasColumn(db, "continuation_fold_cohort_targets", "target_agent_id")
+        ) {
+          throw new Error(
+            `Unsupported continuation_fold_cohort_targets schema in ${pathname}: missing required column target_agent_id. Store preserved untouched for diagnosis.`,
+          );
+        }
+        return {
+          anchor: readEngineAnchorIdentity(db, pathname),
+          ...readVersion(db, kind),
+          minReader:
+            kind === "state"
+              ? readStateSchemaMinReader(db)
+              : (readExistingAgentSchemaMeta(db)?.minReader ?? readSqliteUserVersion(db)),
+          state:
+            kind === "state"
+              ? {
+                  metadataRows: readPluginMetadataStateRowsInDatabase(db, [
+                    "plugins.installedIndex",
+                    "plugins.bundledDiscovery",
+                  ]),
+                  retainedIds: new Set(readRetainedAgentDeletionIds(db)),
+                  registered: readAgentDatabasePreflightTargets(db, pathname),
+                }
+              : undefined,
+        };
+      });
     };
     let image;
     try {

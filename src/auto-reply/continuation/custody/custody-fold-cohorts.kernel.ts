@@ -545,8 +545,14 @@ export function claimFoldPaymentInDatabase(
         .where("cohort_id", "=", cohortId)
         .where("state", "=", "unpaid"),
     );
-    if (boundTargetLifecycleRevision !== undefined) {
-      upsertCohortTarget(db, cohortId, boundTargetLifecycleRevision, cohort.amountUnknown);
+    if (boundTargetLifecycleRevision !== undefined || cohort.targetAgentId !== undefined) {
+      upsertCohortTarget(
+        db,
+        cohortId,
+        boundTargetLifecycleRevision,
+        cohort.amountUnknown,
+        cohort.targetAgentId,
+      );
     }
     const olderBuildCopies = executeSqliteQuerySync(
       db,

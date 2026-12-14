@@ -185,6 +185,7 @@ function readSessionEntryPage(
     ? ({
         ...canonicalFields,
         archivedAt: true,
+        continuationChainId: true,
         lifecycleRevision: true,
         lifecycleRunId: true,
         lifecycleRestartScope: true,

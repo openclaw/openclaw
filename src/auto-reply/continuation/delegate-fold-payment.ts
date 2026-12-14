@@ -9,6 +9,7 @@ import { loadSessionEntry, updateSessionEntry } from "../../config/sessions/sess
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   claimContinuationFoldPayment,
   listContinuationFoldCohorts,
@@ -751,7 +752,24 @@ export async function reconcileContinuationFoldPayments(params: {
       });
     }
   }
+  const hasProvenOwnerAgent = (owner: string, targetAgentId?: string): boolean =>
+    (typeof targetAgentId === "string" && targetAgentId.length > 0) ||
+    Boolean(parseAgentSessionKey(owner)?.agentId);
+
   for (const { owner, targetAgentId, cohorts } of byOwner.values()) {
+    if (!hasProvenOwnerAgent(owner, targetAgentId)) {
+      await releaseContinuationFoldPayment({
+        cohortIds: cohorts.map((cohort) => cohort.cohortId),
+        from: "paying",
+        to: "held",
+        now: Date.now(),
+      });
+      totals.held += cohorts.length;
+      log.warn(
+        `[continuation:fold-cohort-held] session=${owner} cohorts=${cohorts.length}: unaddressed unprefixed owner cannot be proven; held visibly`,
+      );
+      continue;
+    }
     let scope: ContinuationChainChargeScope;
     let entry: SessionEntry | undefined;
     try {
@@ -823,6 +841,19 @@ export async function reconcileContinuationFoldPayments(params: {
     }
     let settledAny = 0;
     for (const { owner, targetAgentId, cohorts } of unpaidByOwner.values()) {
+      if (!hasProvenOwnerAgent(owner, targetAgentId)) {
+        await releaseContinuationFoldPayment({
+          cohortIds: cohorts.map((cohort) => cohort.cohortId),
+          from: "unpaid",
+          to: "held",
+          now: Date.now(),
+        });
+        totals.held += cohorts.length;
+        log.warn(
+          `[continuation:fold-cohort-held] session=${owner} cohorts=${cohorts.length}: unaddressed unprefixed owner cannot be proven; held visibly`,
+        );
+        continue;
+      }
       try {
         const scope = params.resolveScope(owner, targetAgentId);
         const payment = await payContinuationFoldCohorts({

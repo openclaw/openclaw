@@ -8,6 +8,7 @@ import {
   childStatusTarget,
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
+import { matchesSubagentChildSessionIdentity } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import {
   getCurrentSubagentRunOwner,
   getSubagentRunsForRequesterSession,
@@ -718,6 +719,27 @@ function latestRecordedTime(child: SubagentRunRecord): number {
   return times.length ? Math.max(...times) : child.createdAt;
 }
 
+function matchesOriginalRequesterIncarnation(
+  child: SubagentRunRecord,
+  entry: { sessionId: string; lifecycleRevision?: string },
+): boolean {
+  if (
+    child.completionRequesterSessionId === undefined &&
+    child.completionRequesterLifecycleRevision === undefined
+  ) {
+    return true;
+  }
+  return matchesSubagentChildSessionIdentity(
+    {
+      childSessionIdentity: {
+        sessionId: child.completionRequesterSessionId ?? entry.sessionId,
+        lifecycleRevision: child.completionRequesterLifecycleRevision,
+      },
+    },
+    entry,
+  );
+}
+
 /**
  * Ends refused obligations once, keeping each result in its run record. The original
  * requesting chat gets one fixed notice for its recent results, written before the rows
@@ -738,6 +760,15 @@ async function settleRefusedRestartCompletions(params: {
   const settleable: SubagentRunRecord[] = [];
   for (const child of refused) {
     assertCurrent();
+    const isOriginalOccupant = matchesOriginalRequesterIncarnation(child, expectedRequesterTarget);
+    const childExpectedRequesterTarget = isOriginalOccupant
+      ? expectedRequesterTarget
+      : {
+          sessionId: child.completionRequesterSessionId ?? expectedRequesterTarget.sessionId,
+          ...(child.completionRequesterLifecycleRevision
+            ? { lifecycleRevision: child.completionRequesterLifecycleRevision }
+            : {}),
+        };
     try {
       const recordedUsage = child.completion?.usage ?? child.collectorCompletion?.usage;
       await prepareSubagentContinuationAccounting({
@@ -752,7 +783,7 @@ async function settleRefusedRestartCompletions(params: {
             : {}),
         requesterSessionKey: child.requesterSessionKey,
         ...(child.requesterAgentId ? { requesterAgentId: child.requesterAgentId } : {}),
-        expectedRequesterTarget,
+        expectedRequesterTarget: childExpectedRequesterTarget,
         task: child.task,
         queueCutoff: {},
         cfg,
@@ -776,10 +807,12 @@ async function settleRefusedRestartCompletions(params: {
   }
   const now = Date.now();
   const recent = settleable.filter(
-    (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
+    (child) =>
+      matchesOriginalRequesterIncarnation(child, expectedRequesterTarget) &&
+      now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
   );
   if (recent.length) {
-    const notifiedRunIds = new Set<string>();
+    const notifiedRunIdDigests = new Set<string>();
     const notifiedResultsKeys = new Set<string>();
     try {
       const existingEvents = await loadSessionTranscriptEvents(chat);
@@ -794,10 +827,10 @@ async function settleRefusedRestartCompletions(params: {
           if (typeof event.details.resultsKey === "string") {
             notifiedResultsKeys.add(event.details.resultsKey);
           }
-          if (Array.isArray(event.details.runIds)) {
-            for (const id of event.details.runIds) {
-              if (typeof id === "string") {
-                notifiedRunIds.add(id);
+          if (Array.isArray(event.details.runIdDigests)) {
+            for (const digest of event.details.runIdDigests) {
+              if (typeof digest === "string") {
+                notifiedRunIdDigests.add(digest);
               }
             }
           }
@@ -814,10 +847,11 @@ async function settleRefusedRestartCompletions(params: {
     );
     const unnotified = notifiedResultsKeys.has(allResultsKey)
       ? []
-      : recent.filter((child) => !notifiedRunIds.has(child.runId));
+      : recent.filter((child) => !notifiedRunIdDigests.has(sha256Hex(child.runId)));
     if (unnotified.length) {
       const sortedRunIds = unnotified.map((child) => child.runId).toSorted();
       const resultsKey = sha256Hex(sortedRunIds.join("\n"));
+      const runIdDigests = sortedRunIds.map((id) => sha256Hex(id));
       if (!notifiedResultsKeys.has(resultsKey)) {
         const result = await runWithoutOwnedSessionTranscriptWrites(() =>
           appendSessionTranscriptReport(chat, {
@@ -836,7 +870,7 @@ async function settleRefusedRestartCompletions(params: {
                     details: {
                       source: REFUSED_NOTICE_SOURCE,
                       resultsKey,
-                      runIds: sortedRunIds,
+                      runIdDigests,
                     },
                   };
             },
@@ -864,7 +898,6 @@ async function settleRefusedRestartCompletions(params: {
           // Retires the obligation; the completion and delivery payload stay for operators.
           suppressCompletionDelivery: true,
           requesterSettleWake: undefined,
-          cleanupCompletedAt: current.cleanupCompletedAt ?? now,
           continuationBracketResolvedAt: current.continuationBracketResolvedAt ?? now,
           continuationElectionPending: undefined,
           delivery: {
