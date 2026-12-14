@@ -202,8 +202,10 @@ its pending callbacks after a full clear or a new window. Callers that never
 capture retain the legacy media-recording behavior. Use captured handles with
 `clear(...)` to remove particular recordings. Within a capture-managed window,
 a raw array edit cannot distinguish occurrences that contain the same caller
-object; if such an edit removes an ambiguous occurrence, old captures and
-deferred media callbacks are not applied to its survivors.
+object. If a helper observes fewer identical occurrences, old captures and
+deferred media callbacks are not applied to those ambiguous survivors. Raw
+edits that restore the same sequence cannot be detected; use the recording
+helpers when reusing caller objects.
 An empty capture consumes nothing;
 omitting the field retains the legacy whole-window clear for older plugins and
 intentional window replacement. This does not change when success, failure, or

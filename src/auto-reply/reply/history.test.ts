@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { execNodeEvalSync } from "../../test-utils/node-process.js";
 import {
   buildChannelPendingHistoryContext,
   captureChannelHistoryEntries,
@@ -23,6 +24,27 @@ function record(media: Parameters<typeof recordPendingHistoryEntryWithMedia>[0][
 }
 
 describe("history media recording", () => {
+  it("releases rows and recordings after raw array truncation", () => {
+    const output = execNodeEvalSync(
+      `import assert from "node:assert/strict";
+       import { expectCollected } from ${JSON.stringify(new URL("../../test-utils/retention.ts", import.meta.url).href)};
+       import { captureChannelHistoryEntries } from ${JSON.stringify(new URL("./history.ts", import.meta.url).href)};
+       const historyMap = new Map();
+       const references = (() => {
+         const entry = { sender: "Alice", body: "removed history" };
+         historyMap.set("room", [entry]);
+         const [recording] = captureChannelHistoryEntries({ historyMap, historyKey: "room", limit: 5 });
+         return [new WeakRef(entry), new WeakRef(recording)];
+       })();
+       historyMap.get("room").length = 0;
+       await expectCollected(...references);
+       assert.deepEqual(historyMap.get("room"), []);
+       console.log("history released");`,
+      { imports: ["./scripts/tsx.mjs"], execArgv: ["--expose-gc"], timeout: 10_000 },
+    );
+    expect(output.trim()).toBe("history released");
+  });
+
   it("keeps only bounded local image media", () => {
     expect(
       normalizeHistoryMediaEntries({

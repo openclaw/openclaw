@@ -94,7 +94,7 @@ type HistoryRecordingState<T extends HistoryEntry = HistoryEntry> = {
 };
 
 const historyRecordings = new WeakMap<object, Map<string, HistoryRecordingWindow>>();
-const historyArrayRecordings = new WeakMap<HistoryEntry[], HistoryRecordingState>();
+const historyArrayRecordings = new WeakMap<HistoryEntry[], WeakRef<HistoryRecordingState>>();
 
 function referenceHistoryRecording(recording: MutableHistoryRecording): HistoryRecordingReference {
   return { entry: new WeakRef(recording.entry), recording: new WeakRef(recording) };
@@ -140,7 +140,7 @@ function getHistoryRecordings<T extends HistoryEntry>(
     references: [],
   };
   const references = window.references;
-  const cached = historyArrayRecordings.get(history);
+  const cached = historyArrayRecordings.get(history)?.deref();
   if (
     cached &&
     cached.window === window &&
@@ -190,7 +190,7 @@ function getHistoryRecordings<T extends HistoryEntry>(
   window.references = state.references;
   windows.set(historyKey, window);
   historyRecordings.set(historyMap, windows);
-  historyArrayRecordings.set(history, state);
+  historyArrayRecordings.set(history, new WeakRef(state));
   return state;
 }
 
@@ -462,7 +462,7 @@ export function clearChannelHistoryIfEnabled(params: {
   }
   const remainingHistory = remaining.recordings.map((recording) => recording.entry);
   if (remaining.recordings.length) {
-    historyArrayRecordings.set(remainingHistory, remaining);
+    historyArrayRecordings.set(remainingHistory, new WeakRef(remaining));
     remaining.window.references = remaining.references;
     historyRecordings.get(params.historyMap)?.set(params.historyKey, remaining.window);
   } else {
