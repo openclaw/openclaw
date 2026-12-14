@@ -188,7 +188,7 @@ function ErrorActions(props: ControllerProps & { inline?: boolean }) {
       <button
         class={props.inline ? "bp-btn" : "btn"}
         type="button"
-        disabled={props.controller.loading}
+        disabled={props.controller.loading && !props.controller.closeRecovery}
         onClick={() => void props.controller.retryEmptyError()}
       >
         {!props.inline && <Icon name="refresh" />}
