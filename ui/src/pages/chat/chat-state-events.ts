@@ -49,6 +49,7 @@ const PENDING_INPUT_REASONS = new Set([
   "send",
   "agent.run.started",
   "agent.input.steering",
+  "agent.input.queue-status",
   "agent.input.settled",
 ]);
 type ChatPanePresentation = () => boolean;
