@@ -134,7 +134,7 @@ export async function createPublicationActionFixture(
       return await previous(argv, options);
     }
     if (argv.includes("GET") && argv.some((arg) => /\/pulls\/\d+\/commits\?/u.test(arg))) {
-      return commandResult(JSON.stringify(commits));
+      return commandResult(commits.map((commit) => JSON.stringify(commit)).join("\n"));
     }
     const pullRequest = argv.some((arg) => /\/pulls\/\d+$/u.test(arg));
     if (argv.includes("GET") && pullRequest) {

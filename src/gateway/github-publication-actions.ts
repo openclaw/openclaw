@@ -36,39 +36,57 @@ type Options = Omit<GatewayRequestHandlerOptions, "params"> & {
 const COAUTHOR_TRAILER = /^Co-authored-by:\s*([^<>\r\n]+?)\s*<([^<>\s]+@[^<>\s]+)>$/iu;
 const GITHUB_APP_BOT_EMAIL = /^(?:\d+\+)?[^@\s]*\[bot\]@users\.noreply\.github\.com$/iu;
 
-/** Human commit authors and terminal Co-authored-by trailers, minus bots and the publisher. */
-function sourceCommitCredit(commits: unknown, publisherAccountId: number): string[] {
-  if (!Array.isArray(commits)) {
-    throw new Error("GitHub PR commits are unavailable; retry merge.");
+const TRAILER_LINE = /^[A-Za-z0-9-]+:[ \t]/u;
+// GitHub's pull request commits API returns at most 250 commits.
+const PULL_REQUEST_COMMIT_LIMIT = 250;
+const PULL_REQUEST_COMMITS_JQ =
+  ".[] | {type: .author.type, id: .author.id, name: .commit.author.name, email: .commit.author.email, message: .commit.message} | tojson";
+
+/**
+ * Human commit authors and terminal Co-authored-by trailers, minus bots and the publisher.
+ * Input is one compact commit per line from PULL_REQUEST_COMMITS_JQ.
+ */
+function sourceCommitCredit(
+  lines: string,
+  publisher: { accountId: number; login: string },
+): string[] {
+  const commits = lines
+    .split("\n")
+    .filter(Boolean)
+    .map((line): unknown => JSON.parse(line));
+  if (commits.length >= PULL_REQUEST_COMMIT_LIMIT) {
+    throw new Error(
+      `GitHub lists only the first ${PULL_REQUEST_COMMIT_LIMIT} PR commits, so contributor credit cannot be verified; land this PR with a reviewed squash message instead.`,
+    );
   }
-  const publisherEmail = new RegExp(`^${publisherAccountId}\\+`, "u");
-  return commits.filter(isRecord).flatMap((entry) => {
+  const publisherEmail =
+    `${publisher.accountId}+${publisher.login}@users.noreply.github.com`.toLowerCase();
+  const human = (email: string) =>
+    !GITHUB_APP_BOT_EMAIL.test(email) && email.toLowerCase() !== publisherEmail;
+  return commits.filter(isRecord).flatMap((commit) => {
     const credit: string[] = [];
-    const author = entry.author;
+    const { name, email, message } = commit;
     if (
-      isRecord(author) &&
-      author.type === "User" &&
-      typeof author.login === "string" &&
-      typeof author.id === "number" &&
-      author.id !== publisherAccountId
+      commit.type === "User" &&
+      commit.id !== publisher.accountId &&
+      typeof name === "string" &&
+      typeof email === "string" &&
+      !/[<>\r\n]/u.test(name) &&
+      /^[^<>\s]+@[^<>\s]+$/u.test(email) &&
+      human(email)
     ) {
-      credit.push(
-        `Co-authored-by: ${author.login} <${author.id}+${author.login}@users.noreply.github.com>`,
-      );
+      credit.push(`Co-authored-by: ${name.trim()} <${email}>`);
     }
-    const message =
-      isRecord(entry.commit) && typeof entry.commit.message === "string"
-        ? entry.commit.message
-        : "";
-    for (const line of message
-      .trimEnd()
-      .split(/\r?\n[ \t]*\r?\n/u)
-      .at(-1)
-      ?.split(/\r?\n/u) ?? []) {
-      const match = COAUTHOR_TRAILER.exec(line.trim());
-      const email = match?.[2];
-      if (match && email && !GITHUB_APP_BOT_EMAIL.test(email) && !publisherEmail.test(email)) {
-        credit.push(`Co-authored-by: ${match[1]} <${email}>`);
+    // Only a terminal trailer block after the subject is Git credit.
+    const paragraphs =
+      typeof message === "string" ? message.trimEnd().split(/\r?\n[ \t]*\r?\n/u) : [];
+    const block = paragraphs.length > 1 ? (paragraphs.at(-1)?.split(/\r?\n/u) ?? []) : [];
+    if (block.every((line) => TRAILER_LINE.test(line))) {
+      for (const line of block) {
+        const match = COAUTHOR_TRAILER.exec(line.trimEnd());
+        if (match?.[1] && match[2] && human(match[2])) {
+          credit.push(`Co-authored-by: ${match[1]} <${match[2]}>`);
+        }
       }
     }
     return credit;
@@ -440,19 +458,27 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   let squashCredit: string[] = [];
   if (attribution?.attribution) {
     const result = await runPublicationCommand(
-      githubPublicationApiArgs(`${endpoint}/commits?per_page=100`, "GET", host),
-      { env: identity.env, beforeRun: assertCurrent },
+      [
+        ...githubPublicationApiArgs(`${endpoint}/commits?per_page=100`, "GET", host),
+        "--paginate",
+        "--jq",
+        PULL_REQUEST_COMMITS_JQ,
+      ],
+      // 250 compact commits; messages dominate the size.
+      { env: identity.env, beforeRun: assertCurrent, maxOutputBytes: 16 * 1024 * 1024 },
     );
     assertCurrent();
     if (result.code !== 0) {
       throw new Error(
-        "GitHub PR commits are unavailable; check the publisher's repository access and retry merge.",
+        result.code === null
+          ? "GitHub PR commits could not be read within the time or size limit, so contributor credit cannot be verified; land this PR with a reviewed squash message instead."
+          : "GitHub PR commits are unavailable; check the publisher's repository access and retry merge.",
       );
     }
     const seen = new Set<string>();
     squashCredit = [
       ...attribution.attribution.trailers,
-      ...sourceCommitCredit(JSON.parse(result.stdout.toString("utf8")), identity.account.accountId),
+      ...sourceCommitCredit(result.stdout.toString("utf8"), identity.account),
     ].filter((line) => {
       const email = /<([^<>]+)>$/u.exec(line)?.[1]?.toLowerCase();
       return email !== undefined && !seen.has(email) && Boolean(seen.add(email));

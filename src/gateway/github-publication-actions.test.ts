@@ -608,27 +608,43 @@ describe("session PR actions through the agent tool and registered Gateway metho
     f.state.draft = false;
     f.commits.push(
       {
-        author: { type: "User", id: 42, login: "roboclaw-bot" },
-        commit: {
-          message: [
-            "fix: publish work",
-            "",
-            "Co-authored-by: dev <129+dev@users.noreply.github.com>",
-            "Co-authored-by: alice <7+Alice@users.noreply.github.com>",
-            "Co-authored-by: ci[bot] <9+ci[bot]@users.noreply.github.com>",
-            "Co-authored-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>",
-          ].join("\n"),
-        },
+        type: "User",
+        id: 42,
+        name: "roboclaw-bot",
+        email: "42+roboclaw-bot@users.noreply.github.com",
+        message: [
+          "fix: publish work",
+          "",
+          "Co-authored-by: dev <129+dev@users.noreply.github.com>",
+          "Co-authored-by: alice <7+Alice@users.noreply.github.com>",
+          "Co-authored-by: ci[bot] <9+ci[bot]@users.noreply.github.com>",
+          "Co-authored-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>",
+          "Co-authored-by: Project <42+project@example.org>",
+        ].join("\n"),
       },
-      { author: { type: "User", id: 11, login: "bob" }, commit: { message: "fix: follow-up" } },
-      { author: { type: "Bot", id: 12, login: "renovate[bot]" }, commit: { message: "chore" } },
+      { type: "User", id: 11, name: "Bob", email: "bob@example.test", message: "fix: follow-up" },
+      {
+        type: "Bot",
+        id: 12,
+        name: "renovate[bot]",
+        email: "12+renovate[bot]@users.noreply.github.com",
+        message: "Co-authored-by: Subject <subject@example.test>",
+      },
+      {
+        type: null,
+        id: null,
+        name: "unlinked",
+        email: "unlinked@example.test",
+        message: "docs: example\n\nUsage:\nCo-authored-by: Prose <prose@example.test>",
+      },
     );
     await f.action("writer", "merge", { mergeMethod: "squash" });
     expect(f.writes.at(-1)?.input.commit_message).toBe(
       [
         "Co-authored-by: alice <7+alice@users.noreply.github.com>",
         "Co-authored-by: dev <129+dev@users.noreply.github.com>",
-        "Co-authored-by: bob <11+bob@users.noreply.github.com>",
+        "Co-authored-by: Project <42+project@example.org>",
+        "Co-authored-by: Bob <bob@example.test>",
       ].join("\n"),
     );
   });
