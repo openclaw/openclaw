@@ -30,6 +30,7 @@ import {
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
+import { SessionMutationFactsUnavailableError } from "../../gateway/session-sharing-incognito.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as lazyRuntime from "../../shared/lazy-runtime.js";
@@ -848,6 +849,8 @@ it("binds an authorized session action through the lazy SDK without enabling ove
 it.each([
   ["preparation", "direct"],
   ["preparation", "isolated"],
+  ["rejected-preparation", "direct"],
+  ["rejected-preparation", "isolated"],
   ["loading", "direct"],
   ["provider", "direct"],
   ["loading", "isolated"],
@@ -862,6 +865,8 @@ it.each([
       sessionId: "selected-incarnation",
     };
     const authority = operator();
+    const preparationError = new SessionMutationFactsUnavailableError();
+    const prepares = phase === "preparation" || phase === "rejected-preparation";
     const loaded = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const teardown = new AbortController();
@@ -904,16 +909,18 @@ it.each([
             target,
             captureOperator: async () => ({
               authority,
-              stopTarget:
-                phase === "preparation"
-                  ? {
-                      prepare: async () => {
-                        loaded.resolve();
-                        await resume.promise;
-                        return target;
-                      },
-                    }
-                  : target,
+              stopTarget: prepares
+                ? {
+                    prepare: async () => {
+                      loaded.resolve();
+                      await resume.promise;
+                      if (phase === "rejected-preparation") {
+                        throw preparationError;
+                      }
+                      return target;
+                    },
+                  }
+                : target,
             }),
           },
           () =>
@@ -938,15 +945,17 @@ it.each([
       ).cancel();
       captureExecRequestCancellation(target, () => false).cancel();
       expect(signal?.aborted ?? false).toBe(false);
-      const stop = captureExecRequestCancellation(
-        phase === "preparation" ? {} : target,
-        matchesRequester,
-      );
+      const stop = captureExecRequestCancellation(prepares ? {} : target, matchesRequester);
       expect(stop.cancel()).toBe(true);
       resume.resolve();
       await stop.settle();
       if (mode === "isolated") {
-        await expect(pending).rejects.toMatchObject({ code: "LLM_COMPLETION_ABORTED" });
+        await expect(pending).rejects.toMatchObject({
+          code: "LLM_COMPLETION_ABORTED",
+          ...(phase === "rejected-preparation" ? { cause: preparationError } : {}),
+        });
+      } else if (phase === "rejected-preparation") {
+        await expect(pending).rejects.toBe(preparationError);
       } else {
         await expect(pending).rejects.toThrow();
       }

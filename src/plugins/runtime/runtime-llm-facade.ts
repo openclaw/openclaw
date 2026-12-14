@@ -96,7 +96,14 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
             const running = work.track(async () => {
               assertNotAborted(signal);
               if ("prepare" in stopTarget) {
-                const target = await stopTarget.prepare();
+                const target = await stopTarget.prepare().catch(async (error: unknown) => {
+                  if (params.execution?.mode !== "isolated-agent-runtime") {
+                    throw error;
+                  }
+                  const { mapLlmPreparationError } =
+                    await import("./runtime-llm-lifecycle-error.js");
+                  throw mapLlmPreparationError(error, signal);
+                });
                 assertNotAborted(signal);
                 bindExecRequestSessionTarget(target);
               }
