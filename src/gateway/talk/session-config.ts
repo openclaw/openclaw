@@ -67,8 +67,9 @@ function getVoiceCallStreamingConfig(config: OpenClawConfig): {
 export function listTalkTranscriptionProviders(
   config: OpenClawConfig,
   configuredProviderIds: Iterable<string | undefined>,
+  scope?: "all",
 ) {
-  const providers = listRealtimeTranscriptionProviders(config);
+  const providers = listRealtimeTranscriptionProviders(config, scope);
   for (const providerId of configuredProviderIds) {
     const configuredProvider = getRealtimeTranscriptionProvider(providerId, config);
     if (

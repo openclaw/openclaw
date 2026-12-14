@@ -80,10 +80,11 @@ export async function buildTalkTranscriptionCatalog(
     config,
   );
   const streamingProviders = await settleTalkCatalogTasks(
-    listTalkTranscriptionProviders(config, [
-      streamingConfig.provider,
-      ...Object.keys(streamingConfig.providers),
-    ]).map(async (provider) => {
+    listTalkTranscriptionProviders(
+      config,
+      [streamingConfig.provider, ...Object.keys(streamingConfig.providers)],
+      "all",
+    ).map(async (provider) => {
       let configured =
         !useMedia && transcriptionSelection.ready && provider.id === activeTranscriptionProvider;
       if (!configured) {

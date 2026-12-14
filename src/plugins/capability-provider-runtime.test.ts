@@ -444,6 +444,29 @@ describe("resolvePluginCapabilityProviders", () => {
     },
   );
 
+  it("includes unloaded transcription providers in the catalog without changing selection", () => {
+    const key = "realtimeTranscriptionProviders";
+    const active = createEmptyPluginRegistry();
+    addCapabilityProvider(active, key, { id: "openai" });
+    const loaded = createEmptyPluginRegistry();
+    addCapabilityProvider(loaded, key, { id: "openai" });
+    addCapabilityProvider(loaded, key, { id: "mistral", provider: { isConfigured: () => false } });
+    setCapabilityManifestPlugins(
+      ["openai", "mistral"].map((id) => ({
+        id,
+        contracts: { [key]: [id] },
+      })),
+    );
+    mocks.resolveRuntimePluginRegistry.mockImplementation((params?: unknown) =>
+      params === undefined ? active : loaded,
+    );
+    const cfg = { plugins: { allow: ["openai", "mistral"] } };
+    const catalog = resolvePluginCapabilityProviders({ key, cfg, additionalProviderIds: "all" });
+    expectResolvedCapabilityProviderIds(catalog, ["openai", "mistral"]);
+    expect(catalog[0]).toBe(active[key][0]?.provider);
+    expectResolvedCapabilityProviderIds(resolvePluginCapabilityProviders({ key, cfg }), ["openai"]);
+  });
+
   it("merges enabled generation providers missing from the active registry", () => {
     const active = createEmptyPluginRegistry();
     addCapabilityProvider(active, "imageGenerationProviders", {

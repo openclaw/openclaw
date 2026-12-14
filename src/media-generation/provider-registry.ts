@@ -19,7 +19,7 @@ export function createMediaProviderRegistry<TKey extends MediaProviderRegistryKe
   const buildProviderIndex = (
     mode: "canonical" | "aliases",
     cfg?: OpenClawConfig,
-    additionalProviderIds?: readonly string[],
+    additionalProviderIds?: readonly string[] | "all",
   ) =>
     buildCapabilityProviderIndex(
       capabilityProviderRuntime.resolvePluginCapabilityProviders({
@@ -31,7 +31,7 @@ export function createMediaProviderRegistry<TKey extends MediaProviderRegistryKe
     );
 
   return {
-    listProviders: (cfg?: OpenClawConfig, additionalProviderIds?: readonly string[]) => [
+    listProviders: (cfg?: OpenClawConfig, additionalProviderIds?: readonly string[] | "all") => [
       ...buildProviderIndex("canonical", cfg, additionalProviderIds).values(),
     ],
     getProvider: (providerId: string | undefined, cfg?: OpenClawConfig) => {
