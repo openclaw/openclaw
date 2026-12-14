@@ -91,7 +91,7 @@ async function normalizeClawHubInstructions(
 ) {
   const entries = await fs.readdir(stageDir, { withFileTypes: true });
   if (entries.some((entry) => entry.isFile() && entry.name === "SKILL.md")) {
-    return;
+    return false;
   }
   const canonical = path.join(stageDir, "SKILL.md");
   if (entries.some((entry) => entry.isDirectory()) && !(await pathExists(canonical))) {
@@ -116,7 +116,7 @@ async function normalizeClawHubInstructions(
         }
         if (skillFileStat?.isFile() && skillFileStat.size > maxBytes) {
           if (hadNoParent && mayHaveSkillDescription(skillDir, skillDirRealPath, maxBytes)) {
-            return;
+            return false;
           }
           continue;
         }
@@ -129,12 +129,12 @@ async function normalizeClawHubInstructions(
             rejectHardlinks: true,
           })
         ) {
-          return;
+          return false;
         }
       }
       if (scan.stagedGroupUnscanned) {
         if (hadNoParent) {
-          return;
+          return false;
         }
         break;
       }
@@ -419,11 +419,11 @@ export async function applyExtractedSkillRoot(
         const canReviewChange =
           params.reviewStage || params.beforeNormalizedInstall || !params.beforeInstall;
         const normalized =
-          isClawHub &&
+          isClawHub === true &&
           canReviewChange &&
           (await normalizeClawHubInstructions(stageDir, targetDir, params.discoveryLimits));
         if (params.reviewStage) {
-          policyFailure = await params.reviewStage(effectiveMode, stageDir, Boolean(normalized));
+          policyFailure = await params.reviewStage(effectiveMode, stageDir, normalized);
         } else {
           const review = normalized ? params.beforeNormalizedInstall : params.beforeInstall;
           policyFailure = await review?.(effectiveMode);
