@@ -293,7 +293,7 @@ export function settlePendingSubagentProcessTask(session: ProcessSession) {
             owner &&
             (owner.spawnMode !== "session" ||
               !canInspectEndedTask(owner) ||
-              (await recordedCompletionBinding(owner)) !== true);
+              boundAtCompletion.get(getSubagentRunRuntimeKey(owner))?.bound !== true);
           const taskRunId = canAttach ? confirmedTask : undefined;
           if (taskRunId) {
             await session.durable?.setTaskRunId?.(taskRunId).catch((error: unknown) => {
@@ -554,13 +554,6 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
 export function describeReadyEndedSubagentCommands(entry: SubagentRunRecord | undefined) {
   const ended = entry && endedSubagentTask(entry);
   return ended ? describeEndedTaskCommands(ended.matches, ended.endedAt) : undefined;
-}
-
-export async function describeEndedSubagentCommands(entry: SubagentRunRecord | undefined) {
-  if (entry?.spawnMode === "session" && canInspectEndedTask(entry)) {
-    await readCompletionBinding(entry);
-  }
-  return describeReadyEndedSubagentCommands(entry);
 }
 
 export function captureSubagentRetainedWork() {

@@ -16,7 +16,7 @@ import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outc
 import { getSession, listRunningSessions } from "../../bash-process-registry.js";
 import { createExecTool } from "../../bash-tools.exec-run.js";
 import { killAllControlledSubagentRuns } from "./subagent-control-kill.js";
-import { describeEndedSubagentCommands } from "./subagent-registry-execution-cleanup.js";
+import { describeReadyEndedSubagentCommands } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -273,7 +273,7 @@ it.skipIf(process.platform === "win32")(
       expect(other.filter(isPidAlive)).toEqual(other);
       const followup = subagentRuns.get("followup");
       expect(followup?.completion?.required).toBe(true);
-      const warning = await describeEndedSubagentCommands(followup);
+      const warning = describeReadyEndedSubagentCommands(followup);
       expect(warning).toContain("Commands still running when the task ended");
       expect(warning).toContain("TASK=followup");
       expect(warning).not.toContain("TASK=other");

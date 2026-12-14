@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
-import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
@@ -442,7 +441,7 @@ export async function finishSessionsSendReply(params: {
     }
     const { acknowledgeSubagentResultForRequesterTurn } =
       await import("../subagents/registry/subagent-registry-requester-claim.js");
-    const { describeEndedSubagentCommands, pendingDescendantReview } =
+    const { describeReadyEndedSubagentCommands, pendingDescendantReview } =
       await import("../subagents/registry/subagent-registry-execution-cleanup.js");
     const { subagentRuns } = await import("../subagents/registry/subagent-registry-memory.js");
     const expected = subagentRuns.get(runId);
@@ -486,19 +485,10 @@ export async function finishSessionsSendReply(params: {
     ) {
       return accepted();
     }
-    const noticeBudgetMs = params.deadlineAtMs - Date.now();
-    const commands =
-      noticeBudgetMs > 0
-        ? await raceWithTimeout(
-            () => describeEndedSubagentCommands(entry),
-            noticeBudgetMs,
-            () => undefined,
-            { signal: params.signal, onAbort: () => undefined },
-          )
-        : undefined;
     if (params.signal?.aborted) {
       return accepted();
     }
+    const commands = describeReadyEndedSubagentCommands(entry);
     if (commands) {
       commandNotice = wrapPromptDataBlock({ label: "Commands left behind", text: commands });
     }
