@@ -179,7 +179,7 @@ export function createRequesterYieldCallback(params: {
     if (completionClaimed || taskChildrenPending) {
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
-        awaitExecsForYield(execs);
+        awaitExecsForYield(execs, params.requesterTurnRunId);
         return { execWakeArmed: true };
       }
       if (taskChildrenPending || runtimeClaim === true || registryClaimed) {

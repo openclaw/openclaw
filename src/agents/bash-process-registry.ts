@@ -79,6 +79,7 @@ export interface ProcessSession {
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
   resumesYieldedRun?: true;
+  yieldWaiterRunId?: string;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
@@ -252,9 +253,26 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
-export function markProcessAwaitedByYield(session: ProcessSession) {
+export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
+  session.yieldWaiterRunId = runId;
   if (!session.resumesYieldedRun) {
     session.resumesYieldedRun = true;
+    queueProcessChange(session);
+  }
+}
+
+export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
+  for (const session of listExecSessionsForCancellation()) {
+    if (
+      session.yieldWaiterRunId !== runId ||
+      !matchesProcessOwner(session, { agentId, sessionKey })
+    ) {
+      continue;
+    }
+    delete session.yieldWaiterRunId;
+    delete session.resumesYieldedRun;
+    session.notifyOnExit = false;
+    removeNotifyOnExit(session);
     queueProcessChange(session);
   }
 }
@@ -556,23 +574,30 @@ export function recordNotifyOnExitRemoval(
   session: ProcessSession,
   remove: NotifyOnExitRemoval,
 ): void {
-  if (session.terminalPollObserved || session.requestCancelled) {
+  if (session.terminalPollObserved || session.requestCancelled || session.notifyOnExit === false) {
     remove();
     return;
   }
   session.notifyOnExitRemoval = remove;
 }
 
+function matchesProcessOwner(
+  session: ProcessSession,
+  reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
+): boolean {
+  const instance = processInstances.get(session);
+  return (
+    instance !== undefined &&
+    session.agentId === reader?.agentId &&
+    instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
+  );
+}
+
 export function acknowledgeNotifyOnExitFrom(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
 ): void {
-  const instance = processInstances.get(session);
-  if (
-    instance &&
-    session.agentId === reader?.agentId &&
-    instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
-  ) {
+  if (matchesProcessOwner(session, reader)) {
     session.terminalPollObserved = true;
     removeNotifyOnExit(session);
   }

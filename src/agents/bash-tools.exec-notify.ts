@@ -116,9 +116,9 @@ const processChat = (session: ProcessSession) =>
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
 
-export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
+export function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string): void {
   for (const session of sessions) {
-    markProcessAwaitedByYield(session);
+    markProcessAwaitedByYield(session, runId);
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);

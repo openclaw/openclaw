@@ -6,6 +6,7 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-cont
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import { retireExecYieldWake } from "../../bash-process-registry.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { clearPublishedSwarmCollectorOutput } from "../swarm/swarm-collector.js";
 import { holdQueuedSwarmRun } from "../swarm/swarm-scheduler.js";
@@ -331,6 +332,7 @@ class SubagentRunManager extends SubagentLaunchManager {
             onPublished: (postimages) => {
               for (const [runId, entry] of postimages) {
                 if (entry) {
+                  retireExecYieldWake(runId, entry.childSessionKey, entry.childAgentId);
                   clearPublishedSwarmCollectorOutput(entry);
                 }
                 this.options.clearPendingLifecycleError(runId);
