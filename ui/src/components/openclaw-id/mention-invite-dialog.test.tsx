@@ -217,6 +217,7 @@ it("recovers the same saved mention invitation and its placeholder after repeate
   await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
+  expect(document.activeElement).toBe(button("Retry"));
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
   expect(button("Copy link")).toBeUndefined();
   expect(button("Mention them")).toBeUndefined();
@@ -227,6 +228,7 @@ it("recovers the same saved mention invitation and its placeholder after repeate
   button("Retry")!.click();
   await vi.waitFor(() => expect(authority).toHaveLength(2));
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
+  expect(document.activeElement).toBe(button("Retry"));
   expect(resolvePerson).not.toHaveBeenCalled();
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
   button("Retry")!.click();

@@ -211,12 +211,13 @@ export function startMailboxReader(params: {
                   result.code === "incorrect_email"
                 ) {
                   incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
-                  if (message !== batch.messages.at(-1)) {
-                    pendingAck = { cursor: null, incorrectEmail: [...incorrectEmail] };
-                    needsSave = true;
-                    await params.sink.saveCursor(cursor, pendingAck);
-                    needsSave = false;
-                  }
+                  pendingAck = {
+                    cursor: message === batch.messages.at(-1) ? batch.cursor : null,
+                    incorrectEmail: [...incorrectEmail],
+                  };
+                  needsSave = true;
+                  await params.sink.saveCursor(cursor, pendingAck);
+                  needsSave = false;
                 }
                 const detail =
                   message.payload.kind === "invite_redemption" && result.code === "invite_used"
@@ -241,8 +242,8 @@ export function startMailboxReader(params: {
           );
         }
         if (batch.messages.length > 0) {
+          needsSave = incorrectEmail.length > 0 && pendingAck?.cursor !== batch.cursor;
           pendingAck = { cursor: batch.cursor, incorrectEmail };
-          needsSave = incorrectEmail.length > 0;
         } else {
           cursor = batch.cursor;
           backoff = BACKOFF_INITIAL_MS;

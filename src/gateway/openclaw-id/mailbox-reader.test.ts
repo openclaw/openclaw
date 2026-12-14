@@ -173,11 +173,12 @@ describe("mailbox reader callbacks", () => {
     expect(restored.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
   });
 
-  it("replays an unfinished page without losing a wrong-email refusal after invite expiry", async () => {
+  it.each(["refusal", "effect"])("retries after a stop in the %s callback", async (stopAt) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const claw = await linkedClaw();
     const messages: MailboxMessage[] = [];
-    for (const accountId of ["other", "invited"]) {
+    const finalRefusal = stopAt === "refusal";
+    for (const accountId of finalRefusal ? ["other"] : ["other", "invited"]) {
       const invite = await ownerInvite(claw, {
         email: "invited@example.test",
         expiresIn: accountId === "other" ? 2 : 60,
@@ -217,6 +218,10 @@ describe("mailbox reader callbacks", () => {
         },
         onRefused: async (_, result) => {
           refusals.push(result.code);
+          if (finalRefusal && owner === claw.authority) {
+            reader?.stop();
+            failed.resolve();
+          }
         },
         log: { info: vi.fn(), warn: vi.fn() },
       });
@@ -225,10 +230,16 @@ describe("mailbox reader callbacks", () => {
     reader.stop();
     vi.setSystemTime(Date.now() + 3_000);
     const restored = createOpenClawIdAuthority(claw.store);
-    await restored.load();
+    const { message_id: id, expires_at: expiresAt } = messages[0]!;
+    expect((await restored.load())!.discovery.pending_mailbox_ack).toEqual({
+      cursor: finalRefusal ? "2" : null,
+      incorrectEmail: [{ id, expiresAt }],
+    });
     reader = run(restored);
-    expect(await ack.promise).toEqual([messages[0]!.message_id]);
-    expect(refusals).toEqual(["incorrect_email", "invite_used"]);
+    expect(await ack.promise).toEqual([id]);
+    expect(refusals).toEqual(
+      finalRefusal ? ["incorrect_email"] : ["incorrect_email", "invite_used"],
+    );
   });
 
   it("clears the last expired refusal during an outage without advancing the cursor", async () => {

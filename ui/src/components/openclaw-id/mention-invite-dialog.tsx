@@ -51,6 +51,7 @@ export function showMentionInviteDialog(params: {
         person: MentionPerson | undefined;
       }>();
       let emailInput: HTMLInputElement | undefined;
+      let retryButton: HTMLButtonElement | undefined;
       const roles = () => sessionRoles(link()?.roles ?? []);
       const role = () =>
         roles().find((entry) => entry.name === selected()) ??
@@ -102,6 +103,17 @@ export function showMentionInviteDialog(params: {
           setCreated({ invite, person });
         }
       };
+      const finishAttempt = () => {
+        if (modal.settled) {
+          return;
+        }
+        setBusy(false);
+        onSettled(() => {
+          if (retryButton?.isConnected) {
+            retryButton.focus();
+          }
+        });
+      };
       const retry = async (invite: CreatedInvite) => {
         if (busy() || modal.settled) {
           return;
@@ -118,9 +130,7 @@ export function showMentionInviteDialog(params: {
             setError(peopleError(failure, "update", (text) => text));
           }
         } finally {
-          if (!modal.settled) {
-            setBusy(false);
-          }
+          finishAttempt();
         }
       };
       const submit = async (confirmedAdmin: boolean) => {
@@ -160,9 +170,7 @@ export function showMentionInviteDialog(params: {
             setError(peopleError(failure, "update", (text) => text));
           }
         } finally {
-          if (!modal.settled) {
-            setBusy(false);
-          }
+          finishAttempt();
         }
       };
       return (
@@ -281,6 +289,7 @@ export function showMentionInviteDialog(params: {
                       <button
                         type="button"
                         class="btn primary"
+                        ref={(element) => (retryButton = element)}
                         aria-label={t("chat.mentions.inviteRetry", { email: made().invite.email })}
                         disabled={busy()}
                         aria-busy={latest(busy) ? "true" : undefined}
