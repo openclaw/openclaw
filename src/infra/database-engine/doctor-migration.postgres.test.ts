@@ -47,6 +47,10 @@ import { createUpdateDatabaseBackupWithFixtureTransport } from "./backup-capture
 import { installDatabaseEngineSelection } from "./context.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
 import type { StoreSchema } from "./contract.js";
+import {
+  checkSessionRepairBackup,
+  createDoctorAgentNamespace,
+} from "./doctor-migration.postgres.test-support.js";
 import { openEngineStore } from "./open.js";
 import { getPostgresPhysicalFacts } from "./physical-facts.js";
 import type { PortDescriptor } from "./port-descriptor.js";
@@ -709,24 +713,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
       };
       // Build the actual historical layout; dropping current columns would leave
       // PostgreSQL attribute-number holes and change the later migration catalog.
-      let agentNamespace = withEngineStoreAdmission(() => {
-        using anchor = openNodeSqliteDatabase(agentPath);
-        const engine = openEngineStore({
-          anchor,
-          schema: installed,
-          input: { connection: connection!, schemaPrefix: "doctor_fixture" },
-          inspectSqlite: () => ({ hasExistingData: false, hasEngineAnchor: false }),
-          prepareAnchor() {},
-          openSqlite() {
-            throw new Error("Expected PostgreSQL");
-          },
-        });
-        try {
-          return getPostgresPhysicalFacts(engine)!.namespace;
-        } finally {
-          engine.close();
-        }
-      });
+      let agentNamespace = createDoctorAgentNamespace(agentPath, installed, connection!);
       namespaces.add(agentNamespace);
       await client.query(`
         INSERT INTO "${agentNamespace}".schema_meta
@@ -1032,4 +1019,9 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
     },
     220_000,
   );
+
+  it("backs up both PostgreSQL families before repairing native session entries", async () => {
+    await prepareSource(stateEngineSchema, "migrated");
+    await checkSessionRepairBackup({ client, connection: connection!, env, pathname, namespaces });
+  });
 });
