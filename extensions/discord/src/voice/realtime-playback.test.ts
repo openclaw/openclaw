@@ -216,7 +216,11 @@ defineDiscordVoiceTests(
       "revokes a pending provider control's effect after %s",
       async (transition) => {
         const { bridgeParams, entry, manager } = await createJoinedAgentProxyFixture({
-          cfg: { commands: { ownerAllowFrom: ["user:u-owner"] } },
+          // Keep the mocked join from discovering installed media providers.
+          cfg: {
+            plugins: { enabled: false },
+            commands: { ownerAllowFrom: ["user:u-owner"] },
+          },
         });
         const resume = createDeferred<void>();
         const effect = vi.fn();
