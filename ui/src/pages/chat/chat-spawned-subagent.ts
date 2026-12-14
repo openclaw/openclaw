@@ -242,7 +242,7 @@ export function addressedSession(
       )
     )
   ) {
-    return { name: text(asRecord(call.args)?.label) };
+    return {};
   }
   return {
     name: row

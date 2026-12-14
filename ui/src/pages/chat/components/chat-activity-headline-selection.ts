@@ -4,8 +4,7 @@ import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { addressedSession } from "../chat-spawned-subagent.ts";
-import type { resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
-import { hasDeliveryOutcome } from "./chat-tool-row-presentation.ts";
+import type { resolveToolOperation } from "./chat-tool-operation-copy.ts";
 
 export type ActivityHeadline = Pick<
   AgentActivityItem,
@@ -22,7 +21,7 @@ export function selectActivityHeadline(
   activity: readonly AgentActivityItem[],
   raw?: {
     cards: ReadonlyMap<AgentActivityItem, ToolCard>;
-    label: typeof resolveToolOperationLabel;
+    operation: typeof resolveToolOperation;
   },
   subagentSessions?: readonly GatewaySessionRow[],
   recordedStopNames?: ReadonlyMap<string, string>,
@@ -46,7 +45,8 @@ export function selectActivityHeadline(
       status === "completed"
         ? "succeeded"
         : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
-    delivery = hasDeliveryOutcome(card, outcome);
+    const description = raw.operation(card, outcome, addressed, operation.meta);
+    delivery = (outcome === "failed" || outcome === "unknown") && Boolean(description.delivery);
     operationLabel =
       !delivery &&
       addressed &&
@@ -55,7 +55,7 @@ export function selectActivityHeadline(
       toolName !== "sessions_history" &&
       toolName !== "agents_wait"
         ? operation.title
-        : raw.label(card, outcome, addressed, operation.meta);
+        : description.label;
   }
   return operation.title.trim()
     ? {

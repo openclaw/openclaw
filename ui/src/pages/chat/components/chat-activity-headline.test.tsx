@@ -419,6 +419,17 @@ it.each([
 );
 
 it.each([
+  [
+    "message",
+    {
+      ok: false,
+      deliveryStatus: "partial_failed",
+      sentBeforeError: true,
+      messageDelivery: { status: "settled", partialDelivery: true },
+    },
+    true,
+    "Message partially delivered",
+  ],
   ["conversations_turn", { status: "queued" }, true, "Message queued"],
   ["conversations_turn", { status: "sent" }, true, "Sent · reply unavailable"],
   [
@@ -436,7 +447,11 @@ it.each([
       message: "Please check the release",
     };
     const dispatch = name === "dispatch_action";
-    const args = dispatch ? { id: "openclaw:core:sessions_send", args: destination } : destination;
+    const args = dispatch
+      ? { id: "openclaw:core:sessions_send", args: destination }
+      : name === "message"
+        ? { action: "send" }
+        : destination;
     const item = projectAgentToolActivity({
       name,
       args,
@@ -676,13 +691,13 @@ it.each(["failed", "blocked"] as const)(
 it.each(["failed", "blocked"] as const)(
   "keeps the script's own %s outcome after a successful child step",
   async (status) => {
-    const parent = { ...prepared("parent", status), name: "exec", title: "Run script" };
+    const parent = { ...prepared("parent", status), name: "exec", title: "Build release notes" };
     await renderActivityFixture(
       [nestedStep("write", parent, { ...prepared("child", "completed"), name: "write" })],
       { ...liveOptions, runActive: false },
     );
     expect(query("summary")?.textContent).toMatch(
-      status === "failed" ? /Script failed/ : /Script.*Blocked/,
+      status === "failed" ? /Script failed · Build release notes/ : /Script.*Blocked/,
     );
   },
 );

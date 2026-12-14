@@ -370,9 +370,11 @@ function extractToolCards(message: unknown): ToolCard[] {
     const isError =
       readToolErrorFlag(item) ?? messageIsError ?? (catalogSource ? false : undefined);
     const recordedResult = !catalogSource && text ? safeParseJsonRecord(text.trim()) : undefined;
-    const bridgeDispatchStarted = catalogSource
-      ? undefined
-      : (asNullableRecord(details)?.bridgeDispatchStarted ?? recordedResult?.bridgeDispatchStarted);
+    const result = asNullableRecord(details);
+    const scriptInputRejected =
+      !catalogSource &&
+      (result?.failurePhase ?? recordedResult?.failurePhase) === "input" &&
+      (result?.bridgeDispatchStarted ?? recordedResult?.bridgeDispatchStarted) === false;
     const exitCode = readToolExitCode(item, details, recordedResult, standalone ? undefined : m);
     const collectionErrors = item.subagentCollectionErrors ?? m.subagentCollectionErrors;
     return {
@@ -395,7 +397,7 @@ function extractToolCards(message: unknown): ToolCard[] {
       ...(details !== undefined ? { details } : {}),
       ...(isError !== undefined ? { isError } : {}),
       ...(exitCode !== undefined ? { exitCode } : {}),
-      ...(typeof bridgeDispatchStarted === "boolean" ? { bridgeDispatchStarted } : {}),
+      ...(scriptInputRejected ? { scriptInputRejected: true as const } : {}),
       ...(catalogSource ? {} : extractToolPresentation(details, text, browserToolName)),
     };
   };

@@ -587,8 +587,15 @@ it.each([
   ["dispatch_action", { status: "accepted", replyWait: { status: "unavailable" } }],
   ["message", { status: "suppressed" }],
   ["message", { status: "delivery_queued" }],
+  ["message", { messageDelivery: { status: "failed" } }],
+  [
+    "message",
+    { status: "suppressed", messageDelivery: { status: "settled", partialDelivery: true } },
+  ],
   ["conversations_turn", { status: "timeout" }],
   ["conversations_send", { status: "queued" }],
+  ["conversations_send", { ok: true, deliveryStatus: "sent" }],
+  ["message", { ok: true, deliveryStatus: "sent" }],
   ["conversations_turn", { status: "unknown" }],
   ["memory_store", { action: "already_present" }],
   ["memory_forget", { action: "candidates" }],
@@ -596,7 +603,13 @@ it.each([
   const reply = "long reply ".repeat(100);
   const details = {
     ...receipt,
+    ...(name === "message" && "deliveryStatus" in receipt
+      ? { messageId: "fixture-message", chatId: "fixture-room", deliveryStatus: undefined }
+      : {}),
     ...("replyWait" in receipt ? { replyWait: { ...receipt.replyWait, reason: reply } } : {}),
+    ...("messageDelivery" in receipt
+      ? { messageDelivery: { ...receipt.messageDelivery, deliveredTargets: [reply] } }
+      : {}),
     reply,
     candidates: [{ text: reply }],
     requesterOrigin: { endpoint: "private endpoint" },
@@ -621,6 +634,7 @@ it.each([
   expect(sanitizeChatHistoryMessages(projected, 32)).toEqual(projected);
   expect(JSON.stringify(projected)).not.toContain(reply);
   expect(JSON.stringify(projected)).not.toContain("private endpoint");
+  expect(JSON.stringify(projected)).not.toContain("fixture-message");
 });
 
 it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(

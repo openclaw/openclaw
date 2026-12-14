@@ -26,7 +26,7 @@ import {
   createToolResultMessage,
 } from "./components/chat-message.test-support.ts";
 import { ChatToolCard } from "./components/chat-tool-cards.solid.tsx";
-import { resolveToolOperationLabel } from "./components/chat-tool-operation-copy.ts";
+import { resolveToolOperation } from "./components/chat-tool-operation-copy.ts";
 import { settleToolBridges } from "./components/chat-tool-render.test-support.ts";
 import {
   installTranscriptDomMocks,
@@ -275,7 +275,7 @@ describe("a launched subagent", () => {
     expect(
       selectActivityHeadline([item], {
         cards: new Map([[item, card]]),
-        label: resolveToolOperationLabel,
+        operation: resolveToolOperation,
       }),
     ).toMatchObject({
       title: `Subagent start not confirmed ${label}`,
@@ -285,7 +285,7 @@ describe("a launched subagent", () => {
     expect(
       selectActivityHeadline([item], {
         cards: new Map([[item, opened]]),
-        label: resolveToolOperationLabel,
+        operation: resolveToolOperation,
       }),
     ).toMatchObject({
       title: `Child chat creation outcome unknown ${label}`,
@@ -314,7 +314,7 @@ describe("a launched subagent", () => {
       };
       return selectActivityHeadline(
         [item],
-        { cards: new Map([[item, card]]), label: resolveToolOperationLabel },
+        { cards: new Map([[item, card]]), operation: resolveToolOperation },
         rows,
       )?.title;
     };

@@ -134,7 +134,7 @@ function prepareActivityGroup(
       currentActivity.set(activityKeys.get(item)!, item);
     }
   }
-  const raw = { cards: cardsByActivity, label: copy.label };
+  const raw = { cards: cardsByActivity, operation: copy.operation };
   const headline = selectActivityHeadline(
     [...currentActivity.values()],
     raw,

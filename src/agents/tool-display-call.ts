@@ -1,5 +1,11 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+  isRecord,
+} from "@openclaw/normalization-core/record-coerce";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 
 const TOOL_CALL_DISPLAY_NAMES = new Set(["dispatch_action", "tool_call"]);
 
@@ -20,6 +26,15 @@ export function stripOpenClawMcpToolPrefix(toolName: string): string {
     : toolName.startsWith(GEMINI_OPENCLAW_MCP_TOOL_PREFIX)
       ? toolName.slice(GEMINI_OPENCLAW_MCP_TOOL_PREFIX.length)
       : toolName;
+}
+
+export function resolveExecTitle(args: unknown): string | undefined {
+  const title = asOptionalObjectRecord(args)?.title;
+  if (typeof title !== "string") {
+    return undefined;
+  }
+  const text = sanitizeTerminalText(title.replace(/\s+/gu, " ")).trim();
+  return sliceUtf16Safe(text, 0, 120) || undefined;
 }
 
 export function unwrapToolCallForDisplay<Name extends string | undefined>(call: {

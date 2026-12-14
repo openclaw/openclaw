@@ -1,7 +1,7 @@
 import { asOptionalObjectRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatInlineCodeSpan } from "../shared/markdown-code.js";
+import { resolveExecTitle } from "./tool-display-call.js";
 import {
   binaryName,
   hasShellCompoundCommand,
@@ -534,15 +534,6 @@ function compactRawCommand(raw: string): string {
 }
 
 export type ToolDetailMode = "explain" | "raw";
-
-export function resolveExecTitle(args: unknown): string | undefined {
-  const title = asRecord(args)?.title;
-  if (typeof title !== "string") {
-    return undefined;
-  }
-  const text = sanitizeTerminalText(title.replace(/\s+/gu, " ")).trim();
-  return sliceUtf16Safe(text, 0, 120) || undefined;
-}
 
 export function resolveExecCode(args: unknown): string | undefined {
   const record = asRecord(args);

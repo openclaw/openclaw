@@ -232,7 +232,7 @@ describe("summarizeToolGroup", () => {
       "pnpm test unconfirmed · Queued for QA",
     );
     expect(
-      group({ ...failed, args: { code: "return null" }, bridgeDispatchStarted: false }, check),
+      group({ ...failed, args: { code: "return null" }, scriptInputRejected: true }, check),
     ).toBe("Couldn’t start script · pnpm test unconfirmed");
     expect(
       group(
@@ -323,6 +323,41 @@ describe("summarizeToolGroup", () => {
     expect(group(failure, retry)).toBe("Sent 1 of 2 messages");
     expect(
       group(
+        { name: "read" },
+        { ...retry, args: { sessionKey: "agent:worker:main", label: "Stale" } },
+      ),
+    ).toBe("Sent message");
+    const rejected = {
+      name: "message",
+      args: { action: "send" },
+      details: { messageDelivery: { status: "failed" } },
+    };
+    expect(group(retry, rejected)).toBe("Sent to QA · Message delivery failed");
+    expect(group(rejected, retry)).toBe(group(retry, rejected));
+    expect(group(rejected, rejected)).toBe("2 messages failed");
+    expect(group(failure, retry, rejected)).toBe("Sent 1 of 3 messages");
+    const channel = { ...rejected, details: { messageDelivery: { status: "settled" } } };
+    const disconnected = {
+      name: "message",
+      args: { action: "send" },
+      activity: prepared("attempt", "Send", { name: "message", status: "failed" }),
+    };
+    expect(group(disconnected, channel)).toBe("1 sent · Message delivery failed");
+    const telegram = { ...channel, details: { ok: true, messageId: "123", chatId: "456" } };
+    expect(group(telegram, failure)).toBe("1 sent · Couldn’t send to QA");
+    expect(group({ ...telegram, details: { ok: true, messageId: "unknown" } }, failure)).toBe(
+      "Couldn’t send to QA",
+    );
+    expect(
+      group(
+        channel,
+        retry,
+        { name: "sessions_send", args: { label: "Ops" }, details: { status: "queued" } },
+        rejected,
+      ),
+    ).toBe("2 sent · Message delivery failed · Queued for Ops");
+    expect(
+      group(
         failure,
         { ...retry, args: { label: "Ops" } },
         { ...send, args: { label: "Design" }, details: { status: "queued" } },
@@ -361,6 +396,51 @@ describe("summarizeToolGroup", () => {
     const created = { name: "workboard_create" };
     expect(group(script, created, { name: "workboard_read" })).toBe("Created workboard card");
     const message = { name: "message", args: { action: "send" } };
+    const sent = {
+      ...message,
+      details: { messageDelivery: { status: "settled", partialDelivery: false } },
+    };
+    expect(group(sent, { name: "sessions_list" })).toBe("Sent message");
+    expect(group({ name: "message", details: sent.details }, { name: "sessions_list" })).toBe(
+      "Listed chats",
+    );
+    expect(
+      group({
+        ...sent,
+        activity: prepared("unverified", "Message", { name: "message", status: undefined }),
+        toolOutput: { source: "execution", modelInput: "unverified", outcome: "unknown" },
+      }),
+    ).toBe("Send message · Unconfirmed");
+    expect(group(created, sent)).toBe("Created workboard card");
+    expect(
+      group({
+        name: "message",
+        args: { action: "poll" },
+        details: { deliveryStatus: "partial_failed", sentBeforeError: true },
+        activity: prepared("poll", "Poll", { name: "message", status: "failed" }),
+      }),
+    ).toBe("Message partially delivered");
+    expect(
+      group({
+        name: "message",
+        args: { action: "upload-file" },
+        details: {
+          ok: true,
+          sentBeforeError: true,
+          messageDelivery: { status: "settled", partialDelivery: true },
+        },
+      }),
+    ).toBe("Message partially delivered");
+    expect(
+      group(
+        { name: "read" },
+        {
+          ...message,
+          details: { messageDelivery: { status: "settled", partialDelivery: true } },
+          activity: prepared("send", "send", { name: "message", status: "failed" }),
+        },
+      ),
+    ).toBe("Message partially delivered");
     expect(group(created, { ...message, details: { status: "suppressed" } })).toBe(
       "Created workboard card · Message not sent",
     );
@@ -398,6 +478,27 @@ describe("summarizeToolGroup", () => {
     );
   });
 
+  it.each([
+    [{ status: "failed" }, "Broadcast failed"],
+    [{ status: "settled", partialDelivery: true }, "Broadcast partially delivered"],
+    [{ status: "settled", partialDelivery: false }, "Broadcast message"],
+  ] as const)(
+    "summarizes a broadcast from its delivery receipt (%j)",
+    (messageDelivery, expected) => {
+      expect(
+        group(
+          { name: "read" },
+          {
+            name: "message",
+            args: { action: "broadcast" },
+            details: { messageDelivery },
+            activity: prepared("broadcast", "Message", { name: "message", status: undefined }),
+          },
+        ),
+      ).toBe(expected);
+    },
+  );
+
   it("keeps a skipped fetch out of completed web searches", () => {
     const search = prepared("search", "Search", { name: "web_search" });
     const fetch = prepared("fetch", "Fetch", { name: "web_fetch", status: "skipped" });
@@ -415,5 +516,15 @@ describe("summarizeToolGroup", () => {
     });
     expect(summarizeToolGroup([first])).toBe("Couldn’t deliver subagent result");
     expect(summarizeToolGroup([first, second])).toBe("Couldn’t deliver subagent results");
+    expect(
+      group(
+        {
+          name: "exec",
+          args: { command: "pnpm test" },
+          activity: prepared("test", "Test", { name: "exec", status: "failed" }),
+        },
+        { name: "subagent", activity: first },
+      ),
+    ).toBe("pnpm test failed · Couldn’t deliver subagent result");
   });
 });

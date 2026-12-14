@@ -14,16 +14,18 @@ import {
 } from "../../../i18n/locales/en-chat-tool-operations.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
-  messageDeliveryNotice,
+  type ChannelDelivery,
+  messageDeliveryState,
   readConversationDelivery,
-  toolOperationLabel,
-} from "./chat-tool-row-presentation.ts";
+  readSessionSendAction,
+} from "./chat-tool-delivery.ts";
+import { byOutcome, toolOperation, type ToolOperation } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
 
-export const resolveToolOperationLabel = toolOperationLabel.bind(null, catalogToolOperation);
+export const resolveToolOperation = toolOperation.bind(null, catalogToolOperation);
 
 type Operation = { [operationRole]?: "result" | "request"; action?: string };
 const catalog: Readonly<Record<string, Readonly<Record<string, Operation>>>> =
@@ -171,18 +173,79 @@ function knowledgePublicationQualifier(
   return "operationUnknown";
 }
 
+export function isSubagentListInput(args: Record<string, unknown> | null): boolean {
+  return args !== null && (normalizeOptionalString(args.action) ?? "list") === "list";
+}
+
+function commonOperationLabel(
+  name: string,
+  args: Record<string, unknown> | null,
+  outcome: ToolCardOutcome,
+  addressed?: { names?: string[] },
+) {
+  if (name === "get_goal") {
+    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
+  }
+  if (name === "view_image") {
+    const key = byOutcome(outcome, "viewingImage", "viewedImage", "viewImage");
+    return t(`chat.toolCards.${key}`);
+  }
+  if (name === "ask_user") {
+    const key = byOutcome(outcome, "askingQuestion", "askedQuestion", "questionRequest");
+    return t(
+      `chat.toolCards.${key}${Array.isArray(args?.questions) && args.questions.length > 1 && key !== "questionRequest" ? "s" : ""}`,
+    );
+  }
+  if (name === "agents_wait") {
+    if (outcome === "running") {
+      return t("chat.toolCards.waitingForAgents");
+    }
+    const action = outcome === "succeeded" ? "waitedFor" : "waitFor";
+    return addressed?.names?.length
+      ? t(`chat.toolCards.${action}NamedAgents`, {
+          names: new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(addressed.names),
+        })
+      : t(`chat.toolCards.${action}Agents`);
+  }
+  if (name === "skills_search" || name === "skills_read") {
+    const action =
+      name === "skills_search"
+        ? byOutcome(outcome, "searchingSkills", "searchedSkills", "skillSearch")
+        : byOutcome(outcome, "readingSkill", "readSkill", "readSkill");
+    const skillTarget = name === "skills_search" ? args?.query : args?.name;
+    return [
+      t(`chat.toolCards.${action}`),
+      typeof skillTarget === "string" ? skillTarget.trim() : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (name === "subagents" && isSubagentListInput(args)) {
+    return t(
+      `chat.toolCards.${byOutcome(outcome, "listingSubagents", "listedSubagents", "listSubagents")}`,
+    );
+  }
+  const sessionLabel =
+    name === "sessions_history"
+      ? byOutcome(outcome, "readingChat", "readChat", "chatRead")
+      : name === "sessions_search"
+        ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
+        : undefined;
+  return sessionLabel && t(`chat.toolCards.${sessionLabel}`);
+}
+
 export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
-  addressed?: { name?: string },
+  addressed?: { name?: string; names?: string[] },
+  detail = card.activity?.meta,
 ):
-  | {
-      label: string;
-      hasTarget?: boolean;
+  | (ToolOperation & {
       showOutcome?: true;
       publication?: "published" | "unchanged" | ReturnType<typeof knowledgePublicationQualifier>;
-      role?: Operation[typeof operationRole] | "notice";
-    }
+      role?: Operation[typeof operationRole];
+      channelDelivery?: ChannelDelivery;
+    })
   | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
@@ -191,6 +254,39 @@ export function catalogToolOperation(
       ? safeParseJsonRecord(call.args)
       : call.args,
   );
+  const common = commonOperationLabel(name, args, outcome, addressed);
+  if (common) {
+    const context = name === "sessions_history" || addressed ? addressed?.name : detail;
+    return {
+      label:
+        context && (name === "sessions_history" || name === "sessions_search")
+          ? common + " " + context
+          : common,
+      hasTarget: true,
+    };
+  }
+  if (name === "sessions_send") {
+    const action = readSessionSendAction(card, outcome);
+    const targetName = normalizeOptionalString(args?.sessionKey)
+      ? addressed?.name
+      : normalizeOptionalString(args?.label);
+    if (action === "failed") {
+      return {
+        hasTarget: true,
+        delivery: true,
+        label: targetName
+          ? t("chat.toolCards.group.couldNotSendNamed", { name: targetName })
+          : t("chat.toolCards.group.couldNotSend"),
+      };
+    }
+    return {
+      hasTarget: true,
+      delivery: action !== "send",
+      label: t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
+        name: targetName ?? "",
+      }),
+    };
+  }
   const mediaGenerator =
     name === "image_generate" || name === "music_generate" || name === "video_generate";
   if (name === "toolsearch" || name === "tool_search") {
@@ -230,20 +326,44 @@ export function catalogToolOperation(
       role: outcome === "succeeded" ? "result" : undefined,
     };
   }
-  if (
-    name === "message" &&
-    outcome === "succeeded" &&
-    (!args?.action || args.action === "send") &&
-    !args?.dryRun
-  ) {
-    const notice = messageDeliveryNotice(card);
-    if (notice) {
-      return { label: t(`chat.toolCards.conversationDelivery.${notice}`), role: "notice" };
+  if (name === "message") {
+    const state = messageDeliveryState(card, args, outcome);
+    if (state) {
+      const broadcast = args?.action === "broadcast";
+      if (state === "dryRun") {
+        const action = broadcast ? "broadcast" : "send";
+        return {
+          label: t("chat.toolCards.operationPreview", {
+            action: t(`chat.toolCards.operationLabels.message.${action}.done`),
+          }),
+        };
+      }
+      if (state === "sent") {
+        return {
+          label: broadcast
+            ? t("chat.toolCards.operationLabels.message.broadcast.done")
+            : t("chat.toolCards.sessionSend.sent"),
+          channelDelivery: state,
+          delivery: true,
+        };
+      }
+      const key =
+        broadcast && state === "failed"
+          ? "broadcastFailed"
+          : broadcast && state === "partial"
+            ? "broadcastPartial"
+            : state;
+      return {
+        label: t(`chat.toolCards.conversationDelivery.${key}`),
+        channelDelivery: state,
+        delivery: true,
+        hasTarget: true,
+      };
     }
   }
   const delivery = readConversationDelivery(card, name, outcome);
   if (delivery) {
-    return { label: t(`chat.toolCards.conversationDelivery.${delivery}`) };
+    return { label: t(`chat.toolCards.conversationDelivery.${delivery}`), delivery: true };
   }
   let labelName = name;
   if (name === "knowledge_merge" && args?.undo === true) {

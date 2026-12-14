@@ -293,8 +293,19 @@ it.each([
   { source: "prepared outcome", expected: "Blocked" },
   { source: "paginated shell results", expected: "2 commands" },
   { source: "code failed after dispatch", dispatched: true, expected: "Script failed" },
-  { source: "code rejected before dispatch", dispatched: false, expected: "Couldn’t start script" },
-])("renders $source through transcript grouping", async ({ source, dispatched, expected }) => {
+  {
+    source: "code failed without a nested call",
+    dispatched: false,
+    phase: "guest",
+    expected: "Script failed",
+  },
+  {
+    source: "code rejected before dispatch",
+    dispatched: false,
+    phase: "input",
+    expected: "Couldn’t start script",
+  },
+])("groups $source", async ({ source, dispatched, phase, expected }) => {
   const messages =
     source === "prepared outcome"
       ? [createAssistantMessage([], { activity: [preparedOutcome("blocked")] })]
@@ -309,7 +320,11 @@ it.each([
                   details: { status: "completed", exitCode: 0 },
                 });
               }
-              const result = { status: "failed", bridgeDispatchStarted: dispatched };
+              const result = {
+                status: "failed",
+                failurePhase: phase,
+                bridgeDispatchStarted: dispatched,
+              };
               return [
                 createAssistantMessage([createToolCall(id, "exec", { code: "return 1;" })]),
                 createToolResultMessage(

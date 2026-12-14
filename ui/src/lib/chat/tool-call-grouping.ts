@@ -1,7 +1,10 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
+import {
+  resolveExecTitle,
+  unwrapToolCallForDisplay,
+} from "../../../../src/agents/tool-display-call.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "./chat-types.ts";
@@ -278,18 +281,19 @@ export function summarizeToolGroup(
       }
       command = script ? activity("script") : commandName(raw);
       if (state === "failed") {
-        const label =
-          script && card?.bridgeDispatchStarted === false
-            ? activity("scriptRejected")
-            : activity("commandFailed", { command: command ?? activity("command") });
+        const rejected = script && card?.scriptInputRejected;
+        const label = rejected
+          ? activity("scriptRejected")
+          : activity("commandFailed", { command: command ?? activity("command") });
+        const scriptTitle = script && !rejected && resolveExecTitle(args);
         const task = command && commandTask(command);
         issues.push({
           state: "failed",
-          label,
+          label: scriptTitle ? label + " · " + scriptTitle : label,
           family: "command",
           compact: task
             ? activity("commandFailed", { command: task })
-            : script && card?.bridgeDispatchStarted === false
+            : rejected
               ? activity("scriptNotRun")
               : undefined,
         });
@@ -368,13 +372,14 @@ export function summarizeToolGroup(
     return active;
   }
   if (deliveries) {
-    return {
+    issues.push({
+      state: "notice",
       label: t(
         deliveries === 1
           ? "chat.toolCards.subagentResultDeliveryFailed"
           : "chat.toolCards.subagentResultsDeliveryFailed",
       ),
-    };
+    });
   }
   const files = describeFiles(completed, mixedSearch);
   const updated = Boolean(completed.changes);

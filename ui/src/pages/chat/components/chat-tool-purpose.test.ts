@@ -83,7 +83,7 @@ it.each([
   [{ ok: true, messageId: "unknown", repliedTo: "parent-guid" }, "Reply to message"],
   [{ ok: true, messageId: "ok", repliedTo: "parent-guid" }, "Reply to message"],
   [{ ok: true, dryRun: true, channel: "imessage", action: "reply" }, "Reply to message"],
-  [{ status: "suppressed", reason: "poll_vote_echo" }, "Reply to message"],
+  [{ status: "suppressed", reason: "poll_vote_echo" }, "Message not sent"],
   [{ error: "iMessage action timed out after 5000ms" }, "Reply to message"],
   [undefined, "Reply to message"],
 ] as const)(
@@ -572,7 +572,7 @@ it("uses names already available to chat rows without exposing unresolved routin
     ["sessions_history", { sessionKey: key }, "Read chat Research", "Read chat"],
     [
       "sessions_send",
-      { sessionKey: key },
+      { sessionKey: key, label: "Stale" },
       "Delivery unconfirmed · Research",
       "Delivery unconfirmed",
     ],
@@ -654,6 +654,16 @@ it.each([
   [{ name: "sessions_send", isError: true, details: { status: "timeout" } }, "Send message"],
   [
     {
+      name: "dispatch_action",
+      args: { id: "sessions_send", args: { label: "Review" } },
+      isError: true,
+      details: { status: "timed_out" },
+      outputText: JSON.stringify({ status: "timeout", sentBeforeError: true }),
+    },
+    "Sent to Review · reply timed out",
+  ],
+  [
+    {
       name: "tool_call",
       args: { id: "openclaw:core:sessions_send", args: { label: "Review", message: "Check this" } },
       completed: true,
@@ -677,6 +687,11 @@ it.each([
 
 it.each([
   ["conversations_send", { details: { status: "sent" } }, "Sent to conversation"],
+  [
+    "conversations_send",
+    { details: { ok: true, deliveryStatus: "sent", middlewareWarning: "post-processing failed" } },
+    "Sent to conversation",
+  ],
   ["conversations_send", { outputText: '{"status":"queued"}' }, "Message queued"],
   ["conversations_send", { details: { status: "suppressed" } }, "Message not sent"],
   ["conversations_send", { details: { status: "unknown" } }, "Delivery unconfirmed"],

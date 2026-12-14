@@ -107,11 +107,11 @@ transcript still contains the tool calls and results. Activity for delivered
 replies and errors stays visible.
 
 Recorded actions inside Code Mode follow the same presentation rules. Their
-execution title and source remain available in the call details. An execution
-without representative child actions keeps its descriptive title in the activity
-row, including when it fails. Starting another Code Mode execution does not by
-itself start another visual group. Activity
-summaries stay dimmed until hover or keyboard focus brightens their text, without
+execution title and source remain available in the call details. Chat hides
+successful executions that only check progress. If the execution fails, its
+title and failure stay visible. Starting another Code Mode execution does not
+by itself start another visual group. Activity summaries stay dimmed until
+hover or keyboard focus brightens their text, without
 an icon tooltip; screen readers retain the exact tool identity. The **Worked for**
 header shows elapsed time without adding a tool-call counter when expanded.
 When a run finishes while you are reading earlier work, that work stays open
@@ -1086,8 +1086,7 @@ immediately. When work ends, the row summarizes the recorded actions and
 outcomes. Commentary starts a new group. Reduced motion disables the title
 transition.
 
-Chat summarizes the steps inside a workflow once. When all its recorded steps
-are routine updates, the workflow keeps its own title. Expand the row for
+Chat summarizes the visible steps inside a workflow once. Expand the row for
 individual calls and **Tool input**. Titles describe the intended work. The
 recorded results determine whether it succeeded. A child call can fail even
 when its wrapper succeeds. Expand the child to inspect its command, full

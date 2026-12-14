@@ -530,14 +530,32 @@ describe("grouped chat rendering", () => {
     expectCount(".chat-tool-msg-summary", 4);
   });
 
-  it("shows the recorded delivery on a standalone dispatch result", async () => {
-    const message = createToolResultMessage("queued", "dispatch_action", "…", {
-      isError: false,
-      details: { tool: { name: "sessions_send" }, result: { details: { status: "queued" } } },
-    });
-    await renderToolMessage(message, { isToolMessageExpanded: () => false });
-    expect(elementText(".chat-tool-msg-summary")?.trim()).toBe("Message queued");
-  });
+  it.each([
+    [
+      "dispatch_action",
+      { tool: { name: "sessions_send" }, result: { details: { status: "queued" } } },
+      "Message queued",
+    ],
+    [
+      "message",
+      { messageDelivery: { status: "settled", partialDelivery: true } },
+      "Message partially delivered",
+    ],
+    ["message", { messageDelivery: { status: "failed" } }, "Message delivery failed"],
+    ["sessions_send", { status: "forbidden" }, "Couldn’t send message"],
+    [
+      "dispatch_action",
+      { tool: { name: "message" }, result: { details: { sentBeforeError: true } } },
+      "Message partially delivered",
+    ],
+  ] as const)(
+    "shows the recorded delivery on a standalone %s result (%j)",
+    async (name, details, label) => {
+      const message = createToolResultMessage("receipt", name, "…", { details });
+      await renderToolMessage(message, { isToolMessageExpanded: () => false });
+      expect(elementText(".chat-tool-msg-summary")?.trim()).toBe(label);
+    },
+  );
 
   it("keeps one readable label for standalone tool results with duplicate names", async () => {
     const message = createToolResultMessage("call-heartbeat", "heartbeat_respond", [

@@ -10,6 +10,7 @@ import {
 } from "../agents/tool-display-call.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
+import { hasConfirmedMessageDelivery } from "../chat/message-delivery-receipt.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import {
   MAX_TOOL_APPROVAL_REVIEWS,
@@ -72,8 +73,35 @@ function projectOperationReceipt(
     } else {
       return;
     }
-  } else if (name === "message" && (status === "suppressed" || status === "delivery_queued")) {
-    retained.status = status;
+  } else if (hasConfirmedMessageDelivery(receipt, name)) {
+    retained.ok = true;
+    retained.deliveryStatus = "sent";
+  } else if (name === "message") {
+    const fact = readRecord(receipt.messageDelivery);
+    if (status === "suppressed" || status === "delivery_queued") {
+      retained.status = status;
+    }
+    if (
+      fact &&
+      (fact.status === "settled" ||
+        fact.status === "failed" ||
+        fact.status === "suppressed" ||
+        fact.status === "dryRun")
+    ) {
+      retained.messageDelivery = {
+        status: fact.status,
+        ...(fact.status === "settled" && fact.partialDelivery === true
+          ? { partialDelivery: true }
+          : {}),
+      };
+    } else if (
+      !fact &&
+      (receipt.deliveryStatus === "partial_failed" || receipt.sentBeforeError === true)
+    ) {
+      retained.sentBeforeError = true;
+    } else if (!retained.status) {
+      return;
+    }
   } else if (name === "sessions_send") {
     if (status === "accepted" && readRecord(receipt.replyWait)?.status === "unavailable") {
       retained.replyWait = { status: "unavailable" };

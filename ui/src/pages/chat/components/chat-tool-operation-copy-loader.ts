@@ -1,12 +1,12 @@
 import { createMemo, lazyModule } from "solid-js";
 import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
-import { toolOperationLabel } from "./chat-tool-row-presentation.ts";
+import { toolOperation } from "./chat-tool-row-presentation.ts";
 
 const loadOperationCopy = lazyModule(() => import("./chat-activity-summary.ts"));
 
 export function createToolOperationCopy() {
   const copy = createMemo(() => loadOperationCopy.peek() ?? loadOperationCopy(), { lazy: true });
-  const label = toolOperationLabel.bind(null, (...args) => copy().catalogToolOperation(...args));
+  const operation = toolOperation.bind(null, (...args) => copy().catalogToolOperation(...args));
   function preparedAutomationLabel(name: string | undefined, title: string) {
     const normalizedTitle = title.trim().toLowerCase();
     return name?.trim().toLowerCase() === AUTOMATIONS_TOOL_NAME &&
@@ -14,5 +14,5 @@ export function createToolOperationCopy() {
       ? copy().defaultAutomationLabel()
       : undefined;
   }
-  return { label, preparedAutomationLabel, module: copy };
+  return { operation, preparedAutomationLabel, module: copy };
 }

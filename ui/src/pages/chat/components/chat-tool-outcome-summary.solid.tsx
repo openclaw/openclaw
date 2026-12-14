@@ -5,15 +5,14 @@ import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { resolveToolApprovalReviewOutcome } from "../../../lib/chat/tool-approval-reviews.ts";
 import { isToolCardError, isToolCardSkipped } from "../../../lib/chat/tool-cards.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
-import { hasDeliveryOutcome } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
-export function ToolOutcomeSummary(props: { card: ToolCard }) {
+export function ToolOutcomeSummary(props: { card: ToolCard; delivery?: boolean }) {
   const exitCode = () => props.card.exitCode;
   return (
     <>
-      <Show when={isToolCardError(props.card) && !hasDeliveryOutcome(props.card, "failed")}>
+      <Show when={isToolCardError(props.card) && !props.delivery}>
         <span class="chat-tool-failure">
           {exitCode() === undefined || exitCode() === 0
             ? t("chat.toolCards.failed")
