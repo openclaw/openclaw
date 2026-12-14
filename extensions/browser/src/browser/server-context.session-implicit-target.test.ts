@@ -1073,4 +1073,66 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("settles a failed target from an inner WebSocket attempt before a retry attempt succeeds", async () => {
+    const cdpTargets = [
+      {
+        id: "EXISTING_UNOWNED",
+        title: "Existing",
+        url: "http://127.0.0.2/existing",
+        type: "page",
+        webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/EXISTING_UNOWNED",
+      },
+    ];
+    let closeCalls = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/json/list")) {
+        return new Response(JSON.stringify(cdpTargets), { status: 200 });
+      }
+      if (url.includes("/json/close/FAILED_WS1_TARGET")) {
+        closeCalls += 1;
+        return new Response("Target is closing", { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof globalThis.fetch;
+    vi.spyOn(cdpModule, "createTargetViaCdp").mockImplementation(async (opts) => {
+      cdpTargets.unshift({
+        id: "FAILED_WS1_TARGET",
+        title: "",
+        url: "http://127.0.0.2/ws1",
+        type: "page",
+        webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/FAILED_WS1_TARGET",
+      });
+      opts.onTargetCreated?.("FAILED_WS1_TARGET");
+      await opts.onTargetFailed?.("FAILED_WS1_TARGET");
+
+      cdpTargets.unshift({
+        id: "SUCCEEDED_WS2_TARGET",
+        title: "",
+        url: "http://127.0.0.2/ws2",
+        type: "page",
+        webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/SUCCEEDED_WS2_TARGET",
+      });
+      opts.onTargetCreated?.("SUCCEEDED_WS2_TARGET");
+      return { targetId: "SUCCEEDED_WS2_TARGET", finalUrl: "http://127.0.0.2/ws2" };
+    });
+
+    try {
+      const { tabOps, selectionOps } = createRawCdpOps();
+      const openedA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
+        tabOps.openTab("http://127.0.0.2/ws2"),
+      );
+      expect(openedA.targetId).toBe("SUCCEEDED_WS2_TARGET");
+      expect(closeCalls).toBe(1);
+
+      const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
+        selectionOps.ensureTabAvailable(undefined),
+      );
+      expect(chosenB.targetId).toBe("EXISTING_UNOWNED");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

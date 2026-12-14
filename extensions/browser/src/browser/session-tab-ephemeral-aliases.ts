@@ -80,6 +80,20 @@ function createTabAliasIndex<T>(
         hasCandidates: (targets?.size ?? 0) > 0,
       };
     },
+    listTargetIds: (targetKey: string) => {
+      const targetIds = new Set<string>();
+      for (const [key, targets] of mappings("exact")) {
+        if (!targets.has(targetKey)) {
+          continue;
+        }
+        const sep = key.lastIndexOf("\u0000");
+        const targetId = sep >= 0 ? key.slice(sep + 1) : "";
+        if (targetId) {
+          targetIds.add(targetId);
+        }
+      }
+      return [...targetIds];
+    },
   };
 }
 
@@ -93,6 +107,7 @@ export const resetDurableTabAliases = durableAliases.reset;
 export const clearDurableTabAliases = durableAliases.clear;
 export const rememberDurableTabAliases = durableAliases.remember;
 export const readDurableTabAlias = durableAliases.read;
+export const listDurableTabAliasTargetIds = durableAliases.listTargetIds;
 
 function volatileAliasTargetKey(target: { sessionKey: string; tabKey: string }): string {
   return JSON.stringify([target.sessionKey, target.tabKey]);

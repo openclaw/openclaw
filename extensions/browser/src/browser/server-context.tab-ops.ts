@@ -513,6 +513,12 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
                   claimInFlightTargetId(runtime, inFlightToken, targetId, selectionSessionKey);
                   finishCdpCreate();
                 },
+                onTargetFailed: async (failedTargetId) => {
+                  if (createdTargetId === failedTargetId) {
+                    createdTargetId = undefined;
+                  }
+                  await settleFailedRawCdpTarget(failedTargetId);
+                },
               }
             : {}),
         }).catch(() => null);

@@ -11,6 +11,7 @@ import type { CloseTrackedCdpTargetResult } from "./cdp.helpers.js";
 import type { ResolvedBrowserConfig } from "./config.js";
 import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
 import { retireStickyTargetId } from "./server-context.sticky.js";
+import { listDurableTabAliasTargetIds } from "./session-tab-ephemeral-aliases.js";
 import type { BrowserSessionTabRoute } from "./session-tab-route.js";
 import {
   type BrowserSessionTabRecord,
@@ -276,7 +277,12 @@ export async function closeDurableTab(
     }
   } catch (error) {
     if (isIgnorableTabCloseError(error)) {
+      const retiredTargetIds = new Set<string>([
+        tab.nativeTargetId,
+        ...listDurableTabAliasTargetIds(tab.storageKey),
+      ]);
       await deleteClaimedTab(tab, authority, params.onWarn);
+      await retireClosedTabStickyTargets(tab, retiredTargetIds);
       return 0;
     }
     params.onWarn?.(`failed to close tracked browser tab ${tab.nativeTargetId}: ${String(error)}`);
@@ -303,20 +309,36 @@ export async function closeDurableTab(
   if (outcome.status === "ownership-mismatch") {
     params.onWarn?.(`retired tracked browser tab ${tab.nativeTargetId}: ownership mismatch`);
   }
+  const retiredTargetIds =
+    outcome.status === "closed"
+      ? new Set<string>([tab.nativeTargetId, ...listDurableTabAliasTargetIds(tab.storageKey)])
+      : undefined;
   await deleteClaimedTab(tab, authority, params.onWarn);
-  if (outcome.status === "closed") {
-    try {
-      const { getBrowserControlState } = await import("../browser-control-state.js");
-      const state = getBrowserControlState();
-      if (state) {
-        const targetProfile = tab.profile.toLowerCase();
-        for (const [profileName, runtime] of state.profiles.entries()) {
-          if (profileName.toLowerCase() === targetProfile) {
-            retireStickyTargetId(runtime, tab.nativeTargetId);
-          }
-        }
-      }
-    } catch {}
+  if (retiredTargetIds) {
+    await retireClosedTabStickyTargets(tab, retiredTargetIds);
   }
   return outcome.status === "closed" ? 1 : 0;
+}
+
+async function retireClosedTabStickyTargets(
+  tab: DurableTab,
+  retiredTargetIds: ReadonlySet<string>,
+): Promise<void> {
+  try {
+    const { getBrowserControlState } = await import("../browser-control-state.js");
+    const state = getBrowserControlState();
+    if (!state) {
+      return;
+    }
+    const targetProfiles = new Set(
+      [tab.profile, ...(tab.profileAliases ?? [])].map((name) => name.toLowerCase()),
+    );
+    for (const [profileName, runtime] of state.profiles.entries()) {
+      if (targetProfiles.has(profileName.toLowerCase())) {
+        for (const retiredTargetId of retiredTargetIds) {
+          retireStickyTargetId(runtime, retiredTargetId);
+        }
+      }
+    }
+  } catch {}
 }

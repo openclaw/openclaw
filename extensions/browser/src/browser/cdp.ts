@@ -159,6 +159,7 @@ export async function createTargetViaCdp(opts: {
   waitForNavigationResult?: boolean;
   allowOperatorPages?: true;
   onTargetCreated?: (targetId: string) => void;
+  onTargetFailed?: (targetId: string) => Promise<void> | void;
 }): Promise<{ targetId: string; finalUrl?: string }> {
   opts.signal?.throwIfAborted();
   await assertBrowserNavigationAllowed({
@@ -195,6 +196,7 @@ export async function createTargetViaCdp(opts: {
     isWebSocketUrl(opts.cdpUrl) && wsUrl !== opts.cdpUrl ? [wsUrl, opts.cdpUrl] : [wsUrl];
   let lastError: unknown;
   for (const candidateWsUrl of candidateWsUrls) {
+    let createdTargetIdForAttempt: string | undefined;
     try {
       const candidateCdpPin =
         candidateWsUrl === opts.cdpUrl
@@ -214,6 +216,7 @@ export async function createTargetViaCdp(opts: {
           if (!targetId) {
             throw new Error("CDP Target.createTarget returned no targetId");
           }
+          createdTargetIdForAttempt = targetId;
           opts.onTargetCreated?.(targetId);
           try {
             opts.signal?.throwIfAborted();
@@ -238,6 +241,9 @@ export async function createTargetViaCdp(opts: {
       );
     } catch (err) {
       opts.signal?.throwIfAborted();
+      if (createdTargetIdForAttempt) {
+        await opts.onTargetFailed?.(createdTargetIdForAttempt);
+      }
       lastError = err;
     }
   }

@@ -37,6 +37,7 @@ import type {
   ProfileContext,
   ProfileRuntimeState,
 } from "./server-context.types.js";
+import { rememberDurableTabAliases } from "./session-tab-ephemeral-aliases.js";
 import { dispatchBrowserTabClose } from "./session-tab-store.js";
 import { readTrackedBrowserTabOwnersForProfile } from "./session-tab-tracking.js";
 import { resolveBrowserTabOrThrow, resolveTargetIdFromTabs } from "./target-id.js";
@@ -149,6 +150,12 @@ export function createProfileSelectionOps({
           if (!handle) {
             continue;
           }
+          rememberDurableTabAliases(
+            { sessionKey: record.sessionKey, targetId: handle, profile: record.profile },
+            [record.nativeTargetId],
+            record.storageKey,
+            record.profileAliases,
+          );
           if (record.sessionKey === sessionKey) {
             ownSessionTargetIds.add(handle);
           } else {

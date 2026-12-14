@@ -1,10 +1,13 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { SessionEntryCurrentPreparation } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as browserControlState from "../browser-control-state.js";
 import { getBrowserStateRuntime } from "../browser-runtime-state.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
 import type { CloseTrackedCdpTargetResult } from "./cdp.helpers.js";
 import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
+import { getStickyTargetId, setStickyTargetId } from "./server-context.sticky.js";
+import type { ProfileRuntimeState } from "./server-context.types.js";
 import { browserSessionTabStorageKey } from "./session-tab-identity.js";
 import {
   cdpMocks,
@@ -684,5 +687,56 @@ describe("durable session tab registry", () => {
 
     await expect(close(restarted, { closeTab }, ["agent:main:opaque"])).resolves.toBe(1);
     expect(closeTab).toHaveBeenCalledOnce();
+  });
+
+  it("retires the exact live opaque Chrome MCP sticky handle on periodic sweep without clearing other tabs", async () => {
+    const opaqueHandle = "chrome-mcp:live-nonce:1";
+    const otherHandle = "chrome-mcp:live-nonce:2";
+    const nativeId = "NATIVE-MCP-SWEEP-1";
+    const sessionA = "agent:main:mcp-sweep-a";
+    const sessionB = "agent:main:mcp-sweep-b";
+    const runtime: ProfileRuntimeState = {
+      profile: {
+        name: "chrome-live",
+        cdpPort: 9222,
+        cdpUrl: "http://127.0.0.1:9222",
+        cdpHost: "127.0.0.1",
+        cdpIsLoopback: true,
+        color: "#00AA00",
+        driver: "existing-session",
+        attachOnly: true,
+      },
+      running: null,
+      lastTargetId: null,
+    };
+    setStickyTargetId(runtime, opaqueHandle, sessionA);
+    setStickyTargetId(runtime, otherHandle, sessionB);
+    const stateSpy = vi.spyOn(browserControlState, "getBrowserControlState").mockReturnValue({
+      server: null,
+      port: 18791,
+      resolved: {} as never,
+      profiles: new Map([["chrome-live", runtime]]),
+    });
+    try {
+      const reg = await freshRegistry("mcp-sweep");
+      await reg.trackSessionBrowserTab({
+        sessionKey: sessionA,
+        targetId: opaqueHandle,
+        profile: "chrome-live",
+        ownership: ownership(nativeId),
+        now: 1_000,
+      });
+
+      const closed = await reg.sweepTrackedBrowserTabs({
+        now: 20_000,
+        idleMs: 5_000,
+        closeTab: vi.fn(async () => {}),
+      });
+      expect(closed).toBe(1);
+      expect(getStickyTargetId(runtime, sessionA)).toBeUndefined();
+      expect(getStickyTargetId(runtime, sessionB)).toBe(otherHandle);
+    } finally {
+      stateSpy.mockRestore();
+    }
   });
 });
