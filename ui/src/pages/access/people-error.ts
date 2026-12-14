@@ -83,6 +83,10 @@ export function peopleErrorCode(error: unknown): string | undefined {
   );
 }
 
+export function isUnconfirmedInviteError(code: string | undefined): boolean {
+  return code === undefined || code === "CLIENT_TIMEOUT" || code === "UNAVAILABLE";
+}
+
 function diagnosticText(
   error: unknown,
   code: string | undefined,
@@ -112,7 +116,7 @@ export function peopleError(
 ): PeopleError {
   const code = peopleErrorCode(error);
   const diagnostic = diagnosticText(error, code, redact);
-  if (typeof action === "object" && (code === "CLIENT_TIMEOUT" || code === "UNAVAILABLE")) {
+  if (typeof action === "object" && isUnconfirmedInviteError(code)) {
     return {
       message:
         action.retryInvite === "unconfirmed"

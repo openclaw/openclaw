@@ -13,7 +13,7 @@ import {
   type SignedStatement,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { signAsOwner, signMembershipChange } from "./owner-signing.ts";
-import { peopleErrorCode } from "./people-error.ts";
+import { isUnconfirmedInviteError, peopleErrorCode } from "./people-error.ts";
 import type { Invite, Link, RemovalSummary } from "./types.ts";
 
 type Request = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
@@ -129,7 +129,7 @@ async function submitPreparedInvite(
     if (code === "invite_publication_pending") {
       return { ...invite, publication: "pending" };
     }
-    if (code === undefined || code === "CLIENT_TIMEOUT" || code === "UNAVAILABLE") {
+    if (isUnconfirmedInviteError(code)) {
       return { ...invite, publication: "unconfirmed" };
     }
     throw error;

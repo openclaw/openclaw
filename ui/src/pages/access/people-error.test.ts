@@ -26,6 +26,21 @@ describe("People error copy", () => {
     );
   });
 
+  it.each(["pending", "unconfirmed"] as const)(
+    "keeps a %s invite recoverable when the socket closes",
+    (retryInvite) => {
+      const { message } = peopleError(
+        new Error("gateway closed (1006): "),
+        { retryInvite },
+        unchanged,
+      );
+      expect(message).toContain("Stay on this page and select Retry to recover the same link.");
+      expect(message).toContain(
+        retryInvite === "pending" ? "invitation was saved" : "whether the invitation was saved",
+      );
+    },
+  );
+
   it("requires renewed review for changed requests and does not guess which target mismatch occurred", () => {
     expect(peopleError(refusal("seq_conflict"), "update", unchanged).message).toContain(
       "review the current access",
