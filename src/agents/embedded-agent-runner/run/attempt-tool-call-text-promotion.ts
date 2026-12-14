@@ -11,19 +11,17 @@ import {
 } from "../../../../packages/tool-call-repair/src/index.js";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import { createCodeRegionResolver } from "../../../shared/text/code-regions.js";
-import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { createStreamIteratorWrapper } from "../../stream-iterator-wrapper.js";
 import { isThinkingLikeBlock } from "../../thinking-block.js";
 import { couldNormalizeToolNamePrefixToAllowedTool } from "../../tool-policy.js";
-import { findDeclaredTool, resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
+import {
+  findDeclaredTool,
+  resolveToolCallName,
+  type ToolCallGuard,
+} from "./attempt-tool-call-name-resolution.js";
 
 type AssistantStream = Awaited<ReturnType<StreamFn>>;
-type ToolCallGuard = {
-  reservedToolNames?: readonly string[];
-  isCallable?: (name: string) => boolean | undefined;
-};
-
 const STANDALONE_TEXT_TOOL_CALL_PROMOTION_STOP_REASONS = new Set<unknown>(["stop", "toolUse"]);
 
 function wrapStreamPromoteStandaloneTextToolCalls(
@@ -35,11 +33,9 @@ function wrapStreamPromoteStandaloneTextToolCalls(
 ): AssistantStream {
   const resolveToolName = (name: string) => {
     const requested = name.trim();
-    const declared = findDeclaredTool(requested, context.tools);
+    const declared = findDeclaredTool(requested, context.tools, guard);
     if (declared) {
-      const callable =
-        guard?.isCallable?.(declared.name) ?? isAgentToolExecutionAvailable(declared);
-      return callable ? declared.name : null;
+      return declared.callable ? declared.name : null;
     }
     return resolveToolCallName(
       requested,

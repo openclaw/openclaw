@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 
 function resolveCaseInsensitiveAllowedToolName(
@@ -20,22 +21,34 @@ function resolveCaseInsensitiveAllowedToolName(
   return caseInsensitiveMatch;
 }
 
-export function findDeclaredTool<T extends { name: string }>(
+export type ToolCallGuard = {
+  reservedToolNames?: readonly string[];
+  isCallable?: (name: string) => boolean | undefined;
+};
+
+export function findDeclaredTool(
   name: string,
-  tools?: readonly T[],
-): T | undefined {
+  tools?: readonly { name: string }[],
+  guard?: ToolCallGuard,
+) {
   if (!name || !tools?.length) {
     return undefined;
   }
-  const exact = tools.find((tool) => tool.name === name);
-  if (exact) {
-    return exact;
+  let declared = tools.find((tool) => tool.name === name);
+  if (!declared) {
+    const match = resolveCaseInsensitiveAllowedToolName(
+      name,
+      tools.map((tool) => tool.name),
+    );
+    declared = match ? tools.find((tool) => tool.name === match) : undefined;
   }
-  const match = resolveCaseInsensitiveAllowedToolName(
-    name,
-    tools.map((tool) => tool.name),
-  );
-  return match ? tools.find((tool) => tool.name === match) : undefined;
+  if (!declared) {
+    return undefined;
+  }
+  return {
+    name: declared.name,
+    callable: guard?.isCallable?.(declared.name) ?? isAgentToolExecutionAvailable(declared),
+  };
 }
 
 function resolveExactAllowedToolName(

@@ -546,6 +546,29 @@ it.each([false, true])(
   },
 );
 
+it("counts a declared refusal toward the unavailable tool retry limit", async () => {
+  const base = "weather__probe";
+  const name = base + "-2";
+  const refused = gateAgentToolExecution(tool(name), "Unavailable");
+  const stream = wrapStreamFnTrimToolCallNames(
+    createTurnSequenceStream(Array.from({ length: 11 }, (_, i) => [makeCall(name, String(i))])),
+    new Set([base]),
+    { unknownToolThreshold: 10, reservedToolNames: [name] },
+  );
+  const model = makeProviderModelFixture({
+    provider: "openai",
+    id: "catalog-model",
+    api: "openai-responses",
+    baseUrl: "https://example.com",
+  });
+  const next = async () =>
+    (await (await stream(model, { messages: [], tools: [refused] })).result()).content;
+  for (let i = 0; i < 10; i++) {
+    expect(await next()).toMatchObject([{ type: "toolCall", name }]);
+  }
+  expect(await next()).toMatchObject([{ type: "text", text: expect.stringContaining(name) }]);
+});
+
 it("keeps case-only structured and text calls on the verified live name", async () => {
   const calls: string[] = [];
   const tools = weatherTools(calls, "weather.probe");
