@@ -423,10 +423,14 @@ describe("CI check failure collection", () => {
     expect(result.status, result.stderr).toBe(1);
     for (const runtime of ["node", "bun"]) {
       expect(result.stdout.split(`ENV OPENCLAW_VITEST_RUNTIME=${runtime}\n`)).toHaveLength(3);
+      expect(result.stdout).toContain(
+        `::group::${runtime}-shutdown\nENV OPENCLAW_VITEST_RUNTIME=${runtime}\nENV OPENCLAW_VITEST_WORKER_CACHE=1\n`,
+      );
       for (const label of ["shutdown", "lint-suppressions"]) {
         expect(result.stdout).toContain(`::group::${runtime}-${label}`);
       }
     }
+    expect(result.stdout.match(/^ENV OPENCLAW_VITEST_WORKER_CACHE=1$/gm)).toHaveLength(2);
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(4);
     for (const file of [
       "src/cli/gateway-cli/run-loop.direct-stop-active-work.process.test.ts",
