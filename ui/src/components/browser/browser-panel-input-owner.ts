@@ -66,7 +66,7 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
     action: (client: BrowserRequestClient) => Promise<void>,
     refreshView?: boolean,
   ): Promise<boolean>;
-  reportError(error: unknown): void;
+  reportError(error: unknown): boolean;
   exitCaptureModes(): void;
 }
 
@@ -640,8 +640,7 @@ export class BrowserPanelInputOwner {
               this.host.setState("mode", "interact");
               return;
             }
-            this.host.reportError(error);
-            this.inspectionError = this.host.errorText;
+            this.inspectionError = this.host.reportError(error) ? this.host.errorText : null;
           });
       });
     }

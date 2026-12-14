@@ -84,6 +84,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
 
     setState<Key extends keyof BrowserPanelState>(key: Key, value: BrowserPanelState[Key]): void {
       if (key === "errorText") {
+        if (value !== null && panel.closeRecovery) {
+          return;
+        }
         panel.errorRetry = null;
         actionError = null;
       }

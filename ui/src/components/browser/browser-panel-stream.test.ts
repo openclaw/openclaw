@@ -5,6 +5,7 @@ import {
   createBrowserClient,
   createBrowserPanelTestTab,
   createInspectedNode,
+  createPointer,
   stubScreenshotMedia,
 } from "./browser-panel-controller-test-support.ts";
 import type { BrowserPanel } from "./browser-panel-owner.ts";
@@ -507,6 +508,41 @@ describe("Browser panel streaming", () => {
     await controller.retryEmptyError();
     expect(calls("/start")).toHaveLength(1);
   });
+
+  it.each(["download", "inspect", "disabled"])(
+    "keeps close recovery as a pending %s request settles",
+    async (operation) => {
+      const failure = createDeferred();
+      let retry = false;
+      const { controller } = setup(async ({ path, body }) => {
+        if (path === "/tabs/tab-b") {
+          throw new Error("Close unconfirmed");
+        }
+        if (path === "/download" || (path === "/act" && body?.kind === "evaluate")) {
+          return retry ? { result: createInspectedNode("Recovered") } : failure.promise;
+        }
+        return path === "/tabs" ? both : undefined;
+      });
+      await start(controller);
+      const hover = () => controller.handleOverlayPointerMove(createPointer(30, 40));
+      if (operation !== "download") {
+        controller.setMode("inspect");
+      }
+      const pending = operation === "download" ? controller.download.save() : hover();
+      await vi.advanceTimersByTimeAsync(120);
+      await controller.closeTab("tab-b");
+      failure.reject(new Error(operation === "disabled" ? "evaluateEnabled=false" : "Failed"));
+      await pending;
+      await flush();
+      if (operation === "inspect") {
+        retry = true;
+        hover();
+        await vi.advanceTimersByTimeAsync(120);
+        expect(controller.inspected?.name).toBe("Recovered");
+      }
+      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+    },
+  );
 
   it.each(["failed", "blocked"])(
     "keeps close recovery when an older preview fails (%s)",
