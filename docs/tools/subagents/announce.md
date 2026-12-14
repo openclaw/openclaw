@@ -388,8 +388,8 @@ from a different task in the same chat keep running. The requester gets a short
 section with the inline reply, single announcement, or batch of child results
 after `sessions_yield`. It comes from OpenClaw's process records, not the child's reply:
 
-- Commands left running, including during descendant review: the command label
-  `process list` shows, how long each ran, and whether it is `still running`
+- Command status, including commands left running during descendant review: the
+  label `process list` shows, how long each ran, and whether it is `still running`
   without a stop request, `stopping`, `stopped`, or `stop not confirmed`.
   If the command exited naturally before the notice was built, it shows the exit
   result instead of claiming a stop.
@@ -411,13 +411,17 @@ running. A thread created for a one-shot run ends its binding with that run;
 it does not extend the command's lifetime.
 
 If the launch binding check is still pending, the command can start without a
-task link. OpenClaw records the link once the original check confirms there was
-no active binding. If the Gateway restarts before that link is saved, automatic
+saved task link. While that lookup is pending, the notice can still report the
+command's observed status without claiming there is a stop request. OpenClaw
+records the task link once the original check confirms there was no active
+binding. If the Gateway restarts before that link is saved, automatic
 task cleanup can miss the command. After a restart, OpenClaw also leaves
 commands running when it cannot tell whether a conversation took ownership
 before shutdown. This can miss cleanup for a hidden follow-up that ended
-just before the restart. Normal process controls still apply. A single announce
-that delivers only frozen terminal facts leaves the command section out.
+just before the restart. A restored finished command keeps its recorded task
+link so an unread result can still be reported. Normal process controls still
+apply. A single announce that delivers only frozen terminal facts leaves the
+command section out.
 
 Command labels come from the child's own command text, so the section is marked
 as child-derived data (`Commands left behind`), the same way as the child's

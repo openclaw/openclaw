@@ -158,7 +158,7 @@ export function describeEndedTaskCommands(
     detail: (s: ProcessSession) => string,
   ) =>
     rows.length === 0
-      ? []
+      ? undefined
       : [
           heading,
           ...rows
@@ -167,9 +167,9 @@ export function describeEndedTaskCommands(
           ...(rows.length > MAX_ENDED_TASK_COMMANDS
             ? [`- ${rows.length - MAX_ENDED_TASK_COMMANDS} more not shown`]
             : []),
-        ];
-  const lines = [
-    ...section("Commands left running:", stopped, (session) => {
+        ].join("\n");
+  const sections = [
+    section("Command status:", stopped, (session) => {
       const ranUntil = session.endedAt ?? Date.now();
       return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
         session.cleanupUncertain || session.finalizationFailed
@@ -183,13 +183,13 @@ export function describeEndedTaskCommands(
               : "still running"
       }`;
     }),
-    ...section(
+    section(
       "Commands that exited; the worker never received the result:",
       unread,
       renderExecExitLabel,
     ),
-  ];
-  return lines.length > 0 ? lines.join("\n") : undefined;
+  ].filter(Boolean);
+  return sections.length > 0 ? sections.join("\n\n") : undefined;
 }
 
 export function stopBackgroundProcess(

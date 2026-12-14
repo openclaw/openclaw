@@ -253,6 +253,7 @@ function taskForReview(sessionKey: string, runId: string) {
 }
 
 const TASK_LAUNCH_BINDING_TIMEOUT_MS = 500;
+const pendingLaunchTaskRunIds = new WeakMap<Promise<string | undefined>, string>();
 
 export async function captureSubagentProcessTask(
   runId: string,
@@ -291,7 +292,9 @@ export async function captureSubagentProcessTask(
     { signal },
   );
   if (bound === "pending") {
-    return { pendingTask: binding.then((active) => (active === false ? taskRunId : undefined)) };
+    const pendingTask = binding.then((active) => (active === false ? taskRunId : undefined));
+    pendingLaunchTaskRunIds.set(pendingTask, taskRunId);
+    return { pendingTask };
   }
   return bound === false ? { taskRunId } : undefined;
 }
@@ -368,13 +371,18 @@ function taskIsLive(taskRunId: string, sessionKey: string, agentId?: string) {
   return false;
 }
 
-function belongsToTask(session: ProcessSession, taskRunId: string, scopes: ReadonlySet<string>) {
+function belongsToTask(
+  session: ProcessSession,
+  taskRunId: string,
+  scopes: ReadonlySet<string>,
+  startedByTaskRunId = session.startedByTaskRunId,
+) {
   const scope = session.sessionKey ?? session.scopeKey;
   return Boolean(
     scope &&
     scopes.has(scope) &&
-    session.startedByTaskRunId &&
-    isSameSubagentTask({ runId: session.startedByTaskRunId }, { runId: taskRunId }),
+    startedByTaskRunId &&
+    isSameSubagentTask({ runId: startedByTaskRunId }, { runId: taskRunId }),
   );
 }
 
@@ -487,7 +495,7 @@ function endedSubagentTask(entry: SubagentRunRecord) {
       legacyScopes.has(session.scopeKey)
     );
   };
-  return { taskRunId, endedAt, matches };
+  return { taskRunId, endedAt, scopes, matches };
 }
 
 function stopTaskProcesses(
@@ -591,11 +599,17 @@ export function describeReadyEndedSubagentCommands(entry: SubagentRunRecord | un
   }
   const ended = endedSubagentTask(entry);
   return ended
-    ? describeEndedTaskCommands(
-        (session) =>
-          (bound === false || session.startedByTaskRunId !== undefined) && ended.matches(session),
-        ended.endedAt,
-      )
+    ? describeEndedTaskCommands((session) => {
+        if (session.startedByTaskRunId !== undefined) {
+          return ended.matches(session);
+        }
+        const pendingTaskId = session.pendingSubagentTask
+          ? pendingLaunchTaskRunIds.get(session.pendingSubagentTask)
+          : undefined;
+        return pendingTaskId
+          ? belongsToTask(session, ended.taskRunId, ended.scopes, pendingTaskId)
+          : bound === false && ended.matches(session);
+      }, ended.endedAt)
     : undefined;
 }
 

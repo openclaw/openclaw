@@ -307,13 +307,14 @@ export async function initializeDurableProcesses(
       pendingRestartWakes.add(record);
     }
     const task = record.startedByTaskRunId;
+    const finishedOnRestore = record.result !== undefined;
     const restoreTask = task && taskCleanup?.canRestoreSubagentProcessTask(task, record);
-    if (restoreTask && !record.result) {
+    if (restoreTask && !finishedOnRestore) {
       restoredTasks.set(task, record);
     }
     const session = createProcessSession({
       ...record,
-      startedByTaskRunId: restoreTask ? task : undefined,
+      startedByTaskRunId: restoreTask && !finishedOnRestore ? task : undefined,
       totalOutputChars: 0,
       pendingStdoutChars: 0,
       pendingStderrChars: 0,
@@ -330,7 +331,7 @@ export async function initializeDurableProcesses(
     };
     await prepareNotification();
     const run = bind(session, record, current);
-    if (task && !restoreTask) {
+    if (task && !restoreTask && !finishedOnRestore) {
       void session.durable?.setTaskRunId?.(undefined).catch(warn);
     }
     addSession(session);
@@ -359,6 +360,9 @@ export async function initializeDurableProcesses(
               durationMs: exit.durationMs,
             }),
         });
+        if (finishedOnRestore) {
+          session.startedByTaskRunId = task;
+        }
       })
       .catch(warn);
   }
@@ -594,7 +598,7 @@ function bind(
       assertSource?.();
     };
     return enqueue(async () => {
-      if (terminal) {
+      if (terminal || record.result) {
         return;
       }
       if (reason === "manual-cancel") {

@@ -73,6 +73,11 @@ import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
+import {
+  describeReadyEndedSubagentCommands,
+  stopEndedSubagentProcesses,
+} from "./subagents/registry/subagent-registry-execution-cleanup.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
@@ -539,6 +544,59 @@ void it("keeps child output readable after clearing the finished root", async (t
     assert.deepEqual(await closed, [0, null]);
     assert.equal((await log.stat()).nlink, 1, "clearing the root unlinked its child's stdout");
     assert.match(await fs.readFile(record!.logPath, "utf8"), /written after clear/);
+  });
+});
+
+void it("reports a restored finished follow-up without trying to cancel it", async () => {
+  await scenario(async (state, managerFile) => {
+    const taskRunId = "restored-terminal-followup";
+    const records = createDurableProcessStore();
+    const findRecord = async (id: string) => (await records.list()).find((row) => row.id === id);
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false, undefined, undefined, "printf worker");
+    const source = getSession(id)!;
+    await source.durable!.setTaskRunId!(taskRunId);
+    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+    await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
+    await source.durable!.observe();
+    await waitForExecSession(source);
+    const written = await findRecord(id);
+    assert.equal(written?.result?.exitCode, 7);
+    assert.equal(written?.startedByTaskRunId, taskRunId);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+
+    seedSubagentRunForReadTest({
+      runId: taskRunId,
+      childAgentId: "main",
+      childSessionKey: sessionKey,
+      childSessionIdentity: { sessionId },
+      spawnMode: "session",
+      endedAt: Date.now(),
+      outcome: { status: "ok" },
+    });
+    try {
+      await initializeDurableProcesses();
+      const adopted = getSession(id) ?? getFinishedSession(id);
+      assert.ok(adopted && adopted !== source);
+      stopEndedSubagentProcesses({ runIds: [taskRunId] });
+      await adopted.durable!.observe();
+      await waitForExecSession(adopted);
+      await adopted.durable!.drain();
+
+      const restored = await findRecord(id);
+      assert.deepEqual(restored?.result, written?.result);
+      assert.equal(restored?.cancellationRequested, undefined);
+      assert.equal(adopted.cancellationRequested, undefined);
+      assert.equal(adopted.terminalStatus, "failed");
+      assert.equal(adopted.exitCode, 7);
+      assert.match(adopted.aggregated, /worker ready/);
+      const notice = describeReadyEndedSubagentCommands(subagentRuns.get(taskRunId));
+      assert.match(notice ?? "", /- printf worker \(code 7\)/);
+      assert.equal(restored?.startedByTaskRunId, taskRunId);
+    } finally {
+      subagentRuns.clear();
+    }
   });
 });
 

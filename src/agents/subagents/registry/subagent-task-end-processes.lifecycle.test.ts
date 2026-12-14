@@ -288,7 +288,7 @@ it.skipIf(process.platform === "win32")(
       const followup = subagentRuns.get("followup");
       expect(followup?.completion?.required).toBe(true);
       const warning = describeReadyEndedSubagentCommands(followup);
-      expect(warning).toContain("Commands left running:");
+      expect(warning).toContain("Command status:");
       expect(warning).toContain("TASK=followup");
       expect(warning).not.toContain("TASK=other");
     } finally {
@@ -302,10 +302,20 @@ it.skipIf(process.platform === "win32")(
   60_000,
 );
 
-it.skipIf(process.platform === "win32").each(["unbound", "active", "unavailable"] as const)(
+it
+  .skipIf(process.platform === "win32")
+  .each([
+    "unbound",
+    "active",
+    "unavailable",
+    "launch-unbound",
+    "launch-active",
+    "launch-unavailable",
+  ] as const)(
   "returns an inline command notice before the follow-up binding settles (%s)",
   async (binding) => {
-    const silent = binding === "active";
+    const lateLaunch = binding.startsWith("launch-");
+    const silent = binding.endsWith("active");
     const runId = "inline-followup";
     const childSessionKey = "agent:main:subagent:inline-notice";
     const storePath = await writeChildSession(fixture.stateDir, childSessionKey, runId, "revision");
@@ -332,8 +342,12 @@ it.skipIf(process.platform === "win32").each(["unbound", "active", "unavailable"
       completionTarget: "parent",
       expectsCompletionMessage: true,
     });
-    const pids = await startChildProcesses(childSessionKey, runId);
+    const initiallyLinkedPids = lateLaunch
+      ? undefined
+      : await startChildProcesses(childSessionKey, runId);
     const terminalWait = createDeferredCore();
+    const lookupStarted = createDeferredCore();
+    let launched = false;
     const bindingStarted = createDeferredCore();
     const bindings = await import("../../../infra/outbound/session-binding-service.js");
     const completionBinding =
@@ -343,9 +357,20 @@ it.skipIf(process.platform === "win32").each(["unbound", "active", "unavailable"
       if (key !== childSessionKey) {
         return listBindings(key);
       }
+      if (lateLaunch && !launched) {
+        lookupStarted.resolve();
+        return completionBinding.promise;
+      }
       bindingStarted.resolve();
-      return completionBinding.promise;
+      return lateLaunch ? Promise.resolve([]) : completionBinding.promise;
     });
+    const launchStartedAt = Date.now();
+    const pids = initiallyLinkedPids ?? (await startChildProcesses(childSessionKey, runId));
+    launched = true;
+    if (lateLaunch) {
+      await lookupStarted.promise;
+      expect(Date.now() - launchStartedAt).toBeGreaterThanOrEqual(500);
+    }
     const answer = "The background command has started.";
     const terminalReply = silent
       ? { disposition: "silent" as const }
@@ -399,10 +424,16 @@ it.skipIf(process.platform === "win32").each(["unbound", "active", "unavailable"
         silent ? { status: "no_reply" } : { status: "ok", reply: answer },
       );
       expect(subagentRuns.get(runId)?.completion?.required).toBe(false);
-      const tracked = liveInScope(childSessionKey).filter(
-        (process) => process.startedByTaskRunId === runId,
+      const tracked = liveInScope(childSessionKey).filter((process) =>
+        lateLaunch
+          ? process.startedByRunId === runId && !process.adopted
+          : process.startedByTaskRunId === runId,
       );
       expect(tracked).not.toHaveLength(0);
+      if (lateLaunch) {
+        expect(tracked.every((process) => !!process.pendingSubagentTask)).toBe(true);
+        expect(tracked.every((process) => process.startedByTaskRunId === undefined)).toBe(true);
+      }
       expect(tracked.every((process) => !process.cancellationRequested)).toBe(true);
       expect(pids.every(isPidAlive)).toBe(true);
       const notice = JSON.stringify(details);
@@ -410,11 +441,11 @@ it.skipIf(process.platform === "win32").each(["unbound", "active", "unavailable"
       expect.soft(notice).toContain("still running");
       expect.soft(notice).not.toContain(", stopping)");
       expect.soft(notice).not.toContain(", stopped)");
-      if (binding === "unavailable") {
+      if (binding.endsWith("unavailable")) {
         completionBinding.reject(new Error("Binding lookup unavailable"));
       } else {
         completionBinding.resolve(
-          binding === "active"
+          binding.endsWith("active")
             ? [
                 {
                   bindingId: "persistent-thread",
@@ -433,7 +464,7 @@ it.skipIf(process.platform === "win32").each(["unbound", "active", "unavailable"
         );
       }
       await fixture.settle();
-      if (binding !== "unbound") {
+      if (!binding.endsWith("unbound")) {
         expect(pids.every(isPidAlive)).toBe(true);
         if (binding === "active") {
           expect(describeReadyEndedSubagentCommands(subagentRuns.get(runId))).toBeUndefined();
@@ -542,6 +573,9 @@ it("reports a normally exited review command as a result, not a stopped command"
   });
   const report = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
   const [stopped, results] = report?.split("Commands that exited") ?? [];
+  expect(report).not.toContain("Commands left running:");
+  expect(stopped).toContain("Command status:");
+  expect(stopped?.endsWith("\n\n")).toBe(true);
   expect(report).not.toContain("exited before the task ended");
   expect(report).not.toContain("read-review-command");
   expect(stopped).toContain("same-millisecond (ran 50s, exited, code 0)");
