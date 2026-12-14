@@ -31,6 +31,7 @@ enum ChatMarkdownPreprocessor {
         let range: Range<String.Index>
         let label: String
         let source: String
+        let blockEnd: String.Index
     }
 
     /// Maps swift-markdown's 1-based UTF-8 source locations back into the
@@ -117,10 +118,16 @@ enum ChatMarkdownPreprocessor {
             else {
                 return
             }
+            var block: any Markup = image
+            while let parent = block.parent, parent.parent != nil {
+                block = parent
+            }
+            let blockEnd = block.range.flatMap { self.sourceMap.range(for: $0)?.upperBound }
             self.images.append(MarkdownImageOccurrence(
                 range: range,
                 label: image.plainText,
-                source: image.source ?? ""))
+                source: image.source ?? "",
+                blockEnd: max(blockEnd ?? range.upperBound, range.upperBound)))
         }
     }
 
@@ -128,14 +135,26 @@ enum ChatMarkdownPreprocessor {
         let id = UUID()
         let label: String
         let image: OpenClawPlatformImage?
+        var original: Data?
+        var mimeType: String?
+    }
+
+    enum Part {
+        case text(String)
+        case image(InlineImage)
     }
 
     struct Result {
         let cleaned: String
         let images: [InlineImage]
+        var parts: [Part] = []
     }
 
-    static func preprocess(markdown raw: String, extractImages: Bool = true) -> Result {
+    static func preprocess(
+        markdown raw: String,
+        extractImages: Bool = true,
+        preserveImagePositions: Bool = false) -> Result
+    {
         let withoutEnvelope = self.stripEnvelope(raw)
         let withoutMessageIdHints = self.stripMessageIdHints(withoutEnvelope)
         let withoutContextBlocks = self.stripInboundContextBlocks(withoutMessageIdHints)
@@ -153,6 +172,56 @@ enum ChatMarkdownPreprocessor {
         collector.visit(Document(parsing: markdown))
         guard !collector.images.isEmpty else {
             return Result(cleaned: self.normalize(markdown), images: [])
+        }
+
+        if preserveImagePositions {
+            var parts: [Part] = []
+            var text = ""
+            var pending: [InlineImage] = []
+            var start = markdown.startIndex
+            var blockEnd: String.Index?
+            func closeBlock() {
+                guard let end = blockEnd else { return }
+                text.append(contentsOf: markdown[start..<end])
+                start = end
+                blockEnd = nil
+                guard !pending.isEmpty else { return }
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    parts.append(.text(self.normalize(text)))
+                }
+                text = ""
+                parts += pending.map(Part.image)
+                pending = []
+            }
+            for occurrence in collector.images {
+                if let end = blockEnd, occurrence.range.lowerBound >= end { closeBlock() }
+                text.append(contentsOf: markdown[start..<occurrence.range.lowerBound])
+                start = occurrence.range.upperBound
+                blockEnd = max(blockEnd ?? occurrence.blockEnd, occurrence.blockEnd)
+                if let payload = self.inlineImagePayload(occurrence.source) {
+                    let mime = occurrence.source.dropFirst(5).prefix { $0 != ";" }
+                    pending.append(self.inlineImage(
+                        label: occurrence.label,
+                        payload: payload,
+                        mime: String(mime)))
+                } else {
+                    let label = self.fallbackImageLabel(occurrence.label)
+                    if let url = URL(string: occurrence.source), ["http", "https"].contains(url.scheme?.lowercased()),
+                       url.host != nil
+                    {
+                        text += "[\(label)](<\(url.absoluteString)>)"
+                    } else {
+                        text += label
+                    }
+                }
+            }
+            closeBlock()
+            text.append(contentsOf: markdown[start...])
+            if parts.isEmpty { return Result(cleaned: self.normalize(text), images: []) }
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                parts.append(.text(self.normalize(text)))
+            }
+            return Result(cleaned: "", images: [], parts: parts)
         }
 
         var images: [InlineImage] = []
@@ -186,9 +255,10 @@ enum ChatMarkdownPreprocessor {
         return trimmed[trimmed.index(after: comma)...]
     }
 
-    private static func inlineImage(label: String, payload: Substring) -> InlineImage {
-        let image = Data(base64Encoded: String(payload)).flatMap(OpenClawPlatformImage.init(data:))
-        return InlineImage(label: label, image: image)
+    private static func inlineImage(label: String, payload: Substring, mime: String? = nil) -> InlineImage {
+        let data = Data(base64Encoded: String(payload))
+        let image = data.flatMap(OpenClawPlatformImage.init(data:))
+        return InlineImage(label: label, image: image, original: mime == nil ? nil : data, mimeType: mime)
     }
 
     private static func fallbackImageLabel(_ label: String) -> String {
