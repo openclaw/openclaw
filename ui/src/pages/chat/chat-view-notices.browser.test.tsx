@@ -16,15 +16,15 @@ const box = (root: Element, selector: string) =>
   root.querySelector(selector)!.getBoundingClientRect();
 
 it("renders a self-contained worktree warning as a dismissible inline alert", async () => {
-  const [error, setError] = createSignal<string | null>(
-    "Session worktree could not be restored. Free disk space if needed, check the source repository, then retry.",
-  );
+  const message =
+    "Session worktree could not be restored. Free disk space if needed, check the source repository, then retry.";
+  const [error, setError] = createSignal<string | null>(message);
   const dismiss = vi.fn(() => setError(null));
   const view = mountSolid(() => <ChatTopbarNotices error={error()} onDismissError={dismiss} />);
   await waitForSolid(() =>
     expect(view.container.querySelector(".chat-error.callout")).not.toBeNull(),
   );
-  expect(view.container.querySelector(".callout__title")?.textContent).toBe(error());
+  expect(view.container.querySelector(".callout__title")?.textContent).toBe(message);
   expect(view.container.querySelector("details")).toBeNull();
   view.container.querySelector<HTMLButtonElement>(".callout__dismiss")!.click();
   await waitForSolid(() => expect(view.container.querySelector(".chat-error")).toBeNull());
