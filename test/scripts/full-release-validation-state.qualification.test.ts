@@ -20,6 +20,46 @@ import { runCollector } from "./full-release-validation-state.test-support.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("candidate-owned frozen qualification coverage", () => {
+  const basePolicy = JSON.parse(
+    readFileSync("scripts/lib/release-qualification-coverage.json", "utf8"),
+  );
+  const job = "Synthetic profile-specific job";
+  const additional = { ...basePolicy, stableFullRequiredJobs: { releaseChecksIndependent: [job] } };
+  const inputsFor = (profile: string, validationPurpose = "publish") => ({
+    release_profile: profile,
+    rerun_group: "all",
+    mode: "both",
+    trusted_workflow_json: JSON.stringify({ validationPurpose }),
+  });
+  const releaseJobs = (policy: unknown, profile: string, purpose?: string) =>
+    resolveQualificationCoverage(policy, inputsFor(profile, purpose)).children.find(
+      (child) => child.key === "releaseChecksIndependent",
+    )?.requiredJobs;
+
+  it.each(["stable", "full"])("adds only Q-declared publication jobs for %s", (profile) => {
+    expect(releaseJobs(basePolicy, profile)).toEqual(["Verify release checks"]);
+    expect(releaseJobs(additional, profile)).toEqual(["Verify release checks", job]);
+    expect(releaseJobs(additional, profile, "main-qualification")).toEqual(
+      releaseJobs(basePolicy, profile),
+    );
+    expect(releaseJobs(additional, profile, "postpublish-confidence")).toEqual(
+      releaseJobs(basePolicy, profile),
+    );
+  });
+
+  it("leaves beta and the frozen policy bytes unchanged", () => {
+    expect(releaseJobs(additional, "beta")).toEqual(releaseJobs(basePolicy, "beta"));
+    expect(basePolicy).not.toHaveProperty("stableFullRequiredJobs");
+  });
+
+  it.each([
+    { bogus: [job] },
+    { releaseChecksIndependent: [job, job] },
+    { releaseChecksIndependent: ["Verify release checks"] },
+  ])("rejects malformed or duplicate requirements: %j", (stableFullRequiredJobs) => {
+    expect(() => releaseJobs({ ...basePolicy, stableFullRequiredJobs }, "stable")).toThrow();
+  });
+
   const inputs = {
     release_profile: "stable",
     rerun_group: "all",
