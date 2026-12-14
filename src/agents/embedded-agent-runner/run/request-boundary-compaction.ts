@@ -401,37 +401,38 @@ export function createRequestBoundaryCompaction(params: {
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
     const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
+    const reservation =
+      model.compactionOutputTokens !== undefined
+        ? requestedMaxTokens || model.compactionOutputTokens
+        : params.streamStrategy === `boundary-aware:${model.api}`
+          ? await resolveRequestOutputTokens(model, {
+              maxTokens: requestedMaxTokens,
+              reasoning: options?.reasoning,
+              thinkingBudgets: options?.thinkingBudgets,
+            })
+          : undefined;
     if (
       !afterToolResult &&
       !requestAnchor &&
+      typeof reservation === "number" &&
+      reservation > 0 &&
+      outgoing.estimatedPromptTokens + reservation <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
       }) >= softTriggerTokens
     ) {
-      const reservation =
-        model.compactionOutputTokens !== undefined
-          ? requestedMaxTokens || model.compactionOutputTokens
-          : params.streamStrategy === `boundary-aware:${model.api}`
-            ? await resolveRequestOutputTokens(model, {
-                maxTokens: requestedMaxTokens,
-                reasoning: options?.reasoning,
-                thinkingBudgets: options?.thinkingBudgets,
-              })
-            : undefined;
-      if (
-        typeof reservation === "number" &&
-        reservation > 0 &&
-        outgoing.estimatedPromptTokens + reservation <= contextTokens
-      ) {
-        return undefined;
-      }
+      return undefined;
     }
-    const maxOutputTokens = resolveCompletionTokenReservation(
-      model,
-      options?.thinkingBudgets ? model.maxTokens : (requestedMaxTokens ?? model.maxTokens),
-      options?.reasoning,
-    );
+    const maxOutputTokens =
+      reservation === null
+        ? (model.contextWindow ?? params.contextTokenBudget)
+        : (reservation ??
+          resolveCompletionTokenReservation(
+            model,
+            options?.thinkingBudgets ? model.maxTokens : (requestedMaxTokens ?? model.maxTokens),
+            options?.reasoning,
+          ));
     if (
       !failed &&
       afterToolResult &&

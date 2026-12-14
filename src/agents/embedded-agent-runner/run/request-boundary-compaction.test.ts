@@ -792,13 +792,15 @@ describe("warm text compaction at the request boundary", () => {
   );
 
   it.each([
-    { carrier: false, limit: 512, defer: true },
-    { carrier: true, limit: 512, defer: true },
-    { carrier: false, limit: 1_800, defer: true, registered: true },
-    { carrier: false, limit: 3_000, defer: false, registered: true },
+    { carrier: false, defer: true },
+    { carrier: true, defer: true },
+    { carrier: false, defer: true, googleLimit: 1_800 },
+    { carrier: false, defer: false, googleLimit: 3_000 },
+    { carrier: false, defer: false, nativeLimit: 3_000 },
+    { carrier: false, defer: false, nativeLimit: null },
   ])(
-    "defers once across rebuilt attempt boundaries only with room for the reply ($limit, carrier $carrier)",
-    async ({ carrier, limit, defer, registered }) => {
+    "defers once across rebuilt attempt boundaries only with room for the reply %#",
+    async ({ carrier, defer, googleLimit, nativeLimit }) => {
       const f = await fixture({ history: SessionManager.inMemory() });
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
@@ -817,6 +819,26 @@ describe("warm text compaction at the request boundary", () => {
         content: "context",
         timestamp: 2,
       };
+      const registered = googleLimit !== undefined || nativeLimit !== undefined;
+      const selected =
+        googleLimit !== undefined
+          ? {
+              ...model,
+              api: "google-generative-ai",
+              provider: "google",
+              id: "gemini-2.5-pro",
+              reasoning: true,
+              maxTokens: googleLimit,
+            }
+          : nativeLimit !== undefined
+            ? {
+                ...model,
+                api: "ollama",
+                provider: "ollama",
+                maxTokens: 1_200,
+                compactionOutputTokens: nativeLimit,
+              }
+            : model;
       const send = () => {
         const messages = carrier ? [result, context] : [result];
         return createRequestBoundaryCompaction({
@@ -832,20 +854,11 @@ describe("warm text compaction at the request boundary", () => {
           onCompacted: () => {},
         })(
           f.session.agent.streamFn,
-          registered
-            ? {
-                ...model,
-                api: "google-generative-ai",
-                provider: "google",
-                id: "gemini-2.5-pro",
-                reasoning: true,
-                maxTokens: limit,
-              }
-            : model,
+          selected,
           { messages },
-          registered
+          googleLimit !== undefined
             ? { maxTokens: 1_200, reasoning: "low", thinkingBudgets: { low: 1_024 } }
-            : { maxTokens: limit },
+            : { maxTokens: registered ? undefined : 512 },
           {
             requestIndex: 1,
             messageCount: messages.length,
