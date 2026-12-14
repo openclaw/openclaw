@@ -65,7 +65,6 @@ export function createSubagentSweeperHarness(
               if (command.type !== "subagents.persistChanges") {
                 return execute(owner, (scope) => scope.execute(command, executeOptions), options);
               }
-              // Scheduling tests exercise publication through the real owner; native CAS has worker coverage.
               await acknowledgeMockSubagentRegistryWrite(
                 options?.createAdmission,
                 command.input.writeId,

@@ -1,7 +1,6 @@
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { sleepWithAbort } from "@openclaw/retry";
 import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
-// Durable outbound notice ownership for restart-sentinel recovery.
 import { getChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -71,7 +70,6 @@ type GatewayLifecycleNotice = RestartSentinelNoticeRoute & {
   sessionKey?: string;
 };
 
-/** Resolve once before an update can replace lazily loaded channel modules. */
 export async function resolveGatewayLifecycleNoticeRoute(params: {
   cfg: OpenClawConfig;
   deliveryContext?: DeliveryContext;
@@ -110,7 +108,6 @@ export async function resolveGatewayLifecycleNoticeRoute(params: {
   };
 }
 
-/** Return bounded delivery status while managed scopes retain the complete attempt. */
 export async function sendGatewayLifecycleNotice(
   params: GatewayLifecycleNotice & {
     deps: CliDeps;
@@ -122,7 +119,6 @@ export async function sendGatewayLifecycleNotice(
   try {
     const context = capturedContext ?? captureDeliveryQueueStateContext();
     await withTimeout(
-      // The response deadline does not end transport or commit-hook ownership.
       trackAsyncWork(async () => {
         const queued = await enqueueGatewayLifecycleNotice(
           params,
@@ -155,8 +151,6 @@ export async function sendGatewayLifecycleNotice(
 
 type RestartSentinelNoticeEnqueueResult = { id: string; created: boolean };
 
-// Duplicate gateway startup paths share the same producer outcome. A caller
-// must not report durable custody while the first producer has no queue row.
 const activeRestartNoticeEnqueues = new Map<string, Promise<RestartSentinelNoticeEnqueueResult>>();
 
 export async function enqueueRestartSentinelNotice(
@@ -286,8 +280,6 @@ async function drainFailedRestartSentinelNotice(
     const attemptCount = beforeDrain
       ? Math.max(beforeDrain.attemptCount ?? 0, beforeDrain.retryCount)
       : 0;
-    // Atomic queue reservation blocks attempt 46. Exhausted rows get an
-    // immediate terminal drain; live retry attempts retain one-second spacing.
     if (attemptCount < RESTART_NOTICE_MAX_ATTEMPTS) {
       await sleepWithAbort(RESTART_NOTICE_RECOVERY_DELAY_MS, undefined, { ref: false });
     }
@@ -300,8 +292,6 @@ async function drainFailedRestartSentinelNotice(
         deliver: deliverOutboundPayloadsInternal,
         selectEntry: (entry) => ({
           match: entry.id === params.queueId,
-          // The caller already waits between attempts. Recovery still reconciles
-          // send-attempt evidence before it permits recipient-visible replay.
           bypassBackoff: true,
         }),
       },
@@ -361,7 +351,6 @@ export async function deliverRestartSentinelNotice(
   if (claim.status === "claimed-by-other-owner" || !claim.value) {
     await drainFailedRestartSentinelNotice(params, context);
   }
-  // Only the observed platform send proves delivery; recovery owns its own receipts.
   return delivered;
 }
 
@@ -457,8 +446,6 @@ async function deliverGatewayLifecycleNoticeAttempt(
       if (send.status === "sent" && results.length === 0) {
         throw new Error("outbound delivery returned no results");
       }
-      // Capture the platform fact before queue settlement or hooks can stall.
-      // A bounded caller must still report a sent acknowledgement on timeout.
       if (results.length > 0) {
         onDelivered?.();
       }
@@ -475,9 +462,6 @@ async function deliverGatewayLifecycleNoticeAttempt(
         return false;
       }
     } catch (err) {
-      // The send path records platform-attempt evidence on this queue row.
-      // Durable recovery owns retries so ambiguous outcomes are reconciled
-      // before another recipient-visible send can begin.
       const error = formatErrorMessage(err);
       const permanentRejection = findPlatformMessageRejectedError(err);
       if (permanentRejection) {

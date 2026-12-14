@@ -131,7 +131,7 @@ it.each([false, true])(
     edge.mutate.mockImplementation(async () => {
       await committed.promise;
       order.push("commit");
-      return { replayed: false, sessionEntry: edge.target.entry, result: result() };
+      return { sessionEntry: edge.target.entry, result: result() };
     });
     edge.record.mockImplementation(() => {
       order.push("event-start");
@@ -157,10 +157,10 @@ it.each([false, true])(
   },
 );
 
-it("replies to a durable replay without issuing another event or projection change", async () => {
-  edge.mutate.mockResolvedValue({ replayed: true, result: result() });
+it("replies to an unchanged Goal without issuing another event or projection change", async () => {
+  edge.mutate.mockResolvedValue({ result: result() });
   const { pending, respond } = invoke();
   await pending;
-  expect(respond).toHaveBeenCalledWith(true, { ...result(), replayed: true }, undefined);
+  expect(respond).toHaveBeenCalledWith(true, result(), undefined);
   expect([edge.record, edge.emit].map((mock) => mock.mock.calls)).toEqual([[], []]);
 });

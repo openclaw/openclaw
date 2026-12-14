@@ -13,7 +13,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "./capability-consent.js";
-import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { enablePluginWithCapabilityConsent } from "./enable.js";
 import { commitConfigWithPendingPluginInstalls } from "./install-record-commit.js";
 import { writePersistedInstalledPluginIndexInstallRecordsWithLease } from "./installed-plugin-index-records.js";
@@ -226,14 +226,12 @@ describe("plugin install record commit rollback", () => {
         const firstDone = first.done;
         let secondDone: Promise<void> | undefined;
         try {
-          // Bootstrap readiness is outside lock assertions; slow TS imports are not blocked writers.
           await withinTest(first.ready, signal);
           await waitEntered(first);
           const second = runChild(childScript, state.stateDir, "second");
           secondDone = second.done;
           await withinTest(second.ready, signal);
 
-          // The second writer cannot enter until the first rolls back.
           await expectFileToStayAbsent(second.enteredPath);
 
           await release("first");
@@ -251,7 +249,6 @@ describe("plugin install record commit rollback", () => {
       expect(persisted?.installRecords).toEqual({ original: pathRecord("original") });
       expect(persisted?.policyHash).toBe(resolveInstalledPluginIndexPolicyHash({}));
     });
-    // Cleanup must finish before the next test, including after a timeout.
     onTestFinished(() => run.catch(() => {}));
     await run;
   });
@@ -272,12 +269,11 @@ it.each([false, true])(
 
       const { meta: _meta, ...authoredConfig } = persisted;
       expect(authoredConfig).toEqual({ gateway: { mode: "local" } });
-      // The committed source resolves the implicit roster without writing it into authored JSON.
       const resolvedSource = { ...persisted, agents: { entries: { main: {} } } };
       expect([result.path, result.movedInstallRecords]).toEqual([state.configPath, pending]);
       expect(result.nextConfig).toEqual(resolvedSource);
       expect(result.persistedSourceConfig).toEqual(resolvedSource);
-      expect(result.nextConfig.meta?.lastTouchedVersion).toEqual(expect.any(String));
+      expect(result.nextConfig.meta?.lastTouchedVersion).toBeUndefined();
       expect(result.nextConfig.plugins?.installs).toBeUndefined();
     });
   },

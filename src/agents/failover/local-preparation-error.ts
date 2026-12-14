@@ -13,11 +13,9 @@ export class ContextPreparationTimeoutError extends WorkerTaskError {
   }
 }
 
-/** Local worker deadlines and capacity refusals are infrastructure failures, not provider signals. */
 export function findLocalWorkerTaskFailure(err: unknown): WorkerTaskError | undefined {
   let localFailure: WorkerTaskError | undefined;
   for (const candidate of collectNestedErrorCandidates(err)) {
-    // Failover wrappers may synthesize HTTP-like statuses; original HTTP facts still win.
     if (isFailoverError(candidate)) {
       continue;
     }

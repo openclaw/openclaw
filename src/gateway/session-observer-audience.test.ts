@@ -14,6 +14,44 @@ afterEach(() => {
 });
 
 describe("session observer audience", () => {
+  it.each([
+    ["I am checking the build.", 0],
+    ["OK", 2_000],
+  ] as const)("saves the completed preamble for session rows: %s", async (headline, wait) => {
+    vi.useFakeTimers();
+    const { observer, persistDigest, broadcastToConnIds } = createHarness({
+      subscribe: false,
+      broadSubscribe: true,
+    });
+    const send = (phase: string, progressText: string, itemId = "note") =>
+      observer.handleEventAsync(
+        event({ stream: "item", data: { kind: "preamble", itemId, phase, progressText } }),
+      );
+    try {
+      await startAndAddToolNotes(observer, { count: 0 });
+      await send("update", headline.slice(0, 1));
+      await flushObserver();
+      expect(broadcastToConnIds.mock.calls[0]?.[1].headline).toBe(headline.slice(0, 1));
+      await send("update", headline);
+      await vi.advanceTimersByTimeAsync(wait);
+      expect(persistDigest).not.toHaveBeenCalled();
+      await send("end", headline);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(broadcastToConnIds).toHaveBeenCalledTimes(2);
+      expect(persistDigest).toHaveBeenCalledTimes(1);
+      expect(persistDigest.mock.calls[0]?.[0].digest.headline).toBe(headline);
+      await send("update", "The", "next");
+      await send("end", "The build passed.", "next");
+      await flushObserver();
+      expect(persistDigest.mock.calls.map(([input]) => input.digest.headline)).toEqual([
+        headline,
+        "The build passed.",
+      ]);
+    } finally {
+      await observer.disposeAsync();
+    }
+  });
+
   it("reserves utility-model digests for directly watched sessions", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);

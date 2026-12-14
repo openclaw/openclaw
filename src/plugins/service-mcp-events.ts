@@ -37,7 +37,6 @@ const MAX_SUBSCRIPTION_TTL_MS = 60 * 60_000;
 const CLEANUP_GRACE_MS = 5 * 60_000;
 const MAX_PREPARED_SOURCES = 4096;
 
-/** Prepared native caller facts. Neither plugin request parameters nor callbacks can supply these. */
 export type McpEventPrincipal = {
   agentId: string;
   sessionKey?: string;
@@ -45,7 +44,6 @@ export type McpEventPrincipal = {
   account?: { id: string; channel?: string };
 };
 
-/** The shared config/auth owner, also used by the pre-creation Gateway catalog. */
 export async function prepareMcpEventConnection(params: {
   cfg: OpenClawConfig;
   principal: McpEventPrincipal;
@@ -144,8 +142,6 @@ export async function prepareMcpEventConnection(params: {
           senderId: principal.requester.requesterSenderId,
         })
       : undefined;
-    // Events are not tool calls. Whole-server denials still prohibit connecting;
-    // individual tool grants remain the Automation execution owner's responsibility.
     const toolDenylist = collectExplicitDenylist([
       policies.globalPolicy,
       policies.agentPolicy,
@@ -182,7 +178,6 @@ export async function prepareMcpEventConnection(params: {
     assertCurrent();
     return {
       ...credentialConnection,
-      // Prepared before requester resolution: never fingerprint resolved credentials.
       configurationIdentity,
       assertCurrent,
       release,
@@ -397,7 +392,6 @@ export function createPluginServiceMcpEvents(params: {
               if (error instanceof McpConnectionAuthorityError) {
                 throw error;
               }
-              // Only policy/session replacement may reacquire the same grant. Cleanup stays here.
               const next = await prepare();
               try {
                 assertOpen();
@@ -434,7 +428,6 @@ export function createPluginServiceMcpEvents(params: {
           const cleanupOnly = method === "events/unsubscribe";
           const previous = pending;
           if (cleanupOnly) {
-            // No new subscribe can race cleanup; callback revalidation never waits on this work.
             retired = true;
           } else {
             assertCurrent();
@@ -515,7 +508,6 @@ export function createPluginServiceMcpEvents(params: {
               }
               registerSecretValueForRedaction(delivery.secret);
               registerSecretValueForRedaction(delivery.secret.slice("whsec_".length));
-              // Capture before transport: failure cannot establish whether upstream subscribed.
               expiresAt = Date.now() + ttlMs + CLEANUP_GRACE_MS;
               cleanup = {
                 identity,
@@ -531,7 +523,6 @@ export function createPluginServiceMcpEvents(params: {
                 ...(requestParams.cursor !== undefined ? { cursor: requestParams.cursor } : {}),
               };
             }
-            // Resolver headers/URLs are snapshots; acquire fresh material under the same grant.
             const connection = await prepareMcpEventCredentialConnection(
               route.selector,
               assertRequest,

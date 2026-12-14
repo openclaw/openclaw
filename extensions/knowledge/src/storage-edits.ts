@@ -17,7 +17,7 @@ import { prepareEvidenceRevision } from "./evidence-reconciliation.js";
 import { parseYaml } from "./files.js";
 import { hashMatches } from "./hash-fence.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
-import { linkTargets, mergeRedirects } from "./merge.js";
+import { changeAliases, linkTargets, mergeRedirects } from "./merge.js";
 import { approvedRecall, Envelope, type LoadedRecord, type Recall } from "./model.js";
 import {
   AnnotateInput,
@@ -44,9 +44,7 @@ import { encodeRecordEvidence, readSourceDescriptor } from "./source-records.js"
 import { StoragePublication } from "./storage-publication.js";
 import { canonical, scopeKey, type Prepared } from "./storage-types.js";
 import { digest } from "./vault.js";
-/** Fenced edits of existing records: body edits, evidence reconciliation, annotations and recall approval. */
 export class StorageEdits extends StoragePublication {
-  /** Publish one bounded page-body change through the normal fenced journal. */
   async editBody(input: EditBodyInput, access: VaultAccess): Promise<Receipt> {
     if (!Check(EditBodyInput, input) || !input.reason.trim() || !withinBudget(input)) {
       throw new Error("Invalid or oversized body edit input.");
@@ -67,7 +65,6 @@ export class StorageEdits extends StoragePublication {
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
-    // Assemble inside the authorized store; full body never crosses the tool input.
     const prepared = await this.real.run(access, async (vault) => {
       const data = await vault.scan(),
         matches = data.records.filter((r) => r.id === input.id);
@@ -83,7 +80,6 @@ export class StorageEdits extends StoragePublication {
         throw new Error("Body edit conflict: target unavailable or changed.");
       }
       const body = editBody(previous.body, input);
-      // prepare rechecks the revision and ontology, validates references and final bytes.
       return this.prepare(
         vault,
         {
@@ -108,13 +104,6 @@ export class StorageEdits extends StoragePublication {
     });
     return this.accept(input.requestId, intent, prepared, access, "agent");
   }
-  /**
-   * Move one body section to a new or connected page in one publication: the
-   * destination gains the section verbatim (links carried, cited evidence copied),
-   * the source keeps its heading with a one-line summary and link, and claims the
-   * section cites move their primary subject to the destination. Everything is
-   * validated together before acceptance; any failure leaves every file unchanged.
-   */
   async extractSection(input: ExtractSectionInput, access: VaultAccess): Promise<Receipt> {
     if (!Check(ExtractSectionInput, input) || !input.reason.trim()) {
       throw new Error("Invalid section extraction input.");
@@ -201,7 +190,6 @@ export class StorageEdits extends StoragePublication {
       const text = moved.text.endsWith("\n") ? moved.text : moved.text + "\n";
       const join = (body: string) =>
         body + (!body || body.endsWith("\n\n") ? "" : body.endsWith("\n") ? "\n" : "\n\n") + text;
-      // prepare() adds each citation once, next to any the destination already has.
       const carried = [...sectionEvidence(source, original), ...(input.evidence ?? [])];
       const fences = {
         requestId: input.requestId,
@@ -247,7 +235,6 @@ export class StorageEdits extends StoragePublication {
       if (destination.record.path !== destinationPath) {
         throw new Error("Edit conflict: destination path changed during validation.");
       }
-      // The heading stays so the outline survives; one summary line links the new home.
       const headingEnd = source.body.indexOf("\n", section.start),
         headingLine = source.body.slice(
           section.start,
@@ -277,7 +264,6 @@ export class StorageEdits extends StoragePublication {
           2000,
         ),
       );
-      // Claims the section cites that name the source as a subject also belong to the destination.
       const at = new Date().toISOString();
       const claims = data.records
         .filter(
@@ -310,7 +296,6 @@ export class StorageEdits extends StoragePublication {
         Object.assign(artifacts, claim.descriptors);
         Object.assign(requiredDescriptors, claim.requiredDescriptors);
       }
-      // Verify the destination as it will be read before the source text is removed.
       const preview = await vault.scan({ records, artifacts });
       const active = eligible(preview, withdrawn, false);
       for (const record of records) {
@@ -372,7 +357,6 @@ export class StorageEdits extends StoragePublication {
     });
     return this.accept(input.requestId, intent, prepared, access, "agent");
   }
-  /** Preview or publish one explicit support/representation revision without source deletion. */
   async reconcileEvidence(
     input: ReconcileEvidenceInput,
     access: VaultAccess,
@@ -434,7 +418,6 @@ export class StorageEdits extends StoragePublication {
         ],
       };
     });
-    // Preview does not write descriptors or a mutation row. Apply always revalidates fences.
     access.assertCurrent();
     if (input.dryRun) {
       return {
@@ -465,10 +448,11 @@ export class StorageEdits extends StoragePublication {
       !input.reason.trim() ||
       (!Object.keys(annotations).length &&
         !input.addEvidence?.length &&
-        input.entities === undefined)
+        input.entities === undefined &&
+        input.aliases === undefined)
     ) {
       throw new Error(
-        "Invalid annotation input. Pass entities and addEvidence as top-level fields beside annotations, not inside it.",
+        "Invalid annotation input. Pass entities, aliases and addEvidence as top-level fields beside annotations, not inside it.",
       );
     }
     access.assertCurrent();
@@ -503,7 +487,8 @@ export class StorageEdits extends StoragePublication {
         previous.lifecycle !== "active" &&
         (Object.keys(annotations).some((k) => k !== "record_class") ||
           input.addEvidence?.length ||
-          input.entities !== undefined)
+          input.entities !== undefined ||
+          input.aliases !== undefined)
       ) {
         throw new Error("Only fixture classification may annotate historical records.");
       }
@@ -513,7 +498,6 @@ export class StorageEdits extends StoragePublication {
         revision: previous.revision + 1,
         updated_at: new Date().toISOString(),
       };
-      // Linking moves a claim by ID onto its subject (gbrain relink); it is not a correction.
       if (input.entities !== undefined) {
         if (previous.kind !== "claim") {
           throw new Error("Entity annotations require a claim.");
@@ -535,6 +519,17 @@ export class StorageEdits extends StoragePublication {
           metadata.entities = input.entities;
         } else {
           delete metadata.entities;
+        }
+      }
+      const aliases = input.aliases && changeAliases(previous, input.aliases, data.records);
+      if (input.aliases && !aliases && !Object.keys(annotations).length && !input.addEvidence) {
+        throw new Error("Aliases unchanged. No publication accepted.");
+      }
+      if (aliases) {
+        if (aliases.length) {
+          metadata.aliases = aliases;
+        } else {
+          delete metadata.aliases;
         }
       }
       const extra = [...(input.addEvidence ?? []), ...annotationEvidence(metadata)];
@@ -575,6 +570,13 @@ export class StorageEdits extends StoragePublication {
       } else if (input.entities) {
         doc.delete("entities");
       }
+      if (aliases) {
+        if (metadata.aliases) {
+          doc.set("aliases", doc.createNode(metadata.aliases));
+        } else {
+          doc.delete("aliases");
+        }
+      }
       doc.set("annotation_change", {
         reason: input.reason,
         actor,
@@ -605,7 +607,6 @@ export class StorageEdits extends StoragePublication {
     });
     return this.accept(input.requestId, intent, prepared, access, actor);
   }
-  /** Publishes or clears one owner-approved recall block through the normal journal. */
   async recall(
     input: Static<typeof RecallInput>,
     access: VaultAccess,
@@ -629,7 +630,6 @@ export class StorageEdits extends StoragePublication {
     const prepared = await this.real.run(access, async (vault) => {
       const snapshot = new PublicationFiles(this.config.root).snapshot(scope),
         data = await vault.scan();
-      // Recall can repair a malformed recall block, but not an otherwise ineligible record.
       const allowed = this.store.withDatabase((db) =>
         eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
       );
@@ -660,7 +660,6 @@ export class StorageEdits extends StoragePublication {
         revision: previous.revision + 1,
         updated_at: now,
       };
-      // Approval provenance is host-derived. The closed caller schema cannot supply these fields.
       if ("set" in input) {
         metadata.recall = {
           ...input.set,
@@ -670,7 +669,6 @@ export class StorageEdits extends StoragePublication {
       } else {
         delete metadata.recall;
       }
-      // Preserve authored YAML ordering, comments, and every unrelated unknown field.
       const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(previous.raw)!;
       const doc = parseDocument(match[1]!);
       doc.set("revision", metadata.revision);

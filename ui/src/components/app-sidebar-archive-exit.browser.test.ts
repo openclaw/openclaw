@@ -94,7 +94,6 @@ it.each([
     expect(archive.disabled, archive.outerHTML).toBe(false);
     const frameCallbacks: FrameRequestCallback[] = [];
     const nativeFrame = window.requestAnimationFrame.bind(window);
-    // Native animation can finish while a busy frame queue still holds geometry work.
     const frameGate = delayedLayout
       ? vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
           nativeFrame((time) => {
@@ -106,20 +105,18 @@ it.each([
           }),
         )
       : undefined;
-    if (scrolled) {
-      const pausedExit = vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(function (
-        this: HTMLElement,
-        keyframes,
-        options,
-      ) {
-        const animation = Element.prototype.animate.call(this, keyframes, options);
-        if (this.hasAttribute("data-sidebar-archive-exit")) {
-          animation.pause();
-        }
-        return animation;
-      });
-      onTestFinished(() => pausedExit.mockRestore());
-    }
+    const pausedExit = vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(function (
+      this: HTMLElement,
+      keyframes,
+      options,
+    ) {
+      const animation = Element.prototype.animate.call(this, keyframes, options);
+      if (this.hasAttribute("data-sidebar-archive-exit")) {
+        animation.pause();
+      }
+      return animation;
+    });
+    onTestFinished(() => pausedExit.mockRestore());
     archive.click();
     await vi.dynamicImportSettled();
     await waitForSolid(() =>
@@ -151,9 +148,6 @@ it.each([
       expect(exit!.querySelector("[data-session-key]")).toBeNull();
       const [fade] = exit!.getAnimations();
       expect(fade!.effect!.getTiming().duration).toBe(240);
-      // Inspect the neighbor's actual position during the exit, rather than
-      // assuming a particular CSS property is responsible for its movement.
-      fade!.pause();
       fade!.currentTime = 0;
       expect(exit!.getBoundingClientRect().top).toBeCloseTo(beforeRowTop, 0);
       expect(next.getBoundingClientRect().top).toBeCloseTo(beforeTop, 0);

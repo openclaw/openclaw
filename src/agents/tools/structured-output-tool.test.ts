@@ -71,8 +71,6 @@ describe("structured_output", () => {
     const frozen = { ...peek(runId) };
     expect(frozen).toMatchObject({ structured: undefined, invalidAttempts: 2 });
     expect(frozen?.schemaError).toBeTruthy();
-    // A valid payload after the budget is spent is reported as unevaluated, not
-    // as failing the previous attempt's validation.
     const exhausted = await submit('{"count":3}');
     expectRejected(exhausted);
     expect(exhausted.details).toMatchObject({

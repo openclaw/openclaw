@@ -14,7 +14,7 @@ export type DeviceManagementAuthz = DeviceSessionAuthz & {
 export function resolveDeviceSessionAuthz(client: GatewayClient | null): DeviceSessionAuthz {
   const callerScopes = client?.connect.scopes ?? [];
   const callerDeviceId = client?.isDeviceTokenAuth
-    ? client.connect.device?.id.trim() || null
+    ? (client.internal?.operatorDeviceTokenIdentity?.deviceId ?? null)
     : null;
   return {
     callerDeviceId,

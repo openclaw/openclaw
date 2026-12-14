@@ -21,7 +21,7 @@ const { note, unexpectedRuntime } = vi.hoisted(() => ({
 
 const expectNote = (message: string) => expect(note).toHaveBeenCalledWith(message, "Memory search");
 
-function plugin(dreaming = true, enabled?: boolean, frequency = "0 */4 * * *") {
+function plugin(dreaming: boolean, enabled?: boolean, frequency = "0 */4 * * *") {
   return {
     ...(enabled === undefined ? {} : { enabled }),
     config: { dreaming: { enabled: dreaming, frequency } },
@@ -176,7 +176,6 @@ it("reads workspace phase history and the owned schedule without initializing me
     schedule: { kind: "cron", expr: "15 4 * * *" },
     state: { nextRunAtMs: Date.parse("2026-10-10T04:15:00.000Z") },
   });
-  // An authored lookalike and a disabled duplicate must not move the next run.
   await saveCronStore(path.join(root, "state", "cron", "jobs.json"), {
     version: 1,
     jobs: [

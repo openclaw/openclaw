@@ -1,5 +1,3 @@
-// Public model-catalog facade. Keep exports here curated so callers use the
-// normalized planning APIs instead of reaching into catalog internals.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isProviderCatalogSourceAllowed } from "../plugins/provider-config-owner.js";
 import { planManifestModelCatalogRows } from "./manifest-planner.js";

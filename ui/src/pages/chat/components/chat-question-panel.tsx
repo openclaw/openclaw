@@ -11,7 +11,7 @@ import type { QuestionDraft } from "../../../app/question-prompt.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { nextRadio } from "../../../components/solid/radio-navigation.ts";
 import { SessionLink } from "../../../components/solid/session-link.tsx";
-import { registerChatQuestionsEnglish } from "../../../i18n/locales/en-chat-questions.ts";
+import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { EXTERNAL_LINK_TARGET, buildExternalLinkRel } from "../../../lib/external-link.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
@@ -25,6 +25,7 @@ import {
   questionPreservesWhitespace,
 } from "./chat-question-answer-controls.ts";
 import { QuestionFreeText, QuestionOptions } from "./chat-question-answer-controls.tsx";
+import { QuestionMessage } from "./chat-question-message.tsx";
 import { ChatQuestionResource } from "./chat-question-resource.tsx";
 import type {
   QuestionPanelProps,
@@ -32,7 +33,7 @@ import type {
   QuestionPanelViewModel,
 } from "./chat-question-types.ts";
 
-registerEnglishCatalog(registerChatQuestionsEnglish);
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -40,7 +41,6 @@ type PanelBridgeProps = { props?: QuestionPanelProps };
 export type ChatQuestionPanel = SolidBridgeElement<PanelBridgeProps>;
 
 function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
-  // The keyed request retains its initial draft model until request replacement.
   const initialModel = untrack(() => props.panel.model);
   initializeQuestionDrafts(initialModel.questions, initialModel.drafts);
   const [currentQuestionIndex, setCurrentQuestionIndex] = createSignal(0);
@@ -77,7 +77,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
   const focusTarget = createMemo(() => [collapsed(), currentQuestionIndex()] as const, {
     equals: (previous, next) => previous[0] === next[0] && previous[1] === next[1],
   });
-  // Question navigation moves browser focus to the newly presented panel.
   createPendingFocus(focusTarget, {
     requested: ([isCollapsed], previous) =>
       !isCollapsed && (previous !== undefined || initialModel.autoFocus !== false),
@@ -88,7 +87,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       props.panel.onCollapsedChange(value);
     } else {
       setUncontrolledCollapsed(value);
-      // Controlled callers own their destination (for example, the chat composer).
       if (value) {
         onSettled(
           () => expandButton && focusProgrammatically(expandButton, { preventScroll: true }),
@@ -159,11 +157,9 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     resolving = true;
     try {
       const result = run();
-      // The caller publishes its authoritative state before the presentation action joins.
       await Promise.resolve();
       await presentResolution(kind, result);
     } catch {
-      /* The caller owns the error shown in model.error. */
     } finally {
       resolving = false;
     }
@@ -182,8 +178,8 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     if (disabled() || event.isComposing || event.keyCode === 229) {
       return;
     }
-    // Links and file pickers retain native activation instead of submitting answers.
     if (
+      (event.target instanceof Element && event.target.closest(".chat-question-message")) ||
       event.target instanceof HTMLAnchorElement ||
       (event.target instanceof HTMLInputElement && event.target.type === "file")
     ) {
@@ -233,7 +229,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       if (option) {
         event.preventDefault();
         toggleOption(item, option.value ?? option.label, false);
-        // The same option node survives selection; focus need not wait for rendering.
         next.focus({ preventScroll: true });
         return;
       }
@@ -372,7 +367,10 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                   ]}
                 >
                   {model().nonBlocking ? (
-                    <span class="chat-question-panel__prompt">{item().question}</span>
+                    <QuestionMessage
+                      class="chat-question-message chat-question-panel__prompt"
+                      message={item().question}
+                    />
                   ) : (
                     <div class="chat-question-panel__title">{model().title}</div>
                   )}
@@ -401,9 +399,13 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                   </div>
                 )}
               </div>
-              {!model().nonBlocking && (
+              <QuestionMessage message={model().message} />
+              {!model().nonBlocking && item().question !== model().message && (
                 <div class="chat-question-panel__heading">
-                  <span class="chat-question-panel__prompt">{item().question}</span>
+                  <QuestionMessage
+                    class="chat-question-message chat-question-panel__prompt"
+                    message={item().question}
+                  />
                 </div>
               )}
               {item().url && (

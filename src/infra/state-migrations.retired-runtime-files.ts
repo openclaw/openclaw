@@ -14,7 +14,6 @@ export function listImportableRetiredRuntimeStateFiles(
     path.join(stateDir, "settings", "voicewake.json"),
     path.join(stateDir, "settings", "voicewake-routing.json"),
     path.join(stateDir, "bindings", "current-conversations.json"),
-    // The retired approval writer always used the default home, independently of profiles.
     ...(path.resolve(stateDir) === path.resolve(defaultStateDir)
       ? [path.join(defaultStateDir, "plugin-binding-approvals.json")]
       : []),

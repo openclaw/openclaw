@@ -1,15 +1,3 @@
-/**
- * Logging-owner benchmark. Run unchanged on both revisions in five alternating pairs:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cheaper-retry-logging.ts \
- *   --scenario chat-send --mode timing --iterations 5000
- * Scenarios: chat-send, disabled-runtime, disabled-context, registry-miss, provider-429.
- * Repeat with --mode allocation for inclusive sampled bytes; sampler timing is not a gate.
- * Provider-429 uses the real Responses SDK/transport and an in-process HTTP 429 fixture,
- * with 40 tool definitions. Console bytes are captured after real logger formatting;
- * they exclude retry-controller scheduling and are not whole-Gateway journal throughput.
- * Accept fewer owner operations and lower CPU/allocation with unchanged error/redaction
- * behavior; Gateway correctness and journal-volume evidence remain a separate run.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -182,7 +170,6 @@ async function run(count: number) {
         transport: "sse",
       });
       for await (const event of response) {
-        // Drain the real transport, including terminal error delivery.
         void event;
       }
       return response.result();

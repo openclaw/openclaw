@@ -195,11 +195,6 @@ export const pluginRuntimeOperations = {
   },
   "plugins.deferredMigrations.completions.read": (_input: undefined, { stateOptions }) =>
     readDeferredPluginMigrationCompletions(stateOptions()),
-  // Published 2026.10.1 updaters read pending migrations through this worker
-  // after replacing their package. Without their retained runtime (observed on
-  // Windows), that worker runs this package's code.
-  // Current callers use the read worker. Remove when upgrades from 2026.10.1
-  // leave the supported update window.
   "plugins.deferredMigrations.read": (
     input: { artifactPreservingReadOnly: boolean },
     { stateOptions },

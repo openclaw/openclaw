@@ -293,8 +293,6 @@ describe("durable research wakes", () => {
     });
     const compare = wakes.compareAndApply;
     const mutation = vi.spyOn(wakes, "compareAndApply").mockImplementation(async (...args) => {
-      // Interleave a real producer write after cleanup prepared both observations,
-      // before its native atomic deletion. The wake itself stays unchanged.
       await jobs.register(job.id, {
         ...job,
         recovery: "ready",
@@ -464,7 +462,6 @@ describe("durable research wakes", () => {
             5000 * 2 ** failure,
           );
         }
-        // Repeated startup scans must not bypass the authoritative persisted backoff.
         await jobs.startRecovery();
         await clock.advanceBy(1000);
         expect(attempts).toBe(failure + 1);
@@ -555,8 +552,6 @@ describe("durable research wakes", () => {
         ]);
         scheduling.mockClear();
         const stores = vi.spyOn(runtime.state, "openKeyedStoreV2");
-        // The clock does not replay missed ticks. Drive each possible one-second
-        // wake explicitly while the real job owner remains inside provider work.
         for (let tick = 0; tick < 60; tick++) {
           await clock.advanceBy(1000);
         }
@@ -616,7 +611,6 @@ describe("durable research wakes", () => {
           abortedAt = kind;
           parent.abort(new Error("Invocation stopped at store open"));
         }
-        // Exercise the native store constructor's synchronous authority fence.
         return open<T>(options, authority);
       };
       const request = vi
@@ -658,8 +652,6 @@ describe("durable research wakes", () => {
     };
     let primaryId = "";
     let holdAdmission = true;
-    // Isolate the slot invariant at the production scheduler/job owner. Real
-    // host reauthorization and HTTP/publication are covered by the Gateway fixture.
     const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
       version: 1,
       admit: async () => ({ recoverable: true, target }),

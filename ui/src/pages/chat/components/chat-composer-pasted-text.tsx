@@ -58,7 +58,6 @@ export function ComposerPastedText(componentProps: {
       {t("chat.attachments.showInTextField")}
     </button>
   );
-  // Peer attachment updates must preserve the composer's focused action nodes.
   const composerAction = restoreAction();
   const composerRemoveAction = (
     <AttachmentRemove

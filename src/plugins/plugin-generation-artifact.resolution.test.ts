@@ -8,6 +8,7 @@ import {
   captureRetainedNativeWorkerSource,
   closeDefaultRetainedNativeWorkerSource,
 } from "../infra/worker-native-lifecycle.js";
+import { execNodeEvalSync } from "../test-utils/node-process.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import * as jitiFactory from "./jiti-factory.js";
 import { createPluginCaptureResolver } from "./plugin-capture-resolution.js";
@@ -165,7 +166,6 @@ it.each(["value.js", "value.js.ts", "value.js/index.js", "value.js.json", "value
       "value.ts": "export const value = 2;",
       "index.ts": 'import "./value.js";',
     });
-    // Native loader hooks can select a TS sibling before Jiti's final require fallback.
     const expected = fileURLToPath(
       jitiFactory
         .createJiti(entry, { fsCache: false, moduleCache: false, tryNative: false })
@@ -207,6 +207,33 @@ it("leaves a looping TypeScript sibling unresolved during capture", async () => 
   expect(artifact.hasSource(path.join(root, "value.ts"))).toBe(false);
 });
 
+it("keeps hoisted imports and nested versions available to a captured plugin child", async () => {
+  await using resources = captureResources();
+  const root = temp.make("plugin-hoisted-import-");
+  writeTree(root, {
+    "package.json": { dependencies: { "@fixture/consumer": "*", other: "*" } },
+    "node_modules/@fixture/consumer/package.json": {
+      main: "index.mjs",
+      dependencies: { runtime: "*" },
+    },
+    "node_modules/@fixture/consumer/index.mjs": 'export { default } from "shared";',
+    "node_modules/runtime/package.json": { dependencies: { shared: "*" } },
+    "node_modules/shared/package.json": { main: "index.js" },
+    "node_modules/shared/index.js": 'module.exports = "hoisted";',
+    "node_modules/other/package.json": { main: "index.js", dependencies: { runtime: "*" } },
+    "node_modules/other/index.js": 'module.exports = require("shared");',
+    "node_modules/other/node_modules/runtime/package.json": { dependencies: { shared: "*" } },
+    "node_modules/other/node_modules/shared/package.json": { main: "index.js" },
+    "node_modules/other/node_modules/shared/index.js": 'module.exports = "nested";',
+  });
+  const artifact = resources.keep(capturePluginGenerationArtifact(root));
+  const output = execNodeEvalSync(
+    'import a from "@fixture/consumer"; import b from "other"; console.log(a, b);',
+    { cwd: artifact.rootDir },
+  );
+  expect(output.trim()).toBe("hoisted nested");
+});
+
 function fixture(resources: ReturnType<typeof captureResources>) {
   const root = temp.make("capture-dependency-links-");
   writeTree(root, {
@@ -243,7 +270,6 @@ it.each(["relative symlink", "absolute junction"])(
     let publishedAtomically = false;
     vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
       if (to === link) {
-        // Replacement is ready while the original entry still exists, including a junction.
         expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
         expect(fs.readFileSync(path.join(String(from), "index.cjs"), "utf8")).toContain(
           "captured dependency",

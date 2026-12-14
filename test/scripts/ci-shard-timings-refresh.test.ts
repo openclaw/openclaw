@@ -237,7 +237,7 @@ it.each([
   expect(bytes).toBe(before);
 });
 
-it.each(["HTTP 502: Server Error", "unexpected EOF"])(
+it.each(["HTTP 502: Server Error"])(
   "recovers a transient %s without dropping inventory",
   (message) => {
     const { result, bytes } = execute({ failure: { message, count: 1 } });

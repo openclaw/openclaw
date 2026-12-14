@@ -1,4 +1,3 @@
-/** Consent-gated reporting through the shared GitHub issue transport. */
 import { browserFallbackResult, reconcileGithubIssue, submitGithubIssue } from "./github-issue.js";
 import type { PreparedUpdateFailureReport } from "./update-failure-report-prepare.js";
 
@@ -15,12 +14,10 @@ export type UpdateFailureReportSubmitResult =
       url?: undefined;
     };
 
-/** Admits one reviewed request; the generic transport owns remote outcome reconciliation. */
 export async function submitUpdateFailureReport(
   prepared: PreparedUpdateFailureReport,
   previewDigest: string,
   options: {
-    /** Browser-only callers never use the host account, including for lookups. */
     publicationMode?: "host" | "browser" | "reconcile";
     allowBrowserFallback?: boolean;
     hasCurrentAuthority?: () => boolean;

@@ -39,7 +39,6 @@ export const filesystemStorageProvider: StorageProvider = {
       throw new Error(settingsError ?? "Filesystem storage requires a path.");
     }
     signal?.throwIfAborted();
-    // A retained pin distinguishes an unplugged disk from its now-empty mountpoint.
     const directory = await pinDirectory(settings.path, { label: "Storage root directory" });
     try {
       const files = await root(directory.receipt.realPath, {
@@ -84,7 +83,6 @@ export const filesystemStorageProvider: StorageProvider = {
           }
           await assertCurrent(opts.signal);
           const parent = await pinDirectory(parentPath, { label: "Storage object directory" });
-          // '~' cannot occur in a storage key, so staging files never enter object listings.
           const temporaryKey = path.posix.join(parentKey, `.openclaw-put-${randomUUID()}.tmp~`);
           let temporaryCreated = false;
           let sizeBytes = 0;
@@ -124,7 +122,6 @@ export const filesystemStorageProvider: StorageProvider = {
           } finally {
             try {
               if (temporaryCreated) {
-                // Never follow a replaced root or parent just to clean up a failed write.
                 await directory.assertCurrent();
                 await parent.assertCurrent();
                 await files.remove(temporaryKey, { force: true });

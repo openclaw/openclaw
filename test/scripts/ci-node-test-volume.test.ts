@@ -1,5 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeAll, describe as describeSuite, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe as describeSuite,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import {
   listNodeTestConfigFiles,
@@ -26,6 +34,14 @@ import { createUnitFastVitestConfig } from "../vitest/vitest.unit-fast.config.ts
 import { listMatchedTestFiles } from "./ci-node-test-plan.test-support.js";
 
 const prepareNodeTestVolumes = planOwner.prepareNodeTestVolumes;
+
+function useNodePlanningTimings() {
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "node");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", undefined);
+}
+
+beforeEach(useNodePlanningTimings);
+afterEach(() => vi.unstubAllEnvs());
 
 const measuredConfigCases = [
   {
@@ -106,7 +122,6 @@ it("counts the compact full plan's scheduled Docker membership, not its config d
   const entries = describe(volumeGroup([docker])).entries;
   expect(entries).toHaveLength(1);
   expect(entries[0]?.selected?.count).toBe(1);
-  // An unadmitted tooling owner has no PR denominator: never claim 2/2.
   expect(entries[0]?.full).toBeNull();
   const toolingFull = createNodeTestShardBundles({
     compactMode: "pull-request",
@@ -275,7 +290,6 @@ it("keeps direct volume bound to the real source config instead of its canonical
     {
       target,
       configs: [source],
-      // The full schedule uses the canonical config. It is not a source-config oracle.
       volume: expect.objectContaining({ entries: [] }),
     },
   ]);
@@ -318,6 +332,7 @@ describeSuite("new inventory measurement", () => {
   let selections: readonly { target: string; selected: NodeTestShardGroup }[];
 
   beforeAll(() => {
+    useNodePlanningTimings();
     const configs = new Set(measuredConfigCases.map(({ config }) => config));
     full = createNodeTestShardBundles({
       compactMode: "pull-request",

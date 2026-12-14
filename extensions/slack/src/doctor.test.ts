@@ -231,7 +231,7 @@ describe("slack doctor", () => {
       { channels: { "shared-room": {} } },
       { groupPolicy: "open" },
     );
-    expectWarning(sharedOpenWarnings, "not a routable Slack channel ID");
+    expectWarning(sharedOpenWarnings, "not a Slack channel ID");
   });
 
   it("treats bare lowercase D forms as ambiguous without name matching", async () => {

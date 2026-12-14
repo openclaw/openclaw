@@ -100,7 +100,6 @@ it("observes real process death before and after abort", async ({ signal, onTest
   child.stdin.end();
   await expect(closed).resolves.toEqual([0, null]);
   await expect(dead).resolves.toBeUndefined();
-  // Already-observed death must also win over an already-aborted signal.
   await expect(
     waitForDead(child.pid, AbortSignal.any([signal, AbortSignal.abort("cancelled")])),
   ).resolves.toBeUndefined();
@@ -124,7 +123,6 @@ it("rejects an abort event without rechecking an unobserved process exit", async
   await rejected;
   expect(kill).toHaveBeenCalledTimes(1);
   expect(remove).toHaveBeenCalledTimes(1);
-  // Initial observation still wins for an already-dead PID and aborted signal.
   await expect(waitForDead(42, cancelled.signal, "reject")).resolves.toBeUndefined();
 });
 
@@ -147,8 +145,6 @@ it.for(["borrower completion", "persistent file"] as const)(
     const filename = path.join(tempDirs.make("openclaw-process-receipt-"), "ready");
     const { promise: completion, resolve: finish } = createDeferred();
     const watchFile = fsSync.watchFile;
-    // A successful initial stat establishes a baseline without notifying Node's
-    // watchFile listener. A receipt created during that stat must still be seen.
     const watcher = vi
       .spyOn(fsSync, "watchFile")
       .mockImplementation((target, ...args) =>

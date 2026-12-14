@@ -77,7 +77,6 @@ it.runIf(process.platform !== "win32")("rejects FIFO swaps at descriptor open", 
       swapped = true;
     };
     const realLstat = fs.lstat.bind(fs);
-    // Async POSIX reads open after the exact pre-open metadata observation.
     using lstat = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
       const stat = await realLstat(...args);
       if (!swapped && String(args[0]) === filePath && args[1]?.bigint === true) {

@@ -22,18 +22,17 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
-import type {
-  BackupTask,
-  Capture,
-  Restore,
-  PostgresUpgradeInspection,
-} from "./database-backup.operations.js";
+import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
 export { captureDatabaseArtifact, assertDatabaseArtifact } from "./database-backup-core.worker.js";
-export { verifyMatchedPostgresBackup } from "./database-backup.operations.js";
+export {
+  inspectPostgresUpgrade,
+  verifyMatchedPostgresBackup,
+} from "./database-backup.operations.js";
 export { readBackupEngine, readBackupEngineImage };
 export type { BackupEngine };
 
@@ -52,10 +51,8 @@ export async function runOfflineDatabaseBackup<T>(
         configSourcePath?: string;
         mapIncludePath?: (absolutePath: string) => string;
         env?: NodeJS.ProcessEnv;
-        /** Replaces only the captured `database.postgres.connection` with this env var for this run. */
         postgresConnectionEnv?: string;
       },
-  /** User backup capture reads a running owner's stores through per-store snapshots. */
   options?: { online?: true },
 ): Promise<T> {
   const existing = offlineBackup.getStore();
@@ -84,8 +81,6 @@ export async function runOfflineDatabaseBackup<T>(
     method: "backup.create",
     params: {},
     target: sourcePath,
-    // Captures only read the live stores: each PostgreSQL store exports from one
-    // repeatable-read snapshot, like the live SQLite snapshots of the same archive.
     onForeignOwner:
       captured && options?.online
         ? async ({ assertCurrent }) => runScoped(captured.config, captured.selection, assertCurrent)
@@ -122,7 +117,6 @@ export async function runOfflineDatabaseBackup<T>(
               ...config.database,
               postgres: {
                 ...config.database?.postgres,
-                // The captured config owns its env provider alias and allowlist.
                 connection: {
                   source: "env",
                   provider: resolveDefaultSecretProviderAlias(config, "env"),
@@ -142,7 +136,6 @@ export async function runOfflineDatabaseBackup<T>(
 
 async function runBackupTask<T>(task: BackupTask, assertCurrent: () => void): Promise<T> {
   assertCurrent();
-  // This one-shot worker is joined before publication; it never survives a runtime swap.
   const { WorkerTaskPool } = await import("../infra/worker-task-pool.js");
   const source = captureRuntimeWorkerSource(
     resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.databaseBackup),
@@ -175,13 +168,13 @@ export function capturePostgresBackup(
     );
   }
   const { assertCurrent, ...input } = params;
-  return runBackupTask<PostgresExportEnvelope>(
-    { operation: "capture", params: input },
-    assertCurrent,
-  );
+  const capture = () =>
+    runBackupTask<PostgresExportEnvelope>({ operation: "capture", params: input }, assertCurrent);
+  return input.profile === "user-backup" && !input.carrier
+    ? withSessionColdBackupCustody(capture)
+    : capture();
 }
 
-/** Preserve the exact store and validate its captured rows before a migration can rewrite them. */
 export async function createVerifiedDatabaseMigrationBackup(params: {
   sourcePath: string;
   targetPath: string;
@@ -207,8 +200,6 @@ export async function createVerifiedDatabaseMigrationBackup(params: {
     config: params.config,
     assertCurrent: params.assertCurrent,
   });
-  // The exact export is a verified portable SQLite image, not the local PG anchor.
-  // Validate those captured rows rather than infer their contents from live fingerprints.
   using database = openNodeSqliteDatabase(path.join(params.targetPath, "database.sqlite"), {
     readOnly: true,
   });
@@ -275,7 +266,6 @@ export function discardPostgresRestores(config: OpenClawConfig, namespaces: stri
   return runBackupTask<void>({ operation: "discard", params: { config, namespaces } }, () => {});
 }
 
-/** Drop the server copies of schema captures before their owner removes the directories. */
 export async function discardPostgresSchemaCaptures(
   config: OpenClawConfig,
   directories: readonly string[],
@@ -301,7 +291,6 @@ export function preparePostgresRestore({ assertCurrent, ...params }: Restore) {
   >({ operation: "restore", params }, assertCurrent);
 }
 
-/** Drop this store's marked schema captures whose directory under the prefix was removed. */
 export function prunePostgresSchemaCaptures(
   sourcePath: string,
   config: OpenClawConfig,
@@ -313,7 +302,6 @@ export function prunePostgresSchemaCaptures(
   );
 }
 
-/** Resolve physical family identity through the same provider admission as capture. */
 export function readPostgresBackupFamily(sourcePath: string, config: OpenClawConfig) {
   return runBackupTask<string>({ operation: "family", params: { sourcePath, config } }, () => {});
 }
@@ -329,15 +317,6 @@ export function fingerprintPostgresBackup(
   );
 }
 
-/** Read physical PostgreSQL metadata without migrating the selected store. */
-export function inspectPostgresUpgrade(sourcePath: string, config: OpenClawConfig) {
-  return runBackupTask<PostgresUpgradeInspection>(
-    { operation: "inspect-upgrade", params: { sourcePath, config } },
-    () => {},
-  );
-}
-
-/** Call for the complete store inventory before allocating any protected copy. */
 export function preflightPostgresUpgrade(sourcePaths: string[], config: OpenClawConfig) {
   return runBackupTask<void>(
     { operation: "preflight-upgrade", params: { sourcePaths, config } },
@@ -356,7 +335,6 @@ export function clonePostgresUpgrade(
   );
 }
 
-/** Keep the preserved anchor when this operation refuses or server cleanup fails. */
 export function retirePostgresUpgrade(
   anchorPath: string,
   config: OpenClawConfig,

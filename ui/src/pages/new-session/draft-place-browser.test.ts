@@ -24,6 +24,7 @@ const project = (id: string, displayName = id, repoRoot = `/${id}`) => ({
   id,
   displayName,
   repoRoot,
+  source: "registered",
 });
 const nextTask = () =>
   new Promise<void>((resolve) => {
@@ -50,9 +51,9 @@ function createBrowser(
     request,
     recoveryScope: recoveryReady ? "principal-a" : "",
     recoveryScopeReady: recoveryReady,
-    // The real client retains hello identity before browser recovery migration settles.
     offlineRecoveryScope: "principal-a",
   };
+  const onCloudState = vi.fn();
   const onInvalidate = vi.fn((reset: boolean) => {
     browser?.resetProjects(reset);
   });
@@ -94,7 +95,7 @@ function createBrowser(
       updateComplete: () => Promise.resolve(),
       onInvalidate,
       onCloudProfileCleared: vi.fn(),
-      onCloudState: vi.fn(),
+      onCloudState,
       onPendingPlacementReset: vi.fn(),
       onRecoveryReady: vi.fn(),
       onAdoptAgentDefaults: vi.fn(),
@@ -120,6 +121,7 @@ function createBrowser(
     onProjectMissing,
     onSelectProject,
     onInvalidate,
+    onCloudState,
     gateway,
     client,
     context,
@@ -367,7 +369,6 @@ describe("DraftPlaceBrowser", () => {
             browserProjectPath: null,
           });
         } else {
-          // Flush request continuations while the directory debounce is still pending.
           await Promise.resolve();
         }
       } else if (change === "reopen") {
@@ -376,7 +377,6 @@ describe("DraftPlaceBrowser", () => {
         await waitForFast(() => expect(browser.browserProjectPath).toBe("/workspace"));
       } else if (change === "connection loss") {
         context.gateway.snapshot.phase = "reconnecting";
-        // The write must not publish even before the browser observes this disconnect.
         gateway.synchronize(context.gateway);
       }
       const stillBusy = browser.browserRegistering;
@@ -439,7 +439,7 @@ describe("DraftPlaceBrowser", () => {
       const request = vi.fn(async () => ({ projects: [selected] }));
       const fixture = createBrowser(request);
       await fixture.browser.refreshProjects();
-      fixture.browser.selectProject({ kind: "local", id: selected.id });
+      fixture.browser.selectProject({ kind: "local", project: selected });
 
       if (unavailable === "disconnect") {
         fixture.context.gateway.snapshot.phase = "reconnecting";
@@ -461,6 +461,27 @@ describe("DraftPlaceBrowser", () => {
 });
 
 describe("DraftGatewayState", () => {
+  it("explains when available cloud profiles require unsupported session recovery", async () => {
+    const request = requestFor({
+      "environments.list": () => ({
+        environments: [],
+        profiles: [{ id: "worker", providerId: "crabbox", executionModes: ["worker-turn"] }],
+      }),
+    });
+    const fixture = createBrowser(request);
+    fixture.hello.features.methods.push("environments.list");
+    fixture.context.gateway.snapshot.hello = {
+      ...fixture.hello,
+      auth: { role: "operator", scopes: ["operator.write"] },
+    };
+    fixture.update();
+    await waitForFast(() => expect(fixture.gateway.cloudProfilesReady).toBe(true));
+    expect(fixture.gateway.cloudProfiles).toEqual([]);
+    expect(fixture.onCloudState).toHaveBeenLastCalledWith(
+      "Cloud devices aren’t available on this connection because it doesn’t support session recovery.",
+    );
+  });
+
   it("does not start preference reads after the draft disconnects during module loading", async () => {
     const request = vi.fn(async () => ({ status: "ok", entries: {} }));
     const fixture = createBrowser(request);
@@ -489,7 +510,7 @@ describe("DraftGatewayState", () => {
       const fixture = createBrowser(request);
       fixture.hello.auth.scopes.push("operator.write");
       fixture.update();
-      await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
+      await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
 
       if (change === "disconnect") {
         fixture.context.gateway.snapshot.phase = "reconnecting";
@@ -502,7 +523,6 @@ describe("DraftGatewayState", () => {
       }
       const current = createDeferred<Awaited<typeof pending.promise>>();
       request.mockReturnValue(current.promise);
-      // Retirement must happen in synchronize, before the next view update.
       fixture.gateway.synchronize(fixture.context.gateway);
       pending.resolve({
         projects: [{ id: "retired" }],
@@ -529,13 +549,12 @@ describe("DraftGatewayState", () => {
     fixture.hello.auth.scopes.push("operator.write");
     fixture.browser.browser.setDraft("/draft-folder");
     fixture.update();
-    // Adding write access retires the old policy scope, independently of recovery migration.
     expect(fixture.onInvalidate).toHaveBeenCalledWith(true, "gateway-changed");
     fixture.onInvalidate.mockClear();
     await waitForFast(() => expect(fixture.gateway.gatewayName).toBe("Gateway A"));
     await waitForFast(() => expect(fixture.browser.projects).toHaveLength(1));
     await waitForFast(() => expect(fixture.gateway.cloudProfilesReady).toBe(true));
-    fixture.browser.selectProject({ kind: "local", id: "project" });
+    fixture.browser.selectProject({ kind: "local", project: fixture.browser.projects[0]! });
 
     fixture.client.recoveryScope = "principal-a";
     fixture.client.recoveryScopeReady = true;
@@ -547,7 +566,7 @@ describe("DraftGatewayState", () => {
       projectId: "project",
     });
     expect(calls(request, "projects.list")).toBe(1);
-    expect(calls(request, "environments.list")).toBe(1);
+    expect(calls(request, "environments.list")).toBe(2);
 
     fixture.context.gateway.snapshot.phase = "reconnecting";
     fixture.client.recoveryScopeReady = false;
@@ -558,7 +577,7 @@ describe("DraftGatewayState", () => {
     fixture.client.recoveryScopeReady = true;
     fixture.update();
     expect(fixture.browser.projectId).toBe("project");
-    await waitForFast(() => expect(calls(request, "environments.list")).toBe(2));
+    await waitForFast(() => expect(calls(request, "environments.list")).toBe(4));
 
     fixture.hello.auth.recoveryScope = "principal-b";
     fixture.update();
@@ -579,7 +598,6 @@ describe("DraftGatewayState", () => {
     );
     fixture.update();
     oldName.resolve({ machineName: "Retired Gateway" });
-    // Flush the retired request's promise continuations before checking the active owner.
     await nextTask();
     expect(fixture.gateway.gatewayName).toBe("");
     newName.resolve({ machineName: "Active Gateway" });

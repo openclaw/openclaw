@@ -33,12 +33,8 @@ import {
 import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
 
 type Owner = Awaited<ReturnType<typeof bindClaimOwner>>;
-function transcriptService(
-  store: Awaited<ReturnType<typeof seedClaim>>["store"],
-  getConfig: Parameters<typeof createWorkerTranscriptCommitter>[0]["getConfig"],
-) {
+function transcriptService(store: Awaited<ReturnType<typeof seedClaim>>["store"]) {
   const committer = createWorkerTranscriptCommitter({
-    getConfig,
     store: createWorkerTranscriptCommitStore({ database: support.testState.stateDb }),
   });
   return claimService(store, { applyTranscriptCommit: committer.commit });
@@ -84,16 +80,13 @@ it.each(["replaced", "preparation"] as const)(
             ...worker,
             run<T>(...runArgs: Parameters<typeof worker.run<T>>): Promise<T> {
               const pending = worker.run<T>(...runArgs);
-              // The real run queues synchronously behind the held transcript writer.
               applicationQueued.resolve();
               return pending;
             },
           };
         },
       );
-    const workerService = transcriptService(store, () => ({
-      session: { store: target.storePath },
-    }));
+    const workerService = transcriptService(store);
     const updates: unknown[] = [];
     const unsubscribe = onSessionTranscriptUpdate((update) => {
       if (update.sessionId === claim.sessionId) {
@@ -181,9 +174,7 @@ it.each(["released", "replaced"] as const)(
       lifecycleRevision: "publication-race-lifecycle",
       updatedAt: 1,
     });
-    const workerService = transcriptService(store, () => ({
-      session: { store: target.storePath },
-    }));
+    const workerService = transcriptService(store);
     const claimOps = createPlacementTurnClaimFixtureOps(support.testState.stateDb);
     let replacement: WorkerSessionTurnClaim | undefined;
     let owner: Owner | undefined;
@@ -272,7 +263,7 @@ it.each(["current", "deleted"] as const)(
     }
     const replacementBefore = loadSessionEntry(replacement);
     support.testState.config.session = { store: original.storePath };
-    const workerService = transcriptService(store, () => support.testState.config);
+    const workerService = transcriptService(store);
     await using source = await prepareWorkerTurnTranscriptSource(original);
     let owner: Owner | undefined;
     try {

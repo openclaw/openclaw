@@ -56,7 +56,6 @@ it("parses windows, reset times, plan, and credit balance", async () => {
 
 it.each([
   [604_800, 7, 10, 1_700_500_000],
-  // API can report 24h while the reset cadence and dashboard are weekly.
   [86_400, 14, 20, 1_700_000_000 + 5 * 24 * 60 * 60],
 ])(
   "labels a %s-second secondary window with weekly cadence as Week",

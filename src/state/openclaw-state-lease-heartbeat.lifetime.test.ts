@@ -37,7 +37,6 @@ vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: () => ({ warn: controls.warn }),
 }));
 
-// This fixture controls transport lifetime independently of real filesystem ownership.
 vi.mock("../infra/gateway-state-owner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/gateway-state-owner.js")>()),
   captureStateDatabaseAccess: async () => ({
@@ -57,7 +56,6 @@ vi.mock("../infra/runtime-worker-url.js", () => ({
   resolveRuntimeWorkerThreadExecArgv: () => [],
 }));
 
-// Error graph semantics have separate codec tests; keep this lifetime fixture JS-only.
 vi.mock("./openclaw-state-worker-error.js", () => ({
   hydrateOpenClawStateWorkerError: (error: unknown) => error,
   retainOpenClawStateWorkerErrorPayload() {},
@@ -152,6 +150,7 @@ function options() {
       coordinationKey: "file:12:34",
       databasePath,
       identity: { key: "file:12:34", canonicalPath: databasePath },
+      isCurrent: () => true,
       assertCurrent() {},
     },
     environment: { OPENCLAW_STATE_DIR: "/synthetic" },
@@ -382,7 +381,6 @@ describe("state lease heartbeat lifetime", () => {
         heartbeatAgeMs: 1_500,
       };
       Atomics.store(worker.shared, state.expiresAt, BigInt(Date.now() + 60_000));
-      // The worker queues its cause before publishing loss; no parent callback has run yet.
       worker.data.lossPort.postMessage(
         { path: "automatic-renewal", outcome: "no-current-owned-unexpired-row", leaseLoss },
         [],
@@ -420,7 +418,6 @@ describe("state lease heartbeat lifetime", () => {
           "lastRenewedAt=never",
         );
       }
-      // A native Worker's exit is its final event.
       if (observation !== "exit") {
         worker.emit("error", new Error("later error delivery"));
       }

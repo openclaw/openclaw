@@ -596,8 +596,6 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
               workspaceDir: stateDir,
               readFile: (filePath) => readFile(filePath),
             },
-            // Core sees fewer than 4k characters; Feishu's post soft breaks grow
-            // this payload past its limit and exercise the adapter's own fanout.
             payloads: [
               scenario === "upload"
                 ? { mediaUrl: notePath }

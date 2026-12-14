@@ -243,7 +243,6 @@ it.each(["commit", "disconnect"])(
     child.stdout.on("data", (chunk: Buffer) => {
       output += chunk.toString();
     });
-    // Locally disconnecting IPC need not emit the aggregate child "close" event.
     const exited = once(child, "exit");
     const joined = Promise.all([exited, finished(child.stdout), finished(child.stderr)]);
     try {
@@ -341,7 +340,6 @@ fs.renameSync = (source, destination) => {
 
 describe("managed node launcher", () => {
   it("acknowledges large bootstrap data using the supported transport", async () => {
-    // Windows keeps legacy IPC and has a smaller per-variable environment limit.
     const payloadSize = process.platform === "win32" ? 8000 : 80000;
     const f = await fixture(`
 if (!process.env.TEST_BOOTSTRAPPED) {
@@ -438,7 +436,6 @@ setTimeout(async () => {
   }, 30);
 }, 30);
 `);
-      // An installed runtime can still use the legacy Node IPC channel.
       const manifestPath = path.join(candidate.packageRoot, "package.json");
       const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
       delete manifest.openclaw.nodeLauncherTransport;
@@ -529,7 +526,6 @@ if (process.env.TEST_SELECT_ONLY || version === process.env.TEST_VERSION) {
       });
       if (interrupted) {
         if (failure === "crash") {
-          // Crash recovery keeps the existing operator-owned stale-lock policy.
           await fs.unlink(f.lock);
         }
         await completed(

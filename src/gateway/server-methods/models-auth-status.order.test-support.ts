@@ -6,7 +6,6 @@ import type { GatewayRequestHandler, GatewayRequestHandlerOptions } from "./type
 
 type RespondOptions = GatewayRequestHandlerOptions & { respond: ReturnType<typeof vi.fn> };
 
-/** Order mutations share the status suite's prepared auth owner and lifecycle. */
 export function registerModelAuthOrderTests({
   mocks,
   setPreparedProfiles,

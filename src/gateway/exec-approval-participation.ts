@@ -15,7 +15,6 @@ import type { GatewayClient } from "./server-methods/types.js";
 import { prepareSessionCreatorProfile } from "./session-creator.js";
 import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
 
-/** Wire run/session/security fields and assigned owners cannot mint this binding. */
 export async function prepareExecApprovalParticipation(
   identity: AgentRuntimeIdentity | undefined,
   cfg: OpenClawConfig,
@@ -62,7 +61,6 @@ export async function prepareExecApprovalParticipation(
   }
 }
 
-/** Direct participation permits creator/admin; descendant execution requires its original creator. */
 export function canResolveParticipationExecApproval(
   record: Pick<ExecApprovalRecord, "participation"> | null | undefined,
   client: GatewayClient | null | undefined,
@@ -92,7 +90,6 @@ export function canResolveParticipationExecApproval(
   return !matches(binding.participantProfileId) && matches(binding.creatorProfileId);
 }
 
-/** Narrow alternative for method admission; no prefixes, durable lookup, or source inference. */
 export function authorizeParticipationExecApprovalMethod(params: {
   method: string;
   params: unknown;
@@ -112,7 +109,6 @@ export function authorizeParticipationExecApprovalMethod(params: {
       isRecord(params.params) && typeof params.params.id === "string"
         ? params.manager?.getLiveSnapshot(params.params.id)
         : undefined;
-    // Waiting consumes only this retained tool owner's request, never another approval.
     return record &&
       record.participation &&
       record.participation.participantProfileId === captured.ceiling.profileId &&
@@ -143,7 +139,6 @@ export function authorizeParticipationExecApprovalMethod(params: {
   );
 }
 
-/** The initiating person can observe waiting status, never the command or reviewer decisions. */
 export function canObserveParticipationExecApproval(
   record: Pick<ExecApprovalRecord, "participation"> | undefined,
   client: GatewayClient | null | undefined,

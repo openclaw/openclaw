@@ -75,7 +75,7 @@ describe("catalog list completion ownership", () => {
     async ({ stage, retirement }) => {
       const { before, root, lifetime, finish } = admit("catalog-late-delivery-failure");
       const owner = new GatewayConnectionWork();
-      const preparation = createDeferredCore();
+      const { release: preparation, prepare } = preparationGate();
       const failure = new Error("private fixture session details");
       let subscriberCurrent = true;
       const delivered = vi.fn(() => {
@@ -88,13 +88,7 @@ describe("catalog list completion ownership", () => {
       try {
         await owner.track(() =>
           root.run(async () => {
-            lifetime.subscribe(
-              "active",
-              delivered,
-              () => subscriberCurrent,
-              undefined,
-              () => preparation.promise,
-            );
+            lifetime.subscribe("active", delivered, () => subscriberCurrent, undefined, prepare);
             await lifetime.runProvider(
               () => lifetime.publish(catalog, new Map()),
               async (params) => params.onHost(host),
@@ -284,7 +278,6 @@ describe("catalog list completion ownership", () => {
       root!.run(() =>
         lifetime.runProvider(publish, async (params) => {
           publication = release.promise.then(() => params.onHost(host));
-          // EventEmitter invokes the callback in the emitter's current context.
           callback.once("register", () => {
             params.waitUntil(publication!);
             registered.resolve();

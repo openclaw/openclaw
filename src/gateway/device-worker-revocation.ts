@@ -1,7 +1,6 @@
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 import { reconcileDeviceWorker } from "./worker-environments/device-provider.js";
 
-/** Reconciles worker authority after pairing removal without delaying token invalidation. */
 type DeviceWorkerRevocationContext = Pick<
   GatewayRequestContext,
   "workerEnvironmentService" | "workerPlacementDispatchService"
