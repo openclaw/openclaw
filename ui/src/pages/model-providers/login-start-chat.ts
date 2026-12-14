@@ -5,7 +5,6 @@ import { selectableRuntimeId } from "../../lib/model-runtime-choice.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
 import { openPreferredApplicationSession } from "../../lib/sessions/route-navigation.ts";
-import { showToast } from "../../lib/toast.ts";
 
 export async function openModelProviderChat(params: {
   context: ApplicationContext;
@@ -34,12 +33,7 @@ export async function openModelProviderChat(params: {
           canDispatch: params.isCurrent,
         });
       } catch (error) {
-        if (params.isCurrent()) {
-          showToast({
-            severity: "error",
-            message: formatUiError(error, t("modelProviders.requestFailed")),
-          });
-        }
+        return params.isCurrent() ? formatUiError(error, t("modelProviders.requestFailed")) : null;
       }
       if (!params.isCurrent()) {
         return null;

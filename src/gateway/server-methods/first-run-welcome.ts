@@ -5,6 +5,8 @@ import {
   validateFirstRunWelcomeStartParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentConfig, tryResolveSoleAgentId } from "../../agents/agent-scope-config.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import { loadAgentIdentityFromWorkspaceAsync } from "../../agents/identity-file.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { sessionEntryCommitGuardOptions } from "../../config/sessions/session-source-authority.js";
@@ -59,8 +61,12 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
       return;
     }
     const authority = readGatewayRequestMutationAuthority(options);
-    const agentName = agent.name ?? agent.identity?.name ?? MOLTY_IDENTITY.name;
-    if (!agent.name && !agent.identity?.name) {
+    const authoredName =
+      agent.name ??
+      agent.identity?.name ??
+      (await loadAgentIdentityFromWorkspaceAsync(resolveAgentWorkspaceDir(cfg, agentId)))?.name;
+    const agentName = authoredName ?? MOLTY_IDENTITY.name;
+    if (!authoredName) {
       let named = false;
       await agentsHandlers["agents.update"]!({
         ...options,

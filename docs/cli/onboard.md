@@ -210,10 +210,13 @@ On headless Linux, WSL without an opener, or over SSH without a display, it prin
 copy-pasteable dashboard URL, including an SSH port-forward command for a
 loopback Gateway, and waits up to five minutes. A successful connection
 continues in the browser; an unreachable Gateway or a timeout falls back to the
-terminal. Pass `--tui` to go straight there. On a fresh single-agent setup,
-whichever client opens shows **🦞 Welcome to OpenClaw**, an empty saved conversation.
-Your configured model then writes the greeting without waiting for you to type.
-The agent uses the name you supplied, or Molty with the lobster avatar by default.
+terminal. Pass `--tui` to go straight there. On a fresh single-agent setup with a
+running Gateway, whichever client opens shows **🦞 Welcome to OpenClaw**, an empty
+saved conversation. Your configured model then writes the greeting without waiting
+for you to type. The agent uses the name you supplied or wrote in `IDENTITY.md`, or
+Molty with the lobster avatar by default. If you pass `--tui` and decline the
+background service, no Gateway is running, so the terminal opens an ordinary first
+chat without the saved welcome.
 If applying setup fails after inference succeeds, the status identifies workspace,
 Gateway, or general setup failure rather than an AI check failure. The detailed
 error keeps its recovery guidance, and onboarding falls back to the conversational OpenClaw

@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
@@ -113,6 +115,33 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
   } finally {
     rename.mockRestore();
     await closeGatewayTestWebSocket(ws);
+  }
+});
+
+test("an identity file authored before setup is kept", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-welcome-identity-"));
+  const identityPath = path.join(workspace, "IDENTITY.md");
+  const authored = "# IDENTITY.md\n\n- **Name:** Ada\n- **Vibe:** dry\n";
+  await fs.writeFile(identityPath, authored);
+  testState.agentsConfig = { entries: { main: { workspace } } };
+  const { ws } = await openClient();
+  const rename = vi.spyOn(agentsHandlers, "agents.update");
+  try {
+    const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {});
+    expect(created).toMatchObject({ ok: true, payload: { agentId: "main" } });
+    expect(rename).not.toHaveBeenCalled();
+    expect(await fs.readFile(identityPath, "utf8")).toBe(authored);
+    const entry = loadSessionEntry({
+      agentId: "main",
+      storePath,
+      sessionKey: created.payload!.sessionKey,
+    });
+    expect(entry).toMatchObject({ pendingFirstRunWelcome: { agentName: "Ada" } });
+  } finally {
+    rename.mockRestore();
+    await closeGatewayTestWebSocket(ws);
+    await fs.rm(workspace, { recursive: true, force: true });
   }
 });
 

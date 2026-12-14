@@ -134,6 +134,7 @@ it.each([
   { recommended: true, delayed: true },
   { recommended: false, delayed: false, verified: true, welcome: "declined" },
   { recommended: true, delayed: false, welcome: "saved" },
+  { recommended: true, delayed: false, welcome: "rejected" },
   { recommended: true, delayed: false, cancel: true },
   { recommended: true, delayed: false, runtimeSource: "implicit" as const },
 ])(
@@ -162,7 +163,7 @@ it.each([
           } satisfies ModelCatalogResult)
         : method === "openclaw.setup.welcome"
           ? {
-              sessionKey: welcome === "saved" ? "agent:writer:dashboard:welcome" : null,
+              sessionKey: welcome === "declined" ? null : "agent:writer:dashboard:welcome",
               agentId: "writer",
             }
           : originalRequest(method, ...args),
@@ -178,7 +179,12 @@ it.each([
       }
       return creation.promise;
     });
-    const patch = vi.fn(async () => ({ ok: true }));
+    const patch = vi.fn(async () => {
+      if (welcome === "rejected") {
+        throw new Error("Model not allowed");
+      }
+      return { ok: true };
+    });
     Object.assign(context, { sessions: { create, patch, state: {} } });
     const page = appendPage(context);
     if (welcome) {
@@ -214,6 +220,19 @@ it.each([
       expect(startChat()?.textContent).toBe("Start a new chat with Example best"),
     );
     startChat()!.click();
+    if (welcome === "rejected") {
+      await waitForSolid(() =>
+        expect(page.querySelector(".model-setup-wizard")?.textContent).toMatch(
+          /Model not allowed|Couldn’t complete the request/,
+        ),
+      );
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(create).not.toHaveBeenCalled();
+      expect(context.navigate).not.toHaveBeenCalledWith("chat", expect.anything());
+      expect(startChat()?.disabled).toBe(false);
+      unmountPage(page);
+      return;
+    }
     if (welcome === "saved") {
       await waitForSolid(() =>
         expect(context.navigate).toHaveBeenCalledWith("chat", {
