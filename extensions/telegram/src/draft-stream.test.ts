@@ -472,6 +472,30 @@ describe("createTelegramDraftStream", () => {
     });
   });
 
+  it("cancels a pending local retry when Telegram rejects a newer preview with 429", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const api = createMockDraftApi();
+      api.sendMessage
+        .mockRejectedValueOnce(
+          floodError(
+            "Too Many Requests: retry after 5 (group budget wait; replaceable update not sent)",
+          ),
+        )
+        .mockRejectedValueOnce(floodError("Too Many Requests: retry after 2"));
+      const stream = createDraftStream(api, { chatId: -100123 });
+
+      stream.update("Thinking about the request");
+      await vi.advanceTimersByTimeAsync(4_100);
+      stream.update("Thinking about the request again");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("waits for a newer update after Telegram itself rejects a preview with 429", async () => {
     await withFakeTimers(async () => {
       vi.setSystemTime(60_000);

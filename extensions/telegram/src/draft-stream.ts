@@ -161,9 +161,17 @@ export function createTelegramDraftStream(params: {
           previewTurn.release();
           return;
         }
-        loop.flush().catch((retryErr: unknown) => {
-          params.warn?.(`telegram stream preview retry failed: ${formatErrorMessage(retryErr)}`);
-        });
+        loop.flush().then(
+          () => {
+            if (!previewRetryTimer) {
+              previewTurn.release();
+            }
+          },
+          (retryErr: unknown) => {
+            previewTurn.release();
+            params.warn?.(`telegram stream preview retry failed: ${formatErrorMessage(retryErr)}`);
+          },
+        );
       },
       readTelegramRetryAfterMs(err) ?? throttleMs,
     );
@@ -345,6 +353,8 @@ export function createTelegramDraftStream(params: {
       if (!streamState.final && isTelegramRateLimitError(err)) {
         if (isTelegramSkippedUpdateError(err)) {
           retrySkippedPreview(err);
+        } else {
+          endPreviewWork();
         }
         return false;
       }
@@ -593,6 +603,7 @@ export function createTelegramDraftStream(params: {
     streamVisibleSinceMs = undefined;
     lastSentPreviewKey = "";
     if (!continueFinalPagination) {
+      endPreviewWork();
       finalPagePlan = undefined;
       lastRequestedText = "";
       lastDeliveredText = "";

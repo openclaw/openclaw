@@ -241,6 +241,41 @@ describe("Telegram request contracts through real clients", () => {
     }
   });
 
+  it("frees a topic's preview turn when its stream moves to a new message", async () => {
+    const bot = limitedClient();
+    const rotating = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 9, scope: "forum" },
+    });
+    const live = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 7, scope: "forum" },
+    });
+    try {
+      await runReplaceableTelegramRequest(
+        () => bot.api.sendMessage(-1001, "topic 5 preview", { message_thread_id: 5 }),
+        { message_thread_id: 5 },
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      rotating.update("topic 9 preview");
+      await rotating.flush();
+      rotating.forceNewMessage();
+      await vi.advanceTimersByTimeAsync(3_100);
+      live.update("topic 7 preview");
+      await live.flush();
+      expect(
+        fixture.requests
+          .filter(({ method }) => method === "sendMessage")
+          .map(({ fields }) => fields.text),
+      ).toEqual(["topic 5 preview", "topic 7 preview"]);
+    } finally {
+      await rotating.stop();
+      await live.stop();
+    }
+  });
+
   it("bounds a direct delete request with the control-call deadline", async () => {
     const held = { arrived: createDeferred<void>(), release: createDeferred<void>() };
     fixture.requestHold = held;
