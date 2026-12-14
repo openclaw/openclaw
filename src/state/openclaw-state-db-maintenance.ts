@@ -701,19 +701,28 @@ export function writeCurrentStateSchemaMetadata(db: DatabaseSync, now: number): 
   );
 }
 
-export function getOpenClawStateReplaySchema(
+export function resolveOpenClawStateCanonicalSchema(
   database: DatabaseSync,
-  options: { includeVersionLazyAdditiveTables: boolean; includeAgentDeletionJournal?: boolean },
+  schema = OPENCLAW_STATE_SCHEMA_SQL,
 ): string {
-  const schema = getOpenClawStateRuntimeSchema({
-    ...options,
-    includeAgentDeletionJournal:
-      options.includeAgentDeletionJournal ?? tableExists(database, "agent_deletion_journal"),
-  });
   return tableExists(database, "subagent_runs") &&
     !tableHasColumn(database, "subagent_runs", "maintenance_protected")
     ? withLegacySubagentMaintenanceProtected(schema)
     : schema;
+}
+
+export function getOpenClawStateReplaySchema(
+  database: DatabaseSync,
+  options: { includeVersionLazyAdditiveTables: boolean; includeAgentDeletionJournal?: boolean },
+): string {
+  return resolveOpenClawStateCanonicalSchema(
+    database,
+    getOpenClawStateRuntimeSchema({
+      ...options,
+      includeAgentDeletionJournal:
+        options.includeAgentDeletionJournal ?? tableExists(database, "agent_deletion_journal"),
+    }),
+  );
 }
 
 export function executeCanonicalStateSchema(

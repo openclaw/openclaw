@@ -36,6 +36,7 @@ import {
   hasLegacySubagentRetainedResultWork,
   hasOperatorApprovalResolutionRefWork,
 } from "./openclaw-state-db-legacy-backfills.js";
+import { resolveOpenClawStateCanonicalSchema } from "./openclaw-state-db-maintenance.js";
 import { detectOperatorApprovalSchemaMigration } from "./openclaw-state-db-operator-approval-migration.js";
 import { hasOpenClawStatePermissionDrift } from "./openclaw-state-db-permissions.js";
 import {
@@ -43,7 +44,7 @@ import {
   hasRecordedStateDatabaseDamage,
 } from "./openclaw-state-db-repair-pending.js";
 import { hasAdditiveStateSchemaRepairWork } from "./openclaw-state-db-schema-additive.js";
-import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import {
   assertCanonicalAgentDatabasesPrimaryKey,
   assertCanonicalStateSchemaShape,
@@ -171,7 +172,7 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
             ? Number(table.strict) !== 1
             : !(journalOptional && DOCTOR_OWNED_STATE_TABLES.some((owned) => owned === name));
         }) ||
-        collectSqliteSchemaIssues(db, OPENCLAW_STATE_SCHEMA_SQL, {
+        collectSqliteSchemaIssues(db, resolveOpenClawStateCanonicalSchema(db), {
           allowedMissingTables: [
             ...LAZY_ADDITIVE_STATE_TABLES,
             ...(journalOptional ? DOCTOR_OWNED_STATE_TABLES : []),
@@ -179,9 +180,6 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
           allowedMissingColumns: CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS.map(
             ({ tableName, columnName }) => `${tableName}.${columnName}`,
           ),
-          allowedMissingIndexes: tableHasColumn(db, "subagent_runs", "maintenance_protected")
-            ? []
-            : ["idx_subagent_runs_maintenance_protected"],
         }).length > 0
       );
     },
@@ -191,22 +189,12 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
     work: ({ db, pathname }) => {
       let drifted = false;
       const refused = refuses(() => {
-        const allowMissingSubagentMaintenanceIndex = !tableHasColumn(
-          db,
-          "subagent_runs",
-          "maintenance_protected",
-        );
-        drifted = findCanonicalSqliteIndexDrift(
-          OPENCLAW_STATE_SCHEMA_SQL,
-          pathname,
-          createSqliteTableContractReader(db),
-        ).some(
-          (index) =>
-            !(
-              allowMissingSubagentMaintenanceIndex &&
-              index.name === "idx_subagent_runs_maintenance_protected"
-            ),
-        );
+        drifted =
+          findCanonicalSqliteIndexDrift(
+            resolveOpenClawStateCanonicalSchema(db),
+            pathname,
+            createSqliteTableContractReader(db),
+          ).length > 0;
       });
       return refused || drifted;
     },

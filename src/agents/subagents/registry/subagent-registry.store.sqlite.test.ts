@@ -934,12 +934,12 @@ describe("subagent registry sqlite store", () => {
     expect(firstRepair.warnings).toEqual([]);
     const secondRepair = repairOpenClawStateDatabaseSchema();
     expect(secondRepair).toEqual({ changes: [], warnings: [] });
+
+    const upgraded = openOpenClawStateDatabase();
     const doctorPlan = await planOpenClawStateDatabaseDoctorRepair({
       env: { OPENCLAW_STATE_DIR: tempStateDir! },
     });
     expect(doctorPlan.decision).toBe("none");
-
-    const upgraded = openOpenClawStateDatabase();
     expect(
       upgraded.db
         .prepare(
@@ -977,7 +977,6 @@ describe("subagent registry sqlite store", () => {
     ]);
 
     upgraded.db.exec("DROP INDEX idx_subagent_runs_maintenance_protected;");
-    closeOpenClawStateDatabaseForTest();
     const driftedPlan = await planOpenClawStateDatabaseDoctorRepair({
       env: { OPENCLAW_STATE_DIR: tempStateDir! },
     });
