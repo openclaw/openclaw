@@ -186,6 +186,12 @@ describe("explicit full-message reads", () => {
 
   it.each([
     {
+      name: "user message returned as a preview",
+      messageId: "notes",
+      message: { role: "user", content: "Notes", __openclaw: { id: "notes", truncated: true } },
+      next: { ok: true, message: { role: "user", content: "Notes in full" } },
+    },
+    {
       name: "pending input whose custody ended",
       messageId: "pending:input-1",
       message: { role: "user", content: "Queued input", __openclaw: { id: "pending:input-1" } },

@@ -186,11 +186,13 @@ export function createSidebarFullMessageLoader(
       return null;
     }
     const message = asOptionalRecord(result?.message);
+    const metadata = asOptionalRecord(message?.["__openclaw"]);
     if (
       cacheable &&
       result?.ok &&
       message &&
-      !asOptionalRecord(message["__openclaw"])?.importedFrom &&
+      !metadata?.importedFrom &&
+      !(message.role === "user" && metadata?.truncated === true) &&
       !(message.role === "assistant" && message.stopReason === "error")
     ) {
       if (scope.messages.size >= 16) {
