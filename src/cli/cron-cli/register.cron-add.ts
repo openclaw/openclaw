@@ -50,50 +50,47 @@ const DECLARATION_UNRECONCILED_FIELDS = {
   "--wake": "wakeMode",
 } as const;
 
+type DeclarationOptionRequest = {
+  flag: keyof typeof DECLARATION_UNRECONCILED_FIELDS;
+  value: string | undefined;
+  editArgs?: string;
+};
+
 function warnUnappliedDeclarationOptions(
   res: unknown,
-  requested: ReadonlyArray<
-    readonly [keyof typeof DECLARATION_UNRECONCILED_FIELDS, string | undefined]
-  >,
+  requested: ReadonlyArray<DeclarationOptionRequest>,
   gateway: Pick<GatewayRpcOpts, "url" | "port" | "token" | "password">,
 ): void {
   if (!isRecord(res) || res.created !== false || !isRecord(res.job)) {
     return;
   }
   const job = res.job;
-  const unapplied = requested.flatMap(([flag, value]) => {
-    if (value === undefined) {
-      return [];
-    }
-    return (job[DECLARATION_UNRECONCILED_FIELDS[flag]] ?? "") === value ? [] : [{ flag, value }];
-  });
+  const unapplied = requested.filter(
+    ({ flag, value }) =>
+      value !== undefined && (job[DECLARATION_UNRECONCILED_FIELDS[flag]] ?? "") !== value,
+  );
   if (unapplied.length === 0) {
     return;
   }
-  const jobId = typeof job.id === "string" ? job.id : "<jobId>";
-  const hints = unapplied.flatMap(({ flag, value }) => {
-    if (flag === "--description" && value === "") {
-      return ["Use --description= to clear the description."];
-    }
-    if (flag === "--session" && (value === "main" || value === "isolated" || value === "current")) {
-      return [`Use --session ${value}, the target this add resolved.`];
-    }
-    return [];
-  });
+  const instructions = unapplied.map(
+    ({ flag, editArgs }) => editArgs ?? `${flag} with the value you passed to this add`,
+  );
   const gatewayFlags = (["url", "port", "token", "password"] as const)
     .filter((key) => gateway[key] !== undefined)
     .map((key) => `--${key}`);
-  if (gatewayFlags.length > 0) {
-    hints.push(
-      `Also pass the same Gateway options you passed to this add: ${gatewayFlags.join(", ")}.`,
-    );
-  }
   defaultRuntime.error(
     theme.warn(
       [
-        `--declaration-key matched existing job ${jobId} and kept its stored ${unapplied.map(({ flag }) => flag).join(", ")}.`,
-        `To apply them, run ${formatCliCommand("openclaw automations edit")} ${jobId} with those options and the values you passed to this add.`,
-        ...hints,
+        `--declaration-key matched an existing job and kept its stored ${unapplied.map(({ flag }) => flag).join(", ")}.`,
+        `To apply them, run ${formatCliCommand("openclaw automations edit")} with the job id as one argument, plus: ${instructions.join("; ")}.`,
+        ...(gatewayFlags.length > 0
+          ? [
+              `Also pass the same Gateway options you passed to this add: ${gatewayFlags.join(", ")}.`,
+            ]
+          : []),
+        typeof job.id === "string"
+          ? `Job id (also job.id in the JSON output): ${job.id}`
+          : "The job id is job.id in the JSON output.",
       ].join(" "),
     ),
   );
@@ -471,22 +468,38 @@ export function registerCronAddCommand(cron: Command) {
             const res = await callGatewayFromCli("cron.add", opts, params);
             printCronJson(res);
             if (declarationKey) {
+              const resolvedSession =
+                sessionSource === "cli"
+                  ? resolveCronCurrentSessionTarget({ sessionTarget, sessionKey })
+                  : undefined;
+              const explicitWake = cmd.getOptionValueSource("wake") === "cli";
               warnUnappliedDeclarationOptions(
                 res,
                 [
-                  ["--name", name],
-                  [
-                    "--description",
-                    typeof opts.description === "string" ? (description ?? "") : undefined,
-                  ],
-                  [
-                    "--session",
-                    sessionSource === "cli"
-                      ? resolveCronCurrentSessionTarget({ sessionTarget, sessionKey })
-                      : undefined,
-                  ],
-                  ["--session-key", sessionKey],
-                  ["--wake", cmd.getOptionValueSource("wake") === "cli" ? wakeMode : undefined],
+                  { flag: "--name", value: name },
+                  {
+                    flag: "--description",
+                    value: typeof opts.description === "string" ? (description ?? "") : undefined,
+                    editArgs: description ? undefined : "--description=",
+                  },
+                  {
+                    flag: "--session",
+                    value: resolvedSession,
+                    editArgs:
+                      resolvedSession && !resolvedSession.startsWith("session:")
+                        ? `--session ${resolvedSession}`
+                        : undefined,
+                  },
+                  {
+                    flag: "--session-key",
+                    value: typeof opts.sessionKey === "string" ? (sessionKey ?? "") : undefined,
+                    editArgs: sessionKey ? undefined : "--clear-session-key",
+                  },
+                  {
+                    flag: "--wake",
+                    value: explicitWake ? wakeMode : undefined,
+                    editArgs: `--wake ${wakeMode}`,
+                  },
                 ],
                 opts,
               );
