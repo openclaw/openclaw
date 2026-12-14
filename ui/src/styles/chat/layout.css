@@ -436,7 +436,6 @@ openclaw-pending-session-create {
   animation: none;
 }
 
-.chat-gutter-stack,
 .chat-topbar-notices {
   position: absolute;
   z-index: 24;
@@ -466,15 +465,15 @@ openclaw-pending-session-create {
   overflow-wrap: anywhere;
 }
 
+.chat-topbar-notices .callout__title {
+  max-height: min(6lh, 25cqh);
+  overflow: auto;
+}
+
 .sidebar-region
   > .sidebar-region__header:has(.chat-pane__connection)
   ~ :where(.sidebar-region__primary)
-  .chat-gutter-stack,
-.sidebar-region
-  > .sidebar-region__header:has(.chat-pane__connection)
-  ~ :where(.sidebar-region__primary)
-  .chat-topbar-notices,
-.sidebar-region__header:has(.chat-pane__connection) > .chat-topbar-notices:has(.chat-error) {
+  .chat-topbar-notices {
   padding-top: 38px;
 }
 

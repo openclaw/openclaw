@@ -173,9 +173,7 @@ suite.define(() => {
             const lanes = [
               ...element
                 .closest(".chat-pane-cache__pane--visible")!
-                .querySelectorAll(
-                  ".chat-gutter-stack, .chat-main__conversation-column > .chat-topbar-notices",
-                ),
+                .querySelectorAll(".chat-topbar-notices"),
             ].filter((lane) => lane.getClientRects().length > 0);
             return {
               belowHeader: indicator.top >= headerBounds.bottom,
