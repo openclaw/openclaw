@@ -504,18 +504,12 @@ describe("warm text compaction at the request boundary", () => {
   );
 
   const pluginStream = { strategy: "provider" };
+  const vertexStream = { window: 110_000, strategy: "anthropic-vertex" };
   it.each([
     ["anthropic-messages", model.id, 128_000, undefined, undefined, 0, { window: 110_000 }],
     ["anthropic-messages", model.id, 128_000, 50_000, undefined, 1, { window: 110_000 }],
-    [
-      "anthropic-messages",
-      model.id,
-      128_000,
-      undefined,
-      undefined,
-      1,
-      { window: 110_000, strategy: "anthropic-vertex" },
-    ],
+    ["anthropic-messages", model.id, 128_000, undefined, undefined, 1, vertexStream],
+    ["anthropic-messages", model.id, 128_000, 32_000, undefined, 0, vertexStream],
     [
       "openai-chatgpt-responses",
       "gpt-5.4",

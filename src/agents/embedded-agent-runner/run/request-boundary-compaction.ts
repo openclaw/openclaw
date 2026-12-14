@@ -401,13 +401,15 @@ export function createRequestBoundaryCompaction(params: {
     const reservation =
       model.compactionOutputTokens !== undefined
         ? requestedMaxTokens || model.compactionOutputTokens
-        : params.streamStrategy === `boundary-aware:${model.api}`
-          ? await resolveRequestOutputTokens(model, {
+        : await resolveRequestOutputTokens(
+            model,
+            {
               maxTokens: requestedMaxTokens,
               reasoning: options?.reasoning,
               thinkingBudgets: options?.thinkingBudgets,
-            })
-          : undefined;
+            },
+            params.streamStrategy,
+          );
     if (
       !afterToolResult &&
       !requestAnchor &&
