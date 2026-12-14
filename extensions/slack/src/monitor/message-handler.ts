@@ -77,9 +77,14 @@ function slackQueuedMessage(
   if (!rawText || !rawText.startsWith(primary) || !agentText?.endsWith(rawText)) {
     return undefined;
   }
-  const normalize = (parts: string[]) =>
-    parts.filter(Boolean).join("\n").trim().replace(/\r\n?/g, "\n");
   const rows: QueuedSlackMessage[] = [];
+  const queuedText = () =>
+    rows
+      .map((row) => row.text)
+      .filter(Boolean)
+      .join("\n")
+      .trim()
+      .replace(/\r\n?/g, "\n");
   let originalText = "";
   return {
     onDeferred() {
@@ -91,7 +96,7 @@ function slackQueuedMessage(
           text: resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "",
         });
       }
-      originalText = normalize(rows.map((row) => row.text));
+      originalText = queuedText();
       for (const [key, index] of keys) {
         pending.set(key, rows[index]!);
       }
@@ -114,7 +119,6 @@ function slackQueuedMessage(
           : undefined;
       };
       const { readSlackMessages } = await import("../actions.js");
-      const parts: string[] = [];
       for (const [i, { message, opts }] of entries.entries()) {
         const result = message.ts
           ? await lookup(() =>
@@ -128,13 +132,15 @@ function slackQueuedMessage(
             ).catch(() => undefined)
           : undefined;
         const current = result?.messages[0];
-        parts.push(
-          current && current.user === message.user
-            ? (resolveSlackMessageText(current, { preserveMessageTextWhitespace: true }) ?? "")
-            : rows[i]!.text,
-        );
+        const row = rows[i]!;
+        const editedAt = Number(current?.edited?.ts ?? current?.ts);
+        if (current && current.user === row.user && editedAt >= row.editedAt) {
+          row.text =
+            resolveSlackMessageText(current, { preserveMessageTextWhitespace: true }) ?? "";
+          row.editedAt = editedAt;
+        }
       }
-      const latest = normalize(parts);
+      const latest = queuedText();
       if (latest === originalText) {
         return undefined;
       }

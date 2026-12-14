@@ -661,6 +661,37 @@ describe("createSlackMessageHandler", () => {
     },
   );
 
+  it("keeps the newest queued revision across Slack reads and received edits", async () => {
+    const actions = await import("../actions.js");
+    const ctx = createContext();
+    const message = makeMessage("123.000001", "BLUE", { channel: "D111" });
+    const prepared = {
+      ctx,
+      message,
+      isDirectMessage: true,
+      renderedPrimaryText: "BLUE",
+      ctxPayload: { agentText: "BLUE", rawText: "BLUE" },
+    };
+    prepareMock.mockResolvedValueOnce(prepared);
+    await testHandler({ ctx })(message, { turnAdoptionLifecycle: lifecycle() });
+    await runOnFlush();
+    const queued = dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!;
+    queued.onDeferred?.();
+    const [pending] = Array.from(ctx.queuedMessages!.values());
+    Object.assign(pending!, { text: "GREEN", editedAt: 123.000003 });
+    const lookup = vi.spyOn(actions, "readSlackMessages");
+    const read = (text: string, ts?: string) => {
+      const edited = ts ? { ts } : undefined;
+      const current = { ts: message.ts, user: message.user, text, edited };
+      lookup.mockResolvedValueOnce({ messages: [current], hasMore: false });
+      return queued.queuedMessage!.read(new AbortController().signal);
+    };
+    expect(await read("GOLD", "123.000002")).toBe("GREEN");
+    expect(await read("GOLD", "123.000004")).toBe("GOLD");
+    expect(await read("BLUE")).toBe("GOLD");
+    await queued.onSettled?.();
+  });
+
   it("flushes buffered text before a table-bearing message", async () => {
     const handler = testHandler({ cfg: debouncedConfig });
 
