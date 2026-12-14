@@ -37,9 +37,11 @@ it.skipIf(process.platform === "win32")(
     const instance = await createOpenClawTestInstance({
       name: "gateway-restart-cold-selection",
       signal,
+      gatewayCommandPrefix: process.platform === "linux" ? ["node"] : undefined,
       config: {
         plugins: { allow: [], slots: { memory: "none" } },
         browser: { enabled: false },
+        gateway: { resources: { profile: "standard" } },
         update: { checkOnStart: false },
         session: {
           maintenance: {
@@ -72,18 +74,26 @@ it.skipIf(process.platform === "win32")(
           raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
         });
         void client.request("sessions.storage.run", {}).catch(() => undefined);
-        const selectionPid = await vi.waitFor(
+        const selection = await vi.waitFor(
           async () => {
             expect(existsSync(flag("selection-entered")), instance.logs()).toBe(true);
-            const pid = Number(await readFile(flag("selection-entered"), "utf8"));
-            expect(pid).toBeGreaterThan(0);
-            return pid;
+            const selection = JSON.parse(await readFile(flag("selection-entered"), "utf8")) as {
+              pid: number;
+              ppid: number;
+            };
+            expect(selection.pid).toBeGreaterThan(0);
+            return selection;
           },
           { timeout: 20_000 },
         );
         await writeFile(flag("release"), "");
         const pid = instance.child?.pid;
         expect(pid).toBeDefined();
+        if (process.platform === "linux") {
+          const broker = /spawn broker ready pid=(\d+)/u.exec(instance.logs());
+          expect(broker, instance.logs()).not.toBeNull();
+          expect(selection.ppid).toBe(Number(broker?.[1]));
+        }
         expect(
           writeGatewayRestartIntentSync({
             env: instance.env,
@@ -101,8 +111,8 @@ it.skipIf(process.platform === "win32")(
           { timeout: 2_000 },
         );
         expect(performance.now() - startedAt).toBeLessThan(2_000);
-        expect(selectionPid).not.toBe(pid);
-        expect(() => process.kill(selectionPid, 0)).toThrowError(
+        expect(selection.pid).not.toBe(pid);
+        expect(() => process.kill(selection.pid, 0)).toThrowError(
           expect.objectContaining({ code: "ESRCH" }),
         );
         expect(existsSync(flag("selection-returned"))).toBe(false);
