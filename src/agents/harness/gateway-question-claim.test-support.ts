@@ -1,7 +1,6 @@
 import { expect } from "vitest";
 import { claimPendingAgentQuestionAnswer } from "./gateway-question.js";
 
-/** A denied submission probes admission without claiming input or sending an RPC. */
 export async function expectPendingQuestionAnswerClaimable(
   sessionKey: string,
   claimable: boolean,

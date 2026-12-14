@@ -32,8 +32,6 @@ const MAX_BOOTSTRAP_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_BOOTSTRAP_ARCHIVE_FILES = 128;
 const MAX_BOOTSTRAP_PACKAGES = MAX_BOOTSTRAP_ARCHIVE_FILES - 1;
 const MAX_BOOTSTRAP_MANIFEST_BYTES = 2 * 1024 * 1024;
-// The compressed and total-payload limits match ClawHub's ClawPack contract.
-// The expanded TAR and entry-count ceilings bound this credential-job parser.
 const MAX_CLAWPACK_BYTES = CLAWHUB_PUBLICATION_TAR_LIMITS.maxArchiveBytes;
 
 function fail(message) {

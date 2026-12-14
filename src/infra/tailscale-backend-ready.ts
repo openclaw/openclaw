@@ -10,7 +10,6 @@ const TAILSCALE_BACKEND_READY_WAIT_MS = 90_000;
 const TAILSCALE_BACKEND_READY_POLL_MS = 2_000;
 const TAILSCALE_PREREQUISITE_RECOVERY_MIN_POLL_MS = 1_000;
 const TAILSCALE_PREREQUISITE_RECOVERY_MAX_POLL_MS = 30_000;
-/** Backend states the daemon reports only while it is still coming up after boot. */
 const TAILSCALE_BOOTING_BACKEND_STATES = new Set(["NoState", "Starting"]);
 type TailscaleOperatorActionBackendState = "NeedsLogin" | "NeedsMachineAuth";
 
@@ -129,9 +128,6 @@ export function isTransientTailscaleStatusError(error: unknown): boolean {
     .join("\n")
     .toLowerCase();
 
-  // The CLI's connect failure wording varies by platform and version: "local tailscaled",
-  // "local tailscaled process", "local Tailscale service", "local Tailscale daemon". The
-  // shared prefix is the stable contract (tailscale/cmd/tailscale/cli/diag.go).
   return (
     record?.timedOut === true ||
     detail.includes("failed to connect to local tailscale") ||
@@ -140,12 +136,6 @@ export function isTransientTailscaleStatusError(error: unknown): boolean {
   );
 }
 
-/**
- * Wait, bounded, while the local daemon is still booting (`NoState`/`Starting`, or not yet
- * accepting connections). A stopped daemon throws a typed prerequisite failure. Other
- * states, an unreadable status, or the deadline return
- * immediately so the route claim itself reports the authoritative error.
- */
 export async function waitForTailscaleBackendReady(params: {
   bin: string;
   prefix?: string[];
@@ -204,7 +194,6 @@ export async function waitForTailscaleBackendReady(params: {
   }
 }
 
-/** Wait for the exact prerequisite that failed to become usable, without changing it. */
 export async function waitForTailscaleBackendRunning(params: {
   bin: string;
   prefix?: string[];

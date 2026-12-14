@@ -1,16 +1,3 @@
-/**
- * Measure deletion-owned executor admission after startup refused ordinary access.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-deletion-purge-measure.ts
- *   --state-dir <new-synthetic-directory> --prepare [--database-gib 35]
- * Repeat without --prepare on base and candidate; --owner selects an exact historical
- * openclaw-agent-execution-owner.ts copied beside its source. Use --allocations for
- * a separate sampled-allocation pass. Each launch prints A/A controls and five samples.
- * Acceptance: ordinary admission stays refused; deletion-owned admission completes.
- * The fixture has 3,000 real sessions and 62,000 files (1.116 GB). It does not model
- * btrfs. --database-gib fills canonical transcript rows to the requested real size.
- * Only executor acquisition/assertion/release is measured, not purge SQL, file
- * removal, full Gateway deletion or native allocation.
- */
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -91,7 +78,6 @@ try {
       }
     }, target);
     if (databaseGiB > 0) {
-      // Offline synthetic seeding only; real SQLite pages, not a sparse file extension.
       const { db } = openOpenClawAgentDatabase(target);
       const pageSize = Number(db.prepare("PRAGMA page_size").get()!.page_size);
       const size = () => Number(db.prepare("PRAGMA page_count").get()!.page_count) * pageSize;

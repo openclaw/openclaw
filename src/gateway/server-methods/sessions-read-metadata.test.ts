@@ -84,7 +84,6 @@ async function seedMetadataReads(prepareProjection: boolean) {
     });
     await seedLinearSessionTranscript({ ...scope, sessionId, contents: [content] });
   }
-  // Cold reads must start after the seed workers release the same physical stores.
   await closeOpenClawAgentDatabasesAsync(stateDir);
   closeOpenClawAgentDatabasesForTest(stateDir);
   const context = { ...requestContext(cfg), getRuntimeConfig: () => cfg };

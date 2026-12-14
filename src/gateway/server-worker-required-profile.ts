@@ -12,7 +12,6 @@ import { withGatewayWorkerSessionAdmission } from "./server-worker-placement-dis
 import { ensureSessionWorkspaceForPlacement } from "./session-lifecycle-preparation.js";
 import type { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 
-/** Required placement contributes policy; the session and placement owners retain its effects. */
 export function createRequiredWorkerSessionPreparation(options: {
   getConfig: () => OpenClawConfig;
   dispatch: Pick<ReturnType<typeof coordinateWorkerPlacementDispatch>, "ensurePlacement">;
@@ -81,7 +80,6 @@ export function createRequiredWorkerSessionPreparation(options: {
               agentId: identity.agentId!,
             },
             { profileId: required, executionMode: "worker-turn", runSetupScript: false },
-            // The dispatch owner retains source custody after the preparation scope returns.
             assertPolicyCurrent,
           );
         const placement = await options.dispatch.ensurePlacement({
@@ -97,7 +95,6 @@ export function createRequiredWorkerSessionPreparation(options: {
             devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
           },
           assertCurrent,
-          // Dispatch acquires its own session scope and retains it beyond an RPC acknowledgment.
           authorizeDispatch: assertPolicyCurrent,
           signal: source.signal,
           waitForReady: preparation?.waitForReady,

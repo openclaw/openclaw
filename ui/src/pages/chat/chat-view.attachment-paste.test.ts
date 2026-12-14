@@ -144,7 +144,6 @@ describe("chat attachment paste", () => {
     disabled.querySelector("section.chat")!.dispatchEvent(drop);
     expect(drop.defaultPrevented).toBe(true);
     expect(onAttachmentsChange).not.toHaveBeenCalled();
-    // Retained enabled render handlers also consume the current policy.
     getComposerTextarea(container).dispatchEvent(createPasteEvent("data:image/png;base64,YWJj"));
     expect(onAttachmentsChange).not.toHaveBeenCalled();
   });
@@ -206,6 +205,26 @@ describe("chat attachment paste", () => {
       setTimeout(resolve, 0);
     });
     expect(textarea.value).toBe("Draft: dic");
+  });
+
+  it.each([
+    ["the whole draft", 0, "", 0],
+    ["part of the draft", 4, "Old ", 1],
+  ] as const)("replaces a selection of %s with a long paste", async (_, start, kept, cards) => {
+    const draft = "Old instructions";
+    const pastedText = `The replacement. ${"x".repeat(1100)}`;
+    const onAttachmentsChange = vi.fn<(attachments: ChatAttachment[]) => void>();
+    const textarea = getComposerTextarea(
+      renderChatView({ draft, getDraft: () => draft, onAttachmentsChange }),
+    );
+    textarea.focus();
+    textarea.setSelectionRange(start, draft.length);
+    textarea.dispatchEvent(createPasteEvent(pastedText));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(onAttachmentsChange.mock.calls.length).toBe(cards);
+    expect(textarea.value).toBe(cards ? kept : pastedText);
   });
 
   it("preserves pasted-text presentation and restore behavior across handoff", async () => {

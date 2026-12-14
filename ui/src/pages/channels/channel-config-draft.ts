@@ -24,7 +24,6 @@ import { coerceConfigFormValues } from "../../lib/config/config-draft-model.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
 import { storedSecretSource } from "../../lib/config/stored-secret-source.ts";
 
-/** The form's view of a channel: its saved values with the unsaved edits on top. */
 export function applyChannelConfigEdits(
   base: Record<string, unknown> | null,
   channelId: string,
@@ -58,7 +57,6 @@ function savedAt(
   return node;
 }
 
-/** Emptying a field typed over a stored secret keeps the secret; nothing here deletes it. */
 function emptiesStoredSecret(
   base: Record<string, unknown> | null,
   channelId: string,
@@ -70,11 +68,6 @@ function emptiesStoredSecret(
   );
 }
 
-/**
- * Whether an edit would land on a stored secret that isn't proven plain text in the file. The
- * field is read-only then, so only a reference that arrived after typing began gets here, and
- * Save leaves it alone.
- */
 function writesOverReference(
   snapshot: ConfigSnapshot | null | undefined,
   path: ReadonlyArray<string | number>,
@@ -103,11 +96,6 @@ function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-/**
- * A list or object edited whole keeps each stored secret inside it, as a single field does:
- * emptying one keeps it, and one that isn't proven plain text in the file is never written over.
- * Returns undefined when, after that, the edit changes nothing.
- */
 function keepStoredSecrets(params: {
   base: Record<string, unknown> | null;
   snapshot: ConfigSnapshot | null | undefined;
@@ -172,7 +160,6 @@ function diffInto(
       }
     } else if (!sameValue(baseValue, targetValue)) {
       patch[key] = structuredClone(targetValue);
-      // The edit is the whole array, including any entries it removed.
       if (Array.isArray(baseValue)) {
         replacePaths.push(path);
       }
@@ -181,7 +168,6 @@ function diffInto(
   return patch;
 }
 
-/** Only what the edits changed goes out, so untouched secrets stay redacted and off the wire. */
 export function buildChannelConfigPatch(params: {
   base: Record<string, unknown> | null;
   channelId: string;
@@ -223,15 +209,12 @@ function readConfigPath(root: unknown, path: ConfigPath): unknown {
   return node;
 }
 
-/** A field that was or became absent counts too: an added or removed key is a change. */
 const sameConfigValue = (left: unknown, right: unknown) =>
   left === undefined || right === undefined ? left === right : jsonSchemaValuesEqual(left, right);
 
 const startsWith = (path: ConfigPath, prefix: ConfigPath) =>
   prefix.length <= path.length && prefix.every((segment, index) => path[index] === segment);
 
-/** The saved value an edit was made against, at the unit Save writes whole: the edited field,
-    or the whole list when the edit lands in one, since lists go out in full. */
 function channelConfigEditBase(
   saved: Readonly<Record<string, unknown>>,
   path: ConfigPath,
@@ -247,7 +230,6 @@ function channelConfigEditBase(
   return { path: [...path], value: structuredClone(node) };
 }
 
-/** Edited fields whose saved value changed since the edit: writing them would drop that change. */
 export function findChannelConfigConflicts(
   bases: readonly ChannelConfigBase[],
   saved: Readonly<Record<string, unknown>>,
@@ -257,7 +239,6 @@ export function findChannelConfigConflicts(
     .map((base) => base.path);
 }
 
-/** Keep the edits: they now stand against the newer saved values. */
 export function rebaseChannelConfigEdits(
   bases: readonly ChannelConfigBase[],
   saved: Readonly<Record<string, unknown>>,
@@ -268,7 +249,6 @@ export function rebaseChannelConfigEdits(
   }));
 }
 
-/** Use the newer values: drop the edits to the changed fields, keep the rest. */
 export function dropConflictingChannelConfigEdits(
   edits: readonly ChannelConfigEdit[],
   bases: readonly ChannelConfigBase[],
@@ -288,7 +268,6 @@ type ChannelEditState = {
   configUiHints?: ConfigUiHints;
 };
 
-/** Each edit with its stored secrets kept; an edit left changing nothing is dropped. */
 export function keptChannelEdits(
   state: ChannelEditState,
   channelId: string,
@@ -310,10 +289,6 @@ export function keptChannelEdits(
   });
 }
 
-/**
- * Records a field's edit against the saved value it was made on. Inside a list edited whole too,
- * a stored secret is never emptied or written over, and an edit left changing nothing is dropped.
- */
 export function editChannelField(
   channels: {
     editConfig: (channelId: string, edit: ChannelConfigEdit, base?: ChannelConfigBase) => void;

@@ -9,10 +9,6 @@ export async function writeForkingNoOutputScript(
 ): Promise<string> {
   const scriptPath = path.join(dir, "fork-no-output.sh");
   const childPath = path.join(dir, "fork-no-output.mjs");
-  // The descendant publishes its PID after installing its keepalive, so callers
-  // can trigger the idle deadline only after a live process tree is ready. It
-  // stays silent: later output refreshes the idle timer and cancels a deadline
-  // the caller already fired.
   await fs.writeFile(
     childPath,
     [
@@ -56,7 +52,6 @@ export function killPidIfAlive(pid: number | undefined): void {
   try {
     process.kill(pid, "SIGKILL");
   } catch (error) {
-    // The process can exit after the liveness probe; ESRCH already satisfies cleanup.
     if ((error as NodeJS.ErrnoException | undefined)?.code !== "ESRCH") {
       throw error;
     }

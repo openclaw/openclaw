@@ -202,8 +202,6 @@ export async function fetchDiscordGatewayMetadataGuarded(
   const guarded = await fetchWithSsrFGuard({
     url: input,
     init: requestInit,
-    // DNS and proxy preflight run before RequestInit reaches fetch. Surface the
-    // existing metadata watchdog here so the whole lookup shares one deadline.
     ...(signal ? { signal } : {}),
     policy: { allowedHostnames: [DISCORD_API_HOST] },
     capture: false,
@@ -239,7 +237,6 @@ export async function fetchDiscordGatewayMetadataGuarded(
     await guarded.release();
   }
   if (options?.capture) {
-    // Finalization retains capture failures; observe the Promise returned by the SDK view.
     void captureHttpExchangeAsync({
       url: input,
       method: (init?.method as string | undefined) ?? "GET",

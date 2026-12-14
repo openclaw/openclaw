@@ -17,7 +17,6 @@ import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { observeChatSendWork } from "./chat-send-work-admission.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
-/** Join started preparation before releasing its existing controller and caller custody. */
 export async function prepareAdmittedChatSendDispatch({
   params,
   runAbort,
@@ -54,7 +53,6 @@ export async function prepareAdmittedChatSendDispatch({
     }
     const pending = await consumeChatSendCurrent(params, () => {
       runAbort.controller.signal.throwIfAborted();
-      // Detached dispatch keeps the live request root through terminal persistence.
       releaseGatewayRootContinuation = retainGatewayRootWorkAdmissionContinuation() ?? (() => {});
       const ownedWork = params.onAdmissionOwned
         ? observeChatSendWork(admission.run(params.onAdmissionOwned))
@@ -82,7 +80,6 @@ export async function prepareAdmittedChatSendDispatch({
   return { releaseCallerAuthority, releaseGatewayRootContinuation };
 }
 
-/** Own cleanup after chat admission transfers work beyond the request frame. */
 export function createAdmittedChatSendCleanup(params: {
   cleanupAbort: () => void;
   releaseRetainedWork: () => void;
@@ -101,7 +98,6 @@ export function createAdmittedChatSendCleanup(params: {
   };
 }
 
-/** Publish Stop from the captured source identity before releasing its admitted custody. */
 export function finishAbortedChatSend(params: {
   context: Pick<GatewayRequestContext, "dedupe">;
   respond: RespondFn;
@@ -131,16 +127,20 @@ export function finishAbortedChatSend(params: {
   params.respond(true, payload, undefined, { runId: params.runId });
 }
 
-/** Release caller authority when admitted work settles. */
-export function releaseChatSendCallerAuthority(params: {
+export function releaseChatSendCaller(params: {
   operator: { release?: () => void };
   request: Pick<NormalizedChatSendRequest, "providerReviewAcknowledgment">;
+  session: Pick<PreparedChatSendSession, "releaseSessionStorage">;
 }): void {
   try {
-    params.operator.release?.();
-  } finally {
-    if (params.request.providerReviewAcknowledgment) {
-      retireProviderReviewAcknowledgment(params.request.providerReviewAcknowledgment);
+    try {
+      params.operator.release?.();
+    } finally {
+      if (params.request.providerReviewAcknowledgment) {
+        retireProviderReviewAcknowledgment(params.request.providerReviewAcknowledgment);
+      }
     }
+  } finally {
+    params.session.releaseSessionStorage?.();
   }
 }

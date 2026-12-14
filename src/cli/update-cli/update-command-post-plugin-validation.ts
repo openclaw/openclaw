@@ -28,8 +28,6 @@ export function applyPostPluginConfigValidation(
         ]),
       }
     : pluginUpdate;
-  // Only actual target-schema issues supersede a failed Doctor. An unavailable
-  // validator cannot replace the earlier failure or authorize another repair.
   if (
     pluginUpdate.status === "error" &&
     (pluginUpdate.reason !== POST_PLUGIN_DOCTOR_EXECUTION_FAILED_REASON ||
@@ -47,7 +45,6 @@ export function applyPostPluginConfigValidation(
     warnings: [
       ...(pluginUpdate.warnings ?? []),
       {
-        // Released readers omit failureFacts but retain this bounded warning.
         reason: executionFailed
           ? validation.failureFacts
               .map((fact) => fact.message)

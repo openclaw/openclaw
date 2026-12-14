@@ -20,7 +20,6 @@ function captureText(text: string, limit: number): string {
   }
 }
 
-/** Freeze the same ordered and escaped-byte-bounded snapshot used by the model. */
 export function captureChatWorkContext(context: ChatWorkContext): ChatWorkContext {
   const snapshot: ChatWorkContext = { page: "" };
   // SAFETY: the immutable limits record declares exactly the scalar reference fields.
@@ -32,8 +31,6 @@ export function captureChatWorkContext(context: ChatWorkContext): ChatWorkContex
   }
   const detail = context.detail;
   if (detail) {
-    // Preserve names instead of truncating them into collisions; order and escaped
-    // limits keep retries deterministic and plugin data within the prompt budget.
     snapshot.detail = Object.fromEntries(
       Object.keys(detail)
         .filter(
@@ -105,7 +102,6 @@ export function readMessageWorkContext(
     : undefined;
 }
 
-/** Display projection only: never parse or strip user-authored lookalike text. */
 export function projectChatWorkContextForDisplay(message: unknown): unknown {
   const attached = readMessageWorkContext(message);
   if (!attached || attached.text === undefined) {
@@ -113,8 +109,6 @@ export function projectChatWorkContextForDisplay(message: unknown): unknown {
   }
   // SAFETY: readMessageWorkContext only succeeds for a non-array record with a user role.
   const original = message as Record<string, unknown>;
-  // Consume the alternate text before history budgeting; never ship an unbounded
-  // duplicate that could bypass truncation or restore a redacted display field.
   const entry: Record<string, unknown> = {
     ...original,
     __openclaw: {

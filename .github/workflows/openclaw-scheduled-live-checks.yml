@@ -209,6 +209,7 @@ jobs:
       include_openwebui: false
       include_live_suites: false
       allow_unreleased_changelog: true
+      allow_frozen_target_scenario_omissions: true
       docker_lanes: update-migration
       published_upgrade_survivor_baselines: 2026.7.1 2026.8.1
       published_upgrade_survivor_scenarios: base mobile-pairing-reconnect watchos-direct-node

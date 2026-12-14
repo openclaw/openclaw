@@ -22,7 +22,11 @@ const codex = await loadBundledPluginFacade<{
       pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
     },
     config: Record<string, unknown> | undefined,
-    options: { nativeCodeModeEnabled: boolean; hostSystemAgentActive: boolean },
+    options: {
+      nativeCodeModeEnabled: boolean;
+      hostSystemAgentActive: boolean;
+      webSearchAllowed?: boolean;
+    },
   ) => Record<string, unknown>;
 }>({ pluginId: "codex", artifactBasename: "test-api.js" });
 const tempDirs = useSessionStoreTempDirs(afterAll, "codex-child-policy-");
@@ -35,18 +39,22 @@ const prepare = (
     safeDenyToolNames,
     codex.CODEX_NATIVE_TOOL_REQUIREMENTS,
   );
-const threadConfig = (policy: {
-  toolPolicyRestricted: boolean;
-  safeDeniedToolNames?: readonly string[];
-}) =>
+const threadConfig = (
+  policy: {
+    toolPolicyRestricted: boolean;
+    safeDeniedToolNames?: readonly string[];
+  },
+  config: Record<string, unknown> = { "features.apps": true },
+  options: { webSearchAllowed?: boolean } = {},
+) =>
   codex.buildCodexRuntimeThreadConfigForRun(
     {
       modelId: "test-model",
       pluginHarnessToolPolicyRestricted: policy.toolPolicyRestricted,
       pluginHarnessToolPolicySafeDeniedTools: policy.safeDeniedToolNames,
     },
-    { "features.apps": true },
-    { nativeCodeModeEnabled: true, hostSystemAgentActive: false },
+    config,
+    { nativeCodeModeEnabled: true, hostSystemAgentActive: false, ...options },
   );
 
 describe("Codex subagent native tool policy", () => {
@@ -82,7 +90,7 @@ describe("Codex subagent native tool policy", () => {
       tool: "fixture_lookup",
       restricted: true,
     },
-    { name: "mixed unsafe denial", tools: { deny: ["intent", "nodes"] }, restricted: true },
+    { name: "mixed unsafe denial", tools: { deny: ["intent", "browser"] }, restricted: true },
     { name: "wildcard denial", tools: { deny: ["intent*"] }, restricted: true },
     { name: "finite allowlist", tools: { allow: ["message"], deny: ["intent"] }, restricted: true },
     {
@@ -150,18 +158,112 @@ describe("Codex subagent native tool policy", () => {
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
-    expect(config["agents.enabled"]).toBeUndefined();
+    expect(config).not.toHaveProperty(["agents.enabled"]);
   });
 
-  it("restricts the whole native surface for an unaudited denial", async () => {
+  it("preserves native tools when denying audited OpenClaw-only, device, goal, plugin, and session tools", async () => {
+    const deny = [
+      "agents_wait",
+      "code_execution",
+      "create_goal",
+      "dismiss_task",
+      "get_goal",
+      "github_identity_status",
+      "github_publish",
+      "mobile_ui",
+      "nodes",
+      "plugins",
+      "portal",
+      "presence",
+      "screen",
+      "secrets",
+      "sessions",
+      "sessions_yield",
+      "suggest_task",
+      "terminal",
+      "theme",
+      "update_goal",
+    ];
     const policy = await prepare({
       sessionKey: "agent:main:main",
-      sessionId: "policy-unaudited",
-      config: { tools: { deny: ["nodes"] } },
+      sessionId: "policy-audited-core",
+      config: { agents: { entries: { main: { tools: { profile: "coding", deny } } } } },
     });
-    expect(policy.toolPolicyRestricted).toBe(true);
-    expect(threadConfig(policy)["features.code_mode"]).toBe(false);
+    expect(policy.toolPolicyRestricted).toBe(false);
+    expect(policy.safeDeniedToolNames).toEqual(deny.toSorted());
+    for (const tool of deny) {
+      expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
+    }
+    for (const tool of codex.CODEX_NATIVE_TOOL_REQUIREMENTS) {
+      expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(true);
+    }
+    const config = threadConfig(policy);
+    expect(config["features.code_mode"]).toBe(true);
+    expect(config["features.shell_tool"]).toBe(true);
+    expect(config["features.unified_exec"]).not.toBe(false);
+    expect(config["features.view_image"]).not.toBe(false);
+    expect(config["features.apps"]).toBe(true);
+    expect(config["features.goals"]).toBe(false);
+    expect(config["features.tool_suggest"]).toBe(false);
+    expect(config["features.recommended_plugins"]).toBe(false);
+    expect(config).not.toHaveProperty(["agents.enabled"]);
   });
+
+  it("enforces web_search and ask_user denies natively without disabling native coding tools", async () => {
+    const deny = ["ask_user", "web_search"];
+    const policy = await prepare({
+      sessionKey: "agent:main:main",
+      sessionId: "policy-search-and-ask",
+      config: { agents: { entries: { main: { tools: { profile: "coding", deny } } } } },
+    });
+    expect(policy.toolPolicyRestricted).toBe(false);
+    expect(policy.safeDeniedToolNames).toEqual(deny);
+    for (const tool of deny) {
+      expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
+    }
+    const config = threadConfig(
+      policy,
+      {
+        "features.apps": true,
+        "features.default_mode_request_user_input": true,
+        "tools.experimental_request_user_input.enabled": true,
+        "features.standalone_web_search": true,
+        "features.web_search_cached": true,
+        "features.web_search_request": true,
+        web_search: "live",
+      },
+      { webSearchAllowed: true },
+    );
+    expect(config).toMatchObject({
+      "features.code_mode": true,
+      "features.shell_tool": true,
+      "features.default_mode_request_user_input": false,
+      "tools.experimental_request_user_input.enabled": false,
+      "features.standalone_web_search": false,
+      "features.web_search_cached": false,
+      "features.web_search_request": false,
+      web_search: "disabled",
+    });
+    expect(config["features.unified_exec"]).not.toBe(false);
+    expect(config["features.view_image"]).not.toBe(false);
+  });
+
+  it.each(["browser", "view_image", "exec", "sessions_*"])(
+    "restricts the whole native surface for unaudited or indivisible denial %s",
+    async (deniedTool) => {
+      const policy = await prepare({
+        sessionKey: "agent:main:main",
+        sessionId: `policy-unaudited-${deniedTool}`,
+        config: { tools: { deny: [deniedTool] } },
+      });
+      expect(policy.toolPolicyRestricted).toBe(true);
+      const config = threadConfig(policy);
+      expect(config["features.code_mode"]).toBe(false);
+      expect(config["features.shell_tool"]).toBe(false);
+      expect(config["features.unified_exec"]).toBe(false);
+      expect(config["features.view_image"]).toBe(false);
+    },
+  );
 
   it.each([
     { name: "hidden child", key: "subagent", config: {} },
@@ -192,18 +294,14 @@ describe("Codex subagent native tool policy", () => {
       sessionId: "policy-child",
       config: { ...testCase.config, session: { store } },
     });
-    // Direct OpenClaw denial and native restriction must agree on the denied effect.
     for (const tool of ["gateway", "openclaw", "sessions_send", "conversations_turn"]) {
       expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
     }
-    // Session and conversation denies keep the native shell and file surface,
-    // and are enforced by disabling native delegation (the native tools that
-    // can address other threads).
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
     for (const key of ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"]) {
-      expect(config[key], key).toBe(false);
+      expect(config).not.toHaveProperty([key]);
     }
   });
 
@@ -228,7 +326,6 @@ describe("Codex subagent native tool policy", () => {
     const policy = await prepare({
       sessionKey,
       sessionId: "visible-child",
-      // Depth 1 is the leaf at this cap; visible spawns still skip the default denies.
       config: { agents: { defaults: { subagents: { maxSpawnDepth: 1 } } }, session: { store } },
     });
     for (const tool of ["gateway", "sessions_send", "conversations_turn", "sessions_spawn"]) {

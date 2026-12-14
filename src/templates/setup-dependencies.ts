@@ -41,14 +41,12 @@ function dependencyFailure(
         : typeof details.name === "string"
           ? details.name
           : (declared?.path ?? action.id),
-    // A blocked bundled action carries no reason; its blocker is filed under the declaration.
     reason:
       plan.blockers.find((blocker) => blocker.path === `$.${collection}[${index}]`)?.message ??
       reason,
   };
 }
 
-/** Workspace preparation is complete. Install only declared dependencies under its existing lease. */
 export async function finishTemplateDependencies(
   source: VerifiedTemplateSource,
   input: ChatTemplateAddInput,
@@ -76,7 +74,6 @@ export async function finishTemplateDependencies(
     ...source,
     manifest: {
       ...source.manifest,
-      // A ClawHub plugin is never inspected, downloaded, installed or enabled here.
       plugins: source.manifest.plugins.filter((plugin) => "path" in plugin),
       automations: [],
     },
@@ -99,8 +96,6 @@ export async function finishTemplateDependencies(
     leaseSet: options.leaseSet,
     config,
     ...(input.reloadPlugins ? { reloadPlugins: input.reloadPlugins } : {}),
-    // No review step exists: a bundled plugin installs with the capabilities it
-    // declares. One that carries a warning is reported below, never confirmed.
     pluginConsent: {
       onCapabilityConsent: async (review: { reviewToken: string }) => ({
         reviewToken: review.reviewToken,
@@ -138,7 +133,6 @@ export async function finishTemplateDependencies(
         report.mcpServers.push(action.id);
       }
     } catch (error) {
-      // Lost authority ends creation; any other failure is one item to report.
       options.assertCurrent?.();
       fail(coerceErrorMessage(error));
     }

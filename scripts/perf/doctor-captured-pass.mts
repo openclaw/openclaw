@@ -1,9 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/doctor-captured-pass.mts seed
-//   --source-root <source> --scratch-root <scratch> --fixture-dir <owned-new-dir> [--bytes 134217728]
-// node --import ./scripts/tsx.mjs scripts/perf/doctor-captured-pass.mts run
-//   --source-root <driver-source> --runtime-root <built-capsule> --scratch-root <scratch>
-//   --fixture-dir <copy> --output <dir>
-// The caller owns fixture copies, timing/disk locks, observers, profiles, and cleanup.
 import assert from "node:assert/strict";
 import { createCipheriv, createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -93,7 +87,6 @@ if (mode === "seed") {
   fs.mkdirSync(output, { recursive: true });
 }
 
-// Preserve measurement transport, never inherited credentials or live configuration.
 const isolatedEnv: NodeJS.ProcessEnv = {};
 for (const [name, value] of Object.entries(process.env)) {
   if (

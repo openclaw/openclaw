@@ -121,7 +121,6 @@ describe("exact system-agent plugin artifacts", () => {
   }
 
   it("retains reviewed bytes and installs them after the task source changes", async () => {
-    // Compiled chunks and directory headers both count toward archive admission.
     const { operation, review } = await prepare(600);
     const reviewedBytes = await fs.readFile(operation.path);
     expect(review).toMatchObject({
@@ -164,7 +163,6 @@ describe("exact system-agent plugin artifacts", () => {
   });
 
   it("rejects archives beyond the shared entry ceiling before retaining a review", async () => {
-    // In-memory headers reach count admission without creating 50,001 fixture inodes.
     const archive = Buffer.alloc(50_001 * 512 + 1024);
     for (let index = 0; index < 50_001; index += 1) {
       new Header({

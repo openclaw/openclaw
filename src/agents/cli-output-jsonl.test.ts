@@ -224,7 +224,6 @@ describe("parseCliJsonl", () => {
       "google-gemini-cli",
     );
 
-    // rawFinalText is omitted when the final message equals the reply text.
     expect(result?.rawFinalText ?? result?.text.trim()).toBe(expected);
   });
 
@@ -274,7 +273,6 @@ describe("parseCliJsonl", () => {
   });
 
   it("captures the last Claude session_id when an ephemeral id precedes the canonical one", () => {
-    // SessionStart hooks can emit ephemeral IDs whose transcripts never land on disk.
     const result = parseFrames(
       { type: "system", subtype: "init", session_id: "session-ephemeral" },
       { type: "system", subtype: "init", session_id: "session-canonical" },
@@ -294,7 +292,7 @@ describe("parseCliJsonl", () => {
 
     expect(output.usage).toEqual({
       input: 4418,
-      output: 5,
+      output: 534,
       cacheRead: undefined,
       cacheWrite: 36955,
       cacheWrite1h: 36955,
@@ -308,14 +306,28 @@ describe("parseCliJsonl", () => {
       cacheWrite1h: 36955,
       total: undefined,
     });
-    // Every write in this turn used the 1h TTL; the CLI reports costUSD 0.40499 for it.
     const opus48 = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
     expect(calculateUsageCost(output.diagnosticUsage ?? {}, opus48).total).toBeCloseTo(0.40499, 8);
   });
 
+  it("counts final call deltas once when a delivered reply has no native query total", () => {
+    const call = (id: string, input: number) =>
+      claudeStreamEvent({ type: "message_start", message: { id, usage: { input_tokens: input } } });
+    const delta = (output: number) =>
+      claudeStreamEvent({ type: "message_delta", usage: { output_tokens: output } });
+    const output = parseFrames(
+      call("sent", 10),
+      delta(2),
+      call("late", 8),
+      delta(1),
+      delta(58),
+      resultFrame("", { openclaw_source_reply: true }),
+    );
+    expect(output.usage).toMatchObject({ input: 8, output: 58 });
+    expect(output.diagnosticUsage).toMatchObject({ input: 18, output: 60 });
+  });
+
   it("keeps subagent thinking, tools, and messages out of the parent lane", () => {
-    // Claude Code 2.1.234 capture: an Agent (Explore) subagent runs in the
-    // background; its assistant/user records carry parent_tool_use_id.
     const thinking: string[] = [];
     const toolStarts: string[] = [];
     const toolResults: string[] = [];
@@ -340,6 +352,16 @@ describe("parseCliJsonl", () => {
     expect(thinking.join("")).not.toContain("The Glob tool returned no files found");
     expect(thinking.join("")).toContain("The agent has completed");
     expect(assistantMessages).toHaveLength(6);
+    expect(parser.getOutput()).toMatchObject({
+      usage: { input: 10, output: 66, cacheRead: 29_095, cacheWrite1h: 650 },
+      diagnosticUsage: {
+        input: 30,
+        output: 399,
+        cacheRead: 76_886,
+        cacheWrite: 10_457,
+        cacheWrite1h: 10_457,
+      },
+    });
     expect(text).toBe(
       "Agent is running. I'll let you know the count when it finishes.\n\nThere are **7 .d.ts files** in the ./package directory.",
     );

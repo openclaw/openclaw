@@ -17,7 +17,6 @@ import type {
 import { formatSlackTarget } from "./target-parsing.js";
 import { slackContextTargetsMatch } from "./targets.js";
 
-/** One channel-list page, limited to conversations `read` would allow for this caller. */
 export async function listSlackReadableConversations(params: {
   account: ResolvedSlackAccount;
   cfg: OpenClawConfig;
@@ -31,9 +30,7 @@ export async function listSlackReadableConversations(params: {
   lookupWorkspace: () => Promise<SlackTokenWorkspace>;
 }) {
   const { account, context } = params;
-  // A bot sees every public channel; list only conversations its token can read.
   const membersOnly = !params.readToken || params.readToken !== account.userToken?.trim();
-  // Workspace-qualified policy needs the listing workspace before any filtering.
   const teamId = await resolveSlackTokenPolicyTeamId({
     account,
     selectedToken: params.readToken,
@@ -47,8 +44,6 @@ export async function listSlackReadableConversations(params: {
     if (membersOnly && !conversation.isMember) {
       continue;
     }
-    // Identity keeps the caller's qualification so an unqualified current context matches;
-    // policy uses the resolved listing workspace.
     const target = formatSlackTarget({
       teamId: params.requestedTeamId,
       kind: "channel",

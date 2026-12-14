@@ -1,16 +1,16 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayClawHubSkillSearchState
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.findTestField
-import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
 import androidx.compose.runtime.mutableStateOf
@@ -28,9 +28,10 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -121,37 +122,29 @@ class SkillsSettingsScreenTest {
     val prefs = SecurePrefs(app, app.getSharedPreferences("skill-detail-${UUID.randomUUID()}", Context.MODE_PRIVATE))
     val viewModels = ViewModelStore()
     val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.Live)
+    val gateway = NodeRuntimeGatewayTestFixture(runtime)
     val mounted = mutableStateOf(true)
     val enabled = AtomicBoolean(initiallyEnabled)
-    val updates = ConcurrentLinkedQueue<String>()
+    val updates = ConcurrentLinkedQueue<JsonObject>()
     val rejectFirstUpdate = CompletableDeferred<Unit>()
     val errorText = if (initiallyEnabled) "Could not disable skill." else "Could not enable skill."
     try {
       bindNodeRuntimeTestFixture(app, runtime)
-      findTestField(runtime, "connectedEndpoint").set(runtime, GatewayEndpoint.manual("127.0.0.1", 18789))
-      findTestField(runtime, "operatorConnected").set(runtime, true)
-      @Suppress("UNCHECKED_CAST")
-      val display = findTestField(runtime, "_gatewayConnectionDisplay").get(runtime) as MutableStateFlow<GatewayConnectionDisplay>
-      display.value = display.value.copy(isConnected = true)
-      @Suppress("UNCHECKED_CAST")
-      (findTestField(runtime, "_operatorScopes").get(runtime) as MutableStateFlow<List<String>>).value = listOf("operator.admin")
-      runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-        when (method) {
+      gateway.respond = { wire ->
+        when (wire.method) {
           "skills.status" -> {
             """{"skills":[{"skillKey":"fixture-skill","name":"Fixture skill","source":"openclaw-managed","disabled":${!enabled.get()},"eligible":true}]}"""
           }
 
           "skills.update" -> {
-            val request = checkNotNull(params)
+            val request = wire.params
             updates.add(request)
             if (updates.size == 1) {
               rejectFirstUpdate.await()
-              error("Synthetic rejected skill update")
+              throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Synthetic rejected skill update"))
             }
             enabled.set(
-              Json
-                .parseToJsonElement(request)
-                .jsonObject
+              request
                 .getValue("enabled")
                 .jsonPrimitive.boolean,
             )
@@ -159,10 +152,11 @@ class SkillsSettingsScreenTest {
           }
 
           else -> {
-            error("Unexpected method $method")
+            null
           }
         }
       }
+      runBlocking { gateway.connect(methods = setOf("agents.list", "skills.status", "skills.update")) }
       val viewModel = MainViewModel(app, prefs, SavedStateHandle()).also { viewModels.put("skills", it) }
       viewModel.refreshSkills()
       composeRule.setContent {
@@ -201,7 +195,7 @@ class SkillsSettingsScreenTest {
       composeRule.onNodeWithText(errorText).assertDoesNotExist()
       if (initiallyEnabled) toggle.assertIsOff() else toggle.assertIsOn()
       val expected = Json.parseToJsonElement("""{"skillKey":"fixture-skill","enabled":${!initiallyEnabled}}""")
-      assertEquals(listOf(expected, expected), updates.map { Json.parseToJsonElement(it) })
+      assertEquals(listOf(expected, expected), updates.toList())
     } finally {
       rejectFirstUpdate.cancel()
       try {
@@ -209,7 +203,7 @@ class SkillsSettingsScreenTest {
         viewModels.clear()
       } finally {
         try {
-          closeNodeRuntimeTestFixture(runtime)
+          runBlocking { gateway.close() }
         } finally {
           bindNodeRuntimeTestFixture(app, originalRuntime)
         }

@@ -1,6 +1,3 @@
-// OpenClawTests is hosted by the real OpenClaw app (apps/ios/project.yml).
-// Its startup reaches RootTabs, onboarding/settings, and NodeAppModel services.
-// The voice group's typography suite also reads every app/Watch Swift source.
 const sharedOwners = [
   /^apps\/ios\/Sources\//u,
   /^apps\/ios\/Resources\//u,
@@ -40,7 +37,6 @@ const lifecycleOwners = [
   /^apps\/shared\/OpenClawKit\/Tests\/OpenClawKitTests\/(?:ChatComposerTextViewIOSTests|ChatSessionsCodingTests|ToolResultIngestionTransport)\.swift$/u,
 ];
 
-/** Select simulator execution only; the app and test products still compile. */
 export function resolveIosSimulatorTestSelection(
   changedPaths,
   { enabled = true, forceFull = false, fullReason = "full validation" } = {},

@@ -49,8 +49,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Actual RPC admission/creation and dispatch owners, with native Git/checkpoint effects.
-// Provider allocation and remote transport/account responses remain synthetic.
 test.each(["allowed", "policy", "source", "stop"] as const)(
   "required repository sessions.create retains authority after ACK: %s",
   async (scenario) => {
@@ -145,7 +143,6 @@ test.each(["allowed", "policy", "source", "stop"] as const)(
       await resume.promise;
       expect(request).toMatchObject({ imageReserve: true });
       expect(request).not.toHaveProperty("readNativeCredential");
-      // Delay runtime allocation only; real repository startup owns identity admission.
       return originalIntent(selected, request);
     };
     const originalCreate = harness.environments.createWithRequest;
@@ -275,7 +272,6 @@ test.each(["allowed", "policy", "source", "stop"] as const)(
         );
       }
       if (scenario === "stop") {
-        // Targeted Stop uses the real controller effect owner after RPC creation settled.
         const target = captureSessionTarget({
           agentId: "main",
           storeScope: storePath,

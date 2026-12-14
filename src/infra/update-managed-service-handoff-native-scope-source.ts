@@ -1,4 +1,3 @@
-// Embedded into the sealed handoff script; these helpers must not import runtime modules.
 export const MANAGED_HANDOFF_NATIVE_SCOPE_SOURCE = String.raw`
 async function inspectSystemdService(unit, deadline) {
   const result = await runServiceCommand(

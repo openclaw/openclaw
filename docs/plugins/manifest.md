@@ -143,6 +143,9 @@ The anchors from the single-page version still resolve here.
   "description": "OpenRouter provider plugin",
   "version": "1.0.0",
   "providers": ["openrouter"],
+  "providerNames": {
+    "openrouter": "OpenRouter"
+  },
   "modelSupport": {
     "modelPrefixes": ["router-"]
   },
@@ -258,6 +261,7 @@ credentials, approvals, or external-effect authorization. See
 | `kind`                               | No       | `PluginKind \| PluginKind[]` | Declares one or more exclusive plugin kinds (`"memory"`, `"context-engine"`) used by [`plugins.slots.*`](/gateway/configuration-reference#plugins). A plugin that owns both slots declares both kinds in one array.                                                                                                                                                                            |
 | `channels`                           | No       | `string[]`                   | Channel ids owned by this plugin. Used for discovery and config validation.                                                                                                                                                                                                                                                                                                                    |
 | `providers`                          | No       | `string[]`                   | Provider ids owned by this plugin.                                                                                                                                                                                                                                                                                                                                                             |
+| `providerNames`                      | No       | `Record<string, string>`     | Display name per provider id this manifest declares, as a person would recognise it (`"openrouter": "OpenRouter"`). Error messages and model pickers show it instead of the id. Every bundled provider must have one; `models.providers.<id>.name` in config overrides it.                                                                                                                     |
 | `providerCatalogEntry`               | No       | `string`                     | Lightweight provider-catalog module path, relative to the plugin root, for manifest-scoped provider catalog metadata that can be loaded without activating the full plugin runtime.                                                                                                                                                                                                            |
 | `capabilityCatalogEntry`             | No       | `string`                     | Lightweight module of typed speech, realtime transcription, and realtime voice provider descriptors, relative to the plugin root. See [Capability catalogs](#capability-catalogs).                                                                                                                                                                                                             |
 | `modelSupport`                       | No       | `object`                     | Manifest-owned shorthand model-family metadata used to auto-load the plugin before runtime.                                                                                                                                                                                                                                                                                                    |
@@ -365,6 +369,13 @@ composer. It never sends automatically. Installation progress and failures stay 
 the plugin page, and existing chat drafts are preserved. A successful installation
 can open the draft even if credentials or configuration still need attention; prompt
 selection does not add a separate authentication-readiness gate.
+
+On supported macOS desktop releases, ClawHub can open the same flow with
+`openclaw://plugins/try?name=<package>&example=<digest>`. The digest is the lowercase
+hex SHA-256 of the UTF-8 bytes of the normalized example as published, not its
+position in the list. If the current catalog no longer contains that example,
+OpenClaw only opens the plugin page. Existing `openclaw://plugins/install` links
+still open the plugin page without selecting an example.
 
 ## Catalog categories
 

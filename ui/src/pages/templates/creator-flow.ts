@@ -62,7 +62,6 @@ function hasCompleteScope(content: string) {
   );
 }
 
-/** Connection-scoped presentation; the Gateway owns draft bytes and publication authority. */
 export class TemplateCreatorFlow implements TemplateCreator {
   private readonly listeners = createChangeListeners();
   private target: Target | null = null;
@@ -87,7 +86,6 @@ export class TemplateCreatorFlow implements TemplateCreator {
   }
 
   constructor(private readonly context: ApplicationContext) {
-    // Admission installs retirement before the cold presentation can mount.
     const router = context.router;
     let pathname = router.getState().location.pathname;
     router.subscribe(() => {
@@ -116,8 +114,6 @@ export class TemplateCreatorFlow implements TemplateCreator {
     if (!target) {
       return;
     }
-    // Re-read this same private draft, not a new chat turn. Revision polling
-    // also covers approval while the agent is still drafting.
     this.error = null;
     this.seenRevision = null;
     this.changed();
@@ -340,7 +336,6 @@ export class TemplateCreatorFlow implements TemplateCreator {
   }
 
   private schedulePoll(target: Target, generation: number, delay = 2500) {
-    // A read or write can settle after the card unmounts. Keep its result, not its timer.
     if (!this.presentationActive) {
       return;
     }
@@ -383,7 +378,6 @@ export class TemplateCreatorFlow implements TemplateCreator {
         if (!this.signIn && !this.clawHubSignIn.checking && hasCompleteScope(draft.content)) {
           await this.refreshReview(target, generation);
         } else if (this.review) {
-          // No refresh will notify the card to retire its stale preview.
           this.changed();
         }
       }
@@ -497,7 +491,6 @@ export class TemplateCreatorFlow implements TemplateCreator {
           error instanceof GatewayRequestError
             ? asOptionalRecord(asOptionalRecord(error.details)?.templatePublication)?.effect
             : undefined;
-        // A lost transport is not evidence that the registry write did not happen.
         this.publicationIssue = effect === "none" ? "failed" : "unconfirmed";
         this.error = formatUiError(error);
       }

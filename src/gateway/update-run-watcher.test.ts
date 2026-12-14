@@ -39,6 +39,7 @@ vi.mock("./server-update-sentinel.js", async (importOriginal) => ({
   refreshLatestUpdateRestartSentinel: ledger.sentinel,
   getLatestUpdateRestartSentinel: () => null,
 }));
+// mock-isolation: Keep ledger reads synthetic; interruption tests cover real state ownership.
 vi.mock("../infra/update-run-ledger.js", () => ({
   reconcileAbandonedUpdateRunsAsync: async () => [],
   listUpdateRunsAsync: async () => {
@@ -362,7 +363,6 @@ describe("Gateway update run watcher", () => {
         updatedAtMs: 2,
         finishedAtMs: 2,
       };
-      // The row is committed, but this verification cycle still holds its reply.
       ledger.run = terminal;
       await clock.advanceBy(2_000);
       await firstNotice.promise;
@@ -377,7 +377,6 @@ describe("Gateway update run watcher", () => {
       ledger.run = settled;
       verification.resolve([settled]);
       await correctionNotice.promise;
-      // A follow-up cycle starts only after the held result's scan has completed.
       await nextCycle.promise;
       await watcher.stop();
       expect(

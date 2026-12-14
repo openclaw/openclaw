@@ -1,4 +1,3 @@
-// QA evidence for the real Gateway support-export CLI and zip privacy boundary.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";

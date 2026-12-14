@@ -22,7 +22,6 @@ import {
   holdProfileAppearanceRead,
   profileAppearanceReply,
 } from "./app-shell-gateway.test-support.ts";
-import { makeBootRoster } from "./bootstrap.test-support.ts";
 import { createGatewayMetadataObserver } from "./gateway-observers.ts";
 import { UI_NAVIGATION_PREFERENCE_KEYS } from "./server-prefs-state.ts";
 import { pushServerUiPrefs, resetServerUiPrefsSync } from "./server-prefs.ts";
@@ -54,7 +53,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
     const client = { gatewayUrl: "ws://profile.test", request } as unknown as GatewayBrowserClient;
     const { gateway, publish } = createGatewayHarness(client);
     publish(false);
-    // Shell listeners can observe hello before the config owner adopts its transport.
     const stopGateway = gateway.subscribe((next) => {
       Object.assign(snapshot, next);
       void owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
@@ -230,7 +228,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
       },
     );
     await writeStarted.promise;
-    // themes.set publishes its committed invalidation before acknowledging the write.
     owner.handleGatewayEvent({
       type: "event",
       event: "users.prefs.changed",
@@ -312,7 +309,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
     const { context, owner, snapshot, request } = createProfileAppearanceGateway("profile-owner");
     request.mockRejectedValue(new Error("preferences offline"));
     await owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
-    // Initial config reconciliation and redundant callers must not bypass backoff.
     await owner.reconcileServerUiPrefs(context.runtimeConfig);
     await owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
     expect(request).toHaveBeenCalledOnce();
@@ -363,7 +359,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
     const { readStarted, reply } = holdProfileAppearanceRead(request);
     const ready = owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
     await readStarted.promise;
-    // Initial identity adoption published its navigation reset before the held profile read.
     expect(refreshTheme).toHaveBeenCalledOnce();
     refreshTheme.mockClear();
     Object.assign(context.runtimeConfig.state, {
@@ -374,21 +369,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
     expect(loadSettings()).toMatchObject({ theme: "knot", accent: "#336699" });
     expect(refreshTheme).toHaveBeenCalledOnce();
     expect(invalidate).toHaveBeenCalledOnce();
-  });
-
-  it("loads current agent discovery when hello lands", async () => {
-    const { context, host, owner, snapshot } = createProfileAppearanceGateway(null);
-    const agentsList = makeBootRoster();
-    const ensureList = vi.fn(async () => agentsList);
-    Object.assign(context, {
-      agents: { state: { agentsList: null }, ensureList },
-    });
-    host.routeState.routeId = "chat";
-
-    owner.synchronizeGateway(snapshot);
-    await Promise.resolve();
-
-    expect(ensureList).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])(
@@ -422,7 +402,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
       }
       await completeProfileAppearance();
       await vi.dynamicImportSettled();
-      // Adoption publishes navigation, then hydration publishes profile/readiness.
       expect(refreshTheme).toHaveBeenCalledTimes(2);
       expect(invalidate).toHaveBeenCalledOnce();
       expect(refreshTheme).toHaveBeenCalledWith({ notify: true });

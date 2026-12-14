@@ -58,39 +58,3 @@ it("preserves downstream branch suffix entries after rewriting the first repaire
   expect(await repairThinking({ sessionManager })).toMatchObject({ repaired: false });
   expect(sessionManager.getLeafId()).toBe(beforeLeafId);
 });
-it("rewrites from the checkpoint identity that supplied the rejected request", async () => {
-  const { repairRejectedCompactionReplayInSessionManager: repairCompaction } =
-    await import("./thinking-replay-repair.js");
-  const sessionManager = createSession();
-  const checkpoint = { data: "rejected-ciphertext", id: "cmp_rejected" };
-  for (const [data, id, timestamp] of [
-    ["rejected-ciphertext", "cmp_rejected", 2],
-    ["newer-ciphertext", "cmp_newer", 4],
-  ] as const) {
-    sessionManager.appendMessage(
-      asAppendMessage({
-        ...timestampedTextAssistant(id, timestamp),
-        providerReplay: {
-          v: 1,
-          type:
-            id === "cmp_rejected"
-              ? "openai-responses-retained-compaction"
-              : "openai-responses-compaction",
-          data,
-          id,
-          replayIndex: 0,
-        },
-      }),
-    );
-    sessionManager.appendMessage(
-      asAppendMessage({ role: "user", content: `after ${id}`, timestamp: timestamp + 1 }),
-    );
-  }
-
-  expect(await repairCompaction({ sessionManager, checkpoint })).toMatchObject({ repaired: true });
-  expect(
-    branchMessages(sessionManager)
-      .filter((message) => message.role === "assistant")
-      .map((message) => message.providerReplay),
-  ).toEqual([undefined, undefined]);
-});

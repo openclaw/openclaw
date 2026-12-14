@@ -1,4 +1,3 @@
-// Invalid plugin install requests must fail before persistent state or source execution.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -71,7 +70,6 @@ describe("plugin install mutation-free preflight", () => {
 
   it.skipIf(process.platform === "win32").each([
     { flags: [], mode: {} },
-    // A linked install validates in place and records this same path in plugins.load.paths.
     { flags: ["--link"], mode: { dryRun: true } },
   ])(
     "installs the plugin a symlinked parent's `..` leads to, keeping its final link $flags",
@@ -110,7 +108,6 @@ describe("plugin install mutation-free preflight", () => {
       fs.mkdirSync(path.join(root, "physical", "repo"));
       fs.mkdirSync(path.join(root, "repo"));
       fs.symlinkSync(path.join(root, "physical", "nested"), path.join(root, "selected"));
-      // Local Git sources must be relative (`./`, `../` or `~/`).
       const selected = path.relative(process.cwd(), path.join(root, "selected"));
 
       expect(
@@ -123,6 +120,15 @@ describe("plugin install mutation-free preflight", () => {
       });
     },
   );
+
+  it("passes the full local Git tag to the installer", () => {
+    const plan = resolvePluginInstallSourcePlan({ raw: "git:./demo#demo@1.2.3", mode: "install" });
+    const git = plan.ok && plan.request.source === "git" && parseGitPluginSpec(plan.request.spec);
+    expect(git).toMatchObject({
+      url: pathToFileURL(path.resolve("demo")).href.replaceAll("@", "%40"),
+      ref: "demo@1.2.3",
+    });
+  });
 
   it("resolves registered marketplace shorthand before ordinary source classification", async () => {
     fixture.resolveMarketplaceInstallShortcutMock.mockResolvedValue({
@@ -171,6 +177,11 @@ describe("plugin install mutation-free preflight", () => {
     [["\t"], "Plugin install source must not be empty."],
     [["demo", "--marketplace", ""], "--marketplace requires a non-empty source."],
     [["demo", "--marketplace", "\t"], "--marketplace requires a non-empty source."],
+    [
+      ["demo", "--bundled", "--marketplace", "local/repo"],
+      "Choose either --bundled or --marketplace.",
+    ],
+    [["unknown-bundled-fixture", "--bundled"], "Unknown bundled plugin: unknown-bundled-fixture"],
     [
       ["demo", "--marketplace", "local/repo", "--link"],
       "--link is not supported with --marketplace.",

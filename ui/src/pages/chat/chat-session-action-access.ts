@@ -8,7 +8,6 @@ export function readChatSessionActionAccess(
   options: {
     session?: Pick<GatewaySessionRow, "sharingRole" | "invitedAccess">;
     sessionAbortable?: boolean;
-    /** A pane can adopt another participant's run; the Gateway still checks its initiator. */
     runId?: string | null;
   } = {},
 ) {

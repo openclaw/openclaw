@@ -1,7 +1,3 @@
-// Run on the approved benchmark host with Node 26; consolidated variants need --import ./scripts/tsx.mjs.
-// Compare revisions with: scripts/perf/async-store-measure.mjs <variant> 26 20000
-// consolidated uses enterWith; consolidated-run uses run; consolidated-restore
-// also changes a sibling field, exercising restoration into a replacement frame.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -68,7 +64,6 @@ function nativeStores() {
   };
 }
 
-// Experiments only: independent scopes would need their own exit/disable contracts.
 function persistentStores() {
   const carrier = new AsyncLocalStorage();
   const read =
@@ -152,7 +147,6 @@ await stores.within(async () => {
     const nativeFrameSamples = profile.samples.filter((sample) =>
       nativeFrameNodes.has(sample.nodeId),
     );
-    // Timings are separate from the allocation profiler, whose overhead depends on bytes.
     const cpu = process.cpuUsage();
     const started = performance.now();
     for (let index = 0; index < iterations; index++) {
