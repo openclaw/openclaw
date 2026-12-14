@@ -129,7 +129,7 @@ export async function resolveFollowupDeliveryDecision(params: {
         opts?.onBlockReply ||
         queued.queuedFollowupReplyDisposition?.kind === "deliver",
       ));
-  const deliveryContext = resolveFollowupPayloadContext(turn);
+  const deliveryContext = resolveFollowupPayloadContext(turn, true);
   const preparePayloads = createFollowupPayloadPreparer(deliveryContext);
   if (execution.outcome.kind === "aborted") {
     // The one recovery run for a stalled turn stalled too: the notice is the last resort.
@@ -624,7 +624,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderUsername: turn.queued.run.senderUsername,
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
-        currentMessageId: resolveFollowupSourceMessageId(turn.queued),
+        currentMessageId: resolveFollowupSourceMessageId(turn.queued, true),
         cfg: turn.config,
         mirror:
           metadata?.assistantMessageIndex !== undefined ||

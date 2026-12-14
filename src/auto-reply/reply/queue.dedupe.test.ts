@@ -163,6 +163,37 @@ describe("followup queue deduplication", () => {
     expect(enqueue("second", { originatingThreadId: "42" })).toBe(false);
   });
 
+  it("keeps unlike reply policies and ID channels in separate collect turns", async () => {
+    const enqueue = routeEnqueuer(key, { originatingChannel: "telegram", originatingTo: "123" });
+    const facts = [
+      { policy: "allow", channel: "telegram" },
+      { policy: "deny", channel: "telegram" },
+      { policy: "deny", channel: "webchat" },
+    ] as const;
+    for (const [index, { policy, channel }] of facts.entries()) {
+      expect(
+        enqueue(String(index), {
+          messageId: undefined,
+          messageIdChannel: channel,
+          originatingReplyThreading: { implicitCurrentMessage: policy },
+        }),
+      ).toBe(true);
+    }
+    const settlements = getExistingFollowupQueue(key)?.entries.map(
+      (entry) => entry.settlement.promise,
+    );
+    expect(settlements).toHaveLength(facts.length);
+    const { calls, runFollowup } = createDrainRecorder();
+    scheduleFollowupDrain(key, runFollowup);
+    await Promise.all(settlements ?? []);
+    expect(
+      calls.map((run) => ({
+        policy: run.originatingReplyThreading?.implicitCurrentMessage,
+        channel: run.messageIdChannel,
+      })),
+    ).toEqual(facts);
+  });
+
   it("deduplicates redelivery after reply policy changes", async () => {
     const queueKey = `test-dedup-policy-change-${Date.now()}`;
     const { calls, done, runFollowup } = createDrainRecorder();

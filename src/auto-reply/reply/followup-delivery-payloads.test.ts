@@ -43,6 +43,32 @@ describe("resolveFollowupDeliveryPayloads", () => {
     expect(prepare([{ text: "Second" }])[0]?.replyToId).toBeUndefined();
   });
 
+  it("does not consume the first reply slot on opted-out or duplicate payloads", () => {
+    const prepare = createFollowupPayloadPreparer({
+      cfg: {},
+      originatingChannel: "telegram",
+      originatingReplyToMode: "first",
+      implicitReplyToId: "42",
+    });
+    expect(
+      prepare(
+        [
+          { mediaUrl: "file:///tmp/already-sent.png" },
+          { text: "empty target", replyToId: "" },
+          { text: "opted out", replyToCurrent: false },
+          { text: "first reply" },
+          { text: "later reply" },
+        ],
+        { sentMediaUrls: ["file:///tmp/already-sent.png"] },
+      ).map(({ text, replyToId }) => [text, replyToId]),
+    ).toEqual([
+      ["empty target", ""],
+      ["opted out", undefined],
+      ["first reply", "42"],
+      ["later reply", undefined],
+    ]);
+  });
+
   it("drops payloads without visible content", () => {
     expect(resolve([{ text: " \t\n " }, { text: "", mediaUrls: [" "] }])).toEqual([]);
   });

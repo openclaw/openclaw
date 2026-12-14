@@ -194,11 +194,11 @@ export async function executePreparedReplyRun(
     },
     entry: preparedSessionState.sessionEntry,
   });
+  // Prefer Provider over Surface: Surface can carry relayed metadata.
+  const ingressProvider = ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider;
   const messageProvider = resolveOriginMessageProvider({
     originatingChannel: replyRoute.channel,
-    // Prefer Provider over Surface for fallback channel identity.
-    // Surface can carry relayed metadata while Provider owns reply routing.
-    provider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
+    provider: ingressProvider,
   });
   const inputProvenance = ctx.InputProvenance ?? sessionCtx.InputProvenance;
   const freshChannelCronAuthorityTurn = isFreshChannelCronAuthorityTurn({
@@ -415,6 +415,7 @@ export async function executePreparedReplyRun(
   const replyThreading = isBareSessionReset
     ? { ...sessionCtx.ReplyThreading, implicitCurrentMessage: "deny" as const }
     : sessionCtx.ReplyThreading;
+  const groupRoundMessageId = groupTurn && groupTurn.round > 1 ? groupTurn.messageId : undefined;
   const followupRun = {
     createChannelCronAuthority,
     prompt: queuedBody,
@@ -422,7 +423,7 @@ export async function executePreparedReplyRun(
     sourceTurnId: resolveReplySourceTurnId({
       sourceTurnId,
       admissionRunId: sourceMessageId,
-      ingressProvider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
+      ingressProvider,
     }),
     personalBootstrapEligible,
     operatorAuthority: opts?.operatorAuthority,
@@ -461,10 +462,8 @@ export async function executePreparedReplyRun(
             : { kind: "drop" as const, reason: "source-unavailable" as const },
         }
       : {}),
-    messageId:
-      groupTurn && groupTurn.round > 1
-        ? groupTurn.messageId
-        : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid),
+    messageId: groupRoundMessageId ?? sessionCtx.MessageSidFull ?? sessionCtx.MessageSid,
+    messageIdChannel: groupTurn && groupTurn.round > 1 ? null : (ingressProvider ?? null),
     summaryLine: baseBodyTrimmedRaw,
     ...(queuedToolsAllow !== undefined ? { toolsAllow: queuedToolsAllow } : {}),
     ...(opts?.disableTools !== undefined ? { disableTools: opts.disableTools } : {}),

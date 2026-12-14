@@ -12,7 +12,12 @@ import type { ReplyPayload } from "../types.js";
 import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
-import { createDefaults, createTurn as createBaseTurn } from "./followup-delivery.test-helpers.js";
+import {
+  createAccounting,
+  createDefaults,
+  createSettledExecution,
+  createTurn as createBaseTurn,
+} from "./followup-delivery.test-helpers.js";
 import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 
 const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: ChannelPlugin }>({
@@ -368,6 +373,77 @@ describe("follow-up delivery channel boundary", () => {
     await sendToOrigin(turn, [currentReply], { kind: "block" });
     expect(channelState.deliver).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ replyToId: null, threadId: null }),
+      undefined,
+      undefined,
+    );
+  });
+
+  it.each<{
+    name: string;
+    sourceChannel: string | null | undefined;
+    mode?: AdmittedFollowupTurn["queued"]["originatingReplyToMode"];
+    allow?: boolean;
+    tag?: boolean;
+    restart?: boolean;
+    expected: string | null;
+  }>([
+    { name: "inbound Telegram message", sourceChannel: "telegram", expected: "42" },
+    { name: "foreign WebChat ID", sourceChannel: "webchat", expected: null },
+    { name: "reply mode off", sourceChannel: "telegram", mode: "off", expected: null },
+    { name: "batched with no opt-in", sourceChannel: "telegram", mode: "batched", expected: null },
+    {
+      name: "batched with opt-in",
+      sourceChannel: "telegram",
+      mode: "batched",
+      allow: true,
+      expected: "42",
+    },
+    {
+      name: "explicit current reply in off mode",
+      sourceChannel: "telegram",
+      mode: "off",
+      tag: true,
+      expected: "42",
+    },
+    {
+      name: "explicit current reply with foreign ID",
+      sourceChannel: "webchat",
+      tag: true,
+      expected: null,
+    },
+    { name: "legacy envelope without ID origin", sourceChannel: undefined, expected: null },
+    { name: "coordinator ID", sourceChannel: null, expected: null },
+    { name: "restart continuation", sourceChannel: null, restart: true, expected: "41" },
+  ])("replies to the correct queued final anchor: $name", async (testCase) => {
+    register(createChannelPlugin("telegram"));
+    const turn = createTurn("telegram");
+    turn.queued.originatingTo = "123";
+    turn.queued.originatingReplyToMode = testCase.mode ?? "all";
+    turn.queued.originatingReplyThreading = testCase.allow
+      ? { implicitCurrentMessage: "allow" }
+      : undefined;
+    turn.queued.messageId = "42";
+    turn.queued.messageIdChannel = testCase.sourceChannel;
+    if (testCase.restart) {
+      turn.queued.run.inputProvenance = { kind: "internal_system", sourceTool: "restart-sentinel" };
+      turn.queued.originatingReplyToId = "41";
+    }
+    const text = testCase.tag ? "[[reply_to_current]] Queued result" : "Queued result";
+    const decision = await resolveFollowupDeliveryDecision({
+      turn,
+      execution: createSettledExecution(text),
+      accounting: createAccounting([{ text }]),
+    });
+    channelState.outcomes = ["delivered"];
+    await deliverFollowupDecision({
+      turn,
+      decision,
+      defaults: { ...createDefaults(vi.fn()), opts: undefined },
+      runId: "run-1",
+      runFollowup: vi.fn(),
+    });
+    expect(channelState.deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "telegram", to: "123", replyToId: testCase.expected }),
       undefined,
       undefined,
     );

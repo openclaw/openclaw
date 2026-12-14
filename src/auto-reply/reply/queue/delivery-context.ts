@@ -99,8 +99,10 @@ export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): strin
       threadId: run.originatingThreadId,
     }),
     run.originatingDeliveryTo ?? "",
-    resolveFollowupReplyAnchor(run) ?? "",
+    resolveFollowupReplyAnchor(run, { forCollection: true }) ?? "",
     run.originatingReplyToMode ?? "",
+    run.originatingReplyThreading?.implicitCurrentMessage ?? "default",
+    run.messageIdChannel === null ? null : (normalizeMessageChannel(run.messageIdChannel) ?? ""),
     normalizeChatType(run.originatingChatType) ?? "",
   ]);
 }
@@ -233,17 +235,33 @@ export async function prepareNextDeliveryGroup(
   });
 }
 
-export function resolveFollowupSourceMessageId(run: FollowupRun): string | undefined {
+export function resolveFollowupSourceMessageId(
+  run: FollowupRun,
+  allowLegacyRoute = false,
+): string | undefined {
   const origin = normalizeMessageChannel(run.originatingChannel);
-  const kind = run.run.inputProvenance?.kind;
-  return origin &&
-    origin === normalizeMessageChannel(run.run.messageProvider) &&
-    (kind === undefined || kind === "external_user")
-    ? run.messageId
-    : undefined;
+  const provenance = run.run.inputProvenance;
+  if (!origin) {
+    return undefined;
+  }
+  if (provenance?.kind === "internal_system" && provenance.sourceTool === "restart-sentinel") {
+    return run.originatingReplyToId;
+  }
+  if (provenance?.kind !== undefined && provenance.kind !== "external_user") {
+    return undefined;
+  }
+  const inboundChannel =
+    run.messageIdChannel === undefined ? provenance?.sourceChannel : run.messageIdChannel;
+  // Only existing channel-owned and prepared-anchor paths accept legacy envelopes.
+  const source =
+    inboundChannel === undefined && allowLegacyRoute ? run.run.messageProvider : inboundChannel;
+  return origin === normalizeMessageChannel(source ?? undefined) ? run.messageId : undefined;
 }
 
-export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined {
+export function resolveFollowupReplyAnchor(
+  run: FollowupRun,
+  options?: { forCollection?: boolean },
+): string | undefined {
   if (run.originatingReplyToMode === "off") {
     return undefined;
   }
@@ -252,13 +270,7 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
     return replyToId;
   }
   if (run.originatingReplyThreading?.implicitCurrentMessage === "allow") {
-    const origin = normalizeMessageChannel(run.originatingChannel);
-    const provenance = run.run.inputProvenance?.kind;
-    return origin &&
-      origin === normalizeMessageChannel(run.run.messageProvider) &&
-      (provenance === undefined || provenance === "external_user")
-      ? normalizeOptionalString(run.messageId)
-      : undefined;
+    return normalizeOptionalString(resolveFollowupSourceMessageId(run, true));
   }
   if (normalizeMessageChannel(run.originatingChannel) !== "slack") {
     return undefined;
@@ -271,7 +283,17 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
   // Slack standalone turns have no parent reply id, but enabled reply policies
   // still need the message id so collect groups cannot cross independent roots.
   // A routed thread already owns that boundary and remains collectable across turns.
-  return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
+  if (hasRoutedThread) {
+    return undefined;
+  }
+  // Legacy Slack roots can partition collection even without a trusted reply target.
+  return normalizeOptionalString(
+    options?.forCollection &&
+      run.messageIdChannel === undefined &&
+      run.run.inputProvenance?.sourceChannel === undefined
+      ? run.messageId
+      : resolveFollowupSourceMessageId(run, true),
+  );
 }
 
 export function collectCurrentInboundContext(
@@ -484,6 +506,7 @@ export function createOverflowSummaryRetrySource(source: InternalFollowupRun): I
     channelAdmissionEvidence: source.channelAdmissionEvidence,
     gatewayLocalUserIngress: source.gatewayLocalUserIngress,
     messageId: source.messageId,
+    messageIdChannel: source.messageIdChannel,
     summaryLine: source.summaryLine,
     enqueuedAt: source.enqueuedAt,
     ...getFollowupOriginRouting(source),

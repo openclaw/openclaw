@@ -1,4 +1,5 @@
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -22,6 +23,7 @@ import {
 
 type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
+  currentMessageId?: string;
   implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
@@ -43,17 +45,24 @@ type FollowupDeliveryOptions = {
   onDeliveredTerminalDuplicate?: () => void;
 };
 
-export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
+export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn, prepareFinal = false) {
+  const channel = normalizeMessageChannel(turn.queued.originatingChannel);
+  const currentMessageId = prepareFinal ? resolveFollowupSourceMessageId(turn.queued) : undefined;
+  // Stable WhatsApp quote permission and Slack source anchors share the payload owner.
+  const preparedAnchor =
+    !turn.queued.originatingReplyToId &&
+    (turn.queued.originatingReplyThreading?.implicitCurrentMessage === "allow" ||
+      (channel === "slack" && resolveFollowupSourceMessageId(turn.queued, true)))
+      ? resolveFollowupReplyAnchor(turn.queued)
+      : undefined;
   return {
     cfg: turn.config,
-    // Stable WhatsApp quote permission and Slack source anchors share the payload owner.
+    currentMessageId,
     implicitReplyToId:
-      !turn.queued.originatingReplyToId &&
-      (turn.queued.originatingReplyThreading?.implicitCurrentMessage === "allow" ||
-        (normalizeMessageChannel(turn.queued.originatingChannel) === "slack" &&
-          resolveFollowupSourceMessageId(turn.queued)))
-        ? resolveFollowupReplyAnchor(turn.queued)
-        : undefined,
+      preparedAnchor ??
+      (channel && currentMessageId && !getChannelPlugin(channel)?.threading?.resolveReplyTransport
+        ? currentMessageId
+        : undefined),
     messageProvider: turn.queued.run.messageProvider,
     originatingAccountId: turn.queued.originatingAccountId ?? turn.queued.run.agentAccountId,
     originatingChannel: turn.queued.originatingChannel,
@@ -109,6 +118,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
               payload,
               replyToMode,
               implicitReplyToId: params.implicitReplyToId,
+              currentMessageId: params.currentMessageId,
               // Slack threads the first eligible direct or group DM reply, even in batched mode.
               replyThreading:
                 params.originatingReplyThreading ??
