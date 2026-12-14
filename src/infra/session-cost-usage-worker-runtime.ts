@@ -421,6 +421,7 @@ async function runPreparedUsageCostWorker(
                       removedDates: row.removedDates,
                       replacePartitions: row.replacePartitions,
                       usage: row.usage,
+                      ...(row.recount ? { recount: row.recount } : {}),
                     })),
                     context.signal,
                   );

@@ -111,6 +111,7 @@ export type UsageCostWorkerOperation =
       sessionFiles?: string[];
       startMs?: number;
       rebuildRows?: SessionCostUsageRollupRow[];
+      forkRecount?: string[];
     };
 
 export type UsageCostWorkerInput = {
@@ -161,6 +162,7 @@ export type UsageCostWorkerResult =
       changed: boolean;
       remainingFiles?: UsageCostPendingFile[];
       missingTranscripts?: true;
+      forkRecount?: string[];
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };
 
@@ -189,6 +191,7 @@ type UsageCostPreparedRollup = {
   removedDates?: string[];
   replacePartitions?: boolean;
   usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
+  recount?: true;
 };
 
 type UsageCostPruneRow = {
@@ -209,6 +212,7 @@ export type UsageCostWorkerHostEffects = {
     input: {
       quarters: UsageCostQuarterBackfillRow[];
       usage: SessionUsageRowsWrite[];
+      forkRecountCompletedAt?: number;
     };
     output: boolean;
   };
