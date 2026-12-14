@@ -169,8 +169,6 @@ export async function bindLateExecCompletion(params: {
     if (!bound?.lateExecCompletion || bound.lateExecCompletion.settled) {
       return undefined;
     }
-    // The execution owner confirms completion. A plain assistant stop in the
-    // transcript is insufficient: it can be a checkpoint from an interrupted run.
     return async ({ outcome }) => {
       if (
         outcome.kind !== "settled" ||
@@ -273,7 +271,7 @@ export async function deliverLateExecCompletion(
     );
   try {
     assertCurrent();
-    let current = subagentRuns.get(observed.runId)!;
+    const current = subagentRuns.get(observed.runId)!;
     correction = current.lateExecCompletion!;
     if (
       !permitsLateExecCompletion(current) ||
@@ -332,29 +330,6 @@ export async function deliverLateExecCompletion(
     };
     if (!sourceCurrent()) {
       return;
-    }
-    if (!correction.pendingMessage) {
-      for (const runId of [...(correction.previousRunIds ?? []), correction.runId]) {
-        const answer = await readSubagentRunFinalAnswerEvidence({ ...observed, runId });
-        assertCurrent();
-        if (!sourceCurrent()) {
-          return;
-        }
-        if (!answer?.text || answer.completedAt === undefined) {
-          continue;
-        }
-        const frozen = await freezeLateExecCompletion(observed, runId, answer, () => {
-          assertCurrent();
-          parentCurrent!.assertCurrent();
-          childCurrent!.assertCurrent();
-        });
-        if (!frozen?.lateExecCompletion) {
-          return;
-        }
-        current = frozen;
-        correction = frozen.lateExecCompletion;
-        break;
-      }
     }
     const frozenMessage = correction.pendingMessage;
     if (

@@ -6,6 +6,7 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 // oxfmt-ignore
 import { useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
 import {
+  appendTranscriptMessage,
   replaceSessionEntry,
   updateSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
@@ -468,6 +469,88 @@ describe("late command completion", () => {
     },
   );
 
+  it.each(["yielded", "continuationPending"] as const)(
+    "does not promote a marked attempt rejected by the execution owner (%s)",
+    async (pending) => {
+      const f = await setup();
+      const target = {
+        agentId: "main",
+        storePath: f.requester.target.storePath,
+        sessionKey: f.run.childSessionKey,
+        sessionId: "child-session",
+      };
+      await addSubagentRunForTests({
+        ...f.current(),
+        execution: { ...f.current().execution, transcriptTarget: target },
+      });
+      const original = f.persisted();
+      const append = async (runId: string, text: string) => {
+        const timestamp = Date.now();
+        await appendTranscriptMessage(target, {
+          message: {
+            role: "assistant",
+            content: text,
+            stopReason: "stop",
+            timestamp,
+            __openclaw: { runId, runTerminal: true, turnTainted: true },
+          },
+        });
+        await expect(
+          output.readSubagentRunFinalAnswerEvidence({ ...f.current(), runId }),
+        ).resolves.toMatchObject({ text, completedAt: timestamp, turnTainted: true });
+      };
+      const reopen = async () => {
+        await fixture.settle();
+        await closeOpenClawStateDatabaseAsync();
+        subagentRuns.clear();
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      };
+      const dispatch = vi
+        .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
+        .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+      await f.bind("C1");
+      await append("C1", "Checkpoint: more work remains.");
+      await f.finish("C1", {
+        meta: {
+          durationMs: 0,
+          [pending]: true,
+          terminalReply: { disposition: "visible", text: "Checkpoint: more work remains." },
+        },
+      });
+      expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
+      await activateSubagentRegistry(() => f.context);
+      await testing.sweepOnceForTests();
+      await fixture.settle();
+      const beforeRestart = f.persisted().lateExecCompletion;
+      await reopen();
+      await testing.sweepOnceForTests();
+      await fixture.settle();
+      expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual([]);
+      expect([beforeRestart, f.persisted().lateExecCompletion]).toEqual([
+        { runId: "C1" },
+        { runId: "C1" },
+      ]);
+
+      await f.childState("C2", "done");
+      await f.bind("C2", "C1");
+      await append("C2", "Confirmed complete result.");
+      await f.finish("C2");
+      await fixture.settle();
+      await testing.sweepOnceForTests();
+      await fixture.settle();
+      await reopen();
+      await testing.sweepOnceForTests();
+      await fixture.settle();
+      expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual([
+        expect.stringContaining("Confirmed complete result."),
+      ]);
+      expect(JSON.stringify(dispatch.mock.calls)).not.toContain("Checkpoint: more work remains.");
+      expect(f.persisted().lateExecCompletion).toEqual({ runId: "C2", settled: true });
+      expect(f.persisted().execution).toEqual(original.execution);
+      expect(f.persisted().delivery).toEqual(original.delivery);
+    },
+  );
+
   it("does not borrow an unrelated latest answer or continue a superseded assignment", async () => {
     const f = await setup();
     const answer = vi
@@ -506,7 +589,7 @@ describe("late command completion", () => {
     }
     await f.childState("unrelated-latest-run", "done");
     await f.deliver();
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ runId: "C1" }));
+    expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
     expect(dispatch).not.toHaveBeenCalled();
     answer.mockClear();
     await f.bind("unrelated-success", "unrelated-latest-run");
