@@ -126,12 +126,6 @@ export function buildCodexPromptErrorRuntime(
     codexRuntime,
     ...(params.threadId ? { threadId: params.threadId } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
-    hasLocalAuthorizationRefusal: (message: string) =>
-      hasCodexLocalAuthorizationRefusal(client, {
-        message,
-        ...(params.threadId ? { threadId: params.threadId } : {}),
-        ...(params.turnId ? { turnId: params.turnId } : {}),
-      }),
   };
 }
 
@@ -142,7 +136,6 @@ export function resolveCodexPromptError(
     codexRuntime?: CodexRuntimeUpdateFacts;
     threadId?: string;
     turnId?: string;
-    hasLocalAuthorizationRefusal?: (expectedMessage: string) => boolean;
   } & CodexRuntimeUpdateFacts,
 ): string | Error | undefined {
   const usageLimitMessage = formatCodexUsageLimitErrorMessage(source);
@@ -188,13 +181,12 @@ export function resolveCodexPromptError(
     const message = localAuthorizationMessage(
       source.message,
       (text) =>
-        runtime.hasLocalAuthorizationRefusal?.(text) ??
-        (client !== undefined &&
-          hasCodexLocalAuthorizationRefusal(client, {
-            message: text,
-            threadId: runtime.threadId,
-            turnId: runtime.turnId,
-          })),
+        client !== undefined &&
+        hasCodexLocalAuthorizationRefusal(client, {
+          message: text,
+          threadId: runtime.threadId,
+          turnId: runtime.turnId,
+        }),
     );
     if (message) {
       return Object.assign(new AgentHarnessModelRequestPolicyError(), { message });

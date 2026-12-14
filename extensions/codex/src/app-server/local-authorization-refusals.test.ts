@@ -9,7 +9,7 @@ import {
   hasCodexLocalAuthorizationRefusal,
   recordCodexLocalAuthorizationRefusal,
 } from "./local-authorization-refusals.js";
-import { resolveCodexPromptError } from "./usage-limit-error.js";
+import { buildCodexPromptErrorRuntime, resolveCodexPromptError } from "./usage-limit-error.js";
 
 const http403 = { httpConnectionFailed: { httpStatusCode: 403 } };
 
@@ -101,7 +101,7 @@ describe("local Codex authorization refusal tracking", () => {
   it.each([{}, { threadId: "thread-1" }])(
     "does not reuse partial identity %j for another 403",
     (identity) => {
-      const client = {} as CodexAppServerClient;
+      const client = { getServerVersion: () => undefined } as unknown as CodexAppServerClient;
       const message = CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE;
       recordCodexLocalAuthorizationRefusal(client, {
         reason: "owner",
@@ -120,12 +120,24 @@ describe("local Codex authorization refusal tracking", () => {
   );
 
   it.each([
-    CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
-    CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE,
-  ])("keeps the verified recovery action: %s", (message) => {
+    { reason: "owner" as const, message: CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE },
+    { reason: "model" as const, message: CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE },
+  ])("keeps the verified recovery action: $message", ({ reason, message }) => {
+    const client = { getServerVersion: () => undefined } as unknown as CodexAppServerClient;
+    recordCodexLocalAuthorizationRefusal(client, {
+      reason,
+      message,
+      transport: "websocket",
+      threadId: "thread-1",
+      turnId: "turn-1",
+    });
     const error = resolveCodexPromptError(
       { message: `unexpected status 403 Forbidden: ${message}`, codexErrorInfo: http403 },
-      { model: "gpt-5.5", hasLocalAuthorizationRefusal: (text) => text === message },
+      buildCodexPromptErrorRuntime(client, {
+        model: "gpt-5.5",
+        threadId: "thread-1",
+        turnId: "turn-1",
+      }),
     );
     expect(error).toMatchObject({ code: "model_request_policy_denied", message });
   });
@@ -174,12 +186,26 @@ describe("local Codex authorization refusal tracking", () => {
       denied: false,
     },
   ])("resolves host-verified refusals: $name", ({ message, recorded, denied }) => {
+    const client = { getServerVersion: () => undefined } as unknown as CodexAppServerClient;
+    if (recorded) {
+      const isModel = message.includes(CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE);
+      recordCodexLocalAuthorizationRefusal(client, {
+        reason: isModel ? "model" : "owner",
+        message: isModel
+          ? CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE
+          : CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
+        transport: "websocket",
+        threadId: "thread-1",
+        turnId: "turn-1",
+      });
+    }
     const error = resolveCodexPromptError(
       { message, codexErrorInfo: http403 },
-      {
+      buildCodexPromptErrorRuntime(client, {
         model: "gpt-5.5",
-        hasLocalAuthorizationRefusal: () => recorded,
-      },
+        threadId: "thread-1",
+        turnId: "turn-1",
+      }),
     );
     expect(error instanceof AgentHarnessModelRequestPolicyError).toBe(denied);
   });
