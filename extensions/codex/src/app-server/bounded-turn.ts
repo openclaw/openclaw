@@ -111,7 +111,8 @@ type CodexBoundedRetrySelection = {
   id: string;
   model: string;
   provider: string;
-  relayed: boolean;
+  relay?: string;
+  nativeHome?: string;
   account?: CodexGetAccountResponse;
 };
 
@@ -346,19 +347,20 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   let fallbackInput: CodexUserInput[];
   const subscription =
     typeof params.inferenceRoute === "object" ? params.inferenceRoute : undefined;
-  const revision = params.inferenceRoute ? client.getModelCatalogRevision() : undefined;
+  const prepared = params.inferenceRoute ? params.preparedAuth : undefined;
+  let revision = params.inferenceRoute && !prepared ? client.getModelCatalogRevision() : undefined;
   let account: CodexGetAccountResponse | undefined;
   let assertRelayCurrent: (() => void) | undefined;
   let retry: CodexBoundedRetrySelection | undefined;
   const assertRouteCurrent = () => {
     abortController.signal.throwIfAborted();
     params.assertCurrent?.();
-    if (revision !== undefined) {
+    if (params.inferenceRoute) {
       const closed = client.getCloseError();
       if (closed) {
         throw closed;
       }
-      if (client.getModelCatalogRevision() !== revision) {
+      if (revision !== undefined && client.getModelCatalogRevision() !== revision) {
         throw new Error("Codex account or configuration changed during isolated inference.");
       }
     }
@@ -370,7 +372,49 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     assertCurrent: assertRouteCurrent,
   };
   try {
-    params.assertCurrent?.();
+    assertRouteCurrent();
+    const forwarded = subscription?.forwardedProfileId;
+    if (prepared) {
+      // Codex serializes account/read behind login and its post-response account/updated.
+      // Pin the read's wire revision, not a later revision observed after the await.
+      const receipt = { revision: client.getModelCatalogRevision() };
+      account = await client.request(
+        "account/read",
+        { refreshToken: false },
+        { ...requestOptions, catalogRevisionAtSettlement: receipt },
+      );
+      revision = receipt.revision;
+      assertRouteCurrent();
+      const login = prepared.kind === "profile" ? prepared.snapshot?.loginParams : undefined;
+      if (forwarded || login?.type === "chatgptAuthTokens") {
+        if (
+          prepared.kind !== "profile" ||
+          prepared.profileId !== forwarded ||
+          login?.type !== "chatgptAuthTokens" ||
+          !hasCodexAppServerAccountHandoff(client, login.chatgptAccountId) ||
+          account?.account?.type !== "chatgpt" ||
+          !Object.is(account.requiresOpenaiAuth, true) ||
+          (account.workspaceRouting
+            ? account.workspaceRouting.chatgptAccountId !== login.chatgptAccountId
+            : !workspace.codexHome)
+        ) {
+          throw new Error(
+            "Codex did not apply the forwarded profile to the current native client.",
+          );
+        }
+      } else if (
+        !workspace.codexHome ||
+        (prepared.kind !== "api-key" && login?.type !== "apiKey") ||
+        account?.account?.type !== "apiKey" ||
+        !Object.is(account.requiresOpenaiAuth, true)
+      ) {
+        throw new Error(
+          "Codex did not confirm the prepared API-key account on its private client.",
+        );
+      }
+    } else if (forwarded) {
+      throw new Error("Codex did not apply the forwarded profile to the current native client.");
+    }
     const modelSelection = await resolveCodexBoundedTurnModel({
       client,
       selection: params.model,
@@ -440,7 +484,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
           assertCurrent: assertRouteCurrent,
         })
       : undefined;
-    if (previous && previous.relayed !== Boolean(inference)) {
+    if (previous && previous.relay !== inference?.route.configurationIdentity) {
       throw new Error("Codex inference route changed during the isolated retry.");
     }
     const assertUnrelayed =
@@ -454,35 +498,36 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         "Prepared Codex request requires an owned inference relay; no direct fallback was attempted.",
       );
     }
-    if (assertUnrelayed || subscription?.forwardedProfileId) {
+    const checkNativeRetry =
+      startOptions.homeScope === "user" &&
+      subscription?.subscriptionBaseUrl === NATIVE_SUBSCRIPTION_ENDPOINT &&
+      (params.outputSchema || previous?.nativeHome);
+    if (assertUnrelayed || checkNativeRetry) {
       assertRouteCurrent();
       assertUnrelayed?.();
-      account = await client.request("account/read", { refreshToken: false }, requestOptions);
-      const routing = account?.workspaceRouting;
-      const forwarded = subscription?.forwardedProfileId;
-      if (forwarded) {
-        const prepared = params.preparedAuth;
-        const login = prepared?.kind === "profile" ? prepared.snapshot?.loginParams : undefined;
-        if (
-          prepared?.kind !== "profile" ||
-          prepared.profileId !== forwarded ||
-          login?.type !== "chatgptAuthTokens" ||
-          !hasCodexAppServerAccountHandoff(client, login.chatgptAccountId) ||
-          account?.account?.type !== "chatgpt" ||
-          !Object.is(account.requiresOpenaiAuth, true) ||
-          (routing ? routing.chatgptAccountId !== login.chatgptAccountId : !workspace.codexHome)
-        ) {
-          throw new Error(
-            "Codex did not apply the forwarded profile to the current native client.",
-          );
-        }
-      }
-      if (previous?.account && !isDeepStrictEqual(account, previous.account)) {
-        throw new Error("Codex subscription account changed during the isolated retry.");
-      }
+      account ??= await client.request("account/read", { refreshToken: false }, requestOptions);
+    }
+    if (previous?.account && !isDeepStrictEqual(account, previous.account)) {
+      throw new Error("Codex account changed during the isolated retry.");
+    }
+    const routing = account?.workspaceRouting;
+    const nativeHome =
+      checkNativeRetry &&
+      account?.account?.type === "chatgpt" &&
+      Object.is(account.requiresOpenaiAuth, true) &&
+      routing?.backendOrigin === "https://chatgpt.com" &&
+      typeof routing.chatgptAccountId === "string" &&
+      routing.chatgptAccountId.trim()
+        ? resolveCodexAppServerVerifiedLocalHomeDir(
+            appServer,
+            agentDir,
+            client.getRuntimeIdentity()?.codexHome,
+          )
+        : undefined;
+    if (previous?.nativeHome && nativeHome !== previous.nativeHome) {
+      throw new Error("Codex native home changed during the isolated retry.");
     }
     if (assertUnrelayed && subscription && effectiveConfig) {
-      const routing = account?.workspaceRouting;
       const endpoint =
         params.threadConfig?.openai_base_url ??
         effectiveConfig.config.openai_base_url ??
@@ -582,7 +627,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     if (
       params.inferenceRoute &&
       params.outputSchema &&
-      (subscription?.forwardedProfileId || params.preparedAuth?.kind === "api-key") &&
+      (forwarded || prepared?.kind === "api-key" || nativeHome) &&
       thread.model === modelSelection.model &&
       thread.modelProvider === (modelProvider ?? "openai")
     ) {
@@ -590,7 +635,8 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         id: modelSelection.id,
         model: thread.model,
         provider: thread.modelProvider,
-        relayed: Boolean(inference),
+        relay: inference?.route.configurationIdentity,
+        nativeHome,
         account,
       };
     }

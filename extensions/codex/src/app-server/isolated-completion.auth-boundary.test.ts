@@ -47,12 +47,23 @@ function createNativeBoundary(
   respectSystemProxy = false,
   change?:
     | "replace at login"
+    | "replace after account read"
     | "replace at thread start"
     | "unrelated thread model"
     | "other origin",
   scenario?: {
     reportedHome?: string;
-    retry?: "stable" | "changed wire model" | "changed provider" | "changed account" | "lost relay";
+    retry?:
+      | "stable"
+      | "stable direct"
+      | "unknown account"
+      | "blank account id"
+      | "unverified origin"
+      | "changed home"
+      | "changed wire model"
+      | "changed provider"
+      | "changed account"
+      | "lost relay";
   },
 ) {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
@@ -60,6 +71,7 @@ function createNativeBoundary(
   let account = nativeAccount;
   let startedOptions: Partial<CodexAppServerStartOptions> | undefined;
   let attempt = 0;
+  let loginUpdatePending = false;
   const harnessOptions = {
     onWrite(line, send) {
       const request = JSON.parse(line) as {
@@ -72,6 +84,15 @@ function createNativeBoundary(
         return;
       }
       const respond = (result: unknown) => send({ id: request.id, result });
+      const notifyAccountUpdate = () =>
+        send({
+          method: "account/updated",
+          params: { authMode: "chatgptAuthTokens", planType: "plus" },
+        });
+      if (loginUpdatePending) {
+        loginUpdatePending = false;
+        notifyAccountUpdate();
+      }
       if (request.method === "account/login/start") {
         account = String(request.params?.chatgptAccountId);
         respond({ type: "chatgptAuthTokens" });
@@ -81,20 +102,12 @@ function createNativeBoundary(
         ) {
           account = "replacement-account";
         }
-        if (respectSystemProxy || change === "replace at login") {
-          send({
-            method: "account/updated",
-            params: { authMode: "chatgptAuthTokens", planType: "plus" },
-          });
-        }
+        loginUpdatePending = true;
         return;
       }
       if (request.method === "thread/start" && change === "replace at thread start") {
         account = "replacement-account";
-        send({
-          method: "account/updated",
-          params: { authMode: "chatgptAuthTokens", planType: "plus" },
-        });
+        notifyAccountUpdate();
       }
       if (scenario?.retry && request.method === "turn/start" && request.params?.outputSchema) {
         send({
@@ -136,19 +149,27 @@ function createNativeBoundary(
       const replies: Record<string, unknown> = {
         initialize: {
           userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}`,
-          codexHome: scenario?.reportedHome,
+          codexHome:
+            attempt > 1 && scenario?.retry === "changed home"
+              ? "/other-codex-home"
+              : scenario?.reportedHome,
         },
         "account/read": {
           account: { type: accountType, email: null, planType: "plus" },
           requiresOpenaiAuth: true,
           ...(startedOptions?.args?.includes("proxy") ||
           change === "other origin" ||
-          scenario?.retry === "changed account"
+          scenario?.retry === "changed account" ||
+          (startedOptions?.homeScope === "user" &&
+            scenario?.retry &&
+            scenario.retry !== "unknown account")
             ? {
                 workspaceRouting: {
-                  chatgptAccountId: account,
+                  chatgptAccountId: scenario?.retry === "blank account id" ? " " : account,
                   backendOrigin:
-                    change === "other origin" ? "https://other.invalid" : "https://chatgpt.com",
+                    change === "other origin" || scenario?.retry === "unverified origin"
+                      ? "https://other.invalid"
+                      : "https://chatgpt.com",
                   accountRoutingOverride: "NO_CONSTRAINT",
                 },
               }
@@ -187,6 +208,10 @@ function createNativeBoundary(
       };
       if (Object.hasOwn(replies, request.method)) {
         respond(replies[request.method]);
+        if (request.method === "account/read" && change === "replace after account read") {
+          account = "replacement-account";
+          notifyAccountUpdate();
+        }
       } else {
         send({ id: request.id, error: { code: -32601, message: request.method } });
       }
@@ -196,7 +221,7 @@ function createNativeBoundary(
   const start = vi.spyOn(CodexAppServerClient, "start").mockImplementation(async (options) => {
     if (attempt++ > 0) {
       harness = createClientHarness(harnessOptions);
-      account = nativeAccount;
+      account = scenario?.retry === "changed account" ? "replacement-account" : nativeAccount;
     }
     startedOptions = options;
     return harness.client;
@@ -294,6 +319,7 @@ describe("isolated completion account and daemon ownership", () => {
     ["managed with system proxy", 4_096],
     ["eligible managed", 4_096],
     ["managed with changed account", 4_096],
+    ["managed with changed account after read", 4_096],
   ] as const)(
     "uses the selected account for preferred subscription sampling: %s (budget %i)",
     async (route, maxTokens) => {
@@ -301,7 +327,11 @@ describe("isolated completion account and daemon ownership", () => {
         const boundary = createNativeBoundary(
           "chatgpt",
           route.startsWith("managed with"),
-          route === "managed with changed account" ? "replace at thread start" : undefined,
+          route === "managed with changed account"
+            ? "replace at thread start"
+            : route === "managed with changed account after read"
+              ? "replace after account read"
+              : undefined,
         );
         const configured = route === "configured command";
         const pluginConfig = configured ? createPluginConfig(root, "user") : {};
@@ -320,10 +350,13 @@ describe("isolated completion account and daemon ownership", () => {
           streamParamsMode: "preferred" as const,
         };
         const pending = runCodexIsolatedCompletion(params, { pluginConfig });
-        if (route === "managed with changed account") {
+        if (route.startsWith("managed with changed account")) {
           await expect(pending).rejects.toThrow("account or configuration changed");
           const login = boundary.calls.find(({ method }) => method === "account/login/start");
           expect(login?.params).toMatchObject({ chatgptAccountId: profileAccount });
+          if (route === "managed with changed account after read") {
+            expect(boundary.calls.some(({ method }) => method === "model/list")).toBe(false);
+          }
           expect(boundary.inferenceAccounts).toEqual([]);
           return;
         }
@@ -537,35 +570,50 @@ describe("isolated completion account and daemon ownership", () => {
     ["agent", "changed provider"],
     ["agent", "changed account"],
     ["agent", "lost relay"],
+    ["user", "unknown account"],
+    ["user", "blank account id"],
+    ["user", "unverified origin"],
     ["user", "stable"],
+    ["user", "stable direct"],
+    ["user", "changed account"],
+    ["user", "changed home"],
+    ["user", "lost relay"],
   ] as const)("pins the %s source and exact model on schema retry: %s", async (scope, retry) => {
     await withTempDir("codex-schema-source-", async (root) => {
       selectManagedBinary(root);
       vi.stubEnv("CODEX_HOME", path.join(root, "user-home"));
-      const boundary = createNativeBoundary("chatgpt", false, undefined, { retry });
+      const boundary = createNativeBoundary("chatgpt", retry === "stable direct", undefined, {
+        retry,
+        reportedHome: scope === "user" ? path.join(root, "user-home") : undefined,
+      });
       const pending = runCodexIsolatedCompletion(
         { ...createParams(root, scope === "agent"), outputSchema: { type: "object" } },
         { pluginConfig: { appServer: { homeScope: scope } } },
       );
-      const stable = scope === "agent" && retry === "stable";
+      const account = scope === "agent" ? profileAccount : nativeAccount;
+      const stable = retry === "stable" || retry === "stable direct";
+      const unknown =
+        retry === "unknown account" ||
+        retry === "blank account id" ||
+        retry === "unverified origin";
       if (stable) {
         await expect(pending).resolves.toMatchObject({
-          assistant: { content: [{ text: `Garden Planning (${profileAccount})` }] },
+          assistant: { content: [{ text: `Garden Planning (${account})` }] },
         });
       } else {
         await expect(pending).rejects.toThrow(
-          scope === "user"
+          unknown
             ? /invalid_json_schema/u
-            : retry === "changed account"
+            : scope === "agent" && retry === "changed account"
               ? /did not apply the forwarded profile/u
               : /isolated retry/u,
         );
       }
-      expect(boundary.start).toHaveBeenCalledTimes(scope === "user" ? 1 : 2);
+      expect(boundary.start).toHaveBeenCalledTimes(unknown ? 1 : 2);
       const turns = boundary.calls.filter(({ method }) => method === "turn/start");
       expect(turns).toHaveLength(stable ? 2 : 1);
       expect(turns[0]?.params?.outputSchema).toEqual({ type: "object" });
-      expect(boundary.inferenceAccounts).toEqual(stable ? [profileAccount] : []);
+      expect(boundary.inferenceAccounts).toEqual(stable ? [account] : []);
       if (retry === "changed wire model" || retry === "changed account" || retry === "lost relay") {
         expect(boundary.calls.filter(({ method }) => method === "thread/start")).toHaveLength(1);
       }

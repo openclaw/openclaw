@@ -2,6 +2,7 @@ import { onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import * as modelResolution from "./embedded-agent-runner/model.js";
 import * as runtimePlugin from "./harness/runtime-plugin.js";
@@ -16,6 +17,7 @@ import * as preparedRuntime from "./prepared-model-runtime.js";
 export type IsolatedCompletionBoundaryFixtureParams = {
   config: OpenClawConfig;
   root: string;
+  operatorProfileId?: string;
   catalog: ModelCatalogSnapshot;
   authStore: AuthProfileStore;
   harness: AgentHarnessImplementation;
@@ -76,7 +78,14 @@ export function createIsolatedCompletionBoundaryFixture(
       spy.mockRestore();
     }
   });
+  const operatorAuthority = params.operatorProfileId
+    ? createTestOperatorAuthority({
+        profileId: params.operatorProfileId,
+        scopes: ["operator.write"],
+      })
+    : undefined;
   return {
-    run: (request: Parameters<typeof runIsolatedCompletion>[0]) => runIsolatedCompletion(request),
+    run: (request) =>
+      runIsolatedCompletion(operatorAuthority ? { ...request, operatorAuthority } : request),
   };
 }

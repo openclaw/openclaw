@@ -24,7 +24,7 @@ function unexpectedSessionBinding(): never {
   throw new Error("Isolated completion must not access session bindings");
 }
 
-it("preserves the selected account through the real Codex adapter", async () => {
+async function runAdapterProof(admitted: boolean) {
   const root = dirs.make("isolated-adapter-proof-");
   for (const key of ["HOME", "CODEX_HOME", "OPENCLAW_STATE_DIR"]) {
     vi.stubEnv(key, root);
@@ -68,6 +68,7 @@ it("preserves the selected account through the real Codex adapter", async () => 
   const fixture = await createIsolatedCompletionBoundaryFixture({
     config,
     root,
+    operatorProfileId: admitted ? "adapter-operator" : undefined,
     catalog: { entries: [platform], routeVariants: [platform, subscription] },
     authStore: {
       version: 1,
@@ -88,7 +89,7 @@ it("preserves the selected account through the real Codex adapter", async () => 
     },
   });
   try {
-    const result = await fixture.run({
+    const completion = fixture.run({
       config,
       provider: "openai",
       model: "gpt-test",
@@ -100,7 +101,11 @@ it("preserves the selected account through the real Codex adapter", async () => 
       timeoutMs: 20000,
       authProfileId: "openai:allowed",
     });
-    expect(result.text).toBe("Completed as synthetic-allowed-account");
+    if (admitted) {
+      expect((await completion).text).toBe("Completed as synthetic-allowed-account");
+    } else {
+      await expect(completion).rejects.toThrow("requires an owned inference relay");
+    }
   } finally {
     await harness.dispose?.();
   }
@@ -116,7 +121,21 @@ it("preserves the selected account through the real Codex adapter", async () => 
     accessToken: "synthetic-allowed-access",
     chatgptAccountId: "synthetic-allowed-account",
   });
-  expect(messages.findIndex((message) => message.method === "turn/start")).toBeGreaterThan(
-    messages.findIndex((message) => message.method === "account/login/start"),
+  const login = messages.findIndex(({ method }) => method === "account/login/start");
+  const account = messages.findIndex(
+    ({ method }, index) => index > login && method === "account/read",
   );
-});
+  expect(account).toBeGreaterThan(login);
+  const thread = messages.findIndex(({ method }) => method === "thread/start");
+  const turn = messages.findIndex(({ method }) => method === "turn/start");
+  if (admitted) {
+    expect(thread).toBeGreaterThan(account);
+    expect(turn).toBeGreaterThan(thread);
+  } else {
+    expect(thread).toBe(-1);
+    expect(turn).toBe(-1);
+  }
+}
+
+it("preserves the selected account through the real Codex adapter", () => runAdapterProof(true));
+it("refuses unrelayed inference without an admitted operator", () => runAdapterProof(false));

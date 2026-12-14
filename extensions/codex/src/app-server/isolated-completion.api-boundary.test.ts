@@ -81,13 +81,14 @@ async function post(url: string, body: JsonObject, key: string) {
 }
 
 it.each([
-  { mode: "api-key", preferred: false },
-  { mode: "siwc", preferred: false },
-  { mode: "api-key", preferred: true },
-  { mode: "siwc", preferred: true },
+  { mode: "api-key", preferred: false, native: "apiKey" },
+  { mode: "siwc", preferred: false, native: "apiKey" },
+  { mode: "api-key", preferred: true, native: "apiKey" },
+  { mode: "siwc", preferred: true, native: "apiKey" },
+  { mode: "api-key", preferred: false, native: "chatgpt" },
 ] as const)(
-  "preserves $mode identity and sampling intent (preferred=$preferred) through native bounded dispatch",
-  async ({ mode, preferred }) => {
+  "preserves $mode identity and sampling in bounded dispatch (preferred=$preferred, native=$native)",
+  async ({ mode, preferred, native }) => {
     // Auth and sampling assertions must not spend the turn deadline on cold module loading.
     using clock = vi.spyOn(performance, "now");
     clock.mockReturnValue(0);
@@ -134,7 +135,7 @@ it.each([
           });
         }
         if (rpc.method === "account/read") {
-          return respond({ account: { type: "apiKey" }, requiresOpenaiAuth: true });
+          return respond({ account: { type: native }, requiresOpenaiAuth: true });
         }
         if (rpc.method === "model/list") {
           return respond({ data: [codexModel()], nextCursor: null });
@@ -252,7 +253,15 @@ it.each([
         ownCodexInferenceClient(h.client, {}, mode === "siwc" ? { resolve: refresh } : undefined);
         return h.client;
       });
-      const result = await runCodexIsolatedCompletion(params, {});
+      const pending = runCodexIsolatedCompletion(params, {});
+      if (native !== "apiKey") {
+        await expect(pending).rejects.toThrow("prepared API-key account");
+        expect(calls.map(({ method }) => method)).not.toContain("model/list");
+        expect(calls.map(({ method }) => method)).not.toContain("thread/start");
+        expect(transport.fetch).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await pending;
       expect(result.assistant).toMatchObject({
         api: "openai-responses",
         provider: "openai",
