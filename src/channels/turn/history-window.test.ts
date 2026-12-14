@@ -33,6 +33,7 @@ describe("createChannelHistoryWindow", () => {
       ],
     });
 
+    history.clear({ historyKey: "room-1", limit: Number.NaN });
     expect(
       history.buildPendingContext({
         historyKey: "room-1",
