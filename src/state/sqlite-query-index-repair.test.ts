@@ -84,6 +84,13 @@ const cases = [
           "SELECT current_session_id AS id FROM session_nodes WHERE entry_valid != 1 ORDER BY session_key",
       },
       {
+        name: "idx_agent_session_nodes_optional_references",
+        table: "session_nodes",
+        primaryKey: "session_key",
+        query:
+          "SELECT current_session_id AS id FROM session_nodes WHERE has_optional_references = 1 ORDER BY session_key",
+      },
+      {
         name: "idx_agent_voice_session_open_scope",
         table: "cache_entries",
         primaryKey: "key",

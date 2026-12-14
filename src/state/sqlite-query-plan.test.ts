@@ -380,6 +380,14 @@ describe("sqlite hot query plans", () => {
       );
     }
     check(
+      `SELECT session_key, current_session_id, entry_json
+         FROM session_nodes
+         WHERE has_optional_references = 1 OR current_session_id = ?`,
+      ["session-1"],
+      ["idx_agent_session_nodes_optional_references", "idx_agent_session_nodes_current_session_id"],
+      ["SCAN session_nodes"],
+    );
+    check(
       `SELECT te.event_json FROM transcript_events AS te
        JOIN transcript_event_identities AS ti ON ti.session_id = te.session_id AND ti.seq = te.seq
          WHERE te.session_id = ? AND ti.event_type = 'message'
