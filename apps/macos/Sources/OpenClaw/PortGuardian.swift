@@ -360,18 +360,20 @@ actor PortGuardian {
         }
     }
 
+    private static let systemLsof = "/usr/sbin/lsof"
+
     enum RecoveryListenerPresence: Equatable, Sendable {
         case present, absent, unknown
     }
 
-    func recoveryListenerPresence(on port: Int) async -> RecoveryListenerPresence {
+    func recoveryListenerPresence(on port: Int, env: [String: String]? = nil) async -> RecoveryListenerPresence {
         #if DEBUG
         if self.testingDescriptors[port] != nil { return .present }
         #endif
         let result = await ShellExecutor.runDetailed(
-            command: ["lsof", "-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fp"],
+            command: [Self.systemLsof, "-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fp"],
             cwd: nil,
-            env: nil,
+            env: env,
             timeout: 5)
         return Self.recoveryListenerPresence(from: result)
     }
@@ -421,7 +423,7 @@ actor PortGuardian {
         if let descriptor = self.testingDescriptors[port] { return descriptor }
         #endif
         let result = await ShellExecutor.runDetailed(
-            command: ["/usr/sbin/lsof", "-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpcftn0"],
+            command: [Self.systemLsof, "-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpcftn0"],
             cwd: nil,
             env: nil,
             timeout: 5)

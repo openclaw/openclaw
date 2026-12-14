@@ -471,7 +471,7 @@ struct GatewayProcessManagerTests {
                 try await checkedSelection.wait("renewal observed the independently selected endpoint")
                 _ = try await connection.request(method: "status", params: nil, retryTransportFailures: false)
             }
-            let hello = await pushes.first { delivery in
+            let hello = await pushes.first { @Sendable delivery in
                 if case .snapshot = delivery.push { return delivery.serverLease != previous }
                 return false
             }
@@ -858,7 +858,7 @@ struct GatewayProcessManagerTests {
     }
 
     @Test(.testWaitLimit, arguments: [false, true])
-    func `app startup admits a child on a clear wildcard bind including during service handoff`(
+    func `fresh bundled startup and service handoff launch on a clear port with a minimal PATH`(
         serviceHandoff: Bool) async throws
     {
         let port = try self.fixtureGatewayPort()
@@ -884,7 +884,11 @@ struct GatewayProcessManagerTests {
             let route = try await connection.captureRequiredRoute()
             #expect(route.url.host == "127.0.0.1" && route.url.port == port)
             manager.readinessListenerDescriptor = { _, _ in nil }
-            manager.recoveryListenerPresence = { _ in .absent }
+            // A fresh bundled app owns startup on an empty port; it must not require a CLI or /usr/sbin on PATH.
+            await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
+            manager.recoveryListenerPresence = { port in
+                await PortGuardian.shared.recoveryListenerPresence(on: port, env: ["PATH": "/usr/bin:/bin"])
+            }
             AppDefaults.standard.set(GatewayHosting.app.rawValue, forKey: GatewayHosting.defaultsKey)
             manager.desiredActive = true
             let rootURL = AppProfile.current.stateDirectoryURL().appendingPathComponent("runtime/test")
@@ -3446,7 +3450,7 @@ struct GatewayProcessManagerTests {
         let previous = try #require(await connection.captureServerLease())
         let deliveries = await connection.subscribe()
         original.emitReceiveFailure()
-        let hello = await deliveries.first { delivery in
+        let hello = await deliveries.first { @Sendable delivery in
             guard case .snapshot = delivery.push else { return false }
             return delivery.serverLease != previous
         }
