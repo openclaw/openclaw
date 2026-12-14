@@ -417,7 +417,7 @@ describe("secrets apply", () => {
         boundary === "env"
           ? { GEMINI_API_KEY: apiKey }
           : { env: { GEMINI_API_KEY: apiKey } };
-      await writeJsonFile(include, included("synthetic-current-google"));
+      await writeJsonFile(include, {});
       await writeConfig({
         ...root,
         models: {
