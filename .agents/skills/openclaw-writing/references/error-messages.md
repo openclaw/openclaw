@@ -34,7 +34,7 @@ Render settings destinations using the three forms in [product text](product-tex
 
 ## Two tiers of detail
 
-The page or message shows the plain sentence. Put diagnostic evidence in nested **Show details** content only when there is more useful information to show. A technical code belongs there only when it changes what the reader does. Keep raw provider bodies, exceptions, tool names, and exit codes out of the headline sentence.
+The page or message shows the plain sentence. For [ordinary chat notices](product-text.md#system-messages-and-notifications), keep diagnostics out of the row. On surfaces that support disclosure, put diagnostic evidence in nested **Show details** content only when there is more useful information to show. A technical code belongs there only when it changes what the reader does. Keep raw provider bodies, exceptions, tool names, and exit codes out of the headline sentence.
 
 A plain-text channel gets the useful sentence and available action. It need not reproduce an expandable UI. Do not send people to logs as the default next step. Diagnostic details must follow the repository's redaction and disclosure rules.
 
