@@ -427,7 +427,8 @@ describe("keep-warm eligibility", () => {
         stopReason: "stop",
         timestamp: earlierAt + turn * 2 + 1,
       });
-      for (let job = 0; turn === 0 && params.backgroundResult && job < 2; job++) {
+      const backgroundJobs = turn === 0 && params.backgroundResult ? 2 : 0;
+      for (let job = 0; job < backgroundJobs; job++) {
         // Scheduled jobs' messages to this chat, recorded after the first answer.
         await manager.appendMessageAsync({
           role: "assistant",

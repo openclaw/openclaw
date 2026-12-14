@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { isOpenAIResponsesApi, resolvePromptCachePrewarmRefusal } from "@openclaw/ai/transports";
+import { resolvePromptCachePrewarmRefusal } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
@@ -50,13 +50,8 @@ import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-sett
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
-import { sanitizeSessionMessagesImages } from "./embedded-agent-helpers/images.js";
 import { dropStaleOpenAIReasoning } from "./embedded-agent-helpers/openai.js";
-import {
-  providerRequiresSignedThinking,
-  shouldAllowProviderOwnedThinkingReplay,
-  shouldMergeConsecutiveTurns,
-} from "./embedded-agent-helpers/turns.js";
+import { shouldMergeConsecutiveTurns } from "./embedded-agent-helpers/turns.js";
 import {
   resolvePromptCacheLifetimeMs,
   resolveReplayCacheLifetimeMs,
@@ -68,19 +63,12 @@ import {
   limitHistoryTurns,
 } from "./embedded-agent-runner/history.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
-import { sanitizeGenericReplayHistory } from "./embedded-agent-runner/replay-history-sanitization.js";
+import { projectGenericReplayHistory } from "./embedded-agent-runner/replay-history.js";
 import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapshot.js";
 import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
-import {
-  dropReasoningFromHistory,
-  dropThinkingBlocks,
-  shouldPreserveLatestAssistantThinking,
-  stripInvalidThinkingSignatures,
-} from "./embedded-agent-runner/thinking.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
-import { resolveImageSanitizationLimits } from "./image-sanitization.js";
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -95,7 +83,6 @@ import {
   type PromptCacheKeepWarmCandidate as Candidate,
   type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
-import { annotateCrossSessionMessages } from "./replay-provenance.js";
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
 import {
@@ -416,10 +403,7 @@ async function readPlan(
   // that holds such reasoning.
   let switchedAt: Promise<number | undefined> | undefined;
   const staleReasoningBefore = async (messages: AgentMessage[]) => {
-    if (
-      !isOpenAIResponsesApi(replayModel.api) ||
-      dropStaleOpenAIReasoning(messages, Number.POSITIVE_INFINITY) === messages
-    ) {
+    if (dropStaleOpenAIReasoning(messages, Number.POSITIVE_INFINITY) === messages) {
       return undefined;
     }
     switchedAt ??= SessionManager.openAsync(
@@ -445,33 +429,19 @@ async function readPlan(
   // for this route (background results as user turns, silent and failed replies dropped,
   // thinking the route's policy removes), heartbeat rows filtered and the conversation's
   // history-turn limit applied.
-  const replayed = async (messages: readonly AgentMessage[]) => {
-    const projected = annotateCrossSessionMessages([...messages]);
-    return filterHeartbeatTranscriptArtifacts(
-      await sanitizeGenericReplayHistory(
-        {
-          messages: projected,
+  const replayed = async (messages: readonly AgentMessage[]) =>
+    filterHeartbeatTranscriptArtifacts(
+      (
+        await projectGenericReplayHistory({
+          messages: [...messages],
+          provider: route.provider,
+          modelApi: replayModel.api,
           policy: replayPolicy,
-          imageLimits: resolveImageSanitizationLimits(cfg),
-          signedThinkingProvider: providerRequiresSignedThinking(route.provider),
-          allowProviderOwnedThinkingReplay: shouldAllowProviderOwnedThinkingReplay({
-            modelApi: replayModel.api,
-            provider: route.provider,
-            policy: replayPolicy,
-          }),
-          isOpenAIResponsesApi: isOpenAIResponsesApi(replayModel.api),
-          latestModelSwitchTimestamp: await staleReasoningBefore(projected),
-        },
-        {
-          sanitizeSessionMessagesImages,
-          shouldPreserveLatestAssistantThinking,
-          stripInvalidThinkingSignatures,
-          dropReasoningFromHistory,
-          dropThinkingBlocks,
-        },
-      ),
+          config: cfg,
+          latestModelSwitchTimestamp: staleReasoningBefore,
+        })
+      ).messages,
     );
-  };
   const historyLimit = getHistoryLimitFromSessionKey(candidate.sessionKey, cfg, {
     accountId: deliveryContextFromSession(entry)?.accountId,
     peerId: (await resolveCurrentSessionPrimaryConversation(scope))?.routeContext?.peerId,
