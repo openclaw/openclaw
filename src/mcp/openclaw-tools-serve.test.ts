@@ -5,6 +5,7 @@ import { captureRuntimeConfigAsyncReader, clearRuntimeConfigSnapshot } from "../
 import { createSnapshot } from "../config/mutate.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { hashSystemAgentOperation } from "../system-agent/operator-approval.js";
 import { withSystemAgentOverviewSources } from "../system-agent/overview.test-support.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -126,7 +127,7 @@ it("rechecks the configured tool policy before each call", async () => {
       content: [
         {
           type: "text",
-          text: "Tool error: automations is not allowed by the configured tool policy",
+          text: `Tool error: ${operatorRefusalText("tool-policy-denies", "call automations")}`,
         },
       ],
       isError: true,

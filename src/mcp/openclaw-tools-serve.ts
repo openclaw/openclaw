@@ -16,6 +16,7 @@ import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../config/con
 import { readCurrentConfigForPolicyCheckAsync } from "../config/io.runtime.js";
 import { resolveConfigPath } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
 import { routeLogsToStderr } from "../logging/console.js";
@@ -83,7 +84,7 @@ export async function resolveOpenClawToolsForMcp(
           env: process.env,
         });
         if ((await filterToolsByPolicy([tool], { ...scope, config })).length === 0) {
-          throw new Error(`${tool.name} is not allowed by the configured tool policy`);
+          throw new Error(operatorRefusalText("tool-policy-denies", `call ${tool.name}`));
         }
         return await tool.execute(...args);
       },
