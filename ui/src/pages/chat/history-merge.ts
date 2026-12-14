@@ -34,7 +34,7 @@ import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
 import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
 import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
 
 const chatSessionProjections = new WeakMap<
@@ -210,8 +210,8 @@ export function chatInputSuccessors<T>(
     }
     const target = targetRunId ? (runPositions.get(targetRunId) ?? -1) : -1;
     const follows = (candidate: string) => (inputPositions.get(candidate) ?? -1) > target;
-    const anchored = followsHistory || target >= 0;
     const handoff = !current.has(key);
+    const anchored = target >= 0 || (followsHistory && (handoff || targetRunId !== undefined));
     return (
       order.slice(position + 1).find(follows) ??
       added.find(
@@ -250,10 +250,12 @@ function retainChatInputOrder(
     if (order.includes(key)) {
       return projection;
     }
-    const boundary = Math.max(
-      position.afterKey ? order.indexOf(position.afterKey) : -1,
-      position.targetRunId ? order.indexOf(`send:${position.targetRunId}`) : -1,
-    );
+    const boundary = position.targetRunId
+      ? Math.max(
+          position.afterKey ? order.indexOf(position.afterKey) : -1,
+          order.indexOf(`send:${position.targetRunId}`),
+        )
+      : -1;
     const successor = order.findIndex((candidate, index) => {
       const identity = inputs.get(candidate)?.identity;
       if (identity?.role !== "user" || identity.isImported) {
@@ -279,10 +281,7 @@ function retainChatInputOrder(
     if (!entry?.pending || !awaitsSteerTranscript(entry.message)) {
       continue;
     }
-    const target = asNullableRecord(
-      asNullableRecord(entry.message)?.["__openclaw"],
-    )?.steerTargetRunId;
-    const next = followingChatInput(key, typeof target === "string" ? target : undefined);
+    const next = followingChatInput(key, steerTargetRunId(entry.message));
     const anchor = next && inputs.get(next);
     if (!anchor) {
       continue;

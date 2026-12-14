@@ -161,23 +161,42 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
   },
 );
 
-it.each(["overlap", "replace before ack", "replace after ack"])(
-  "keeps the correction between its prompt and a later turn on refresh (%s)",
-  async (timing) => {
+it.each([
+  { initial: "prompt", beforeAck: true },
+  { initial: "older", beforeAck: true },
+  { initial: "older", beforeAck: false },
+  { initial: "unknown target", beforeAck: true },
+  { initial: "unknown target", beforeAck: false },
+])(
+  "keeps the correction between its prompt and a later turn ($initial, refresh before acknowledgment: $beforeAck)",
+  async ({ initial, beforeAck }) => {
     const older = nativeMessage("user", "Older", 1, { idempotencyKey: "old:user", seq: 1 });
     const prompt = nativeMessage("user", "Prompt", 2, { idempotencyKey: "run:user", seq: 2 });
     const next = nativeMessage("user", "Next", 4, { idempotencyKey: "next:user", seq: 4 });
     const runId = "edit";
+    const unknown = initial === "unknown target";
+    const prefix = unknown ? [older] : [];
     const refresh = () => {
-      reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [prompt, next] });
+      reduceChatSessionProjection(host, {
+        type: "snapshotLoaded",
+        messages: [...prefix, prompt, next],
+      });
+      host.chatRunId = "run";
     };
     const host = makeChatHost({
-      chatMessages: [timing === "overlap" ? prompt : older],
-      chatRunId: "run",
+      chatMessages: [initial === "prompt" ? prompt : older],
+      chatRunId: unknown ? null : "run",
+      sessionKey: "main",
+      sessionsResult: unknown
+        ? {
+            ...sessionsResult([row("main", { hasActiveRun: true, status: "running" })], 0),
+            path: "",
+          }
+        : null,
       chatMessage: "/steer Change",
       requestHandlers: {
         "chat.send": () => {
-          if (timing !== "replace after ack") {
+          if (beforeAck) {
             refresh();
           }
           return { runId, status: "started" };
@@ -185,15 +204,22 @@ it.each(["overlap", "replace before ack", "replace after ack"])(
       },
     });
     await handleSendChat(host);
-    if (timing === "replace after ack") {
+    if (!beforeAck) {
       refresh();
     }
-    const expected = [prompt, { content: [{ text: "Change" }] }, next];
-    expect(host.chatMessages).toMatchObject(expected);
+    const checkOrder = () => {
+      const expected = [...prefix, prompt, { content: [{ text: "Change" }] }, next];
+      if (!unknown) {
+        expect(host.chatMessages).toMatchObject(expected);
+      }
+      const items = buildItems({ messages: host.chatMessages, runId: host.chatRunId });
+      expect(messagesOf(groupsOf(items))).toMatchObject(expected);
+    };
+    checkOrder();
     reconcileChatInputCustody(host, undefined, [
       { runId, state: "consumed", consumedByEventId: "saved" },
     ]);
-    expect(host.chatMessages).toMatchObject(expected);
+    checkOrder();
   },
 );
 

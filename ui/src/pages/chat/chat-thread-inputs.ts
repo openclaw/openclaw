@@ -16,8 +16,9 @@ import {
   queuedSendThreadMessage,
   readPendingSendStatus,
 } from "./chat-thread-items.ts";
+import { createRunTurnLookup } from "./chat-thread-run-identity.ts";
 import { chatInputSuccessors, selectChatInputDisplay } from "./history-merge.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
 import { isLiveTerminalForRun } from "./terminal-message-identity.ts";
 
 type InputBlock = {
@@ -116,7 +117,29 @@ export function placeChatInputs(
     blocks.flatMap((block) => (block.runId ? [[block.runId, block] as const] : [])),
   );
   const acceptedKeys = new Map(blocks.map((block) => [block.items[0]!.key, block]));
-  const historyItems = new Map(items.map((item) => [item.key, item]));
+  const historyItems = new Map<string, ChatItem>();
+  let turnEnd: number | undefined;
+  for (const [index, item] of items.entries()) {
+    if (
+      currentRunId &&
+      item.kind === "message" &&
+      isPendingSendMessage(item.message) &&
+      !steerTargetRunId(item.message) &&
+      readSessionMessageIdentity(item.message)?.sendId !== currentRunId
+    ) {
+      if (turnEnd === undefined) {
+        const before = createRunTurnLookup(items)(currentRunId)?.beforeKey;
+        turnEnd =
+          before && historyItems.has(before) ? items.findIndex((row) => row.key === before) : -1;
+      }
+      if (turnEnd >= 0 && turnEnd < index) {
+        items.splice(index, 1);
+        items.splice(turnEnd, 0, item);
+        turnEnd++;
+      }
+    }
+    historyItems.set(item.key, item);
+  }
   if (blocks.length) {
     const followingChatInput = chatInputSuccessors(
       orderState.keys,
