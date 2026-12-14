@@ -119,6 +119,21 @@ describe("FaceTime talk driver lifecycle", () => {
     expect(driver.realtimeActive()).toBe(true);
   });
 
+  it("dates the native route deadline from native suppression readiness", async () => {
+    const suppression = createDeferred<void>();
+    mocks.pump.suppressionReady.mockReturnValueOnce(suppression.promise);
+    const starting = startFaceTimeTalkDriver(startParams());
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    const suppressedAt = performance.now();
+    suppression.resolve();
+    const driver = await starting;
+
+    expect(driver.nativeRouteDeadline).toBeGreaterThanOrEqual(suppressedAt + 10_000);
+    expect(driver.nativeRouteDeadline).toBeLessThanOrEqual(performance.now() + 10_000);
+  });
+
   it("reports provider connection without waiting for microphone routing", async () => {
     const connect = createDeferred<void>();
     const route = createDeferred<void>();

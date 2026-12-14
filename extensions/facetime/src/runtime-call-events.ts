@@ -31,6 +31,11 @@ import {
 } from "./runtime-state.js";
 
 const PROVIDER_PICKUP_GRACE_MS = 4_000;
+// Time left before the native route deadline for muted pickup and route
+// verification. Reported real calls needed 2.0-3.5 s from pickup to a
+// verified route; an answer requested 2.1 s before the native route failure
+// never completed (#205992).
+const NATIVE_ROUTE_PICKUP_RESERVE_MS = 6_000;
 
 export function createFaceTimeCallEventHandler(params: {
   calls: FaceTimeCallRegistry;
@@ -158,14 +163,22 @@ export function createFaceTimeCallEventHandler(params: {
     let answerAttempted = false;
     try {
       await params.callControl.startCallTalk(call);
-      const providerReady = call.talk
-        ? await raceWithTimeout(
-            call.talk.providerConnected().then(() => true),
+      const talk = call.talk;
+      const providerGraceMs = talk
+        ? Math.min(
             PROVIDER_PICKUP_GRACE_MS,
+            talk.nativeRouteDeadline - performance.now() - NATIVE_ROUTE_PICKUP_RESERVE_MS,
+          )
+        : 0;
+      const providerReady =
+        !talk ||
+        (providerGraceMs > 0 &&
+          (await raceWithTimeout(
+            talk.providerConnected().then(() => true),
+            providerGraceMs,
             () => false,
             { ref: false },
-          )
-        : true;
+          )));
       if (
         call.lifecycleAbort.signal.aborted ||
         params.calls.active !== call ||
@@ -175,7 +188,9 @@ export function createFaceTimeCallEventHandler(params: {
       }
       if (!providerReady) {
         params.logger.info(
-          "[facetime] answering muted while the realtime provider is still connecting",
+          providerGraceMs > 0
+            ? "[facetime] answering muted while the realtime provider is still connecting"
+            : "[facetime] answering muted without a provider grace; the native route deadline is near",
         );
       }
       if (

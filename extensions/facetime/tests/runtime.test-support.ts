@@ -229,6 +229,7 @@ export const createRuntime = (
   });
 
 export function createTalkDriver(params: {
+  nativeRouteDeadline?: number;
   providerConnected?: () => Promise<void>;
   readyForAudio?: () => Promise<void>;
   order?: string[];
@@ -240,6 +241,7 @@ export function createTalkDriver(params: {
   return {
     callUUID: "call-1",
     recentTalkEvents: [],
+    nativeRouteDeadline: params.nativeRouteDeadline ?? Number.POSITIVE_INFINITY,
     providerConnected: vi.fn(async () => {
       params.order?.push("provider-readiness");
       await params.providerConnected?.();
