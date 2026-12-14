@@ -1,9 +1,33 @@
+import { parseAccessGroupAllowFromEntry } from "openclaw/plugin-sdk/access-groups";
 import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolveNativeSkillsEnabled } from "openclaw/plugin-sdk/native-command-config-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawConfig } from "../runtime-api.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
 import { isNumericTelegramSenderUserId, normalizeTelegramAllowFromEntry } from "./allow-from.js";
+
+function resolveTelegramSenderGroup(accessGroups: OpenClawConfig["accessGroups"], entry: unknown) {
+  const name = typeof entry === "string" ? parseAccessGroupAllowFromEntry(entry) : null;
+  const group =
+    name && accessGroups && Object.hasOwn(accessGroups, name) ? accessGroups[name] : undefined;
+  if (!name || group?.type !== "message.senders") {
+    return null;
+  }
+  const members = (["*", "telegram"] as const).flatMap((key) => {
+    const values = group.members?.[key];
+    return Array.isArray(values)
+      ? values
+          .filter((value) => typeof value === "string")
+          .map((value) => ({ key, value: value.trim() }))
+      : [];
+  });
+  if (members.length === 0) {
+    return null;
+  }
+  const limitsSenders =
+    members.some(({ value }) => value !== "") && !members.some(({ value }) => value === "*");
+  return { name, members, limitsSenders };
+}
 
 export async function collectTelegramSecurityAuditFindings(params: {
   cfg: OpenClawConfig;
@@ -22,11 +46,24 @@ export async function collectTelegramSecurityAuditFindings(params: {
   const accountId =
     normalizeOptionalString(params.accountId) ?? params.account.accountId ?? "default";
   const invalidTelegramAllowFromEntries = new Set<string>();
-  const collectInvalidAllowFrom = (entries: unknown) => {
+  const collectInvalidAllowFrom = (entries: unknown, resolveAccessGroups = true) => {
     if (!Array.isArray(entries)) {
       return false;
     }
     for (const entry of entries) {
+      const group = resolveAccessGroups
+        ? resolveTelegramSenderGroup(params.cfg.accessGroups, entry)
+        : null;
+      if (group?.limitsSenders) {
+        for (const { key, value } of group.members) {
+          if (value && !isNumericTelegramSenderUserId(value.replace(/^(telegram|tg):/i, ""))) {
+            invalidTelegramAllowFromEntries.add(
+              `accessGroups.${group.name}.members.${key}: ${value}`,
+            );
+          }
+        }
+        continue;
+      }
       const normalized = normalizeTelegramAllowFromEntry(entry);
       if (normalized && normalized !== "*" && !isNumericTelegramSenderUserId(normalized)) {
         invalidTelegramAllowFromEntries.add(normalized);
@@ -77,7 +114,7 @@ export async function collectTelegramSecurityAuditFindings(params: {
   const storeHasWildcard = storeAllowFrom.some(
     (value) => (normalizeOptionalString(value) ?? "") === "*",
   );
-  collectInvalidAllowFrom(storeAllowFrom);
+  collectInvalidAllowFrom(storeAllowFrom, false);
   const groupAllowFrom = Array.isArray(telegramCfg.groupAllowFrom)
     ? telegramCfg.groupAllowFrom
     : [];
@@ -102,8 +139,19 @@ export async function collectTelegramSecurityAuditFindings(params: {
     }
   }
 
+  const fallbackAllowFrom =
+    !Array.isArray(telegramCfg.groupAllowFrom) && Array.isArray(telegramCfg.allowFrom)
+      ? telegramCfg.allowFrom
+      : [];
+  const fallbackLimitsSenders =
+    fallbackAllowFrom.some((entry) => String(entry).trim() !== "") &&
+    !fallbackAllowFrom.some(
+      (entry) =>
+        String(entry).trim() === "*" ||
+        resolveTelegramSenderGroup(params.cfg.accessGroups, entry)?.limitsSenders === false,
+    );
   const hasAnySenderAllowlist =
-    storeAllowFrom.length > 0 || groupAllowFrom.length > 0 || anyGroupOverride;
+    groupAllowFrom.length > 0 || fallbackLimitsSenders || anyGroupOverride;
 
   appendInvalidAllowFromFinding();
 
@@ -134,7 +182,7 @@ export async function collectTelegramSecurityAuditFindings(params: {
         `Telegram group access is enabled but no sender allowlist is configured; this allows any group member to invoke /… commands` +
         (skillsEnabled ? " (including skill commands)." : "."),
       remediation:
-        "Approve yourself via pairing (recommended), or set channels.telegram.groupAllowFrom (or per-group groups.<id>.allowFrom).",
+        "Set channels.telegram.groupAllowFrom or per-group groups.<id>.allowFrom to explicit numeric Telegram user IDs. Pairing authorizes DM senders only.",
     });
   }
 
