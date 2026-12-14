@@ -196,12 +196,27 @@ describe("late command completion", () => {
   }
 
   it.each([
-    { sources: ["original-task", "C1"], failedFirst: undefined, restart: false },
-    { sources: ["original-task", "original-task"], failedFirst: "failed" as const, restart: false },
-    { sources: ["original-task", "C1", "C1"], failedFirst: "interrupted" as const, restart: true },
+    {
+      sources: ["original-task", "C1"],
+      failedFirst: undefined,
+      restart: false,
+      publicationPending: true,
+    },
+    {
+      sources: ["original-task", "original-task"],
+      failedFirst: "failed" as const,
+      restart: false,
+      publicationPending: false,
+    },
+    {
+      sources: ["original-task", "C1", "C1"],
+      failedFirst: "interrupted" as const,
+      restart: true,
+      publicationPending: false,
+    },
   ])(
     "delivers network provenance (sources=$sources, intermediate=$failedFirst, restart=$restart)",
-    async ({ sources, failedFirst, restart }) => {
+    async ({ sources, failedFirst, restart, publicationPending }) => {
       const f = await setup();
       const finalRunId = `C${sources.length}`;
       let completed = false;
@@ -276,9 +291,25 @@ describe("late command completion", () => {
       await f.bind("C1");
       expect(f.persisted().lateExecCompletion).toBeUndefined();
       await f.childState("C1", undefined);
+      if (publicationPending) {
+        await addSubagentRunForTests({
+          ...f.current(),
+          execution: { status: "running", startedAt: f.current().execution.startedAt },
+          endedReason: undefined,
+          cleanupCompletedAt: undefined,
+        });
+      }
       await f.bind("C1");
+      expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
       await f.deliver();
       expect(dispatch).not.toHaveBeenCalled();
+      expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
+      if (publicationPending) {
+        await addSubagentRunForTests({
+          ...f.original,
+          lateExecCompletion: f.current().lateExecCompletion,
+        });
+      }
 
       if (failedFirst) {
         await f.childState("C1", failedFirst);

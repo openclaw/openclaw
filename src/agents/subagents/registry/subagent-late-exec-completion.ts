@@ -56,7 +56,7 @@ function permitsLateExecCompletion(entry: SubagentRunRecord): boolean {
     entry.completionTarget === "parent" &&
     entry.watchdogStopped === true &&
     entry.cleanup === "keep" &&
-    entry.execution.outcome?.status === "error" &&
+    (entry.execution.outcome === undefined || entry.execution.outcome.status === "error") &&
     !isSubagentCompletionCancelled(entry) &&
     entry.suppressAnnounceReason === undefined &&
     ![...getSubagentRunsForChildSession(entry.childSessionKey, entry.childAgentId)].some(
@@ -103,6 +103,7 @@ async function freezeLateExecCompletion(
       }
       if (
         !correction ||
+        entry.execution.outcome?.status !== "error" ||
         ![correction.runId, ...(correction.previousRunIds ?? [])].includes(payload.runId) ||
         !permitsLateExecCompletion(entry) ||
         Date.now() >= (entry.execution.endedAt ?? Date.now()) + SESSION_DELIVERY_DEADLINE_MS
@@ -173,7 +174,10 @@ export async function bindLateExecCompletion(params: {
     const context = captureOpenClawStateWorkerContext();
     const { scheduleSubagentRegistrySweep } = await import("./subagent-registry.js");
     return async () => {
-      const deadline = (source.execution.endedAt ?? Date.now()) + SESSION_DELIVERY_DEADLINE_MS;
+      const deadline =
+        (getCurrentSubagentRunOwner(subagentRuns, source)?.execution.endedAt ??
+          source.execution.endedAt ??
+          Date.now()) + SESSION_DELIVERY_DEADLINE_MS;
       let completedChild: TranscriptLease | undefined;
       let payload: NonNullable<SubagentRunRecord["lateExecCompletion"]> | undefined;
       let reconcile = false;
