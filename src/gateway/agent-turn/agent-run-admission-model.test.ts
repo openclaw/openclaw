@@ -121,15 +121,17 @@ it("admits a runnable configured ACP agent without a native model; others still 
     agentId: string,
     lane?: string,
     sessionKey = `agent:${agentId}:main`,
+    providerOverride?: string,
   ) => {
     const emitAcceptance = vi.fn();
     const admission = await resolveAgentRunAdmissionModel({
       cfg,
+      providerOverride,
+      allowModelOverride: providerOverride !== undefined,
       request: { lane },
       sessionEntry: { sessionId: `${agentId}-session`, updatedAt: 1 },
       resolvedSessionKey: sessionKey,
       activeSessionAgentId: agentId,
-      allowModelOverride: false,
       lifecycleStorePath: "",
       io: { emitAcceptance },
     });
@@ -141,14 +143,20 @@ it("admits a runnable configured ACP agent without a native model; others still 
     expect(acp.admission).toMatchObject({ resolvedRuntime: undefined, providerFacts: {} });
 
     const nativeChildKey = "agent:coder:subagent:child";
-    const refusals: Array<{ agentId: string; lane?: string; sessionKey?: string }> = [
+    const refusals: Array<{
+      agentId: string;
+      lane?: string;
+      sessionKey?: string;
+      providerOverride?: string;
+    }> = [
       { agentId: "main" },
       { agentId: "denied" },
       { agentId: "coder", lane: AGENT_LANE_SUBAGENT },
       { agentId: "coder", lane: `nested:${nativeChildKey}`, sessionKey: nativeChildKey },
+      { agentId: "coder", providerOverride: "openai" },
     ];
-    for (const { agentId, lane, sessionKey } of refusals) {
-      const refused = await admitAgent(agentId, lane, sessionKey);
+    for (const { agentId, lane, sessionKey, providerOverride } of refusals) {
+      const refused = await admitAgent(agentId, lane, sessionKey, providerOverride);
       expect(refused.admission).toBeUndefined();
       expect(refused.emitAcceptance).toHaveBeenCalledWith([
         false,

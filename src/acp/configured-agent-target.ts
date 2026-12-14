@@ -23,10 +23,18 @@ import { getAcpRuntimeBackend, isAcpRuntimeBackendHealthy } from "./runtime/regi
 export function resolveRunnableConfiguredAcpTarget(
   cfg: OpenClawConfig,
   agentId: string,
-  turn: { acpTurnSource?: "manual_spawn"; lane?: string; sessionKey?: string },
+  turn: {
+    acpTurnSource?: "manual_spawn";
+    lane?: string;
+    sessionKey?: string;
+    model?: string;
+    provider?: string;
+  },
 ): ConfiguredAcpTarget | undefined {
   if (
     resolveAgentConfig(cfg, agentId)?.runtime?.type !== "acp" ||
+    normalizeOptionalString(turn.model) ||
+    normalizeOptionalString(turn.provider) ||
     normalizeOptionalString(turn.lane) === AGENT_LANE_SUBAGENT ||
     isSubagentSessionKey(turn.sessionKey)
   ) {

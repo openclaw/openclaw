@@ -52,6 +52,7 @@ const agentEventMocks = vi.hoisted(() => {
 });
 
 const attemptExecutionMocks = vi.hoisted(() => ({
+  runAgentAttempt: vi.fn(),
   emitAcpLifecycleStart: vi.fn(),
   emitAcpLifecycleEnd: vi.fn(),
   emitAcpLifecycleError: vi.fn(),
@@ -63,7 +64,15 @@ const attemptExecutionMocks = vi.hoisted(() => ({
   })),
 }));
 
+const skillExpansionMock = vi.hoisted(() => vi.fn());
+
 vi.mock("../infra/agent-events.js", () => agentEventMocks);
+vi.mock("../skills/discovery/chat-commands.runtime.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../skills/discovery/chat-commands.runtime.js")>();
+  skillExpansionMock.mockImplementation(actual.expandExplicitSkillReferences);
+  return { ...actual, expandExplicitSkillReferences: skillExpansionMock };
+});
 vi.mock("../infra/agent-run-registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/agent-run-registry.js")>();
   return {
@@ -429,7 +438,37 @@ it("runs a configured ACP agent's session through ACP instead of the built-in ru
     );
     expect(runTurn).toHaveBeenCalledTimes(1);
     expect(runEmbeddedAgentSpy).not.toHaveBeenCalled();
+    expect(attemptExecutionMocks.runAgentAttempt).not.toHaveBeenCalled();
     expect(result?.payloads).toEqual([{ text: "ACP reply" }]);
+  }));
+
+it("keeps a configured ACP agent's turn native when the run selects a model explicitly", () =>
+  withAcpSession(async () => {
+    const { initializeSession, runTurn } = await setupConfiguredAcpAgent();
+    attemptExecutionMocks.runAgentAttempt.mockRejectedValueOnce(new Error("native attempt"));
+
+    await expect(
+      runCommand({ sessionKey: "agent:coder:main", model: "openai/gpt-5.5" }),
+    ).rejects.toThrow();
+
+    expect(attemptExecutionMocks.runAgentAttempt).toHaveBeenCalled();
+    expect(initializeSession).not.toHaveBeenCalled();
+    expect(runTurn).not.toHaveBeenCalled();
+  }));
+
+it("rejects a disallowed skill reference before placing a configured ACP agent's session", () =>
+  withAcpSession(async () => {
+    const { initializeSession, runTurn } = await setupConfiguredAcpAgent();
+    const error =
+      'Skill "hidden" is not available for this agent. Update the skill allowlist or choose an allowed skill.';
+    skillExpansionMock.mockReturnValueOnce({ body: "use $hidden", error, skills: [] });
+
+    await expect(
+      runCommand({ sessionKey: "agent:coder:main", message: "use $hidden" }),
+    ).rejects.toThrow(error);
+
+    expect(initializeSession).not.toHaveBeenCalled();
+    expect(runTurn).not.toHaveBeenCalled();
   }));
 
 it("rejects an invalid thinking level before placing a configured ACP agent's session", () =>

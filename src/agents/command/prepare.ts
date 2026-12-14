@@ -418,21 +418,6 @@ export async function prepareAgentCommandExecution(
         `Invalid one-shot thinking level. Use one of: ${formatThinkingLevelsHint()}.`,
       );
     }
-    if (configuredAcpTarget && sessionKey) {
-      const { ensureConfiguredAcpSession } =
-        await import("../../acp/persistent-bindings.lifecycle.js");
-      const placed = await ensureConfiguredAcpSession({
-        assertActive: assertAcpPreparationCurrent,
-        cfg,
-        sessionKey,
-        spec: configuredAcpTarget,
-      });
-      if (!placed.ok) {
-        throw new Error(placed.error);
-      }
-      acpResolution = await resolveAcpSession(sessionKey);
-      assertAcpPreparationCurrent();
-    }
     const resolvedCwd = cwd ? resolveUserPath(cwd) : undefined;
     const worktreeSource =
       sessionKey && sessionEntryRaw?.worktree
@@ -526,6 +511,21 @@ export async function prepareAgentCommandExecution(
           }
           promptMessage = expansion.body;
         }
+      }
+      if (configuredAcpTarget && sessionKey) {
+        const { ensureConfiguredAcpSession } =
+          await import("../../acp/persistent-bindings.lifecycle.js");
+        const placed = await ensureConfiguredAcpSession({
+          assertActive: assertAcpPreparationCurrent,
+          cfg,
+          sessionKey,
+          spec: configuredAcpTarget,
+        });
+        if (!placed.ok) {
+          throw new Error(placed.error);
+        }
+        acpResolution = await resolveAcpSession(sessionKey);
+        assertAcpPreparationCurrent();
       }
       const acpRuntimeContext = projectRuntimeContextFragments(opts.runtimeContextFragments ?? []);
       const body =

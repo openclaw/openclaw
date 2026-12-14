@@ -73,6 +73,8 @@ export async function resolveAgentRunAdmissionModel(
       resolveRunnableConfiguredAcpTarget(runtimeConfig, params.activeSessionAgentId, {
         ...params.request,
         sessionKey: params.resolvedSessionKey,
+        model: effectiveModelOverride,
+        provider: effectiveProviderOverride,
       })
     ) {
       const providerFacts: { providerId?: string; authProviderId?: string } = {};
