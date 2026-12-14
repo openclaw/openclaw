@@ -3322,20 +3322,23 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     },
   );
 
-  it("never keeps a message excerpt marker without text", async () => {
-    const fixed = await fixedPromptBytes();
-    for (let room = 90; room <= 150; room += 1) {
-      streamMock.consume.mockClear();
-      const runtime = missed([
-        { role: "user", content: "older", timestamp: 10 },
-        { role: "user", content: `${"x".repeat(5000)}😀`, timestamp: 11 },
-      ]);
-      await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + room);
-      expect(sent(), `room ${room}`).not.toMatch(
-        /the beginning was omitted to fit the prompt limit\](?!\n[^\n])/,
-      );
-    }
-  });
+  it.each(["😀", "😀\n"])(
+    "never keeps a message excerpt marker without text (%j)",
+    async (tail) => {
+      const fixed = await fixedPromptBytes();
+      for (let room = 90; room <= 150; room += 1) {
+        streamMock.consume.mockClear();
+        const runtime = missed([
+          { role: "user", content: "older", timestamp: 10 },
+          { role: "user", content: `${"x".repeat(5000)}${tail}`, timestamp: 11 },
+        ]);
+        await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + room);
+        expect(sent(), `room ${room}`).not.toMatch(
+          /the beginning was omitted to fit the prompt limit\](?!\n[^\n])/,
+        );
+      }
+    },
+  );
 
   it("reserves a fitting screenshot before sizing its document text", async () => {
     const runtime = missed(

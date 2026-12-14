@@ -218,8 +218,12 @@ function boundReplayContext(
     }
   }
   if (newest && fits(newest.text) && !fits(join(HISTORY_OMITTED, newest.text))) {
+    let first = replay.turns.length - 1;
+    while (first > 0 && fits(join(...replay.turns.slice(first - 1).map((turn) => turn.text)))) {
+      first -= 1;
+    }
     return {
-      text: newest.text,
+      text: join(...replay.turns.slice(first).map((turn) => turn.text)),
       priority: replay.summary ? REPLAY_PRIORITY.newest : REPLAY_PRIORITY.newestAndSummary,
     };
   }
@@ -241,7 +245,7 @@ function boundReplayContext(
     const size = largestFitting(length, (n) =>
       within(join(before, clipMessage(message, n), after)),
     );
-    return size > 0 && truncateUtf8Suffix(messageText(message), size)
+    return size > 0 && truncateUtf8Suffix(messageText(message), size).trim()
       ? clipMessage(message, size)
       : "";
   };
