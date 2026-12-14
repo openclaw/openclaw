@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
@@ -14,8 +15,11 @@ import {
   waitForSessionTranscriptIndexReconcile,
 } from "../config/sessions/session-transcript-reconcile.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
-import { settlesWithin } from "../shared/settle-within.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -72,6 +76,14 @@ async function withColdStore(params: BackfillParams, read: () => Promise<void>) 
   }
 }
 
+function clearPreview(params: BackfillParams) {
+  runOpenClawAgentWriteTransaction(({ db }) => {
+    db.prepare(
+      "UPDATE session_windows SET row_transcript_json = NULL, row_transcript_updated_at = NULL WHERE session_id = ?",
+    ).run(params.sessionId);
+  }, sessionDatabaseOptions(params));
+}
+
 function backfillInDatabase(params: BackfillParams) {
   return runOpenClawAgentWriteTransaction(
     (database) => backfillSessionRowTranscriptFieldsInDatabase(database, params),
@@ -117,33 +129,52 @@ async function withSession(
 }
 
 describe("session row transcript backfill", () => {
-  it("reads terminal activity before a later writer leaves the database queue", async () => {
-    await withSession(
-      async (params) => {
-        const database = sessionDatabaseOptions(params);
-        const entered = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
-        const releaseLater = Promise.withResolvers<void>();
-        const held = runOpenClawAgentWorkerWrite(database, async () => {
-          entered.resolve();
-          await release.promise;
-        });
-        await entered.promise;
-        const activity = readVisibleSessionActivityAt(params);
-        const later = runOpenClawAgentWorkerWrite(database, () => releaseLater.promise);
-        try {
-          release.resolve();
-          expect(await settlesWithin(activity, 10_000)).toBe(true);
-          await expect(activity).resolves.toBe(100);
-        } finally {
-          release.resolve();
-          releaseLater.resolve();
-          await Promise.allSettled([held, activity, later]);
-        }
-      },
-      [{ ...terminalAssistantMessage("Visible final reply.", "realtime-voice"), timestamp: 100 }],
-    );
-  });
+  it.each([false, true])(
+    "keeps turn-end activity ahead of later writes unless draining (drain=%s)",
+    async (drain) => {
+      await withSession(
+        async (params) => {
+          const options = sessionDatabaseOptions(params);
+          clearPreview(params);
+          const entered = createDeferred();
+          const release = createDeferred();
+          const held = runOpenClawAgentWorkerWrite(options, async () => {
+            entered.resolve();
+            await release.promise;
+          });
+          await entered.promise;
+          const activity = readVisibleSessionActivityAt(params);
+          const later = runOpenClawAgentWorkerWrite(options, async () =>
+            withOpenClawAgentDatabaseReadOnly(
+              ({ db }) =>
+                db
+                  .prepare(
+                    "SELECT row_transcript_json IS NOT NULL AS saved FROM session_windows WHERE session_id = ?",
+                  )
+                  .get(params.sessionId),
+              options,
+            ),
+          );
+          try {
+            if (drain) {
+              markGatewayRestartDraining();
+            }
+            release.resolve();
+            await held;
+            await expect(later).resolves.toEqual({ found: true, value: { saved: drain ? 0 : 1 } });
+            await expect(activity).resolves.toBe(drain ? undefined : 100);
+          } finally {
+            release.resolve();
+            await Promise.allSettled([held, activity, later]);
+            if (drain) {
+              resetGatewayWorkAdmission();
+            }
+          }
+        },
+        [{ ...terminalAssistantMessage("Finished", "fixture"), timestamp: 100 }],
+      );
+    },
+  );
 
   const activityCases = [100, 2_147_483_648, 1_795_914_508_633].flatMap((whole) =>
     [0, 0.25, 0.75].flatMap((fraction) =>
@@ -708,7 +739,8 @@ describe("session row transcript backfill", () => {
     await withSession(
       async (params) => {
         const options = sessionDatabaseOptions(params);
-        backfillInDatabase(params);
+        clearPreview(params);
+        await expect(readVisibleSessionActivityAt(params)).resolves.toBe(100);
         runOpenClawAgentWriteTransaction(({ db }) => {
           db.prepare(
             "UPDATE session_windows SET updated_at = 1, transcript_updated_at = 1, row_transcript_updated_at = 1, row_transcript_json = json_remove(row_transcript_json, '$.previewRevision') WHERE session_id = ?",
