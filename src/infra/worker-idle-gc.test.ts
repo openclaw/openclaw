@@ -68,7 +68,6 @@ it("lets task bursts finish and only schedules collection after heap or external
   cancelWorkerIdleGc();
   heapUsed += 33 * 1024 * 1024;
   scheduleWorkerIdleGc();
-  heapUsed = 8 * 1024 * 1024;
   external = 64 * 1024 * 1024;
   scheduleWorkerIdleGc();
   expect(vi.getTimerCount()).toBe(1);
@@ -88,6 +87,15 @@ it("lets task bursts finish and only schedules collection after heap or external
   expect(vi.getTimerCount()).toBe(1);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(collect).toHaveBeenCalledTimes(4);
+
+  heapUsed += 33 * 1024 * 1024;
+  external += 33 * 1024 * 1024;
+  scheduleWorkerIdleGc();
+  external -= 33 * 1024 * 1024;
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(collect).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(collect).toHaveBeenCalledTimes(5);
 });
 
 it("names a forced collection slow enough to delay requests posted to the worker", async () => {

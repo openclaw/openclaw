@@ -23,12 +23,7 @@ function idleGcDelay(memory: NodeJS.MemoryUsage): number | undefined {
   return undefined;
 }
 
-async function collectWorkerIdleGarbage(): Promise<void> {
-  pending = undefined;
-  const before = process.memoryUsage();
-  if (idleGcDelay(before) === undefined) {
-    return;
-  }
+async function collectWorkerIdleGarbage(before: NodeJS.MemoryUsage): Promise<void> {
   collecting = true;
   const startedAt = Date.now();
   try {
@@ -77,9 +72,22 @@ export function scheduleWorkerIdleGc(): void {
   if (delay === undefined) {
     return;
   }
-  pending = setTimeout(() => {
-    void collectWorkerIdleGarbage();
-  }, delay).unref();
+  const idleSince = performance.now();
+  const onIdle = () => {
+    pending = undefined;
+    const before = process.memoryUsage();
+    const required = idleGcDelay(before);
+    if (required === undefined) {
+      return;
+    }
+    const remaining = idleSince + required - performance.now();
+    if (required > delay && remaining > 0) {
+      pending = setTimeout(onIdle, Math.ceil(remaining)).unref();
+      return;
+    }
+    void collectWorkerIdleGarbage(before);
+  };
+  pending = setTimeout(onIdle, delay).unref();
 }
 
 export function cancelWorkerIdleGc(): void {
