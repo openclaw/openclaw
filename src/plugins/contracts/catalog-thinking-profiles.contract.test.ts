@@ -237,7 +237,7 @@ it("omits Mistral choices whose mapped wire effort is rejected", () => {
     ...custom,
     compat: {
       supportedReasoningEfforts: ["high"],
-      reasoningEffortMap: { max: "none", MAX: "high" },
+      reasoningEffortMap: { max: "none", " max ": "high" },
     },
   };
   expect(resolve(aliased, registry).levels).not.toContain("max");

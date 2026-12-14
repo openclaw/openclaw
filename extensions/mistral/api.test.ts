@@ -488,6 +488,18 @@ describe("Mistral thinking controls", () => {
     },
   );
 
+  it("omits adaptive when its chat and completion efforts disagree", () => {
+    const levels = resolveThinkingProfile({
+      ...context,
+      modelId: MISTRAL_SMALL_LATEST_ID,
+      compat: {
+        supportedReasoningEfforts: ["none", "high"],
+        reasoningEffortMap: { adaptive: "high", high: "none" },
+      },
+    })?.levels.map(({ id }) => id);
+    expect(levels).not.toContain("adaptive");
+  });
+
   it("keeps Large 4 controls after a partial effort override", () => {
     expect(
       resolveThinkingProfile({

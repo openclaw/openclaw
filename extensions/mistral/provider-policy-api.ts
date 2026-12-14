@@ -129,7 +129,14 @@ export function resolveThinkingProfile(
           if (bundled.thinkingLevels && !bundled.thinkingLevels.includes(level)) {
             return false;
           }
-          const effort = mapping?.[level];
+          const effort = level === "adaptive" ? mapping?.high : mapping?.[level];
+          if (
+            level === "adaptive" &&
+            (mapping?.medium !== effort ||
+              (mapping?.adaptive !== undefined && mapping.adaptive !== effort))
+          ) {
+            return false;
+          }
           return effort !== undefined && (!accepted?.length || accepted.includes(effort));
         })
         .map((id) => ({ id }));

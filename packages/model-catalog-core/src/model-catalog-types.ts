@@ -185,7 +185,7 @@ export function listMappedModelThinkingLevels(model: {
   const canonical = new Map<string, string>();
   for (const [level, effort] of Object.entries(mapping ?? {})) {
     const key = level.trim().toLowerCase();
-    if (typeof effort === "string" && (level.trim() === key || !canonical.has(key))) {
+    if (typeof effort === "string" && (level === key || !canonical.has(key))) {
       canonical.set(key, effort.trim());
     }
   }
