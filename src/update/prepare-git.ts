@@ -77,6 +77,30 @@ async function selectIrohArtifact(
   }
   return {};
 }
+
+async function resolveDefaultBuildCacheRoot(releaseRoot: string, env: NodeJS.ProcessEnv) {
+  const shared = path.join(resolvePrefix(env), ".artifacts", "build-all-cache");
+  try {
+    await fs.mkdir(shared, { recursive: true });
+    const probe = await fs.mkdtemp(path.join(shared, ".write-probe-"));
+    try {
+      await fs.writeFile(path.join(probe, "probe"), "1");
+    } finally {
+      await fs.rm(probe, { recursive: true, force: true });
+    }
+    return shared;
+  } catch (error) {
+    if (
+      !["EACCES", "EPERM", "EROFS", "ENOSPC", "EDQUOT", "ENOTDIR", "EEXIST"].some((code) =>
+        hasErrnoCode(error, code),
+      )
+    ) {
+      throw error;
+    }
+    return path.join(releaseRoot, ".artifacts", "build-all-cache");
+  }
+}
+
 export async function prepareGit(params: {
   checkout: string;
   runningRoot: string;
@@ -95,7 +119,7 @@ export async function prepareGit(params: {
     ...resolveGitUpdateCommandEnv(baseEnv),
     BUILD_ALL_CACHE_ROOT: baseEnv.BUILD_ALL_CACHE_ROOT?.trim()
       ? baseEnv.BUILD_ALL_CACHE_ROOT
-      : path.join(resolvePrefix(baseEnv), ".artifacts", "build-all-cache"),
+      : undefined,
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false",
@@ -158,6 +182,10 @@ export async function prepareGit(params: {
       }
       reason = "worktree-failed";
       await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
+    }
+    if (!env.BUILD_ALL_CACHE_ROOT) {
+      reason = "build-failed";
+      env.BUILD_ALL_CACHE_ROOT = await resolveDefaultBuildCacheRoot(releaseRoot, baseEnv);
     }
     const run = async (
       name: string,

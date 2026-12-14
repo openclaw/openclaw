@@ -1418,7 +1418,10 @@ serves. Git updates reuse verified build artifacts through
 `<state dir>/git-install/.artifacts/build-all-cache`. This disposable cache survives
 release cleanup; rollback still uses the previous release, not the cache. Existing
 `BUILD_ALL_CACHE_ROOT` overrides are preserved, with relative paths resolved within
-each candidate. Missing or invalid cache entries rebuild normally. The installed
+each candidate. If the updater cannot prepare its default shared cache because
+storage is unwritable, read-only, full, or quota-exhausted, it uses the candidate's
+local build cache instead. Explicit overrides are not replaced. Missing or invalid
+cache entries rebuild normally. The installed
 updater must contain this change, and an eligible build must populate the shared
 cache before a later update can reuse it.
 
