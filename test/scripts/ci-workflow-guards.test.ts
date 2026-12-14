@@ -3942,6 +3942,28 @@ server.listen(0, "127.0.0.1", () => {
       expect(evaluateWorkflowExpression(install.env?.DEPENDENCY_CACHE, context)).toBe(
         dependencyCache,
       );
+      const installCondition = expectDefined(install.if, "publisher install condition");
+      const exactStore = {
+        "cache-mode": "read-write",
+        "dependency-cache-key": "",
+        "pnpm-store-cache-key": "store",
+        "pnpm-store-cache-hit": "true",
+      };
+      const installsWith = (outputs: Record<string, string>) =>
+        evaluateWorkflowCondition(installCondition, {
+          ...context,
+          steps: { "setup-node-env": { outputs } },
+        });
+      expect(installsWith(exactStore)).toBe(warmAssets);
+      for (const [field, value] of [
+        ["pnpm-store-cache-hit", "false"],
+        ["pnpm-store-cache-hit", ""],
+        ["pnpm-store-cache-key", ""],
+        ["dependency-cache-key", "deps"],
+        ["cache-mode", "restore"],
+      ] as const) {
+        expect(installsWith({ ...exactStore, [field]: value })).toBe(true);
+      }
       for (const name of ["Warm pinned Bun release assets", "Warm Playwright Chromium"]) {
         expect(
           evaluateWorkflowCondition(
