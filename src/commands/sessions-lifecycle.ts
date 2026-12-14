@@ -1,8 +1,12 @@
-import { isStringArray, readStringField } from "@openclaw/normalization-core/record-coerce";
+import {
+  isRecord,
+  isStringArray,
+  readStringField,
+} from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type {
+  CronListParams,
   PreservedSessionWorktree,
-  SessionRow,
   SessionsDeleteResult,
   SessionsPatchResult,
   WorktreePreservationReason,
@@ -14,6 +18,7 @@ import { formatCliJsonFailure, rethrowExpectedCliError } from "../cli/failure-ou
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import type { GatewaySessionRow } from "../gateway/session-utils.types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { SESSION_ARCHIVE_REQUEST_TIMEOUT_MS } from "../shared/session-archive-timeout.js";
@@ -43,16 +48,29 @@ type SessionsLifecycleStatus =
   | "not_found"
   | "failed";
 
+const MAX_AUTOMATION_LOOKUPS = 10;
+const ARCHIVE_AUTOMATION_LIMIT = 10;
+
+type ArchiveAutomations =
+  | { status: "checked"; jobs: { id: string; name: string }[]; total: number }
+  | { status: "unavailable" }
+  | { status: "not_checked" }
+  | { status: "limit_reached" };
+
 type SessionsLifecycleResult = {
   key: string;
   ok: boolean;
   status: SessionsLifecycleStatus;
   error?: string;
+  automations?: ArchiveAutomations;
   archived?: string[];
   worktreePreserved?: PreservedSessionWorktree;
 };
 
-type SessionsListRow = Pick<SessionRow, "key" | "sessionId" | "agentId" | "archived" | "isMain">;
+type SessionsListRow = Pick<
+  GatewaySessionRow,
+  "key" | "sessionId" | "agentId" | "archived" | "isMain" | "hasAutomation"
+>;
 
 type SessionsDescribeResult = {
   session: SessionsListRow | null;
@@ -131,6 +149,77 @@ async function listRequestedSessions(
   return { targets, missing, results };
 }
 
+async function previewArchiveAutomations(
+  session: SessionsListRow,
+  rpcOptions: SessionsLifecycleRpcOptions,
+): Promise<ArchiveAutomations> {
+  const params = {
+    sessionKey: session.key,
+    sessionAgentId: session.agentId,
+    enabled: "enabled",
+    compact: true,
+    includeDeliveryPreviews: false,
+    sortBy: "name",
+    limit: ARCHIVE_AUTOMATION_LIMIT,
+  } satisfies CronListParams;
+  let page: unknown;
+  try {
+    page = await callGatewayFromCliWithTransport("cron.list", rpcOptions, params);
+  } catch {
+    return { status: "unavailable" };
+  }
+  if (
+    !isRecord(page) ||
+    !Array.isArray(page.jobs) ||
+    typeof page.total !== "number" ||
+    !Number.isSafeInteger(page.total) ||
+    page.total < page.jobs.length ||
+    (page.total > 0 && page.jobs.length === 0) ||
+    (page.hasMore === true && page.total === page.jobs.length)
+  ) {
+    return { status: "unavailable" };
+  }
+  const jobs = [];
+  for (const job of page.jobs.slice(0, ARCHIVE_AUTOMATION_LIMIT)) {
+    if (
+      !isRecord(job) ||
+      job.enabled !== true ||
+      typeof job.id !== "string" ||
+      typeof job.name !== "string"
+    ) {
+      return { status: "unavailable" };
+    }
+    jobs.push({ id: job.id, name: job.name });
+  }
+  return { status: "checked", jobs, total: page.total };
+}
+
+function printArchiveAutomations(linked: ArchiveAutomations, runtime: RuntimeEnv): void {
+  if (linked.status === "not_checked") {
+    runtime.log("  Automations not checked (no Gateway hint).");
+    return;
+  }
+  if (linked.status === "limit_reached") {
+    runtime.log("  Linked automations detected. Preview fewer sessions to see their details.");
+    return;
+  }
+  if (linked.status === "unavailable") {
+    runtime.log("  Linked automations detected. Retry the preview to check their details.");
+    return;
+  }
+  if (linked.jobs.length === 0) {
+    runtime.log("  Linked automations detected, but no enabled jobs are visible.");
+    return;
+  }
+  runtime.log("  Linked enabled automations:");
+  for (const job of linked.jobs) {
+    runtime.log(`  - ${sanitizeTerminalText(job.name)} (${sanitizeTerminalText(job.id)})`);
+  }
+  if (linked.total > linked.jobs.length) {
+    runtime.log(`  … and ${linked.total - linked.jobs.length} more`);
+  }
+}
+
 function outputLifecycleResults(
   operation: SessionsLifecycleOperation,
   dryRun: boolean,
@@ -195,6 +284,9 @@ function outputLifecycleResults(
         }
         case "would_archive":
           runtime.log(`[dry-run] archive session ${key}`);
+          if (result.automations) {
+            printArchiveAutomations(result.automations, runtime);
+          }
           break;
         case "would_delete":
           runtime.log(`[dry-run] delete session ${key} and its live transcript state`);
@@ -318,6 +410,7 @@ export async function sessionsLifecycleCommand(
     }
   }
 
+  let automationLookups = 0;
   for (const { index, session } of validTargets) {
     if (operation === "archive" && session.archived === true) {
       results[index] = { key: session.key, ok: true, status: "already_archived" };
@@ -332,11 +425,20 @@ export async function sessionsLifecycleCommand(
               : `Cannot delete the main session (${session.key}).`,
           );
         }
-        results[index] = {
-          key: session.key,
-          ok: true,
-          status: operation === "archive" ? "would_archive" : "would_delete",
-        };
+        if (operation === "delete") {
+          results[index] = { key: session.key, ok: true, status: "would_delete" };
+          continue;
+        }
+        let automations: ArchiveAutomations;
+        if (session.hasAutomation !== true) {
+          automations = { status: "not_checked" };
+        } else if (automationLookups >= MAX_AUTOMATION_LOOKUPS) {
+          automations = { status: "limit_reached" };
+        } else {
+          automationLookups++;
+          automations = await previewArchiveAutomations(session, rpcOptions);
+        }
+        results[index] = { key: session.key, ok: true, status: "would_archive", automations };
         continue;
       }
       const rawResponse = await callGatewayFromCliWithTransport(

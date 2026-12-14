@@ -192,6 +192,7 @@ Archive one or more sessions through the running Gateway:
 openclaw sessions archive "agent:main:scratch-1"
 openclaw sessions archive "agent:main:scratch-1" "agent:main:scratch-2"
 openclaw sessions archive "agent:work:scratch-1" --agent work
+openclaw sessions archive "agent:main:reports" "agent:main:notes" --dry-run --json
 openclaw sessions archive "agent:main:scratch-1" --dry-run
 openclaw sessions archive "agent:main:scratch-1" --json
 ```
@@ -205,6 +206,21 @@ without proof that its environment is gone, the session remains unarchived;
 wait for the placement to settle, then retry. Agent main sessions remain
 protected. Already archived sessions are successful no-ops. Use `--dry-run` to
 validate every key and preview the result without changing session state.
+
+Before archiving a conversation that runs a scheduled report or monitor, use
+`--dry-run` to check for linked automations. The CLI looks up the first 10
+sessions the Gateway flags, in input order. It lists up to 10 visible enabled
+jobs per session by name and ID and counts any additional matches. The preview
+leaves jobs unchanged and does not predict whether archiving will pause them.
+
+With `--json`, each `would_archive` result includes `automations.status`:
+
+| Status          | Meaning                                                                                   |
+| --------------- | ----------------------------------------------------------------------------------------- |
+| `checked`       | `jobs` and `total` describe visible matches. An empty list does not rule out hidden jobs. |
+| `not_checked`   | The Gateway did not flag this session. No job lookup ran.                                 |
+| `limit_reached` | The Gateway flagged this session after the lookup limit. Preview it in a smaller batch.   |
+| `unavailable`   | The CLI could not read a valid result. Retry the preview.                                 |
 
 If a reply, terminal, or worker cannot finish stopping, Archive reports the
 blocker and leaves the session and its saved files available. Follow the

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
-import { ExpectedCliError } from "../cli/expected-cli-error.js";
+import { ExpectedCliError, expectedCliError } from "../cli/expected-cli-error.js";
 import { getMockCallOutput } from "../cli/test-runtime-capture.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -115,9 +115,135 @@ describe("sessions lifecycle commands", () => {
     );
   });
 
+  it("previews enabled automations only for flagged archive targets in a batch", async () => {
+    const key = "agent:work:report";
+    const plain = "agent:work:notes";
+    respond(
+      described(plain, "notes"),
+      described(key, "report", { agentId: "work", hasAutomation: true }),
+      described("old", "past", { archived: true, hasAutomation: true }),
+      {
+        jobs: [{ id: "weekly", name: "Weekly report", enabled: true, owner: "private" }],
+        total: 1,
+      },
+    );
+
+    await run("archive", { keys: [plain, key, "old"], dryRun: true, json: true });
+
+    expect(mocks.callGateway).toHaveBeenCalledTimes(4);
+    expect(mocks.callGateway).toHaveBeenLastCalledWith(
+      "cron.list",
+      expect.objectContaining({ json: true }),
+      expect.objectContaining({
+        sessionKey: key,
+        sessionAgentId: "work",
+        enabled: "enabled",
+        compact: true,
+        includeDeliveryPreviews: false,
+        limit: 10,
+      }),
+    );
+    expectSuccess(
+      "archive",
+      [
+        result(plain, "would_archive", { automations: { status: "not_checked" } }),
+        result(key, "would_archive", {
+          automations: {
+            status: "checked",
+            jobs: [{ id: "weekly", name: "Weekly report" }],
+            total: 1,
+          },
+        }),
+        result("old", "already_archived"),
+      ],
+      true,
+    );
+  });
+
+  it.each([
+    new Error("temporarily unavailable"),
+    expectedCliError("Gateway connection interrupted"),
+  ])(
+    "keeps the archive preview when the optional automation lookup fails with %s",
+    async (error) => {
+      respond(described("report", "s1", { hasAutomation: true }), described("notes", "s2"));
+      mocks.callGateway.mockRejectedValueOnce(error);
+
+      await run("archive", { keys: ["report", "notes"], dryRun: true, json: true });
+
+      expectSuccess(
+        "archive",
+        [
+          result("report", "would_archive", { automations: { status: "unavailable" } }),
+          result("notes", "would_archive", { automations: { status: "not_checked" } }),
+        ],
+        true,
+      );
+    },
+  );
+
+  it("bounds lookups for a large batch without hiding later linked sessions", async () => {
+    const keys = Array.from({ length: 11 }, (_, i) => `agent:work:report-${i}`);
+    respond(...keys.map((key) => described(key, key, { hasAutomation: true })));
+    mocks.callGateway.mockResolvedValue({ jobs: [], total: 0 });
+
+    await run("archive", { keys, dryRun: true, json: true });
+
+    expect(mocks.callGateway).toHaveBeenCalledTimes(keys.length + 10);
+    expectSuccess(
+      "archive",
+      keys.map((key, index) =>
+        result(key, "would_archive", {
+          automations:
+            index < 10 ? { status: "checked", jobs: [], total: 0 } : { status: "limit_reached" },
+        }),
+      ),
+      true,
+    );
+  });
+
+  it("names linked automations safely and reports omitted jobs in the terminal", async () => {
+    const jobs = Array.from({ length: 10 }, (_, i) => ({
+      id: "job-" + i,
+      name: "Weekly\u001b[31m report",
+      enabled: true,
+    }));
+    respond(described("report", "s1", { hasAutomation: true }), { jobs, total: 12 });
+
+    await run("archive", { keys: ["report"], dryRun: true });
+
+    expectMessage("Weekly report (job-0)");
+    expectMessage("2 more");
+    expectNoMessage("\u001b");
+  });
+
+  it("distinguishes an empty visible list from an incomplete lookup for the resolved agent", async () => {
+    respond(
+      described("global", "s1", { agentId: "work", hasAutomation: true }),
+      described("agent:main:other", "s2", { hasAutomation: true }),
+      { jobs: [], total: 0 },
+      { jobs: [], total: 1 },
+    );
+
+    await run("archive", { keys: ["agent:work:main", "agent:main:other"], dryRun: true });
+
+    expect(mocks.callGateway).toHaveBeenNthCalledWith(
+      3,
+      "cron.list",
+      expect.anything(),
+      expect.objectContaining({ sessionKey: "global", sessionAgentId: "work" }),
+    );
+    expectMessage("no enabled jobs are visible");
+    expectMessage("Retry the preview");
+  });
+
   it("archives through sessions.patch and emits the stable JSON envelope", async () => {
     const key = "agent:work:scratch-1";
-    respond(described(key, "session-1"), { ok: true, key, entry: { archivedAt: 123 } });
+    respond(described(key, "session-1", { hasAutomation: true }), {
+      ok: true,
+      key,
+      entry: { archivedAt: 123 },
+    });
 
     await run("archive", {
       keys: [key],
@@ -164,6 +290,7 @@ describe("sessions lifecycle commands", () => {
         json: true,
       });
 
+      const preview = operation === "archive" ? { automations: { status: "not_checked" } } : {};
       expect(mocks.callGateway).toHaveBeenCalledTimes(4);
       expect(mocks.confirm).not.toHaveBeenCalled();
       expectJson(
@@ -173,8 +300,8 @@ describe("sessions lifecycle commands", () => {
           dryRun: true,
           results: [
             failure("agent:work:gateway-main", error),
-            result("agent:work:main", `would_${operation}`),
-            result("global", `would_${operation}`),
+            result("agent:work:main", `would_${operation}`, preview),
+            result("global", `would_${operation}`, preview),
             result("archived", operation === "archive" ? "already_archived" : "would_delete"),
           ],
         }),
