@@ -148,6 +148,18 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     await expect(subscribe(node, "main")).resolves.toMatchObject({ handled: true });
     emitCompletedSessionRun("same-device-reader-allowed", "agent:main:main");
     await expectNodeChatEvent(events, "same-device-reader-allowed");
+    await reader.stopAndWait();
+    await expect(subscribe(node, "main")).rejects.toThrow(/connected operator.*read the session/);
+    const reconnectedReader = await connectReader(getStarted().port, identity);
+    cleanup.defer(() => reconnectedReader.stopAndWait());
+    await expect(subscribe(node, "main")).resolves.toMatchObject({ handled: true });
+    await expect(admin.request("device.pair.list", {})).resolves.toMatchObject({
+      pending: expect.not.arrayContaining([
+        expect.objectContaining({ deviceId: identity.deviceId }),
+      ]),
+    });
+    emitCompletedSessionRun("same-device-reader-reconnected", "agent:main:main");
+    await expectNodeChatEvent(events, "same-device-reader-reconnected");
     await admin.request("device.token.revoke", {
       deviceId: identity.deviceId,
       role: "operator",

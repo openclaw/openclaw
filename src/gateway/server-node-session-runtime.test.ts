@@ -220,6 +220,7 @@ test("does not publish queued session content after its captured reader loses ac
 async function withNodeSessionReader(
   run: (context: {
     connections: ReturnType<typeof createGatewayConnectionState>;
+    projection: Awaited<ReturnType<typeof createSessionRowProjection>>;
     runtime: ReturnType<typeof createRuntime>;
     node: ReturnType<typeof registerNode>;
     reader: GatewayWsClient;
@@ -290,6 +291,7 @@ async function withNodeSessionReader(
       await projection.ensureMaterialized();
       await run({
         connections,
+        projection,
         runtime,
         node,
         reader,
@@ -316,6 +318,35 @@ async function withNodeSessionReader(
     }
   });
 }
+
+test("withholds queued content when session sharing changes on a connected reader", async () => {
+  await withNodeSessionReader(
+    async ({ connections, projection, runtime, node, reader, hidden, pausePairing }) => {
+      const scope = { agentId: "main", sessionKey: hidden };
+      await upsertSessionEntryCore(scope, { visibility: "shared" });
+      await projection.ensureMaterialized();
+      expect(runtime.nodeSubscribe("node-a", hidden, "node")).toBe(true);
+      const pause = pausePairing();
+      const pending = runtime.nodeSendToSession(hidden, "chat", { secret: "queued" });
+      await pause.entered;
+      await upsertSessionEntryCore(scope, { visibility: "draft" });
+      await projection.ensureMaterialized();
+      expect(connections.clients.has(reader)).toBe(true);
+      expect(reader.socket.readyState).toBe(WebSocket.OPEN);
+      pause.resume();
+      await pending;
+      expect(node.frames).toEqual([]);
+      expect(runtime.nodeSubscribe("node-a", hidden, "node")).toBe(false);
+      await upsertSessionEntryCore(scope, { visibility: "shared" });
+      await projection.ensureMaterialized();
+      expect(runtime.nodeSubscribe("node-a", hidden, "node")).toBe(true);
+      await runtime.nodeSendToSession(hidden, "chat", { allowed: "restored" });
+      expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([
+        { allowed: "restored" },
+      ]);
+    },
+  );
+});
 
 test("preserves queued replies and their original reader across repeat subscriptions", async () => {
   await withNodeSessionReader(
