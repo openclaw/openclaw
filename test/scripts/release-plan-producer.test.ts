@@ -103,8 +103,6 @@ function createFixtureRepo(version = "2026.8.1-beta.2", options: FixtureOptions 
     version,
     options,
   ));
-  // Copy both commits before any case adds YAML, tags, or mutated tooling.
-  // Independent files keep those authority and loader faults local to each case.
   cpSync(template.root, root, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   return { ...template, root };
 }
@@ -363,7 +361,6 @@ function runYamlPackageSubprocess(
       admissionResponses[endpoint] = admission.runGh(["api", endpoint]);
     }
     if (options.admission === "qualification") {
-      // The requested Q exists, but the sealed admission selected a different Q.
       const prefix =
         "repos/openclaw/openclaw/contents/scripts/lib/release-validation-waivers.json?ref=";
       admissionResponses[prefix + fixture.toolingSha] =
@@ -961,7 +958,6 @@ exit 1
         { cwd: fixture.root, encoding: "utf8", input },
       ).trim();
     const blob = git(["hash-object", "-w", "--stdin"], "");
-    // Git objects reproduce the >1 MiB listing without creating thousands of files.
     const runtimeTree = git(
       ["mktree"],
       Array.from(
@@ -1807,7 +1803,6 @@ mutateModule.syncBuiltinESMExports();
       `${packageDir}/package.json`,
       ...(readmeText === undefined ? [] : [`${packageDir}/README.md`]),
     ]);
-    // Preserve the exact candidate commit without materializing runtime trees for fixture cleanup.
     execFileSync("git", ["sparse-checkout", "set", "--no-cone", "--stdin"], {
       cwd: root,
       input: [
@@ -1826,7 +1821,6 @@ mutateModule.syncBuiltinESMExports();
     execFileSync("git", ["update-ref", "refs/heads/main", toolingSha], { cwd: root });
     expect(candidateSha).not.toBe(toolingSha);
     expect(existsSync(join(root, "src"))).toBe(false);
-    // Directory enumeration order is not part of the inventory contract.
     const byId = (left: { extensionId: string }, right: { extensionId: string }) =>
       left.extensionId < right.extensionId ? -1 : left.extensionId > right.extensionId ? 1 : 0;
     expect(collectExtensionPackageJsonCandidates(root).toSorted(byId)).toEqual(

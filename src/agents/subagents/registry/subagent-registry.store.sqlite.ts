@@ -18,7 +18,7 @@ import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import { hasParentStoreColumns } from "./subagent-registry.store.kernel.js";
 import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
-import { collectSubagentSessionReadKeys } from "./subagent-session-read-scope.js";
+import { buildSubagentSessionChildren } from "./subagent-session-read-scope.js";
 
 type SubagentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "subagent_runs">;
 function parentStoreColumns(db: EngineConnection) {
@@ -410,51 +410,73 @@ export function loadSubagentRunsForSessionsInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
   sessionKeys: readonly string[],
   inMemoryRuns: Iterable<Pick<SubagentRunReadRecord, "childSessionKey" | "requesterSessionKey">>,
-) {
+): {
+  sessionKeys: Set<string>;
+  runIds: string[];
+  runs: Map<string, SubagentRunRecord>;
+} {
+  const selected = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
+  if (selected.size === 0) {
+    return {
+      sessionKeys: selected,
+      runIds: [],
+      runs: new Map(),
+    };
+  }
+  const liveChildren = buildSubagentSessionChildren(inMemoryRuns);
   const { db } = database;
-  const result = runSqliteReadSnapshotSync(db, () => {
+  return runSqliteReadSnapshotSync(db, () => {
     const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(db);
-    const identities = executeSqliteQuerySync(
+    const childLookupKeys = new Set(selected);
+    let frontier = [...selected];
+    while (frontier.length > 0) {
+      const nextFrontier: string[] = [];
+      const enqueue = (rawChild: string) => {
+        const child = rawChild.trim();
+        if (!child) {
+          return;
+        }
+        childLookupKeys.add(child);
+        childLookupKeys.add(rawChild);
+        if (!selected.has(child)) {
+          selected.add(child);
+          nextFrontier.push(child);
+        }
+      };
+      const persistedChildren = executeSqliteQuerySync(
+        db,
+        stateDb
+          .selectFrom("subagent_runs")
+          .select("child_session_key")
+          .where("requester_session_key", "in", sqliteStringSet(frontier)),
+      ).rows;
+      for (const row of persistedChildren) {
+        enqueue(row.child_session_key);
+      }
+      for (const requester of frontier) {
+        for (const child of liveChildren.get(requester) ?? []) {
+          enqueue(child);
+        }
+      }
+      frontier = nextFrontier;
+    }
+    const rows = executeSqliteQuerySync(
       db,
       stateDb
         .selectFrom("subagent_runs")
-        .select(["run_id", "child_session_key", "requester_session_key"])
+        .selectAll()
+        .where("child_session_key", "in", sqliteStringSet([...childLookupKeys]))
+        .orderBy("created_at", "asc")
         .orderBy("run_id", "asc"),
     ).rows;
-    const selected = collectSubagentSessionReadKeys(
-      sessionKeys,
-      identities.map((row) => ({
-        childSessionKey: row.child_session_key,
-        requesterSessionKey: row.requester_session_key,
-      })),
-      inMemoryRuns,
-    );
-    const selectedRunIds = new Set(
-      identities
-        .filter((row) => selected.has(row.child_session_key.trim()))
-        .map((row) => row.run_id.trim()),
-    );
-    const runIds = identities
-      .filter((row) => selectedRunIds.has(row.run_id.trim()))
-      .map((row) => row.run_id);
+    const runIds = rows.map((row) => row.run_id).toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const runs = new Map<string, SubagentRunRecord>();
-    const complete = runIds.length === identities.length;
-    if (runIds.length) {
-      const query = stateDb.selectFrom("subagent_runs").selectAll();
-      const rows = executeSqliteQuerySync(
-        db,
-        (complete ? query : query.where("run_id", "in", sqliteStringSet(runIds)))
-          .orderBy("created_at", "asc")
-          .orderBy("run_id", "asc"),
-      ).rows;
-      for (const row of rows) {
-        const entry = rowToSubagentRunRecord(row);
-        if (entry) {
-          runs.set(entry.runId, entry);
-        }
+    for (const row of rows) {
+      const entry = rowToSubagentRunRecord(row);
+      if (entry) {
+        runs.set(entry.runId, entry);
       }
     }
-    return { sessionKeys: selected, runIds, runs, complete };
+    return { sessionKeys: selected, runIds, runs };
   });
-  return result;
 }

@@ -97,7 +97,6 @@ function fixture(
   const cache = path.join(home, "Library/Caches/org.swift.swiftpm");
   fs.mkdirSync(cache, { recursive: true });
   fs.writeFileSync(path.join(cache, "fixture-cache"), "reusable build cache");
-  // Every executable that could build, test, or mutate the checkout is fake.
   const fake = `#!${process.execPath}
 import fs from 'node:fs';
 import path from 'node:path';
@@ -396,8 +395,6 @@ process.disconnect();`;
       const overlays: Record<string, string> = {};
       const originalManifest = read(path.join(repo, "apps/macos/Package.swift"));
       const focusedManifest = projectMlxSettingsManifest(originalManifest);
-      // Native commands are fake here; these package graphs describe only the
-      // fixture's manifest contract, not a real SwiftPM build qualification.
       const originalDump = { targets: [{ name: "OpenClawIPCTests", sources: null }] };
       const focusedDump = {
         targets: [{ name: "OpenClawIPCTests", sources: ["MLXSettingsUpgradeTests.swift"] }],
@@ -430,13 +427,10 @@ process.disconnect();`;
         if (source === stable) {
           fs.mkdirSync(scripts);
         }
-        // The current fixture's scripts link points at real source; never overwrite it.
         if (source === stable) {
           fs.writeFileSync(path.join(scripts, "tsx.mjs"), "");
         }
       }
-      // The real current tsx loader needs the ready CI install. The synthetic stable
-      // producer uses its own loader/root; neither source shares dependency links.
       const proof = path.join(f.env.RUNNER_TEMP, "proof");
       fs.mkdirSync(proof);
       const manifest = path.join(f.env.RUNNER_TEMP, "sources.json");
@@ -449,15 +443,11 @@ process.disconnect();`;
           testBuildManifests: { stable: manifestReceipt, fixed: manifestReceipt },
         }),
       );
-      // Exhaust only the final Keychain admission, after the joined defaults
-      // cleanup. No real wait or native call participates in this clock fixture.
       const clockPreload = path.join(f.root, "cleanup-clock.mjs");
       const managedSource = new URL("../../scripts/lib/managed-child-process.mts", import.meta.url);
       const actualManaged = new URL(managedSource);
       actualManaged.search = "?native-launch-fixture-actual";
       const managedMock = path.join(f.root, "managed-rejection.mjs");
-      // Reject only AFTER the real synthetic child joins. These rows exercise the
-      // managed error contract, not a real timeout or an actual escaped process.
       fs.writeFileSync(
         managedMock,
         `import fs from 'node:fs';
@@ -554,7 +544,6 @@ export async function runManagedCommand(options) {
           }
         }
       } finally {
-        // All synthetic children joined; this test owns the deliberately retained root.
         if (!resourcesRemoved) {
           fs.rmSync(ownedRoot, { recursive: true, force: true });
         }
@@ -616,8 +605,6 @@ if (process.argv[2] === 'print') {
         const actualManaged = new URL(managedSource);
         actualManaged.search = "?app-host-fixture-actual";
         const managedMock = path.join(f.root, "managed-app-host-rejection.mjs");
-        // Every synthetic child joins before the managed-contract rejection.
-        // The pending Gateway fact must independently retain profile and Keychain.
         fs.writeFileSync(
           managedMock,
           `import fs from 'node:fs';
@@ -708,7 +695,6 @@ export async function runManagedCommand(options) {
           expect(result.stderr).toContain("Swift Testing did not finish its run");
         }
       } finally {
-        // Every executable was synthetic and joined; unknown inspection retained only fixture files.
         fs.rmSync(state, { recursive: true, force: true });
         fs.rmSync(ownedRoot, { recursive: true, force: true });
       }
@@ -972,7 +958,6 @@ child.once('message', () => process.exit(0));
 
   it("refuses native execution from prepush even with CI markers", () => {
     const f = fixture();
-    // The real prepush has Node test commands; replace node only in this fixture.
     fs.unlinkSync(path.join(f.root, "bin/node"));
     fs.copyFileSync(path.join(f.root, "bin/pnpm"), path.join(f.root, "bin/node"));
     const result = f.run(`bash '${path.join(repo, "scripts/prepush-ci.sh")}'`, f.root);
