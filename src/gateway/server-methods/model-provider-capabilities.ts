@@ -38,7 +38,6 @@ export function resolveModelProviderCapabilities(params: {
   const loginOptions = listProviderLoginOptions(loginChoices);
   for (const choice of resolveManifestProviderAuthChoices(lookup)) {
     const provider = resolveProvider(choice.providerId);
-    // Setup descriptors also include tools and media-only services, not just model accounts.
     if (!modelProviders.has(provider) || !supportsSetupTextInference(choice.onboardingScopes)) {
       continue;
     }

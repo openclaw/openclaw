@@ -4,13 +4,8 @@ import { createLayoutMeasurement } from "../../../lib/reactive/layout-measuremen
 import { createPointerDrag } from "../../../lib/reactive/pointer-drag.ts";
 import { transcriptColumnWidth, type ComposerWidthOptions } from "./chat-composer-width-ref.tsx";
 
-/**
- * Gesture and geometry owner for writable composers, loaded outside chat boot.
- * Callers render it in the composer shell directly after the input it measures.
- */
 export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
   const options = () => props.options();
-  // Callback replacements and transcript row updates do not change edge geometry.
   const geometry = createMemo(
     () => ({
       width: options().chatMessageMaxWidth ?? undefined,
@@ -31,7 +26,6 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
   let lastWidth: string | null | undefined = null;
   let minimumWidth = 480;
   let refreshMinimum = true;
-  // Solid can wrap the shell in a boxless display:contents host.
   const region = () => {
     let parent = shell()!.parentElement!;
     while (parent.parentElement && getComputedStyle(parent).display === "contents") {
@@ -63,7 +57,6 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
   const writable = () => !retired && edge?.isConnected && Boolean(options().onComposerWidthChange);
   const commit = (value: string | undefined) => {
     if (writable()) {
-      // The existing settings owner commits synchronously; its render is our acknowledgement.
       lastWidth = value;
       options().onComposerWidthChange?.(value);
     }
@@ -111,7 +104,6 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     },
   );
   onSettled(() => {
-    // Native callers can attach after settlement; sample their committed connection too.
     schedule();
     return () => {
       retired = true;
@@ -156,8 +148,6 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
       cancel: () => finish(false),
     });
   };
-  // Inline styles keep this lazy owner's only presentation out of the shared stylesheet.
-  // The target sits outside the scroll-clipped input; geometry sets its vertical extent.
   return (
     <div
       ref={(element) => {

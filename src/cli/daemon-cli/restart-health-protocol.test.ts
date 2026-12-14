@@ -14,7 +14,6 @@ import { useExecutorFixture } from "../update-cli/update-command-executor.test-s
 import { confirmGatewayReachable } from "./restart-health-probe.js";
 import { withProtocolGateway } from "./restart-health-protocol.test-support.js";
 
-// The old updater's transport must not decide whether the new Gateway is healthy.
 const retainedProtocol = MIN_CLIENT_PROTOCOL_VERSION - 1;
 it.each(["none", "token"] as const)(
   "old/current local readiness control with %s auth",
@@ -170,7 +169,6 @@ it.each([
             if (authority === "current") {
               return;
             }
-            // Reassign the real admitted lease while the live socket awaits its challenge.
             const db = new DatabaseSync(path.join(control, "managed-update-handoffs.sqlite"));
             try {
               const changed = db

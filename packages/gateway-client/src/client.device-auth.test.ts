@@ -136,7 +136,6 @@ afterEach(async () => {
   for (const client of clients.splice(0)) {
     await client.stopAndWait();
   }
-  // Restore timer spies before uninstalling the fake clock.
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -465,6 +464,23 @@ describe("GatewayClient host token storage", () => {
           expect(onConnectError).toHaveBeenCalledExactlyOnceWith(failure);
         }
       }
+    },
+  );
+
+  it.each(["AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY"])(
+    "clears the rejected stored token and pauses reconnect for %s",
+    async (code) => {
+      const { cache, host } = tokenStorage();
+      const { socket, onReconnectPaused } = connect(host);
+      socket.respond(undefined, {
+        code: "INVALID_REQUEST",
+        message: "Pair this browser again.",
+        details: { code },
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(cache.value).toBeNull();
+      expect(onReconnectPaused).toHaveBeenCalledWith(expect.objectContaining({ detailCode: code }));
+      expect(MockWebSocket.instances).toHaveLength(1);
     },
   );
 

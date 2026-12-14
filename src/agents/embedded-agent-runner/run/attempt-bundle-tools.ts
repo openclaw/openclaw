@@ -59,6 +59,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     effectiveToolsAllow,
     fixedListing,
     inheritedToolAllowlist,
+    childToolPolicyCapture,
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
@@ -103,8 +104,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       true;
   const participationCeiling = readRunOperatorAuthority(params.attempt)?.participationCeiling;
   let clientTools = auxiliaryToolsEnabled ? params.attempt.clientTools : undefined;
-  // Client functions share the attempt's authority; filter before their names
-  // can reserve bundled tools or enter deferred catalogs and provider requests.
   if (clientTools && effectiveToolsAllow) {
     const matchesRuntime = createRuntimeToolMatcher(effectiveToolsAllow);
     clientTools = clientTools.filter((definition) => matchesRuntime(definition.function.name));
@@ -129,11 +128,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         ],
       )
     : params.attempt.toolsAllow;
-  // A fixed session listing builds bundle tools whatever this turn's run allowlist says, so a
-  // later turn can call them; the allowlist refuses them below. Participation still narrows.
   const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
-  // Scoped registries are partial views; only complete snapshots can bypass bundle discovery.
   const bundleManifestRegistry =
     bundleMetadataSnapshot?.pluginIds === undefined
       ? bundleMetadataSnapshot?.manifestRegistry
@@ -143,7 +139,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     cfg: params.attempt.config,
     manifestRegistry: bundleManifestRegistry,
     toolOverrides: params.attempt.toolOverrides,
-    // A fixed listing connects servers only sender or group policy denies; the turn gates calls.
     toolDenylist: fixedListing
       ? runtimeCapabilityProfile.policy.sessionToolDenylist
       : runtimeCapabilityProfile.policy.explicitToolDenylist,
@@ -160,8 +155,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         return [];
       }
       const { loaded, safeServerNamesByServer } = resolveMcp();
-      // Use the complete merged declaration order: bundled peers can own a
-      // collision suffix before a configured server. This does not connect MCP.
       return configuredNames.flatMap((name) => {
         const safeName = Object.hasOwn(loaded.mcpServers, name)
           ? safeServerNamesByServer.get(name)
@@ -249,7 +242,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         warn: (message) => log.warn(message),
         fixedListing: listing,
       });
-    // A fixed session listing keeps bundled tools the run allowlist omits and refuses them.
     const listRuntimeAllowlist = (bundleTools: typeof toolsRaw) =>
       fixedListing
         ? gateEmbeddedAttemptToolsAllow(bundleTools, effectiveToolsAllow, {
@@ -264,7 +256,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       fixedListing,
     );
     if (bundleMcpRuntime?.restrictAppTools) {
-      // The view outlives this attempt; capture policy against the complete MCP catalog now.
       bundleMcpRuntime.restrictAppTools(
         applyBundlePolicy(
           applyRuntimeAllowlist(bundleMcpRuntime.appTools ?? bundleMcpRuntime.tools),
@@ -292,26 +283,26 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         preserveToolNames: localModelLeanPreserveToolNames,
       });
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
-      // Listed tools this turn refuses are never delegated or captured as authority.
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
-      // Cron is constructed before bundled tools; capture only the executable
-      // surface that survived provider normalization and schema quarantine.
       captureFinalEffectiveCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
         executable,
         (tool) => getPluginToolMeta(tool),
       );
-      if (inheritedToolAllowlist?.length) {
-        // Runtime availability limits this turn; independently approved workspace
-        // capabilities remain delegable under the same final runtime cap.
-        replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, [
+      if (childToolPolicyCapture?.refresh || inheritedToolAllowlist?.length) {
+        const finalTools = [
           ...executable,
           ...applyEmbeddedAttemptToolsAllow(
             toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
             effectiveToolsAllow,
           ),
-        ]);
+        ];
+        if (childToolPolicyCapture?.refresh) {
+          childToolPolicyCapture.refresh(finalTools);
+        } else {
+          replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, finalTools);
+        }
       }
       recordQuarantine({
         diagnostics: schemaProjection.diagnostics,
@@ -321,10 +312,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         sessionKey: params.attempt.sessionKey,
         sessionId: params.attempt.sessionId,
       });
-      // Presentation-only absence must not become a delegated capability denial.
-      // Capture after final policy/quarantine, then omit from the model surface. Availability
-      // comes from session and config facts (source channel, configured routes), so a fixed
-      // listing stays fixed for the session.
       return params.preparedToolBase.messageToolAvailable
         ? schemaProjection.tools
         : schemaProjection.tools.filter((tool) => tool.name !== "message");

@@ -250,8 +250,6 @@ describe("reply operation backend readiness", () => {
     try {
       await expect(waitForReplyOperationBackend(operation)).resolves.toBe(true);
       operation.detachBackend(backend);
-      // No attachment was captured by this incoming input. It may wait for this
-      // exact logical owner; it must not select a replacement operation by key.
       expect(captureReplyMessageInjectionTarget(operation)).toBeUndefined();
       const readiness = waitForReplyOperationBackend(operation).then((ready) => {
         settled(ready);

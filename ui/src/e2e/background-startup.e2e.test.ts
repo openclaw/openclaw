@@ -60,7 +60,6 @@ suite.define(() => {
               imageRequests.push(request.url());
             }
           });
-          // Cover both cold startup and the saved mirror without seeding root attributes.
           for (const reload of [false, true]) {
             imageRequests.length = 0;
             await (reload ? page.reload() : page.goto(suite.server.baseUrl + "new"));

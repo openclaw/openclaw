@@ -1,4 +1,3 @@
-// Native 1/5-tab transport smoke. Usage: scripts/bench-control-ui-tab-return.md.
 import { createHash, createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -349,7 +348,6 @@ try {
           (attribute) => document.documentElement.getAttribute(attribute),
           CONTROL_UI_BUILD_ID_ATTRIBUTE,
         );
-        // Gateway intentionally strips the document cache stamp for custom roots.
         if (wire.buildId !== expectedBuildId) {
           throw new Error(
             `Selected bundle and native client build identities did not match: ${JSON.stringify({

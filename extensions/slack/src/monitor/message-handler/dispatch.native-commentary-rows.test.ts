@@ -11,9 +11,6 @@ import {
   taskRowsOf,
 } from "./dispatch.native-stream.test-support.js";
 
-// With no progress settings, the native card in a thread shows the model's
-// commentary as its rows and no tool rows; its title follows the turn.
-
 const DEFAULT_PROGRESS = { toolProgress: undefined };
 
 const toolEnd = (index: number, exitCode = 0) => ({
@@ -61,7 +58,6 @@ it("shows commentary as rows, never tool rows, and ends Completed", async () => 
     ["Checking the build first.", "complete"],
     ["The build passed; running the tests next.", "complete"],
   ]);
-  // Commentary is on the card once: no streamed text repeats it.
   const texts = messages
     .flat()
     .flatMap((call) => chunksOf(call.params))

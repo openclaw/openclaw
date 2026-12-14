@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-// Executed directly via Node.js native type stripping in the release workflow.
-
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

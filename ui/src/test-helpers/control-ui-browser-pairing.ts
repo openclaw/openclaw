@@ -1,7 +1,6 @@
 import type { Page } from "playwright";
 import { waitForControlUiGatewayReady } from "./control-ui-e2e-readiness.ts";
 
-/** Acquire and consume a fresh handoff for this page; never cache a single-use dashboard URL. */
 export async function pairControlUiPage(
   page: Page,
   runCli: (args: string[]) => Promise<string>,

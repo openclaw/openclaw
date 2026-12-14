@@ -79,6 +79,5 @@ export type SessionChildActivity = {
   revision?: object;
   childSessions: string[] | undefined;
   hasActiveSubagentRun: boolean;
-  /** A readable child's own work proves this aggregate without traversing its descendants. */
   hasDirectlyWorkingChild?: boolean;
 };

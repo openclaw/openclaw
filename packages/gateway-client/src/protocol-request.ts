@@ -11,7 +11,6 @@ export class GatewayPayloadLimitError extends Error {
   }
 }
 
-/** Distinguishes correlated Gateway responses from locally constructed transport errors. */
 export function isGatewayProtocolResponseError(
   error: unknown,
 ): error is GatewayProtocolRequestError {
@@ -20,11 +19,11 @@ export function isGatewayProtocolResponseError(
 
 export type GatewayProtocolRequestOptions = {
   timeoutMs?: number | null;
+  initialHistoryResponseWindow?: true;
   expectFinal?: boolean;
   onSent?: (requestId: string) => void;
   onAccepted?: (payload: unknown) => void;
   signal?: AbortSignal;
-  /** Abort unsent/retry work while retaining a sent write's result and original deadline. */
   retainSentResultOnAbort?: boolean;
 };
 
@@ -47,7 +46,6 @@ export class GatewayProtocolRequestError extends Error {
   }
 }
 
-/** Preserve response metadata after custom factories without adding it to error JSON. */
 export function retainGatewayResponsePayload(
   error: GatewayProtocolRequestError,
   payload: unknown,
@@ -60,7 +58,6 @@ export function retainGatewayResponsePayload(
   });
 }
 
-/** A local transport deadline, distinct from a Gateway's authoritative rejection. */
 export class GatewayProtocolRequestTimeoutError extends Error {
   readonly code = "CLIENT_TIMEOUT";
   readonly method: string;

@@ -1,4 +1,3 @@
-/** Custom Clack multi-select prompt for Codex migration skill/plugin choices. */
 import { styleText } from "node:util";
 import { MultiSelectPrompt, settings, wrapTextWithPrefix } from "@clack/core";
 import {
@@ -20,7 +19,6 @@ import {
   reconcileInteractiveMigrationSkillToggleValues,
 } from "./selection.js";
 
-/** Options for the migration selection prompt, including testable IO streams. */
 type MigrationSelectionOption = Pick<Option<string>, "value" | "label" | "hint">;
 type MigrationSkillSelectionPromptOptions = Pick<
   MultiSelectOptions<string>,
@@ -52,7 +50,6 @@ function formatOption(
   }
 }
 
-/** Prompts for migration selection values and reconciles all/none/recommended shortcuts. */
 export function promptMigrationSkillSelectionValues(
   opts: MigrationSkillSelectionPromptOptions,
 ): Promise<string[] | symbol | undefined> {
@@ -128,9 +125,6 @@ export function promptMigrationSkillSelectionValues(
       return;
     }
     const activatedValue = prompt.options[prompt.cursor]?.value;
-    // Space on the "Accept recommended" sentinel snaps the visual selection
-    // back to the recommended set so the user can see what would be submitted
-    // by Enter. The sentinel itself is never persisted in the value list.
     if (activatedValue === MIGRATION_SELECTION_ACCEPT) {
       prompt.value = [...(opts.initialValues ?? [])];
       lastSpaceDeselectedValue = undefined;
@@ -157,8 +151,6 @@ export function promptMigrationSkillSelectionValues(
   prompt.on("key", (key, info) => {
     if (info.name === "return") {
       const activatedValue = prompt.options[prompt.cursor]?.value;
-      // Enter on "Accept recommended" submits with the picker's initialValues
-      // (the recommended set) regardless of any toggles the user made.
       if (activatedValue === MIGRATION_SELECTION_ACCEPT) {
         prompt.value = [...(opts.initialValues ?? [])];
       } else {
@@ -174,8 +166,6 @@ export function promptMigrationSkillSelectionValues(
           },
         );
       }
-      // Enter can submit the active row without a Space event; keep the local
-      // selection cache aligned for subsequent shortcut reconciliation.
       lastSpaceDeselectedValue = undefined;
       lastSelectedValues = [...(prompt.value ?? [])];
       return;

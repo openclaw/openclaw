@@ -825,9 +825,9 @@ it("retires draft invitation access when live membership evidence arrives", asyn
       selectionStart: 0,
       selectionEnd: 0,
     });
-  pressKey("ArrowUp");
+  await pressKey("ArrowUp");
   await pane.loadSessionSharing(row);
-  pressKey("ArrowDown");
+  await pressKey("ArrowDown");
   expect(state.chatMentions).toEqual([
     { profileId: "alice", start: 0, end: 6 },
     { profileId: "zoe", start: 7, end: 11, access: "read" },

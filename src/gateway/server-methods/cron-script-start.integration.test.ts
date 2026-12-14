@@ -12,7 +12,11 @@ import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronJobCreate } from "../../cron/types.js";
-import { linkUserChannelIdentity } from "../../state/user-channel-identities.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../../state/user-channel-identities.js";
+import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -240,6 +244,49 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             "Your role on this Gateway does not allow it",
           );
           expect(effects.mock.calls).toEqual([["probe"]]);
+          if (transport === "historical-channel") {
+            const sender = {
+              channelId: channelRequester.channel,
+              accountId: channelRequester.accountId,
+              senderId: channelRequester.senderId,
+            };
+            const other = ensureProfileForEmail("other-script-admin@example.test");
+            setUserProfileRole(other.id, "administrator");
+            config = {
+              ...config,
+              gateway: {
+                ...config.gateway,
+                roles: {
+                  ...config.gateway?.roles,
+                  definitions: {
+                    ...config.gateway?.roles?.definitions,
+                    administrator: {
+                      agents: "*",
+                      sessions: { others: "write" },
+                      scopes: ["operator.admin"],
+                    },
+                  },
+                },
+              },
+            };
+            setRuntimeConfigSnapshot(config);
+            unlinkUserChannelIdentity(profile.id, sender);
+            for (const reassigned of [false, true]) {
+              if (reassigned) {
+                linkUserChannelIdentity(other.id, sender);
+              }
+              await cron.run(ordinary.id, "force");
+              await cron.run(condition.id, "force");
+              for (const id of [ordinary.id, condition.id]) {
+                expect((await cron.readJob(id))?.state.lastError).toContain(
+                  "The access of the person who started it has ended",
+                );
+              }
+              expect(effects.mock.calls).toEqual([["probe"]]);
+            }
+            unlinkUserChannelIdentity(other.id, sender);
+            linkUserChannelIdentity(profile.id, sender);
+          }
           await rpc(reduced, "cron.update", {
             id: ordinary.id,
             patch: { schedule: { kind: "every", everyMs: 7_200_000 } },

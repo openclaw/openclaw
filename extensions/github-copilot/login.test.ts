@@ -213,7 +213,6 @@ describe("runGitHubCopilotDeviceFlow", () => {
   it.each([{ clockStepMs: -20 * 60_000 }, { clockStepMs: 20 * 60_000 }])(
     "keeps the full authorization window across a $clockStepMs ms wall-clock step",
     async ({ clockStepMs }) => {
-      // Timers advance the monotonic deadline independently of Date.now().
       vi.useFakeTimers();
       vi.setSystemTime(0);
       let polls = 0;

@@ -201,10 +201,6 @@ export async function buildDiscordMessageProcessContext(params: {
   const isHistoryCurrent = () => !abortSignal?.aborted && ctx.isPolicyCurrent?.() !== false;
   const channelHistory = createChannelHistoryWindow({ historyMap: guildHistories });
   let visibleChannelHistory: DiscordHistoryEntry[] | undefined;
-  // Failed downloads (CDN error, SSRF block, size cap, timeout) produce
-  // path-less facts that core drops from the media projection. Record the
-  // outcome in the body like sibling channels so the turn never silently
-  // ignores an attachment the user sent.
   const unavailableMediaCount = mediaList.filter((media) => !media.path).length;
   const appendMediaUnavailableNotice = (body: string | undefined) =>
     unavailableMediaCount > 0
@@ -214,8 +210,6 @@ export async function buildDiscordMessageProcessContext(params: {
         })
       : body;
   const bodyWithMediaNotice = appendMediaUnavailableNotice(text) ?? text;
-  // Keep prepared message content separate from command provenance; machine
-  // transcriptions always carry the audio label for the model.
   const agentFacingBody =
     preflightAudioTranscript !== undefined
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
@@ -340,7 +334,9 @@ export async function buildDiscordMessageProcessContext(params: {
   const preflightAudioIndex =
     preflightAudioTranscript === undefined
       ? -1
-      : mediaList.findIndex((media) => media.contentType?.startsWith("audio/"));
+      : mediaList.findIndex(
+          (media) => media.kind === "audio" || media.contentType?.startsWith("audio/"),
+        );
   const threadKeys = resolveThreadSessionKeys({
     baseSessionKey,
     threadId: threadChannel ? messageChannelId : undefined,
@@ -418,7 +414,6 @@ export async function buildDiscordMessageProcessContext(params: {
           sessionKey: effectiveSessionKey,
         });
 
-  // Auto-threading owns the dispatch session, so bind admission only after that session is final.
   const channelIngress = await resolveChannelIngress(
     {
       agentId: route.agentId,
@@ -453,7 +448,6 @@ export async function buildDiscordMessageProcessContext(params: {
       tag: sender.tag,
       roles: memberRoleIds,
       displayLabel: senderLabel,
-      // PluralKit replaces bot authors with human identity; mark only genuine non-PluralKit bots.
       isBot: author.bot && !sender.isPluralKit ? true : undefined,
     },
     conversation: {
@@ -490,11 +484,7 @@ export async function buildDiscordMessageProcessContext(params: {
     message: {
       inboundEventKind: ctx.inboundEventKind,
       body: combinedBody,
-      // RawBody/CommandBody keep only the typed text so machine-generated
-      // transcripts never enter command classification (telegram/whatsapp parity).
       rawBody: baseText,
-      // BodyForAgent wins over Body for the model's text, so the notice has to
-      // ride the agent-facing source too.
       bodyForAgent: appendMediaUnavailableNotice(agentFacingBody),
       commandBody,
       inboundHistory,
@@ -563,7 +553,6 @@ export async function buildDiscordMessageProcessContext(params: {
       MessageSids: batchMessageIds,
       MessageSidFirst: batchMessageIds?.[0],
       MessageSidLast: batchMessageIds?.at(-1),
-      // A new thread's starter is not a valid native reply target, including after queueing.
       ReplyThreading: autoThreadContext ? { implicitCurrentMessage: "deny" } : replyThreading,
       GroupThread: ctx.groupThread,
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),

@@ -48,7 +48,6 @@ function createHost(mode: "chip" | "roster" = "roster", snapshot?: Partial<Sideb
   const props = document.createElement("openclaw-app-sidebar") as AppSidebarElement;
   props.sidebarAgentsMode = mode;
   const host = new AppSidebarOwner(context, props);
-  // The full sidebar mounts this owner; row-only fixtures keep the supplied catalog summary.
   host.sessionPullRequests = {
     summary: (_sessionKey, _worktreeId, initial) => initial,
     count: () => undefined,
@@ -115,6 +114,38 @@ function mountObservedHost(
   mountSolid(() => view(observed.host), { container });
   return observed.update;
 }
+
+it("keeps ordinary child-load retries for folded children when expanded", async () => {
+  const key = "agent:main:thread";
+  const folded = "agent:main:subagent:research";
+  const child = {
+    ...projectSidebarSession({ key: "agent:main:notes", label: "Research notes" }),
+    isChild: true,
+  };
+  const { host, container, current, setCurrent } = mountRow(
+    { key },
+    {
+      children: [child],
+      childSessionKeys: [child.key],
+      childLoadParentKeys: [key, folded],
+    },
+  );
+  host.sessionData.childSessionErrorsByParent = new Map([
+    [key, "Could not load child chats"],
+    [folded, "Could not load child chats"],
+  ]);
+  const retry = vi.spyOn(host.sessionData, "retryChildSessions").mockImplementation(() => {});
+  const button = (parentKey: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-retry-child-sessions="${parentKey}"]`);
+  await waitForSolid(() => expect(button(key)).toBeNull());
+  expect(button(folded)).toBeNull();
+  host.sessionProjection.children.toggle(key);
+  setCurrent({ ...current() });
+  await waitForSolid(() => expect(button(folded)).not.toBeNull());
+  expect(button(key)).not.toBeNull();
+  button(folded)!.click();
+  expect(retry).toHaveBeenCalledWith(folded);
+});
 
 it("paints the restored roster and workspace before live data arrives", async () => {
   const { host, dom } = await createCachedHost();
@@ -255,7 +286,6 @@ it.each([undefined, 1])(
     flush();
     expect(ring()?.getAttribute("aria-label")).toBe("Active run");
 
-    // Preserve the existing queued-parent signal while its subagents are running.
     setCurrent({ ...session, hasActiveRun: true, isRunVisuallyActive: true, status: "queued" });
     flush();
     expect(ring()?.getAttribute("aria-label")).toBe("Subagents working");
@@ -391,7 +421,6 @@ it("renders the saved chip identity before agent discovery without reviving anot
     );
     expect(card!.querySelector("[data-avatar='⚓']")).not.toBeNull();
   });
-  // The visible name already labels the trigger; no hover tooltip repeats it.
   expect(dom.query("openclaw-tooltip")).toBeNull();
   host.sessionKey = "agent:other:thread";
   context.agentSelection.set("other");

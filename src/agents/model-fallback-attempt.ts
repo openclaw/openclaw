@@ -80,8 +80,12 @@ export function isFallbackSummaryError(err: unknown): err is FallbackSummaryErro
   );
 }
 
-export type ModelFallbackRunOptions = {
+export type ModelFallbackProbeOptions = {
   allowTransientCooldownProbe?: boolean;
+  releaseUnstartedProbe?: () => void;
+};
+
+export type ModelFallbackRunOptions = ModelFallbackProbeOptions & {
   isFinalFallbackAttempt?: boolean;
   configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
@@ -91,7 +95,6 @@ export function resolveFallbackAuthScope(params: {
   userLockedAuthProfileId?: string;
   profileIds?: readonly string[];
 }): string | undefined {
-  // resolveAuthProfileOrder places the profile selected for this model first.
   return params.userLockedAuthProfileId || params.profileIds?.find((id) => id.trim())?.trim();
 }
 
@@ -123,7 +126,6 @@ export type ModelFallbackErrorHandler = (
 
 export type ModelFallbackStepHandler = (step: ModelFallbackStepFields) => void | Promise<void>;
 
-/** Internal fallback execution also accepts producer-owned terminal causes. */
 type ModelFallbackAttemptClassification =
   | ModelFallbackResultClassification
   | { stopReason: ModelFallbackChainStopReason };
@@ -189,7 +191,6 @@ function isTerminalAbortFromError(err: unknown): boolean {
   return isOpenClawAbortableWrapper(err) && causeCandidates.some(isTerminalAbortCandidate);
 }
 
-/** Preserve stop precedence while naming the first matching condition. */
 function resolveChainStopReason(params: {
   err: unknown;
   harnessPreflight: boolean;
@@ -249,10 +250,11 @@ export async function runFallbackAttempt<T>(
       exhaustionResult?: ModelFallbackExhaustionResult<T>;
     }
 > {
-  // Only the initial attempt may own a result after caller cancellation.
   if (params.attempt > 1) {
-    params.abortSignal?.throwIfAborted();
-    // Give the next candidate its own budget without replacing parent cancellation.
+    if (params.abortSignal?.aborted) {
+      params.options?.releaseUnstartedProbe?.();
+      params.abortSignal.throwIfAborted();
+    }
     renewAgentRunDeadline(params.attribution?.runId);
   }
   const candidate = { provider: params.provider, model: params.model };
@@ -282,7 +284,6 @@ export async function runFallbackAttempt<T>(
       });
       throw err;
     }
-    // A harness-local failure can select another candidate only while the turn is live.
     let candidateError = err;
     if (!harnessPreflight) {
       const fallbackError = resolveModelFallbackError(err, context);
@@ -311,7 +312,6 @@ export async function runFallbackAttempt<T>(
   if (attemptError && params.abortSignal?.aborted) {
     throw toErrorObject(attemptError, "Non-Error thrown");
   }
-  // Preserve the terminal wrapper and never replay its effects.
   if (hasModelFallbackStop(attemptError)) {
     throw attemptError;
   }
@@ -372,6 +372,7 @@ function resolveResultClassificationError(
           code: classification.code,
           rawError: classification.rawError,
           rateLimitRetriesExhausted: classification.rateLimitRetriesExhausted,
+          rateLimitResetAt: classification.rateLimitResetAt,
         }),
         classification.agentTerminal,
       )
@@ -392,7 +393,6 @@ export function resolveNextFallbackCandidateIndex(params: {
   return params.candidates.length;
 }
 
-/** Index of the next candidate that will not repeat a harness-local preflight failure, or undefined when the error is chain-global or none remains. */
 export function resolveHarnessPreflightFallbackIndex(params: {
   error: unknown;
   candidates: readonly ModelCandidate[];
@@ -409,8 +409,6 @@ export function resolveHarnessPreflightFallbackIndex(params: {
   }
   const failedHarnessId = resolveAgentHarnessPreflightOwner(params.error);
   if (!failedHarnessId) {
-    // Pre-scope callers established that their preflight is global to the
-    // fallback chain. Keep that public contract until they declare an owner.
     return undefined;
   }
   for (let index = params.currentIndex + 1; index < params.candidates.length; index += 1) {
@@ -422,8 +420,6 @@ export function resolveHarnessPreflightFallbackIndex(params: {
       ...params.runtime,
       ...next,
     }).runtime;
-    // An unresolved runtime remains eligible: only suppress candidates
-    // proven to repeat the exact harness-local failure.
     if (nextRuntime !== failedHarnessId) {
       return index;
     }
@@ -440,7 +436,6 @@ export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
     skipsProviderAuthCooldown,
     agentHarnessRuntimeOverride,
   });
-  // Delegated attempts validate their own retained runtime registry after admission.
   if (!params.cfg || params.skipAuthProfileRuntime) {
     return result(false);
   }
@@ -463,12 +458,10 @@ export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
     agentHarnessRuntimeOverride,
   });
   if (getRegisteredAgentHarness(runtime)) {
-    // A prepared harness owns auth even when a CLI backend reuses its id.
     return result(true);
   }
   const cliRuntime = normalizeOptionalString(runtime);
   if (cliRuntime && (isCliRuntimeAlias(cliRuntime) || isCliProvider(cliRuntime, params.cfg))) {
-    // CLI-owned auth must not inherit provider-profile cooldowns.
     return result(true);
   }
   throw new MissingAgentHarnessError(runtime);
@@ -660,7 +653,6 @@ export function throwFallbackFailureSummary(params: {
   }));
   const lastAttempt = attempts.at(-1);
   const requested = params.candidates.find((candidate) => candidate.routeOrigin === "requested");
-  // Reply copy describes the requested route, so a fallback leg's public copy stays off it.
   const lastPublicError =
     params.lastError instanceof FailoverError &&
     lastAttempt &&
@@ -675,7 +667,6 @@ export function throwFallbackFailureSummary(params: {
       reason: lastAttempt?.reason ?? "unknown",
       provider: lastAttempt?.provider,
       model: lastAttempt?.model,
-      // Recovery must not infer OAuth from the provider after candidate errors collapse here.
       authMode: lastAttempt?.authMode,
       status: lastAttempt?.status,
       rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
@@ -708,7 +699,6 @@ export async function resolveFallbackCooldownSummary(params: {
   if (!params.authRuntime || params.profileIdsByCandidate.size === 0) {
     return { soonestCooldownExpiry: null };
   }
-  // Reload attempt-written cooldowns without losing the admitted profile scope.
   const refreshedStore = await params.authRuntime.loadAuthProfileStoreForRuntimeAsync(
     params.agentDir,
     {
@@ -758,8 +748,6 @@ export function shouldDiscardDeferredSessionSuspension(params: {
     return true;
   }
   const resolution = resolveModelFallbackError(params.error);
-  // Terminal stops retain pending suspension; cleanup must not consult
-  // provider policy again, including context-overflow heuristics.
   return (
     resolution.kind === "coordination" ||
     (resolution.kind !== "terminal" &&

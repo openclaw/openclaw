@@ -124,72 +124,37 @@ export const ResponsesEndpointUrlFetchShape = {
 };
 
 export const SkillEntrySchema = z.strictObject({
-  /** Disable a discovered skill without removing it from disk. */
   enabled: z.boolean().optional(),
-  /** Optional secret made available to the skill runtime through skill env handling. */
   apiKey: SecretInputSchema.optional().register(sensitive),
-  /** Plain environment overrides applied when the skill runs. */
   env: z.record(z.string(), z.string()).optional(),
-  /** Skill-specific structured config consumed by the skill runtime. */
   config: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const PluginEntrySchema = z.strictObject({
   enabled: z.boolean().optional(),
-  /** Allow this plugin to publish its own diagnostic metrics. Off unless explicitly true. */
   allowMetrics: z.boolean().optional(),
-  /** Load this memory plugin as a passive backend for the memory slot owner. Off unless true. */
   memoryBackend: z.boolean().optional(),
   hooks: z
     .strictObject({
-      /** Controls plugin prompt modification, including hooks, guidance, and steering. */
       allowPromptModification: z.boolean().optional(),
-      /**
-       * Controls access to raw conversation content from conversation hooks including
-       * before_agent_run, before_model_resolve, before_agent_reply, llm_input, llm_output,
-       * before_agent_finalize, and agent_end.
-       * Non-bundled plugins must opt in explicitly; bundled plugins stay allowed unless disabled.
-       */
       allowConversationAccess: z.boolean().optional(),
-      /**
-       * Allows this plugin's before_model_request hook to rewrite or withhold the final
-       * provider request. Off unless explicitly true, for bundled plugins too.
-       */
       allowModelRequest: z.boolean().optional(),
-      /** Default timeout in milliseconds for this plugin's typed hooks. */
       timeoutMs: z.number().int().positive().max(600_000).optional(),
-      /** Per typed-hook timeout overrides in milliseconds. */
       timeouts: z.record(z.string(), z.number().int().positive().max(600_000)).optional(),
     })
     .optional(),
   subagent: z
     .strictObject({
-      /** Explicitly allow this plugin to request per-run provider/model overrides for subagent runs. */
       allowModelOverride: z.boolean().optional(),
-      /**
-       * Allowed override targets as canonical provider/model refs.
-       * Use "*" to explicitly allow any model for this plugin.
-       */
       allowedModels: z.array(z.string()).optional(),
     })
     .optional(),
   llm: z
     .strictObject({
-      /** Explicitly allow this plugin to request a model override for api.runtime.llm.complete. */
       allowModelOverride: z.boolean().optional(),
-      /**
-       * Allowed override targets as canonical provider/model refs.
-       * Use "*" to explicitly allow any model for this plugin.
-       */
       allowedModels: z.array(z.string()).optional(),
-      /**
-       * Allowed models for every completion, including host-resolved defaults and overrides.
-       * Use "*" to explicitly allow any model for this plugin.
-       */
       allowedCompletionModels: z.array(z.string()).optional(),
-      /** Allow explicit auth-profile selection for isolated agent-runtime completions. */
       allowAuthProfileOverride: z.boolean().optional(),
-      /** Explicitly allow this plugin to run completions against a non-default agent id. */
       allowAgentIdOverride: z.boolean().optional(),
     })
     .optional(),
@@ -286,8 +251,6 @@ export const NodeHostMcpServerNameSchema = McpServerNameSchema.refine(
 function createMcpServersSchema(serverNameSchema: z.ZodType<string>) {
   return z.preprocess(
     (value, ctx) => {
-      // Plain assignment treats "__proto__" as a setter, so one unhardened map builder
-      // can silently drop the server. Reject the name at the config boundary instead.
       if (
         value !== null &&
         typeof value === "object" &&

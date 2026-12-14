@@ -193,7 +193,6 @@ describe("runGuidedOnboarding quick start", () => {
         .mockResolvedValueOnce("skip");
       const prompter = createWizardPrompter();
       vi.mocked(prompter.select).mockImplementation(async ({ options, initialValue }) => {
-        // Keep guarded mode, then answer its one-time discovery question.
         const selected =
           options.find(({ value }) => value === choice) ??
           options.find(({ value }) => value === initialValue);

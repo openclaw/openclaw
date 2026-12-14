@@ -16,7 +16,6 @@ import type { GatewayServer } from "./server.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-// The Gateway loads the bundled skill-workshop plugin; it must share this test's core.
 beforeAll(shareCoreWithWorkshopPluginForTest);
 
 it(
@@ -34,7 +33,6 @@ it(
         OPENCLAW_SKIP_CANVAS_HOST: "1",
         OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
         OPENCLAW_SKIP_PROVIDERS: "1",
-        // The skill-workshop plugin is bundled; plugins.allow keeps every other one off.
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
       },
     });
@@ -101,8 +99,6 @@ it(
             tools: { profile: "minimal" },
             skills: { load: { watch: false } },
           } satisfies OpenClawConfig;
-          // The census found this exact marker shape in on-disk transcript_events.
-          // Initialize the schema, join every worker, then take exclusive offline custody.
           const databasePath = openOpenClawAgentDatabase({ agentId: "main" }).path;
           await closeStateDatabaseForTest();
           await closeOpenClawAgentDatabaseByPathAsync(databasePath);

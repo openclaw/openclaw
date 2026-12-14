@@ -26,7 +26,6 @@ export function runReplyDispatchHook(
   const run = () =>
     state.runWithDispatchLifecycleAdmission(async () => {
       return await runWithDispatchAbortSignal(
-        // Reset tails have entered dispatch admission; initial takeover still owns the pre-dispatch lease.
         options.isTailDispatch ? state.getDispatchAbortSignal() : state.getPreDispatchAbortSignal(),
         async () => {
           const shouldSendFullToolDetails = await state.shouldEmitFullVerboseProgressAsync();

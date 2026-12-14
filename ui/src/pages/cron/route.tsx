@@ -28,14 +28,11 @@ export const page = definePage({
         globalThis.document?.visibilityState !== "hidden"
       );
     };
-    // Full inventory is shared with the mounted page.
-    // Filtered/deep-linked routes keep their existing page-owned admission.
     if (cause === "navigation" && !deps && client && canRead()) {
       const params = buildCronJobsListParams(
         { ...DEFAULT_CRON_JOBS_FILTERS, cronAgentId: scopeId },
         { tableFilters: true },
       );
-      // The page owns visible errors and retries through this same inventory reader.
       void readCronInventory(client, params, { signal, canRead }).catch(() => {});
     }
     return deps;

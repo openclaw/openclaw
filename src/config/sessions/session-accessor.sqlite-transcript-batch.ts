@@ -14,11 +14,11 @@ import type {
   TranscriptInsertRow,
 } from "./session-accessor.sqlite-transcript-append.types.js";
 import {
-  readTranscriptAppendIdentities,
   createTranscriptIdentityInserter,
   readIdempotencyKeyOwner,
   readTranscriptEventIdentity,
 } from "./session-accessor.sqlite-transcript-identity.js";
+import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import {
   touchTranscriptMutationInTransaction,
   touchTranscriptWindowRecency,
@@ -41,8 +41,6 @@ export function createTranscriptAppendBatch(
   events: Iterable<TranscriptEvent, unknown, boolean>,
   options: Omit<TranscriptAppendOptions, "onProjectionReconcileNeeded">,
 ) {
-  // Prepared arrays and the import spool cannot mutate the destination between
-  // rows. Sequence and projection facts belong only to this synchronous batch.
   const batch: NonNullable<TranscriptAppendCursor["batch"]> = {
     events: [],
     identities: new Map(),
@@ -79,7 +77,6 @@ export function createTranscriptAppendBatch(
       [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
       () =>
         preserveSessionEntryCacheAcrossWrite(database, () => {
-          // PG uses the payload CTE's accepted sequences; SQLite keeps its two writes.
           const identities = [...batch.identities.values()];
           if (cursor.insertEvent?.batchWithIdentities) {
             cursor.insertEvent.batchWithIdentities(batch.events, identities);
@@ -113,8 +110,6 @@ export function createTranscriptAppendBatch(
       logicalAdvance?: TranscriptMutationAdvance,
     ) {
       let version: SessionTranscriptContextVersion | undefined;
-      // A caller may catch an iterator error and commit the accepted prefix.
-      // Settle its index and attempt recency without advancing the mutation fence.
       preserveSessionEntryCacheAcrossWrite(database, () => {
         flushRows(false);
         const index = cursor.appendToIndex;
@@ -176,7 +171,6 @@ export function createTranscriptAppendBatch(
           );
         } else {
           if (appended > 0 && projectionNeedsRebuild) {
-            // The caller can commit a partial iterator without advancing mutation time.
             publishIndeterminateTranscriptAppend(database, scope.sessionKey);
           }
           if (cursor.windowUpdatedAt !== undefined) {
@@ -200,7 +194,6 @@ export function createTranscriptAppendBatch(
   };
 }
 
-/** Inserts exact transcript rows without mutating the forward-only projection. */
 export function insertTranscriptRowsWithoutProjectionInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,

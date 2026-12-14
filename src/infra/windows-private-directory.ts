@@ -17,8 +17,6 @@ export function createPrivateWindowsDirectory(directoryPath: string): void {
       },
     });
   } catch (error) {
-    // A dispatched create may fail after publication or during cleanup. Only
-    // preflight failures and exclusive-create collisions prove no new directory.
     if (!attempted || (error instanceof FsSafeError && error.code === "already-exists")) {
       throw markPrivateDirectoryCreationRefused(error);
     }

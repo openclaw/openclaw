@@ -50,7 +50,6 @@ it.each([false, true])("binds the supplied inventory to scoped facts (empty scop
       throwOnLoadError: true,
     };
     const registry = loadOpenClawPlugins(options);
-    // Catalog workers reuse these facts instead of rerunning setup auto-enable.
     expect(getPluginRuntimeLoadContext(registry)?.metadataSnapshot).toBe(metadataSnapshot);
     expect(
       getReusablePluginRuntimeActivation(registry, { ...context, metadataSnapshot }),

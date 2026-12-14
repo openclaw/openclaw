@@ -1,6 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
-/** Splits trimmed command text without normalizing the remaining arguments. */
 export function splitCommandAction(trimmed: string, defaultAction = "") {
   const actionEnd = trimmed.search(/\s/);
   return {
@@ -10,7 +9,6 @@ export function splitCommandAction(trimmed: string, defaultAction = "") {
   };
 }
 
-/** Matches a whole, case-insensitive command token and preserves its argument text. */
 export function matchSlashCommandToken(raw: string, command: string): string | null {
   const { action, args } = splitCommandAction(raw.trim());
   return action === command ? args : null;
@@ -21,7 +19,6 @@ export function resolveSlashCommandName(commandBody: string): string | null {
   return match?.[1]?.toLowerCase() ?? null;
 }
 
-/** Parses a normalized send-policy command without importing command runtime state. */
 export function parseSendPolicyCommandBody(normalized: string): {
   hasCommand: boolean;
   mode?: "allow" | "deny" | "inherit";
@@ -56,7 +53,6 @@ export function parseSlashCommandOrNull(
   if (!trimmed.toLowerCase().startsWith(slashLower)) {
     return null;
   }
-  // Longer command names such as `/config-check` belong to their own handler.
   const charAfter = trimmed.charAt(slash.length);
   if (charAfter && !/[\s:]/.test(charAfter)) {
     return null;

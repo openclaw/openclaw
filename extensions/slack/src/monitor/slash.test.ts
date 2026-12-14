@@ -265,7 +265,6 @@ describe("slack slash command sender binding", () => {
       messageId: ctx?.MessageSid,
       inboundEventKind: "user_request",
     });
-    // The host attaches a linked sender's profile and role only through this handoff.
     expect(
       consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(ctx ?? {})),
     ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });

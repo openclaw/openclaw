@@ -90,7 +90,6 @@ suite.define(() => {
         await active().press("Enter");
         const firstSkillDraft = "Review this with $autoreview ";
         await draft(firstSkillDraft);
-        // The draft is published before the native textarea hands focus to CodeMirror.
         await rich.and(page.locator(":focus")).waitFor();
         await page.keyboard.insertText("and $cafe\u0301");
         await expect.poll(() => picker.getByRole("option").count()).toBe(1);

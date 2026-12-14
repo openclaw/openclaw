@@ -49,6 +49,19 @@ internal class WearNotificationReplies(
   )
 
   @Synchronized
+  fun pendingRunIds(
+    phone: String,
+    session: String,
+  ): List<String> {
+    if (!file.exists()) return emptyList()
+    return access {
+      rawQuery("SELECT run FROM pending WHERE phone = ? AND session = ?", arrayOf(phone, session)).use { cursor ->
+        buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+      }
+    }.orEmpty()
+  }
+
+  @Synchronized
   fun resolve(
     runId: String,
     phone: String,

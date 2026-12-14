@@ -40,7 +40,6 @@ function inboundRegistryIdentity(input: PreparedInboundRegistryInput): string {
   });
 }
 
-/** Groups model-selected workspace facts while keeping generic inbound identity narrower. */
 export function preparedModelRuntimeWorkspaceFactsKey(input: PreparedModelRuntimeInput): string {
   return JSON.stringify({
     config: hashRuntimeConfigValue(input.config),
@@ -50,8 +49,6 @@ export function preparedModelRuntimeWorkspaceFactsKey(input: PreparedModelRuntim
     runtimePluginPurpose: input.runtimePluginPurpose,
     workspaceDir: input.workspaceDir,
     allowGatewaySubagentBinding: input.allowGatewaySubagentBinding === true,
-    // Normalization already resolves each model to its runtime. The workspace
-    // registry depends on provider/runtime ownership, not the model id itself.
     runtimePluginSelections: input.runtimePluginSelections?.map(({ provider, runtime }) => ({
       provider,
       runtime,
@@ -59,22 +56,16 @@ export function preparedModelRuntimeWorkspaceFactsKey(input: PreparedModelRuntim
   });
 }
 
-/** Gateway-hosted prepared loads borrow unchanged instances from the live Gateway registry. */
 function resolveLendingGatewayRegistry(
   input: PreparedInboundRegistryInput,
 ): PluginRegistry | undefined {
   if (input.allowGatewaySubagentBinding !== true || input.env !== undefined) {
     return undefined;
   }
-  // Startup and admitted turns carry their Gateway registry through the same scope.
-  // A process-active sibling with matching files is not this caller's runtime owner.
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  // The loader checks each borrowed plugin's source, manifest and activation;
-  // global instances can remain identical across workspace registries.
   return requestRegistry && getPluginRegistryGatewayOwner(requestRegistry)?.current();
 }
 
-/** Loads generic plugin facts without acquiring model, catalog, or credential state. */
 export function loadPreparedInboundPluginRegistry(
   input: PreparedInboundRegistryInput,
   metadataSnapshot = prepareOwnedPluginLoadContext(input, input.env ?? process.env, undefined),
@@ -82,8 +73,6 @@ export function loadPreparedInboundPluginRegistry(
   onPrimaryRegistry?: (registry: PluginRegistry) => void,
 ): PluginRegistry {
   const gatewayRegistry = resolveLendingGatewayRegistry(input);
-  // Registry-owned facts survive an outer reload cache without allowing stale
-  // metadata or changed activation inputs to reuse already-registered callbacks.
   const reusableGatewayRegistry =
     gatewayRegistry &&
     getReusablePluginRuntimeActivation(gatewayRegistry, {
@@ -119,7 +108,6 @@ export function loadPreparedInboundPluginRegistry(
   return registry;
 }
 
-/** Creates one lifecycle-batch loader that shares exact generic registry identities. */
 export function createPreparedInboundRegistryLoader(): PreparedInboundRegistryLoader {
   const registries = new Map<
     string,
@@ -158,7 +146,6 @@ type PreparedWorkspacePluginRegistries = {
   primaryRegistry?: PluginRegistry;
 };
 
-/** Prepares distinct generic-inbound and model-selected registries for one workspace generation. */
 export function prepareWorkspacePluginRegistries(
   input: PreparedModelRuntimeInput,
   metadataSnapshot: PluginMetadataSnapshot,
@@ -172,11 +159,9 @@ export function prepareWorkspacePluginRegistries(
     | PreparedModelRuntimeBuildResources["load"]
     | typeof loadAgentRuntimePluginRegistryHandleAsync = loadAgentRuntimePluginRegistryHandleAsync,
 ): PreparedWorkspacePluginRegistries | Promise<PreparedWorkspacePluginRegistries> {
-  // Passive reads stay runtime-free; executable probes carry explicit scope.
   if (input.readOnly && !input.loadRuntimePlugins && !input.runtimePluginSelections) {
     return {};
   }
-  // Resolve batch facts only for a registry load; read-only and reused registries need no scan.
   let primaryRegistry: PluginRegistry | undefined;
   const inboundPluginRegistry =
     input.readOnly || input.runtimePluginPurpose === "isolated-completion"
@@ -204,8 +189,6 @@ export function prepareWorkspacePluginRegistries(
                 : basePluginIds !== undefined
                   ? { basePluginIds }
                   : {}),
-            // Inbound preparation already admitted this exact context. Let the runtime
-            // planner check selected owners before acquiring another captured registry.
             ...(baseRegistry ? { reusableRegistry: baseRegistry } : {}),
             purpose: input.runtimePluginPurpose,
             config: input.config,

@@ -499,7 +499,6 @@ it.each([false, true])(
       incompatible: [],
       indeterminate: [],
     });
-    // Substitute only storage transport; run the real heartbeat queries against retained rows.
     const readStore: typeof stateReadOnly.withExistingOpenClawStateDatabaseReadOnly = (
       operation,
     ) => {
@@ -511,7 +510,6 @@ it.each([false, true])(
         db.close();
       }
     };
-    // Cron path selection still reads its machine-state key through the native reader.
     vi.spyOn(stateReadOnly, "withExistingOpenClawStateDatabaseReadOnly").mockImplementation(
       readStore,
     );

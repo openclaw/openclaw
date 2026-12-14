@@ -42,6 +42,19 @@ checks. Plugins opt into the scope but never name the harness owner on the
 error. Do not use harness scope after a request or tool action may have produced
 side effects.
 
+When the refusal only means another run still holds the native thread, and this
+attempt sent no native turn, set the error's `code` to `NATIVE_THREAD_BUSY`.
+Core then retries the same admitted run with bounded backoff, provided no attempt
+in that run has reached native work (turn accepted, process spawned, model call,
+tool execution, assistant output or `before_agent_reply`). Leave the code unset
+for any refusal that can follow native work, or that a retry would not clear.
+
+This code is opt-in and additive. A preflight error without it, or with any
+other code, keeps the terminal behavior described above, so existing harness
+plugins see no change. The one observable difference is timing for a harness
+that sets the code: a busy refusal no longer fails the run at once. The run waits
+up to 10 minutes and ends with a resend notice only if the thread never frees.
+
 Configured runtime policy remains authoritative about the desired runtime.
 A durable native harness pin retains its transcript owner; an observed harness
 on a plugin-owned concrete model chat does not become a pin, even when model

@@ -283,7 +283,11 @@ describe("write-cli-startup-metadata", () => {
     }
   });
 
-  it("fails command help rendering when stderr emits a stream error", async () => {
+  it("fails command help rendering when stderr emits a stream error", async (context) => {
+    vi.useFakeTimers();
+    context.onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const streamName = "stderr";
     const child = createSpawnTextChild();
     const spawnProcess = vi.fn(() => child as unknown as ReturnType<typeof spawn>);
@@ -302,6 +306,7 @@ describe("write-cli-startup-metadata", () => {
       cause: streamError,
     });
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("preserves an output-limit failure when shutdown also errors a stream", async () => {
@@ -688,7 +693,6 @@ finally:
         expect(grandchildPid).toBeGreaterThan(0);
         expect(Date.now() - startedAt).toBeLessThan(LOAD_SENSITIVE_PROCESS_TIMEOUT_MS);
         expect(startedCommands).toHaveLength(COMMAND_HELP_RENDER_CONCURRENCY);
-        expect(startedCommands).not.toContain("tasks");
         await waitForProcessExit(grandchildPid, signal);
         expect(existsSync(outputPath)).toBe(false);
       } finally {

@@ -210,6 +210,11 @@ Omitting the ID retains the legacy single-observer behavior.
 Older clients remain compatible with the updated Gateway; the updated SDK's
 ownership fields require an updated Gateway.
 
+The OpenClaw ACP bridge advertises `session-scoped-events` and subscribes to the
+sessions opened by its editor. It restores those subscriptions after a reconnect
+so an in-flight prompt can continue. The MCP channel bridge also advertises this
+capability and keeps its separate roster subscription for message notifications.
+
 Clients that need final chat states for sessions they have not subscribed to can
 advertise `session-scoped-stream-deltas` instead of `session-scoped-events`. The
 Gateway then sends `agent` frames and `chat` deltas only for sessions subscribed
@@ -332,7 +337,9 @@ or protocol-version change.
   assistant events without text, and the `chat` stream are unchanged. Filtered
   frames do not consume connection sequence numbers. Clients without the
   capability keep both projections; native clients that display current-item
-  agent text separately from cumulative chat text should not advertise it.
+  agent text separately from cumulative chat text should not advertise it. The
+  Gateway-connected TUI renders assistant text from `chat` and advertises this
+  capability.
 - `session.message`, `session.operation`, `session.tool`: transcript, in-flight
   session operation, and event-stream updates for a subscribed session.
   `session.tool` carries the tool event's run identity, session address, sequence,
@@ -351,7 +358,8 @@ or protocol-version change.
   persisted ancestor audience; events never mutate transcripts or wake agents.
 - `session.observer`: safe live session headline and status digest. A model-authored
   preamble can update the headline immediately; utility-model assessments replace
-  it later when available. Web, iOS, and Android use the same run-scoped digest.
+  it later when available. Session lists save the completed preamble, not its
+  streaming fragments. Web, iOS, and Android use the same run-scoped digest.
   Utility-model replies may wrap the JSON digest in one plain or `json` Markdown
   fence; surrounding prose and invalid digest fields are rejected. If repeated
   invalid replies disable the observer for a run, the warning includes a redacted,
@@ -515,6 +523,8 @@ or protocol-version change.
   still publish `scheduled` when they advance the schedule without a completion.
 - `cron.inventory.changed`: payload-free notice after a committed cron definition
   change, including add, update, retarget, remove, and enable/disable changes.
+  Creating, redirecting, or canceling a transfer offer also invalidates inventory
+  without changing the job's configuration revision or session bindings.
   It reaches every operator connection admitted to read cron, including readers
   who can no longer see a retargeted job. It contains no job ID, session, or job
   content; clients refresh only their own authorized inventory. Normal runtime

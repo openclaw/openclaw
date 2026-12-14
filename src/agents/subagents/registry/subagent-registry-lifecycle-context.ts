@@ -1,8 +1,8 @@
 import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../../../gateway/call.js";
-import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import type { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import type { SubagentRunRecord, SubagentSessionEffects } from "./subagent-registry.types.js";
 
@@ -24,7 +24,7 @@ export type SubagentLifecycleOptions = {
   countPendingDescendantRuns(
     rootSessionKey: string,
     assertCurrent: () => void,
-    options?: { excludeSettledDelivery?: boolean },
+    options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
   ): Promise<number>;
   getLatestRunForChildSession(
     childSessionKey: string,
@@ -43,11 +43,10 @@ export type SubagentLifecycleOptions = {
   ): Promise<void>;
   adoptDescendantReview(
     child: SubagentRunRecord,
-    review: PreparedSessionRun,
+    review: CompletedRequesterReview,
     assertChildCurrent: () => void,
   ): Promise<void>;
   resumeSubagentRun(runId: string): void;
-  /** Confirms a provisional kill once its run's controller operation settles. */
   confirmProvisionalKill(entry: SubagentRunRecord): void;
   callGateway: typeof defaultCallGateway;
   captureSubagentCompletionReply: CaptureSubagentCompletionReply;
@@ -103,10 +102,8 @@ export interface SubagentLifecycleAnnounceCleanupContext
   completeCleanupBookkeeping(args: CleanupBookkeepingParams): Promise<void>;
 }
 
-/** One in-flight requester wake evaluation and the trigger that must rerun it. */
 export type RequesterSettleWakeEvaluation = {
   entry: SubagentRunRecord;
-  /** The row the evaluation read; absent until it starts reading registry state. */
   evaluated?: SubagentRunRecord;
   rearm?: SubagentRunRecord;
 };
@@ -118,7 +115,6 @@ export type RequesterSettleWakeWait = {
 };
 
 export interface SubagentLifecycleWakeContext extends SubagentLifecycleCommonContext {
-  /** In-flight requester wake evaluations; a trigger during one requests a rerun. */
   readonly activeRequesterSettleWakes: Map<string, RequesterSettleWakeEvaluation>;
   readonly waitingRequesterSettleWakes: Map<string, RequesterSettleWakeWait>;
   resumeAncestorCleanup(settledEntry: SubagentRunRecord): void;
@@ -138,7 +134,6 @@ export type CleanupBookkeepingParams = {
   preserveTranscript?: boolean;
   provisionalKill?: boolean;
   skipRequesterSettleWake?: boolean;
-  /** Keep the settled row until its session and attachment cleanup succeeds. */
   retainForCleanup?: boolean;
   isCurrent?: () => boolean;
   finalizeDelivery?: (draft: SubagentRunRecord) => void;

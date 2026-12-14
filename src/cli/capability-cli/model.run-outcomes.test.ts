@@ -121,7 +121,7 @@ it.each([
         expect(mocks.callGateway.mock.calls[0]?.[0]).toMatchObject({
           expectFinal: true,
           timeoutMs: 120_000,
-          caps: ["model-run-output"],
+          caps: ["model-run-output", "session-scoped-events"],
           params: { message: prompt, modelRun: true },
         });
       }

@@ -1,4 +1,3 @@
-// Process-boundary proof that the hard-exit watchdog survives main-thread starvation.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

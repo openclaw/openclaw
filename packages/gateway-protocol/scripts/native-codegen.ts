@@ -19,7 +19,6 @@ export async function generateNativeProtocol(
     : generateKotlinProtocol(root);
 }
 
-/** Check the schema contract independently of cached or previously generated files. */
 export function assertNativeProtocolContract(
   language: NativeProtocolLanguage,
   output: Record<string, string>,
