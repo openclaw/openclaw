@@ -225,6 +225,15 @@ it("reconciles non-timed jobs provisioned while startup execution is pending", a
     await reconciliation();
   };
   runCommandJob.mockImplementationOnce(async () => {
+    runOpenClawStateWriteTransaction((database) => {
+      const storeKey = cronStoreKey(storePath);
+      const current = loadCronStoreFromDatabase(database.db, storeKey).store;
+      saveCronStoreInDatabase(database, storeKey, {
+        version: 1,
+        jobs: [...current.jobs, provisioned],
+      });
+      publishCronJobsStoreMutation(storePath, database.db);
+    });
     entered.resolve();
     await release.promise;
     return { status: "ok" as const };
@@ -239,17 +248,7 @@ it("reconciles non-timed jobs provisioned while startup execution is pending", a
       ),
       signal,
     );
-    runOpenClawStateWriteTransaction((database) => {
-      const storeKey = cronStoreKey(storePath);
-      const current = loadCronStoreFromDatabase(database.db, storeKey).store;
-      saveCronStoreInDatabase(database, storeKey, {
-        version: 1,
-        jobs: [...current.jobs, provisioned],
-      });
-      publishCronJobsStoreMutation(storePath, database.db);
-    });
     expect(reconciliation).not.toHaveBeenCalled();
-    release.resolve();
     await withinTest(starting, signal);
     expect(events.filter((event) => event.action === "added")).toEqual([
       expect.objectContaining({

@@ -302,7 +302,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         return createWorkerRun(...args);
       });
     const gateway = "src/agents/bash-tools.exec-gateway-approval.e2e.test.ts";
-    // Match admission to the real child command, including named run overrides.
     const specs = createVitestRunSpecs([gateway, ...(arg ? ["--", arg] : [])], { baseEnv: {} });
     expect(specs).toHaveLength(1);
     for (const spec of specs) {
@@ -961,7 +960,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       }
       expect(childProcess.spawnSync("git", ["init", "--quiet"], { cwd }).status).toBe(0);
       expect(childProcess.spawnSync("git", ["add", "."], { cwd }).status).toBe(0);
-      // Native discovery includes a newly written test before it is staged.
       writeFileSync(path.join(cwd, files[72]!), "");
       const included = files.slice(0, 73);
       const config = "test/vitest/vitest.gateway-server.config.ts";

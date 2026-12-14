@@ -2,9 +2,6 @@ import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/com
 import { classifyToolUseResultPairing } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
-import { BOUNDED_CONTEXT_NOTICE } from "../../context-engine/transcript-byte-limit.js";
-import { emitAgentEvent } from "../../infra/agent-events.js";
-import { formatErrorMessage } from "../../infra/errors.js";
 import {
   isImageMediaFact,
   readPersistedMediaFacts,
@@ -12,9 +9,7 @@ import {
 } from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
-import { log } from "../embedded-agent-runner/logger.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
-import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 
 /** Hard ceiling for a switch view. */
 const HANDOFF_CEILING_BYTES = 64_000;
@@ -57,29 +52,6 @@ export type HandoffPointer = {
   /** A tool-result body in the history became a stub. */
   elided?: boolean;
 };
-
-type BoundedContextObserver = Pick<
-  Partial<EmbeddedRunAttemptInternalParams>,
-  "runId" | "onAgentEvent"
->;
-
-/** Tell the run's observers that the model sees a bounded view of this session. */
-export async function emitBoundedContextNotice(
-  observer: BoundedContextObserver,
-  sessionKey: string,
-) {
-  const data = { phase: "context_bounded" as const, message: BOUNDED_CONTEXT_NOTICE };
-  // Channel conversations' Control UI panes observe the Gateway event (#181835).
-  if (observer.runId) {
-    emitAgentEvent({ runId: observer.runId, sessionKey, stream: "compaction", data });
-  }
-  // Advisory observer; its failure must not abort the turn (#177453).
-  try {
-    await observer.onAgentEvent?.({ stream: "compaction", data });
-  } catch (error) {
-    log.warn(`bounded handoff observer failed: ${formatErrorMessage(error)}`);
-  }
-}
 
 function historyText(content: unknown): string {
   if (typeof content === "string") {

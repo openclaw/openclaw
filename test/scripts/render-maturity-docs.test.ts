@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-// Maturity docs renderer tests cover evidence-backed generated-doc checks.
 import fs from "node:fs";
 import path from "node:path";
 import { Parser } from "htmlparser2";
@@ -268,7 +267,6 @@ describe("maturity docs renderer CLI", () => {
     const passing = invocation.begin(0);
     invocation.complete(passing, { status: "pass", entries: legacy.entries });
     invocation.select(0, passing);
-    // The second instance never starts; each remaining selected attempt is rowless.
     for (const [index, status] of (["pass", "fail", "blocked", "skipped"] as const).entries()) {
       const observation = invocation.begin(index + 2);
       invocation.complete(observation, { status, entries: [] });
@@ -871,7 +869,6 @@ describe("maturity docs renderer CLI", () => {
         [];
       expect(decisionBlocks.length).toBeGreaterThan(0);
       for (const block of decisionBlocks) {
-        // Native labelled flow avoids forbidden table elements and conflicting ARIA roles.
         expect(block).not.toMatch(/<\/?(?:table|thead|tbody|tr|th|td)(?:\s|>)|\srole=/u);
         expect(block).not.toMatch(/<p>(?:(?!<\/p>)[\s\S])*<div>/u);
       }

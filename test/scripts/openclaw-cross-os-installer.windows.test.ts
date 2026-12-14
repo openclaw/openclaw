@@ -82,7 +82,6 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
         ? {
             TEMP: dir,
             TMP: dir,
-            // Use a fresh cache so previous PowerShell processes cannot mask slow command discovery.
             PSModuleAnalysisCachePath: join(dir, "ModuleAnalysisCache"),
           }
         : {
@@ -95,8 +94,7 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
     const result = await runShell(
       windows
         ? scripts.join("\nif (-not $?) { throw 'Healthy installer command failed' }\n")
-        : // Each POSIX installer owns an EXIT trap; subshells keep their cleanup separate.
-          ["set -e", ...scripts.map((script) => `(\n${script}\n)`)].join("\n"),
+        : ["set -e", ...scripts.map((script) => `(\n${script}\n)`)].join("\n"),
       dir,
       env,
       logPath,
@@ -113,7 +111,6 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
       expect(result.exitCode).toBe(28);
     }
     expect(existsSync(stalledMarker)).toBe(false);
-    // Each installer uses a distinct GUID, so the final inventory covers both cleanups.
     expect(installerTempFiles(dir)).toEqual([]);
   } finally {
     await closeHttpServer(server);
@@ -124,7 +121,6 @@ it.runIf(windows)(
   "keeps the real command result when exit delivery is late",
   async () => {
     const dir = tempDirs.make("openclaw-command-late-exit-");
-    // Hold the check phase until the child is gone: timers run before the next I/O poll.
     await nextCheckPhase();
     const result = runCommand(
       process.execPath,
@@ -168,8 +164,6 @@ it.runIf(!windows)(
         mode: 0o755,
       });
     }
-    // Model login startup replacing setup-node's PATH without touching the host's profiles.
-    // BASH_ENV observes the real shell mode; both launch owners and runCommand stay real.
     const bashEnv = join(dir, "bash-env");
     writeFileSync(
       bashEnv,
