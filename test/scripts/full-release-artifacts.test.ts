@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync
 import { delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { continueFailed, preflightContinuation } from "../../scripts/frv.mjs";
@@ -2134,9 +2135,7 @@ describe("explicit publication artifact selection", () => {
       changedBaseline,
     );
     if (changedBaseline) {
-      expect(current.plan.candidateRequest.upgradeBaseline).not.toBe(
-        selected.candidate.request.upgradeBaseline,
-      );
+      expect(selected.candidate.request).toHaveProperty("upgradeBaseline", "openclaw@2026.7.9");
       expect(current.plan.candidateRequest.upgradeBaseline).toBe("openclaw@2026.7.35");
     }
     const options = {
@@ -2185,9 +2184,11 @@ describe("explicit publication artifact selection", () => {
           readFileSync(".github/workflows/" + releaseChildSpec(role).workflow, "utf8"),
           readFileSync(".github/workflows/full-release-validation.yml", "utf8"),
         );
-        expect(JSON.parse(childInputs.qualification_baselines_json).upgradeBaseline).toBe(
-          "openclaw@2026.7.35",
+        const baselines = expectDefined(
+          childInputs.qualification_baselines_json,
+          role + " baselines",
         );
+        expect(JSON.parse(baselines).upgradeBaseline).toBe("openclaw@2026.7.35");
       }
       await expect(
         validateReleaseRunEvidence(

@@ -260,6 +260,8 @@ describe("publication dispatch transport", () => {
           mkdirSync(dirname(destination), { recursive: true });
           cpSync(join(repo, file), destination);
         }
+        const recipeAssets = "scripts/e2e/lib/upgrade-survivor/config-recipe";
+        cpSync(join(repo, recipeAssets), join(root, "workflow", recipeAssets), { recursive: true });
         const bin = join(root, "bin");
         mkdirSync(bin);
         const calls = join(root, "calls.jsonl");
