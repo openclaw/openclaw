@@ -565,6 +565,33 @@ it("fails a resume whose missed turns fit in no form instead of dropping them", 
   );
 });
 
+it("delivers a missed tool result with its call to a reused host-seeded thread", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
+  await transcript.appendMessageAsync({
+    ...previous("", later + 1),
+    content: [
+      { type: "toolCall", id: "missed-call", name: "read", arguments: { path: "fixture.txt" } },
+    ],
+    stopReason: "toolUse",
+  });
+  await transcript.appendMessageAsync({
+    role: "toolResult",
+    toolCallId: "missed-call",
+    toolName: "read",
+    content: [{ type: "text", text: "MISSED_RESULT_CODE" }],
+    isError: false,
+    timestamp: later + 2,
+  });
+  await transcript.appendMessageAsync(previous("OFF_THREAD_ANSWER", later + 3));
+  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
+  expect(delivered).toContain("OFF_THREAD_ANSWER");
+  expect(delivered).toContain("MISSED_RESULT_CODE");
+});
+
 it("delivers missed turns as text when their restored media cannot fit", async () => {
   const { params, transcript, previous } = hostSeedParams();
   const harness = selectedHarness();

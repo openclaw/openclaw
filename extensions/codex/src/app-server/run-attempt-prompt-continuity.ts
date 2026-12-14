@@ -105,7 +105,12 @@ export function selectCodexStaleBindingDelta(
 ) {
   const cutoff = Date.parse(binding.historyCoveredThrough ?? "");
   const nativeThreadPrefix = `codex-app-server:${binding.threadId}:`;
+  // A missed tool call arrives with its result; a result whose call is covered stays out.
+  const missedCallIds = new Set<string>();
   return messages.filter((message) => {
+    if (message.role === "toolResult") {
+      return missedCallIds.has(message.toolCallId);
+    }
     if (
       message.role !== "user" &&
       message.role !== "assistant" &&
@@ -120,7 +125,7 @@ export function selectCodexStaleBindingDelta(
         : typeof message.timestamp === "string"
           ? Date.parse(message.timestamp)
           : Number.NaN;
-    return (
+    const missed =
       !(
         "idempotencyKey" in message &&
         typeof message.idempotencyKey === "string" &&
@@ -128,7 +133,14 @@ export function selectCodexStaleBindingDelta(
       ) &&
       !mirrorIdentity?.startsWith(nativeThreadPrefix) &&
       Number.isFinite(timestamp) &&
-      timestamp > (Number.isFinite(cutoff) ? cutoff : 0)
-    );
+      timestamp > (Number.isFinite(cutoff) ? cutoff : 0);
+    if (missed && message.role === "assistant") {
+      for (const part of message.content) {
+        if (part.type === "toolCall") {
+          missedCallIds.add(part.id);
+        }
+      }
+    }
+    return missed;
   });
 }
