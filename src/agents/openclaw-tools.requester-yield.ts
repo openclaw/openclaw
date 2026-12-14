@@ -60,7 +60,7 @@ export function createRequesterYieldCallback(params: {
       // Check wake-armed commands for every placement, not just cron-run.
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
-        awaitExecsForYield(execs);
+        await awaitExecsForYield(execs);
         return isCronRunSessionKey(params.requesterSessionKey)
           ? { resumesInPlace: true }
           : { execWakeArmed: true };
@@ -178,8 +178,7 @@ export function createRequesterYieldCallback(params: {
       // Recheck at commit: a command that exited meanwhile already reported its exit.
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
-        awaitExecsForYield(execs);
-        // The armed exit wake is this turn's continuation; report it so the runner sees it.
+        await awaitExecsForYield(execs, params.requesterTurnRunId);
         return { execWakeArmed: true };
       }
       // A re-paused task turn resumes when a later child partition settles.
