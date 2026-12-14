@@ -159,7 +159,7 @@ export function detectMarkerLineWithGateway(
     const marker = detectGatewayCommandMarker(
       parseSystemdExecStart(match[1]!.trim()).map(expand),
       environment,
-      cwd ? expand(cwd) : (userHome ?? "/"),
+      cwd && !(cwd === "~" && userHome) ? expand(cwd) : (userHome ?? "/"),
       match[1],
     );
     if (marker) {
