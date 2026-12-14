@@ -2,6 +2,7 @@ import { getPostgresPhysicalFacts } from "../../../infra/database-engine/physica
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../../infra/sql-connection.js";
 import { getCanonicalSqliteNamedIndexContracts } from "../../../infra/sqlite-schema-contract.js";
+import { createSqliteSchemaEnsurer } from "../../../infra/sqlite-schema-ensure.js";
 import { getAdmittedSqliteSchemaFacts } from "../../../infra/sqlite-schema-facts.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { recordSessionStateEventsInDatabase } from "../../../sessions/session-state-events.kernel.js";
@@ -36,13 +37,10 @@ function getSubagentMaintenanceIndexSql(): string {
   return cachedMaintenanceIndexSql;
 }
 
-function ensureSubagentMaintenanceIndex(db: EngineConnection): void {
-  const schema = getAdmittedSqliteSchemaFacts(db);
-  if (schema?.indexes.has(SUBAGENT_MAINTENANCE_INDEX_NAME)) {
-    return;
-  }
-  db.exec(getSubagentMaintenanceIndexSql());
-}
+const ensureSubagentMaintenanceIndex = createSqliteSchemaEnsurer(getSubagentMaintenanceIndexSql, {
+  tables: [],
+  indexes: [SUBAGENT_MAINTENANCE_INDEX_NAME],
+});
 
 export function hasParentStoreColumns(db: EngineConnection): boolean {
   const schema = getPostgresPhysicalFacts(db) ?? getAdmittedSqliteSchemaFacts(db);
