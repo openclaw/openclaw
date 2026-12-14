@@ -59,7 +59,6 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
   "--bun",
 ]);
 
-/** One runtime walk locates the script, eval source, and possible artifact operands. */
 export function resolveRuntimeScriptPosition(args: readonly string[]): {
   position: number | { kind: "not-runtime" | "other" } | { kind: "unclassified"; reason: string };
   operands: Array<{ value: string; module: boolean }>;
@@ -102,7 +101,6 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       operands.push({ value: arg.slice(2), module: true });
     } else if (RUNTIME_VALUE_OPTIONS.has(option)) {
       const value = equals < 0 ? (args[++index] ?? "") : arg.slice(equals + 1);
-      // These reporters have been built in since Node introduced --test-reporter.
       const builtinReporter =
         !bun && option === "--test-reporter" && /^(?:dot|spec|tap)$/.test(value);
       if (
@@ -113,7 +111,6 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
         operands.push({ value, module: true });
       }
     } else if (arg.startsWith("-")) {
-      // A negated spelling proves a boolean; its absence never proves a value option.
       const negated = `--no-${option.replace(/^--(?:no-)?/, "")}`;
       const nodeOption = !bun && process.allowedNodeEnvironmentFlags.has(option);
       const knownBoolean =

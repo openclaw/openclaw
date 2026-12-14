@@ -153,8 +153,6 @@ export function createProfileSelectionOps({
     }
 
     if (!canResolveSelection(candidates)) {
-      // Keep the last useful discovery snapshot across empty or failed relists.
-      // Target-id-only fallback is opt-in because only Playwright-backed callers can use it safely.
       const preservedTabs = mergeOpenedTabSnapshot(lastNonEmptyTabs, openedTab);
       const preservedCandidates = candidateTabs(preservedTabs);
       if (canResolveSelection(preservedCandidates)) {
@@ -171,8 +169,6 @@ export function createProfileSelectionOps({
     }
 
     const stickyTargetId = runtime.lastTargetId ?? undefined;
-    // Sticky selection is an identity promise: a missing target requires a fresh
-    // explicit choice. Without one, prefer page tabs over background targets.
     const chosen = targetId
       ? resolveBrowserTabOrThrow(targetId, candidates)
       : stickyTargetId
@@ -182,7 +178,6 @@ export function createProfileSelectionOps({
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
-    // Operator-only pages never become the implicit tab for agent calls without a targetId.
     if (
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
@@ -197,8 +192,6 @@ export function createProfileSelectionOps({
     return resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
   };
 
-  // /json/close answers 200 "Target is closing" once Chrome has requested the close,
-  // not once the page is gone, so confirm the target left the list before reporting success.
   const assertTabClosed = async (
     targetId: string,
     options?: BrowserTabTargetOptions,
@@ -210,8 +203,6 @@ export function createProfileSelectionOps({
         stillOpen = (await listTabs(options)).some((tab) => tab.targetId === targetId);
       } catch (error) {
         options?.signal?.throwIfAborted();
-        // A failed listing (timeout, 429, policy) proves nothing about the tab. Accepted edge:
-        // a browser that exited with its last tab also lands here and reports this error.
         throw new BrowserError(
           `Close was requested but tab ${targetId} may still be open: ` +
             `the tab list could not be read (${formatErrorMessage(error)}). ` +
@@ -304,8 +295,6 @@ export function createProfileSelectionOps({
     });
 
     if (runtime.lastTargetId === resolvedTargetId) {
-      // Retire only the closed sticky identity; otherwise an unprovable session
-      // handle can block every later targetless action.
       runtime.lastTargetId = null;
     }
     return resolvedTargetId;

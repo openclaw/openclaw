@@ -1,4 +1,3 @@
-/** Real Gateway + bundled iMessage /usage cost; synthetic fixtures only. */
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -71,7 +70,6 @@ const evidence = {
   samples,
   probeEnabled: values.probe,
   countsOnly: values["counts-only"],
-  // Samples within a run share a process; cold AB samples require fresh --out directories.
   phases: [] as { phase: string; start: number; end: number }[],
   bursts: [] as {
     phase: string;
@@ -227,8 +225,6 @@ try {
     String(port),
   ]);
   const seeded = await generateTeamShapeFixture(options);
-  // Complete native writes before Gateway custody. Each route owns one long
-  // transcript with distinct billed usage and no precomputed usage cache.
   const previousEnv = process.env;
   try {
     process.env = { ...seeded.env };
@@ -283,7 +279,6 @@ try {
               updatedAt: Date.now(),
               status: "done",
             });
-            // The native deletion owner rehomes surviving transcript windows.
             entries.deleteSessionEntryRows(database, originalKey, {
               deleteOwnedWindows: true,
               validatedEntry: existing.entry,

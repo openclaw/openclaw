@@ -84,7 +84,6 @@ export function readDiskEvictableArchivedSessionBatchInDatabase(
   return { candidates, ...(cursor ? { cursor } : {}), exhausted: false };
 }
 
-/** Resolve a captured admission snapshot without consulting another thread's live owners. */
 export function collectSessionAdmissionReferences(params: {
   database: Pick<OpenClawAgentDatabase, "db">;
   admissionIdentities: readonly string[];
@@ -95,8 +94,6 @@ export function collectSessionAdmissionReferences(params: {
     return protectedSessionIds;
   }
 
-  // Admissions may carry either the backing session id or its live session key. Protect both,
-  // then resolve admitted keys through their entries so cleanup cannot reclaim active work.
   for (const identity of admissionIdentities) {
     protectedSessionIds.add(identity);
   }
@@ -105,7 +102,6 @@ export function collectSessionAdmissionReferences(params: {
   );
   const db = getSessionKysely(params.database.db);
   const admittedKeyBytes: string[] = [];
-  // Normalize lightweight keys before reading payloads; unrelated saved prompts can be large.
   for (const row of iterateSqliteQuerySync(
     params.database.db,
     db
@@ -125,8 +121,6 @@ export function collectSessionAdmissionReferences(params: {
         db
           .selectFrom("session_nodes")
           .select(["entry_json", "current_session_id"])
-          // Keep stored keys inside SQLite: Node TEXT rebinding can change raw UTF-16 keys.
-          // The key-only subquery scans the existing index before fetching matched payloads.
           .where(
             "session_key",
             "in",
@@ -152,9 +146,6 @@ export function collectSessionAdmissionReferences(params: {
       }
     }
   }
-  // Key-scoped admissions must survive rollover: an in-flight run admitted by
-  // key may still write to a generation the entry no longer references, so
-  // every generation of an admitted key stays off-limits.
   const generationRows = iterateSqliteQuerySync(
     params.database.db,
     db.selectFrom("session_windows").select(["session_id", "session_key"]),

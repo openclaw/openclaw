@@ -6,7 +6,6 @@ import {
 import { isSilentReplyText } from "../tokens.js";
 import { stripMixedSilentReplyTokens } from "./mixed-silent-reply-tokens.js";
 
-/** Only leading reasoning and whitespace may precede the model's answer envelope. */
 export function findReplyEnvelopeStart(source: string): number | undefined {
   if (!/<final>/i.test(source)) {
     return undefined;
@@ -34,7 +33,6 @@ export function findReplyEnvelopeStart(source: string): number | undefined {
   return isInsideCode(end - "<final>".length, code) ? undefined : end;
 }
 
-/** Return source coordinates so preparing a display copy preserves native block boundaries. */
 export function readTaggedReplyControl(
   source: string,
 ): { text: string | undefined; start: number } | undefined {

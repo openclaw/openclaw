@@ -39,7 +39,6 @@ const suite = createControlUiE2eSuite({
       models: { catalogRefresh: { enabled: false } },
       cron: { enabled: false },
       plugins: { slots: { memory: "none" } },
-      // A key-first order written before key saves stopped writing one.
       auth: { order: { google: [keyProfileId, planProfileId] } },
     });
     await instance.state.writeAuthProfiles({

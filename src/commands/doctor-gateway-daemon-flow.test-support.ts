@@ -62,7 +62,6 @@ export function registerRunningBunFallbackTest({
       .mockResolvedValue(runtimeFixture("1.4.4", "3.53.4"));
     setPlatform("linux");
     mockGatewayInstall(service);
-    // Service-install consent is separate from Doctor's --fix --non-interactive runtime selection.
     const prompter = createPrompter(() => true);
     prompter.select.mockImplementation(
       createDoctorPrompter({

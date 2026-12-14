@@ -1,4 +1,3 @@
-// Google Meet owns its DOM selectors and in-page automation scripts.
 import {
   createMeetingBrowserAudioCaptureSource,
   type MeetingBrowserAudioCaptureRequest,

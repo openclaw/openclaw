@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import "../../lib/toast-host.tsx";
-// Register the toast renderer’s document-scoped avatar listener before per-test leak tracking.
 import "../../lib/toast-view.tsx";
 import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -22,7 +21,6 @@ import { createDetail } from "./templates-catalog.test-helpers.ts";
 beforeEach(setupAgentsHomePageTest);
 afterEach(cleanupAgentsHomePageTest);
 
-/** jsdom has no image decoding; tests decide when catalog artwork becomes ready. */
 function stubImageDecode(decode: () => Promise<void>) {
   const stub = vi.fn(decode);
   HTMLImageElement.prototype.decode = stub;
@@ -262,7 +260,6 @@ describe("Templates discovery", () => {
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(Date.now() + 60_000);
       } else if (selection === "retired connection") {
-        // The old row can still receive a click before Solid flushes the new connection.
         setPhase("reconnecting");
         setPhase("connected");
       } else if (selection === "superseded shelf") {
@@ -387,7 +384,6 @@ describe("Templates discovery", () => {
       expect(chip("Productivity")?.getAttribute("aria-pressed")).toBe("true");
       expect(chip("All")?.getAttribute("aria-pressed")).toBe("false");
       expect((find("[data-templates-search]") as HTMLInputElement).value).toBe("workflow");
-      // Returning reads the retained selection directly, without reloading the overview.
       expect(searches().slice(before)).toEqual([
         ["templates.catalog.search", { query: "workflow", category: "productivity" }],
       ]);
@@ -772,7 +768,6 @@ it.each(["decoded", "failed"] as const)(
     const { page } = createPage({ templateIconUrl, templatesEnabled: true });
     await waitForSolid(() => expect(decode).toHaveBeenCalledOnce());
     const preloaded = decode.mock.contexts[0] as HTMLImageElement;
-    // The preload must share the card image's request mode to reuse its response.
     expect(preloaded.src).toBe(templateIconUrl);
     expect(preloaded.crossOrigin).toBe("anonymous");
     expect(preloaded.referrerPolicy).toBe("no-referrer");

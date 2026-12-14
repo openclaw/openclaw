@@ -351,7 +351,6 @@ describe("setup inference credential provider lifetime", () => {
         try {
           await Promise.race([started.promise, work]);
           expect(entered).toBe(true);
-          // Acquire from the test context so this cannot reuse the provider's inherited lease.
           await withPluginLifecycleLease({ env: state.env, waitMs: 0 }, async (lease) =>
             lease.assertOwned(),
           );

@@ -9,7 +9,6 @@ import { prepareChatAbortSessionSnapshot } from "../server-methods/chat-aborted-
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
 
-/** The existing placement and node process owners retain source facts after a turn ends. */
 export async function stopWorkerProcessesStartedBy(
   context: GatewayRequestContext,
   selected: OperatorStartedWorkSelector & {

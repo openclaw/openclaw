@@ -140,7 +140,6 @@ function* matchAwsSecretAccessKeys(text: string): Iterable<RedactMatch> {
         const before = text[run.start - 1] ?? "";
         const after = text[run.end] ?? "";
         const slashCredential = run.start !== run.origin;
-        // Its terminal @ qualifies that whole run, not userinfo in the URL's path.
         const portCredential =
           context &&
           context.portStart !== -1 &&
@@ -453,6 +452,16 @@ export const DEFAULT_REDACT_PATTERNS: readonly RedactPattern[] = [
 ];
 
 export function createBackendRedactPatterns() {
+  // Select the contiguous contextual rules only in the backend; the browser
+  // consumes the flat default table without constructing this second policy.
+  const alwaysOnText = [
+    ...DEFAULT_REDACT_FIELD_PATTERNS.slice(
+      DEFAULT_REDACT_FIELD_PATTERNS.indexOf(STRUCTURED_JSON_SECRET_REDACT_PATTERN),
+      DEFAULT_REDACT_FIELD_PATTERNS.indexOf(STANDALONE_ASSIGNMENT_REDACT_PATTERN) + 1,
+    ),
+    TELEGRAM_BOT_TOKEN_REDACT_PATTERN,
+    TELEGRAM_TOKEN_REDACT_PATTERN,
+  ];
   const bodySecretKeys = new Set([
     "access_token",
     "auth_token",
@@ -578,6 +587,7 @@ export function createBackendRedactPatterns() {
   ]);
 
   return {
+    alwaysOnText,
     bodySecretKeys,
     credentialHeaderField,
     formAware,

@@ -38,7 +38,6 @@ export function cacheChatBoardSnapshotAfterHydration(
       cacheChatBoardSnapshot(host.chatMessagesBySession, host, target, snapshot, receivedAtMs);
     }
   };
-  // A board write must not invalidate the transcript read sharing this record.
   const hydration = chatHistoryRequests(host).initialSnapshotHydration;
   if (hydration) {
     void hydration.promise.then(persist);
@@ -55,7 +54,6 @@ export function mergeStoredChatSessionSnapshot(
 ): ChatSessionSnapshot | null {
   const cached = readChatSessionSnapshot(cache, host, target);
   const board = cached?.board === undefined ? stored?.board : cached.board;
-  // A board can arrive before history; its empty envelope must not hide stored rows.
   const snapshot =
     stored && cached?.sessionId === null && cached.messages.length === 0
       ? stored

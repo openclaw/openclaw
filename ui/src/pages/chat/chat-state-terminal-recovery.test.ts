@@ -17,7 +17,6 @@ import {
 } from "./chat-state.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 
-// Keep history ordering/count assertions independent of auxiliary post-run auth reads.
 function withAuthStatus(request: GatewayRequestHandler): GatewayRequestHandler {
   return (method, ...args) =>
     method === "models.authStatus"

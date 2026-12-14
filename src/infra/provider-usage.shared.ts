@@ -3,10 +3,8 @@ import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coerc
 import bundledProviderNames from "../shared/provider-names.generated.js";
 import type { UsageProviderId } from "./provider-usage.types.js";
 
-/** One provider cannot hold the aggregate usage response beyond this deadline. */
 export const PROVIDER_USAGE_TIMEOUT_MS = 5000;
 
-// Preserve the shipped SDK's closed-key export, deriving every value from the manifest owner.
 export const PROVIDER_LABELS = {
   anthropic: bundledProviderNames.anthropic,
   clawrouter: bundledProviderNames.clawrouter,
@@ -23,18 +21,15 @@ export const PROVIDER_LABELS = {
   zai: bundledProviderNames.zai,
 } as const satisfies Readonly<Record<string, string>>;
 
-/** Dynamic-key lookup view; closed-key reads should use PROVIDER_LABELS directly. */
 export function providerUsageLabel(provider: string): string | undefined {
   const labels: Readonly<Record<string, string | undefined>> = PROVIDER_LABELS;
   return labels[provider];
 }
 
-/** Returns true for providers whose usage endpoint is only meaningful with OAuth/token auth. */
 export function isOAuthOnlyUsageProvider(provider: UsageProviderId): boolean {
   return provider === "openai";
 }
 
-/** Maps model/provider ids and credential type into a normalized usage provider id. */
 export function resolveUsageProviderId(
   provider?: string | null,
   options?: { credentialType?: string | null },
@@ -48,9 +43,6 @@ export function resolveUsageProviderId(
       ? normalized
       : undefined;
   }
-  // Claude CLI-backed models bill against the same Anthropic subscription as
-  // native anthropic OAuth; without this mapping claude-cli-only setups get
-  // "Unsupported provider" instead of plan usage windows.
   if (normalized === "claude-cli") {
     return "anthropic";
   }
@@ -75,7 +67,6 @@ export const ignoredErrors = new Set([
 export const clampPercent = (value: number) =>
   Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
 
-/** Aborts usage collection and returns a fallback when its deadline expires. */
 export const raceUsageTimeout = async <T>(
   work: (signal: AbortSignal) => Promise<T>,
   ms: number,

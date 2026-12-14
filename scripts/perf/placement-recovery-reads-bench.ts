@@ -1,16 +1,3 @@
-/**
- * Real placement recovery and shared-state worker reads; synthetic remote-exec owners.
- * Run the same script with each owner revision, alternating base/candidate order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/placement-recovery-reads-bench.ts \
- *   --state-dir "$PWD/.local/recovery-base" \
- *   --retained 10000 --active 16 --iterations 3200 --warmup 128
- * Repeat separately with --allocations; sampled timings are not CPU evidence.
- * Each iteration is one session recovery inside a real reconcileActive sweep.
- * Fixture creation and unchanged-state checks are outside measurement. Main-thread
- * allocation is sampled including collected objects; process CPU includes workers.
- * No Gateway RPC, model, provider network, or remote worker runs. The freshly created
- * state directory is removed after all database readers close, including on failure.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
@@ -87,7 +74,6 @@ try {
     sessionKey: `agent:main:synthetic-${index}`,
     agentId: "main",
   });
-  // Bulk fixture preparation precedes all measured readers and owner publications.
   state.runOpenClawStateWriteTransaction(
     ({ db }) => {
       ensureLocal(db, identity(0), 1000);

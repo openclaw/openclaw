@@ -186,7 +186,6 @@ describe("exhausted delivery producer recovery", () => {
   it("settles a producer-claimed entry whose durable completion has gone stale", async () => {
     const id = "stale-producer-claimed";
     const completion = await prepareSession(id, true);
-    // Keep the attempt budget unused to reach completed-owner acknowledgement.
     await enqueue(id, { requiresProducerClaim: true, deliveryCompletion: completion });
     const claimId = await queue.claimDeliveryPlatformSendAttempt(id, tmpDir());
     assert(claimId, "Expected producer custody");
@@ -244,8 +243,6 @@ describe("exhausted delivery producer recovery", () => {
     const renewedUntil = await renewDeliveryPlatformSendLease(id, tmpDir(), claimId);
     expect(renewedUntil).toEqual(expect.any(Number));
     assert(renewedUntil !== undefined, "Expected platform lease renewal");
-    // Fix only the host clock after real worker renewal and before recovery
-    // captures its deadline. Expire the detached view, not the authoritative row.
     vi.spyOn(Date, "now").mockReturnValue(renewedUntil - 1);
     vi.spyOn(queue, "loadUnfinishedDelivery").mockResolvedValueOnce({
       ...snapshot,

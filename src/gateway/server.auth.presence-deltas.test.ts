@@ -53,7 +53,6 @@ function nextPresence(socket: WebSocket, matches: (row: PresenceEntry) => boolea
     (frame) =>
       frame.type === "event" &&
       frame.event === "presence" &&
-      // Field patches omit unchanged row identity; wait for this publication via the legacy peer.
       (!("presence" in frame.payload) || rowsInUpdate(frame.payload).some(matches)),
   );
 }
@@ -136,7 +135,6 @@ test("delivers equivalent presence through deltas, resets after backpressure, an
         const legacy = await openObserver(false);
         const capable = await openObserver(true);
         const assertEquivalent = async (peer = capable) => {
-          // This same-socket reply drains publications already observed by the legacy peer.
           expect((await rpcReq(peer.ws, "system-presence")).ok).toBe(true);
           const latestLegacy = legacy.frames.at(-1)!;
           expect(peer.frames.at(-1)?.stateVersion.presence).toBe(
@@ -233,7 +231,6 @@ test("delivers equivalent presence through deltas, resets after backpressure, an
         } finally {
           buffered.mockRestore();
         }
-        // After pressure clears, this reply joins prior writes on the same socket.
         expect((await rpcReq(capable.ws, "system-presence")).ok).toBe(true);
         expect(capable.frames).toHaveLength(beforeDrop);
         const [, recovered] = await Promise.all([
@@ -244,7 +241,6 @@ test("delivers equivalent presence through deltas, resets after backpressure, an
         expect(recovered.payload).toHaveProperty("reset", true);
         await assertEquivalent();
 
-        // Each snapshot read refreshes the gateway self row's timestamp.
         const recoveryClock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
         try {
           const legacySnapshot = await rpcReq(legacy.ws, "system-presence");

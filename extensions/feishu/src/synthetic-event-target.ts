@@ -2,7 +2,6 @@ import type { FeishuMessageEvent } from "./event-types.js";
 
 const directPreDispatchTargets = new WeakMap<FeishuMessageEvent, string>();
 
-/** Keep synthetic-only routing metadata outside the public Feishu event shape. */
 export function setFeishuSyntheticDirectPreDispatchTarget(
   event: FeishuMessageEvent,
   target: string,

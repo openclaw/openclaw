@@ -1,4 +1,3 @@
-// Verifies harness lifecycle capability checks, diagnostics, and trace scoping.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
@@ -63,7 +62,6 @@ describe("AgentHarness lifecycle runner", () => {
         label: id,
         supports: () => ({ supported: true, priority: 100 }),
         runAttempt: async () => {
-          // Native transports can notify from an unrelated async scope.
           runWithDiagnosticTraceContext(undefined, () => {
             emit({ ...preamble, phase: "update" });
             emit({ ...preamble, phase: "end" }, "another-run");
@@ -349,8 +347,6 @@ describe("AgentHarness lifecycle runner", () => {
       diagnostics.unsubscribe();
     }
 
-    // Harness diagnostics are internal lifecycle facts, so metadata must stay
-    // trusted while the payload preserves enough fields for downstream traces.
     expect(diagnostics.events.map(({ event }) => event.type)).toEqual([
       "harness.run.started",
       "harness.run.completed",

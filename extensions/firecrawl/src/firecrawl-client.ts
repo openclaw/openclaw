@@ -104,7 +104,6 @@ function resolveFirecrawlConnection(
     webFetch: resolveFirecrawlFetchConfig(cfg),
   };
   const primary = scopes[scope];
-  // Borrow a sibling connection only as a whole; never send its key to our endpoint (or vice versa).
   const selectedScope =
     primary?.apiKey === undefined && !normalizeOptionalString(primary?.baseUrl)
       ? scope === "webSearch"
@@ -166,9 +165,6 @@ async function firecrawlEndpointTargetsPrivateNetwork(url: URL): Promise<boolean
     });
     return pinned.addresses.every((address) => isPrivateIpAddress(address));
   } catch (error) {
-    // With allowPrivateNetwork and no host lists, the resolver only fails when
-    // DNS does (empty answer or a lookup rejection such as ENOTFOUND). Report
-    // that directly instead of as a private-endpoint policy violation.
     throw firecrawlUnresolvableHostError(url.hostname, error);
   }
 }
@@ -235,8 +231,6 @@ async function postFirecrawlJson<T>(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          // Hosted Firecrawl accepts starter scrape requests without a token.
-          // Send one only when configured so higher-limit accounts still apply.
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
         body: JSON.stringify(params.body),
@@ -250,9 +244,7 @@ async function postFirecrawlJson<T>(
         let payload: Record<string, unknown> | undefined;
         try {
           payload = asOptionalRecord(JSON.parse(errorBody.text));
-        } catch {
-          // Non-JSON errors keep their bounded text body.
-        }
+        } catch {}
         if (payload) {
           detail = readFirecrawlErrorDetail(payload, detail);
         } else if (errorBody.text) {
@@ -286,7 +278,6 @@ function normalizeFirecrawlResultUrl(value: unknown): string | undefined {
     ) {
       return undefined;
     }
-    // Preserve shipped bare-origin spellings while percent-encoding all other untrusted input.
     return url.href === `${value}/` ? value : url.href;
   } catch {
     return undefined;
@@ -329,7 +320,6 @@ function resolveSearchItems(payload: Record<string, unknown>, count: number) {
     if (!entry) {
       continue;
     }
-    // The scan cap counts objects, including invalid URLs, after discarding non-object rows.
     inspectedObjects += 1;
     const metadata = asOptionalRecord(entry.metadata);
     const rawUrl =
@@ -528,8 +518,6 @@ export async function runFirecrawlScrape(params: {
   assertFirecrawlScrapeTargetAllowed(params.url);
 
   const { apiKey, baseUrl } = resolveFirecrawlConnection(params.cfg, "webFetch");
-  // Hosted v2/scrape accepts starter requests without a bearer token.
-  // Only the selected web_fetch provider opts into that access mode.
   if (!apiKey && params.access !== "keyless") {
     throw new Error(
       "firecrawl_scrape needs a Firecrawl API key. Set FIRECRAWL_API_KEY in the Gateway environment, or configure plugins.entries.firecrawl.config.webFetch.apiKey.",
@@ -577,7 +565,6 @@ export async function runFirecrawlScrape(params: {
     },
     async (response) => {
       const data = await readProviderJsonObjectResponse(response, "Firecrawl fetch failed", {
-        // Scrape can legitimately return page bodies before maxChars truncates parsed output.
         maxBytes: FIRECRAWL_SCRAPE_RESPONSE_MAX_BYTES,
       });
       if (data.success === false) {

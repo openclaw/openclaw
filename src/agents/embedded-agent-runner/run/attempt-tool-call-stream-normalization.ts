@@ -40,7 +40,6 @@ export function wrapStreamFnTrimToolCallNames(
     count: 0,
     countedMessages: new WeakSet<object>(),
   };
-  // Kimi via opencode resets ids each response; retain seen ids across compaction.
   const seenToolCallIds = new Set<string>();
   return (model, context, streamOptions) => {
     for (const message of context.messages ?? []) {
@@ -57,8 +56,6 @@ export function wrapStreamFnTrimToolCallNames(
     return mapAssistantMessageStream(baseFn(model, context, streamOptions), (stream) => {
       const threshold = guardOptions?.unknownToolThreshold;
       const state = unknownToolGuardState;
-      // Missing or colliding ids reuse one fallback per content position across
-      // this response's partial/final projections; later responses get fresh ids.
       const fallbackIdByContentIndex: string[] = [];
       let streamAttemptAlreadyCounted = false;
       const normalize = (message: unknown): ToolCallMessageState => {
@@ -70,13 +67,11 @@ export function wrapStreamFnTrimToolCallNames(
           return undefined;
         }
 
-        // Collect every provider id before assigning fallbacks, including ids in later blocks.
         let usedIds: Set<string> | undefined;
         let unknownToolName: string | undefined;
         let sawAllowedToolCall = false;
         let sawIncompleteToolCall = false;
         let sawBlankStringToolCall = false;
-        // An empty set declares no tools available; undefined leaves availability unknown.
         const hasAllowedToolNames = allowedToolNames !== undefined;
         for (const block of content) {
           if (!isRunnerToolCallBlock(block)) {
@@ -111,7 +106,6 @@ export function wrapStreamFnTrimToolCallNames(
           if (!hasAllowedToolNames) {
             continue;
           }
-          // Resolution above returns the exact allowed spelling, including aliases.
           if (hasStringName && allowedToolNames?.has(rawBlockName)) {
             sawAllowedToolCall = true;
             continue;
@@ -210,8 +204,6 @@ export function wrapStreamFnTrimToolCallNames(
         const unknownToolName = toolCallState.toolName;
 
         const countableMessage = message && typeof message === "object" ? message : undefined;
-        // Partial events and already-counted final projections may rewrite, but
-        // only a new final message advances the loop counter.
         if (countAttempt && !(countableMessage && state.countedMessages.has(countableMessage))) {
           if (countableMessage) {
             state.countedMessages.add(countableMessage);
@@ -239,7 +231,6 @@ export function wrapStreamFnTrimToolCallNames(
           const countedStreamAttempt = guard(event.message, messageState, "message");
           streamAttemptAlreadyCounted ||= countedStreamAttempt;
         }
-        // The message guard already handles aliased partials and may replace their content.
         if (event.partial !== event.message) {
           guard(event.partial, partialState, "partial");
         }

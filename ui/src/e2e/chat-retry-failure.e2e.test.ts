@@ -133,7 +133,6 @@ suite.define(() => {
 
   it("preserves restart partials and the ordinary resume input through reload", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
-      // Synthetic Gateway I/O: this proves the UI contract, not an actual Gateway restart.
       const { gateway, runId } = await openRun(page);
       const successorRunId = "restart-recovery-successor";
       const now = Date.now();
@@ -173,7 +172,6 @@ suite.define(() => {
       expect(await partialOutput.count()).toBe(1);
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
 
-      // Recovery is admitted by the Gateway's durable system input, never a UI retry/send.
       await gateway.setHistoryMessages(historyMessages.slice(0, 3));
       await receipt(gateway, successorRunId, historyMessages[2], "restart-recovery-input", 3);
       const notice = thread.locator(".chat-notice", { hasText: resumeText });
@@ -228,7 +226,6 @@ suite.define(() => {
         },
       });
       const status = page.locator(".chat-working-indicator__status");
-      // The first live event can load its owner before scheduling the presentation frame.
       await expect
         .poll(async () => {
           await page.clock.runFor(32);
@@ -304,7 +301,6 @@ suite.define(() => {
           },
         ],
       });
-      // Failure receipts commit before chat.error; custom reports do not emit session.message.
       await gateway.setHistoryMessages(historyMessages);
       await chat(gateway, runId, "error", { errorMessage: summary });
       const notice = page.locator(".chat-run-failure");
@@ -373,7 +369,6 @@ suite.define(() => {
           expect(await touchCopy.evaluate((node) => node.getBoundingClientRect().width)).toBe(32);
         },
       );
-      // Persist the mock Gateway response, not just its current document state.
       await gateway.setMethodResponse("chat.history", { messages: historyMessages });
       await page.reload();
       await notice.waitFor();

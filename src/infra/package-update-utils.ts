@@ -24,8 +24,6 @@ export function isPackageVersionDowngrade(
 export function isPinnedRegistrySpec(spec: string): boolean {
   const value = spec.trim();
   const at = value.lastIndexOf("@");
-  // Match npm-package-arg's loose SemVer rules: version-like tags can move,
-  // while loose exact versions must retain their recorded integrity.
   return at > 0 && validSemver(value.slice(at + 1).trim(), true) !== null;
 }
 

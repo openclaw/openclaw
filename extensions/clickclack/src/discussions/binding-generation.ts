@@ -26,7 +26,6 @@ export type PendingDiscussionOpen = NonNullable<DiscussionBindingGeneration["pen
 const GENERATION_STORE_OPTIONS = {
   namespace: "discussion-binding-generations",
   maxEntries: 10_000,
-  // Pending records may be the only evidence of remotely committed channels.
   overflowPolicy: "reject-new",
 } as const;
 
@@ -84,7 +83,6 @@ function mutateGeneration<T>(
   });
 }
 
-/** Reserves a generation so an interrupted channel create can be adopted on retry. */
 export function reserveDiscussionBindingGeneration(params: {
   runtime: PluginRuntime;
   sessionKey: string;
@@ -127,7 +125,6 @@ export function reserveDiscussionBindingGeneration(params: {
   });
 }
 
-/** Clears only the completed reservation; future opens must mint a new ownership ref. */
 export function clearDiscussionBindingGeneration(params: {
   runtime: PluginRuntime;
   sessionKey: string;
@@ -142,7 +139,6 @@ export function clearDiscussionBindingGeneration(params: {
   }));
 }
 
-/** Quarantines a destination before the first fallible channel create. */
 export function recordPendingDiscussionOpen(params: {
   runtime: PluginRuntime;
   sessionKey: string;
@@ -187,7 +183,6 @@ export function listPendingDiscussionOpens(
   );
 }
 
-/** Stops destination-wide quarantine after the exact remote channel is known. */
 export function clearPendingDiscussionOpen(params: {
   runtime: PluginRuntime;
   sessionKey: string;

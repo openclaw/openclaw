@@ -25,8 +25,6 @@ import type { CronJob } from "./types.js";
 
 afterEach(resetGatewayTestState);
 
-// Public cron dispatch must publish context even when scheduled input preserves
-// the conversation's user-facing activity. No runner or session reader is mocked.
 it(
   "publishes completed and growing scheduled context through sessions.list",
   { timeout: 120_000 },
@@ -64,7 +62,6 @@ it(
           createListener: () =>
             createServer((request, response) => {
               const work = (async () => {
-                // Only model requests are POSTs; a bare GET (reachability probe) has no body.
                 if (request.method !== "POST") {
                   request.resume();
                   response.writeHead(404).end();
@@ -305,8 +302,6 @@ it(
           expect(overWindow).toBe(0);
           expect(toolRounds).toBeGreaterThan(1);
           expect(summaryRequests).toBeGreaterThan(0);
-          // One request past the shared trigger may be deferred to a safe tool boundary, so the
-          // warm summary request exceeds the trigger by at most two tool rounds and its instruction.
           const summaryAt = longTurnRequests.findIndex((request) => request.summary);
           const beforeSummary = longTurnRequests.slice(0, summaryAt);
           const toolRound = Math.max(

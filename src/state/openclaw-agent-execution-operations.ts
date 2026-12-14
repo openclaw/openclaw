@@ -354,16 +354,24 @@ async function loadAgentArchiveOperations() {
 }
 
 async function loadSessionColdOperations() {
-  const { sweepSessionColdInTransaction } =
+  const { prepareColdSweepNavigationInDatabase, sweepSessionColdInTransaction } =
     await import("../config/sessions/session-cold-storage-worker.js");
   return {
     "session.cold.sweep": (
       input: { sessionId: string; afterSeq?: number; maxRows: number },
-      { writeTransaction, admit },
+      { open, writeTransaction, admit },
     ) => {
       const startedAt = performance.now();
+      const preparedNavigation =
+        input.afterSeq !== undefined
+          ? prepareColdSweepNavigationInDatabase(open(), input)
+          : undefined;
       const rows = writeTransaction("session.cold.sweep", "Cold transcript cleanup", (database) => {
-        const deleted = sweepSessionColdInTransaction(database, input);
+        const deleted = sweepSessionColdInTransaction(
+          database,
+          input,
+          preparedNavigation?.(database),
+        );
         admit("commit");
         return deleted;
       });
@@ -543,7 +551,6 @@ async function loadSessionRowBackfillOperations() {
       { writeTransaction, admit },
     ) =>
       writeTransaction("session.rowTranscript.backfill", "Session row backfill", (database) => {
-        // Derived cache bytes do not invalidate transcript snapshots or session metadata.
         const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
           backfillSessionRowTranscriptFieldsInDatabase(database, input),
         );

@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../../agents/subagents/registry/subagent-control.test-support.js";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -40,7 +39,6 @@ const child = () => subagentRuns.get(childRunId);
 
 beforeEach(async () => {
   await captureRuntimeConfigAsyncReader()();
-  // Only external requester delivery is unavailable; registry and persistence stay real.
   fixture.wake.mockResolvedValue(false);
   await writeChildSession(fixture.stateDir, childKey, childId, "original-incarnation");
   const startedAt = await seedYieldedSession(fixture.stateDir, parentKey, parentId, parentRunId);
@@ -160,7 +158,6 @@ it.each(["replacement revision", "unknown outcome"] as const)(
       "controlled parent write outcome unknown",
       "outcome-unknown",
     );
-    // Controlled writer outcome; this does not claim a real lost SQLite reply.
     using gate = vi
       .spyOn(lifecycleState, "persistGatewaySessionLifecycleEvent")
       .mockImplementation(async (params) => {
@@ -194,8 +191,6 @@ it("full-session Stop retires a wake rearmed during retirement preparation", asy
   using gate = vi
     .spyOn(registry, "retireSubagentObligations")
     .mockImplementationOnce(async (entry, assertCurrent, options) => {
-      // Parent pending-input selection already ran; the same completed child's
-      // retirement mutation has not yet selected its current wake.
       await mutateSubagentRuns([entry.runId], (rows) => {
         const current = rows.get(entry.runId)!;
         const next = {

@@ -1,4 +1,3 @@
-// Discord tests cover message handler.process plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type {
   ReplyPayload,

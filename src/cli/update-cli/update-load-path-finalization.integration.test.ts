@@ -1,4 +1,3 @@
-// Plugin discovery, convergence, CLI dispatch, config IO, and the ledger stay real.
 import fs from "node:fs/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { readConfigFileSnapshot } from "../../config/config.js";
@@ -30,7 +29,6 @@ vi.mock("./shared.js", async (importOriginal) => ({
   resolveUpdateRoot: async () => controls.root,
   tryWriteCompletionCache: async () => "skipped",
 }));
-// Native maintenance and the fresh Doctor process have their own process proofs.
 vi.mock("../../commands/doctor-maintenance.js", () => ({
   beginDoctorMaintenance: async () => undefined,
 }));
@@ -138,7 +136,6 @@ it.each(["finalize", "repair", "resume", "resume-unowned", "resume-write-failure
           const writeResult = postCore.writePostCorePluginUpdateResultFile;
           vi.spyOn(postCore, "writePostCorePluginUpdateResultFile").mockImplementationOnce(
             async (file, result) => {
-              // A published parent can terminate its child as soon as this file appears.
               if (recordsWarning) {
                 expect(getUpdateRun(parent.runId)?.steps).toContainEqual(expectedStep);
                 expect(getUpdateRun(parent.runId)?.steps).toContainEqual(
@@ -187,7 +184,6 @@ it.each(["finalize", "repair", "resume", "resume-unowned", "resume-write-failure
               `Post-core update evidence could not be saved: ${reason} Update completion may require Doctor verification.`,
             );
           }
-          // Published parents close their run without projecting plugin warning rows.
           finishUpdateRun(parent.runId, { status: "succeeded" });
         } else {
           await runRegisteredCli({

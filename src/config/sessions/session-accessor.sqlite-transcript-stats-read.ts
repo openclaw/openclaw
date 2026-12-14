@@ -1,4 +1,3 @@
-// Stats-only readers must not load transcript writers or actor acquisition.
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { SessionMetadataUnavailableError } from "../../state/session-metadata-unavailable-error.js";
@@ -13,7 +12,6 @@ import {
 import { toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
 import { readTranscriptStatsBatchFromDatabase } from "./session-accessor.sqlite-transcript-stats.js";
 
-/** Read transcript stats in database groups without joining the writable lifecycle. */
 export function readTranscriptStatsBatchReadOnlySync(
   scopes: readonly SessionTranscriptReadScope[],
 ): Array<SessionTranscriptStats | null> {
@@ -54,7 +52,6 @@ export function readTranscriptStatsBatchReadOnlySync(
       if (!(error instanceof SessionMetadataUnavailableError)) {
         throw error;
       }
-      // A missing table leaves the whole store unavailable, including earlier chunks.
     }
   }
   return results;

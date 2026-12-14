@@ -94,7 +94,6 @@ fi
     name: mode === "wrong-workflow" ? "CI" : "Plugin NPM Release",
   });
   const runFile = write("run.json", {
-    // Real REST runs expose their dynamic title in both fields, not the workflow name.
     name: runTitle,
     display_title: runTitle,
     workflow_id: 247919831,
@@ -137,7 +136,6 @@ fi
   });
 }
 
-// Publication runs on Ubuntu; exercise its shell and trusted verifier, not candidate code.
 it.skipIf(process.platform === "win32").each(modes)(
   "verifies %s recovery evidence",
   (mode, accepted) => {

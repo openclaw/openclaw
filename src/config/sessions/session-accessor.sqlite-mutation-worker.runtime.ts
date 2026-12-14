@@ -116,7 +116,6 @@ export async function runColdMutationWorkerPort(
           "Cold transcript worker cleanup is incomplete; restart OpenClaw before another maintenance operation",
         );
       }
-      // Source readers and the agent lease have settled before closing this task's shared state.
       closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
       return result;
     },
@@ -139,6 +138,7 @@ async function runColdMutationWorker(
     mutateSessionColdTranscriptInWorker,
     assertSessionColdSourceCurrent,
     prepareColdBatchCommit,
+    prepareColdSweepNavigation,
   } = await import("./session-cold-storage-worker.js");
   const { prepareSessionColdSourceGuard, SessionColdSourceRefusedError } =
     await import("./session-cold-storage-source-guard.worker.js");
@@ -162,6 +162,7 @@ async function runColdMutationWorker(
     data.sourceMatches,
   );
   const commitGate = data.commitGate;
+  const assertPending = () => assertSqliteReclamationAuthority(commitGate, () => undefined);
   let result: SessionColdMutationResult;
   let validation: OpenClawAgentDatabaseValidation | undefined;
   let transactionDatabase: EngineConnection | undefined;
@@ -170,7 +171,6 @@ async function runColdMutationWorker(
     sourceValidation,
   ) => {
     transactionDatabase = database.db;
-    // Native admission can service the grant before its message arrives.
     for (const { index, matches } of data.sourceMatches ?? []) {
       const match = sourceValidation?.conversationMatches.find((value) => value.index === index);
       if (!match) {
@@ -216,9 +216,11 @@ async function runColdMutationWorker(
       } else {
         const batch =
           data.plan.kind === "cold-batch"
-            ? prepareColdBatchCommit(data.plan, () =>
-                assertSqliteReclamationAuthority(commitGate, () => undefined),
-              )
+            ? prepareColdBatchCommit(data.plan, assertPending)
+            : undefined;
+        const preparedSweep =
+          data.plan.kind === "cold-sweep" && data.plan.afterSeq !== undefined
+            ? prepareColdSweepNavigation(data.plan, assertPending)
             : undefined;
         const preparedDetach =
           data.plan.kind === "cold-detach"
@@ -227,8 +229,10 @@ async function runColdMutationWorker(
               ).prepareColdDetachmentInWorker(
                 { ...data.plan.databaseOptions, path: data.plan.storePath },
                 data.plan.candidate,
+                assertPending,
               )
             : undefined;
+        assertPending();
         result = await admit(() =>
           mutateSessionColdTranscriptInWorker(
             data.plan,
@@ -237,6 +241,8 @@ async function runColdMutationWorker(
             sourceGuard,
             preparedDetach,
             batch,
+            assertPending,
+            preparedSweep,
           ),
         );
       }
@@ -314,7 +320,6 @@ export async function runReclamationWorkerPort(
       | SqliteCanonicalValidationWorkerRequest
       | SqliteReclamationWorkerCloseRequest
       | { type: "admission" };
-    // Admission replies also reach the iterator; the active request consumes them below.
     if (request.type === "admission") {
       return undefined;
     }
@@ -334,7 +339,6 @@ export async function runReclamationWorkerPort(
             if (!cleanup.settled) {
               throw new Error("Canonical validation task could not close its agent database");
             }
-            // Keep native close under this task's coordinator and parent's writer admission.
             closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
           }
           return {
@@ -345,12 +349,9 @@ export async function runReclamationWorkerPort(
         try {
           claim?.assertCurrent();
           if (request.type === "reclaim") {
-            // Canonical-only workers do not need the deletion graph; load it before admission.
             ({ reclaimSqliteSessionInTransaction } =
               await import("./session-accessor.sqlite-reclamation.js"));
           }
-          // Parsing and validation stay outside foreground write admission. The batch
-          // never crosses threads; certification compares the exact captured inputs.
           const canonical =
             request.type === "canonical-validation"
               ? await import("./session-canonical-validation.js")
@@ -429,7 +430,6 @@ export async function runReclamationWorkerPort(
                     validation: getOpenClawAgentDatabaseValidation(database),
                   } satisfies SqliteReclamationPreparation;
                 }
-                // Deferred periodic work outside this synchronous page unit still needs its relay.
                 checkpointResultOwnedByRequest =
                   request.type === "reclaim" && request.plan.kind === "maintenance-pages";
                 const conversationPublication: ConversationPublication[] = [];
@@ -443,7 +443,6 @@ export async function runReclamationWorkerPort(
                           }
                           const counts = { validatedRows: 0, certifiedRows: 0, oversizedRows: 0 };
                           if (request.initializeCanonicalValidation) {
-                            // The parent may have revoked proof this fresh worker still sees on disk.
                             canonical.seedCanonicalSessionValidation(transactionDatabase);
                           } else {
                             if (!prepared) {
@@ -485,7 +484,6 @@ export async function runReclamationWorkerPort(
                             ),
                         },
                       );
-                // Warm results must not revive proof invalidated by the parent between requests.
                 if (openedForRequest) {
                   validation = getOpenClawAgentDatabaseValidation(database);
                 }
@@ -507,7 +505,6 @@ export async function runReclamationWorkerPort(
             validation,
           } satisfies SqliteMutationWorkerMessage<typeof result>;
         } catch (error) {
-          // Canonical validation retains its scoped native-failure/drain contract.
           if (
             (request.type === "reclaim" || request.type === "prepare") &&
             !pooledTask &&
@@ -537,7 +534,6 @@ export async function runReclamationWorkerPort(
   };
   try {
     for await (const messages of on(port, "message")) {
-      // Completed request and reply data must not survive in the waiting iterator.
       const closed = await runRequest(messages.pop());
       if (closed) {
         return closed;

@@ -10,7 +10,6 @@ type GitSourceFailure = {
   stderr: string;
 };
 
-/** Acquires a tree; callers retain source policy and ownership of its staging directory. */
 export async function acquireGitSource(params: {
   url: string;
   label: string;

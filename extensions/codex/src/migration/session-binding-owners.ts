@@ -108,8 +108,6 @@ export async function collectBindingOwners(
         agentId,
         env: params.env,
       });
-      // The same physical store can appear through a configured symlink and a
-      // discovered real path. Mutate through the path the runtime itself owns.
       if (!candidates.has(ownerKey) || storePath === configuredStorePath) {
         candidates.set(ownerKey, owner);
       }

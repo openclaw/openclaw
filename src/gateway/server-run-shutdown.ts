@@ -20,7 +20,6 @@ const shutdownLog = createSubsystemLogger("gateway/shutdown");
 
 export type GatewayRunShutdownParams = {
   resolveGatewayContext: GatewayContextResolver;
-  /** Snapshot live owners once, before cancellation changes their running state. */
   persistRunningSessionsForRestart?: (
     signal: AbortSignal,
     collectNotice: (notice: RestartResumeNotice) => void,
@@ -29,7 +28,6 @@ export type GatewayRunShutdownParams = {
   cancelReceivedWork?: (reason?: Error) => void;
 };
 
-/** A committed shutdown records running sessions, then aborts instead of waiting for models. */
 export async function prepareGatewayRunShutdown(
   params: GatewayRunShutdownParams & {
     warnings: string[];
@@ -95,8 +93,6 @@ async function settleGatewayRunShutdown(
     failure = { error };
   }
   if (notices.length > 0) {
-    // Only committed markers reach here. A slow channel must not delay turn cancellation
-    // past the cleanup budget or turn a successful save into a persistence failure.
     const controller = new AbortController();
     try {
       const outcomes = await raceWithTimeout(
@@ -112,7 +108,6 @@ async function settleGatewayRunShutdown(
       controller.abort();
     }
   }
-  // Start child retirement, then signal every captured owner before joining any of them.
   const subagents = measureGatewayCloseStep("restart.close.subagent-settlement", async () =>
     params.terminateRunningSubagentsForShutdown?.(),
   );
@@ -126,7 +121,6 @@ async function settleGatewayRunShutdown(
       recordGatewayShutdownWarning(params.warnings, "session-abort");
       return "continue";
     },
-    // A restart notice is not a final reply. Cancellation still runs normal finalizers.
     cancelInput: (_input, cancel) => cancel(),
     cancelOperation: (operation, cancel) =>
       operation.lifecycleGeneration !== undefined &&
@@ -152,7 +146,6 @@ async function settleGatewayRunShutdown(
     shutdownLog.warn(`Subagent settlement failed: ${String(error)}`);
     failure ??= { error };
   }
-  // Raw model/tool ownership is resource cleanup, not permission to wait forever.
   const terminalPersistence = sources.flatMap(([, source]) =>
     source.adapter.projectSessionTerminalPersistence
       ? [source.adapter.projectSessionTerminalPersistence]

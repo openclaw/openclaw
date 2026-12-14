@@ -1,6 +1,3 @@
-/**
- * Gateway node registry tests.
- */
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -649,8 +646,6 @@ describe("gateway/node-registry", () => {
         ]).sessionHostNodeIds.has("node-1"),
       ).toBe(true);
 
-      // Catalog host consent uses the supplied generation; capacity still describes
-      // the current connection, including a full host with zero available slots.
       const snapshot = collectNodeCatalogRuntimeState(registry, [
         { nodeId: "node-1", connId: "conn-1", pairingGeneration: "stale-generation" },
       ]);
@@ -1370,7 +1365,6 @@ describe("gateway/node-registry", () => {
     const result = observeSettlement(invoke);
     try {
       expect(request.timeoutMs).toBe(101);
-      // Deliver the timer callback while the elapsed clock is still before expiry.
       clock.now = 1_100.75;
       await vi.advanceTimersByTimeAsync(101);
       expect(result()).toBeUndefined();
@@ -1609,7 +1603,6 @@ describe("gateway/node-registry", () => {
       });
       void invoke.then(onTerminal);
 
-      // Empty ordered chunks are valid node-host liveness heartbeats.
       expect(progress(registry, invokeId, firstSeq, "")).toBe(true);
       expect(chunks).toEqual(deliveredChunks);
 
@@ -1658,7 +1651,6 @@ describe("gateway/node-registry", () => {
       onProgress: () => {},
     });
 
-    // Approval can outlive the idle window; inactivity starts with execution progress.
     await vi.advanceTimersByTimeAsync(200);
     expect(progress(registry, invokeId, 0, "still running")).toBe(true);
     await vi.advanceTimersByTimeAsync(40);

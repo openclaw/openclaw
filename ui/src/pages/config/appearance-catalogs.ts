@@ -38,7 +38,6 @@ function createCatalogRead<Value>(method: string, notify: () => void) {
     retire() {
       request.cancel();
       key = null;
-      // A retired transport must not hold the last accepted presentation open.
       publish(accepted);
     },
     synchronize(
@@ -60,7 +59,6 @@ function createCatalogRead<Value>(method: string, notify: () => void) {
   };
 }
 
-/** Owns Appearance catalog admission and receipts; Solid only derives their display values. */
 export function createAppearanceCatalogs(notify: () => void) {
   const plugins = createCatalogRead<PluginsListResult>("plugins.list", notify);
   const labels = createCatalogRead<SessionsCatalogListResult>("sessions.catalog.list", notify);

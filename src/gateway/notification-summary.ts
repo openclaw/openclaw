@@ -1,5 +1,3 @@
-// Brief utility-model summaries for `detailed` notifications. Delivery asks once per
-// intent; a timeout, refusal or failure sends the notification without a summary.
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -9,7 +7,6 @@ import {
   type NotificationSummarySource,
 } from "./notification-intent.js";
 
-/** Notifications wait at most this long for a summary. */
 const NOTIFICATION_SUMMARY_TIMEOUT_MS = 4_000;
 const REQUEST_MAX_LENGTH = 1_000;
 
@@ -36,7 +33,6 @@ export type GenerateNotificationSummary = (params: {
   timeoutMs: number;
 }) => Promise<string | undefined>;
 
-/** Runs the session's utility model under the session owner's model policy, like activity recaps. */
 const generateNotificationSummary: GenerateNotificationSummary = async ({
   source,
   cfg,
@@ -65,7 +61,6 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     sessionKey: source.sessionKey,
     agentId: source.agentId,
   });
-  // A disabled utility model means no summary; nothing falls back to the main model.
   const modelRef = resolveUtilityModelRefForAgent({ cfg, agentId });
   if (!modelRef) {
     return undefined;
@@ -102,8 +97,6 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
         ? (await readRecentUserAssistantTextForSession({ ...scope, role: "user", limit: 1 }))[0]
             ?.text
         : undefined;
-    // The configured utility chain, as Activity recaps use it, under the owner's model policy
-    // for whichever model runs. The summarizer's overall bound covers the whole chain.
     const result = await runUtilityCompletion({
       ...prepared,
       operatorAuthority: admission.operatorAuthority,
@@ -129,7 +122,6 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
   }
 };
 
-/** One bounded, sanitized summary attempt; resolves undefined on timeout or any failure. */
 export function createNotificationSummarizer(params: {
   getRuntimeConfig: () => OpenClawConfig;
   timeoutMs?: number;

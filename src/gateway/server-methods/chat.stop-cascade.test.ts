@@ -1,6 +1,5 @@
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
-/** Typed Stop exercises the real chat.send pipeline and collector cancellation owners. */
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import path from "node:path";
@@ -238,7 +237,6 @@ it.each(["replacement", "branch"] as const)(
       expect(rpcSourceTesting.get("successor")).toBe(successor);
       expect(rpcSourceTesting.get("successor-queued")).toBe(successorQueue);
       const successorDescendant = await expectDefined(successorChild, "successor descendant");
-      // The child started before the Stop; the successor's child started after it.
       expect((await getSubagentRunByChildSessionKey(child.sessionKey))?.execution.status).toBe(
         "terminal",
       );
@@ -344,7 +342,6 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
   const entered = createDeferred();
   const resume = createDeferred();
   const prepareSession = subagentControlSession.prepareSubagentKillSession;
-  // Stop no longer waits for display rows; retain the real cancellation read across replacement.
   const readiness = vi
     .spyOn(subagentControlSession, "prepareSubagentKillSession")
     .mockImplementationOnce(async (...args) => {

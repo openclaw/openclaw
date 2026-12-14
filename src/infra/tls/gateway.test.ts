@@ -101,7 +101,6 @@ async function writeGeneratedTlsPair(_command: string, args: string[]): Promise<
   ]);
 }
 
-// Native exclusive copy keeps the fallback's separate identity and private source mode.
 async function copyTlsPublication(params: PublishParams) {
   await fs.copyFile(params.sourcePath, params.targetPath, constants.COPYFILE_EXCL);
   return {
@@ -136,7 +135,6 @@ it("generates a self-signed RSA-3072 certificate signed with SHA-384", async (co
     "../resolve-system-bin.js",
   );
   const openssl = resolveSystemBin("openssl");
-  // Generation itself requires an OS-managed OpenSSL installation.
   if (!openssl) {
     context.skip();
     return;
@@ -266,7 +264,6 @@ it("publishes synced private files through pinned paths and reports degradations
   const config = await createConfig();
   const directory = path.dirname(config.certPath);
   const foreign = await createTempDir();
-  // Keep the link inside a tracked directory so cleanup owns it on every platform.
   const requested = path.join(foreign, "requested");
   if (posix) {
     await fs.symlink(directory, requested);

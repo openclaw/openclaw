@@ -1,4 +1,3 @@
-/** Offline synthetic routes for the real Gateway delivery-preview workload. */
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
