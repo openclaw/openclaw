@@ -693,6 +693,7 @@ it("keeps a one-shot eligible when its notice write hits a lock after runner adm
     model.mockReset().mockImplementation(async (params) => {
       writesAtRunnerEntry = write.mock.calls.length;
       await params.onExecutionStarted?.();
+      await params.beforePrompt?.();
       throw new Error("The refused handoff reached execution");
     });
     try {
