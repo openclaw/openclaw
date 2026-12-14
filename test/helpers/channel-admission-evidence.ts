@@ -25,7 +25,7 @@ export function createTestChannelIngressOwner(params: {
     record: {},
     epoch: {},
     isLive: () => true,
-    resolveGatewayContext: () => gateway,
+    resolveGatewayContext: params.gateway?.resolveGatewayContext ?? (() => gateway),
   };
 }
 
