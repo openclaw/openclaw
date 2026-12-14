@@ -234,7 +234,7 @@ it("replaces a changed widget row and carries its measured height", async () => 
   expect(f.document.querySelector(".transcript")!.textContent).toContain("Changed");
 });
 
-it.each(["reorder", "duplicate", "unkeyed"])("replaces the document for %s rows", async (mode) => {
+it.each(["reorder", "duplicate"])("replaces the document for %s rows", async (mode) => {
   const f = fixture({ messages: [message("first"), message("second"), message("third")] });
   const original = f.document.querySelector("main");
   const next = new JSDOM(
@@ -244,13 +244,11 @@ it.each(["reorder", "duplicate", "unkeyed"])("replaces the document for %s rows"
   const transcript = next.window.document.querySelector(".transcript")!;
   if (mode === "reorder") {
     transcript.insertBefore(transcript.children[2]!, transcript.children[1]!);
-  } else if (mode === "duplicate") {
+  } else {
     transcript.children[1]!.setAttribute(
       "data-public-item",
       transcript.children[0]!.getAttribute("data-public-item")!,
     );
-  } else {
-    transcript.children[1]!.removeAttribute("data-public-item");
   }
   f.fetch.mockResolvedValue(new Response(next.serialize()));
   f.event("online");

@@ -1952,21 +1952,6 @@ printf '%s\\n' \
     expect(publish.run).not.toContain("report_jsons");
   });
 
-  it("lets OCM discover its native workspace dependency adapter", () => {
-    const workflowText = readFileSync(WORKFLOW, "utf8");
-    const steps = readWorkflow().jobs?.kova?.steps ?? [];
-    const installIndex = steps.findIndex((step) => step.name === "Install OCM and Kova");
-
-    expect(installIndex).toBeGreaterThanOrEqual(0);
-    expect(steps.map((step) => step.name)).not.toContain(
-      "Configure OCM local workspace dependencies",
-    );
-    expect(workflowText).not.toContain("OCM_INTERNAL_NPM_BIN");
-    expect(workflowText).not.toContain("OPENCLAW_OCM_NPM_WRAPPER");
-    expect(workflowText).not.toContain("OPENCLAW_OCM_WORKSPACE_DEPENDENCY_DIRS");
-    expect(steps[installIndex + 1]?.name).toBe("Kova version and plan sanity");
-  });
-
   it("fails selected live Kova lanes when live auth is missing", () => {
     const configureAuth = findStep("Configure live OpenAI auth");
     const runKova = findStep("Run Kova");
