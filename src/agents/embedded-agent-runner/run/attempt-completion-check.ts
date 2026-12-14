@@ -2,10 +2,22 @@ import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
+import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 
 type CompletionAction =
   | { failure: string }
   | { message: { customType: string; display: false; content: string } };
+
+export function resolveUncheckedFileChanges(
+  attempt: Parameters<typeof resolveModelCallUrgency>[0] & {
+    oneShotCliRun?: boolean;
+    completionCheck?: EmbeddedRunCompletionCheck;
+  },
+) {
+  return attempt.oneShotCliRun || resolveModelCallUrgency(attempt) !== "foreground"
+    ? attempt.completionCheck?.uncheckedFileChanges
+    : undefined;
+}
 
 export function prepareAttemptCompletionCheck(
   attempt: PrepareEmbeddedAttemptStreamInput["attempt"],
@@ -31,10 +43,7 @@ export function prepareAttemptCompletionCheck(
   }
   const scribe = scribeCheck ? state.conversationScribe : undefined;
   const memory = scribeCheck ? state.memoryScribe : undefined;
-  const fileChanges =
-    attempt.oneShotCliRun || resolveModelCallUrgency(attempt) !== "foreground"
-      ? state.uncheckedFileChanges
-      : undefined;
+  const fileChanges = resolveUncheckedFileChanges(attempt);
   if (!scribe && !memory?.sources && !fileChanges) {
     return undefined;
   }
