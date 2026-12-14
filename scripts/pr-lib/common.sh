@@ -374,7 +374,7 @@ resolve_contributor_coauthor_email() {
 common_repo_root() {
   if command -v repo_root >/dev/null 2>&1; then
     repo_root
-    return
+    return "$?"
   fi
 
   local base_dir

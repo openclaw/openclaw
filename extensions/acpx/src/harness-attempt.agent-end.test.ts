@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { AcpRuntimeEvent } from "acpx/runtime";
+import type { AcpRuntimeEvent, AcpRuntimeTurnResult } from "acpx/runtime";
 import type { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
 import { estimateTokens, IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import type {
@@ -38,6 +38,10 @@ vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => {
     createLazyAcpElicitationHandler: streamMock.createElicitationHandler,
   };
 });
+
+const actualStream = await vi.importActual<typeof import("openclaw/plugin-sdk/acp-runtime")>(
+  "openclaw/plugin-sdk/acp-runtime",
+);
 
 const sessionMock = vi.hoisted(() => ({
   openModelContext: vi.fn(),
@@ -1044,6 +1048,57 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     expect(String(event.error)).toContain("acp runtime exploded");
   });
 
+  it("does not commit partial assistant output when the model request fails", async () => {
+    const agentEnd = installAgentEndHook();
+    streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
+    const error = {
+      message: "HTTP 404: model not found",
+      code: "RUNTIME",
+      detailCode: "PROVIDER_ERROR",
+    };
+    const terminal = Promise.withResolvers<AcpRuntimeTurnResult>();
+    const runtime = makeRuntime();
+    runtime.startTurn = ({ requestId }) => ({
+      requestId,
+      promptStarted: Promise.resolve(),
+      events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+        try {
+          yield { type: "text_delta", stream: "output", text: "Partial " };
+          yield { type: "text_delta", stream: "output", text: "answer" };
+        } finally {
+          terminal.resolve({ status: "failed", error });
+        }
+      })(),
+      result: terminal.promise,
+      cancel: async () => {},
+      closeStream: async () => {},
+    });
+
+    const onPartialReply = vi.fn();
+    const result = await runAttempt(makeInput({ onPartialReply }), runtime);
+
+    expect(onPartialReply).toHaveBeenLastCalledWith({ text: "Partial answer" });
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    const userOnly = [expect.objectContaining({ role: "user", content: "hello" })];
+    expect(result.messagesSnapshot).toEqual(userOnly);
+    expect(result.lastAssistant).toBeUndefined();
+    expect(result.currentAttemptAssistant).toBeUndefined();
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      source: "prompt",
+      error: { code: "ACP_TURN_FAILED", detailCode: error.detailCode, message: error.message },
+    });
+    expect(agentEnd).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        runId: "run-1",
+        success: false,
+        error: expect.stringContaining(error.message),
+        messages: userOnly,
+      }),
+      expect.anything(),
+    );
+  });
+
   it("fires agent_end exactly once on cancellation", async () => {
     const agentEnd = installAgentEndHook();
     streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "cancelled" });
@@ -1225,7 +1280,71 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     status: "completed",
     text: "Read complete",
   };
+  const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
+  const usage: AcpRuntimeEvent = {
+    type: "status",
+    text: "usage updated",
+    tag: "usage_update",
+    used: 10_000,
+    size: 1_048_576,
+  };
   it.each([
+    {
+      name: "one visible message split into chunks",
+      events: [chunk("Fir"), chunk("st.")],
+      text: "First.",
+      visible: "First.",
+    },
+    ...[
+      ["HEART", "BEAT_OK"],
+      ["`NO_", "REPLY`"],
+      ["**NO_", "REPLY**"],
+    ].map((parts) => ({
+      name: `literal ${parts.join("")}`,
+      events: parts.map((part) => chunk(part)),
+      text: parts.join(""),
+      visible: parts.join(""),
+    })),
+    {
+      name: "padded mixed-case silent token split across chunks",
+      events: [chunk(" \tno_"), chunk("RePlY"), chunk("\n")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "whitespace-only segments flanking visible text",
+      events: [chunk("\n"), tool, chunk("  Hello "), thought, chunk("\t")],
+      text: "  Hello ",
+      visible: "  Hello ",
+    },
+    {
+      name: "distinct visible message IDs without tools",
+      events: [chunk("First.", "m1"), chunk("Second.", "m2")],
+      text: "First.\n\nSecond.",
+      visible: "First.\n\nSecond.",
+    },
+    {
+      name: "anonymous and identified chunks in one message until the ID changes",
+      events: [chunk("F"), chunk("ir", "m1"), chunk("st."), chunk("Second.", "m2")],
+      text: "First.\n\nSecond.",
+      visible: "First.\n\nSecond.",
+    },
+    ...[tool, thought].map((event) => ({
+      name: `no assistant output after ${event.type}`,
+      events: [event],
+      text: "",
+      visible: "",
+    })),
+    ...[false, true].map((identified) => ({
+      name: `silent messages around thought (identified: ${identified})`,
+      events: [
+        chunk("NO_REPLY", identified ? "one" : undefined),
+        thought,
+        chunk("NO_REPLY", identified ? "two" : undefined),
+      ],
+      text: "NO_REPLY",
+      visible: "",
+    })),
     {
       name: "repeated silent segments",
       events: [chunk("NO_REPLY"), tool, chunk("NO_REPLY")],
@@ -1241,8 +1360,8 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     {
       name: "visible segments",
       events: [chunk("First."), tool, chunk("Second.")],
-      text: "First.Second.",
-      visible: "First.Second.",
+      text: "First.\n\nSecond.",
+      visible: "First.\n\nSecond.",
     },
     {
       name: "literal repeated token",
@@ -1253,26 +1372,26 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     {
       name: "punctuated token",
       events: [chunk("NO_REPLY."), tool, chunk("Visible.")],
-      text: "NO_REPLY.Visible.",
-      visible: "NO_REPLY.Visible.",
+      text: "NO_REPLY.\n\nVisible.",
+      visible: "NO_REPLY.\n\nVisible.",
     },
     {
       name: "mixed text after a token",
       events: [chunk("NO_REPLY"), tool, chunk("Visible.")],
-      text: "NO_REPLYVisible.",
-      visible: "NO_REPLYVisible.",
+      text: "Visible.",
+      visible: "Visible.",
     },
     {
       name: "mixed text before a token",
       events: [chunk("Visible."), tool, chunk("NO_REPLY")],
-      text: "Visible.NO_REPLY",
-      visible: "Visible.NO_REPLY",
+      text: "Visible.",
+      visible: "Visible.",
     },
     {
       name: "punctuation after an anonymous interleaved tool update",
       events: [chunk("NO_REPLY"), tool, chunk(".")],
-      text: "NO_REPLY.",
-      visible: "NO_REPLY.",
+      text: ".",
+      visible: ".",
     },
     {
       name: "identified message across a tool update",
@@ -1289,32 +1408,103 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     {
       name: "partial token across anonymous tool updates",
       events: [chunk("NO_"), tool, chunk("REPLY is literal.")],
-      text: "NO_REPLY is literal.",
-      visible: "NO_REPLY is literal.",
+      text: "NO_\n\nREPLY is literal.",
+      visible: "NO_\n\nREPLY is literal.",
+    },
+    {
+      name: "silent Antigravity wake-up replies after a response",
+      agent: "antigravity",
+      events: [
+        chunk("Started."),
+        usage,
+        chunk("\n\nNO_REPLY"),
+        usage,
+        chunk("\n\nNO_"),
+        chunk("REPLY"),
+        usage,
+      ],
+      text: "Started.",
+      visible: "Started.",
+    },
+    {
+      name: "a wake-up reply that leads with the silent token",
+      agent: "antigravity",
+      events: [
+        chunk("Opened "),
+        chunk("the PR."),
+        usage,
+        chunk("\n\nNO_REPLY"),
+        usage,
+        chunk("\n\nNO_"),
+        chunk("REPLY"),
+        chunk("\n⚠ NOT_FOUND (code 404)\n"),
+        usage,
+      ],
+      text: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+      visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+    },
+    {
+      name: "a visible Antigravity wake-up reply",
+      agent: "antigravity",
+      events: [chunk("Started."), usage, chunk("\n\nAll "), chunk("done."), usage],
+      text: "Started.\n\nAll done.",
+      visible: "Started.\n\nAll done.",
+    },
+    {
+      name: "a usage update inside another agent's anonymous message",
+      events: [chunk("Fir"), usage, chunk("st.")],
+      text: "First.",
+      visible: "First.",
+    },
+    {
+      name: "literal paragraphs in one Antigravity response",
+      agent: "antigravity",
+      events: [chunk("Example:\n\nNO_REPLY\n\nEnd."), usage],
+      text: "Example:\n\nNO_REPLY\n\nEnd.",
+      visible: "Example:\n\nNO_REPLY\n\nEnd.",
     },
   ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
     streamMock.consume.mockImplementation(
       async (params: {
         onPromptStarted?: () => void;
+        onEvent?: (event: AcpRuntimeEvent) => void;
         onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
       }) => {
         params.onPromptStarted?.();
         for (const event of scenario.events) {
-          await params.onOutputEvent?.(event);
+          if (event.type === "status") {
+            params.onEvent?.(event);
+          } else {
+            await params.onOutputEvent?.(event);
+          }
         }
         return { sawOutput: true, terminalStatus: "completed" };
       },
     );
     const onAgentEvent = vi.fn();
     const onPartialReply = vi.fn();
-    const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
-    expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual([scenario.text]);
-    expect(result.lastAssistant?.content).toEqual([{ type: "text", text: scenario.text }]);
-    expect(onAgentEvent.mock.calls.map(([event]) => event.data.delta).join("")).toBe(
-      scenario.visible,
+    const result = await runAttempt(
+      makeInput({ onAgentEvent, onPartialReply }),
+      makeRuntime(),
+      ["fixture"],
+      "agent" in scenario ? scenario.agent : "fixture",
     );
-    expect(onPartialReply.mock.calls.at(-1)?.[0].text ?? "").toBe(scenario.visible);
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(scenario.text ? [scenario.text] : []);
+    expect(result.lastAssistant?.content).toEqual([
+      ...(scenario.events.includes(thought) ? [{ type: "thinking", thinking: thought.text }] : []),
+      ...(scenario.text ? [{ type: "text", text: scenario.text }] : []),
+    ]);
+    const assistantEvents = onAgentEvent.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.stream === "assistant");
+    expect(assistantEvents.map((event) => event.data.delta).join("")).toBe(scenario.visible);
+    if (scenario.visible) {
+      expect(onPartialReply.mock.calls.at(-1)?.[0].text).toBe(scenario.visible);
+    } else {
+      expect(assistantEvents).toEqual([]);
+      expect(onPartialReply).not.toHaveBeenCalled();
+    }
   });
   it("does not flush a buffered prefix after Stop", async () => {
     const controller = new AbortController();

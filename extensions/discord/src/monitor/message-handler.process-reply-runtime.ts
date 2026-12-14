@@ -148,6 +148,7 @@ export function createDiscordMessageReplyRuntime(params: {
     createChannelHistoryWindow({ historyMap: guildHistories }).clear({
       historyKey: messageChannelId,
       limit: historyLimit,
+      capturedEntries: processContext.capturedHistory,
     });
   };
   const beginDeliveryCorrelation = () =>

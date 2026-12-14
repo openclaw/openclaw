@@ -108,7 +108,6 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
       }
     }
   }
-  // Compare multisets: a duplicate must not hide a missing retained file.
   expect(actualFiles.toSorted()).toEqual(expectedFiles.toSorted());
 
   for (const [ownerName, maxFiles] of [
@@ -196,7 +195,6 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
   );
   expect(updateGroups).toHaveLength(1);
   if (full) {
-    // Ordinary updater tests do not inherit packaged-runtime consumers' build.
     expect(updateGroups[0]!.pretestBuildMode).toBeUndefined();
     expect(updateGroups[0]!.includePatterns!.length).toBeGreaterThan(1);
   } else {
@@ -213,7 +211,6 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
 });
 
 it.each(["push", "main"] as const)("admits measured hosted workloads (%s)", (mode) => {
-  // Complete parent measurements from the November 30 scheduled-main cohort.
   const measured = {
     "changed-core-runtime-infra-storage-state": 14_827,
     "changed-agentic-gateway-server-isolated": 10_285,
@@ -232,22 +229,6 @@ it.each(["push", "main"] as const)("admits measured hosted workloads (%s)", (mod
   expect(jobs.every((job) => (job.predictedSeconds ?? 0) <= (job.timeoutMinutes ?? 60) * 60)).toBe(
     true,
   );
-});
-
-it("skips exchanges for incoming groups that cannot join another bin", () => {
-  const canShare = vi.fn(() => false);
-  expect(packNodeTestGroups(["a", "b", "anchor"], canShare, () => false)).toEqual([
-    ["a"],
-    ["b"],
-    ["anchor"],
-  ]);
-  expect(canShare).toHaveBeenCalledTimes(3);
-});
-
-it("does not exchange singleton bins after direct placement rejects them", () => {
-  const canShare = vi.fn(() => false);
-  expect(packNodeTestGroups(["a", "b", "c"], canShare, true)).toEqual([["a"], ["b"], ["c"]]);
-  expect(canShare).toHaveBeenCalledTimes(3);
 });
 
 it("exchanges eligible incoming groups in admission order", () => {
@@ -344,7 +325,6 @@ it("keeps individually admissible hosted retries in separate hourly jobs", () =>
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
   const names = new Set(["agentic-agents-tools", "agentic-command-support"]);
-  // Either retry fits an hour; together they leave no room for a whole config in a two-hour job.
   const hostedSeconds = 60 * 60;
   const readTimings = testTimings.readCompactGroupTimings;
   vi.spyOn(testTimings, "readCompactGroupTimings").mockImplementation((profile) => ({

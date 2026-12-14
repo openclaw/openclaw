@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { validateBundledPackageDependencyAlignment } from "../../scripts/package-source-dependencies.mjs";
@@ -118,11 +118,6 @@ function runLiveArtifactTupleValidation(packageEnv: Record<string, string>) {
   const step = workflowStep(workflow, "validate_selected_ref", "Validate selected ref");
   const f = workflowFixture("openclaw-live-artifact-tuple-");
   const selectedSha = "a".repeat(40);
-  mkdirSync(f.file(".release-harness", "scripts"), { recursive: true });
-  copyFileSync(
-    path.resolve("scripts/resolve-fs-safe-native-contract.mjs"),
-    f.file(".release-harness", "scripts/resolve-fs-safe-native-contract.mjs"),
-  );
   f.executable(
     "git",
     `if [[ "$1" == "rev-parse" && "$2" == "--verify" ]]; then
@@ -166,7 +161,6 @@ function createReleaseInputCapture() {
   ]);
   const { sha: toolingSha } = commitFixture(tooling);
   return (params: { candidateArtifactJson?: string; releasePackageSpec?: string }) => {
-    // Each real invocation owns fresh outputs while reusing only immutable tooling.
     writeFileSync(f.file("output"), "");
     const result = f.run(
       step,
@@ -422,7 +416,6 @@ it("guards npm source producers with trusted tooling before Node setup", () => {
   expect(preflight.run).toContain('if [[ "$RELEASE_REF" =~ ^[0-9a-fA-F]{40}$ ]]');
   before(checkout, preflight);
   before(preflight, setup, build);
-  // The pack skips prepack's build:package, so this build must run the package profile's checks.
   expect(build.run).toBe("pnpm build:package");
   expect(build.env).toMatchObject({ OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1" });
 });

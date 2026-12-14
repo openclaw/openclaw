@@ -664,6 +664,7 @@ async function processDiscordMessageWithHistory(
             isGroup: isGuildMessage,
             historyKey: messageChannelId,
             historyMap: ctx.guildHistories,
+            capturedEntries: processContext.capturedHistory,
             limit: ctx.historyLimit,
           },
       replyOptions: {
