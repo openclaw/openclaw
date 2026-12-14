@@ -245,6 +245,8 @@ const enSettings = {
       scriptEnable: "Turn on script",
       scriptEnabled: "On",
       scriptConflict: "A file or folder already has this name. Keep it, or move it and try again.",
+      scriptFolderBlocked:
+        "This script needs a folder at “{path}”, but a file is there. Keep the file, or move it and try again.",
       scriptListFailed: "Couldn’t load optional scripts.",
       scriptUnavailable: "This script can’t be displayed, so it stays off.",
       scriptFailed: "Couldn’t open this script. Refresh and try again.",

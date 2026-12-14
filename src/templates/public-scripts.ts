@@ -6,6 +6,7 @@ import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { TEMPLATE_SCRIPTS } from "./manifest-contract.js";
+import { occupiedTemplatePath } from "./path-containment.js";
 import { TemplateProjectError } from "./project.js";
 import { conflictsWithTemplatePath, portableTemplatePathKey } from "./schema-portability.js";
 import { MAX_MANAGED_FILE_BYTES, MAX_TEMPLATE_DIRECTORY_DEPTH } from "./source-limits.js";
@@ -54,19 +55,6 @@ export async function separatePublicTemplateScripts(
   }
   const removed = new Set<string>();
   const publishedPaths = new Map<string, string>();
-  const occupiedPath = async (destination: string) => {
-    let prefix = "";
-    for (const part of destination.split("/")) {
-      prefix = prefix ? prefix + "/" + part : part;
-      if (!(await root.exists(prefix))) {
-        return false;
-      }
-      if (prefix === destination || !(await root.stat(prefix)).isDirectory) {
-        return true;
-      }
-    }
-    return false;
-  };
   const withheldWorkspacePaths: string[] = [];
   const withheldSkillSources: string[] = [];
   const readScripts = async () =>
@@ -172,7 +160,7 @@ export async function separatePublicTemplateScripts(
       if (
         owned(destination) ||
         parts.length > MAX_TEMPLATE_DIRECTORY_DEPTH ||
-        (await occupiedPath(destination))
+        (await occupiedTemplatePath(root, destination))
       ) {
         ambiguous.add(portableTemplatePathKey(target));
         return true;

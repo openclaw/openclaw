@@ -151,18 +151,19 @@ function OptionalScripts(props: { agentId: string }) {
   );
 }
 
-type ScriptProblem = { conflict: true } | { unavailable: true };
+type ScriptConflict = { conflict: true; blockingPath?: string };
+type ScriptProblem = ScriptConflict | { unavailable: true };
 type ScriptReview = { content: string; enabled: boolean; reviewToken?: string };
 function TemplateScript(props: { agentId: string; path: string }) {
   const app = useApplication();
   const [review, setReview] = createSignal<ScriptReview>();
-  const [errorKey, setErrorKey] = createSignal<string>();
+  const [problem, setProblem] = createSignal<string | ScriptConflict>();
   const [busy, setBusy] = createSignal(false);
   const request = async (reviewToken?: string) => {
     const client = app.gateway.snapshot.client;
     const target = { agentId: props.agentId, path: props.path };
     setBusy(true);
-    setErrorKey(undefined);
+    setProblem(undefined);
     try {
       if (!client) {
         throw new Error();
@@ -178,9 +179,7 @@ function TemplateScript(props: { agentId: string; path: string }) {
       }
       if ("conflict" in result || "unavailable" in result) {
         setReview(undefined);
-        setErrorKey(
-          "conflict" in result ? "agents.files.scriptConflict" : "agents.files.scriptUnavailable",
-        );
+        setProblem("conflict" in result ? result : "agents.files.scriptUnavailable");
       } else if ("content" in result) {
         setReview(result);
       } else {
@@ -188,7 +187,7 @@ function TemplateScript(props: { agentId: string; path: string }) {
       }
     } catch {
       setReview(undefined);
-      setErrorKey(reviewToken ? "agents.files.scriptEnableFailed" : "agents.files.scriptFailed");
+      setProblem(reviewToken ? "agents.files.scriptEnableFailed" : "agents.files.scriptFailed");
     } finally {
       setBusy(false);
     }
@@ -197,7 +196,7 @@ function TemplateScript(props: { agentId: string; path: string }) {
     <div class="agents-panel-body">
       <div class="row" style={{ "flex-wrap": "wrap", "justify-content": "space-between" }}>
         <code style={{ "overflow-wrap": "anywhere" }}>{props.path}</code>
-        <Show when={!review() && errorKey() !== "agents.files.scriptUnavailable"}>
+        <Show when={!review() && problem() !== "agents.files.scriptUnavailable"}>
           <button
             type="button"
             class="btn btn--sm"
@@ -256,10 +255,14 @@ function TemplateScript(props: { agentId: string; path: string }) {
           </>
         )}
       </Show>
-      <Show when={errorKey()}>
-        {(key) => (
+      <Show when={problem()} keyed>
+        {(issue) => (
           <InlineAlert tone="danger" role="alert">
-            {t(key())}
+            {typeof issue === "string"
+              ? t(issue)
+              : issue.blockingPath
+                ? t("agents.files.scriptFolderBlocked", { path: issue.blockingPath })
+                : t("agents.files.scriptConflict")}
           </InlineAlert>
         )}
       </Show>

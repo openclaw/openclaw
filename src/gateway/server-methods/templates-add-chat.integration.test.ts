@@ -266,6 +266,14 @@ it.each(["chat", "reviewed"])("keeps optional scripts off during %s Add", async 
     expect.soft((await request(preview.reviewToken))[1]).toMatchObject({ conflict: true });
     expect((await fs.readFile(target)).equals(oversized)).toBe(true);
     await fs.unlink(target);
+    const parent = path.dirname(target);
+    await fs.rmdir(parent);
+    await fs.writeFile(parent, "keep me");
+    const blocked = { conflict: true, blockingPath: "skills/itinerary/scripts" };
+    expect.soft((await request())[1]).toMatchObject(blocked);
+    expect.soft((await request(preview.reviewToken))[1]).toMatchObject(blocked);
+    expect(await fs.readFile(parent, "utf8")).toBe("keep me");
+    await fs.unlink(parent);
     expect((await request(preview.reviewToken))[1]).toMatchObject({ enabled: true });
     expect(await fs.readFile(target)).toEqual(bytes);
     expect((await request())[1]).toMatchObject({ enabled: true });

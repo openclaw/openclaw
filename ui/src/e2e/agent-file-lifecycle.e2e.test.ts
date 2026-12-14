@@ -179,6 +179,12 @@ suite.define(() => {
         await review.click();
         await page.getByText(/A file or folder already has this name/).waitFor();
         await gateway.setMethodResponse("templates.scripts.review", {
+          conflict: true,
+          blockingPath: "scripts",
+        });
+        await review.click();
+        await page.getByText(/needs a folder at “scripts”/).waitFor();
+        await gateway.setMethodResponse("templates.scripts.review", {
           content: "print(1)",
           enabled: false,
           reviewToken: "sha256:" + "a".repeat(64),

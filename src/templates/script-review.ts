@@ -10,6 +10,7 @@ import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admis
 import { readTemplateMainSession } from "./add-checkpoint.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
 import { TEMPLATE_SCRIPTS, templateSourceDirectory } from "./manifest-contract.js";
+import { occupiedTemplatePath } from "./path-containment.js";
 import type { TemplateScriptReceipt } from "./script-review.kernel.js";
 import { MAX_MANAGED_FILE_BYTES } from "./source-limits.js";
 
@@ -103,7 +104,11 @@ export async function reviewTemplateScript(
   const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
   const target = await root(workspace, options);
   const reviewToken = digestTemplateValue([agentId, workspace, receipt.integrity, file]);
-  if (await target.exists(path)) {
+  const occupied = await occupiedTemplatePath(target, path);
+  if (occupied) {
+    if (occupied !== path) {
+      return { conflict: true, blockingPath: occupied };
+    }
     const stat = await target.stat(path);
     if (!stat.isFile || stat.size !== buffer.byteLength) {
       return { conflict: true };
