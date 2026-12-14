@@ -4,7 +4,6 @@ import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider
 import { UPSTAGE_DEFAULT_MODEL_REF } from "./models.js";
 import { applyUpstageConnectionConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { buildUpstageProvider } from "./provider-catalog.js";
 
 const PROVIDER_ID = "upstage";
 
@@ -23,7 +22,6 @@ export default defineSingleProviderPluginEntry({
       noteMessage: "Manage API keys at https://console.upstage.ai/api-keys",
     },
     catalog: {
-      buildProvider: buildUpstageProvider,
       allowExplicitBaseUrl: true,
     },
     ...buildProviderReplayFamilyHooks({
