@@ -110,6 +110,7 @@ function setup(
 }
 
 function setupManagedTabEviction(seedActivity?: () => void) {
+  const pages = makeManagedTabsWithNew({ newFirst: true });
   vi.spyOn(sessionTabStore, "readBrowserDashboardTabs").mockResolvedValue([
     retainedDashboardRecord("OLD1"),
   ]);
@@ -119,7 +120,7 @@ function setupManagedTabEviction(seedActivity?: () => void) {
   seedActivity?.();
   const harness = setup(async (url) => {
     if (url.includes("/json/list")) {
-      return Response.json(makeManagedTabsWithNew({ newFirst: true }));
+      return Response.json(pages);
     }
     if (url.includes("/json/version")) {
       return Response.json({
@@ -135,7 +136,7 @@ function setupManagedTabEviction(seedActivity?: () => void) {
     throw new Error("unexpected fetch: " + url);
   });
   harness.runtime.running = mockLaunchedChrome(vi.fn(), 1234);
-  return { ...harness, closed, cleanup };
+  return { ...harness, closed, cleanup, pages };
 }
 
 function listOnly(tabs: () => ReturnType<typeof page>[]) {
@@ -322,6 +323,20 @@ describe("browser tab selection and ownership", () => {
     expect(runtime.lastTargetId).toBe("NEW");
     await cleanup.promise;
     expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD8"]);
+  });
+
+  it("keeps a pinned tab until managed eviction actually closes it", async () => {
+    vi.useFakeTimers();
+    const { openclaw, runtime, cleanup, pages } = setupManagedTabEviction();
+    const sessionKey = "agent:main:pinned";
+    await openclaw.ensureTabAvailable("OLD8", { sessionKey });
+    await openclaw.openTab("http://127.0.0.1:3009");
+    await cleanup.promise;
+    await vi.advanceTimersByTimeAsync(CLOSE_TAB_VERIFY_POLL_MS);
+    expect(runtime.lastTargetIdBySession?.get(sessionKey)).toBe("OLD8");
+    pages.pop();
+    await vi.advanceTimersByTimeAsync(CLOSE_TAB_VERIFY_POLL_MS);
+    expect(runtime.lastTargetIdBySession?.has(sessionKey)).toBe(false);
   });
 
   it("orders managed eviction by recorded activity, not CDP listing position", async () => {

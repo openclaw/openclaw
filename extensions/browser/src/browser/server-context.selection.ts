@@ -140,10 +140,10 @@ export function createProfileSelectionOps({
 
       const readTabs = async (): Promise<BrowserTab[]> => {
         try {
+          const tabs = await listTabs(options);
           if (sessionKey && targetId === undefined && !currentStickyTargetId()) {
             await waitForOtherInFlightTargetCreations(runtime, sessionKey, options?.signal);
           }
-          const tabs = await listTabs(options);
           options?.signal?.throwIfAborted();
           sawSuccessfulList = true;
           if (tabs.length > 0) {
@@ -306,39 +306,6 @@ export function createProfileSelectionOps({
     return resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
   };
 
-  const assertTabClosed = async (
-    targetId: string,
-    options?: BrowserTabTargetOptions,
-  ): Promise<void> => {
-    const deadline = performance.now() + CLOSE_TAB_VERIFY_WINDOW_MS;
-    for (;;) {
-      let stillOpen: boolean;
-      try {
-        stillOpen = (await listTabs(options)).some((tab) => tab.targetId === targetId);
-      } catch (error) {
-        options?.signal?.throwIfAborted();
-        throw new BrowserError(
-          `Close was requested but tab ${targetId} may still be open: ` +
-            `the tab list could not be read (${formatErrorMessage(error)}). ` +
-            "Confirm the tab's state in the browser, or ask the user to, before closing again.",
-          500,
-          { cause: error },
-        );
-      }
-      if (!stillOpen) {
-        return;
-      }
-      if (performance.now() >= deadline) {
-        throw new BrowserError(
-          `Browser did not close tab ${targetId}: it is still open after the close request. ` +
-            "A page prompt such as a beforeunload dialog may be blocking it; resolve the prompt " +
-            "in the browser (or ask the user to), then retry close.",
-        );
-      }
-      await sleepWithAbort(CLOSE_TAB_VERIFY_POLL_MS, options?.signal);
-    }
-  };
-
   const prepareTabOperation = async (
     action: "focus" | "close",
     resolvedTargetId: string,
@@ -384,7 +351,7 @@ export function createProfileSelectionOps({
         getCdpControlPolicy(),
       );
       if (action === "close") {
-        await assertTabClosed(resolvedTargetId, options);
+        await assertTabClosed(listTabs, resolvedTargetId, options);
       }
     };
   };
@@ -417,4 +384,38 @@ export function createProfileSelectionOps({
     focusTab,
     closeTab,
   };
+}
+
+export async function assertTabClosed(
+  listTabs: SelectionDeps["listTabs"],
+  targetId: string,
+  options?: BrowserTabTargetOptions,
+): Promise<void> {
+  const deadline = performance.now() + CLOSE_TAB_VERIFY_WINDOW_MS;
+  for (;;) {
+    let stillOpen: boolean;
+    try {
+      stillOpen = (await listTabs(options)).some((tab) => tab.targetId === targetId);
+    } catch (error) {
+      options?.signal?.throwIfAborted();
+      throw new BrowserError(
+        `Close was requested but tab ${targetId} may still be open: ` +
+          `the tab list could not be read (${formatErrorMessage(error)}). ` +
+          "Confirm the tab's state in the browser, or ask the user to, before closing again.",
+        500,
+        { cause: error },
+      );
+    }
+    if (!stillOpen) {
+      return;
+    }
+    if (performance.now() >= deadline) {
+      throw new BrowserError(
+        `Browser did not close tab ${targetId}: it is still open after the close request. ` +
+          "A page prompt such as a beforeunload dialog may be blocking it; resolve the prompt " +
+          "in the browser (or ask the user to), then retry close.",
+      );
+    }
+    await sleepWithAbort(CLOSE_TAB_VERIFY_POLL_MS, options?.signal);
+  }
 }

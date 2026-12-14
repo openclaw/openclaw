@@ -40,6 +40,7 @@ import {
   OPEN_TAB_DISCOVERY_POLL_MS,
   OPEN_TAB_DISCOVERY_WINDOW_MS,
 } from "./server-context.constants.js";
+import { assertTabClosed } from "./server-context.selection.js";
 import {
   beginInFlightTargetOpen,
   claimInFlightTargetId,
@@ -314,6 +315,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             undefined,
             getCdpControlPolicy(),
           );
+          await assertTabClosed(readTabs, tab.targetId, options);
           retireStickyTargetId(runtime, tab.targetId);
         },
         { skipRetained: true },

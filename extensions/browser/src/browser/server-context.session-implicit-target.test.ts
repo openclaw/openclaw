@@ -509,6 +509,26 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     expect(followUpB.targetId).toBe("OPENED_1");
   });
 
+  it("waits for a sibling creation that starts during the final tab list", async () => {
+    const tab = { targetId: "NEW", url: "about:blank", title: "", wsUrl: "ws://localhost/NEW" };
+    let lists = 0;
+    const harness = createSelectionHarness([], {
+      listTabs: async (runtime) => {
+        if (++lists === 1) {
+          return [{ ...tab, targetId: "OLD" }];
+        }
+        const finish = beginInFlightTargetOpen(runtime, SESSION_A);
+        setImmediate(() => {
+          claimInFlightTargetId(runtime, Symbol("sibling"), tab.targetId, SESSION_A);
+          finish();
+        });
+        return [tab];
+      },
+    });
+    const chosen = await harness.ops.ensureTabAvailable(undefined, { sessionKey: SESSION_B });
+    expect(chosen.targetId).toBe("OPENED_1");
+  });
+
   it("keeps concurrent first-use selection off a sibling page published to CDP while openTab awaits ownership", async () => {
     let releaseFirstOwnershipProbe!: () => void;
     const firstOwnershipGate = new Promise<void>((resolve) => {
