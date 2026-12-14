@@ -1,4 +1,6 @@
 /* @vitest-environment jsdom */
+import { setImmediate as nextTurn } from "node:timers/promises";
+import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { formatEd25519PublicKey } from "../../../../packages/openclaw-id-protocol/src/index.ts";
@@ -61,8 +63,15 @@ it.each([
     roles: [
       { name: "admin", requiresSandbox: false, defined: true, sessions: "write", admin: true },
     ],
-    invites: [{ inviteId: "invite-dana", status: "open" as Invite["status"] }],
+    invites: [
+      {
+        inviteId: "invite-dana",
+        status: "open" as Invite["status"],
+        existingProfile: { id: "placeholder-dana", displayName: "dana@example.test" },
+      },
+    ],
   };
+  const openLink = { ...link, invites: link.invites.map((invite) => ({ ...invite })) };
   const request = vi.fn(async () => ({ link }));
   const client = { request } as unknown as GatewayBrowserClient;
   const expiresAt = Math.floor(Date.now() / 1000) + 3600;
@@ -73,7 +82,12 @@ it.each([
     expiresAt,
     profileId: "placeholder-dana",
   });
-  const dana = { profileId: "placeholder-dana", displayName: "dana@example.test", online: false };
+  const dana: UsersMentionableResult["users"][number] = {
+    profileId: "placeholder-dana",
+    displayName: "dana@example.test",
+    online: false,
+    invitePending: true,
+  };
   const resolvePerson = vi.fn<() => Promise<typeof dana | undefined>>(async () => dana);
   if (state === "initial read failed") {
     resolvePerson.mockRejectedValueOnce(new Error("read unavailable"));
@@ -120,10 +134,13 @@ it.each([
   expect(resolvePerson).toHaveBeenCalledWith("dana@example.test", "placeholder-dana");
   const current =
     state === "approved"
-      ? { ...dana, profileId: "approved-dana", displayName: "Dana" }
+      ? { profileId: "approved-dana", displayName: "Dana", online: false }
       : state === "pending" ||
           state === "event during click" ||
           state === "denied but still eligible" ||
+          state === "expired" ||
+          state === "expired while idle" ||
+          state === "missed update" ||
           state === "failed refresh" ||
           state === "initial read failed"
         ? dana
@@ -135,9 +152,16 @@ it.each([
         ? "expired"
         : state === "failed refresh" || state === "initial read failed"
           ? "open"
-          : current && state !== "denied but still eligible"
+          : current && state !== "denied but still eligible" && state !== "missed update"
             ? "pending"
             : "denied";
+  if (state === "denied but still eligible") {
+    link.invites.push({ ...link.invites[0]!, inviteId: "another-dana", status: "open" });
+  }
+  const expected =
+    state === "expired" || state === "expired while idle" || state === "missed update"
+      ? undefined
+      : current;
   resolvePerson.mockResolvedValue(current);
   if (state === "expired while idle") {
     await vi.advanceTimersByTimeAsync(expiresAt * 1000 - Date.now());
@@ -184,13 +208,14 @@ it.each([
   } else if (state === "event during click" || state === "removal during click") {
     const pending = Promise.withResolvers<typeof dana | undefined>();
     resolvePerson.mockImplementationOnce(() => pending.promise);
+    request.mockResolvedValueOnce({ link: openLink });
     button("Mention them")!.click();
     peopleListeners.forEach((listener) => listener());
     if (state === "removal during click") {
       await waitForSolid(() => expect(button("Close")?.disabled).toBe(false));
       expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
       pending.resolve(dana);
-      await pending.promise;
+      await nextTurn();
       await waitForSolid(() => expect(button("Close")?.disabled).toBe(false));
       expect(button("Mention them")).toBeUndefined();
       button("Close")!.click();
@@ -201,7 +226,7 @@ it.each([
     if (state !== "missed update") {
       peopleListeners.forEach((listener) => listener());
       await waitForSolid(() =>
-        expect(button(current ? "Mention them" : "Close")?.disabled).toBe(false),
+        expect(button(expected ? "Mention them" : "Close")?.disabled).toBe(false),
       );
       expect(document.querySelector(".ocid-access__url")).toBeNull();
       expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
@@ -230,7 +255,7 @@ it.each([
       button("Close")!.click();
     }
   }
-  await expect(done).resolves.toEqual(current);
+  await expect(done).resolves.toEqual(expected);
   expect(peopleListeners.size).toBe(0);
 });
 

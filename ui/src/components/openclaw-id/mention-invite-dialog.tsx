@@ -95,11 +95,20 @@ export function showMentionInviteDialog(params: {
         mentionRequested ||= mention;
         setBusy(true);
         try {
-          const [person, { link: current }] = await Promise.all([
+          const [resolved, { link: current }] = await Promise.all([
             params.resolvePerson(made.email, made.profileId),
             request<{ link: Link }>("openclawId.people"),
           ]);
           if (!modal.settled && read === recipientRead) {
+            const person =
+              !resolved?.invitePending ||
+              current.invites?.some(
+                (invite) =>
+                  invite.existingProfile?.id === resolved.profileId &&
+                  (invite.status === "open" || invite.status === "pending"),
+              )
+                ? resolved
+                : undefined;
             const finish = mentionRequested;
             mentionRequested = false;
             setError(null);
