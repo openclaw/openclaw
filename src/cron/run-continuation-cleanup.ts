@@ -3,7 +3,7 @@ import { assertSubagentReadContext } from "../agents/subagents/registry/subagent
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";
-import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
@@ -41,10 +41,8 @@ export async function removeCronRunContinuationSessionIfIdle(
   queueContext?: OpenClawStateWorkerContext,
   capturedStorePath?: string,
 ): Promise<void> {
-  if (
-    !parseCronRunScopeSuffix(sessionKey).runId ||
-    hasPendingGeneratedMediaTaskForSessionKey(sessionKey)
-  ) {
+  const { baseSessionKey, runId } = parseCronRunScopeSuffix(sessionKey);
+  if (!baseSessionKey || !runId || hasPendingGeneratedMediaTaskForSessionKey(sessionKey)) {
     return;
   }
   const context = queueContext ?? captureOpenClawStateWorkerContext();
@@ -56,26 +54,17 @@ export async function removeCronRunContinuationSessionIfIdle(
       agentId,
       env: context.environment,
     });
-  const readEntry = () =>
-    withSessionEntryReadOnlyInWorker(
-      {
-        agentId,
-        sessionKey,
-        storePath,
-        env: context.environment,
-        hydrateSkillPromptRefs: false,
-      },
-      assertCurrent,
-      async (read) => {
-        if (!read.ok) {
-          throw read.error;
-        }
-        return read.value;
-      },
-    );
-  const original = await readEntry();
+  const read = await readSessionEntriesFromStoreInWorker({
+    agentId,
+    sessionKeys: [sessionKey, baseSessionKey],
+    storePath,
+    env: context.environment,
+  });
+  assertCurrent();
+  const original = read.entries.find((row) => row.sessionKey === sessionKey)?.entry;
   if (
     !original ||
+    !read.entries.some((row) => row.sessionKey === baseSessionKey) ||
     (original.pinnedAt !== undefined && isPinnableSessionEntry(sessionKey, original)) ||
     !canRemoveCronRunContinuation(original.cronRunContinuation)
   ) {
