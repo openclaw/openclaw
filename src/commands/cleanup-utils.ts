@@ -490,8 +490,10 @@ async function resolveStateCleanupWorkspaces(
   requestedStateDir: string,
   preserveDefaultWorkspaces: boolean,
   dryRun: boolean,
-): Promise<{ workspaceDirs: string[]; entries: string[] }> {
-  const workspaceDirs = new Set(targets.map((target) => path.resolve(target)));
+): Promise<{ workspaceTargets: { path: string; stateDirOnly: boolean }[]; entries: string[] }> {
+  const workspaceTargets = new Map<string, boolean>(
+    targets.map((target) => [path.resolve(target), false]),
+  );
   // Default workspaces outlive config and roster cleanup. The reserved legacy
   // directory is not a workspace when it contains only attestation markers.
   if (preserveDefaultWorkspaces) {
@@ -518,11 +520,15 @@ async function resolveStateCleanupWorkspaces(
       ) {
         continue;
       }
-      workspaceDirs.add(dir);
-      workspaceDirs.add(path.join(requestedStateDir, child.name));
+      for (const discovered of [dir, path.join(requestedStateDir, child.name)]) {
+        if (!workspaceTargets.has(discovered)) {
+          workspaceTargets.set(discovered, true);
+        }
+      }
     }
   }
-  const present = dryRun ? [...workspaceDirs] : await existingPaths([...workspaceDirs]);
+  const paths = [...workspaceTargets.keys()];
+  const present = dryRun ? paths : await existingPaths(paths);
   const entries = await Promise.all(
     present.map(async (target) => {
       const parent = await realpathViaExistingPrefix(path.dirname(target));
@@ -537,7 +543,10 @@ async function resolveStateCleanupWorkspaces(
       ];
     }),
   );
-  return { workspaceDirs: [...workspaceDirs], entries: [...new Set(entries.flat())] };
+  return {
+    workspaceTargets: [...workspaceTargets].map(([path, stateDirOnly]) => ({ path, stateDirOnly })),
+    entries: [...new Set(entries.flat())],
+  };
 }
 
 export async function removeStateAndLinkedPaths(
@@ -560,7 +569,7 @@ export async function removeStateAndLinkedPaths(
     const preservePaths = workspaces.entries.filter((entry) => isPathInside(stateDir, entry));
     const selected = await resolveSelectedStateEntries(cleanup, stateDir, workspaces.entries, []);
     if (preserveDefaultWorkspaces) {
-      await removePreservedWorkspaceState(workspaces.workspaceDirs, stateDir, runtime, true);
+      await removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, true);
     }
     if (opts.removeCompletionHooks) {
       for (const profilePath of await removeCompletionRegistrations({
@@ -658,7 +667,7 @@ export async function removeStateAndLinkedPaths(
       // The same discovered identities own preservation and legacy cleanup;
       // using only the vanished config roster would leave blocking claims.
       await lock.run(() =>
-        removePreservedWorkspaceState(workspaces.workspaceDirs, stateDir, runtime, false, () =>
+        removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, false, () =>
           admission.assertCurrent(),
         ),
       );
@@ -750,7 +759,11 @@ async function removeWorkspaceEntries(
   workspaceDirs: readonly string[],
   runtime: RuntimeEnv,
   opts?: WorkspaceRemovalOptions,
-  legacyContext?: { stateDir: string; assertCurrent?: () => void },
+  legacyContext?: {
+    stateDir: string;
+    stateDirOnly: ReadonlySet<string>;
+    assertCurrent?: () => void;
+  },
 ): Promise<string[]> {
   const failures = new Set<string>();
   const attempt = async <T>(label: string, action: () => T | Promise<T>) => {
@@ -768,7 +781,12 @@ async function removeWorkspaceEntries(
     const legacyPlan = await attempt(legacyLabel, () =>
       prepareLegacyWorkspaceStateReset(
         workspace,
-        legacyContext ? { stateDir: legacyContext.stateDir } : undefined,
+        legacyContext
+          ? {
+              stateDir: legacyContext.stateDir,
+              stateDirOnly: legacyContext.stateDirOnly.has(workspace),
+            }
+          : undefined,
       ),
     );
     const statePlan = opts?.removeStateRows
@@ -810,17 +828,23 @@ async function removeWorkspaceEntries(
 }
 
 async function removePreservedWorkspaceState(
-  workspaceDirs: readonly string[],
+  workspaceTargets: readonly { path: string; stateDirOnly: boolean }[],
   stateDir: string,
   runtime: RuntimeEnv,
   dryRun: boolean,
   assertCurrent?: () => void,
 ): Promise<void> {
   const failures = await removeWorkspaceEntries(
-    workspaceDirs,
+    workspaceTargets.map(({ path }) => path),
     runtime,
     { dryRun, preserveWorkspace: true },
-    { stateDir, assertCurrent },
+    {
+      stateDir,
+      stateDirOnly: new Set(
+        workspaceTargets.filter((target) => target.stateDirOnly).map(({ path }) => path),
+      ),
+      assertCurrent,
+    },
   );
   if (failures.length > 0) {
     throw new Error(`Retired workspace state cleanup incomplete: ${failures.join(", ")}`);

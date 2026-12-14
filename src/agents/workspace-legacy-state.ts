@@ -304,13 +304,17 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 
 export async function prepareLegacyWorkspaceStateReset(
   workspaceDir: string,
-  options?: { stateDir: string },
+  options?: { stateDir: string; stateDirOnly?: boolean },
 ): Promise<LegacyWorkspaceResetPlan> {
   const sources = createLegacyWorkspaceSourcePaths(
     workspaceDir,
     await resolveCanonicalWorkspacePathAsync(workspaceDir),
     options,
   );
+  if (options?.stateDirOnly) {
+    sources.setupStatePaths = [];
+    sources.siblingAttestationPaths = [];
+  }
   const siblingKeys = await Promise.all(
     sources.siblingAttestationPaths.map(async (candidate) => {
       const parent = await fs.promises

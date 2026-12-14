@@ -640,6 +640,29 @@ it.for([
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "preserves an unconfigured looping workspace link during state-only cleanup",
+  async () => {
+    const state = await makeState({
+      OPENCLAW_WORKSPACE_DIR: undefined,
+      OPENCLAW_PROFILE: undefined,
+    });
+    await state.writeConfig({ agents: { ownership: "explicit", entries: { main: {} } } });
+    const link = state.statePath("workspace-support");
+    await fs.symlink("workspace-support", link, "dir");
+    const runtime = quietRuntime();
+    const uninstall = (dryRun = false) =>
+      uninstallCommand(runtime, { state: true, yes: true, nonInteractive: true, dryRun });
+
+    await expect(uninstall(true)).resolves.toBeUndefined();
+    await expect(fs.readlink(link)).resolves.toBe("workspace-support");
+    await expect(uninstall()).resolves.toBeUndefined();
+    await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readlink(link)).resolves.toBe("workspace-support");
+    expect(runtime.error).not.toHaveBeenCalled();
+  },
+);
+
 it.skipIf(process.platform !== "linux")(
   "uninstalls state and workspace with no manager or installed service",
   async () => {

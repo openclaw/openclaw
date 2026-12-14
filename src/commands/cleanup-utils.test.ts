@@ -753,6 +753,46 @@ describe("cleanup path removals", () => {
     },
   );
 
+  it("does not require target inspection for an unconfigured workspace link", async (context) => {
+    const { tmpRoot, stateDir, configPath, runtime, remove } = await cleanupFixture();
+    const target = path.join(tmpRoot, "external-workspace");
+    const link = path.join(stateDir, "workspace-support");
+    const local = path.join(target, "openclaw-workspace-state.json");
+    const sibling = `${target}.attested`;
+    await fs.mkdir(target);
+    await fs.writeFile(local, '{"version":1}\n');
+    await fs.writeFile(sibling, `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`);
+    try {
+      await fs.symlink(target, link, process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      if (
+        process.platform === "win32" &&
+        (hasNodeErrorCode(error, "EPERM") || hasNodeErrorCode(error, "EACCES"))
+      ) {
+        context.skip();
+        return;
+      }
+      throw error;
+    }
+    const stat = fs.stat;
+    vi.spyOn(fs, "stat").mockImplementation((file, ...args) => {
+      if (file === target || file === link) {
+        return Promise.reject(Object.assign(new Error("target unreadable"), { code: "EACCES" }));
+      }
+      return stat(file, ...args);
+    });
+
+    await remove({}, { preserveDefaultWorkspaces: true, dryRun: true });
+    await remove({}, { preserveDefaultWorkspaces: true });
+    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readFile(local, "utf8")).resolves.toBe('{"version":1}\n');
+    await expect(fs.readFile(sibling, "utf8")).resolves.toBe(
+      `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`,
+    );
+    await expect(fs.lstat(link).then((entry) => entry.isSymbolicLink())).resolves.toBe(true);
+    expect(runtime.error).not.toHaveBeenCalled();
+  });
+
   it("preserves nested workspace paths during state-only removal", async () => {
     const { stateDir, configPath, remove } = await cleanupFixture();
     const workspaceDir = path.join(stateDir, "tmp", "workspace");
