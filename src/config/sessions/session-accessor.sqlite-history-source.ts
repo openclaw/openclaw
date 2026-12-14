@@ -162,12 +162,13 @@ export function readSessionTranscriptSourcePageFromProjection(
             .select(["seq", "position", "message_position", "bytes"])
         : null;
     const selectFromMatchedActive = (source: NonNullable<typeof activeSource>) =>
-      kind === "kept"
+      (kind === "kept"
         ? source.where("message_position", "in", keptPositions).orderBy("message_position", "asc")
         : source
             .where("position", ">=", cursor!.position)
             .where("position", "<", snapshot.activeEventCount)
-            .orderBy("position", "asc");
+            .orderBy("position", "asc")
+      ).limit(remaining);
     const baseQuery =
       kind === "off-path"
         ? db
@@ -205,31 +206,34 @@ export function readSessionTranscriptSourcePageFromProjection(
               .where("active.active_position", ">=", cursor.position)
               .where("active.active_position", "<", snapshot.activeEventCount)
               .orderBy("active.active_position", "asc");
-    const selectedQuery =
-      kind !== "off-path" && activeSource
-        ? selectFromMatchedActive(activeSource)
-        : selectedSequences
-          ? baseQuery.where((eb) =>
-              eb.or([
-                eb("event.seq", "in", selectedSequences),
-                eb.not(
-                  eb.exists(
-                    eb
-                      .selectFrom("transcript_event_identities as identity")
-                      .select("identity.seq")
-                      .whereRef("identity.session_id", "=", "event.session_id")
-                      .whereRef("identity.seq", "=", "event.seq"),
-                  ),
-                ),
-              ]),
-            )
-          : baseQuery;
     const rows =
       selectedIds?.length === 0 ||
       matchedSeqs?.length === 0 ||
       (kind === "kept" && keptPositions.length === 0)
         ? []
-        : executeSqliteQuerySync(projection.database.db, selectedQuery.limit(remaining)).rows;
+        : kind !== "off-path" && activeSource
+          ? executeSqliteQuerySync(projection.database.db, selectFromMatchedActive(activeSource))
+              .rows
+          : executeSqliteQuerySync(
+              projection.database.db,
+              (selectedSequences
+                ? baseQuery.where((eb) =>
+                    eb.or([
+                      eb("event.seq", "in", selectedSequences),
+                      eb.not(
+                        eb.exists(
+                          eb
+                            .selectFrom("transcript_event_identities as identity")
+                            .select("identity.seq")
+                            .whereRef("identity.session_id", "=", "event.session_id")
+                            .whereRef("identity.seq", "=", "event.seq"),
+                        ),
+                      ),
+                    ]),
+                  )
+                : baseQuery
+              ).limit(remaining),
+            ).rows;
     let admitted = 0;
     for (const row of rows) {
       if (row.bytes + 1 > SOURCE_PAGE_MAX_BYTES) {
