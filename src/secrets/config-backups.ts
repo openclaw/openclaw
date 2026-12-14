@@ -1,9 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { normalizeLegacyNanoBananaSkill } from "../commands/doctor/shared/legacy-config-core-normalizers.js";
 import { listLegacyTtsConfigMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tts.js";
 import { listLegacyWebConfigMoves } from "../commands/doctor/shared/legacy-web-tools-migrate.js";
-import { ConfigBackupInspectionError, rewriteConfigBackups } from "../config/backup-rotation.js";
+import {
+  ConfigBackupInspectionError,
+  rewriteConfigBackups,
+  rewriteConfigBackupSet,
+} from "../config/backup-rotation.js";
 import {
   isInternalIncludeWriteTarget,
   readConfigIncludeFileWithGuards,
@@ -14,6 +19,7 @@ import {
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
 import { coerceConfig } from "../config/io.read-helpers.js";
 import { projectLegacyAgentRosterEntries } from "../config/legacy.roster.js";
+import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { resolveIncludeRoots } from "../config/paths.js";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
@@ -275,6 +281,21 @@ type ConfigBackupSelection = {
   changedFiles: Set<string>;
   env: NodeJS.ProcessEnv;
   warnings: string[];
+  recovery?: ConfigBackupRecovery;
+  assertCurrent?: () => void;
+};
+
+type ConfigBackupRecoveryFile = { source: ConfigBackupSource; raw: string; suffix: string };
+type ConfigBackupRecovery = {
+  files: Map<string, ConfigBackupRecoveryFile>;
+  parents: Map<
+    string,
+    Array<{
+      target: ReturnType<typeof discoverSecretsConfigBackup>["targets"][number];
+      ref: SecretRef;
+    }>
+  >;
+  relocated: Set<string>;
 };
 
 function selectSecretsConfigBackupCredentials(
@@ -328,6 +349,7 @@ function resolveRecoveryConfigKey(
   options: {
     onIncludeResolved?: (ownership: ConfigIncludeResolutionEvent) => void;
     replacement?: { path: string; raw: string };
+    replacements?: ReadonlyMap<string, string>;
   } = {},
 ): OpenClawConfig {
   return coerceConfig(
@@ -339,10 +361,12 @@ function resolveRecoveryConfigKey(
         readFile: (file) => fs.readFileSync(file, "utf8"),
         readFileWithGuards: (input) => {
           const raw = readConfigIncludeFileWithGuards(input);
-          return options.replacement?.path ===
-            (realpathViaExistingPrefixSync(input.resolvedPath) ?? path.resolve(input.resolvedPath))
-            ? options.replacement.raw
-            : raw;
+          const canonical =
+            realpathViaExistingPrefixSync(input.resolvedPath) ?? path.resolve(input.resolvedPath);
+          return (
+            options.replacements?.get(canonical) ??
+            (options.replacement?.path === canonical ? options.replacement.raw : raw)
+          );
         },
         parseJson: parseJsonWithJson5Fallback,
         onIncludeResolved: options.onIncludeResolved,
@@ -352,11 +376,139 @@ function resolveRecoveryConfigKey(
   );
 }
 
+function recoveryCredentialKey(file: string, sourcePath: readonly string[]) {
+  return JSON.stringify([file, ...sourcePath]);
+}
+
+function hasDistinctRestoreRef(
+  config: OpenClawConfig,
+  target: ReturnType<typeof discoverSecretsConfigBackup>["targets"][number],
+  ref: SecretRef,
+) {
+  if (!target.restorePath) {
+    return false;
+  }
+  const existing = resolveConfigSecretRef({
+    config,
+    path: target.restorePath.join("."),
+    value: getPath(config, target.restorePath),
+    defaults: config.secrets?.defaults,
+  });
+  return existing !== null && !isDeepStrictEqual(existing, ref);
+}
+
+function recoveryReplacements(recovery: ConfigBackupRecovery, suffix: string) {
+  return new Map(
+    [...recovery.files.values()]
+      .filter((file) => !file.source.root && file.suffix === suffix)
+      .map((file) => [file.source.path, file.raw]),
+  );
+}
+
+export function prepareSecretsConfigBackupRecovery(params: ConfigBackupSelection) {
+  const recovery: ConfigBackupRecovery = {
+    files: new Map(),
+    parents: new Map(),
+    relocated: new Set(),
+  };
+  const selection = { ...params, recovery };
+  if (!params.backupRefs.size) {
+    return selection;
+  }
+  for (const source of params.sources) {
+    const raw = source.root
+      ? params.snapshot.raw
+      : readConfigIncludeFileWithGuards({
+          includePath: source.path,
+          resolvedPath: source.path,
+          rootRealDir: fs.realpathSync(path.dirname(source.path)),
+        });
+    if (raw !== null) {
+      recovery.files.set(source.path, { source, raw, suffix: "" });
+    }
+    for (const base of source.backupPaths) {
+      rewriteConfigBackups(
+        base,
+        (backupRaw, backupPath) => {
+          recovery.files.set(backupPath, {
+            source,
+            raw: backupRaw,
+            suffix: backupPath.slice(base.length),
+          });
+          return backupRaw;
+        },
+        false,
+        params.warnings,
+      );
+    }
+  }
+  for (const [filePath, file] of recovery.files) {
+    if (file.source.root) {
+      continue;
+    }
+    const parsed = parseSecretsConfigBackup({ ...params, ...file, backupPath: filePath });
+    for (const { target, ref, replace, drop } of selectSecretsConfigBackupCredentials(
+      parsed,
+      params.backupRefs,
+    )) {
+      if (!replace || drop || !target.restorePath) {
+        continue;
+      }
+      const requiresParent =
+        !file.source.prefix.every((part, index) => target.restorePath?.[index] === part) ||
+        hasDistinctRestoreRef(parsed.config, target, ref);
+      let represented = false;
+      for (const [parentPath, parent] of recovery.files) {
+        if (!parent.source.root || parent.suffix !== file.suffix) {
+          continue;
+        }
+        const config = parseSecretsConfigBackupSource({
+          ...params,
+          ...parent,
+          backupPath: parentPath,
+        });
+        let reached = false;
+        const historical = resolveRecoveryConfigKey(
+          config,
+          parent.source.path,
+          target.sourcePath[0]!,
+          params.env,
+          {
+            replacements: recoveryReplacements(recovery, file.suffix),
+            onIncludeResolved: (ownership) => {
+              reached ||= matchingRecoverySources(params, ownership).includes(file.source);
+            },
+          },
+        );
+        if (!reached) {
+          continue;
+        }
+        represented = true;
+        if (isDeepStrictEqual(getPath(historical, target.sourcePath), target.value)) {
+          const selected = recovery.parents.get(parentPath) ?? [];
+          selected.push({ target, ref });
+          recovery.parents.set(parentPath, selected);
+        }
+      }
+      if (!represented && requiresParent) {
+        throw new ConfigBackupInspectionError(
+          `Cannot preserve recovery credential ${target.path} in ${filePath}: no matching managed historical root reaches this reference-incapable include. Restore or reconcile that root/include generation before applying this plan.`,
+        );
+      }
+      if (represented) {
+        recovery.relocated.add(recoveryCredentialKey(filePath, target.sourcePath));
+      }
+    }
+  }
+  return selection;
+}
+
 function scrubSecretsConfigBackupSource(
   params: ConfigBackupSelection & {
     source: ConfigBackupSource;
     raw: string;
     backupPath: string;
+    recoveryPath?: string;
   },
 ): string {
   const parsed = parseSecretsConfigBackup(params);
@@ -364,6 +516,7 @@ function scrubSecretsConfigBackupSource(
   let changed = false;
   let restored: OpenClawConfig | undefined;
   const root = params.source.root;
+  const recoveryPath = params.recoveryPath ?? params.backupPath;
   function preserveProvider(ref: SecretRef) {
     const authored = params.snapshot.authoredConfig;
     restored ??= root
@@ -433,6 +586,60 @@ function scrubSecretsConfigBackupSource(
       `Cannot preserve recovery provider "${ref.provider}" in ${params.backupPath}. Choose a distinct provider name or reconcile the backup's provider settings before applying this plan.`,
     );
   }
+  function preserveAtParent(
+    target: ReturnType<typeof discoverSecretsConfigBackup>["targets"][number],
+    ref: SecretRef,
+  ) {
+    if (!target.restorePath) {
+      return;
+    }
+    const recovery = params.recovery;
+    const suffix = recovery?.files.get(recoveryPath)?.suffix ?? "";
+    const options = { replacements: recovery && recoveryReplacements(recovery, suffix) };
+    const canonical = resolveRecoveryConfigKey(
+      config,
+      params.source.path,
+      target.pathSegments[0]!,
+      params.env,
+      options,
+    );
+    if (getPath(canonical, target.pathSegments) !== undefined) {
+      return;
+    }
+    const historical = resolveRecoveryConfigKey(
+      config,
+      params.source.path,
+      target.restorePath[0]!,
+      params.env,
+      options,
+    );
+    if (!hasDistinctRestoreRef(historical, target, ref)) {
+      changed = setPathCreateStrict(config, target.restorePath, ref) || changed;
+    } else {
+      const normalized = structuredClone({ ...historical, models: canonical.models });
+      normalizeLegacyNanoBananaSkill(normalized, []);
+      const parentPath = target.pathSegments.slice(0, -1);
+      const provider = getPath(normalized, parentPath);
+      if (!isRecord(provider)) {
+        throw new ConfigBackupInspectionError(
+          `Cannot preserve distinct recovery references for ${target.path} in ${params.backupPath}: no reference-capable canonical provider can be restored.`,
+        );
+      }
+      for (const [key, value] of Object.entries(provider)) {
+        if (
+          key !== target.pathSegments.at(-1) &&
+          getPath(canonical, [...parentPath, key]) === undefined
+        ) {
+          changed = setPathCreateStrict(config, [...parentPath, key], value) || changed;
+        }
+      }
+      changed = setPathCreateStrict(config, target.pathSegments, ref) || changed;
+    }
+    preserveProvider(ref);
+  }
+  for (const { target, ref } of params.recovery?.parents.get(recoveryPath) ?? []) {
+    preserveAtParent(target, ref);
+  }
   for (const { target, ref, replace, drop } of selectSecretsConfigBackupCredentials(
     parsed,
     params.backupRefs,
@@ -445,13 +652,24 @@ function scrubSecretsConfigBackupSource(
       continue;
     }
     if (target.restorePath) {
-      if (!params.source.prefix.every((part, index) => target.restorePath?.[index] === part)) {
+      const relocated =
+        params.recovery?.relocated.has(recoveryCredentialKey(recoveryPath, target.sourcePath)) ===
+        true;
+      const needsParent =
+        !params.source.prefix.every((part, index) => target.restorePath?.[index] === part) ||
+        hasDistinctRestoreRef(config, target, ref);
+      if (root) {
+        preserveAtParent(target, ref);
+      } else if (needsParent && !relocated) {
         throw new ConfigBackupInspectionError(
           `Cannot preserve recovery credential ${target.path} in ${params.backupPath}: its reference-capable restore path is outside this include. Reconcile the include and its backup generations at a reference-capable parent before applying this plan.`,
         );
+      } else if (!relocated) {
+        setPathCreateStrict(config, target.restorePath, ref);
       }
-      deletePathStrict(config, target.sourcePath);
-      setPathCreateStrict(config, target.restorePath, ref);
+      if (!isDeepStrictEqual(target.sourcePath, target.restorePath) || needsParent || relocated) {
+        deletePathStrict(config, target.sourcePath);
+      }
       changed = true;
     } else {
       changed = setPathExistingStrict(config, target.sourcePath, ref) || changed;
@@ -599,6 +817,7 @@ export function createSecretsAuthoredIncludeTransforms(params: ConfigBackupSelec
         source,
         raw: current,
         backupPath: source.path,
+        recoveryPath: source.path,
       });
     if (transform(raw) !== raw) {
       transforms.set(source.path, (current) => parseJsonWithJson5Fallback(transform(current)));
@@ -613,25 +832,60 @@ export function createSecretsConfigBackupTransform(params: ConfigBackupSelection
     let scrubbed = raw;
     for (const source of params.sources) {
       if (source.path === configPath) {
-        scrubbed = scrubSecretsConfigBackupSource({ ...params, source, raw: scrubbed, backupPath });
+        scrubbed = scrubSecretsConfigBackupSource({
+          ...params,
+          source,
+          raw: scrubbed,
+          backupPath,
+          recoveryPath: configPath,
+        });
       }
     }
     return scrubbed;
   };
 }
 
-export function scrubSecretsConfigBackups(params: ConfigBackupSelection, write: boolean): void {
+export async function scrubSecretsConfigBackups(
+  params: ConfigBackupSelection,
+  write: boolean,
+): Promise<void> {
   if (!params.backupRefs.size) {
     return;
   }
-  for (const source of params.sources) {
-    for (const backupBase of source.backupPaths) {
-      rewriteConfigBackups(
-        backupBase,
-        (raw, backupPath) => scrubSecretsConfigBackupSource({ ...params, source, raw, backupPath }),
-        write,
-        params.warnings,
-      );
+  const recovery = params.recovery ?? prepareSecretsConfigBackupRecovery(params).recovery;
+  const files = new Map<string, { raw: string; content: string }>();
+  for (const [backupPath, file] of recovery.files) {
+    if (!file.suffix) {
+      continue;
     }
+    files.set(backupPath, {
+      raw: file.raw,
+      content: scrubSecretsConfigBackupSource({ ...params, recovery, ...file, backupPath }),
+    });
   }
+  if (!write) {
+    return;
+  }
+  await rewriteConfigBackupSet({
+    configPaths: params.sources.map((source) => source.path),
+    files,
+    env: params.env,
+    assertCurrent: () => {
+      params.assertCurrent?.();
+      for (const [filePath, file] of recovery.files) {
+        if (
+          !file.suffix &&
+          readConfigIncludeFileWithGuards({
+            includePath: filePath,
+            resolvedPath: filePath,
+            rootRealDir: fs.realpathSync(path.dirname(filePath)),
+          }) !== file.raw
+        ) {
+          throw new ConfigMutationConflictError("config recovery source changed during cleanup", {
+            retryable: false,
+          });
+        }
+      }
+    },
+  });
 }

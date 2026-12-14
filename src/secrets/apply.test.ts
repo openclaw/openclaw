@@ -432,9 +432,31 @@ describe("secrets apply", () => {
         secrets: { providers: { recovery: provider } },
       });
       const suffixes = [".bak", ".bak.1", ".bak.2", ".bak.3", ".bak.4", ".bak.operator"];
+      const canonicalWinner = { ...OPENAI_API_KEY_ENV_REF, id: "OTHER_CANONICAL_GOOGLE_KEY" };
+      const siblingRef = { ...OPENAI_API_KEY_ENV_REF, id: "OTHER_LEGACY_GOOGLE_KEY" };
+      fixture.env.OTHER_CANONICAL_GOOGLE_KEY = "synthetic-canonical-google";
       for (const suffix of suffixes) {
+        const historicalRoot = structuredClone(root);
+        if (suffix === ".bak.1") {
+          Object.assign(historicalRoot.skills.entries["nano-banana-pro"], { apiKey: siblingRef });
+        }
         await writeJsonFile(include + suffix, included("synthetic-old-google"));
-        await writeJsonFile(fixture.configPath + suffix, root);
+        await writeJsonFile(fixture.configPath + suffix, {
+          ...historicalRoot,
+          ...(suffix === ".bak"
+            ? {
+                models: {
+                  providers: {
+                    google: {
+                      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+                      models: [],
+                      apiKey: canonicalWinner,
+                    },
+                  },
+                },
+              }
+            : {}),
+        });
       }
       const files = [
         fixture.configPath,
@@ -442,35 +464,65 @@ describe("secrets apply", () => {
         ...suffixes.flatMap((suffix) => [fixture.configPath + suffix, include + suffix]),
       ];
       const before = await contents(files);
-      if (boundary === "env") {
-        for (const write of [false, true]) {
-          await expect(apply(targetPlan(target), write)).rejects.toThrow(
-            "reference-capable restore path is outside this include",
-          );
-          expect(await contents(files)).toEqual(before);
-        }
-      } else {
-        await apply(targetPlan(target), false);
-        expect(await contents(files)).toEqual(before);
-        await apply(targetPlan(target));
-        expect(await readText(include + ".bak.operator")).toBe(before.at(-1));
+      await apply(targetPlan(target), false);
+      expect(await contents(files)).toEqual(before);
+      await apply(targetPlan(target));
+      expect(await readText(fixture.configPath + ".bak.operator")).toBe(before.at(-2));
+      expect(await readText(include + ".bak.operator")).toBe(before.at(-1));
+      for (const suffix of suffixes.slice(0, -1)) {
+        expect(await readText(include + suffix)).not.toContain("synthetic-old-google");
+        expect(await readText(fixture.configPath + suffix)).not.toContain("synthetic-old-google");
       }
 
-      await fs.copyFile(include + ".bak.4", include);
-      await fs.copyFile(fixture.configPath + ".bak.4", fixture.configPath);
-      const historical = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
-      const restored = (await normalizeCompatibilityConfigValues(historical.config)).config;
-      expect(restored).toHaveProperty(
-        target.path,
-        boundary === "env" ? "synthetic-old-google" : ref,
+      expect(await readJsonFile(fixture.configPath + ".bak.1")).toHaveProperty(
+        "skills.entries.nano-banana-pro.apiKey",
+        siblingRef,
       );
-      if (boundary === "skill") {
+      for (const suffix of suffixes.slice(0, -1)) {
+        await fs.copyFile(include + suffix, include);
+        await fs.copyFile(fixture.configPath + suffix, fixture.configPath);
+        const historical = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
+        const restored = (await normalizeCompatibilityConfigValues(historical.config)).config;
+        const expectedRef = suffix === ".bak" ? canonicalWinner : ref;
+        expect(restored).toHaveProperty(target.path, expectedRef);
         await expect(
-          resolveSecretRefValue(ref, { config: restored, env: fixture.env }),
-        ).resolves.toBe(fixture.env.OPENAI_API_KEY);
+          resolveSecretRefValue(expectedRef, { config: restored, env: fixture.env }),
+        ).resolves.toBe(
+          suffix === ".bak" ? fixture.env.OTHER_CANONICAL_GOOGLE_KEY : fixture.env.OPENAI_API_KEY,
+        );
       }
     },
   );
+
+  it("refuses an env-only recovery generation without a matching historical root", async () => {
+    const include = path.join(fixture.stateDir, "orphan-google.json");
+    const target = {
+      ...selectedKey("models.providers.google.apiKey", "models.providers.apiKey"),
+      providerId: "google",
+    };
+    await writeJsonFile(include, {});
+    await writeConfig({
+      skills: { entries: { "nano-banana-pro": { env: { $include: "orphan-google.json" } } } },
+      models: {
+        providers: {
+          google: {
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            models: [],
+            apiKey: target.ref,
+          },
+        },
+      },
+    });
+    await writeJsonFile(include + ".bak.4", { GEMINI_API_KEY: "synthetic-orphan-google" });
+    const files = [fixture.configPath, include, include + ".bak.4"];
+    const before = await contents(files);
+    for (const write of [false, true]) {
+      await expect(apply(targetPlan(target), write)).rejects.toThrow(
+        "no matching managed historical root reaches",
+      );
+      expect(await contents(files)).toEqual(before);
+    }
+  });
 
   it("refuses to copy literal exec-provider environment values into older backups", async () => {
     await writeOpenAiExecResolverConfig(fixture, path.join(fixture.rootDir, "resolver.log"));

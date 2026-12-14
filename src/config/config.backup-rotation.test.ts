@@ -7,6 +7,7 @@ import {
   createPreUpdateConfigSnapshot,
   prepareConfigFileWrite,
   rewriteConfigBackups,
+  rewriteConfigBackupSet,
   runWithConfigBackupTransform,
 } from "./backup-rotation.js";
 import { withExecutor } from "./config-executor.test-support.js";
@@ -73,6 +74,51 @@ const createSnapshot = (
   });
 
 describe("config backup rotation", () => {
+  it.each([false, true])(
+    "rolls back a failed recovery set without overwriting concurrent edits (%s)",
+    async (concurrentEdit) => {
+      await withTempHome(async () => {
+        const root = resolveConfigPathFromTempState();
+        const include = `${root}.include`;
+        const rootBackup = `${root}.bak`;
+        const includeBackup = `${include}.bak`;
+        const originalRoot = '{"previous":"root"}\n';
+        const originalInclude = '{"previous":"include"}\n';
+        const externalRoot = '{"external":"edit"}\n';
+        await fs.writeFile(root, "{}");
+        await fs.writeFile(include, "{}");
+        await fs.writeFile(rootBackup, originalRoot);
+        await fs.writeFile(includeBackup, originalInclude);
+        const rename = fsNode.renameSync;
+        const failure = vi.spyOn(fsNode, "renameSync").mockImplementation((source, destination) => {
+          if (String(destination) === includeBackup) {
+            if (concurrentEdit) {
+              fsNode.writeFileSync(rootBackup, externalRoot);
+            }
+            throw Object.assign(new Error("injected recovery rename failure"), { code: "EIO" });
+          }
+          return rename.call(fsNode, source, destination);
+        });
+        try {
+          await expect(
+            rewriteConfigBackupSet({
+              configPaths: [root, include],
+              files: new Map([
+                [rootBackup, { raw: originalRoot, content: '{"restored":"root"}\n' }],
+                [includeBackup, { raw: originalInclude, content: "{}\n" }],
+              ]),
+              env: process.env,
+            }),
+          ).rejects.toThrow("injected recovery rename failure");
+        } finally {
+          failure.mockRestore();
+        }
+        await expectFile(rootBackup, concurrentEdit ? externalRoot : originalRoot);
+        await expectFile(includeBackup, originalInclude);
+      });
+    },
+  );
+
   it("limits backup transforms to their paths and operation lifetime", async () => {
     await withTempHome(async () => {
       const selected = resolveConfigPathFromTempState();

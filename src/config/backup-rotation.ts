@@ -137,6 +137,105 @@ export function rewriteConfigBackups(
   }
 }
 
+export async function rewriteConfigBackupSet(params: {
+  configPaths: readonly string[];
+  files: ReadonlyMap<string, { raw: string; content: string }>;
+  env: NodeJS.ProcessEnv;
+  assertCurrent?: () => void;
+}): Promise<void> {
+  const {
+    captureConfigRootWriteTarget,
+    createConfigFileWriteGuard,
+    rollbackConfigFileWriteIfUnchanged,
+  } = await import("./io.write-safety.js");
+  const { hashConfigRaw } = await import("./io.read-helpers.js");
+  const { withConfigWriteLock } = await import("./write-lock.js");
+  const expected = new Map([...params.files].map(([file, value]) => [file, value.raw]));
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    for (const [file, raw] of expected) {
+      if (readConfigBackupFile(file) !== raw) {
+        throw new ConfigMutationConflictError("config backup changed during cleanup", {
+          retryable: false,
+        });
+      }
+    }
+  };
+  const publish = async () => {
+    const committed: Array<() => Promise<boolean>> = [];
+    try {
+      assertCurrent();
+      for (const [file, { raw, content }] of params.files) {
+        if (raw === content) {
+          continue;
+        }
+        const target = captureConfigRootWriteTarget(file, fs);
+        const snapshot = { path: file, exists: true, raw };
+        let published = false;
+        const guard = createConfigFileWriteGuard(file, fs, params.assertCurrent, {
+          snapshot,
+          targetPathProof: target.pathProof,
+          includeGraph: { hashes: {}, targets: {} },
+          preserveDirectoryMode: true,
+          onRootPublished: () => {
+            if (published) {
+              return;
+            }
+            published = true;
+            expected.set(file, content);
+            const proof = guard.captureRollbackProof(() => target.pathProof.assertCurrent());
+            committed.push(() =>
+              rollbackConfigFileWriteIfUnchanged({
+                configPath: file,
+                previousSnapshot: snapshot,
+                committedHash: hashConfigRaw(content),
+                fsModule: fs,
+                preserveDirectoryMode: true,
+                destinationHardlinks: "reject",
+                ...proof,
+              }),
+            );
+          },
+        });
+        replaceFileAtomicSync({
+          filePath: file,
+          content,
+          mode: 0o600,
+          dirMode: "preserve",
+          destinationHardlinks: "reject",
+          allowDrvfsRenameRecovery: true,
+          throwOnCleanupError: true,
+          fileSystem: guard.fileSystem,
+          assertBeforeMutation: guard.assertBeforeMutation,
+          onDestinationState: guard.onDestinationState,
+          beforeRename: assertCurrent,
+        });
+      }
+    } catch (error) {
+      const failures: unknown[] = [error];
+      for (const rollback of committed.toReversed()) {
+        try {
+          await rollback();
+        } catch (failure) {
+          failures.push(failure);
+        }
+      }
+      if (failures.length > 1) {
+        throw new AggregateError(failures, "Config backup cleanup and rollback failed", {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  };
+  const paths = [...new Set(params.configPaths)];
+  const lock = (index: number): Promise<void> =>
+    index === paths.length
+      ? publish()
+      : withConfigWriteLock(paths[index]!, () => lock(index + 1), params.env, params.assertCurrent);
+  await lock(0);
+}
+
 export async function prepareConfigFileWrite(
   params: {
     configPath: string;

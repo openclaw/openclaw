@@ -54,6 +54,7 @@ import {
   createSecretsAuthoredIncludeTransforms,
   createSecretsConfigBackupTransform,
   listSecretsConfigBackupSources,
+  prepareSecretsConfigBackupRecovery,
   scrubSecretsConfigBackups,
 } from "./config-backups.js";
 import { createSecretsConfigIO, writeTextFileAtomic } from "./config-io.js";
@@ -432,7 +433,7 @@ async function projectPlanState(params: {
     }
   }
   const liveFilesChanged = changedFiles.size > 0;
-  const configBackups = {
+  const configBackups = prepareSecretsConfigBackupRecovery({
     snapshot,
     env: params.env,
     sources: listSecretsConfigBackupSources(snapshot, {
@@ -444,7 +445,11 @@ async function projectPlanState(params: {
     providerUpserts: params.plan.providerUpserts,
     changedFiles,
     warnings,
-  };
+    assertCurrent: () => {
+      writeOptions.assertCurrent?.();
+      writeOptions.assertConfigPathForWrite?.();
+    },
+  });
   const needsProviderPreparation =
     providerOnlyConfig &&
     snapshot.includeProvenance?.length &&
@@ -499,7 +504,7 @@ async function projectPlanState(params: {
       transform(snapshot.raw, configBackups.sources[0]!.path);
     }
   }
-  scrubSecretsConfigBackups(configBackups, false);
+  await scrubSecretsConfigBackups(configBackups, false);
   if (params.write && changedFiles.size > 0) {
     assertConfigWriteAllowedInCurrentMode({ configPath, env: params.env });
     captureConfigRootWriteTarget(snapshot.path, fs);
@@ -779,7 +784,7 @@ export async function runSecretsApply(params: {
   }
 
   try {
-    scrubSecretsConfigBackups(projected.configBackups, true);
+    await scrubSecretsConfigBackups(projected.configBackups, true);
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
       snapshots.set(pathname, captureFileSnapshot(pathname));
       writeTextFileAtomic(pathname, raw, 0o600, env);
