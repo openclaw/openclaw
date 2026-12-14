@@ -172,7 +172,7 @@ If you used a profile, replace the label and plist name with `ai.openclaw.<profi
 
 ### Linux (systemd user unit)
 
-Default unit name is `openclaw-gateway.service` (or `openclaw-gateway-<profile>.service`). A pre-rename `clawdbot-gateway.service` unit may still exist on machines upgraded from very old installs; `openclaw uninstall` / `openclaw gateway uninstall` detects and removes it automatically.
+Default unit name is `openclaw-gateway.service` (or `openclaw-gateway-<profile>.service`). A pre-rename `clawdbot-gateway.service` unit may still exist on machines upgraded from very old installs. For the default Gateway, `openclaw uninstall` / `openclaw gateway uninstall` removes it only when the installed definition and effective command identify an OpenClaw Gateway. Unrecognized or unverifiable legacy units are left untouched; inspect those units before removing them manually.
 
 ```bash
 systemctl --user disable --now openclaw-gateway.service

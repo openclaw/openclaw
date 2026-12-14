@@ -1,10 +1,19 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
+import {
+  classifyOpenClawArgv,
+  readProcessPackageIdentity,
+} from "../infra/gateway-process-argv.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
+import { hasGatewaySubcommandArg } from "./inspect-markers.js";
 import { formatLine } from "./output.js";
+import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
+import { hasGatewayServiceLauncherOverride } from "./service-types.js";
 import type {
+  GatewayServiceCommandConfig,
   GatewayServiceControlArgs,
   GatewayServiceEnv,
   GatewayServiceManageArgs,
@@ -26,6 +35,7 @@ import {
   findInstalledSystemdGatewayScope,
 } from "./systemd-scope.js";
 import {
+  readSystemdServiceExecStart,
   resolveSystemdServiceName,
   resolveSystemdUnitPath,
   resolveSystemdUnitPathForName,
@@ -151,21 +161,57 @@ type LegacySystemdUnit = {
   unitPath: string;
 };
 
+async function isLegacyGatewayCommand(command: GatewayServiceCommandConfig): Promise<boolean> {
+  if (!hasGatewaySubcommandArg(command.programArguments)) {
+    return false;
+  }
+  if (
+    classifyOpenClawArgv(command.programArguments, {
+      command: "gateway",
+      cwd: command.workingDirectory,
+      requirePackageIdentity: true,
+    }).kind === "openclaw"
+  ) {
+    return true;
+  }
+  const { position } = resolveRuntimeScriptPosition(command.programArguments);
+  const entry = typeof position === "number" ? command.programArguments[position] : undefined;
+  if (!entry || !path.isAbsolute(entry)) {
+    return false;
+  }
+  const resolved = await fs.realpath(entry).catch(ignoreMissingPath);
+  if (
+    !resolved ||
+    path.basename(path.dirname(resolved)) !== "dist" ||
+    !["entry.js", "index.js"].includes(path.basename(resolved)) ||
+    !(await fs.stat(resolved)).isFile()
+  ) {
+    return false;
+  }
+  const identity = readProcessPackageIdentity(path.dirname(path.dirname(resolved)));
+  return identity.kind === "package" && identity.name === "clawdbot";
+}
+
 async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySystemdUnit[]> {
   const results: LegacySystemdUnit[] = [];
-  const systemctlAvailable = await isSystemctlAvailable(env);
+  if (!(await isSystemctlAvailable(env))) {
+    return results;
+  }
   for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
     const unitPath = resolveSystemdUnitPathForName(env, name);
-    const exists = Boolean(await fs.access(unitPath).then(() => true, ignoreMissingPath));
-    const backupExists = Boolean(
-      await fs.access(`${unitPath}.bak`).then(() => true, ignoreMissingPath),
-    );
-    let enabled = false;
-    if (systemctlAvailable) {
-      const res = await execSystemctlUser(env, ["is-enabled", `${name}.service`]);
-      enabled = res.code === 0;
+    const definition = await fs.lstat(unitPath).catch(ignoreMissingPath);
+    if (!definition?.isFile()) {
+      continue;
     }
-    if (exists || backupExists || enabled) {
+    const command = await readSystemdServiceExecStart(env, {
+      systemdReadTarget: { scope: "user", unitName: `${name}.service`, unitPath },
+      requireEffective: true,
+    });
+    if (
+      command?.sourcePath === unitPath &&
+      !hasGatewayServiceLauncherOverride(command) &&
+      (await isLegacyGatewayCommand(command))
+    ) {
       results.push({ name, unitPath });
     }
   }
@@ -181,14 +227,9 @@ export async function uninstallLegacySystemdUnits({
     return units;
   }
 
-  const systemctlAvailable = await isSystemctlAvailable(env);
   let removedAny = false;
   for (const unit of units) {
-    if (systemctlAvailable) {
-      await disableSystemdUserUnitForRemoval(env, `${unit.name}.service`);
-    } else {
-      stdout.write(`systemctl unavailable; removed legacy unit file only: ${unit.name}.service\n`);
-    }
+    await disableSystemdUserUnitForRemoval(env, `${unit.name}.service`);
 
     try {
       await fs.unlink(unit.unitPath);
@@ -202,7 +243,7 @@ export async function uninstallLegacySystemdUnits({
     }
     await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
   }
-  if (systemctlAvailable && removedAny) {
+  if (removedAny) {
     await reloadSystemdUserManager(env);
   }
 

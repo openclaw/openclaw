@@ -231,10 +231,9 @@ esac`,
     }
   });
 
-  describe.each([
-    { unitName: "clawdbot-gateway.service", uninstall: uninstallLegacySystemdUnits },
-    { unitName: "openclaw-gateway.service", uninstall: uninstallUser },
-  ])("$unitName cleanup", ({ unitName, uninstall }) => {
+  describe("openclaw-gateway.service cleanup", () => {
+    const unitName = "openclaw-gateway.service";
+    const uninstall = uninstallUser;
     it.each(["failure", "success", "missing"])("cleanup %s", async (mode) => {
       const disableFails = mode === "failure";
       const definition = "[Unit]\nDescription=Gateway cleanup fixture\n";
@@ -272,6 +271,17 @@ esac`,
         expect(output()).not.toContain("systemctl unavailable");
       }
     });
+  });
+
+  it("keeps an unverifiable legacy unit without systemctl", async () => {
+    const definition = "[Service]\nExecStart=/usr/bin/sleep 3600\n";
+    const unitPath = await writeUnit("clawdbot-gateway.service", definition);
+    await fs.writeFile(`${unitPath}.bak`, definition);
+
+    expect(await uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout })).toEqual([]);
+    await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(definition);
+    await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toBe(definition);
+    await absent(path.join(dir, "systemctl.calls"));
   });
 
   it.each([false, true])("requires matching profile discovery: %s", async (matches) => {
