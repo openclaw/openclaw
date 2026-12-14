@@ -1,0 +1,5 @@
+# Expired startup-backoff recovery for cron triggers (issue #218034): folds three recovery arms
+# (server answers again, stalls before initialize, stalls after initialize) into the existing
+# cooldown suite in src/agents/agent-bundle-mcp-runtime.cooldown.test.ts, plus the flaky-startup
+# fixture, steppable monotonic clock, and recovery-capability helpers they drive.
+113

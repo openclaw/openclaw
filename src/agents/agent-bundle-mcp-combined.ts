@@ -8,6 +8,7 @@ import type {
 } from "./agent-bundle-mcp-catalog.types.js";
 import { compareMcpCatalogTools } from "./agent-bundle-mcp-names.js";
 import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
+import { supportsAwaitedStartupRecovery } from "./agent-bundle-mcp-runtime-shared.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { acquireNativeMcpServer, nativeMcpRuntimeBindings } from "./native-mcp-runtime.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
@@ -63,6 +64,20 @@ function mergeMcpToolCatalogs(catalogs: readonly McpToolCatalog[]): McpToolCatal
     ...(sessionDeniedTools.length > 0 ? { sessionDeniedTools } : {}),
     ...(diagnostics.length > 0 ? { diagnostics } : {}),
   };
+}
+
+export type ExpiredStartupRetryRecovery = {
+  recoverExpiredStartupRetries: (deadlineAtMs: number) => Promise<void>;
+};
+
+export function supportsExpiredStartupRetryRecovery(
+  runtime: SessionMcpRuntime,
+): runtime is SessionMcpRuntime & ExpiredStartupRetryRecovery {
+  return "recoverExpiredStartupRetries" in runtime;
+}
+
+function pendingStartupRecovery(part: SessionMcpRuntime): 0 | 1 {
+  return supportsAwaitedStartupRecovery(part) && part.hasExpiredStartupRetry() ? 1 : 0;
 }
 
 export function createCombinedSessionMcpRuntime(params: {
@@ -161,7 +176,7 @@ export function createCombinedSessionMcpRuntime(params: {
     throw new Error(`bundle-mcp server "${serverName}" is not connected`);
   };
 
-  const runtime: SessionMcpRuntime = {
+  const runtime: SessionMcpRuntime & ExpiredStartupRetryRecovery = {
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     workspaceDir: params.workspaceDir,
@@ -197,6 +212,22 @@ export function createCombinedSessionMcpRuntime(params: {
           release?.();
         }
       };
+    },
+    async recoverExpiredStartupRetries(deadlineAtMs) {
+      const ordered = parts.toSorted(
+        (left, right) => pendingStartupRecovery(left) - pendingStartupRecovery(right),
+      );
+      await runTasksWithConcurrency({
+        tasks: ordered.map(
+          (part) => async () =>
+            supportsAwaitedStartupRecovery(part)
+              ? part.awaitExpiredStartupRecovery(deadlineAtMs)
+              : undefined,
+        ),
+        limit: 6,
+        errorMode: "continue",
+      });
+      cachedCatalog = null;
     },
     getCatalog: loadCatalog,
     peekCatalog() {

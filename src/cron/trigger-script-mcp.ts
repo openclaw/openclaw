@@ -1,3 +1,4 @@
+import { supportsExpiredStartupRetryRecovery } from "../agents/agent-bundle-mcp-combined.js";
 import { TOOL_NAME_SEPARATOR } from "../agents/agent-bundle-mcp-names.js";
 import { loadSessionMcpConfig } from "../agents/agent-bundle-mcp-runtime-config.js";
 import {
@@ -29,6 +30,7 @@ type AcquireCronScriptMcpToolsParams = {
   capabilityProfile: ResolvedConversationCapabilityProfile;
   reservedToolNames: readonly string[];
   hookContext: HookContext;
+  mcpRecoveryDeadlineAtMs?: number;
 };
 
 export function acquireCronScriptMcpTools(
@@ -68,13 +70,20 @@ export function acquireCronScriptMcpTools(
       toolDenylist: [...explicitToolDenylist, ...unnamedServerDenials],
     }),
   }));
-  const materialization = acquisition.then(({ mcp, lease }) =>
-    mcp.materializeBundleMcpToolsForRun({
+  const recoveryDeadlineAtMs = params.mcpRecoveryDeadlineAtMs;
+  const materialization = acquisition.then(async ({ mcp, lease }) => {
+    if (recoveryDeadlineAtMs !== undefined) {
+      const runtime = lease.runtime;
+      if (supportsExpiredStartupRetryRecovery(runtime)) {
+        await runtime.recoverExpiredStartupRetries(recoveryDeadlineAtMs);
+      }
+    }
+    return await mcp.materializeBundleMcpToolsForRun({
       ...lease,
       agentId: params.agentId,
       reservedToolNames: params.reservedToolNames,
-    }),
-  );
+    });
+  });
   const surface = materialization.then((materialized) => {
     const applyPolicy = (candidates: AnyAgentTool[]) =>
       applyFinalEffectiveToolPolicy({

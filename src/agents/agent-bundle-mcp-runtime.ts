@@ -5,6 +5,7 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
   getSessionMcpRequestSignal,
@@ -688,6 +689,15 @@ function createServerMcpRuntime(
     return requireConnectedSession();
   };
 
+  const hasExpiredStartupRetry = (): boolean => {
+    const backoff = startup.get();
+    return (
+      backoff !== undefined &&
+      lastListedCatalog === undefined &&
+      monotonicNow() >= backoff.retryAfterMs
+    );
+  };
+
   const runtime: ServerMcpRuntime = {
     get nativeContextKey() {
       return nativeContextKey;
@@ -704,6 +714,20 @@ function createServerMcpRuntime(
         startupRetryAfterMs = undefined;
         invalidateCatalog();
       }
+    },
+    hasExpiredStartupRetry,
+    async awaitExpiredStartupRecovery(deadlineAtMs) {
+      if (!hasExpiredStartupRetry() || monotonicNow() >= deadlineAtMs) {
+        return getCatalog();
+      }
+      const recovered = await awaitWithinDeadline(loadCatalog, deadlineAtMs, monotonicNow);
+      if (recovered !== ABSOLUTE_DEADLINE_EXPIRED) {
+        return recovered;
+      }
+      catalogInFlight = undefined;
+      catalog ??= projectFailure(undefined, serverName, "startup recovery timed out");
+      catalogRetryAfterMs = monotonicDeadlineAfter(BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS);
+      return catalog;
     },
     pluginOwned:
       !Object.hasOwn(params.cfg?.mcp?.servers ?? {}, serverName) ||

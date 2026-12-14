@@ -156,10 +156,22 @@ export type BundleMcpSession = {
   catalogSubscription?: McpSubscription;
 };
 
-export type ServerMcpRuntime = SessionMcpRuntime & {
-  readonly pluginOwned: boolean;
-  resetStartupBackoff: () => void;
-  readonly nativeContextKey: string | undefined;
-  readonly nativeCapabilityContext: object | undefined;
-  readonly nativeViewCount: number;
+export type AwaitedStartupRecoveryRuntime = {
+  hasExpiredStartupRetry: () => boolean;
+  awaitExpiredStartupRecovery: (deadlineAtMs: number) => Promise<McpToolCatalog>;
 };
+
+export type ServerMcpRuntime = SessionMcpRuntime &
+  AwaitedStartupRecoveryRuntime & {
+    readonly pluginOwned: boolean;
+    resetStartupBackoff: () => void;
+    readonly nativeContextKey: string | undefined;
+    readonly nativeCapabilityContext: object | undefined;
+    readonly nativeViewCount: number;
+  };
+
+export function supportsAwaitedStartupRecovery(
+  runtime: SessionMcpRuntime,
+): runtime is SessionMcpRuntime & AwaitedStartupRecoveryRuntime {
+  return "awaitExpiredStartupRecovery" in runtime;
+}

@@ -103,6 +103,7 @@ const HEADLESS_TRIGGER_WALL_CLOCK_MS = 30_000;
 const HEADLESS_TRIGGER_TOOL_BUDGET = 5;
 const MIN_TRIGGER_PREPARATION_TIMEOUT_MS = 120_000;
 const CRON_SCRIPT_MCP_CLEANUP_GRACE_MS = 1_000;
+const MCP_RECOVERY_SCRIPT_RESERVE_MS = 5_000;
 
 type AssertTriggerCodesCoverHeadless = [CodeModeFailureCode | "tool_budget_exceeded"] extends [
   CronTriggerFailureCode,
@@ -130,6 +131,7 @@ type PreparedTriggerRuntime = {
     admitted: AdmittedRunContext,
     reservedToolNames: readonly string[],
     authority?: ScriptToolAuthority,
+    mcpRecoveryDeadlineAtMs?: number,
   ) => Promise<CronScriptMcpTools | undefined>;
   context: HookContext & { config: OpenClawConfig; agentId: string; sessionKey: string };
   pluginRegistry?: PluginRegistry;
@@ -331,6 +333,7 @@ async function prepareTriggerRuntime(
         admitted,
         reservedToolNames,
         authority,
+        mcpRecoveryDeadlineAtMs,
       ) => {
         const runId = admitted.operationalRunInstance.runId;
         return acquireCronScriptMcpTools({
@@ -344,6 +347,7 @@ async function prepareTriggerRuntime(
           capabilityProfile: await resolveCapabilityProfile(admitted, authority),
           reservedToolNames,
           hookContext: { ...context, runId, trigger: "cron" },
+          mcpRecoveryDeadlineAtMs,
         });
       };
       return {
@@ -468,6 +472,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       wallClockMs: number;
       maxToolCalls: number;
       label: string;
+      awaitMcpRecovery?: boolean;
     },
   ): Promise<
     | {
@@ -606,8 +611,16 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       assertActive();
       if (cronScriptReferencesMcp(script)) {
         const reservedToolNames = tools.map((tool) => tool.name);
+        const mcpRecoveryDeadlineAtMs = params.awaitMcpRecovery
+          ? evaluationScope.deadline - MCP_RECOVERY_SCRIPT_RESERVE_MS
+          : undefined;
         mcp = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
-          runtime.acquireMcpTools?.(admitted, reservedToolNames, toolAuthority),
+          runtime.acquireMcpTools?.(
+            admitted,
+            reservedToolNames,
+            toolAuthority,
+            mcpRecoveryDeadlineAtMs,
+          ),
         );
       }
       let mcpUnavailable: string | undefined;
@@ -694,6 +707,7 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
       const outcome = await run({
         ...params,
         wallClockMs: HEADLESS_TRIGGER_WALL_CLOCK_MS,
+        awaitMcpRecovery: true,
         maxToolCalls: HEADLESS_TRIGGER_TOOL_BUDGET,
         label: "cron trigger evaluation",
       });
