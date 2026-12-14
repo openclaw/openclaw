@@ -185,6 +185,23 @@ export async function sandboxRecreateCommand(
         return;
       }
 
+      if (!selected.runtime) {
+        const legacy = containers.filter((container) => {
+          const backend = "backendId" in container ? container.backendId : "docker";
+          return (
+            container.workspaceLayoutVersion !== 1 &&
+            (backend === undefined || backend === "docker" || backend === "podman")
+          );
+        });
+        if (legacy.length) {
+          runtime.error(
+            `Legacy runtimes require individual ownership confirmation and recovery before recreation:\n${legacy.map((container) => formatCliCommand(`openclaw sandbox recreate --runtime ${container.containerName}${selected.browser ? " --browser" : ""}`)).join("\n")}`,
+          );
+          runtime.exit(1);
+          return;
+        }
+      }
+
       runtime.log("\nSandbox runtimes to be recreated:\n");
       runtime.log(selected.browser ? "\n🌐 Browser Containers:" : "📦 Sandbox Runtimes:");
       for (const container of containers) {

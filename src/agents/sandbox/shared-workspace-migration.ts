@@ -369,8 +369,10 @@ export async function assertLegacySharedWorkspaceRetired(params: {
               getSandboxHostPathPolicyKey(
                 resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir),
               ) === getSandboxHostPathPolicyKey(requestedWorkspace) &&
-              getSandboxHostPathPolicyKey(mount.source) ===
-                getSandboxHostPathPolicyKey(requestedWorkspace)
+              isPathInside(
+                getSandboxHostPathPolicyKey(requestedWorkspace),
+                getSandboxHostPathPolicyKey(mount.source),
+              )
             ) &&
             !intentionalSources.some(
               (intentional) =>

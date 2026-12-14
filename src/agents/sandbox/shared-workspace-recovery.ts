@@ -33,41 +33,53 @@ async function archive(
   const [command, ...argv] = buildSandboxContainerEngineArgv(engine, args);
   const env = { ...(engine.baseEnv ?? process.env) };
   stripGatewayAllocatorEnv(env);
-  assertCurrent();
-  const spawned = await spawnProcessToFile(
-    command!,
-    argv,
-    { env, stdio: ["ignore", "pipe", "pipe"], signal: AbortSignal.timeout(10 * 60_000) },
-    { path: temporary },
-    (launch) => {
-      assertCurrent();
-      return launch();
-    },
-  );
-  let detail = "";
-  spawned.child.stderr?.on("data", (chunk: Buffer) => {
-    if (detail.length < 8192) {
-      detail += chunk.toString("utf8");
-    }
-  });
-  const bytes = await spawned.output;
-  if (spawned.child.exitCode !== 0) {
-    throw new Error(`Sandbox recovery archive failed: ${detail.trim() || spawned.child.exitCode}`);
-  }
-  const handle = await fs.open(temporary, "r+");
   try {
-    await handle.sync();
-  } finally {
-    await handle.close();
+    assertCurrent();
+    const spawned = await spawnProcessToFile(
+      command!,
+      argv,
+      { env, stdio: ["ignore", "pipe", "pipe"], signal: AbortSignal.timeout(10 * 60_000) },
+      { path: temporary },
+      (launch) => {
+        assertCurrent();
+        return launch();
+      },
+    );
+    let detail = "";
+    spawned.child.stderr?.on("data", (chunk: Buffer) => {
+      if (detail.length < 8192) {
+        detail += chunk.toString("utf8");
+      }
+    });
+    const bytes = await spawned.output;
+    if (spawned.child.exitCode !== 0) {
+      throw new Error(
+        `Sandbox recovery archive failed: ${detail.trim() || spawned.child.exitCode}`,
+      );
+    }
+    const handle = await fs.open(temporary, "r+");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    const { digest: sha256 } = await sha256File(temporary);
+    assertCurrent();
+    await publishFileNoClobber(temporary, file, {
+      strategy: "link-or-copy",
+      moveSource: true,
+      durability: "fail-closed",
+    });
+    return { path: file, bytes, sha256 };
+  } catch (cause) {
+    try {
+      assertCurrent();
+      await fs.rm(temporary, { force: true });
+    } catch (cleanup) {
+      throw new AggregateError([cause, cleanup], "Sandbox recovery archive and cleanup failed");
+    }
+    throw cause;
   }
-  const { digest: sha256 } = await sha256File(temporary);
-  assertCurrent();
-  await publishFileNoClobber(temporary, file, {
-    strategy: "link-or-copy",
-    moveSource: true,
-    durability: "fail-closed",
-  });
-  return { path: file, bytes, sha256 };
 }
 
 /** Only the exact idle generation's lifecycle owner may enter this operation. */
@@ -115,6 +127,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
     await params.recovered(migration);
   }
   let paused = false;
+  let uncommittedAttempt: string | undefined;
   try {
     if (migration.phase !== "recovered") {
       const root = await openFsSafeRoot(resolveStateDir(), {
@@ -125,6 +138,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
       await root.mkdir(relative);
       const attempt = path.join(migration.recoveryDirectory, randomUUID());
       await root.mkdir(path.relative(root.rootReal, attempt));
+      uncommittedAttempt = attempt;
       const files: SharedWorkspaceRecoveryFile[] = [];
       // Engine export excludes mounted files. At the admitted idle boundary,
       // capture live tmpfs contents through the container's own tar before pause.
@@ -202,10 +216,21 @@ export async function preserveSharedWorkspaceRuntime(params: {
         sha256: (await sha256File(mountsPath)).digest,
       });
       migration = { ...migration, phase: "recovered", files };
+      uncommittedAttempt = undefined;
       await params.recovered(migration);
     }
     assertCurrent();
     await params.remove();
+  } catch (cause) {
+    if (uncommittedAttempt) {
+      try {
+        assertCurrent();
+        await fs.rm(uncommittedAttempt, { recursive: true, force: true });
+      } catch (cleanup) {
+        throw new AggregateError([cause, cleanup], "Sandbox recovery and cleanup failed");
+      }
+    }
+    throw cause;
   } finally {
     if (paused) {
       const current = await containerState(engine, migration.id, {

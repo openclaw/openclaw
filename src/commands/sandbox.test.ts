@@ -35,6 +35,7 @@ vi.mock("@clack/prompts", async (importOriginal) => ({
 import { sandboxListCommand, sandboxRecreateCommand } from "./sandbox.js";
 
 const runtimeFields = {
+  workspaceLayoutVersion: 1 as const,
   sessionKey: "test-session",
   imageMatch: true,
   running: true,
@@ -185,6 +186,29 @@ describe("sandboxRecreateCommand", () => {
     expectOutput("log", `${removed.length} removed, 0 failed`);
     expect(clackConfirm).toHaveBeenCalledOnce();
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
+  });
+
+  it.each([{ all: true }, { agent: "work" }, { session: "agent:work:main" }])(
+    "requires exact legacy recovery before a broader recreation: %j",
+    async (selector) => {
+      mocks.listSandboxContainers.mockResolvedValue([
+        createContainer({ containerName: "legacy", workspaceLayoutVersion: undefined }),
+      ]);
+      await recreate({ ...selector, force: true });
+      expectOutput("error", "sandbox recreate --runtime legacy");
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
+      expect(clackConfirm).not.toHaveBeenCalled();
+    },
+  );
+
+  it("requires exact legacy browser recovery before bulk recreation", async () => {
+    mocks.listSandboxBrowsers.mockResolvedValue([
+      createBrowser({ containerName: "legacy-browser", workspaceLayoutVersion: undefined }),
+    ]);
+    await recreate({ all: true, browser: true, force: true });
+    expectOutput("error", "sandbox recreate --runtime legacy-browser --browser");
+    expect(mocks.removeSandboxBrowserContainer).not.toHaveBeenCalled();
   });
 
   it("should cancel on clack cancel symbol", async () => {

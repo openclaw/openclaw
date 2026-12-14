@@ -97,8 +97,8 @@ immutable container ID, and recovery directory. Confirming that exact runtime
 authorizes one-time recovery and removal; `--force` supplies the same confirmation
 without a prompt. If that runtime is already absent on the confirmed original
 engine, the command removes only its stale registry entry. A changed recorded
-identity still refuses cleanup. Bulk, agent, and session selectors do not make
-this ownership assertion.
+identity still refuses cleanup. Bulk, agent, and session selectors refuse
+legacy container runtimes and show the exact commands needed for individual recovery.
 
 Recovery files remain available until you remove them. Inspect an archive with
 `tar -tf <archive>` and recover only the files you recognize into the new shared

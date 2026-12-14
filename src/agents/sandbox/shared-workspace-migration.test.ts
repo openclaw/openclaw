@@ -565,6 +565,30 @@ it("preserves an expressly configured legacy custom bind", async () => {
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
+it("reopens its own legacy workspace with protected skill submounts", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const layout = resolveSandboxWorkspaceLayoutPaths({
+    cfg: resolveSandboxConfigForAgent(config, "private"),
+    rawSessionKey: "agent:private:main",
+    agentId: "private",
+    workspaceDir: agentWorkspace,
+  });
+  await registerLegacy(layout.scopeKey, "docker", false, { workspaceDir: layout.workspaceDir });
+  mounts = [
+    { Type: "bind", Source: layout.workspaceDir, Destination: "/workspace", RW: true },
+    ...["skills", ".agents/skills"].map((directory) => ({
+      Type: "bind",
+      Source: path.join(layout.workspaceDir, directory),
+      Destination: `/workspace/${directory}`,
+      RW: false,
+    })),
+  ];
+  expect((await prepare())?.workspaceDir).toBe(layout.workspaceDir);
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
 it("waits for admitted container usage before retiring the generation", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
