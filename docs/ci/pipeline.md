@@ -704,9 +704,9 @@ not replace substantive CI runs. Newer running, failed, or canceled runs still
 take precedence, and skipped release-gate dispatches still block approval. The
 existing CI job retains its check with the same name.
 GitHub requires both the check and the commit status when both share a required
-context. Missing approval, failed CI, or evaluation errors fail the review status.
-Missing or running CI leaves it pending and keeps merging blocked. CI completion
-automatically evaluates it again. An unfinished run-list entry is refreshed by
+context. Missing approval, failed CI, or policy evaluation errors fail the review
+status. Missing, running, or unreadable CI evidence leaves it pending and keeps
+merging blocked. CI completion automatically evaluates it again. An unfinished run-list entry is refreshed by
 exact run ID before waiting, so delayed list updates do not hide a completed
 attempt. Approval comments do not rerun the test suite.
 
@@ -819,12 +819,23 @@ These retries exclude writes, caller cancellation, certificate errors, invalid
 JSON, oversized responses, and unrecognized errors. HTTP, connection, and
 response-body errors identify the request method and endpoint.
 
-Security Review does not list every job in a CI attempt. It looks up checks named
-`openclaw/ci-gate` in the selected CI run's check suite, including earlier attempts,
-and reads their native Actions jobs. Exactly one job must belong to the selected
-attempt and have completed successfully. An incomplete list, an unrelated job,
+Security Review first reads the selected CI attempt's jobs at page sizes of 100,
+then 50, then 25 when larger pages fail. Complete, consistent attempt evidence determines
+the result without consulting the Checks API, including a failed or missing gate.
+If enumeration cannot complete, the review refreshes the run before looking up
+checks named `openclaw/ci-gate` in its check suite and reading their native Actions
+jobs. Exactly one job must belong to the selected attempt and have completed
+successfully. An incomplete list, an unreadable historical job, an unrelated job,
 or a same-named commit status cannot authorize success. The review rereads the
 CI run before publishing its result.
+
+A newer completed attempt or unavailable fallback evidence restarts the complete
+evaluation within the existing three-restart budget. Exhaustion leaves the
+required gate pending and fails the evaluation job, so a scheduled pass does not
+advance the reconciliation anchor past unresolved evidence. For pull-request CI
+runs, later scheduled passes can retry within the existing twelve-hour completion
+window and three-hour creation margin. This fallback cannot add a failed check to a healthy primary lookup: it
+is reached only when the normal attempt-job enumeration already could not finish.
 
 If a read-only request reaches its 30-second deadline, including while reading
 its response body, the script restarts the complete evaluation with fresh PR,

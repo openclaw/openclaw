@@ -11,6 +11,7 @@ import {
   securityReviewContracts,
 } from "./guard-review.mjs";
 import {
+  GitHubCiEvidenceError,
   GitHubDiffDataError,
   GitHubNoticePublicationError,
   GitHubRateLimitError,
@@ -51,9 +52,6 @@ function assertCiRunIdentity(current, expected) {
   if (
     current.id !== expected.id ||
     current.run_number !== expected.run_number ||
-    current.run_attempt < expected.run_attempt ||
-    (current.run_attempt === expected.run_attempt &&
-      current.check_suite_id !== expected.check_suite_id) ||
     current.head_sha !== expected.head_sha ||
     current.head_branch !== expected.head_branch ||
     current.path !== expected.path ||
@@ -65,7 +63,7 @@ function assertCiRunIdentity(current, expected) {
   }
 }
 
-async function ciGatePassed(api, root, run) {
+async function ciGatePassedFromChecks(api, root, run) {
   if (!Number.isSafeInteger(run.check_suite_id) || run.check_suite_id <= 0) {
     throw new Error("CI returned an invalid check suite identity.");
   }
@@ -108,7 +106,13 @@ async function ciGatePassed(api, root, run) {
       gates.push(job);
     }
   }
-  return gates.length === 1 && gates[0].status === "completed" && gates[0].conclusion === "success";
+  if (
+    gates.length === 0 ||
+    gates.some((gate) => gate.status !== "completed" || typeof gate.conclusion !== "string")
+  ) {
+    throw new GitHubCiEvidenceError("The current CI gate has not been fully observed.");
+  }
+  return gates.length === 1 && gates[0].conclusion === "success";
 }
 
 async function ciState(review) {
@@ -148,12 +152,7 @@ async function ciState(review) {
   const response = await api.request(
     `${root}/actions/workflows/ci.yml/runs?head_sha=${pullRequest.head.sha}&per_page=100`,
   );
-  if (
-    !Array.isArray(response.workflow_runs) ||
-    response.workflow_runs.length !== response.total_count ||
-    response.total_count > 100 ||
-    new Set(response.workflow_runs.map((candidate) => candidate.id)).size !== response.total_count
-  ) {
+  if (!Array.isArray(response.workflow_runs) || response.total_count > 100) {
     throw new Error("Cannot identify the current CI run.");
   }
   // A same-named status alone must never stand in for absent or unfinished CI.
@@ -202,18 +201,98 @@ async function ciState(review) {
   if (!run || run.status !== "completed") {
     return "pending";
   }
-  const passed = await ciGatePassed(api, root, run);
-  const current = await api.request(`${root}/actions/runs/${run.id}`);
-  const currentState = ciRunState(current);
-  assertCiRunIdentity(current, run);
-  assertCompletedRunObserved(current);
-  if (currentState === "pending") {
-    return "pending";
+  for (let observation = 0; observation < 2; observation += 1) {
+    let passed;
+    let checkSuiteId;
+    try {
+      const jobs = [];
+      for (let perPage = 100, page = 1; ; page += 1) {
+        let result;
+        try {
+          result = await api.request(
+            `${root}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=${perPage}&page=${page}`,
+            { retryServerErrors: perPage === 25 },
+          );
+        } catch (error) {
+          if (perPage === 25 || !(error?.status >= 500)) {
+            throw error;
+          }
+          perPage /= 2;
+          page = 2 * page - 2;
+          continue;
+        }
+        if (!Array.isArray(result.jobs) || !Number.isSafeInteger(result.total_count)) {
+          throw new Error("CI returned an invalid job list.");
+        }
+        jobs.push(...result.jobs);
+        if (jobs.length >= result.total_count) {
+          break;
+        }
+        if (result.jobs.length === 0 || page >= 100) {
+          throw new Error("CI did not return the complete job list.");
+        }
+      }
+      const gates = jobs.filter((job) => job.name === "openclaw/ci-gate");
+      if (
+        gates.some(
+          (job) =>
+            (job.run_id !== undefined && job.run_id !== run.id) ||
+            (job.run_attempt !== undefined && job.run_attempt !== run.run_attempt) ||
+            (job.head_sha !== undefined && job.head_sha !== run.head_sha),
+        )
+      ) {
+        return "pending";
+      }
+      passed =
+        gates.length === 1 && gates[0].status === "completed" && gates[0].conclusion === "success";
+    } catch (error) {
+      if (error instanceof GitHubRateLimitError || error instanceof ObsoleteReviewError) {
+        throw error;
+      }
+      try {
+        const current = await api.request(`${root}/actions/runs/${run.id}`);
+        const currentState = ciRunState(current);
+        assertCiRunIdentity(current, run);
+        assertCompletedRunObserved(current);
+        if (currentState === "pending") {
+          return "pending";
+        }
+        if (current.run_attempt !== run.run_attempt) {
+          run = current;
+          continue;
+        }
+        run = current;
+        passed = await ciGatePassedFromChecks(api, root, run);
+        checkSuiteId = run.check_suite_id;
+      } catch (fallbackError) {
+        if (
+          fallbackError instanceof GitHubRateLimitError ||
+          fallbackError instanceof ObsoleteReviewError
+        ) {
+          throw fallbackError;
+        }
+        throw new GitHubCiEvidenceError("The CI gate evidence is unavailable or changed.", {
+          cause: fallbackError,
+        });
+      }
+    }
+    const current = await api.request(`${root}/actions/runs/${run.id}`);
+    const currentState = ciRunState(current);
+    assertCiRunIdentity(current, run);
+    assertCompletedRunObserved(current);
+    if (currentState === "pending") {
+      return "pending";
+    }
+    if (current.run_attempt !== run.run_attempt) {
+      run = current;
+      continue;
+    }
+    if (checkSuiteId !== undefined && current.check_suite_id !== checkSuiteId) {
+      throw new GitHubCiEvidenceError("The CI check suite changed during gate discovery.");
+    }
+    return passed ? "success" : "failure";
   }
-  if (current.run_attempt !== run.run_attempt) {
-    throw new Error("The completed CI attempt changed during security review; rerun this review.");
-  }
-  return passed ? "success" : "failure";
+  throw new GitHubCiEvidenceError("CI evidence changed repeatedly during gate discovery.");
 }
 
 let recoveryReview;
@@ -326,6 +405,7 @@ async function main() {
       throw error;
     }
     if (
+      error instanceof GitHubCiEvidenceError ||
       error instanceof GitHubRateLimitError ||
       error instanceof GitHubStatusPublicationError ||
       error instanceof GitHubNoticePublicationError ||
