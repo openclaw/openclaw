@@ -198,6 +198,10 @@ export function handleChatInputHistoryKey(
             return false;
           }
           if (full === null) {
+            if (state.lastError) {
+              round.pending = undefined;
+              return false;
+            }
             recovery.onError();
             round.pending = { input, error: state.lastError };
             return false;

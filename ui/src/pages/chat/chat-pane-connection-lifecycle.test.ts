@@ -398,7 +398,10 @@ describe("chat pane connection lifecycle", () => {
       const { pane, state } = reconnectPane(history, { "chat.message.get": load });
       const connected = pane.context.gateway.snapshot;
       pane.applyGatewaySnapshot(connected);
-      await waitForSolid(() => expect(state.currentSessionId).toBe("retained"));
+      await waitForSolid(() => {
+        expect(state.currentSessionId).toBe("retained");
+        expect(state.chatLoading).toBe(false);
+      });
       state.handleChatDraftChange("Unsent");
       const press = (key: "ArrowUp" | "ArrowDown") =>
         state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
