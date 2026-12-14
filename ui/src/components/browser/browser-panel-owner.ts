@@ -69,7 +69,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     get stream(): BrowserPanelStream {
       return stream;
     },
-    handleGatewayEvent({ event, payload }: GatewayEventFrame): void {
+    handleGatewayEvent: ({ event, payload }: GatewayEventFrame): void => {
       if (
         event === "plugin.browser.login_ended" &&
         panel.login &&

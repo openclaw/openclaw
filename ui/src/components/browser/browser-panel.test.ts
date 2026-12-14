@@ -273,8 +273,8 @@ describe("Browser panel", () => {
     const tab = { target: "host", profile: "openclaw", targetId: account.targetId };
     let tabs = [account, other];
     let pending = true;
-    const status = createDeferred<void>();
-    const checking = createDeferred<void>();
+    const status = createDeferred();
+    const checking = createDeferred();
     const { client } = createBrowserClient(async ({ method, path, query }) => {
       if (path === "/tabs") {
         return { running: true, tabs };
