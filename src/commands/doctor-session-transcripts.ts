@@ -16,7 +16,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isHistoricalSessionSqliteMigrationIssue } from "../infra/session-sqlite-migration-issues.js";
-import { listExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
+import {
+  listExistingAgentDatabaseTargets,
+  projectExistingAgentDatabaseTargets,
+} from "../infra/session-sqlite-migration-readers.js";
 import { createLegacyStateMigrationStepReceipt } from "../infra/state-migrations.messages.js";
 import { runPostSessionPluginDoctorStateRepairs } from "../infra/state-migrations.plugin-doctor.js";
 import type {
@@ -288,10 +291,19 @@ export async function noteSessionTranscriptHealth(options?: {
       },
       maintenanceAuthority,
     );
-    const repairs =
-      params.invocationPurpose === "startup"
-        ? undefined
-        : await repairSessionRows(previewTargets, maintenanceAuthority);
+    let repairs: Awaited<ReturnType<typeof repairSessionRows>> | undefined;
+    if (params.invocationPurpose !== "startup") {
+      repairs = await repairSessionRows(previewTargets, maintenanceAuthority);
+    } else if (params.shouldRepair && report.targets.length > 0) {
+      const cfg = params.cfg ?? {};
+      await repairLegacyDashboardChatTypes({
+        apply: true,
+        cfg,
+        env: params.env,
+        targets: projectExistingAgentDatabaseTargets(report.targets, params.env, cfg),
+        integrityCheck: params.integrityCheck,
+      });
+    }
     const results = { entryStateReport: undefined, report, repairs };
     if (params.postSessionPluginMigrationPlanBound && !params.postSessionPluginMigration) {
       return results;
