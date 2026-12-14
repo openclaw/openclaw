@@ -157,6 +157,7 @@ export type MessageSendContext<TPayload = unknown, TSendResult = unknown> = {
 
 export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
   cfg: TConfig;
+  requireExactTarget?: boolean;
   to: string;
   text: string;
   sessionKey?: string;

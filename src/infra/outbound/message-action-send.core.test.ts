@@ -176,6 +176,11 @@ describe("runMessageAction core send routing", () => {
     await runMessageAction({ params, onDeliveryIntent });
     expect(onDeliveryIntent).toHaveBeenCalledOnce();
     expect(sendText).toHaveBeenCalledTimes(3);
+    expect(sendText.mock.calls.map(([ctx]) => ctx.requireExactTarget)).toEqual([
+      true,
+      undefined,
+      undefined,
+    ]);
     expect(handleAction).not.toHaveBeenCalled();
   });
 

@@ -98,6 +98,7 @@ function sendNextcloudTalkMessage(
     cfg: ctx.cfg,
     onPlatformSendDispatch: ctx.onPlatformSendDispatch,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
+    requireExactTarget: ctx.requireExactTarget,
   });
 }
 

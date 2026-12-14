@@ -66,6 +66,7 @@ async function postNextcloudTalkBot(params: {
   path: string;
   payload: object;
   signedValue: string;
+  requireExactTarget?: boolean;
   auditContext: string;
   beforeRequest?: () => void;
 }) {
@@ -78,6 +79,7 @@ async function postNextcloudTalkBot(params: {
   const guarded = await fetchWithSsrFGuard({
     url,
     beforeRequest: params.beforeRequest,
+    maxRedirects: params.requireExactTarget ? 0 : undefined,
     init: {
       method: "POST",
       headers: {
@@ -111,6 +113,7 @@ export async function sendMessageNextcloudTalk(
     silent?: boolean;
     onPlatformSendDispatch?: () => Promise<void>;
     assertDirectAdapterHandoff?: () => void;
+    requireExactTarget?: boolean;
   },
 ): Promise<NextcloudTalkSendResult> {
   const context = resolveNextcloudTalkSendContext(opts);
@@ -139,6 +142,7 @@ export async function sendMessageNextcloudTalk(
       ...(opts.silent ? { silent: true } : {}),
     },
     signedValue: message,
+    requireExactTarget: opts.requireExactTarget,
     beforeRequest: () => {
       opts.assertDirectAdapterHandoff?.();
       attempted = true;

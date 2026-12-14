@@ -20,7 +20,7 @@ function observe(pending: Promise<unknown>) {
   return state;
 }
 
-function send(operation: Operation, baseUrl: string) {
+function send(operation: Operation, baseUrl: string, requireExactTarget = false) {
   const account = {
     baseUrl,
     botSecret: "test-secret",
@@ -34,7 +34,7 @@ function send(operation: Operation, baseUrl: string) {
   return operation === "preflight"
     ? probeNextcloudTalkBotResponseFeature({ account: resolveNextcloudTalkAccount({ cfg }) })
     : operation === "message"
-      ? sendMessageNextcloudTalk("room:abc123", "hello", opts)
+      ? sendMessageNextcloudTalk("room:abc123", "hello", { ...opts, requireExactTarget })
       : sendReactionNextcloudTalk("room:abc123", "m-1", "ok", opts);
 }
 
@@ -211,6 +211,32 @@ it("keeps a blocked network preflight distinct from a dispatched Talk request", 
     },
   );
 });
+
+it.each([301, 302, 303, 307, 308])(
+  "does not forward an exact-room post on HTTP %i",
+  async (status) => {
+    const requests: string[] = [];
+    await withServer(
+      (request, response) => {
+        request.resume();
+        requests.push(`${request.method} ${request.url}`);
+        if (request.url === BOT_PATH + "/message") {
+          response.writeHead(status, {
+            location: BOT_PATH.replace("abc123", "other") + "/message",
+          });
+        } else {
+          response.writeHead(201);
+        }
+        response.end();
+      },
+      async (baseUrl) => {
+        const result = await observe(send("message", baseUrl, true)).result;
+        expect(requests).toEqual([`POST ${BOT_PATH}/message`]);
+        expect(result).toMatchObject({ status, maxRedirects: 0 });
+      },
+    );
+  },
+);
 
 it.each(["direct", "redirect", "conflict"] as const)(
   "reports accepting room evidence for %s delivery",

@@ -78,10 +78,12 @@ Send-capable plugins declare what they can render through message capabilities:
 
 A plugin can also return `singleLiteralText: true` from `describeMessageTool`
 for an account that posts the core planner's single plain-text unit verbatim,
-without splitting or rewriting it inside the transport. This optional field
-is a rendering guarantee, not permission to start a session. Omit it when the
-final body is unknown. Only `send` with `run=true` requires it; ordinary sends
-keep their existing rendering and queue behavior.
+without splitting or rewriting it inside the transport. For these posts the
+text adapter receives `requireExactTarget: true`. Do not follow redirects or
+forward the request to another recipient. Omit the opt-in if the adapter cannot
+guarantee both the final body and target. This is not permission to start a
+session. Only `send` with `run=true` requires it; ordinary sends keep their
+existing rendering and queue behavior.
 
 Core decides whether to render the presentation natively or degrade it to text.
 Do not expose unapproved provider-native UI escape hatches from the generic

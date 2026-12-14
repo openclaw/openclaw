@@ -206,6 +206,7 @@ function createPluginHandler(
     conversationReadOrigin: params.conversationReadOrigin,
     deliveryQueueId: params.deliveryQueueId,
     preparedMessageId: params.preparedMessageId,
+    ...(params.requireExactTarget ? { requireExactTarget: true } : {}),
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
     onPlatformSendDispatch: params.onPlatformSendDispatch,
     onDeliveryResult: params.onDeliveryResult,

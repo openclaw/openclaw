@@ -215,6 +215,7 @@ export async function deliverOutboundPayloadsCore(
   const createHandler = (mediaSources: readonly string[]) =>
     createChannelHandler({
       ...resolveChannelHandlerParams(params, reply, mediaSources),
+      requireExactTarget: Boolean(params.validateSingleTextPost),
       cfg,
       channel,
       to,

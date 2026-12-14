@@ -182,6 +182,7 @@ type OutboundChannelContext = {
 };
 
 export type ChannelHandlerParams = OutboundChannelContext & {
+  requireExactTarget?: boolean;
   agentId?: string;
   sessionKey?: string;
   replyToId?: string | null;
