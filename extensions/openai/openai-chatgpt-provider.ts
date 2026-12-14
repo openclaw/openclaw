@@ -509,7 +509,21 @@ export function buildOpenAICodexProviderHooks(): Required<
   >
 > {
   return {
-    resolveDynamicModel: resolveCodexForwardCompatModel,
+    resolveDynamicModel: (ctx) => {
+      const model = resolveCodexForwardCompatModel(ctx);
+      if (
+        model?.maxTokensSource !== "configured" ||
+        model.api !== "openai-chatgpt-responses" ||
+        !isOpenAICodexBaseUrl(model.baseUrl)
+      ) {
+        return model;
+      }
+      // A configured registry row can have no catalog backing it, or only
+      // partial compat. Supply the provider defaults before the row's fields.
+      const id = normalizeLowercaseStringOrEmpty(model.id);
+      const defaults = OPENAI_MANIFEST_MODELS.find((entry) => entry.id === id)?.compat;
+      return defaults ? { ...model, compat: { ...defaults, ...model.compat } } : model;
+    },
     preferRuntimeResolvedModel: (ctx) => {
       if (!isOpenAIProvider(ctx.provider)) {
         return false;

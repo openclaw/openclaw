@@ -559,8 +559,7 @@ export function applyConfiguredProviderOverrides(params: {
     discoveredModel?.maxTokensSource === "configured" &&
     discoveredModel.api === "openai-chatgpt-responses" &&
     discoveredModel.compat &&
-    catalogModel &&
-    !modelTransportRoutesMatch(catalogModel, resolvedTransport) &&
+    (!catalogModel || !modelTransportRoutesMatch(catalogModel, resolvedTransport)) &&
     modelTransportRoutesPhysicallyMatch(discoveredModel, resolvedTransport)
   ) {
     const routes = resolveProviderModelRoutes({ provider: params.provider, modelId, env: {} });
@@ -568,15 +567,13 @@ export function applyConfiguredProviderOverrides(params: {
       routes?.kind === "routes" &&
       routes.routes.some((route) => modelTransportRoutesPhysicallyMatch(route, discoveredModel))
     ) {
-      const { cachesInstructions, codeMode } = metadataOverrideModel?.compat ?? {};
+      // Preserve the entire explicit block that a mismatched static route
+      // would otherwise return, filling only omitted fields from this route.
       catalogModel = {
         ...discoveredModel,
-        compat: {
-          ...discoveredModel.compat,
-          ...(cachesInstructions !== undefined ? { cachesInstructions } : {}),
-          ...(codeMode !== undefined ? { codeMode } : {}),
-        },
+        compat: { ...discoveredModel.compat, ...metadataOverrideModel?.compat },
       };
+      hasCatalogOwnedModel = true;
     }
   }
   const catalogRoute = {

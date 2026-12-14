@@ -225,6 +225,49 @@ describe("OpenAI dynamic model capabilities", () => {
     });
   });
 
+  it.each([
+    { name: "no catalog", compat: undefined },
+    { name: "an explicit cache policy", compat: { cachesInstructions: true } },
+    { name: "explicit system role", compat: { supportsDeveloperRole: false } },
+    { name: "a custom relay", compat: undefined, relay: true },
+  ])("scopes ChatGPT defaults for configured rows with $name", ({ compat, relay }) => {
+    const id = "gpt-6.2-astra";
+    const route = {
+      api: "openai-chatgpt-responses",
+      baseUrl: relay ? "https://relay.example/v1" : "https://chatgpt.com/backend-api/codex",
+    } as const;
+    const row: ProviderRuntimeModel = {
+      ...route,
+      provider: "openai",
+      id,
+      name: id,
+      reasoning: true,
+      input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 1_050_000,
+      maxTokens: 512,
+      maxTokensSource: "configured",
+      compat,
+    };
+    const model = buildOpenAIProvider().resolveDynamicModel?.({
+      provider: "openai",
+      modelId: id,
+      agentRuntimeId: "openclaw",
+      providerConfig: { ...route, models: [] },
+      modelRegistry: modelRegistry([row]),
+    });
+    expect(model).toMatchObject({ ...route, maxTokens: 512 });
+    if (relay) {
+      expect(model?.compat).toBeUndefined();
+    } else {
+      expect(model?.compat).toMatchObject({
+        cachesInstructions: false,
+        codeMode: "preferred",
+        ...compat,
+      });
+    }
+  });
+
   it.each([128_000, 272_000, 700_000])(
     "preserves GPT-6.1 Sol subscription context override %s",
     (contextTokens) => {

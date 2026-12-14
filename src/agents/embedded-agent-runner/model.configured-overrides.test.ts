@@ -49,7 +49,14 @@ describe("configured model proxy routing", () => {
 
   it.each([
     { name: "ChatGPT", route: chatGPT, expected: subscriptionCompat },
+    { name: "no static row", route: chatGPT, noStatic: true, expected: subscriptionCompat },
     { name: "explicit settings", route: chatGPT, compat: override, expected: override },
+    {
+      name: "explicit system role",
+      route: chatGPT,
+      compat: { cachesInstructions: false, supportsDeveloperRole: false },
+      expected: { ...subscriptionCompat, supportsDeveloperRole: false },
+    },
     {
       name: "partial override",
       route: chatGPT,
@@ -64,7 +71,7 @@ describe("configured model proxy routing", () => {
     { name: "public API", route: platform, expected: platformCompat },
   ])(
     "uses route-specific capabilities for an explicit OpenAI row: $name",
-    ({ route, compat, expected }) => {
+    ({ route, compat, expected, noStatic }) => {
       const id = "gpt-6.2-astra";
       const model = { ...catalogModel, provider: "openai", id, name: id, contextWindow: 32_000 };
       const resolved = applyConfiguredProviderOverrides({
@@ -93,7 +100,8 @@ describe("configured model proxy routing", () => {
         manifestAlias: { provider: "openai" },
         providerMetadataOwners,
         preferDiscoveredModelMetadata: true,
-        getStaticCatalogModel: () => ({ ...model, ...platform, compat: platformCompat }),
+        getStaticCatalogModel: () =>
+          noStatic ? undefined : { ...model, ...platform, compat: platformCompat },
         runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
       });
       expect(resolved?.maxTokens).toBe(512);
