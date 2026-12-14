@@ -181,6 +181,7 @@ final class NodeAppModel {
         fileprivate(set) var pluginId: String?
         fileprivate(set) var toolName: String?
         fileprivate(set) var pluginSeverity: String?
+        fileprivate(set) var scope: ExecApprovalScope?
         // Discovery provenance is transient: cached approvals must rediscover their
         // source under the current operator before contributing session attention.
         var attentionSource: ApprovalAttentionSource?
@@ -189,7 +190,7 @@ final class NodeAppModel {
         private enum CodingKeys: String, CodingKey {
             case id, kind, gatewayStableID, commandText, commandPreview, warningText
             case allowedDecisions, host, nodeId, agentId, expiresAtMs
-            case descriptionText, pluginId, toolName, pluginSeverity
+            case descriptionText, pluginId, toolName, pluginSeverity, scope
         }
 
         var allowsAllowOnce: Bool {
@@ -747,10 +748,6 @@ final class NodeAppModel {
     private var backgroundReconnectLeaseUntil: Date?
     @ObservationIgnored private var foregroundGatewayResumeCheckTask: Task<Void, Never>?
     @ObservationIgnored private var foregroundGatewayResumeGeneration: UInt64 = 0
-    private var foregroundGatewayResumeCheckInFlight: Bool {
-        self.foregroundGatewayResumeCheckTask != nil
-    }
-
     private var lastSignificantLocationWakeAt: Date?
     private var watchChatStorageWarning: String?
     private var watchChatAdmissionWarning: String?
@@ -1822,18 +1819,26 @@ final class NodeAppModel {
                 + "disconnect=true"
         self.pushWakeLogger.info("\(suppressLogMessage, privacy: .public)")
         Task { [weak self] in
-            guard let self else { return }
-            await self.operatorGateway.disconnect()
-            await self.nodeGateway.disconnect()
-            await MainActor.run {
-                guard !self.isLocalGatewayFixtureEnabled else { return }
-                self.apply(.stopped, to: .operator, route: nil)
-                self.apply(.stopped, to: .node, route: nil)
-                self.talkMode.updateGatewayConnected(false)
-                if self.isBackgrounded {
-                    LiveActivityManager.shared.endActivity(reason: "background_idle")
-                }
+            guard let self, self.backgroundReconnectSuppressed else { return }
+            await self.disconnectGatewaySessionsForRetry()
+        }
+    }
+
+    private func disconnectGatewaySessionsForRetry() async {
+        let generation = self.gatewayRouteGeneration
+        await self.operatorGateway.disconnect()
+        guard self.gatewayRouteGeneration == generation else { return }
+        await self.nodeGateway.disconnect()
+        guard self.gatewayRouteGeneration == generation, !self.isLocalGatewayFixtureEnabled else { return }
+        if self.backgroundReconnectSuppressed {
+            self.apply(.stopped, to: .operator, route: nil)
+            self.apply(.stopped, to: .node, route: nil)
+            self.talkMode.updateGatewayConnected(false)
+            if self.isBackgrounded {
+                LiveActivityManager.shared.endActivity(reason: "background_idle")
             }
+        } else {
+            self.apply(.dropped, to: .node, route: nil)
         }
     }
 
@@ -2165,14 +2170,24 @@ final class NodeAppModel {
 
     func refreshGatewayOverviewIfConnected() async {
         guard self.operatorConnected else { return }
-        if self.foregroundGatewayResumeCheckInFlight {
-            GatewayDiagnostics.log("gateway overview refresh deferred reason=foreground_resume_check")
-            try? await Task.sleep(
-                nanoseconds: UInt64(Self.foregroundResumeHealthTimeoutSeconds) * 1_000_000_000)
-            guard self.operatorConnected, !self.foregroundGatewayResumeCheckInFlight else { return }
+        let generation = self.foregroundGatewayResumeGeneration
+        func isCurrent() -> Bool {
+            self.foregroundGatewayResumeGeneration == generation && self.operatorConnected && !Task.isCancelled
         }
-        await self.refreshBrandingFromGateway()
-        await self.refreshAgentsFromGateway()
+        if let check = self.foregroundGatewayResumeCheckTask {
+            GatewayDiagnostics.log("gateway overview refresh deferred reason=foreground_resume_check")
+            let ready = try? await AsyncTimeout.withTimeout(
+                seconds: Double(Self.foregroundResumeHealthTimeoutSeconds),
+                onTimeout: { CancellationError() },
+                operation: {
+                    await check.value
+                    return !check.isCancelled
+                })
+            guard ready == true, self.foregroundGatewayResumeCheckTask == nil, isCurrent() else { return }
+        }
+        await self.refreshBrandingFromGateway(shouldApply: isCurrent)
+        guard isCurrent() else { return }
+        await self.refreshAgentsFromGateway(shouldApply: isCurrent)
     }
 
     func retireSelectedAgentIfRemoved(from agents: [AgentSummary]) {
@@ -2692,15 +2707,7 @@ final class NodeAppModel {
                 }
             },
             onFailure: { [weak self] _ in
-                guard let self else { return }
-                await self.operatorGateway.disconnect()
-                await self.nodeGateway.disconnect()
-                await MainActor.run {
-                    guard !self.isLocalGatewayFixtureEnabled else { return }
-                    self.apply(.dropped, to: .operator, route: nil)
-                    self.apply(.dropped, to: .node, route: nil)
-                    self.talkMode.updateGatewayConnected(false)
-                }
+                await self?.disconnectGatewaySessionsForRetry()
             })
     }
 
@@ -3637,9 +3644,9 @@ extension NodeAppModel {
         self.chatSessionPreview = preview.map {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
-        self.focusChatSession(sessionKey)
-        // Start loading the selected chat before the drawer redraws. Cold routing still restores first.
-        if let current = self.chatPresentation.viewModel, current.sessionKey != self.chatSessionKey,
+        let focusChanged = self.focusChatSession(sessionKey)
+        if let current = self.chatPresentation.viewModel,
+           focusChanged || current.sessionKey != self.chatSessionKey,
            self.chatSessionRoutingContract != nil
         {
             self.chatPresentation.sync(appModel: self)
@@ -3720,12 +3727,14 @@ extension NodeAppModel {
         return true
     }
 
-    func focusChatSession(_ sessionKey: String?) {
+    @discardableResult
+    func focusChatSession(_ sessionKey: String?) -> Bool {
         let previousSessionKey = self.chatSessionKey
         let nextSessionKey = Self.trimmedOrNil(sessionKey)
         // Talk can temporarily target a Watch-selected chat. Wake still belongs
         // to phone focus, even when Talk already has the destination key.
-        if previousSessionKey != (nextSessionKey ?? self.mainSessionKey) {
+        let changed = previousSessionKey != (nextSessionKey ?? self.mainSessionKey)
+        if changed {
             self.voiceWake.discardCaptureForRouteChange()
         }
         self.focusedChatSessionKey = nextSessionKey
@@ -3734,6 +3743,7 @@ extension NodeAppModel {
                 stableID: stableID, sessionKey: self.focusedChatSessionKey)
         }
         self.synchronizeTalkSessionKey()
+        return changed
     }
 
     /// Session changes invalidate queued PTT admission before Talk cancels any
@@ -8814,7 +8824,8 @@ extension NodeAppModel {
                 host: self.approvalPresentationString(presentation.host),
                 nodeId: self.approvalPresentationString(presentation.nodeid),
                 agentId: self.approvalPresentationString(presentation.agentid),
-                expiresAtMs: Int64(snapshot.expiresatms))
+                expiresAtMs: Int64(snapshot.expiresatms),
+                scope: presentation.scope.map { ExecApprovalScope($0, execCommand: presentation.commandtext) })
         case let .plugin(presentation):
             ExecApprovalPrompt(
                 id: snapshot.id,
@@ -8827,7 +8838,8 @@ extension NodeAppModel {
                 descriptionText: presentation.description,
                 pluginId: self.approvalPresentationString(presentation.pluginid),
                 toolName: self.approvalPresentationString(presentation.toolname),
-                pluginSeverity: presentation.severity.rawValue)
+                pluginSeverity: presentation.severity.rawValue,
+                scope: presentation.scope.map { ExecApprovalScope($0) })
         case let .systemAgent(presentation):
             ExecApprovalPrompt(
                 id: snapshot.id,

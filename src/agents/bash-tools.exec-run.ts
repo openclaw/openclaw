@@ -20,6 +20,7 @@ import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/s
 import { isSecretEgressProxyActive } from "../secrets/egress-proxy/registry.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
@@ -75,9 +76,19 @@ import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-se
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
-import { withoutGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
+
+function waitForExecOutcome(outcome: ExecProcessHandle["promise"]) {
+  return runInDetachedAsyncContext(() => {
+    const backgrounded = createDeferredCore<{ status: "backgrounded" }>();
+    const result = Promise.race([
+      outcome.then((value) => ({ status: "settled" as const, outcome: value })),
+      backgrounded.promise,
+    ]);
+    return { backgrounded, result };
+  });
+}
 
 export function createExecTool(defaults?: ExecToolDefaults) {
   const secretEgressEnabled = isSecretEgressProxyActive();
@@ -386,7 +397,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
       let run: ExecProcessHandle;
       let returnAfterMs: number | undefined;
-      let settled = false;
       try {
         if (elevatedRequested) {
           logInfo("exec: elevated command");
@@ -606,9 +616,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           approvalTransport,
           initiateSpawn: gatewayApproval?.initiateSpawn,
           releaseSpawn: gatewayApproval?.releaseSpawn,
-          onSettledBeforeNotify: () => {
-            settled = true;
-          },
         });
         bindShellProcess(run.session, receipt);
         discardPreparedSandboxWorkdir = null;
@@ -622,18 +629,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let yieldTimer: NodeJS.Timeout | null = null;
       let registeredAbortSignal: AbortSignal | null = null;
       let toolAborted = false;
-      const backgrounded = withoutGatewayToolCallerIdentity(() =>
-        createDeferredCore<{ status: "backgrounded" }>(),
-      );
-      const result = withoutGatewayToolCallerIdentity(() =>
-        Promise.race([
-          run.promise.then((outcome) => ({ status: "settled" as const, outcome })),
-          backgrounded.promise,
-        ]),
-      );
+      const { backgrounded, result } = waitForExecOutcome(run.promise);
 
       const onYieldNow = () => {
-        if (yielded || toolAborted || run.session.finalizing || settled) {
+        if (yielded || toolAborted || run.session.finalizing || run.session.exited) {
           return;
         }
         yielded = true;

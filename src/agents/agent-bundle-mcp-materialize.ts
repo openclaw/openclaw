@@ -39,6 +39,7 @@ import type {
   McpAppRequesterIdentity,
   SessionMcpRuntime,
 } from "./agent-bundle-mcp-types.js";
+import type { RunAgentHarnessGatewayQuestionParams } from "./harness/user-input-bridge.js";
 import {
   createMcpClientElicitationHandler,
   runWithMcpElicitationHandler,
@@ -337,6 +338,7 @@ export async function materializeBundleMcpToolsForRun(params: {
   agentId?: string;
   appRequester?: McpAppRequesterIdentity;
   operatorConnect?: OperatorMcpConnectContext;
+  questionDelivery?: RunAgentHarnessGatewayQuestionParams["delivery"];
   reservedToolNames?: Iterable<string>;
   releaseLease?: () => void;
   disposeRuntime?: () => Promise<void>;
@@ -415,6 +417,7 @@ export async function materializeBundleMcpToolsForRun(params: {
         createMcpClientElicitationHandler({
           sessionKey: runtime.sessionKey,
           agentId: params.agentId,
+          delivery: params.questionDelivery,
           prepareResourceContext:
             runtime.isRequesterScopedServer?.(serverName) && !appRequester
               ? undefined

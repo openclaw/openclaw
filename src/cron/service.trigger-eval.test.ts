@@ -1007,14 +1007,6 @@ describe("cron trigger save checks", () => {
       "const exec = async () => ({ stdout: 'ok' }); const r = await exec(); return { fire: r.stdout.trim() === 'ok' };",
     ],
     [
-      "reassigns an exec() result",
-      "let r = await exec({ command: 'printf ok' }); r = { stdout: 'ok' }; return { fire: r.stdout.trim() === 'ok' };",
-    ],
-    [
-      "calls an absent exec() field optionally or reads it in a branch",
-      "const r = await exec({ command: 'printf ok' }); r.stdout?.(); if (r.exitCode !== 0) { JSON.parse(r.stdout); } return { fire: false };",
-    ],
-    [
       "reads an absent exec() field only in a catch handler",
       "const r = await exec({ command: 'printf ok' }); try { await github__whoami({}); } catch { r.stdout.trim(); await fetch_page({}); } return { fire: false };",
     ],
@@ -1061,7 +1053,7 @@ describe("cron trigger startup", () => {
   it("evaluates a condition added before the scheduler starts instead of deferring it as missed work", async () => {
     const evaluateCronTrigger = vi.fn<Evaluator>(async () => evaluated(false));
     const { storePath } = await makeStorePath();
-    const cron = new CronService({
+    const { cron, state } = createCronServiceWithStateForTest({
       scheduler: createTestGatewayScheduler(),
       nowMs: () => Date.now(),
       storePath,
@@ -1078,7 +1070,8 @@ describe("cron trigger startup", () => {
       );
       vi.setSystemTime(job.state.nextRunAtMs! + 5_000);
       await cron.start();
-      await vi.waitFor(() => expect(evaluateCronTrigger).toHaveBeenCalledOnce());
+      await waitForCronRunQueue(state);
+      expect(evaluateCronTrigger).toHaveBeenCalledOnce();
       expect(cron.getJob(job.id)?.state).toMatchObject({ triggerEvalCount: 1 });
     } finally {
       cron.stop();

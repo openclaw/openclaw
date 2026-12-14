@@ -24,10 +24,6 @@ type ExecutionSelectionEntry = Pick<
   | "agentRuntimeOverride"
   | "agentHarnessId"
   | "pluginOwnerId"
-  | "modelSelectionLocked"
-  | "providerOverride"
-  | "modelOverride"
-  | "modelOverrideSource"
 >;
 
 type ExecutionSelectionRun = {
@@ -63,18 +59,6 @@ export function captureReplySessionExecutionSelection(params: {
       sessionRoot: sessionEntry?.sessionRoot,
       agentRuntimeOverride: sessionEntry?.agentRuntimeOverride,
       agentHarnessId: resolveSessionPinnedHarnessId(sessionEntry),
-      modelSelectionLocked: sessionEntry?.modelSelectionLocked,
-      model:
-        sessionEntry?.modelOverrideSource !== "auto" &&
-        (sessionEntry?.providerOverride ||
-          sessionEntry?.modelOverride ||
-          sessionEntry?.modelOverrideSource)
-          ? {
-              provider: sessionEntry.providerOverride,
-              model: sessionEntry.modelOverride,
-              source: sessionEntry.modelOverrideSource,
-            }
-          : undefined,
       authProfile: explicitAuth
         ? { id: sessionEntry?.authProfileOverride, source: authSource }
         : undefined,

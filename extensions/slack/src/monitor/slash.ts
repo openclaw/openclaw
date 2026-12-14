@@ -34,6 +34,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { danger, logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
+import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { chunkItems } from "openclaw/plugin-sdk/text-chunking";
 import { resolveSlackAccount, type ResolvedSlackAccount } from "../accounts.js";
@@ -43,6 +44,7 @@ import { requireSlackPostMessageTimestamp } from "../client-delivery.js";
 import { normalizeSlackRouteBindingConfig } from "../conversation-binding-route.js";
 import { formatSlackError } from "../errors.js";
 import { truncateSlackText } from "../truncate.js";
+import { normalizeSlackAllowOwnerEntry, resolveSlackUserAllowListForTeam } from "./allow-list.js";
 import { resolveSlackCommandIngress, resolveSlackEffectiveAllowFrom } from "./auth.js";
 import { resolveSlackChannelConfig, type SlackChannelConfigResolved } from "./channel-config.js";
 import {
@@ -726,6 +728,18 @@ export function createSlackCommandHandler(params: {
           return false;
         }
       }
+      const senderRecipient = normalizeLowercaseStringOrEmpty(command.user_id);
+      const pinnedMainDmOwner =
+        isDirectMessage && commandTargetSessionKey === route.mainSessionKey
+          ? resolvePinnedMainDmOwnerFromAllowlist({
+              dmScope: cfg.session?.dmScope,
+              allowFrom: resolveSlackUserAllowListForTeam({
+                allowList: ctx.allowFrom,
+                teamId: routingTeamId,
+              }),
+              normalizeEntry: normalizeSlackAllowOwnerEntry,
+            })
+          : null;
       await dispatchChannelInboundTurn({
         cfg,
         channel: "slack",
@@ -735,6 +749,19 @@ export function createSlackCommandHandler(params: {
           sessionKey: ctxPayload.SessionKey ?? route.sessionKey,
         },
         ctxPayload,
+        // A non-owner's route update is always skipped; it only carries the pin to reply setup.
+        record:
+          pinnedMainDmOwner && pinnedMainDmOwner !== senderRecipient
+            ? {
+                updateLastRoute: {
+                  sessionKey: route.mainSessionKey,
+                  channel: "slack",
+                  to: slashReplyTarget,
+                  accountId: route.accountId,
+                  mainDmOwnerPin: { ownerRecipient: pinnedMainDmOwner, senderRecipient },
+                },
+              }
+            : undefined,
         dispatchReplyFromConfig: ctx.dispatchReplyFromConfig,
         replyPipeline: { transformReplyPayload: sanitizeSlackMonitorReplyPayload },
         dispatcherOptions: {

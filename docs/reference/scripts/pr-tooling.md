@@ -54,9 +54,12 @@ See the [merge recovery contract](/reference/scripts/merge-recovery).
 ## Wrapper execution and dependencies
 
 Revision exports read only the selected tree paths and their blobs through one
-`git cat-file --batch` process. A disposable index containing only those entries
-lets Git batch any missing blobs through its existing promisor routing before
-export; it never replaces the working index. Exports preserve raw blob bytes, executable modes,
+`git cat-file --batch` process. A local batch check first confirms which blobs are
+available. When all are present, the export skips the temporary index and leaves
+no extra tree objects in the repository. If any are missing or Git lacks
+`--no-lazy-fetch`, a disposable index lets Git fetch the selected blobs in one
+batch through its configured promisor remote. The working index stays intact.
+Exports preserve raw blob bytes, executable modes,
 and symlinks without applying archive attributes or checkout filters. The
 bootstrap exporter itself comes directly from the authenticated main revision;
 the existing verification still checks extracted helpers before execution.

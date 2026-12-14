@@ -216,20 +216,21 @@ function readSessionRowAncestors<T extends records.Row>(
   const ancestors: T[] = [];
   for (const child of pending) {
     const parents = new Set(child.parents);
+    const requesterKeysByAgent = new Map<string, Set<string>>();
     for (const run of owner.context.subagentRunsByChildSessionKey.get(child.key) ?? []) {
+      const agentId = run.requesterAgentId ?? child.agentId;
+      const storePath = agentId === child.agentId ? child.storeTarget.storePath : undefined;
+      let requesterKeys = requesterKeysByAgent.get(agentId);
+      if (!requesterKeys) {
+        requesterKeys = new Set();
+        requesterKeysByAgent.set(agentId, requesterKeys);
+      }
       for (const key of [run.requesterSessionKey, run.swarmRequesterSessionKey]) {
-        if (key) {
-          const agentId = run.requesterAgentId ?? child.agentId;
-          parents.add(
-            records.parentReference(
-              owner.cfg,
-              key,
-              agentId,
-              agentId === child.agentId ? child.storeTarget.storePath : undefined,
-              owner.referenced,
-            ),
-          );
+        if (!key || requesterKeys.has(key)) {
+          continue;
         }
+        requesterKeys.add(key);
+        parents.add(records.parentReference(owner.cfg, key, agentId, storePath, owner.referenced));
       }
     }
     for (const ref of parents) {

@@ -1,5 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveSessionTitleSource } from "../sessions/session-title-source.js";
+import {
+  resolveSessionTitleSource,
+  resolveTaskTitleSource,
+} from "../sessions/session-title-source.js";
 
 const DERIVED_GOAL_TITLE_MAX_LEN = 60;
 
@@ -75,8 +78,10 @@ function toSentenceCase(text: string): string {
   return `${first.toUpperCase()}${text.slice(1)}`;
 }
 
+const SENTENCE_BOUNDARY = /(?<=[.!?])\s+/;
+
 function pickGoalSentence(normalized: string): string {
-  const sentences = normalized.split(/(?<=[.!?])\s+/);
+  const sentences = normalized.split(SENTENCE_BOUNDARY);
   for (const sentence of sentences) {
     const words = sentence.replace(/^["'`([{]+/, "").split(/\s+/);
     const lead = words[0]?.toLowerCase();
@@ -87,17 +92,22 @@ function pickGoalSentence(normalized: string): string {
   return normalized;
 }
 
+function sessionTitleText(source: string | null): string | undefined {
+  const text = source?.replace(/\s+/g, " ").trim();
+  return text && !isHostEnvelope(text) ? text : undefined;
+}
+
+export function deriveTaskSessionTitle(task: string): string | undefined {
+  const source = resolveTaskTitleSource(task);
+  const text = sessionTitleText(source?.split(/\n\s*\d+\.\s/, 1)[0] ?? null);
+  if (!text) {
+    return undefined;
+  }
+  const [opening = text, next] = text.split(SENTENCE_BOUNDARY, 2);
+  return truncateTitle(next && /^\d+\.$/.test(opening) ? `${opening} ${next}` : opening);
+}
+
 export function deriveGoalSessionTitle(firstUserMessage?: string | null): string | undefined {
-  if (!firstUserMessage) {
-    return undefined;
-  }
-  const stripped = resolveSessionTitleSource(firstUserMessage)?.replace(/\s+/g, " ").trim();
-  if (!stripped || isHostEnvelope(stripped)) {
-    return undefined;
-  }
-  const goal = pickGoalSentence(stripped);
-  if (!goal) {
-    return undefined;
-  }
-  return truncateTitle(toSentenceCase(goal));
+  const text = firstUserMessage && sessionTitleText(resolveSessionTitleSource(firstUserMessage));
+  return text ? truncateTitle(toSentenceCase(pickGoalSentence(text))) : undefined;
 }

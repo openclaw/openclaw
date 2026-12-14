@@ -179,7 +179,6 @@ exec "$REAL_NODE" -e 'const fs = require("node:fs"); const { createHash } = requ
     '#!/bin/sh\necho forbidden-node >> "$FIXTURE_ROOT/effects"\nexit 99\n',
   );
   const script = join(root, "install.sh");
-  // External commands are deterministic. Run the actual installer without watchdog sleeps.
   const tty = interactive
     ? "is_promptable() { return 0; }; controlling_tty_path() { echo /dev/null; }"
     : "";

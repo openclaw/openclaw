@@ -380,6 +380,25 @@ describe("session activity semantics", () => {
     }
   });
 
+  it("uses the creator's own identity before falling back to the owner", () => {
+    const owner = { actor: { type: "human" as const, id: "owner", label: "Avery" } };
+    const unnamed = { id: "private@example.test" };
+    show({
+      rows: [
+        row("Reassigned", { id: "creator", label: "Maya" }, 3, {
+          owner: { actor: { type: "human", id: "other" } },
+        }),
+        row("Unnamed", unnamed, 2, { owner }),
+        row("Owner only", unnamed, 1, { owner, createdActor: undefined }),
+      ],
+    });
+    const label = (key: string) => attr(sessionSelector(key, ".session-owner-chip"), "aria-label");
+    expect(label("Reassigned")).toContain("Maya");
+    expect(label("Owner only")).toContain("Avery");
+    expect(find(sessionSelector("Unnamed", ".activity-feed__unknown-avatar"))).not.toBeNull();
+    expect(label("Unnamed")).toBeUndefined();
+  });
+
   it("renders agent-owned sessions and profile pictures without making agents or channels people", async () => {
     setAvatarGatewayOrigin("https://gateway.example.test");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -444,6 +463,8 @@ describe("session activity semantics", () => {
       expect(find('[data-activity-person="research"]')).toBeNull();
       for (const key of ["Agent session", "Unattributed session"]) {
         expect(find(sessionSelector(key, ".session-owner-chip"))).toBeNull();
+        expect(find(sessionSelector(key, ".activity-feed__unknown-avatar"))).toBeNull();
+        expect(find(sessionSelector(key, ".session-row__agent"))).not.toBeNull();
       }
     });
   });
@@ -670,11 +691,9 @@ describe("session activity automation grouping", () => {
 });
 
 describe("session activity live status", () => {
-  it("shows status and inspector links only for exact active observer membership", () => {
+  it("shows the live headline only for exact active observer membership", () => {
     const now = Date.now();
     const owner = { id: "owner", label: "Owner" };
-    const input = props();
-    input.context = { ...input.context, basePath: "/control" };
     const digest = (runId: string) => ({
       headline: "  Waiting on a fake approval  ",
       health: "waiting-on-user" as const,
@@ -697,10 +716,7 @@ describe("session activity live status", () => {
         ...(key === "Inactive run" ? { status: "running" } : {}),
       }),
     );
-    show({ context: input.context, rows });
-    expect(
-      Array.from(all(".activity-feed__inspect-run"), (link) => link.getAttribute("href")),
-    ).toEqual(["/control/activity?view=run&run=digest%20run%3Aa%2Fb"]);
+    show({ rows });
     const active = find(sessionSelector("Digest run"))!;
     expect(find(".session-row__spinner", active)).not.toBeNull();
     const recap = find('[data-activity-recap="Digest run"]')!;
