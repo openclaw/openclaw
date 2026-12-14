@@ -508,6 +508,19 @@ it("defers background work for unmapped writable Docker binds only in a containe
   expect(await classify(configured, readOnlyOrMasked)).toBe(false);
   expect(await classify(unrelated, readOnlyOrMasked)).toBe(false);
   expect(await classify(unrelated, inactive)).toBe(false);
+  const drafts = path.join(workspace, "drafts");
+  expect(
+    await classify(
+      unrelated,
+      agent({ backend: "podman", docker: { binds: [`${drafts}:/drafts:rw`] } }),
+    ),
+  ).toBe(false);
+  expect(
+    await classify(
+      unrelated,
+      agent({ backend: "podman", docker: { binds: [`${unrelated}:/data:rw`] } }),
+    ),
+  ).toBe("writable");
 
   await insertRegistryWorktree(env, makeWorktreeRecord(unrelated, "container-bind"));
   const automatic = new WorktreeGcProgress();
@@ -535,6 +548,66 @@ it("defers background work for unmapped writable Docker binds only in a containe
     progress: requested,
   });
   expect(requested.result.issues).toEqual([]);
+});
+
+it("includes effective browser mounts and separate Git metadata in background eligibility", async () => {
+  const workspace = await fs.realpath(tempDirs.make("worktree-browser-ws-"));
+  const project = await initRepo(tempDirs.make("worktree-browser-project-"));
+  const agent = (
+    sandbox: AgentSandboxConfig,
+    browserTool: "allow" | "deny" = "allow",
+  ): OpenClawConfig => ({
+    tools: { sandbox: { tools: browserTool === "allow" ? { alsoAllow: ["browser"] } : {} } },
+    agents: {
+      entries: {
+        main: { workspace, sandbox: { mode: "all", workspaceAccess: "ro", ...sandbox } },
+      },
+    },
+  });
+  const browser = (mode: "rw" | "ro", extra: Record<string, unknown> = {}) => ({
+    enabled: true,
+    binds: [`${project}:/project:${mode}`],
+    ...extra,
+  });
+  const classify = (repoRoot: string, config: OpenClawConfig) =>
+    isSandboxWritableWorktreeSource({ repoRoot }, config, env);
+
+  expect(await classify(project, agent({ browser: browser("rw") }))).toBe("writable");
+  expect(await classify(project, agent({}))).toBe(false);
+  expect(await classify(project, agent({ browser: { ...browser("rw"), enabled: false } }))).toBe(
+    false,
+  );
+  expect(await classify(project, agent({ browser: browser("rw") }, "deny"))).toBe(false);
+  expect(await classify(project, agent({ backend: "podman", browser: browser("rw") }))).toBe(false);
+  expect(await classify(project, agent({ browser: browser("ro") }))).toBe(false);
+  expect(await classify(project, agent({ browser: browser("rw", { network: "none" }) }))).toBe(
+    false,
+  );
+  expect(
+    await classify(
+      project,
+      agent({ docker: { binds: [`${project}:/project:rw`] }, browser: browser("ro") }),
+    ),
+  ).toBe("writable");
+
+  const separated = async (metadataRoot: string, name: string) => {
+    const checkout = path.join(tempDirs.make(`worktree-separate-${name}-`), "checkout");
+    await fs.mkdir(checkout);
+    await requireGit(checkout, [
+      "init",
+      "-q",
+      "-b",
+      "main",
+      `--separate-git-dir=${path.join(metadataRoot, `${name}.git`)}`,
+    ]);
+    return checkout;
+  };
+  const rwWorkspace = agent({ workspaceAccess: "rw" });
+  const metadataInside = await separated(workspace, "inside");
+  const metadataOutside = await separated(tempDirs.make("worktree-separate-meta-"), "outside");
+  expect(await classify(metadataInside, rwWorkspace)).toBe("writable");
+  expect(await classify(metadataOutside, rwWorkspace)).toBe(false);
+  expect(await classify(metadataInside, agent({}))).toBe(false);
 });
 
 it("preserves shared packs across local clones and stops rewriting private packs", async () => {

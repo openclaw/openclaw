@@ -1,5 +1,8 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SandboxSshSettings } from "../../config/types.sandbox.js";
@@ -21,7 +24,7 @@ import {
   DEFAULT_SANDBOX_WORKDIR,
   DEFAULT_SANDBOX_WORKSPACE_ROOT,
 } from "./constants.js";
-import { resolveSandboxToolPolicyForAgent } from "./tool-policy.js";
+import { isToolAllowed, resolveSandboxToolPolicyForAgent } from "./tool-policy.js";
 import {
   SANDBOX_DEFAULT_TOOL_ALLOW,
   type SandboxBrowserConfig,
@@ -53,6 +56,17 @@ function resolveDangerousSandboxDockerBooleans(
     resolved[key] = agentDocker?.[key] ?? globalDocker?.[key];
   }
   return resolved;
+}
+
+export function resolveSandboxBrowserLaunch(
+  cfg: Pick<SandboxConfig, "browser" | "tools">,
+): "disabled" | "network-none" | "enabled" {
+  if (!cfg.browser.enabled || !isToolAllowed(cfg.tools, "browser")) {
+    return "disabled";
+  }
+  return normalizeOptionalLowercaseString(cfg.browser.network) === "none"
+    ? "network-none"
+    : "enabled";
 }
 
 export function resolveSandboxBrowserDockerCreateConfig(params: {
@@ -276,12 +290,26 @@ function resolveSandboxWorkspaceMountConfig(
 export function resolveSandboxWorkspaceMountConfigForAgent(
   cfg: OpenClawConfig | undefined,
   agentId: string,
-): SandboxWorkspaceMountConfig {
-  return resolveSandboxWorkspaceMountConfig(
-    cfg?.agents?.defaults?.sandbox,
-    cfg ? resolveAgentConfig(cfg, agentId)?.sandbox : undefined,
-    agentId,
+): SandboxWorkspaceMountConfig & { browserDocker?: SandboxDockerConfig } {
+  const agent = cfg?.agents?.defaults?.sandbox;
+  const agentSandbox = cfg ? resolveAgentConfig(cfg, agentId)?.sandbox : undefined;
+  const mounts = resolveSandboxWorkspaceMountConfig(agent, agentSandbox, agentId);
+  const browser = resolveSandboxBrowserConfig(
+    agent?.browser,
+    mounts.scope === "shared" ? undefined : agentSandbox?.browser,
   );
+  const browserRuns =
+    mounts.backend === "docker" &&
+    resolveSandboxBrowserLaunch({
+      browser,
+      tools: resolveSandboxToolPolicyForAgent(cfg, agentId),
+    }) === "enabled";
+  return browserRuns
+    ? {
+        ...mounts,
+        browserDocker: resolveSandboxBrowserDockerCreateConfig({ docker: mounts.docker, browser }),
+      }
+    : mounts;
 }
 
 export function resolveSandboxConfigForAgent(

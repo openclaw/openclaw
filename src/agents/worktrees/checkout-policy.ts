@@ -6,6 +6,7 @@ import {
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
+import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
@@ -85,31 +86,38 @@ async function sandboxHostLayouts(
         }
       }
     }
-    const containerOnlyMounts = resolveSandboxTmpfsMounts(sandbox.docker.tmpfs).map(
-      (mount) => mount.containerPath,
-    );
-    const select = (workspaceDir: string) => {
+    const containers = [sandbox.docker, ...(sandbox.browserDocker ? [sandbox.browserDocker] : [])];
+    const select = (docker: (typeof containers)[number], workspaceDir: string) => {
       const params = {
         workspaceDir,
         agentWorkspaceDir,
-        workdir: sandbox.docker.workdir,
+        workdir: docker.workdir,
         workspaceAccess: sandbox.workspaceAccess,
       };
       return resolveSandboxMountSelection({
         ...params,
-        binds: sandbox.docker.binds,
+        binds: docker.binds,
         readOnlyWorkspaceSkillMounts: resolveWorkspaceSkillMountTargets(params),
       }).mounts;
     };
-    const selections = workspaceDirs.size
-      ? [...workspaceDirs].map(select)
-      : [
-          select(await physicalPath(resolveUserPath(sandbox.workspaceRoot, env))).filter(
-            (mount) => mount.source !== "workspace" && mount.source !== "agent",
-          ),
-        ];
-    const dockerHostBinds = isContainerEnvironment();
-    for (const selected of selections) {
+    const unscopedRoot = await physicalPath(resolveUserPath(sandbox.workspaceRoot, env));
+    const selections = containers.flatMap((docker) => {
+      const containerOnlyMounts = resolveSandboxTmpfsMounts(docker.tmpfs).map(
+        (mount) => mount.containerPath,
+      );
+      return workspaceDirs.size
+        ? [...workspaceDirs].map((dir) => ({ containerOnlyMounts, selected: select(docker, dir) }))
+        : [
+            {
+              containerOnlyMounts,
+              selected: select(docker, unscopedRoot).filter(
+                (mount) => mount.source !== "workspace" && mount.source !== "agent",
+              ),
+            },
+          ];
+    });
+    const dockerHostBinds = sandbox.backend === "docker" && isContainerEnvironment();
+    for (const { containerOnlyMounts, selected } of selections) {
       layouts.push({
         containerOnlyMounts,
         mounts: await Promise.all(
@@ -144,8 +152,11 @@ export async function isSandboxWritableWorktreeSource(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ): Promise<false | "writable" | "unmapped-bind"> {
-  const repoRoot = await physicalPath(source.repoRoot);
-  const gitDir = await physicalPath(source.commonDir ?? path.join(source.repoRoot, ".git"));
+  const metadata = readGitMetadataDirectories(source.repoRoot);
+  const repoRoot = metadata?.physicalRoot ?? (await physicalPath(source.repoRoot));
+  const gitDir = await physicalPath(
+    source.commonDir ?? metadata?.commonDir ?? path.join(source.repoRoot, ".git"),
+  );
   const { layouts, visibleMount } = await sandboxHostLayouts(cfg, env, [repoRoot, gitDir]);
   const writableAt = (layout: SandboxHostLayout, mount: SandboxHostMount, target: string) =>
     mount.writable &&
