@@ -223,6 +223,7 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
   }
   const compatible = await resolveNewestCompatibleBetaChannelVersion({
     packageName: target.name,
+    includeStable: selector !== "beta",
     selected: selected.metadata,
     coreVersion: params.coreVersion,
     timeoutMs: params.timeoutMs,
@@ -246,6 +247,7 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
 
 async function resolveNewestCompatibleBetaChannelVersion(params: {
   packageName: string;
+  includeStable: boolean;
   selected: NpmSpecResolution;
   coreVersion?: string;
   timeoutMs?: number;
@@ -276,13 +278,18 @@ async function resolveNewestCompatibleBetaChannelVersion(params: {
     packageName: params.packageName,
     belowVersion: params.selected.version,
     isCandidate: (version) =>
-      !isPrereleaseSemverVersion(version) || resolvePrereleaseChannel(version) === "beta",
+      isPrereleaseSemverVersion(version)
+        ? resolvePrereleaseChannel(version) === "beta"
+        : params.includeStable,
     isCompatible: (resolution) => !validate(resolution),
     timeoutMs: params.timeoutMs,
     onInspectFailure: (spec, error, category) => {
       if (category === "metadata-env") {
         throw new NpmChannelResolutionError(`Could not resolve ${spec}: ${error}`);
       }
+    },
+    onListFailure: () => {
+      throw new NpmChannelResolutionError(`Could not list ${params.packageName} versions.`);
     },
   });
 }

@@ -149,12 +149,14 @@ it.each([
 );
 
 it.each([
-  ["2026.12.10", "2026.12.10", "latest"],
-  ["2026.12.12-beta.2", "2026.12.12-beta.2", "beta"],
-  ["2026.12.8", "2026.12.12-beta.3", "beta"],
+  [npmName, "2026.12.10", "2026.12.10", "latest"],
+  [npmName, "2026.12.12-beta.2", "2026.12.12-beta.2", "beta"],
+  [npmName, "2026.12.8", "2026.12.12-beta.3", "beta"],
+  [npmName + "@beta", "2026.12.10", "2026.12.12-beta.3", "beta"],
+  [npmName + "@beta", "2026.12.12-beta.2", "2026.12.12-beta.2", "beta"],
 ] as const)(
-  "beta channel on plugin API %s installs the newest compatible %s",
-  async (coreVersion, version, tag) => {
+  "beta channel %s on plugin API %s installs the newest compatible %s",
+  async (requestSpec, coreVersion, version, tag) => {
     const published = ["2026.12.9", "2026.12.10", "2026.12.11"].concat(
       [1, 2, 3].map((n) => "2026.12.12-beta." + n),
     );
@@ -170,36 +172,39 @@ it.each([
       return { ok: true, metadata: metadata(v) };
     });
     const result = await resolveNpmInstallSpecsForUpdateChannel(
-      officialNpm(npmName, { updateChannel: "beta", coreVersion }),
+      officialNpm(requestSpec, { updateChannel: "beta", coreVersion }),
     );
     expect(result).toEqual({
       installSpec: npmName + "@" + version,
-      recordSpec: npmName,
+      recordSpec: requestSpec,
       npmResolution: metadata(version),
       channelTag: tag,
     });
   },
 );
 
-it("does not pick an older beta channel release when the registry fails mid-search", async () => {
-  vi.mocked(loadNpmPackageVersions).mockResolvedValue(["2026.12.10", "2026.12.11"]);
-  vi.mocked(resolveNpmSpecMetadata).mockImplementation(async ({ spec }) =>
-    spec.endsWith("@2026.12.10")
-      ? { ok: false, category: "metadata-env", error: "Registry unavailable" }
-      : {
-          ok: true,
-          metadata: {
-            ...npmMetadata("2026.12.11"),
-            packageOpenClaw: { compat: { pluginApi: ">=2026.12.11" } },
+it.each([[["2026.12.10", "2026.12.11"]], [null]])(
+  "does not pick an older beta channel release when the registry fails mid-search (%j)",
+  async (published) => {
+    vi.mocked(loadNpmPackageVersions).mockResolvedValue(published);
+    vi.mocked(resolveNpmSpecMetadata).mockImplementation(async ({ spec }) =>
+      spec.endsWith("@2026.12.10")
+        ? { ok: false, category: "metadata-env", error: "Registry unavailable" }
+        : {
+            ok: true,
+            metadata: {
+              ...npmMetadata("2026.12.11"),
+              packageOpenClaw: { compat: { pluginApi: ">=2026.12.11" } },
+            },
           },
-        },
-  );
-  await expect(
-    resolveNpmInstallSpecsForUpdateChannel(
-      officialNpm(npmName, { updateChannel: "beta", coreVersion: "2026.12.10" }),
-    ),
-  ).rejects.toThrow("Registry unavailable");
-});
+    );
+    await expect(
+      resolveNpmInstallSpecsForUpdateChannel(
+        officialNpm(npmName, { updateChannel: "beta", coreVersion: "2026.12.10" }),
+      ),
+    ).rejects.toThrow(/Registry unavailable|Could not list/);
+  },
+);
 
 it("leaves missing packages to the install owner's source fallback", async () => {
   vi.mocked(resolveNpmSpecMetadata).mockResolvedValue(missingPackage);

@@ -200,6 +200,7 @@ export async function findNewestCompatibleNpmResolution(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
   onInspectFailure?: (spec: string, error: string, category?: "metadata-env") => void;
+  onListFailure?: () => void;
 }): Promise<NpmSpecResolution | null> {
   const versions = await loadNpmPackageVersions({
     packageName: params.packageName,
@@ -208,6 +209,7 @@ export async function findNewestCompatibleNpmResolution(params: {
     killProcessTree: true,
   });
   if (!versions) {
+    params.onListFailure?.();
     return null;
   }
   const candidates = versions
