@@ -1115,7 +1115,9 @@ const changedScopeHasQaImpact =
   changedPaths === null ||
   (eventName === "workflow_dispatch" && !releaseGate) ||
   typeof changedNodeTestPlan.hasQaSmokeAffectingChange !== "function" ||
-  changedNodeTestPlan.hasQaSmokeAffectingChange(changedPaths);
+  changedNodeTestPlan.hasQaSmokeAffectingChange(changedPaths, {
+    skipExtensionTests: ordinaryPullRequest && !releaseGate,
+  });
 const changedScopeHasPromptSnapshotImpact =
   changedPaths === null ||
   eventName !== "pull_request" ||

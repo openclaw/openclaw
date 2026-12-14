@@ -1740,6 +1740,10 @@ describe("systemd service install and uninstall", () => {
     ["custom", false],
     ["shared", false],
     ["profile", true],
+    ["inherited-state", true],
+    ["also", true],
+    ["lookup-timeout", true],
+    ["on-success", true],
     ["companion", true],
     ["requisite", true],
     ["exit", true],
@@ -1777,7 +1781,9 @@ describe("systemd service install and uninstall", () => {
       const source = kind === "foreign" ? foreign : owned;
       const effective = kind === "foreign" || kind === "override" ? foreign : owned;
       const removed = kind === "owned" || historical || kind === "custom";
-      const definition = `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n`;
+      const definition =
+        `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
+        (kind === "also" ? "[Install]\nAlso=other.service\n" : "");
       await writeUnit(legacy, definition);
       await writeUnit(`${legacy}.bak`, "previous definition");
       if (current) {
@@ -1793,13 +1799,20 @@ describe("systemd service install and uninstall", () => {
         if (command !== "systemctl") {
           return await manager(command, args, options);
         }
+        if (args.includes("show-environment")) {
+          return nativeExit(kind === "inherited-state" ? "OPENCLAW_STATE_DIR=/other/state\n" : "");
+        }
         if (args.includes("show") && args.includes(name)) {
+          if (kind === "lookup-timeout") {
+            return failure("", { termination: "timeout" });
+          }
           return nativeExit(
             [
               `FragmentPath=${legacy}`,
               `ConsistsOf=${kind === "companion" ? "other.service" : ""}`,
               "BoundBy=",
               "RequiredBy=",
+              `OnSuccess=${kind === "on-success" ? "other.service" : ""}`,
               `RequisiteOf=${kind === "requisite" ? "other.service" : ""}`,
               `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
               "FailureAction=none",
@@ -1817,6 +1830,8 @@ describe("systemd service install and uninstall", () => {
       const uninstall = uninstallSystemdService({ env, stdout: captureOutput().stdout });
       if (kind === "disable-failed") {
         await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
+      } else if (kind === "lookup-timeout") {
+        await expect(uninstall).rejects.toThrow(name);
       } else {
         await uninstall;
       }
