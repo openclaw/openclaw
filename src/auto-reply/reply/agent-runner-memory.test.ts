@@ -747,9 +747,9 @@ describe("runMemoryFlushIfNeeded", () => {
       storePath,
     });
 
-    const attempt: EmbeddedAgentParams = runEmbeddedAgentMock.mock.calls[0][0];
-    expect(attempt.provider).toBe("openai");
-    expect(attempt.memoryFlushWritePath).toBe("memory/2023-11-14.md");
+    expect(runEmbeddedAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "openai", memoryFlushWritePath: "memory/2023-11-14.md" }),
+    );
     await expect(fs.stat(path.join(rootDir, "memory"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
