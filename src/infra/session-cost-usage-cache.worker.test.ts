@@ -917,12 +917,20 @@ it.each([false, true])(
           await refresh(agentId, [sibling]);
         }
         expect(await failures.entries()).toHaveLength(1);
-        await fs.writeFile(file, "invalid frame");
-        await publish();
-        expect(await failures.entries()).toHaveLength(1);
-        await fs.writeFile(file, zstdCompressSync(usageLine("recovered")));
+        for (const replacement of ["", "invalid frame"]) {
+          await fs.writeFile(file, replacement);
+          await publish();
+          expect(await failures.entries()).toHaveLength(1);
+          await expect(readSession(agentId, file)).resolves.toMatchObject({
+            summaries: [{ totalCost: 1 }],
+          });
+        }
+        await fs.writeFile(file, zstdCompressSync(usageLine("recovered") + usageLine("second")));
         await publish();
         expect(await failures.entries()).toEqual([]);
+        await expect(readSession(agentId, file)).resolves.toMatchObject({
+          summaries: [{ totalCost: 2 }],
+        });
       });
     } finally {
       await closeStateDatabaseForTest();

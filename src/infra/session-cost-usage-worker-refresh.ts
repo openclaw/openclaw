@@ -358,7 +358,7 @@ async function scanJsonlRange(params: {
   checkProgress?: () => void;
   onRecord: (record: ParsedTranscriptEntry) => void | Promise<void>;
 }): Promise<number> {
-  if (params.endOffset <= params.startOffset) {
+  if (!params.archive && params.endOffset <= params.startOffset) {
     return params.startOffset;
   }
   const stream = params.archive
