@@ -3657,6 +3657,7 @@
     {"path":"apps/ios/Sources/Design/ChatChangesSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.e0f345022e72a9ef","source":"No Changes Yet"},
     {"path":"apps/ios/Sources/Design/ChatChangesSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.2cd9cbf3f37261f6","source":"Previous file"},
     {"path":"apps/ios/Sources/Design/ChatChangesSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.a01fb2d0f585c0e2","source":"This diff is truncated."},
+    {"path":"apps/ios/Sources/Design/ChatChangesSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.6068569f9de24441","source":"This view doesn’t show all changes."},
     {"path":"apps/ios/Sources/Design/ChatChangesSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.0c82be78a751608c","source":"Try Again"},
     {"path":"apps/ios/Sources/Design/ChatChangesSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1e8b9f7a382ee3d9","source":"%lld files"},
     {"path":"apps/ios/Sources/Design/ChatChangesSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e4361c4fed168ec1","source":"%lld lines"},

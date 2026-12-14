@@ -45,6 +45,18 @@ struct ChatProTab: View {
     @State private var linkedSession: OpenClawChatSessionLink?
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
+    @State private var changesAvailable: ChatChangesAvailability?
+
+    private var changesAvailability: ChatChangesAvailability? {
+        guard self.childKey == nil, !self.isMainChat, !self.isGatewayTransitionPending,
+              self.appModel.chatPresentation.ownerID == self.appModel.chatViewModelOwnerID,
+              let model = self.viewModel, !model.isNewChatDraft,
+              self.appModel.chatPresentation.activeSessionPresentation?.checkout != nil else { return nil }
+        return ChatChangesAvailability(
+            target: model.currentSessionTarget,
+            gatewayID: self.appModel.chatTranscriptCacheGatewayID,
+            presentationID: self.appModel.chatPresentation.presentationID)
+    }
 
     private var checkoutRead: ChatInfoCheckoutRead? {
         guard self.childKey == nil, !self.isMainChat, !self.isGatewayTransitionPending,
@@ -190,6 +202,12 @@ struct ChatProTab: View {
                       !Task.isCancelled else { return }
                 self.checkoutChanges = (read, changes)
             }
+            .task(id: self.changesAvailability) {
+                self.changesAvailable = nil
+                guard let availability = self.changesAvailability, await availability.check(in: self.appModel),
+                      !Task.isCancelled else { return }
+                self.changesAvailable = availability
+            }
             .onChange(of: self.viewModel?.currentSessionTarget) { _, target in
                 if let visit = self.infoVisit, target != visit.target { self.infoVisit = nil }
             }
@@ -252,7 +270,8 @@ struct ChatProTab: View {
             avatar: self.agentAvatarImage,
             gatewayID: self.appModel.chatTranscriptCacheGatewayID,
             agentID: self.currentAgentID,
-            uncommittedChanges: self.checkoutChanges.flatMap { $0.read == self.checkoutRead ? $0.value : nil })
+            uncommittedChanges: self.checkoutChanges.flatMap { $0.read == self.checkoutRead ? $0.value : nil },
+            reviewsChanges: self.changesAvailable != nil && self.changesAvailable == self.changesAvailability)
     }
 
     /// Pulling up past the end of the chat is off until it is turned on in Settings > Chat; then it goes

@@ -123,9 +123,10 @@ struct ChatInfoPage: View {
             }
             if let environment = self.visit.environment {
                 ChatInfoSection("Environment") {
-                    if let changes = self.visit.checkoutChanges {
+                    if self.visit.reviewsChanges {
                         Button { self.showsChanges = true } label: {
-                            ChatInfoEnvironmentRow(environment: environment, changes: changes).contentShape(.rect)
+                            ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                                .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
                         .accessibilityHint(Text("Shows the changed files"))
@@ -136,7 +137,7 @@ struct ChatInfoPage: View {
                                 gatewayID: self.visit.catalogGatewayID))
                         }
                     } else {
-                        ChatInfoEnvironmentRow(environment: environment, changes: nil)
+                        ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
                     }
                 }
             }

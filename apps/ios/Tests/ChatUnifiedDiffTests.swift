@@ -32,4 +32,19 @@ struct ChatUnifiedDiffTests {
         #expect(lines[5].changed.map { String(lines[5].text[$0]) } == "All(")
         #expect(lines[6].changed.map { String(lines[6].text[$0]) } == "Value(forKey: branch")
     }
+
+    @Test func `keeps both sides of a replaced line in a CRLF file`() {
+        let patch = "@@ -1,2 +1,2 @@\r\n-old line\r\n+new line\r\n keep\r\n"
+        let lines = ChatUnifiedDiff.lines(patch)
+        #expect(lines.map(\.kind) == [.del, .add, .ctx])
+        #expect(lines.map(\.number) == [1, 1, 2])
+        #expect(lines.map(\.text) == ["old line", "new line", "keep"])
+    }
+
+    @Test func `counts omitted lines up to an empty new range`() {
+        let patch = "@@ -10 +10 @@\n-a\n+b\n@@ -20 +19,0 @@\n-gone\n"
+        let lines = ChatUnifiedDiff.lines(patch)
+        #expect(lines.map(\.kind) == [.del, .add, .skip, .del])
+        #expect(lines[2].number == 9)
+    }
 }

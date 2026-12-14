@@ -3,6 +3,22 @@ import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 
+struct ChatChangesAvailability: Hashable {
+    let target: OpenClawChatSessionTarget
+    let gatewayID: String?
+    let presentationID: UUID
+
+    @MainActor func check(in app: NodeAppModel) async -> Bool {
+        if app.isLocalChatFixtureEnabled {
+            return ScreenshotFixtureMode.checkoutSummary(for: self.target.sessionKey) != nil
+        }
+        guard let gatewayID, let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID) else {
+            return false
+        }
+        return await app.operatorSession.supportsServerMethod("sessions.diff", ifCurrentRoute: route) == true
+    }
+}
+
 struct ChatChangesRead: Hashable {
     enum Outcome {
         case loaded(SessionsDiffResult)
@@ -18,7 +34,7 @@ struct ChatChangesRead: Hashable {
               let route = await gateway.currentRoute(ifGatewayID: gatewayID)
         else { return .failed }
         let params = SessionsDiffParams(
-            sessionkey: self.target.sessionKey, agentid: self.target.agentID, scope: .uncommitted)
+            sessionkey: self.target.sessionKey, agentid: self.target.agentID, scope: .uncommitted, poll: true)
         for _ in 0..<10 {
             guard let bytes = try? JSONEncoder().encode(params), let json = String(bytes: bytes, encoding: .utf8),
                   let data = try? await gateway.request(
@@ -53,7 +69,11 @@ enum ChatUnifiedDiff {
         var oldLine = 0
         var newLine = 0
         var seenHunk = false
-        for raw in patch.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+        let rows = patch.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { row in
+            let text = String(bytes: row, encoding: .utf8) ?? ""
+            return text.hasSuffix("\r") ? String(text.dropLast()) : text
+        }
+        for raw in rows {
             if raw.hasPrefix("@@") {
                 let (oldStart, newStart) = self.hunkStarts(raw)
                 if seenHunk, newStart > newLine {
@@ -84,7 +104,9 @@ enum ChatUnifiedDiff {
         let parts = header.split(separator: " ")
         func start(_ prefix: Character) -> Int {
             guard let part = parts.first(where: { $0.first == prefix }) else { return 1 }
-            return Int(part.dropFirst().split(separator: ",").first ?? "") ?? 1
+            let range = part.dropFirst().split(separator: ",")
+            let first = Int(range.first ?? "") ?? 1
+            return range.count > 1 && Int(range[1]) == 0 ? first + 1 : first
         }
         return (start("-"), start("+"))
     }
@@ -158,7 +180,7 @@ struct ChatChangesSheet: View {
                         } label: { Text("Try Again").font(OpenClawType.subheadMedium) }
                             .buttonStyle(.bordered)
                     }
-                case let .loaded(result) where result.files.isEmpty:
+                case let .loaded(result) where result.files.isEmpty && result.truncated != true:
                     ContentUnavailableView {
                         Label {
                             Text("No Changes Yet").font(OpenClawType.headline)
@@ -166,9 +188,15 @@ struct ChatChangesSheet: View {
                     }
                 case let .loaded(result):
                     List {
-                        ForEach(Array(result.files.enumerated()), id: \.offset) { index, file in
-                            Button { self.shownFile = index } label: { self.fileRow(file) }
-                                .buttonStyle(.plain)
+                        Section {
+                            ForEach(Array(result.files.enumerated()), id: \.offset) { index, file in
+                                Button { self.shownFile = index } label: { self.fileRow(file) }
+                                    .buttonStyle(.plain)
+                            }
+                        } footer: {
+                            if result.truncated == true {
+                                Text("This view doesn’t show all changes.").font(OpenClawType.footnote)
+                            }
                         }
                     }
                     .listStyle(.insetGrouped)

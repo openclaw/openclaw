@@ -45,6 +45,7 @@ struct ChatInfoVisit: Hashable {
     let environment: ChatInfoEnvironment?
     let pullRequests: OpenClawChatInfoPullRequests?
     let checkoutChanges: ChatInfoCheckoutChanges?
+    let reviewsChanges: Bool
     let catalogTarget: OpenClawChatSessionTarget
     let catalogGatewayID: String?
 
@@ -56,7 +57,8 @@ struct ChatInfoVisit: Hashable {
         avatar: UIImage?,
         gatewayID: String?,
         agentID: String,
-        uncommittedChanges: ChatInfoCheckoutChanges? = nil)
+        uncommittedChanges: ChatInfoCheckoutChanges? = nil,
+        reviewsChanges: Bool = false)
     {
         self.model = model
         self.target = model.currentSessionTarget
@@ -77,10 +79,12 @@ struct ChatInfoVisit: Hashable {
                 ? ChatInfoCheckoutChanges(additions: branch?.additions, deletions: branch?.deletions) :
                 uncommittedChanges
             self.pullRequests = feed.isEmpty ? nil : feed
+            self.reviewsChanges = reviewsChanges && self.environment != nil
         } else {
             self.environment = nil
             self.pullRequests = nil
             self.checkoutChanges = nil
+            self.reviewsChanges = false
         }
     }
 
