@@ -24,7 +24,7 @@ export type PreparedDreamNarrative = {
   timezone?: string;
 };
 
-export type DreamingRecallEntry = ShortTermRecallEntry & { citationPath?: string };
+export type DreamingRecallEntry = ShortTermRecallEntry & { citationPath?: string | null };
 
 export type LightDreamingConfig = ReturnType<typeof resolveMemoryLightDreamingConfig>;
 export type RemDreamingConfig = ReturnType<typeof resolveMemoryRemDreamingConfig>;

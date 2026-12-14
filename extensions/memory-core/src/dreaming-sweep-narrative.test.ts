@@ -404,7 +404,7 @@ describe("dreaming sweep diary publication", () => {
     await fs.writeFile(path.join(dir, "2026-04-04.md"), `- ${FRAGMENT}\n`);
     await fs.mkdir(path.join(dir, "dreaming"));
     await fs.writeFile(path.join(dir, "dreaming", "light"), "not a directory");
-    expectHandled(await sweep.run(), "degraded");
+    expectHandled(await sweep.run());
     expect(await fs.readFile(bad)).toEqual(bytes);
     expect(await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8")).toContain(
       FRAGMENT,
@@ -420,7 +420,7 @@ describe("dreaming sweep diary publication", () => {
     expect(await sweep.readReport("rem")).toContain(`memory/${DAY}.md`);
   });
 
-  it.each(["matching", "unrelated", "invalid range", "looping alias"])(
+  it.each(["matching", "unrelated", "invalid range", "looping alias", "moved"])(
     "checks a %s legacy fallback",
     async (kind) => {
       const sweep = await createSweep();
@@ -429,12 +429,12 @@ describe("dreaming sweep diary publication", () => {
       const primary = path.join(sweep.workspaceDir, source);
       if (kind === "looping alias") {
         await fs.symlink(source, primary, "file");
-      } else {
+      } else if (kind !== "moved") {
         await fs.writeFile(primary, Buffer.of(0x93));
       }
       await fs.writeFile(
         path.join(sweep.workspaceDir, "memory", source),
-        kind === "unrelated" ? "deploy on Friday." : snippet,
+        kind === "unrelated" ? "deploy on Friday." : kind === "moved" ? `\n${snippet}` : snippet,
       );
       await recall(sweep.workspaceDir, source, snippet);
       if (kind === "invalid range") {
@@ -453,8 +453,12 @@ describe("dreaming sweep diary publication", () => {
         expect(report.includes(`memory/${source}:`)).toBe(
           kind === "matching" || kind === "looping alias",
         );
+        if (kind === "moved") {
+          expect(report).toContain(snippet);
+          expect(report).not.toContain(`${source}:1-1`);
+        }
       }
-      expectHandled(result, "degraded");
+      expectHandled(result);
     },
   );
 
@@ -466,7 +470,7 @@ describe("dreaming sweep diary publication", () => {
     await fs.writeFile(path.join(sweep.workspaceDir, "memory", source), `${snippet}\nOther text\n`);
     await recall(sweep.workspaceDir, source, snippet, 1, NOW_MS - 1_000);
     await recall(sweep.workspaceDir, source, snippet, 2);
-    expectHandled(await sweep.run(), "degraded");
+    expectHandled(await sweep.run());
     const report = await sweep.readReport("light");
     expect(report).toContain(`memory/${source}:1-1`);
     expect(report).not.toContain(`memory/${source}:2-2`);
@@ -502,7 +506,7 @@ describe("dreaming sweep diary publication", () => {
     await fs.writeFile(path.join(sweep.workspaceDir, source), FRAGMENT);
     await recall(sweep.workspaceDir, alias, FRAGMENT);
     await recall(sweep.workspaceDir, source, FRAGMENT);
-    expectHandled(await sweep.run(), "degraded");
+    expectHandled(await sweep.run());
     const report = await sweep.readReport("light");
     expect(report.split(`evidence: ${source}:1-1`)).toHaveLength(3);
   });
@@ -518,7 +522,8 @@ describe("dreaming sweep diary publication", () => {
     await fs.writeFile(path.join(sweep.workspaceDir, old), bad);
     await fs.writeFile(path.join(dir, "2026-04-04.md"), `- ${FRAGMENT}\n`);
     await recall(sweep.workspaceDir, old, stale);
-    expectHandled(await sweep.run("cron"), "degraded");
+    expectHandled(await sweep.run("cron"));
+    expect(logText(sweep.logger.warn)).not.toContain("convert a copy to UTF-8");
     for (const file of [today, path.join(sweep.workspaceDir, old)]) {
       expect(await fs.readFile(file)).toEqual(bad);
     }
@@ -555,7 +560,7 @@ describe("dreaming sweep diary publication", () => {
         ? Promise.reject(Object.assign(new Error("Daily read failed"), { code: "EIO" }))
         : read(workspace, file),
     );
-    expectHandled(await sweep.run("cron"), "degraded");
+    expectHandled(await sweep.run("cron"));
     expect(await sweep.readReport(phase)).toBe(before);
     const report = await fs.readFile(path.join(dir, "dreaming", phase, `${DAY}-repair.md`), "utf8");
     expect(report).toContain(path.basename(bad));

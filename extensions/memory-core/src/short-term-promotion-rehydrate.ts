@@ -1,4 +1,3 @@
-import path from "node:path";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { readWorkspaceText } from "./memory-workspace-files.js";
 import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
@@ -244,7 +243,7 @@ export async function rehydratePromotionCandidate(
   workspaceDir: string,
   candidate: PromotionCandidate,
   readSource?: (sourcePath: string) => Promise<string | undefined>,
-): Promise<PromotionCandidate | null> {
+): Promise<{ candidate: PromotionCandidate; sourcePath: string } | null> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
   for (const sourcePath of sourcePaths) {
     let rawSource: string | undefined;
@@ -271,13 +270,13 @@ export async function rehydratePromotionCandidate(
       continue;
     }
     return {
-      ...candidate,
-      ...(readSource
-        ? { path: path.relative(workspaceDir, sourcePath).replaceAll(path.sep, "/") }
-        : {}),
-      startLine: relocated.startLine,
-      endLine: relocated.endLine,
-      snippet: relocated.snippet,
+      sourcePath,
+      candidate: {
+        ...candidate,
+        startLine: relocated.startLine,
+        endLine: relocated.endLine,
+        snippet: relocated.snippet,
+      },
     };
   }
   return null;

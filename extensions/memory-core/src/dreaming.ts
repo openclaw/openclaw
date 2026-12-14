@@ -315,7 +315,7 @@ async function runShortTermDreamingPromotion(params: {
       }
     }
     skippedMemoryFiles ||= workspaceErrors.size > 0;
-    if (workspaceFailed || workspaceErrors.size > 0) {
+    if (workspaceFailed) {
       failedWorkspaces += 1;
     }
     const firstNarrative = narratives[0];
@@ -376,7 +376,7 @@ async function runShortTermDreamingPromotion(params: {
   return {
     handled: true,
     reason:
-      skippedMemoryFiles || degradedNarratives > 0
+      degradedNarratives > 0
         ? "memory-core: short-term dreaming degraded"
         : "memory-core: short-term dreaming processed",
   };

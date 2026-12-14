@@ -1877,6 +1877,24 @@ describe("short-term promotion", () => {
     expect(memoryText).toContain("source=2026-04-01.md:1-1");
   });
 
+  it("cites the resolved promotion source without replacing the saved path", async (workspaceDir) => {
+    const snippet = "Keep the archive contract in the team vault.";
+    const resolved = await writeDailyMemoryNote(workspaceDir, "2026-04-01", [snippet]);
+    const pathName = "2026-04-01.md";
+    const applied = await applyAllCandidates(
+      workspaceDir,
+      [promotionCandidateFixture({ path: pathName, snippet })],
+      {
+        readSource: (file) =>
+          file === resolved ? fs.readFile(file, "utf8") : Promise.resolve(undefined),
+      },
+    );
+    expect(applied.appliedCandidates).toMatchObject([{ path: pathName }]);
+    await expect(fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).resolves.toContain(
+      `source=memory/${pathName}:1-1`,
+    );
+  });
+
   it("uses dreaming timezone for recall-day bucketing and promotion headers", async (workspaceDir) => {
     await writeDailyMemoryNote(workspaceDir, "2026-04-01", [
       "Cross-midnight router maintenance window.",

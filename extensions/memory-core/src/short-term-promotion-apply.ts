@@ -94,7 +94,8 @@ const MEMORY_WRITE_LOCK_OPTIONS = {
 function buildPromotionSection(
   candidates: PromotionCandidate[],
   nowMs: number,
-  timezone?: string,
+  timezone: string | undefined,
+  citationPath: (candidate: PromotionCandidate) => string,
   maxPromotedSnippetTokens = DEFAULT_MEMORY_DEEP_DREAMING_MAX_PROMOTED_SNIPPET_TOKENS,
 ): string {
   const sectionDate = formatMemoryDreamingDay(nowMs, timezone);
@@ -106,7 +107,7 @@ function buildPromotionSection(
       lines.push(projectKey ? `### Project: ${projectKey}` : "### Global", "");
     }
     for (const candidate of groupCandidates) {
-      const source = `${candidate.path}:${candidate.startLine}-${candidate.endLine}`;
+      const source = `${citationPath(candidate)}:${candidate.startLine}-${candidate.endLine}`;
       const metadata = `[score=${candidate.score.toFixed(3)} signals=${candidate.signalCount} recalls=${candidate.recallCount} avg=${candidate.avgScore.toFixed(3)} source=${source}]`;
       lines.push(buildPromotionMarker(candidate.key));
       lines.push(
@@ -177,9 +178,9 @@ function recallStoreEntryFingerprint(entry: ShortTermRecallEntry | undefined): s
 
 async function promotionSourceFingerprint(
   workspaceDir: string,
-  candidate: PromotionCandidate,
+  sourcePaths: string[],
 ): Promise<string> {
-  for (const sourcePath of resolveShortTermSourcePathCandidates(workspaceDir, candidate.path)) {
+  for (const sourcePath of sourcePaths) {
     try {
       const content = await readWorkspaceFile(workspaceDir, sourcePath);
       return createHash("sha256").update(content).digest("hex");
@@ -297,7 +298,10 @@ export async function applyShortTermPromotions(
                     : true;
   };
   const rehydratedSelected: PromotionCandidate[] = [];
-  const plannedSourceFingerprints = new Map<string, string>();
+  const plannedSources = new Map<
+    string,
+    { paths: string[]; fingerprint: string; citationPath: string }
+  >();
   const { readSource } = options;
   const ranked = readSource ? currentCandidates : currentCandidates.filter(isEligible);
   const considered = readSource ? [] : currentCandidates;
@@ -319,10 +323,11 @@ export async function applyShortTermPromotions(
     }
     let malformed = false;
     let unavailable = false;
+    const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
     let sourceFingerprintBefore = readSource
       ? undefined
-      : await promotionSourceFingerprint(workspaceDir, candidate);
-    const rehydrated = await rehydratePromotionCandidate(
+      : await promotionSourceFingerprint(workspaceDir, sourcePaths);
+    const match = await rehydratePromotionCandidate(
       workspaceDir,
       candidate,
       readSource
@@ -338,21 +343,29 @@ export async function applyShortTermPromotions(
           }
         : undefined,
     );
-    if (!rehydrated) {
+    if (!match) {
       if (malformed && !unavailable) {
         slotsUsed -= 1;
       }
       reject(candidate.key, "source rehydration", "source rehydration failed");
       continue;
     }
-    const sourceFingerprintAfter = await promotionSourceFingerprint(workspaceDir, rehydrated);
+    const rehydrated = match.candidate;
+    const paths = readSource ? [match.sourcePath] : sourcePaths;
+    const sourceFingerprintAfter = await promotionSourceFingerprint(workspaceDir, paths);
     if (sourceFingerprintBefore !== sourceFingerprintAfter) {
       reject(candidate.key, "source changed", "source changed during apply");
     } else if (isContaminatedDreamingSnippet(rehydrated.snippet)) {
       reject(candidate.key, "contamination", "contamination filter after rehydration");
     } else {
       rehydratedSelected.push(rehydrated);
-      plannedSourceFingerprints.set(candidate.key, sourceFingerprintAfter);
+      plannedSources.set(candidate.key, {
+        paths,
+        fingerprint: sourceFingerprintAfter,
+        citationPath: readSource
+          ? path.relative(workspaceDir, match.sourcePath).replaceAll(path.sep, "/")
+          : rehydrated.path,
+      });
     }
   }
 
@@ -436,9 +449,10 @@ export async function applyShortTermPromotions(
         }
         const storeChanged =
           plannedStoreEntryFingerprints.get(candidate.key) !== recallStoreEntryFingerprint(entry);
+        const source = plannedSources.get(candidate.key);
         const sourceChanged =
-          plannedSourceFingerprints.get(candidate.key) !==
-          (await promotionSourceFingerprint(workspaceDir, candidate));
+          !source ||
+          source.fingerprint !== (await promotionSourceFingerprint(workspaceDir, source.paths));
         if (storeChanged || sourceChanged) {
           continue;
         }
@@ -563,6 +577,7 @@ export async function applyShortTermPromotions(
               toAppend,
               nowMs,
               options.timezone,
+              (candidate) => plannedSources.get(candidate.key)?.citationPath ?? candidate.path,
               options.maxPromotedSnippetTokens,
             ),
             budgetChars,
