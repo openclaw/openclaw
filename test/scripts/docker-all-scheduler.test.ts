@@ -1,4 +1,3 @@
-// Docker All Scheduler tests cover docker all scheduler script behavior.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -206,8 +205,6 @@ function candidateFixture(packageName = "openclaw", packageVersion = "2026.8.1")
   };
 }
 
-// The fake lane invokes the real packaged-inventory probe. This is scheduler/probe
-// routing proof, not Docker installation or a native release-package qualification.
 function frozenSweepFixture(packagedIds: string[]) {
   const root = tempDirs.make("openclaw-frozen-sweep-");
   const target = path.join(root, "frozen target");
@@ -230,7 +227,6 @@ function frozenSweepFixture(packagedIds: string[]) {
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, "openclaw.plugin.json"), JSON.stringify({ id }));
   }
-  // Never import target-owned inventory code. Only its inert source manifests matter.
   const poison = path.join(target, "scripts/lib");
   mkdirSync(poison, { recursive: true });
   writeFileSync(
@@ -405,8 +401,6 @@ function addRegistry(
   };
 }
 
-// The scheduler joins live group members, but an orphan zombie can still await
-// its system reaper. No ChildProcess handle remains after the leader exits.
 async function waitForReaped(pid: number, signal: AbortSignal): Promise<void> {
   while (isProcessPresent(pid)) {
     if (signal.aborted) {
@@ -428,8 +422,6 @@ async function runReadyTimedCommand<T>(
   const scheduleTimeout = globalThis.setTimeout;
   let fireDeadline = () => {};
   let deadlineMs: number | undefined;
-  // Hold only the command deadline until real child handlers are ready. Kill
-  // grace and process-group cleanup continue to use real timers and signals.
   const timerSpy = vi
     .spyOn(globalThis, "setTimeout")
     .mockImplementationOnce((callback, ms, ...args) => {
@@ -984,7 +976,7 @@ describe("scripts/test-docker-all scheduler", () => {
       const summary = JSON.parse(readFileSync(path.join(logDir, "summary.json"), "utf8"));
       expect(summary.status).toBe("passed");
       expect(summary.lanes).toEqual([]);
-      expect(summary.omittedUnsupportedLanes).toHaveLength(19); // Includes five pinned recovery cells.
+      expect(summary.omittedUnsupportedLanes).toHaveLength(19);
       expect(summary.omittedUnsupportedLanes).toContain("published-upgrade-survivor");
       expect(summary.omittedUnsupportedLanes).toContain(
         "published-upgrade-survivor-custom-plugin-siblings",
@@ -1479,7 +1471,6 @@ setInterval(() => {}, 1000);
 `,
       "utf8",
     );
-    // Preserve the production 10s grace while accelerating only this spawned proof's clock.
     writeFileSync(
       runnerPath,
       `

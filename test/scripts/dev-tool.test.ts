@@ -69,7 +69,6 @@ it.each([
   symlinkSync(path.resolve("node_modules"), path.join(root, "node_modules"), "junction");
   writeFileSync(path.join(root, ".oxfmtrc.jsonc"), "{}");
   writeFileSync(path.join(root, "file.ts"), source);
-  // Node stands in for Bun and executes this fixed report as its `fmt` command.
   writeFileSync(path.join(root, "fmt"), bunOutput);
   const node = resolveTestNodeExecPath();
   const result = spawnSync(node, [path.resolve("scripts/run-format.mts"), "--check", "file.ts"], {
@@ -104,7 +103,6 @@ describe("lint parity", () => {
         }),
       );
       writeFileSync(path.join(root, "file.ts"), source);
-      // Node executes this fixed empty report as Bun's native `lint` command.
       writeFileSync(path.join(root, "lint"), "console.log('{\"diagnostics\":[]}');");
       const result = spawnSync(
         resolveTestNodeExecPath(),
