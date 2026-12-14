@@ -1,14 +1,11 @@
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 export function hasUpdateGatewayStopIntent(run: UpdateRunRecord): boolean {
-  // Terminal bookkeeping marks an unacknowledged stop failed; it remains intent.
   const stopped = run.steps.some(
     ({ step, status }) =>
       step === "service-stop" &&
       (status === "completed" || status === "in_progress" || status === "failed"),
   );
-  // Target selection can replace "managed-service" with "npm-global". Both
-  // Gateway update entry points also persist this handoff before activation.
   const managed =
     run.target.installationMethod === "managed-service" ||
     run.steps.some(
@@ -20,7 +17,6 @@ export function hasUpdateGatewayStopIntent(run: UpdateRunRecord): boolean {
   );
 }
 
-/** Newest-first history: a later start retires an update's unfulfilled stop intent. */
 export function findUpdateGatewayStop(
   runs: readonly UpdateRunRecord[],
 ): { runId: string; started: boolean } | undefined {
@@ -33,8 +29,6 @@ export function findUpdateGatewayStop(
       return undefined;
     }
     const stopped = hasUpdateGatewayStopIntent(run);
-    // update.run snapshots its original Gateway before handoff. That bare
-    // running flag survives activation; replacement boots have their own receipt.
     started ||=
       (run.verification.serviceRunning === true &&
         (!stopped || run.verification.booted === true)) ||

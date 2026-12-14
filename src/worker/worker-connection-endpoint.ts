@@ -17,8 +17,6 @@ import { registerSecretValueForRedaction } from "../logging/secret-redaction-reg
 import { workerProtocolObject } from "./protocol-record.js";
 
 const ENDPOINT_FIELD_MAX_LENGTH = 4_096;
-// JSON needs at most six bytes per UTF-16 code unit (control/lone-surrogate escapes).
-// These closed shapes cover both endpoints; parsed TLS pins are 64 ASCII hex digits.
 export const WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES = Math.max(
   Buffer.byteLength(
     JSON.stringify({

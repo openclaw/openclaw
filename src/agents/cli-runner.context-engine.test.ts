@@ -1,4 +1,3 @@
-/** Tests CLI runner integration with context-engine lifecycle hooks. */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
@@ -73,8 +72,6 @@ function createLifecycle() {
   };
 }
 
-// The context engine reads history from the canonical store, so the runner must forward
-// the exact target it was given rather than re-deriving one from a session file token.
 const sessionTarget = {
   agentId: "main",
   sessionId: "openclaw-session-1",
@@ -232,7 +229,6 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     const result = await runCliAgent(context.params);
 
     expect(result.meta.agentMeta?.sessionId).toBe("existing-external-cli-session");
-    // An acknowledgement-only backend has no checkpoint update for the store to apply.
     expect(result.meta.agentMeta?.cliSessionBinding).toBeUndefined();
     expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
     expect(executeMock).toHaveBeenCalledWith(context, "existing-external-cli-session", undefined);
@@ -419,7 +415,6 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
       expect(lifecycle).toEqual(["open"]);
       finishBootstrap.resolve();
       await run;
-      // Assembly then reopens the same fenced source.
       expect(lifecycle).toEqual(["open", "bootstrap-settled", "release", "open", "release"]);
     } finally {
       finishBootstrap.resolve();

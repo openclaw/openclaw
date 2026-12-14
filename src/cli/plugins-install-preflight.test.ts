@@ -1,4 +1,3 @@
-// Invalid plugin install requests must fail before persistent state or source execution.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -71,7 +70,6 @@ describe("plugin install mutation-free preflight", () => {
 
   it.skipIf(process.platform === "win32").each([
     { flags: [], mode: {} },
-    // A linked install validates in place and records this same path in plugins.load.paths.
     { flags: ["--link"], mode: { dryRun: true } },
   ])(
     "installs the plugin a symlinked parent's `..` leads to, keeping its final link $flags",
@@ -110,7 +108,6 @@ describe("plugin install mutation-free preflight", () => {
       fs.mkdirSync(path.join(root, "physical", "repo"));
       fs.mkdirSync(path.join(root, "repo"));
       fs.symlinkSync(path.join(root, "physical", "nested"), path.join(root, "selected"));
-      // Local Git sources must be relative (`./`, `../` or `~/`).
       const selected = path.relative(process.cwd(), path.join(root, "selected"));
 
       expect(

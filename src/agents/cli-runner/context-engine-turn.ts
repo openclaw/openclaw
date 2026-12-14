@@ -21,7 +21,6 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
-/** The caller must register owned cleanup before validating the engine's host support. */
 export async function prepareCliContextEngine(options: {
   run: RunCliAgentParams;
   config: OpenClawConfig;
@@ -60,7 +59,6 @@ export async function prepareCliContextEngine(options: {
     deferDisposalUntil,
     cleanup: async () => {
       if (disposalHolds.size > 0) {
-        // Queued maintenance may need this foreground turn to release its lane first.
         void trackDisposal(async () => {
           await Promise.allSettled(disposalHolds);
           await runCliCleanup(run, "cli-context-engine-release", async () => {
@@ -76,10 +74,6 @@ export async function prepareCliContextEngine(options: {
   };
 }
 
-/**
- * Bootstraps the turn's context engine, then assembles it for its system prompt addition.
- * Returns the post-bootstrap history the turn's finalization reports to the engine.
- */
 export async function startCliContextEngineTurn(context: PreparedCliRunContext) {
   const { params, contextEngine } = context;
   const contextEngineHostSupport = buildGenericCliContextEngineHostSupport({
@@ -109,7 +103,6 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
     return [];
   }
   const historyMessages = await loadCliSessionContextEngineMessages(params);
-  // The native CLI session owns history, so only the engine's instructions are used.
   try {
     const assembled = await assembleHarnessContextEngine({
       contextEngine,

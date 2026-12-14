@@ -58,13 +58,23 @@ Retry selection for `rerun --child` and continuation:
 | Another failure lies outside those dependents                                                                                              | `mode: all-jobs`: rerun whole child; one job retry cannot cover both.                                                                                                                                                    |
 | Workloads passed; only **Seal child receipt** failed                                                                                       | `mode: receipt`: bounded retry of that exact job, carrying workload attempts forward and sealing exact new child attempt. Still requires continuation/strict verification; starting metadata retry is not qualification. |
 
+## Reuse publication artifacts on a fresh dispatch
+
+For a full candidate-admitted publish dispatch with evidence reuse enabled,
+the SHA-pinned helper can select an original artifact producer from the last 20
+completed parents. It only pins a source with available producer receipts when
+the whole-run reuse preview finds no match. The helper prints the selected run
+and attempt, including in dry-run. GitHub still authenticates the selected bytes
+and receipts. An explicit `publication_artifact_source_json` takes precedence;
+an empty value opts out without disabling ordinary evidence reuse.
+
 ## Pinned aggregate recovery
 
 A controller repair does not change tooling already pinned by a hosted workflow.
 The child receipt publisher checks out its original `github.sha`; a local or
 new-parent tooling repair cannot retrofit that publisher. Repaired protected P
 tooling can seal an evidence-only recovery aggregate for a terminal direct
-qualification whose original admission explicitly selected
+qualification whose original admission included
 `publication_artifact_source_json`. Ordinary `reuse_evidence=true` (including
 with `rerun_group=all`) does not meet that requirement, and the selection cannot
 be added after admission. This is the pinned `--prepare-recovery` procedure,

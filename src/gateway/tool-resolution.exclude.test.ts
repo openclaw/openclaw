@@ -250,9 +250,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
 
   it.each([
     ["event", "internal_system", "cron", true],
-    // The agent RPC can assert provenance but never the host-derived trigger.
     ["user", "internal_system", "cron", false],
-    // Every host event turn takes the same rule, whatever its source label.
     ["event", "internal_system", "exec", true],
     ["event", "internal_system", "cron_failure_repair", true],
     ["event", "inter_session", "cron", false],
@@ -557,7 +555,6 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
   ])(
     "applies wildcard sender policy to a senderless capped grant: nodeExecAllowed=$nodeExecAllowed",
     async ({ nodeExecAllowed, available }) => {
-      // A capped CLI grant drops node exec; its run's sender policy must still apply.
       const result = await resolveTools({
         cfg: { tools: { toolsBySender: { "*": { deny: ["sessions_spawn"] } } } },
         sessionKey: "agent:main:voice:15550001234",

@@ -317,7 +317,6 @@ it("releases only the idle archive carrier under pressure across two stores", as
     }
     expect(started()).toBe(1);
 
-    // Both the current FIFO owner and a reserved slot survive the handoff to another scope.
     const release = createDeferredCore();
     const holder = archiveWorkers.runExclusiveSqliteTranscriptArchiveWorker(() => release.promise);
     const queued = archiveWorkers.runExclusiveSqliteTranscriptArchiveWorker(async () => "next");

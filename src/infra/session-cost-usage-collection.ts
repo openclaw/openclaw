@@ -55,8 +55,6 @@ type UsageCostJsonlSource = {
 type UsageCostSqliteFile = UsageCostTranscriptFile & { kind: "sqlite" };
 type UsageCostTranscriptSource = UsageCostJsonlSource | UsageCostSqliteFile;
 
-// Freshness and identity describe the durable source file, never a decompressed
-// copy: archives are immutable, so a refresh decodes one only when it is stale.
 function usageCostTranscriptSourceFile(source: UsageCostTranscriptSource): UsageCostTranscriptFile {
   if (source.kind === "sqlite") {
     return source;
@@ -170,7 +168,6 @@ type UsageCostSqliteEntry = Pick<
   "kind" | "sourcePath" | "sessionId" | "mtimeMs" | "generation"
 >;
 
-/** Cache identity is independent of whether this refresh needs the transcript's bytes. */
 export function resolveUsageCostTranscriptSourcePath(
   source: UsageCostJsonlSource | UsageCostSqliteEntry,
 ): string {
@@ -179,10 +176,6 @@ export function resolveUsageCostTranscriptSourcePath(
     : resolveSessionArchiveReadPath(source.sourcePath, source.stats);
 }
 
-/**
- * Retained transcript files beside the store that count toward usage since `minMtimeMs`:
- * the rollup key (the file the refresh reads), the transcript, and its recorded session id.
- */
 export async function listUsageCountedTranscriptFiles(
   agentId: string,
   params: { minMtimeMs: number; storePath: string } & UsageCostCollectionAccess,
@@ -199,7 +192,6 @@ export async function listUsageCountedTranscriptFiles(
   }));
 }
 
-/** Discovery reads identities and mutation times; only refresh expands selected statistics. */
 export async function listUsageCountedTranscriptSources(
   agentId: string,
   params: {
@@ -246,7 +238,6 @@ export async function listUsageCountedTranscriptSources(
   return [...canonicalFileBacked, ...sqliteBacked];
 }
 
-/** Expand only the metadata sources selected by the refresh owner. */
 export async function readUsageCostTranscriptSourceStats(
   sources: readonly (UsageCostJsonlSource | UsageCostSqliteEntry)[],
   access: UsageCostCollectionAccess,
@@ -257,7 +248,6 @@ export async function readUsageCostTranscriptSourceStats(
   const sqliteFiles = await readUsageCostSqliteFiles(
     sources
       .filter((source) => source.kind === "sqlite")
-      // SQLite metadata sources are formatted by this collection's discovery owner.
       .map((source) => parseSqliteSessionFileMarker(source.sourcePath)!),
     access,
   );
@@ -295,7 +285,6 @@ async function resolveUsageCostTranscriptSources(
     markers.filter((marker) => marker !== undefined),
     access,
   );
-  // Continuations and exact-read waiters use the caller's selector, not the cache key.
   const requestedSource = (file: UsageCostSqliteFile | undefined, index: number) =>
     file ? { ...file, sourcePath: sessionFiles[index]! } : undefined;
   if (sqliteFiles.length === sessionFiles.length) {
@@ -327,7 +316,6 @@ export async function resolveUsageCostTranscriptFiles(
   return sources.map((source) => source && usageCostTranscriptSourceFile(source));
 }
 
-/** Resolve cache keys before deciding which transcripts need freshness statistics. */
 export async function resolveUsageCostTranscriptPaths(
   sessionFiles: readonly string[],
   access: UsageCostCollectionAccess,

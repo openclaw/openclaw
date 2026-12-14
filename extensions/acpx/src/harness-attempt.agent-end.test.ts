@@ -146,6 +146,7 @@ function makeRecorder() {
     hasPersisted: () => persisted,
     isBlocked: () => false,
     getAdmissionReceipt: () => ({ entryId: "user-entry-1" }),
+    resolveMessage: async () => undefined,
     persistApproved: vi.fn(async () => {
       persisted = true;
     }),
@@ -499,7 +500,30 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
   expect(toolsMock.close).toHaveBeenCalledTimes(1);
 });
 
-function failedToolStream(final?: string) {
+it("gives prompt hooks the admitted current message, not the previous turn", async () => {
+  const promptBuild = vi.fn(() => ({}));
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_prompt_build", handler: promptBuild }]),
+  );
+  const admitted = { role: "user", content: "what changed today?", timestamp: 2 } as const;
+  const recorder = Object.assign(makeRecorder(), {
+    message: admitted,
+    resolveMessage: async () => ({ ...admitted, idempotencyKey: "turn-2" }),
+  });
+  await runAttempt(
+    makeInput({ prompt: "what changed today?", userTurnTranscriptRecorder: recorder }),
+  );
+  expect(promptBuild).toHaveBeenCalledTimes(1);
+  expect(promptBuild.mock.calls[0]).toEqual([
+    expect.objectContaining({
+      currentUserMessage: "what changed today?",
+      currentUserMessageId: "turn-2",
+    }),
+    expect.anything(),
+  ]);
+});
+
+function failedToolStream(final?: string, terminalStatus: "completed" | "cancelled" = "completed") {
   streamMock.consume.mockImplementation(
     async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
       await params.onOutputEvent({
@@ -511,23 +535,32 @@ function failedToolStream(final?: string) {
       if (final) {
         await params.onOutputEvent({ type: "text_delta", stream: "output", text: final });
       }
-      return { sawOutput: true, terminalStatus: "completed" };
+      return { sawOutput: true, terminalStatus };
     },
   );
 }
 
-it.each([undefined, "NO_REPLY"])(
-  "still explains a failed tool when the only send was a progress post (final %s)",
-  async (final) => {
+it.each([
+  { final: undefined, trigger: "user", terminalStatus: "completed", explained: true },
+  { final: "NO_REPLY", trigger: "cron", terminalStatus: "completed", explained: true },
+  { final: "NO_REPLY", trigger: "user", terminalStatus: "cancelled", explained: true },
+  { final: "NO_REPLY", trigger: "user", terminalStatus: "completed", explained: false },
+] as const)(
+  "explains a failed tool after a progress post unless a completed interactive turn chose silence (final $final, trigger $trigger, $terminalStatus)",
+  async ({ final, trigger, terminalStatus, explained }) => {
     toolsMock.close.mockResolvedValue({ didSendViaMessagingTool: true });
-    failedToolStream(final);
-    await runToolsTurn();
+    failedToolStream(final, terminalStatus);
+    const result = await runToolsTurn(makeInput({ trigger }));
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
       [{ message: { content: Array<{ text?: string }> } }]
     >;
-    expect(calls.at(-1)?.[0].message.content.at(-1)?.text).toContain(
-      "reported a failed tool operation",
-    );
+    const text = calls.at(-1)?.[0].message.content.at(-1)?.text;
+    if (explained) {
+      expect(text).toContain("reported a failed tool operation");
+    } else {
+      expect(text).toBe("NO_REPLY");
+      expect(result.assistantTexts).toEqual(["NO_REPLY"]);
+    }
   },
 );
 
@@ -1043,8 +1076,6 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
         }),
     );
 
-    // The attempt arms its deadline before async bootstrap; inject the clock and
-    // only advance it once the consumer has attached its abort listener.
     vi.useFakeTimers();
     try {
       const attempt = runAttempt(makeInput({ timeoutMs: 30 }));
@@ -1462,11 +1493,31 @@ describe("runAcpHarnessAttempt contained turns", () => {
       ],
     },
   };
+  // Antigravity 1.5.25 shape: the exact tool name plus a display title.
   const openclawRequest = {
     ...nativeRequest,
     raw: {
       ...nativeRequest.raw,
-      toolCall: { toolCallId: "tool-2", title: "mcp_openclaw_message" },
+      toolCall: {
+        toolCallId: "tool-2",
+        name: "mcp_openclaw_message",
+        title: "Run mcp_openclaw_message",
+        kind: "other",
+      },
+    },
+  };
+  const nativeLookalikeRequest = {
+    ...nativeRequest,
+    raw: {
+      ...nativeRequest.raw,
+      toolCall: { toolCallId: "tool-3", name: "run_command", title: "mcp_openclaw_message" },
+    },
+  };
+  const displayTitleOnlyRequest = {
+    ...nativeRequest,
+    raw: {
+      ...nativeRequest.raw,
+      toolCall: { toolCallId: "tool-4", title: "Run mcp_openclaw_message" },
     },
   };
 
@@ -1518,7 +1569,12 @@ describe("runAcpHarnessAttempt contained turns", () => {
       async (params: {
         turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
       }) => {
-        for (const request of [nativeRequest, openclawRequest]) {
+        for (const request of [
+          nativeRequest,
+          openclawRequest,
+          nativeLookalikeRequest,
+          displayTitleOnlyRequest,
+        ]) {
           decisions.push(
             await params.turn.onPermissionRequest(request, {
               signal: new AbortController().signal,
@@ -1547,6 +1603,8 @@ describe("runAcpHarnessAttempt contained turns", () => {
     expect(decisions).toEqual([
       { outcome: "selected", optionId: "reject" },
       { outcome: "allow_once" },
+      { outcome: "selected", optionId: "reject" },
+      { outcome: "selected", optionId: "reject" },
     ]);
     expect(requestApproval).not.toHaveBeenCalled();
   });
@@ -1798,6 +1856,10 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
   });
 
   it("runs an internal transcript continuation without a user-turn recorder", async () => {
+    const promptBuild = vi.fn(() => ({}));
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_prompt_build", handler: promptBuild }]),
+    );
     streamMock.consume.mockImplementation(
       async (params: { onOutputEvent?: (event: Record<string, unknown>) => Promise<void> }) => {
         await params.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "Resumed" });
@@ -1812,6 +1874,9 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     );
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.assistantTexts).toEqual(["Resumed"]);
+    const [event] = promptBuild.mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(event).toMatchObject({ prompt: "hello", currentUserMessage: "" });
+    expect(event).not.toHaveProperty("currentUserMessageId");
   });
 });
 

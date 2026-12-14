@@ -28,8 +28,6 @@ function createManifestRecord(
   };
 }
 
-// Provider thinking owns a dedicated suite. Startup logging only needs its
-// fixture-level default while proving configured modes and banner composition.
 vi.mock("../agents/model-thinking-default.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/model-thinking-default.js")>()),
   resolveThinkingDefault: modelMocks.resolveThinkingDefault,

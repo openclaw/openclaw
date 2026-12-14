@@ -25,18 +25,12 @@ export type DiscordDmConfig = ChannelGroupDmConfig<string>;
 
 export type DiscordGuildChannelConfig = Omit<CommonChannelGroupConfig, "allowFrom"> & {
   requireMentionInBotThreads?: boolean;
-  /**
-   * If true, drop messages addressed to another identity by mention or bot reply, but not this
-   * bot (not @everyone/@here).
-   * Default: false.
-   */
   ignoreOtherMentions?: boolean;
   users?: string[];
   roles?: string[];
   includeThreadStarter?: boolean;
   autoThread?: boolean;
   autoArchiveDuration?: "60" | "1440" | "4320" | "10080" | 60 | 1440 | 4320 | 10080;
-  /** Naming strategy for auto-created threads. "message" uses message text; "generated" renames with an LLM title. */
   autoThreadName?: "message" | "generated";
 };
 
@@ -145,7 +139,6 @@ export type DiscordVoiceConfig = {
   allowedChannels?: DiscordVoiceAllowedChannelConfig[];
   daveEncryption?: boolean;
   decryptionFailureTolerance?: number;
-  /** Initial @discordjs/voice Ready wait in milliseconds (default: 30000). */
   connectTimeoutMs?: number;
   reconnectGraceMs?: number;
   captureSilenceGraceMs?: number;
@@ -191,15 +184,7 @@ export type DiscordAccountConfig = Omit<
     applicationId?: string;
     activities?: { clientSecret?: string; applicationId?: string };
     proxy?: string;
-    /**
-     * Deterministic outbound @handle rewrites for known Discord users.
-     * Keys are handles without the leading @; values are Discord user IDs.
-     */
     mentionAliases?: DiscordMentionAliasesConfig;
-    /**
-     * Suppress Discord-generated link embeds for outbound messages. Default: true.
-     * Explicit `embeds` payloads are still sent normally.
-     */
     suppressEmbeds?: boolean;
     maxLinesPerMessage?: number;
     actions?: DiscordActionConfig;

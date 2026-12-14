@@ -1,5 +1,3 @@
-// Retain owner cleanup when resources start so teardown needs no runtime import
-// after an in-place update replaces the loaded build's chunks.
 let managedProviderLocalServicesStop: (() => Promise<void>) | undefined;
 let providerTransportDispatcherPoolActive = false;
 

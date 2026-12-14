@@ -23,7 +23,6 @@ export type SlackChannelConfig = Omit<CommonChannelGroupConfig, "allowFrom"> & {
   requireMentionInBotThreads?: boolean;
   ignoreOtherMentions?: boolean;
   replyToMode?: ReplyToMode;
-  /** Allow bot-authored messages to trigger replies (default: true). Set to "mentions" to only allow bot messages that @mention this bot. */
   allowBots?: boolean | "mentions";
   botLoopProtection?: ChannelBotLoopProtectionConfig;
   users?: Array<string | number>;

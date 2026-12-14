@@ -25,7 +25,6 @@ export function readRequiredNodePath(params: Record<string, unknown>): {
   requestedPath: string;
 } {
   const node = normalizeOptionalString(params.node);
-  // Paths name exact node targets; trimming can select a different sibling.
   const requestedPath = readNonBlankString(params.path);
   if (!node) {
     throw new Error("node required");

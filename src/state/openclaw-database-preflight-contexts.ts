@@ -16,7 +16,6 @@ import type { OpenClawSchemaVersions } from "./openclaw-schema-versions.js";
 function canonicalDatabaseIdentity(database: { kind: "agent" | "state"; path: string }): string {
   let canonical: string;
   try {
-    // Native traversal must see link/../file before lexical normalization.
     canonical = fs.realpathSync.native(database.path);
   } catch {
     canonical = path.resolve(database.path);
@@ -25,7 +24,6 @@ function canonicalDatabaseIdentity(database: { kind: "agent" | "state"; path: st
   return `${database.kind}\0${comparable}`;
 }
 
-/** Inspect one checkpoint's context union without granting migration ownership. */
 export async function preflightOpenClawDatabaseSchemaContexts(options: {
   contexts: readonly {
     env: NodeJS.ProcessEnv;
@@ -43,8 +41,6 @@ export async function preflightOpenClawDatabaseSchemaContexts(options: {
   for (const context of options.contexts) {
     const stateDir = resolveStateDir(context.env);
     const previous = groups.at(-1);
-    // Aliased roots can have different lexical imports boundaries. Adjacent
-    // exact roots share discovery without reordering other profiles' refusals.
     if (
       previous?.env.OPENCLAW_STATE_DIR === stateDir &&
       isDeepStrictEqual(previous.databaseEngineSelection, context.databaseEngineSelection)

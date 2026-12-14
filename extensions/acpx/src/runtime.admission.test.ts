@@ -689,8 +689,6 @@ describe("AcpxRuntime reset generation custody", () => {
       pending.push(secondClose);
       await runtime.prepareFreshSession(target);
       const successor = ensureFresh(fixture, handle, "successor-session");
-      // The storage writer remains serialized, but the retired runtime does
-      // not own the successor's queue or the final persisted session.
       save.release();
       const { handle: next } = await successor;
       await Promise.all([firstClose, secondClose]);
@@ -732,7 +730,6 @@ describe("AcpxRuntime reset generation custody", () => {
     const { runtime, target, baseStore, ensure } = makeManagedRuntime();
     const previous = await ensure();
     await runtime.prepareFreshSession(target);
-    // A persisted handle has no process-local generation symbol.
     const handle = {
       ...target,
       backend: previous.backend,

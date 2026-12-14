@@ -116,7 +116,6 @@ describe("agent command bootstrap seeding", () => {
       bootstrap: true,
     },
     {
-      // A Git repository counts as an existing project, so the ritual is not seeded.
       name: "a git project",
       files: { "README.md": "# task\n", ".git/HEAD": "ref: refs/heads/main\n" },
       bootstrap: false,

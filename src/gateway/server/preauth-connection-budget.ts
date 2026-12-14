@@ -18,9 +18,6 @@ export function createPreauthConnectionBudget(): PreauthConnectionBudget {
   const counts = new Map<string, number>();
   const normalizeBudgetKey = (clientIp: string | undefined) => {
     const ip = clientIp?.trim();
-    // Trusted-proxy mode can intentionally leave client IP unresolved when
-    // forwarded headers are missing or invalid; keep those upgrades capped
-    // under a shared fallback bucket instead of failing open.
     return ip || UNKNOWN_CLIENT_IP_BUDGET_KEY;
   };
 

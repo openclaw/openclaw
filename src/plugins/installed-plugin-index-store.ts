@@ -1,5 +1,4 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
-/** Reads and parses the installed plugin index in the state database. */
 import { z } from "zod";
 import { parsePluginInstallRecordMap } from "../config/plugin-install-record-map.js";
 import { safeParseWithSchema } from "../utils/zod-parse.js";
@@ -58,7 +57,6 @@ const InstalledPluginIndexRecordSchema = z.object({
   packageName: z.string().optional(),
   packageVersion: z.string().optional(),
   installRecordHash: z.string().optional(),
-  // Derived receipts may be discarded without invalidating the canonical install ledger.
   sourceAdmissions: z.record(z.string(), SourceAdmissionReceiptSchema).optional().catch(undefined),
   sourceSnapshot: z.unknown().optional(),
   sourceSnapshotWarning: z.object({ artifactPath: z.string(), message: z.string() }).optional(),
@@ -177,7 +175,6 @@ export async function readPersistedInstalledPluginIndex(
   return parseCachedInstalledPluginIndex(prepared.entry);
 }
 
-/** Publication and artifact selection need the current owner, outside cached metadata views. */
 export async function readCurrentInstalledPluginIndex(
   options: InstalledPluginIndexStoreOptions & { requireValidIfPresent?: boolean } = {},
 ): Promise<InstalledPluginIndex | null> {

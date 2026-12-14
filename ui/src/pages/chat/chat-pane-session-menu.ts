@@ -93,7 +93,6 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     ) {
       return true;
     }
-    // The pane's current conversation is authoritative, never sidebar selection.
     const row = selectedChatSessionRow(state);
     if (!row || !this.canArchiveHeaderSession(row)) {
       return true;
@@ -276,7 +275,6 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       this.publishHeaderError(access.reason, undefined, true);
       return;
     }
-    // The edit belongs to this instance, even if a replacement reuses its key.
     const { key, sessionId, label } = row;
     header.renameSession = { key, sessionId, label };
     this.headerRenameInitialValue = resolveSessionRenameValue(row);

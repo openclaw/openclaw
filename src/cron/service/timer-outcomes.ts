@@ -83,7 +83,7 @@ function assignNextRunAtMs(
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
-  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason">,
+  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow">,
   opts: {
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
@@ -240,6 +240,7 @@ export function applyJobResult(
       opts.onExitWatcherCompletion === true) &&
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
+    !result.hasNoticeOverflow &&
     job.deleteAfterRun === true &&
     completionStatus === "succeeded";
   let terminalOneShot = false;
@@ -464,8 +465,7 @@ export function applyJobResult(
           retryFloorMs < (computeNaturalNext(true, result.endedAt) ?? 0))
       ) {
         normalNext = computeNormalNext();
-        if (normalNext === undefined) {
-        } else {
+        if (normalNext !== undefined) {
           const retryNextRunAtMs = scheduleNextRun(
             Math.max(result.endedAt + retryDecision.backoffMs, retryFloorMs),
           );

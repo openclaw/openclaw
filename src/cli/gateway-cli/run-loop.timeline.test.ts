@@ -31,7 +31,6 @@ it.each(["drained", "retained", "failed"])(
       const create = cleanupOwner.createGatewayRunCleanup;
       vi.spyOn(cleanupOwner, "createGatewayRunCleanup").mockImplementation((...args) => {
         const owner = create(...args);
-        // Retained custody without a rejection must not become a complete accounting receipt.
         vi.spyOn(owner, "drained", "get").mockReturnValue(false);
         return owner;
       });

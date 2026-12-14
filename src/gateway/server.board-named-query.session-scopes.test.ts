@@ -28,10 +28,8 @@ test("keeps manual WebSocket calls within a session reader's approved named quer
   const agentToken = "synthetic-agent-actions-token";
   vi.stubEnv("GH_TOKEN", agentToken);
   vi.stubEnv("GITHUB_TOKEN", undefined);
-  // The Gateway harness isolates plugins; this flow needs GitHub's real public API surface.
   vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", undefined);
   vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
-  // Load the source plugin before opening sockets and starting handshake deadlines.
   const githubOrigin = gitHubPublicApi.GITHUB_API_ORIGIN;
   await gateway.configureBrowserAuth(
     gateway.browserProxyAuth({

@@ -89,7 +89,6 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
   let unmanagedRollbackRuntimeRoot: string | undefined;
 
   function createRollbackRuntime(root: string): string {
-    // Rehearsal clears environment overrides, so this core-only fixture owns an empty plugin tree.
     return createBuiltRuntime(root, undefined, { copyDirectories: true, emptyExtensions: true });
   }
 
@@ -135,7 +134,6 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
     const malformedHandoff = mode.startsWith("managed pnpm ");
     const managed = mode.includes("managed");
     const relocatesRuntime = mode === "valid managed pnpm" || malformedHandoff;
-    // Managed handoff authority includes the install path, so keep those packages private.
     let runtimeRoot = managed
       ? createRollbackRuntime(state.root)
       : (unmanagedRollbackRuntimeRoot ??= createRollbackRuntime(
@@ -167,11 +165,8 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
     const currentSchema = [{ user_version: OPENCLAW_AGENT_SCHEMA_VERSION }];
     const expectSchema = (output: string) =>
       expect(queryAgent(agentPath, ["PRAGMA user_version"]), output).toEqual([currentSchema]);
-    // Rehearsal preserves these exact bytes. Exercise both package layouts once;
-    // the remaining variants differ only at the post-core boundary below.
     if (mode === "valid" || mode === "valid managed pnpm" || mode === "failed schema publication") {
       const resultPath = createUpdatePostInstallDoctorResultPath();
-      // The shipped updater disables compile caching before both child handoffs.
       const result = await child(
         ["doctor", "--fix", "--non-interactive", "--no-workspace-suggestions"],
         {
@@ -202,8 +197,6 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
       expect(output).toContain("live databases are unchanged");
       expect(output).not.toContain("Doctor complete.");
     }
-    // The published driver has now discarded package rollback and recorded its
-    // fresh post-core boundary. Only the native child can carry live authority.
     recordUpdateRunStep(run.runId, { step: "openclaw doctor", status: "completed" });
     recordUpdateRunStep(run.runId, {
       step: "post-update verification",
@@ -268,8 +261,6 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
     const resumed = await resume();
     if (mode === "valid managed v1" && resumed.code === 0) {
       expectSchema(`${resumed.stdout}\n${resumed.stderr}`);
-      // A current-schema continuation must retain the same live parent
-      // without requiring another migration or a new update-history row.
       const sameSchema = await resume();
       expect(sameSchema.code, `${sameSchema.stdout}\n${sameSchema.stderr}`).toBe(0);
     }
@@ -337,7 +328,6 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
         {
           scenario: "minimal",
           env: {
-            // Published 2026.9.2 update-command-package.ts sets these, including DEFER=1.
             ...buildUpdateDoctorEnv({
               allowGatewayServiceRepair: false,
               allowGatewayActivation: false,
@@ -356,7 +346,6 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
   );
 }
 
-/** Exercise the published fallback argv without a Gateway or service restart. */
 export function registerLegacyHeartbeatDriverTests() {
   const dirs = createFixtureLifetime();
   let runtimeRoot: string;
@@ -381,7 +370,6 @@ export function registerLegacyHeartbeatDriverTests() {
       await withOpenClawTestState(
         {
           scenario: "minimal",
-          // Published package drivers use these markers in their fallback argv path.
           env: {
             OPENCLAW_UPDATE_IN_PROGRESS: "1",
             OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",

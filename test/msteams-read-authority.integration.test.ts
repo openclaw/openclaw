@@ -491,7 +491,6 @@ describe("Teams Graph mutation currentness", () => {
       finish.resolve();
       const settled = await result;
 
-      // The outer tool can reject after Graph has written; observe the native request itself.
       expect(fixture.requests).toEqual(revoked ? [] : requests);
       expect(settled).toMatchObject(
         revoked ? { error: expect.any(Error) } : { value: { ok: true, action, ...details } },
@@ -779,7 +778,6 @@ describe("Teams Graph mutation currentness", () => {
   });
 });
 
-// Registry provenance is an explicit fixture; package installation is proved separately.
 describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin) => {
   it("reads messages, reactions, pins and channel metadata", async () => {
     const fixture = await createFixture({ origin });
@@ -836,7 +834,6 @@ describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin)
     }
   });
 
-  // Runtime admission is checked once; turn and plugin authority still fence both routes.
   it.each(["turn-token", "plugin-token", "plugin-entry"] as const)(
     "fences a read when its lifetime closes at %s",
     async (stage) => {

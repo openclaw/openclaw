@@ -25,7 +25,6 @@ const boot =
     ? { platform: "win32" as const, identity: "2026-09-15T03:42:10.5000000Z" }
     : { platform: "linux" as const, identity: "01234567-89ab-cdef-0123-456789abcdef" };
 
-/** The lease, repair claim, and receipts stay real; only host observations are synthetic. */
 export function createManagedHandoffRecoveryFixture(root: string) {
   const control = path.join(root, "handoff-control");
   fs.mkdirSync(control, { mode: 0o700 });
@@ -58,7 +57,6 @@ export function createManagedHandoffRecoveryFixture(root: string) {
     unverifiedPids: [],
   };
   const runCensus = new Map<string, typeof processCensus>();
-  // Processes whose argv or cwd names a retained path, keyed by that path.
   const pathCensus = new Map<string, number[]>();
   function inspect(references: {
     runId: string;
@@ -119,9 +117,6 @@ export function createManagedHandoffRecoveryFixture(root: string) {
             .orderBy("install_root"),
         ),
       ).rows,
-    /** Rows a cancelled original leaves when it dies before joining its candidate:
-     * its v4 generation, a retained service root, an occupied-slot mirror, and the
-     * candidate lineage under each root, in the shapes their producers write. */
     seedCancellation(options: { ageMs?: number; serviceAgeMs?: number } = {}) {
       const at = (ageMs = 45 * 60_000 + 1_000) => Date.now() - ageMs;
       const updatedAt = at(options.ageMs);

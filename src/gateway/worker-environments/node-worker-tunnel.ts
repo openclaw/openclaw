@@ -77,7 +77,6 @@ const tunnelLog = createSubsystemLogger("gateway/worker-tunnel");
 
 export type { NodeWorkerWorkspaceBindingResolver };
 
-/** Owns node-channel handles without treating the persistent machine as a disposable lease. */
 export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOptions) {
   const entries = new Map<string, NodeTunnelEntry>();
   const retiredEntries = new Set<NodeEnvironmentOwner>();
@@ -88,10 +87,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       return;
     }
     closing = true;
-    // A reconcile may already be stopping a node outside the shutdown async scope.
-    // Bound its remote acknowledgements too, while local writes keep their custody.
     const remainingMs = (getProcessCleanupBudget()?.deadline ?? Infinity) - performance.now();
-    // Keep the original deadline armed when the sidecar owner retries cleanup.
     setTimeout(
       () => {
         shutdown.abort(
@@ -157,8 +153,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       command.assertCurrent?.();
     };
     const commandTimeoutMs = command.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
-    // Keep the subprocess deadline authoritative while allowing its terminal result to cross the
-    // node transport. Equal deadlines turn an ordinary process timeout into a transport failure.
     const transportTimeoutMs =
       addTimerTimeoutGraceMs(commandTimeoutMs, COMMAND_RESULT_GRACE_MS) ?? commandTimeoutMs;
     const deadline = performance.now() + transportTimeoutMs;
@@ -250,8 +244,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           signal,
           onDispatchReady: () => {
             if (input.quiescence?.action === "acquire") {
-              // An unacknowledged acquisition can still own a helper. Keep its contract
-              // until this exact nonce is released, not merely until this request ends.
               entry.nativeWorkspaceLeases.set(input.quiescence.nonce, input);
             }
             onDispatchReady();
@@ -329,7 +321,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     }).catch(async (error: unknown) => {
       if (dispatched && isEnvironmentOwner(entry)) {
         try {
-          // Keep the caller's lifecycle lock until an unknown result has physically settled.
           await drainWorkspace(entry, () => isEnvironmentOwner(entry));
         } catch (drainError) {
           retireEntry(entry);
@@ -474,8 +465,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       if (entry.stopReason === reason || !retiredEntries.has(entry)) {
         return entry.stopPromise;
       }
-      // Shutdown and provider reconciliation can overlap. Drain the earlier operation,
-      // then apply the stronger proof without treating local fencing as physical cleanup.
       return entry.stopPromise
         .catch((error: unknown) => {
           if (!reason) {
@@ -511,8 +500,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         retiredEntries.delete(entry);
       }
     })().finally(() => {
-      // Failed or unconfirmed provider teardown keeps the exact owner retryable. Only
-      // physical-stop proof may release it and make subsequent stops idempotent.
       if (retiredEntries.has(entry)) {
         entry.stopPromise = undefined;
       }
@@ -535,13 +522,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       ...retired.map((entry) => stopEnvironmentOwner(entry, reason)),
     ];
     if (operations.length === 0) {
-      // A restarted Gateway has no tunnel object. The durable attachment is the only
-      // source of the retired scope; bundle metadata is not cleanup authority.
       const record = options.getEnvironment(environmentId);
       if (record?.nodeDeviceId && (ownerEpoch === undefined || record.ownerEpoch === ownerEpoch)) {
         if (reason === "provider-destroying" || reason === "provider-destroyed") {
-          // Provider teardown owns the whole dedicated machine. No remote session tuple is
-          // needed for local transfer cleanup; durable ownership remains until its proof.
           operations.push(options.workspaceTransfer.close(environmentId));
         } else {
           const owner = await restoreNodeWorkerWorkspaceDrainOwner(record, resolveWorkspaceBinding);
@@ -590,8 +573,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         ownerEpoch: binding.ownerEpoch,
         sessionId: binding.sessionId,
         deviceId: record.nodeDeviceId,
-        // The node workspace owns attached apps independently of this Gateway connection.
-        // Closing its transport must not retire the still-live attachment's process scope.
         executionMode: "remote-exec",
         expectedBuild: record.bootstrapReceipt,
         authorize,
@@ -630,7 +611,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           throw new Error("node worker tunnel owner binding changed within one epoch");
         }
         const handle = await current.readiness.promise;
-        // Recheck the joining caller without stopping the independently owned tunnel.
         request.authorize?.();
         return handle;
       }
@@ -660,8 +640,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           Promise.allSettled(entry.workspaceTasks),
         );
       };
-      // Publish the new epoch before any teardown or initialization await so stop and replacement
-      // can fence it, while exact same-owner callers share this readiness barrier.
       entries.set(entry.environmentId, entry);
       entry.initialization = (async () => {
         if (current) {
@@ -706,8 +684,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       })();
       void entry.initialization.catch((error: unknown) => {
         readiness.reject(error);
-        // Startup already reports the owning error through readiness. Keep secondary cleanup
-        // failures visible without replacing that shared result for concurrent callers.
         void stopEntry(entry).catch((cleanupError: unknown) => {
           tunnelLog.warn("node worker tunnel cleanup failed after initialization error", {
             environmentId: entry.environmentId,
@@ -727,10 +703,8 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       );
       const tunnelStops = joinWorkerTunnelStops([
         ...[...live].map((environmentId) => stop(environmentId)),
-        // Retained owners drain above even after their inventory retires.
         (async () => {
           try {
-            // Return without awaiting so teardown failures stay outside this lookup catch.
             return joinWorkerTunnelStops(
               options
                 .listEnvironments()
@@ -744,7 +718,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           }
         })(),
       ]);
-      // Shared transfer state outlives every tunnel, even when a sibling's cleanup fails.
       const closeTransfers = () => options.workspaceTransfer.closeAll();
       await joinWorkerTunnelStops([tunnelStops, tunnelStops.then(closeTransfers, closeTransfers)]);
     },

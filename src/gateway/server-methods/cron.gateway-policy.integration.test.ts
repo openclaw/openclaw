@@ -274,7 +274,6 @@ describe("Gateway automation policy", () => {
   );
 
   it("never stores an authored inference binding from any entry point", async () => {
-    // Only stored rows from older releases may carry a binding; new input never can.
     const authored = {
       version: 1,
       provider: "openai",
@@ -284,11 +283,9 @@ describe("Gateway automation policy", () => {
       source: "user",
     };
     await withCron(async ({ cron, tool, invoke, readJobs }) => {
-      // cron.add over RPC: the closed protocol schema refuses the field.
       expect(
         (await invoke("cron.add", { ...jobInput, name: "rpc add", inferenceBinding: authored }))[0],
       ).toBe(false);
-      // Plugin and declarative registration: the plugin service cron normalizes its input.
       const pluginCron = expectDefined(
         createPluginServiceCronGetter({
           getCron: () => cron,
@@ -298,7 +295,6 @@ describe("Gateway automation policy", () => {
         })(),
         "plugin service cron",
       );
-      // The plugin contract requires a description and a cron expression schedule.
       const pluginInput = {
         ...jobInput,
         name: "plugin add",
@@ -307,13 +303,11 @@ describe("Gateway automation policy", () => {
         inferenceBinding: authored,
       };
       await pluginCron.add(pluginInput);
-      // The plugin contract returns `unknown`; read the stored row instead.
       const plugin = expectDefined(
         (await readJobs()).jobs.find((job) => job.name === "plugin add"),
         "plugin job",
       );
       const ids = [plugin.id];
-      // cron.update over RPC, and a released client's reminder account edit.
       const reminder = await cron.add({
         ...jobInput,
         name: "reminder",
@@ -331,7 +325,6 @@ describe("Gateway automation policy", () => {
       }
       const pluginPatch = { description: "plugin edit", inferenceBinding: authored };
       await pluginCron.update(plugin.id, pluginPatch);
-      // The model-facing automations tool.
       setRuntimeConfigSnapshot(managed);
       await withModelTurn("operator", async (identity) => {
         const automation = tool(identity);
@@ -353,7 +346,6 @@ describe("Gateway automation policy", () => {
       expect(jobs.map((job) => job.id)).toEqual(expect.arrayContaining(ids));
       for (const job of jobs) {
         expect(job, job.name).not.toHaveProperty("inferenceBinding");
-        // No pin: the run selects its account like a chat turn.
         expect(resolveCronLegacyPinnedProfileId(job, "openai")).toBeUndefined();
       }
     });
@@ -442,7 +434,6 @@ describe("Gateway automation policy", () => {
       await withCron(async ({ cron, invoke, readJobs }) => {
         const job = await cron.add(command ? commandJob : jobInput);
         const before = await readJobs();
-        // Keep admin grants to prove command policy independently of caller-scope filtering.
         setRuntimeConfigSnapshot(commandRestricted);
         await withModelTurn("operator", async (identity) => {
           const grant = expectDefined(
@@ -467,7 +458,6 @@ describe("Gateway automation policy", () => {
       const before = await readJobs();
       setRuntimeConfigSnapshot(commandRestricted);
       await withModelTurn("operator", async (identity) => {
-        // The tool resolves the stored kind before sending a typed RPC payload.
         await expect(
           tool(identity).execute("kindless", {
             action: "update",
@@ -651,7 +641,6 @@ it.each([true, false])("transfers an automation without changing enabled=%s", as
             ),
             "Automation not found",
           );
-          // A real recipient connection authorizes only the exact offered definition.
           const email = "automation-bob@example.test";
           const recipient: GatewayClient = {
             ...bob,

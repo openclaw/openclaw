@@ -168,9 +168,7 @@ export function mutatePendingInput(
             );
           }
         }
-        // Native SDK completion uses only "complete"; stage and finish execute in workers.
         if (input.kind === "stage") {
-          // Compare-and-set: a restage may rebind run_id, so a concurrent reopen must lose.
           if (
             row?.input_id !== input.expected.existing?.input_id ||
             row?.run_id !== input.expected.existing?.run_id ||
@@ -205,8 +203,6 @@ export function mutatePendingInput(
               current.db,
               getSessionKysely(current.db)
                 .updateTable("session_pending_inputs")
-                // Same-run restages keep run_id; a reclaimed channel source turn rebinds it.
-                // An ordinary restage keeps its bytes; an adopted owed row takes its turn's bytes.
                 .set({
                   state: "queued",
                   message_json: restagePendingInputMessageJson(

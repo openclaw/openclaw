@@ -131,9 +131,15 @@ export function readCronRunRecordsInDatabase(
       "notify_policy",
       "terminal_outcome",
       "error",
-      planningOnly ? sql<string | null>`NULL`.as("terminal_summary") : "terminal_summary",
       planningOnly
-        ? sql<string | null>`CASE WHEN ${jsonValid(db, eb.ref("detail_json"))}
+        ? /* kysely-allow-raw: Planning never reads the summary; keep the decoded row shape. */ sql<
+            string | null
+          >`NULL`.as("terminal_summary")
+        : "terminal_summary",
+      planningOnly
+        ? /* kysely-allow-raw: Portable CASE bounds large JSON before it crosses the driver. */ sql<
+            string | null
+          >`CASE WHEN ${jsonValid(db, eb.ref("detail_json"))}
             THEN ${jsonPickObject(db, eb.ref("detail_json"), CRON_RUN_PLANNING_DETAIL_KEYS)} END`.as(
             "detail_json",
           )

@@ -21,7 +21,6 @@ export type RecallEscalationDecider = {
   }): RecallEscalationDeciderResult | Promise<RecallEscalationDeciderResult>;
 };
 
-// Future cues shared by both German entries below.
 const GERMAN_FUTURE_CUES =
   /(?<![\p{L}\p{N}_])(?:(?<!heute\s|gestern\s|vorgestern\s)morgen|(?:ü|ue)bermorgen|n(?:ä|ae)chste[nrs]?\s+(?:Woche|Wochenende|Monat|Jahr|Mal)|sp(?:ä|ae)ter|nachher|demn(?:ä|ae)chst|bald|in\s+Zukunft|heute\s+(?:Abend|Nacht|Nachmittag)|in\s+(?:\d+|ein(?:e[rm]?)?|zwei|drei|vier|f(?:ü|ue)nf|sechs|sieben|acht|neun|zehn|ein\s+paar|einigen|mehreren)\s+(?:Minuten?|Stunden?|Tag(?:e|en)?|Wochen?|Monat(?:e|en)?|Jahr(?:e|en)?))(?![\p{L}\p{N}_])/iu;
 
@@ -42,11 +41,6 @@ const RECALL_INTENT_PATTERNS = [
   /\bremind\s+(?:me|us)\s+(?:what|which|who|where|why|how)\b/iu,
 ];
 
-// Italian: completed discussions need a we/you auxiliary (plain "ho detto"
-// narrates the user's own day), an interrogative, or a sentence-initial
-// past-habit question (so "il computer che usavo" stays narration). "Ti
-// ricordi di + X" is left to the recall model, since object spelling can't tell
-// a name ("Cesare") from a remember-to verb; future cues suppress reminders.
 const IT_END = String.raw`(?![\p{L}\p{N}_])`;
 const IT_SAID = String.raw`(?:deciso|detto|discusso|parlato|concordato|scelto|usato|menzionato|stabilito)${IT_END}`;
 const IT_WHEN = String.raw`(?:ieri(?:\s+sera)?|(?:l['’]altro\s+ieri|ieri\s+l['’]altro)|l['’](?:altra|ultima)\s+volta|la\s+scorsa\s+volta|(?:la\s+settimana|il\s+mese|l['’]anno)\s+scors[oa]|nei\s+(?:mesi|giorni|anni)\s+scorsi|nelle\s+settimane\s+scorse|(?:\d+|un|una|due|tre|quattro|cinque|qualche|alcuni|alcune)\s+(?:giorn[oi]|settiman[ae]|mes[ei]|ann[oi])\s+fa|tempo\s+fa)${IT_END}`;
@@ -70,8 +64,6 @@ const ITALIAN_RECALL_INTENT_PATTERNS = {
   retrospective: new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${IT_PAST_RECALL})`, "iu"),
 };
 
-// Future reminders stay quiet unless a completed past discussion or decision
-// shows that its future topic is itself the subject of retrospective recall.
 const LOCALIZED_RECALL_INTENT_PATTERNS = [
   {
     intent:
@@ -105,10 +97,6 @@ const LOCALIZED_RECALL_INTENT_PATTERNS = [
       /(?<!\p{L})(?:вчера|позавчера|раньше|прежде|обсуждал[аи]?|решил[аи]?|договорились|договорил(?:ся|ась)|говорил[аи]?|упоминали|упомянул[аи]?|выбрал[аи]?)(?!\p{L})|в\s+прошлый\s+раз|на\s+прошлой\s+неделе|в\s+прошлом\s+месяце/iu,
   },
   {
-    // -amos verbs are syncretic (present = past), so intent requires an
-    // adjacent past marker or recall-question construction; "lembra" needs a
-    // retrospective interrogative (o que/do que/quando/...) rather than a
-    // bare question mark, so "lembra de configurar isso?" stays a reminder.
     intent:
       /(?<![\p{L}\p{N}_])(?:(?:lembra|recorda)(?:-se)?\s+(?:o\s+que|do\s+que|quando|onde|por\s+que|como|quem)\b|(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez).{0,30}(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos)|(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos).{0,30}(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez|hoje)|a\s+gente\s+(?:discutiu|decidiu|conversou|falou|combinou)|o\s+que\s+(?:decidimos|discutimos|convers[áa]mos|fal[áa]mos|combin[áa]mos)|(?:procura|procure|pesquisa|pesquise|revê|reveja|resume|resuma)\s+(?:(?:n[ao]s?|pel[ao]s?|[ao]s?)\s+)?(?:(?:minh[ao]s?|noss[ao]s?|[ao]s?)\s+)?(?:conversas?|discuss[õo]es|chats?|hist[óo]rico))(?![\p{L}\p{N}_])/iu,
     future:
@@ -117,13 +105,6 @@ const LOCALIZED_RECALL_INTENT_PATTERNS = [
       /(?<![\p{L}\p{N}_])(?:o\s+que\s+(?:convers|fal|combin)ámos|(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez).{0,30}(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos|discutiu|decidiu|conversou|falou|combinou)|(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos).{0,30}(?:ontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|[úu]ltima\s+vez)|(?:lembra|recorda)(?:-se)?\s+(?:o\s+que|do\s+que|quando|onde|por\s+que|como|quem)\b.{0,30}(?:decidimos|discutimos|convers[áa]mos|fal[áa]mos|combin[áa]mos|investig[áa]mos))(?![\p{L}\p{N}_])/iu,
   },
   {
-    // French: recall questions (tu te souviens / rappelle-moi ce que…) or
-    // completed-discussion context (on en a parlé, je t'ai dit, hier … décidé).
-    // Plain passé composé ("on a décidé d'aller au cinéma") stays quiet: "on"
-    // usually narrates the user's own life. "Tu te souviens de/d' + X" is left
-    // to the recall model: object spelling can't tell a name ("Roger") from a
-    // remember-to verb, and future cues already suppress reminders.
-    // Unaccented spellings and curly apostrophes (iOS autocorrect) are accepted.
     intent:
       /(?<![\p{L}\p{N}_])(?:(?:(?:tu\s+te|vous\s+vous)\s+(?:souviens|souvenez|rappelles?|rappelez)|(?:te|vous)\s+(?:souviens|souvenez|rappelles?|rappelez)-(?:tu|vous)|tu\s+t['’]en\s+(?:souviens|rappelles?)|rappelle(?:z)?-(?:moi|nous)\s+(?:ce\s+qu|de\s+quoi|quand|o[ùu]|comment|pourquoi|quel(?:le)?s?|qui))|(?:qu['’]est-ce\s+qu['’](?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])(?:\s+de)?\s+quoi|de\s+quoi\s+(?:on\s+(?:a|avait)|avons-nous|avions-nous)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|qu['’](?:avons|avions)-nous\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]))|(?:(?:on|nous)\s+en\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|(?:on\s+a|nous\s+avons)\s+d[ée]j[àa]\s+(?:parl[ée]|discut[ée])|comme\s+(?:on|nous)\s+(?:l['’]|en\s+)?(?:avait|avions)\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|je\s+(?:te\s+l['’]|t['’])(?:ai|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|parl[ée]|racont[ée]|mentionn[ée]|expliqu[ée])|tu\s+(?:me\s+l['’]|m['’])(?:as|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|conseill[ée]|sugg[ée]r[ée]|recommand[ée]|propos[ée]|expliqu[ée]|racont[ée])|la\s+derni[èe]re\s+fois\s+(?:qu['’]on|que\s+nous|que\s+tu\s+m['’]|que\s+je\s+t['’]))|(?:(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_])))(?![\p{L}\p{N}_])/iu,
     future:
@@ -132,21 +113,15 @@ const LOCALIZED_RECALL_INTENT_PATTERNS = [
       /(?<![\p{L}\p{N}_])(?:(?:qu['’]est-ce\s+qu['’](?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])(?:\s+de)?\s+quoi|de\s+quoi\s+(?:on\s+(?:a|avait)|avons-nous|avions-nous)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|qu['’](?:avons|avions)-nous\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]))|(?:(?:on|nous)\s+en\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|(?:on\s+a|nous\s+avons)\s+d[ée]j[àa]\s+(?:parl[ée]|discut[ée])|comme\s+(?:on|nous)\s+(?:l['’]|en\s+)?(?:avait|avions)\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|je\s+(?:te\s+l['’]|t['’])(?:ai|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|parl[ée]|racont[ée]|mentionn[ée]|expliqu[ée])|tu\s+(?:me\s+l['’]|m['’])(?:as|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|conseill[ée]|sugg[ée]r[ée]|recommand[ée]|propos[ée]|expliqu[ée]|racont[ée])|la\s+derni[èe]re\s+fois\s+(?:qu['’]on|que\s+nous|que\s+tu\s+m['’]|que\s+je\s+t['’]))|(?:(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_]))|(?:(?:tu\s+te|vous\s+vous)\s+(?:souviens|souvenez|rappelles?|rappelez)|(?:te|vous)\s+(?:souviens|souvenez|rappelles?|rappelez)-(?:tu|vous)|tu\s+t['’]en\s+(?:souviens|rappelles?)|rappelle(?:z)?-(?:moi|nous)\s+(?:ce\s+qu|de\s+quoi|quand|o[ùu]|comment|pourquoi|quel(?:le)?s?|qui)).{0,40}(?:on\s+a|nous\s+avons|on\s+avait|nous\s+avions|j['’]ai|tu\s+as|je\s+t['’]ai|tu\s+m['’]as)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]))(?![\p{L}\p{N}_])/iu,
   },
   {
-    // German verb-first questions ("Hatten wir … entschieden?"): the participle
-    // must follow within four words and close the clause. Any future cue, or a
-    // present-tense form of werden, keeps them quiet. "Sie" is case-sensitive
-    // so third-person "sie" stays quiet.
     intent:
       /(?<![\p{L}\p{N}_])(?:[Hh]aben|[Hh]atten|[Hh]ab|[Hh]abe|[Hh]ast|[Hh]abt|[Hh]atte|[Hh]attest|[Hh]attet)\s+(?:[Ww]ir|[Ii]ch|[Dd]u|[Ii]hr|Sie)(?![\p{L}\p{N}_])(?=[^.!?]*\?)(?:\s+[\p{L}\p{N}'’_-]+){0,4}?\s+(?:besprochen|gesprochen|geredet|entschieden|beschlossen|ausgemacht|vereinbart|geplant|gesagt|erz(?:ä|ae)hlt|erw(?:ä|ae)hnt|diskutiert)(?=\s*[?,])/u,
     future: new RegExp(
       String.raw`${GERMAN_FUTURE_CUES.source}|(?<![\p{L}\p{N}_])(?:werde|wirst|wird|werden|werdet)(?![\p{L}\p{N}_])`,
       "iu",
     ),
-    // Verb-first questions have no past-time exception; any future cue keeps them quiet.
     retrospective: /(?!)/u,
   },
   {
-    // German recall questions; completed discussions can refer to future plans.
     intent:
       /(?<![\p{L}\p{N}_])(?:wei(?:ß|ss)t\s+du\s+(?:(?:das|es)\s+)?noch(?!\s+(?:mehr|etwas|anderes|weiteres)\b)|erinnerst\s+du\s+dich|erinnern\s+Sie\s+sich|(?:kannst\s+du\s+dich|k(?:ö|oe)nnen\s+Sie\s+sich)\s+(?:noch\s+)?(?:daran\s+)?erinnern|wie\s+(?:war|hie(?:ß|ss))\s+(?:(?:das|der|die|es)\s+[^.!?]{0,40}?)?noch\s*(?:ein)?mal|(?:was|wann|wo|wie|wer|welche[nmrs]?|wor(?:ü|ue)ber|wovon|woran|warum)\s+(?:hab(?:e|en|t)?|(?:hat|woll|soll)te(?:n|st|t)?|hast)\s+(?:wir|ich|du|ihr|Sie)\b.{0,60}?(?<![\p{L}\p{N}_])(?:besprochen|gesprochen|geredet|entschieden|beschlossen|ausgemacht|vereinbart|geplant|gesagt|erz(?:ä|ae)hlt|erw(?:ä|ae)hnt|diskutiert|(?:vor)?gestern|vorhin|neulich|damals|zuletzt|letzte[nrs]?\s+(?:Woche|Wochenende|Monat|Jahr|Mal)))(?![\p{L}\p{N}_])/iu,
     future: GERMAN_FUTURE_CUES,

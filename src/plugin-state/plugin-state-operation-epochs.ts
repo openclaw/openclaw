@@ -52,7 +52,6 @@ function earlierMutations(epochs: Iterable<Epoch | undefined>, ownMutation?: obj
   return waits.size ? Promise.all(waits).then(() => {}) : undefined;
 }
 
-/** Invalidation precedes queueing, so a pending revocation already closes older receipts. */
 export function beginPluginStateMutation(
   coordinationKey: string,
   scopes: readonly Namespace[],
@@ -80,8 +79,6 @@ export function beginPluginStateMutation(
     ready,
     finish() {
       for (const [key, epoch] of epochs) {
-        // A command issues no receipt. Older guards saw the prior revision, and any
-        // guard captured during this command saw a foreign pending mutation.
         if (epoch.pending.delete(token) && mode === "command") {
           forgetSettledNamespace(coordinationKey, key, epoch);
         }
@@ -91,7 +88,6 @@ export function beginPluginStateMutation(
   };
 }
 
-/** Capture only earlier work; later mutations must never form a wait cycle. */
 export function capturePluginStateMutationSettlement(
   coordinationKey: string,
   scopes: readonly Namespace[],

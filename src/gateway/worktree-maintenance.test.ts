@@ -352,6 +352,27 @@ it("maintains Git while a cleanup sweep is still waiting under load", async () =
   release.resolve(completedResult());
 });
 
+it("schedules unattended cleanup and Git maintenance as automatic, but not requested cleanup", async () => {
+  await using fixture = maintenanceFixture();
+  const gc = vi.spyOn(managedWorktrees, "gc").mockResolvedValue(completedResult());
+  const maintain = vi.spyOn(managedWorktrees, "maintainGit").mockResolvedValue();
+  fixture.start();
+  await fixture.run();
+  await fixture.run();
+  expect(gc).toHaveBeenCalledOnce();
+  expect(gc.mock.calls[0]?.[0]).toMatchObject({ automatic: true });
+
+  await fixture.clock.advanceBy(5 * 60_000);
+  expect(maintain).toHaveBeenCalledOnce();
+  expect(maintain.mock.calls[0]?.[0]).toMatchObject({ automatic: true });
+
+  requestGatewayWorktreeMaintenance(fixture.getRuntimeConfig, { retryDeferred: true });
+  await fixture.run();
+  expect(gc).toHaveBeenCalledTimes(2);
+  expect(gc.mock.calls[1]?.[0]).toMatchObject({ retryDeferred: true });
+  expect(gc.mock.calls[1]?.[0]?.automatic).toBeUndefined();
+});
+
 afterEach(() => {
   resetConfigRuntimeState();
   resetGatewayWorkAdmission();
@@ -371,6 +392,7 @@ it("refills serially in maintenance context, coalescing bounded latest repositor
       entered.resolve();
       await release.promise;
     }
+    return true;
   });
   context.run("maintenance", () => fixture.start());
   context.run("request", () => {
@@ -408,6 +430,7 @@ it.each(["stop", "configuration"])("withdraws refill authority on %s", async (ch
       entered.resolve(guard);
       await release.promise;
       guard.commitGuard?.();
+      return true;
     });
   const owner = fixture.start();
   demand.notify("first");
@@ -518,7 +541,6 @@ it("coalesces archives in the maintenance context and sweeps again after in-flig
 it.each(["checkout", "template", "orphan"])(
   "carries scratch pressure into %s backoff without holding GC entry",
   async (kind) => {
-    // A fresh slow commit is reported once; unchanged counters are healthy on the next sample.
     const probe = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
     vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(probe);
     await using fixture = maintenanceFixture();
@@ -734,7 +756,6 @@ it("yields a sweep paused under host pressure so the next suspension attempt suc
     try {
       await params.beforeRemoval!(cleanupRecord);
     } catch (error) {
-      // Like gc's per-record error handling: the guard decides whether this is a failed removal.
       params.commitGuard!();
       recordedFailure(error);
       return completedResult();
@@ -745,11 +766,9 @@ it("yields a sweep paused under host pressure so the next suspension attempt suc
   const owner = fixture.start();
   owner.request();
   void fixture.run();
-  // The removal saw pressure: the sweep sleeps in its five-minute backoff.
   await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
   owner.notifyArchive();
 
-  // Preparation inspects work synchronously, so the attempt that starts the yield still sees it.
   expect(suspend("first")).toMatchObject({ status: "busy", reason: "active-work" });
   await expectSuspensionRetryReady();
   await fixture.clock.advanceBy(0);
@@ -773,7 +792,6 @@ it.each([
     removing.resolve();
     await finish.promise;
     try {
-      // The removal has pinned its recovery ref; its guards must not fail it now.
       params.commitGuard!();
       removed();
       if (failure) {

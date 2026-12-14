@@ -118,7 +118,6 @@ function resolveTranscriptTurnAgentId(params: {
   });
 }
 
-/** Appends one prepared ordered group in the existing transcript turn transaction. */
 export async function appendTranscriptMessages<TMessage>(
   scope: SessionTranscriptWriteScope,
   options: Pick<SessionTranscriptTurnPersistOptions, "config" | "cwd"> & {
@@ -159,11 +158,6 @@ export async function appendTranscriptMessages<TMessage>(
   return turn.messages as TranscriptMessageAppendResult<TMessage>[];
 }
 
-/**
- * Persists one logical transcript turn through its selected session owner.
- * Transcript row append(s) and the requested
- * updatedAt touch happen before transcript update delivery is published.
- */
 export async function persistSessionTranscriptTurn(
   scope: SessionTranscriptWriteScope & {
     sessionEntry?: SessionEntry;
@@ -208,13 +202,6 @@ export async function persistSessionTranscriptTurn(
     ? resolveSessionEntryFromStore({ store: scope.sessionStore, sessionKey: target.sessionKey })
     : undefined;
   const previousSessionEntry = resolved?.existing ?? scope.sessionEntry;
-  // Route through the guarded SQLite path when the session entry was loaded
-  // from a persisted SQLite row (not an in-memory mirror), so a session-id
-  // rotation between resolve and append surfaces a visible session-rebound
-  // rejection. Use the caller's session id (target.sessionId). Mirror-only
-  // entries (from scope.sessionStore/scope.sessionEntry) and transcript-only
-  // scopes (no entry) keep the legacy append — the guarded transaction
-  // requires a persisted row to validate.
   if (
     (target.resolveRuntimeTarget || target.selectedSessionId != null) &&
     target.storePath &&
@@ -328,7 +315,6 @@ async function appendTranscriptTurnMessages(
       appendedMessages.push(result);
     }
   }
-  // Resolve cursors only after the last explicit parent has chosen the branch.
   await rememberCommittedTranscriptMessageSequences(target, appendedMessages);
   return appendedMessages;
 }
@@ -442,8 +428,6 @@ async function persistExpectedSessionTranscriptTurn(
     };
   }
 
-  // The requested key remains the caller's live update route; the resolved
-  // target above is the distinct physical SQLite owner.
   phase.mark("persist.transcript.publication");
   await publishTranscriptTurnUpdate({
     target:
@@ -514,9 +498,6 @@ async function prepareTranscriptTurnTarget(
       agentId,
       env: scope.env,
     });
-  // A caller snapshot may retain the routing key that admitted the turn. The
-  // persisted window owns durable writes; resolving it is read-only, so a
-  // memory-only mirror still avoids materializing SQLite state.
   const binding = captureSessionTranscriptTargetBinding({
     agentId,
     ...(scope.env ? { env: scope.env } : {}),
@@ -539,8 +520,6 @@ async function prepareTranscriptTurnTarget(
         },
         { sessionKeys: [binding.sessionKey], projection: "full" },
       );
-    // A current entry proves persisted admission, not window ownership. The
-    // writer resolves that window from its first locked read; mirrors keep the reader.
     if (actor || retained?.entries[0]?.entry.sessionId === binding.sessionId) {
       return {
         ...binding,
@@ -553,8 +532,6 @@ async function prepareTranscriptTurnTarget(
   const runtimeTarget = await resolveSessionTranscriptRuntimeTarget(binding, effectiveConfig, {
     keyFormat: "agent-qualified",
   });
-  // Keep the selected locator and private storage namespace across the await.
-  // Incognito accessors resolve their owner from env even with a concrete locator.
   return {
     ...runtimeTarget,
     storePath: binding.storePath,
@@ -607,8 +584,6 @@ async function publishTranscriptTurnUpdate(params: {
     sequencedMessages.length > 1 &&
     sequencedMessages.some(({ messageSeq }) => messageSeq === undefined)
   ) {
-    // A legacy or rebuilding projection cannot prove each committed cursor.
-    // One history invalidation is safer than publishing duplicate final cursors.
     emitTranscriptUpdate(update);
     return;
   }

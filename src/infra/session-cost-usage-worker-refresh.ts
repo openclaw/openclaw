@@ -51,7 +51,6 @@ type ConsumeUsageEvent = (
   anchorHash?: string,
 ) => void;
 
-/** Read bounded transcript pages and release native custody before pacing the next read. */
 export function createUsageCostTranscriptReader(params: {
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;
   readStore: <T>(agentId: string, storePath: string, read: () => T) => Promise<T>;
@@ -77,8 +76,6 @@ export function createUsageCostTranscriptReader(params: {
         : undefined;
     previousReadBytes = readBytes;
     if (!cooperativePacing || physicalBytes !== 0) {
-      // Keep the per-page timer and unknown-accounting fallback. Time still owed to
-      // an earlier resident payload cannot also pay for this page's physical reads.
       const pacedBytes =
         kind === "stats" && physicalBytes === 0 ? 0 : Math.max(bytes, physicalBytes ?? 0);
       const pacedStart = Math.max(startedAt, residentPayloadDue);
@@ -91,11 +88,8 @@ export function createUsageCostTranscriptReader(params: {
         yieldOptions,
       );
     } else if (kind === "stats") {
-      // Resident scalar reads have no byte budget due but still yield native custody.
       await yieldImmediate(undefined, yieldOptions);
     } else {
-      // Charge this page from its start, or the last unpaid deadline. Idle time cannot
-      // buy credit, and after yielding at most a sub-millisecond byte budget carries over.
       residentPayloadDue =
         Math.max(residentPayloadDue, startedAt) + (bytes / USAGE_READ_BYTES_PER_SECOND) * 1000;
       let waitMs = residentPayloadDue - performance.now();
@@ -111,7 +105,6 @@ export function createUsageCostTranscriptReader(params: {
     control.throwIfCancelled();
   };
   const settleReadPacing = async () => {
-    // Don't leave a final fractional budget unpaid when the refresh task yields its slot.
     let waitMs = residentPayloadDue - performance.now();
     while (waitMs > 0) {
       control.throwIfCancelled();
@@ -152,7 +145,6 @@ export function createUsageCostTranscriptReader(params: {
                 return undefined;
               }
               let last = afterSeq;
-              // Exhaust every chunk before publishing; the decoder verifies totals at EOF.
               for (const record of iterateSessionColdRecords(opened.db, database.path, archive)) {
                 control.throwIfCancelled();
                 if (
@@ -199,9 +191,7 @@ export function createUsageCostTranscriptReader(params: {
             .orderBy("seq", "asc")
             .limit(1_024);
           let lastSeq = afterSeq;
-          // Bound each hot page; the consumer retains only usage and navigation fields.
           for (const row of iterateSqliteQuerySync(opened.db, query)) {
-            // Decode only after the stored size admits this row to the current page.
             if (
               row.text_bytes > USAGE_LEGACY_RECORD_BYTES ||
               row.compressed_bytes > MAX_COMPRESSED_EVENT_BYTES
@@ -231,7 +221,6 @@ export function createUsageCostTranscriptReader(params: {
   return { readRows, yieldRead, settleReadPacing };
 }
 
-/** Reuse resolved model prices across the bounded pages of one worker operation. */
 export function createUsageCostWorkerPriceResolver(
   resolveMissing: (
     pairs: Array<{ provider?: string; model?: string }>,
@@ -265,10 +254,7 @@ async function readJsonlAnchorHash(filePath: string, offset: number): Promise<st
   if (length === 0) {
     return sha256Base64Url("");
   }
-  const handle = await fs.promises.open(filePath, "r").catch(() => null);
-  if (!handle) {
-    return undefined;
-  }
+  const handle = await fs.promises.open(filePath, "r");
   try {
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buffer, 0, length, start);
@@ -278,13 +264,9 @@ async function readJsonlAnchorHash(filePath: string, offset: number): Promise<st
   }
 }
 
-// A compressed archive can expand far past its stored size. Past this many bytes, an
-// archive record keeps its JSON structure but only the start of each long string, so
-// usage, cost, and tree fields survive while inlined media or tool output does not.
 const USAGE_COST_MAX_ARCHIVE_RECORD_BYTES = 32 * 1024 * 1024;
 const PRUNED_STRING_BYTES = 1024;
 
-/** Copies JSON bytes while truncating string values; state spans fragments. */
 function createJsonStringPruner() {
   const output: Buffer[] = [];
   let outputBytes = 0;
@@ -292,9 +274,7 @@ function createJsonStringPruner() {
   let stringBytes = 0;
   let escaped = false;
   let unicodeDigits = 0;
-  // An escape sequence is kept or dropped whole so the result stays valid JSON.
   let keepEscape = true;
-  // Copy kept runs: a view would keep its whole decoded chunk alive.
   const keepRun = (bytes: Buffer, start: number, end: number) => {
     if (end > start) {
       output.push(Buffer.from(bytes.subarray(start, end)));
@@ -372,7 +352,6 @@ function parseJsonlRecord(line: Buffer): ParsedTranscriptEntry | null | undefine
 
 async function scanJsonlRange(params: {
   filePath: string;
-  /** Archive offsets count decoded bytes. */
   archive: boolean;
   startOffset: number;
   endOffset: number;
@@ -380,6 +359,11 @@ async function scanJsonlRange(params: {
   onRecord: (record: ParsedTranscriptEntry) => void | Promise<void>;
 }): Promise<number> {
   if (params.endOffset <= params.startOffset) {
+    if (params.archive) {
+      throw Object.assign(new Error("Session archive has no compressed frame"), {
+        code: "Z_BUF_ERROR",
+      });
+    }
     return params.startOffset;
   }
   const stream = params.archive
@@ -388,8 +372,6 @@ async function scanJsonlRange(params: {
         start: params.startOffset,
         end: params.endOffset - 1,
       });
-  // Retain fragments until a line is complete; growing a contiguous carry buffer
-  // would repeatedly copy and rescan large transcript records.
   const lineChunks: Buffer[] = [];
   let lineBytes = 0;
   let pruner: ReturnType<typeof createJsonStringPruner> | undefined;
@@ -412,7 +394,6 @@ async function scanJsonlRange(params: {
     if (pruner) {
       pruner.push(fragment);
       if (pruner.bytes > USAGE_COST_MAX_ARCHIVE_RECORD_BYTES) {
-        // Structure alone past the bound cannot come from a transcript writer.
         throw Object.assign(
           new RangeError(`Session archive ${params.filePath} has a record too large to account`),
           { code: "ERR_BUFFER_TOO_LARGE" },
@@ -499,8 +480,6 @@ async function scanJsonlUsageRollup(
 ): Promise<UsageCostRollupEntry> {
   const previousCheckpoint =
     params.previous?.checkpoint.kind === "jsonl" ? params.previous.checkpoint : undefined;
-  // Archives are read from their durable source: freshness, identity, and the
-  // checkpoint all describe the compressed file, which is never appended to.
   const archive = params.file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX);
   const readPath = archive ? params.file.sourcePath : params.file.filePath;
   const identityMatches =
@@ -520,8 +499,6 @@ async function scanJsonlUsageRollup(
   const scan = createUsageRollupScan({ ...params, appendOnly });
   const fold =
     database && createSqliteUsageQuarterFold(database, scan.rollup, params.checkProgress);
-  // Project each record to its compact usage entry before batching, so a batch never
-  // retains message bodies.
   let pendingEntries: ParsedTranscriptEntry[] = [];
   const scannedOffset = await scanJsonlRange({
     filePath: readPath,
@@ -576,8 +553,6 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
   }
   const maxSeq = params.file.maxSeq ?? 0;
   const eventCount = params.file.eventCount ?? 0;
-  // The transcript owner changes this existing watermark on rewrites. Read it
-  // once, rather than rereading old payloads to guess whether the prefix survived.
   const generation = await params.readGeneration(scope);
   const previousCheckpoint =
     params.previous?.checkpoint.kind === "sqlite" ? params.previous.checkpoint : undefined;
@@ -589,7 +564,6 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
     previousCheckpoint.maxSeq < maxSeq &&
     previousCheckpoint.eventCount < eventCount,
   );
-  // Full scans start before seq 0: the session header carries the inherited-history marker.
   const afterSeq = appendCandidate ? (previousCheckpoint?.maxSeq ?? 0) : eventCount > 0 ? -1 : 0;
   return withTranscriptSelectionScratch(async (database) => {
     const selection = createSqliteUsageSelection(database, params.checkProgress);
@@ -621,7 +595,6 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
       ? selection.continuation(previousCheckpoint?.visibleLeafId)
       : undefined;
     if (!continuation && afterSeq > 0) {
-      // Rewinds and branches need prefix navigation; the suffix is already staged.
       await readRange(-1, afterSeq);
     }
     const { entries, timing, visibleLeafId } = continuation
@@ -641,7 +614,6 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
         }
       });
     }
-    // A concurrent rewrite changes the generation and invalidates this derived checkpoint.
     return scan.finish({
       kind: "sqlite",
       maxSeq,

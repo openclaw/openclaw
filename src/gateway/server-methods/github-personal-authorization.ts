@@ -40,7 +40,6 @@ type OptionsSessionFlight = {
 };
 const optionsSessionFlights = new WeakMap<OpenClawConfig, Map<string, OptionsSessionFlight>>();
 
-/** Share only pending durable preparation; each caller keeps its admitted authority. */
 async function prepareOptionsSession(
   sessionKey: string,
   agentId: string | undefined,
@@ -48,7 +47,6 @@ async function prepareOptionsSession(
 ) {
   assertCurrent();
   const cfg = currentGitHubPublicationConfig();
-  // Memory actors belong to the caller's storage context.
   if (isIncognitoSessionKey(sessionKey)) {
     return prepareGitHubPublicationSession(sessionKey, { agentId, cfg, assertCurrent });
   }
@@ -98,7 +96,6 @@ async function prepareOptionsSession(
   }
 }
 
-/** Shared reads do not require a person; absence never substitutes for failed authentication. */
 export async function prepareGitHubPublicationOptionsRead(
   options: Request &
     Pick<
@@ -166,7 +163,6 @@ export async function prepareGitHubPublicationOptionsRead(
       ? await prepareGitHubPublicationSession(sessionKey, {
           agentId: requestedAgentId,
           assertCurrent,
-          // Workspace changes belong to source observation, not disclosure authority.
           fields: [
             "sessionId",
             "lifecycleRevision",
@@ -202,7 +198,6 @@ export async function prepareGitHubPublicationOptionsRead(
       const loaded = preparedSession.readCurrent();
       const sharingRead = sharing?.readCurrent(initialCfg);
       const target = sharingRead?.target;
-      // Separately prepared membership must authorize the retained publication target.
       if (
         sharingRead &&
         (!target ||
@@ -228,7 +223,6 @@ export async function prepareGitHubPublicationOptionsRead(
     if (!session) {
       throw new Error("GitHub publication session was not found.");
     }
-    // Archive and access changes invalidate the prepared response through write receipts.
     const readCurrent = () => {
       const current = readSession();
       if (
@@ -251,7 +245,6 @@ export async function prepareGitHubPublicationOptionsRead(
         readCurrent();
         return preparedSession.readCurrent();
       },
-      // Callbacks may refresh live facts, but must not replace the response's archive snapshot.
       assertSessionUnchanged: (snapshot: ReturnType<typeof readCurrent>): void => {
         const current = readCurrent();
         if (current.archivedAt !== snapshot.archivedAt) {
@@ -330,7 +323,6 @@ async function bindPersonalGitHubSessionAction(
   }
 }
 
-/** Retain the authenticated policy owner for worker commits as well as immediate effects. */
 export async function preparePersonalGitHubSessionActionV2(
   options: Request & GitHubPublicationRequestOptions,
   target: SessionMutationTarget,

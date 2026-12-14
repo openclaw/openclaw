@@ -547,7 +547,6 @@ it.each([
     await waitForSolid(() =>
       expect(container.querySelectorAll(".model-providers__credit > :empty")).toHaveLength(1),
     );
-    // No returned account still looks pending, even if it omitted a common window entirely.
     for (const slot of container.querySelectorAll(".model-providers__usage-track")) {
       expect(slot.firstElementChild?.matches(waiting)).toBe(false);
     }
@@ -652,14 +651,12 @@ it("disables account recovery while busy or read-only and hides unavailable sign
   expect(button()?.textContent).toBe("Sign in again");
   expect(button()?.getAttribute("aria-label")).toBe("Sign in again as failed@example.com");
 
-  // One sign-in at a time, and only with write access.
   update(providerCard, { ...viewProps, loginBusy: true });
   expect(button()?.disabled).toBe(true);
   update(providerCard, { ...viewProps, canMutate: false, mutationBlockedReason: "Read-only" });
   expect(button()?.disabled).toBe(true);
   expect(button()?.title).toBe("Read-only");
 
-  // A provider without a startable sign-in keeps the status but offers no dead button.
   update(providerCard, { ...viewProps, canSignInAgain: () => false });
   expect(button()).toBeNull();
   expect(text(rowFor(container, failed.profileId))).toContain("Sign-in expired");

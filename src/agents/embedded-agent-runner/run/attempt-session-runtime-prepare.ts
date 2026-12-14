@@ -140,8 +140,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     effectiveWorkspace,
     sessionAgentId,
   };
-  // Every session pins its system prompt and tool definitions on every route; see
-  // prepareSessionSystemPrompt for the closed set of rebuild points.
   const usesSystemPromptSeries =
     !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
   const toolSurface = codeModeControlsEnabledForRun
@@ -149,14 +147,12 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     : toolBase.toolSearchControlsEnabledForRun
       ? toolSearchConfig.mode
       : "direct";
-  // A move ends the default-workspace series, retiring its guidance and tool pin.
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
     api: attempt.model.api,
     baseUrl: attempt.model.baseUrl,
-    // The session's selected human, never the current turn's sender classification.
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
     surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
@@ -261,7 +257,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     preparedSessionManager;
   const { systemPromptReport } = systemPrompt;
   let systemPromptText = systemPrompt.systemPromptText;
-  // Retire old overrides before new carriers without checkpointing unadmitted notices.
   const retireSystemPromptUpdates = () =>
     sessionLock.withOwnedTranscriptWrite(() =>
       withSessionManagerAppend(sessionManager, async () => {
@@ -292,7 +287,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           tools,
           refresh,
         }),
-      // A restored pin keeps the tools it already sends direct on this turn.
       () =>
         attempt.memoryFlushPin
           ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))
@@ -317,9 +311,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const effectiveToolCount = effectiveTools.length;
   let freshSystemPrompt = systemPromptText;
   let projectedSystemPrompt: string | undefined;
-  // Assigned once the session exists; earlier prompt preparations keep their ranking.
   const sessionTools: { refresh?: () => void } = {};
-  // A session fork sends its source's pinned prompt and tool list unchanged.
   const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
@@ -338,8 +330,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           const previousRanking = usageRanking;
           await prepareUsageRanking(sessionManager, sessionPromptState);
           if (usageRanking !== previousRanking) {
-            // A refreshed snapshot starts a new series: re-pin the tool definitions before
-            // the first request that uses it.
             sessionTools.refresh?.();
           }
           if (usageRanking !== previousRanking && systemPrompt.prepareToolPrompt) {
@@ -361,12 +351,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             historyBoundaryCount: sessionManager.getBoundaryCount(),
             requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
-          // Keep an attempt's restart visible through subsequent continuation preparations.
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;
           }
-          // Only an allowed rebuild point may change the prompt within a session; a lost
-          // series ("new" on a known session) stays a reported prefix change.
           if (prepared.restart && prepared.seriesStatus !== "restarted:new") {
             declarePromptSystemPromptRebuild(attempt);
           }
@@ -377,8 +364,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             const messages = resources.session.messages;
             const retired = (message: (typeof messages)[number]) =>
               getOpenClawSystemUpdateKind(message) === "prompt-update";
-            // Retiring history rows moves this turn's first message; the fence follows it,
-            // or its readers would file the current user message under accepted history.
             state.prePromptMessageCount -= messages
               .slice(0, state.prePromptMessageCount)
               .filter(retired).length;
@@ -400,8 +385,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   resources.getUserTranscriptContexts =
     preparedSessionManager.userMessageBoundary.getUserTranscriptContexts;
 
-  // Every turn of the session sends the pinned tool definitions, on any route. A tool
-  // policy change starts a new pin, so configured removals leave the provider request.
   const pinTools = usesSystemPromptSeries
     ? (tools: AnyAgentTool[]) => {
         if (forkPin) {
@@ -507,8 +490,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   );
   state.prePromptMessageCount = activeSession.messages.length;
 
-  // Session-owned projections survive attempt teardown so already-sent tool results
-  // cannot rewrite the provider prompt-cache tail between turns.
   const toolResultPromptProjectionState = sessionPromptState.toolResults;
   if (!input.isRawModelRun) {
     restoreCacheTtlToolResultProjections(
@@ -524,7 +505,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     activeSession,
   });
 
-  // Guard hooks execute during prompt submission, after transport preparation.
   const contextGuards = installEmbeddedAttemptContextGuards({
     ...sessionPreparation,
     activeSession,
@@ -566,7 +546,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     const sessionKey = candidate?.sessionKey;
     const assertCommitAllowed = sessionLock.ownedTranscriptWriteContext?.assertCommitAllowed;
     const initialWriter = sessionLock.ownedTranscriptWriteContext?.initialWriter;
-    // Reuse only the lock owner's descriptive key; recorder persistence retains its own authority.
     const retained =
       candidate &&
       sessionKey &&
@@ -692,7 +671,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     ...(sandbox !== undefined ? { sandbox } : {}),
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     preparedRequesterPolicy: toolBase.runtimeCapabilityProfile.policy,
-    // Names the model may call without a declaration; history calls to them stay native.
     getDeferredToolEntries: () => toolSearchCatalogRef?.current?.entries,
     providerPromptState: {
       state: getProviderPromptState(attempt.runId),

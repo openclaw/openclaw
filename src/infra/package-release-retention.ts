@@ -20,7 +20,6 @@ import { readPackageReleaseIdentity, type PackageReleaseIdentity } from "./packa
 import { isPathStrictlyInside } from "./path-guards.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 
-/** Covers a process that started from a release but has not taken its lease yet. */
 export const PACKAGE_RELEASE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 export type PackageReleaseEntry = PackageReleaseIdentity & {
@@ -31,16 +30,11 @@ export type PackageReleaseEntry = PackageReleaseIdentity & {
 
 const releasesDirOf = (prefix: string) => path.join(prefix, PACKAGE_RELEASES_DIR);
 
-/**
- * Where a release keeps its package: at the link's path below the prefix, or at npm's
- * `lib/node_modules/<name>`, where Git releases lived before they moved out.
- */
 function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): string[] {
   return [
     ...new Set([
       path.join(releasePrefix, path.relative(selected.prefix, selected.slot)),
       path.join(packageReleaseGlobalRoot(releasePrefix), path.basename(selected.slot)),
-      // Windows `npm install -g --prefix` puts the package under `<prefix>/node_modules`.
       path.join(releasePrefix, "node_modules", path.basename(selected.slot)),
     ]),
   ];
@@ -103,7 +97,6 @@ function assertGitReleaseMarkerCurrent(lock: GitReleaseLock): void {
   }
 }
 
-/** Quarantine keeps interrupted deletion out of the release inventory. */
 async function removeReleaseContainer(
   releasePrefix: string,
   originalPrefix: string,
@@ -121,7 +114,6 @@ async function removeReleaseContainer(
   const worktrees = new Map<string, GitReleaseAdministration>();
   for (const root of packageRootsIn(releasePrefix, selected)) {
     const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
-    // Package aliases only own their link, never an outside checkout.
     if (!physicalRoot || !isPathStrictlyInside(physicalPrefix, physicalRoot)) {
       continue;
     }
@@ -133,7 +125,6 @@ async function removeReleaseContainer(
     const checkout = fsSync.lstatSync(physicalRoot, { bigint: true });
     const metadata = readGitMetadataDirectories(physicalRoot);
     if (!metadata) {
-      // A completed registration removal may precede an interrupted container deletion.
       if (markerStat.isFile()) {
         const admin = readGitDirectoryPointerTarget(marker, "gitdir: ", constants.O_NOFOLLOW ?? 0);
         if (
@@ -200,8 +191,6 @@ async function removeReleaseContainer(
   const locks = new Map<number, GitReleaseLock>();
   const failures: unknown[] = [];
   try {
-    // Git's existing marker protects cooperating remove/move/prune operations.
-    // Never adopt a surviving marker: interrupted retirement requires manual inspection.
     assertReleasePathCurrent(releasePrefix, container);
     for (const administration of worktrees.values()) {
       assertReleasePathCurrent(administration.gitDir, administration.directory);
@@ -230,22 +219,17 @@ async function removeReleaseContainer(
     }
     for (const lock of locks.values()) {
       assertGitReleaseRetiredCurrent(lock);
-      // Only this registration is disposable. Never give Git a checkout pathname to delete.
       for (const child of await fs.readdir(lock.gitDir)) {
         if (child !== "locked" && child !== "gitdir") {
           assertGitReleaseRetiredCurrent(lock);
-          // Retire only the small Git administration synchronously after admission.
-          // Git repair ignores locked; concurrent external repair must be serialized by its caller.
           fsSync.rmSync(path.join(lock.gitDir, child), { recursive: true, force: true });
         }
       }
       assertGitReleaseRetiredCurrent(lock);
-      // Keep the backlink available for every check after an awaited deletion.
       fsSync.unlinkSync(path.join(lock.gitDir, "gitdir"));
       fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
       fsSync.closeSync(lock.fd);
       locks.delete(lock.fd);
-      // Once protection is gone, a recursive operation could delete a new registration.
       fsSync.rmdirSync(lock.gitDir);
     }
   } catch (error) {
@@ -253,7 +237,6 @@ async function removeReleaseContainer(
   }
   for (const lock of locks.values()) {
     try {
-      // This open descriptor proves which marker we created even if admission rejected the directory.
       assertGitReleaseMarkerCurrent(lock);
       fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
     } catch (error) {
@@ -275,7 +258,6 @@ async function removeReleaseContainer(
   return warnings;
 }
 
-/** Releases under the prefix, newest first, with what keeps each one. */
 export async function listPackageReleases(slot: string): Promise<PackageReleaseEntry[]> {
   const selected = readPackageReleaseSlotSync(slot);
   if (!selected) {
@@ -313,15 +295,9 @@ function namedBy(run: UpdateRunRecord): string[] {
   return release ? [release.from.path, release.to.path] : [];
 }
 
-/**
- * Remove a release only when the link does not name it, no lease holds it, no
- * open update run names it, and it was neither selected nor changed in the last
- * 24 hours. A switch stamps the release it deselects. Any doubt keeps the files.
- */
 export async function collectPackageReleases(params: {
   slot: string;
   prefix: string;
-  /** Releases this process still runs or recovers from. */
   keep?: readonly string[];
   readOpenRuns?: () => Promise<UpdateRunRecord[]>;
   now?: number;
@@ -390,7 +366,6 @@ export async function collectPackageReleases(params: {
     ) {
       continue;
     }
-    // Move the remaining container out of the release namespace before deleting it.
     const doomed = path.join(releasesDir, `.collecting-${id}-${randomBytes(4).toString("hex")}`);
     try {
       warnings.push(

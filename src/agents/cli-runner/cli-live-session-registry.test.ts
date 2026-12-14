@@ -558,7 +558,6 @@ describe("generic plugin-owned live session registry", () => {
       expect(fails ? rejected : completed).toHaveBeenCalledOnce();
       if (fails) {
         expect(rejected).toHaveBeenCalledWith(failure);
-        // The joined turn saw the failure; a later turn can start a replacement.
         await restartCliLiveSession(successor.context);
         successor.register();
         expect(successor.capability.current()).toBe(successor.session);

@@ -80,7 +80,6 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
         .filter(Boolean)
         .join(" · ");
     const triggerTitle = describeTrigger(triggerLabel);
-    // The trigger shows the effective level; its accessible name keeps "Default (...)".
     const triggerAriaLabel = showReasoning
       ? `${t("chat.selectors.thinkingLevel")}: ${describeTrigger(reasoningValueLabel)}`
       : triggerTitle;

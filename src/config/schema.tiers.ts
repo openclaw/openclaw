@@ -261,7 +261,6 @@ function mergeTierHint(
 ): void {
   const current = hints[path];
   if (current?.advanced !== advanced) {
-    // Generated exact tiers must retain the wildcard metadata they shadow in clients.
     hints[path] = { ...(current ?? inherited), advanced };
   }
 }
@@ -331,9 +330,8 @@ export function applyResolvedConfigTierHints(
   hints: ConfigUiHints,
 ): ConfigUiHints {
   const next = { ...hints };
-  const matchHint = createHintMatcher(hints);
+  const matchAuthoredHint = createHintMatcher(hints);
   const authoredTier = createTierMatcher(hints);
-  // inheritance; generated wildcard hints participate in normal tier precedence.
   visitSchemaNodes(schema, undefined, (node, path) => {
     if (
       path &&
@@ -341,7 +339,7 @@ export function applyResolvedConfigTierHints(
       splitPath(path).at(-1) !== "port" &&
       authoredTier(path) === undefined
     ) {
-      mergeTierHint(next, path, true, matchHint(path));
+      mergeTierHint(next, path, true, matchAuthoredHint(path));
     }
     return undefined;
   });
@@ -350,7 +348,7 @@ export function applyResolvedConfigTierHints(
   visitSchemaNodes(schema, true, (_node, path, inheritedTier) => {
     const advanced = path ? (matchTier(path) ?? inheritedTier) : inheritedTier;
     if (path) {
-      mergeTierHint(next, path, advanced, matchHint(path));
+      mergeTierHint(next, path, advanced, matchAuthoredHint(path));
     }
     return advanced;
   });
