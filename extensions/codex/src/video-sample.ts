@@ -82,16 +82,18 @@ export async function sampleVideo(
         );
         return stdout;
       } catch (error) {
+        signal?.throwIfAborted();
         if (
           args.includes("0:a:0?") &&
           error instanceof Error &&
           "stderr" in error &&
           Buffer.isBuffer(error.stderr) &&
-          error.stderr.toString().includes("Output file does not contain any stream")
+          /^(?:\[[^\r\n]*\] )?Output file(?: #0)? does not contain any stream\.?\r?$/m.test(
+            error.stderr.toString(),
+          )
         ) {
           return Buffer.alloc(0);
         }
-        signal?.throwIfAborted();
         throw new Error(
           "Unable to decode the requested MP4 interval. Check the time range or export the clip as H.264/AAC MP4 and retry.",
           { cause: error },
