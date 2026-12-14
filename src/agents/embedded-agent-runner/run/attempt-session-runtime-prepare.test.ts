@@ -47,6 +47,7 @@ import {
 } from "../../github-read-identity.js";
 import { selectSwitchView, withContextHandoff } from "../../harness/context-handoff.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
@@ -448,6 +449,51 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       });
     },
   );
+
+  it("lets a participant reuse an owner pin that defers its catalog tools", async () => {
+    const fixture = createHistoryFixture();
+    fixture.input.toolBase.toolSearchControlsEnabledForRun = true;
+    fixture.input.toolBase.toolSearchConfig = resolveToolSearchConfig({
+      tools: { toolSearch: { enabled: true, mode: "tools" } },
+    });
+    const controls = ["tool_search", "tool_describe", "dispatch_action"].map(createStubTool);
+    const read = createStubTool("read");
+    const webSearch = createStubTool("web_search");
+    const browser = createStubTool("browser");
+    const skillsRead = createStubTool("skills_read");
+    const participant = prepareParticipationTestRun({
+      kind: "send",
+      profileId: "guest",
+      sessionKey: "agent:main:session-1",
+      tools: ["read", "browser", "skills_read"],
+    });
+    const turn = async (
+      direct: AnyAgentTool[],
+      deferred: AnyAgentTool[],
+      runContext: PrepareInput["attempt"]["admittedRunContext"],
+    ) => {
+      fixture.input.attempt.admittedRunContext = runContext;
+      fixture.input.toolCatalog.effectiveTools = direct;
+      fixture.input.bundleTools.uncompactedEffectiveTools = [...direct, ...deferred];
+      const runtime = await fixture.prepare();
+      (await runtime.prepareSystemPromptUpdate!("shared chat")).commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = (pinTools(direct) as AnyAgentTool[]).map((tool) => tool.name).toSorted();
+      await fixture.persist(runtime);
+      return listed;
+    };
+    const ownerListed = await turn([...controls, read, webSearch], [browser], admittedRunContext);
+    expect(ownerListed).toContain("web_search");
+    const guestRun = await participant.preparedRunAdmission.admit("embedded");
+    expect(await turn([...controls, read], [browser, webSearch], guestRun)).toEqual(ownerListed);
+    expect(await turn([...controls, read, skillsRead], [browser], guestRun)).toEqual([
+      "dispatch_action",
+      "read",
+      "skills_read",
+      "tool_describe",
+      "tool_search",
+    ]);
+  });
 
   it.each([false, true])(
     "keeps established GitHub listing through async discovery and refreshes on config change (codeMode=%s)",
