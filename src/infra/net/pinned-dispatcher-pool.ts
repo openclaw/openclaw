@@ -1,13 +1,16 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import type { Dispatcher } from "undici";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../../llm/model-transport-context.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { closeDispatcher } from "./ssrf.js";
 
 const PROVIDER_DISPATCHER_POOL_MAX_ENTRIES = 16;
 const PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS = 60_000;
 
-// Gateway startup imports this module before admitting requests. Pool timers and
-// cleanup must keep that context instead of retaining the last request's stores.
-const runInDispatcherPoolContext = AsyncLocalStorage.snapshot();
+const requestCreated = channel("undici:request:create");
 
 export type PinnedDispatcherLease = {
   dispatcher: Dispatcher;
@@ -32,6 +35,11 @@ type PinnedDispatcherPoolEntry = {
 export class PinnedDispatcherPool {
   private readonly entries = new Map<string, PinnedDispatcherPoolEntry>();
   private closed = false;
+
+  // Streaming uploads must pull from the caller's context, not the detached pool.
+  supportsBody(body: unknown): boolean {
+    return !(typeof body === "object" && body !== null && Symbol.asyncIterator in body);
+  }
 
   acquire(params: {
     key: string;
@@ -65,7 +73,18 @@ export class PinnedDispatcherPool {
 
     const entry: PinnedDispatcherPoolEntry = {
       key: params.key,
-      dispatcher: params.createDispatcher(),
+      dispatcher: params.createDispatcher().compose((dispatch) => (options, handler) => {
+        const transport = requestCreated.hasSubscribers ? getModelTransportContext() : undefined;
+        const identity = transport && {
+          requestId: transport.requestId,
+          runId: transport.runId,
+          sessionKey: transport.sessionKey,
+        };
+        const send = () => dispatch(options, handler);
+        return runInDetachedAsyncContext(() =>
+          identity ? withModelTransportContext(identity, send) : send(),
+        );
+      }),
       activeLeases: 1,
     };
     this.entries.set(entry.key, entry);
@@ -105,7 +124,7 @@ export class PinnedDispatcherPool {
           await this.startClose(entry);
           return;
         }
-        entry.idleTimer = runInDispatcherPoolContext(() =>
+        entry.idleTimer = runInDetachedAsyncContext(() =>
           setTimeout(() => this.retireEntry(entry), PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS),
         ).unref();
       },
@@ -124,7 +143,7 @@ export class PinnedDispatcherPool {
   }
 
   private startClose(entry: PinnedDispatcherPoolEntry): Promise<void> {
-    entry.closePromise ??= runInDispatcherPoolContext(() => closeDispatcher(entry.dispatcher));
+    entry.closePromise ??= runInDetachedAsyncContext(() => closeDispatcher(entry.dispatcher));
     return entry.closePromise;
   }
 }

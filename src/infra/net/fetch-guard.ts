@@ -600,7 +600,7 @@ async function fetchWithSsrFGuardInternal(
       } else {
         const pinned = await resolvePinnedHostname();
         if (
-          params.dispatcherPool &&
+          params.dispatcherPool?.supportsBody(currentInit?.body) &&
           mode === GUARDED_FETCH_MODE.STRICT &&
           dispatcherPolicy === undefined
         ) {
