@@ -10,13 +10,11 @@ import * as acpSessionMetadata from "../acp/runtime/session-meta-readonly.js";
 import type { MessagingToolSourceReplyPayload } from "../agents/embedded-agent-messaging.types.js";
 import { buildSourceReplyPayloadState } from "../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
+import { FailoverError } from "../agents/failover-error.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
-import {
-  SessionReplayAdmissionConflictError,
-  SessionWorkStartChangedError,
-} from "../config/sessions/work-start-error.js";
+import { SessionReplayAdmissionConflictError } from "../config/sessions/work-start-error.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -431,7 +429,7 @@ describe("gateway server chat lifecycle", () => {
   );
 
   test.each([true, false])(
-    "chat.send waits for failure history unless replay conflicted (%s)",
+    "chat.send reports a terminal failure before saving it to history (replay conflict=%s)",
     async (replayConflict) => {
       await withMainSessionStore(async () => {
         const runId = `idem-held-failure-notice-${replayConflict}`;
@@ -477,30 +475,31 @@ describe("gateway server chat lifecycle", () => {
         runEmbeddedAgent.mockRejectedValueOnce(
           replayConflict
             ? new SessionReplayAdmissionConflictError()
-            : new SessionWorkStartChangedError("Synthetic non-replay failure"),
+            : new FailoverError("The selected model does not support Ultrafast.", {
+                reason: "format",
+              }),
         );
         mockGetReplyFromConfigOnce((...args) => getReplyFromConfig(...args));
         const shown = terminalEvent(ws, runId);
         try {
-          await sendChatAndExpectStarted(runId, "Synthetic replay request");
-          if (replayConflict) {
-            expect((await shown).payload).toMatchObject({ state: "error", errorMessage: copy });
-          }
+          await sendChatAndExpectStarted(runId, "Synthetic failing request");
           await writing.promise;
           expect(await readNotices()).toEqual([]);
-          expect(terminals).toHaveLength(replayConflict ? 1 : 0);
+          expect((await shown).payload).toMatchObject({
+            state: "error",
+            ...(replayConflict ? { errorMessage: copy } : {}),
+          });
+          expect(terminals).toHaveLength(1);
           release.resolve();
-          expect((await shown).payload).toMatchObject({ state: "error" });
-          if (!replayConflict) {
-            expect(await readNotices()).toMatchObject([{ openclawRunError: { runId } }]);
-          }
           await settleGatewayFixture();
-          if (replayConflict) {
-            expect(await readNotices()).toMatchObject([
-              { openclawRunError: { runId, summary: copy, summaryAsTitle: true } },
-            ]);
-          }
-          expect(await readNotices()).toHaveLength(1);
+          expect(await readNotices()).toMatchObject([
+            {
+              openclawRunError: {
+                runId,
+                ...(replayConflict ? { summary: copy, summaryAsTitle: true } : {}),
+              },
+            },
+          ]);
           expect(terminals).toHaveLength(1);
         } finally {
           release.resolve();

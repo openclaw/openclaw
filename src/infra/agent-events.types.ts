@@ -61,7 +61,6 @@ export type AgentAssistantProjection = {
 
 export type AgentEventRuntimePayload = AgentEventPayload & {
   readonly terminalPersistence?: ReturnType<typeof captureAgentRunTerminalPersistence>;
-  readonly replayAdmissionConflict?: true;
   readonly admitLifecyclePublication?: () => boolean;
   readonly assistantSource?: AgentAssistantSourceReceipt;
   readonly assistantProjection?: AgentAssistantProjection;

@@ -552,13 +552,12 @@ export function createAgentEventHandler({
               publishTerminal();
             }
           };
-          const publishReplayConflictEarly =
+          const publishSettledChatErrorEarly =
             chatLink?.chatSend === true &&
-            evt.replayAdmissionConflict === true &&
             evt.data.executionSettled === true &&
             !opts.failureNotice &&
             !terminalSuppressErrorNotice;
-          if (terminalState === "error" && terminalPersistence && !publishReplayConflictEarly) {
+          if (terminalState === "error" && terminalPersistence && !publishSettledChatErrorEarly) {
             void terminalPersistence.then(publish, publish).catch((publicationError: unknown) => {
               logError(
                 `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,

@@ -290,11 +290,11 @@ export function createAgentLifecycleTerminalBackstop(params: {
         data.executionStarted ??= true;
       }
     }
-    const replayAdmissionConflict =
+    if (
       data.phase === "error" &&
       data.aborted !== true &&
-      terminalValue instanceof SessionReplayAdmissionConflictError;
-    if (replayAdmissionConflict) {
+      terminalValue instanceof SessionReplayAdmissionConflictError
+    ) {
       data.error = SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE;
       data.errorNotice = SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE;
       data.summaryAsTitle = true;
@@ -305,7 +305,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
       stream: "lifecycle",
       data,
-      ...(replayAdmissionConflict ? { replayAdmissionConflict: true } : {}),
     };
   };
 

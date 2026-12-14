@@ -320,7 +320,7 @@ function recordExecutionActivity(
 }
 
 type AgentEventInput = Omit<AgentEventPayload, "seq" | "ts"> &
-  Pick<AgentEventRuntimePayload, "assistantAppendBase" | "replayAdmissionConflict">;
+  Pick<AgentEventRuntimePayload, "assistantAppendBase">;
 
 function enrichAgentEvent(
   state: AgentEventState,
@@ -447,10 +447,6 @@ function enrichAgentEvent(
     enumerable: false,
   };
   Object.defineProperty(enriched, "terminalPersistence", metadata);
-  if (event.replayAdmissionConflict) {
-    metadata.value = true;
-    Object.defineProperty(enriched, "replayAdmissionConflict", metadata);
-  }
   metadata.value = assistantSource;
   Object.defineProperty(enriched, "assistantSource", metadata);
   metadata.value = assistantProjection;
