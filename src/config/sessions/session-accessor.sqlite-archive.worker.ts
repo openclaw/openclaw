@@ -493,10 +493,10 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
   const reply = (message: ColdPreparationReply) =>
     process.send?.(message, (error) => {
       if (error) {
-        process.exit(1);
+        process.exitCode = 1;
+        process.disconnect?.();
       }
     });
-  process.once("disconnect", () => process.exit(0));
   process.on("message", (input: SessionColdBatchInput & { source: SessionColdSource }) => {
     void prepareColdBatch(input).then(
       (result) => reply({ type: "cold-prepared", results: [result] }),
