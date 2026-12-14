@@ -270,6 +270,7 @@ export function prepareModelCatalogView(params: {
   }
   return {
     providerEndpoints,
+    variantsOf: routes.variantsOf,
     snapshot: params.snapshot,
     catalog,
     defaultModel,

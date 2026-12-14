@@ -429,13 +429,13 @@ async function updateCronJobDefinition(
   patch: Record<string, unknown>,
   operation: "save" | "toggle",
   isCurrent: () => boolean,
-  reportFeedback: (message: string) => void,
+  reportFeedback: (message: string, destination?: CronFeedbackTarget) => void,
 ): Promise<boolean> {
   const form = state.cronForm;
   const selectedJob = state.cronEditingJob;
   const ownsEditor = () => state.cronEditingJob === job && state.cronForm === form;
   try {
-    const updatedJob = await patchCronJobDefinition(client, job, patch);
+    const { warning, ...updatedJob } = await patchCronJobDefinition(client, job, patch);
     if (!isCurrent()) {
       return false;
     }
@@ -453,6 +453,9 @@ async function updateCronJobDefinition(
       } else {
         startCronEdit(state, updatedJob);
       }
+    }
+    if (warning) {
+      reportFeedback(warning, "cronNotice");
     }
     return true;
   } catch (error) {

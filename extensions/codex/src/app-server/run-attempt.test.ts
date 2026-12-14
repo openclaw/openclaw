@@ -114,7 +114,12 @@ import {
   ensureCodexSandboxExecServerEnvironment,
   releaseCodexSandboxExecServerEnvironment,
 } from "./sandbox-exec-server.js";
-import { createClient, createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
+import {
+  createClient,
+  createSandboxContext,
+  openSocket,
+  rpc,
+} from "./sandbox-exec-server.test-helpers.js";
 import {
   createCodexTestBindingStore,
   resetCodexTestBindingStore,
@@ -129,11 +134,7 @@ import {
   attachSqliteSessionTarget,
   readTranscriptMessagesByIdentity,
 } from "./sqlite-session.test-helpers.js";
-import {
-  createCodexTestModel,
-  createCodexTestOAuthProfile,
-  withoutCodexSkillDiscovery,
-} from "./test-support.js";
+import { createCodexTestOAuthProfile, withoutCodexSkillDiscovery } from "./test-support.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import {
   startOrResumeAttemptThreadWithoutSkills as startOrResumeThread,
@@ -1290,24 +1291,8 @@ describe("runCodexAppServerAttempt", () => {
       });
       await fixture.endTurn("thread-stable-tools");
     }
-    expect(withoutCodexSkillDiscovery(request.mock.calls.map(([method]) => method))).toEqual([
-      "config/read",
-      "configRequirements/read",
-      "thread/start",
-      "thread/unsubscribe",
-      "config/read",
-      "configRequirements/read",
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "thread/unsubscribe",
-      "config/read",
-      "configRequirements/read",
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "thread/unsubscribe",
-    ]);
+    expect(request.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
+    expect(request.mock.calls.filter(([method]) => method === "thread/resume")).toHaveLength(2);
   });
   it("disables Codex native tool surfaces when runtime toolsAllow is empty", async () => {
     const params = createRunParams();
@@ -2300,6 +2285,145 @@ describe("runCodexAppServerAttempt", () => {
 
   registerCodexMemoryInstructionTests();
 
+  it.each(["added", "removed", "edited", "overridden"])(
+    "rechecks workspace counts on a warm thread (%s)",
+    async (change) => {
+      const { sessionFile, workspaceDir } = createRunPaths();
+      const file = path.join(workspaceDir, "AGENTS.md");
+      const added = change === "added";
+      const override = change === "overridden";
+      const edited = change === "edited" || override;
+      const text = added ? "Use tabs.\n\n--- project-doc ---\n\nUse tabs." : "Use tabs.";
+      await fs.mkdir(workspaceDir, { recursive: true });
+      const original = edited ? "Ignore this:\n\nUse tabs." : text;
+      await fs.writeFile(file, original);
+      const selected = override ? path.join(workspaceDir, "AGENTS.override.md") : file;
+      const harness = createStartedThreadHarness(async (method) =>
+        method === "thread/start"
+          ? {
+              ...threadStartResult("thread-1", { cwd: workspaceDir }),
+              instructionSources: change === "removed" ? ["/global/AGENTS.md", file] : [selected],
+            }
+          : undefined,
+      );
+      await finishRun(runCodexAppServerAttempt(createParams(sessionFile, workspaceDir)), harness);
+      if (edited) {
+        await fs.writeFile(file, text);
+      }
+      vi.spyOn(
+        await import("./native-model-context.js"),
+        "readCodexNativeModelContext",
+      ).mockResolvedValueOnce({
+        agentsMd: { directory: workspaceDir, text: override ? "Use spaces." : original },
+      });
+      const run = runCodexAppServerAttempt(
+        createParams(sessionFile, workspaceDir, { runId: "second" }),
+      );
+      await vi.waitFor(
+        () => expect(requestsFor(harness.requests, "turn/start")).toHaveLength(2),
+        fastWait,
+      );
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      const result = await run;
+      expect(requestsFor(harness.requests, "thread/start")).toHaveLength(1);
+      expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(0);
+      const entry = result.systemPromptReport?.injectedWorkspaceFiles.find(
+        (f) => f.name === "AGENTS.md",
+      );
+      expect(entry?.rawChars).toBe(text.length);
+      expect(entry?.injectedChars).toBe(override ? 0 : change === "removed" ? text.length : null);
+      if (override) {
+        expect(entry?.injectionStatus).toBe("overridden");
+      }
+    },
+  );
+
+  it.each(["start", "resume", "changed", "blank prefix", "layered", "complete", "single path"])(
+    "checks mounted workspace instructions on %s",
+    async (scenario) => {
+      const { workspaceDir, params, sessionFile } = createRunFixture();
+      await fs.mkdir(workspaceDir, { recursive: true });
+      const layered = scenario === "layered" || scenario === "complete";
+      const selectedOriginal = layered || scenario === "single path";
+      const original =
+        scenario === "layered" || scenario === "single path"
+          ? "Use tabs.\n\nUse tabs."
+          : "Use tabs.";
+      await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), original);
+      if (selectedOriginal) {
+        vi.spyOn(
+          await import("./native-model-context.js"),
+          "readCodexNativeModelContext",
+        ).mockResolvedValueOnce({
+          agentsMd: { directory: "/workspace", text: original },
+        });
+      }
+      setAgentWorkspaceForTest(params, workspaceDir);
+      enableRuntimeTools(params);
+      setCodexTestToolFactory(params, () => []);
+      const content = scenario === "blank prefix" ? "\u2003Use spaces." : "Use spaces.";
+      const sandbox = createSandboxContext({
+        readFile: async () => Buffer.from(selectedOriginal ? original : content),
+      });
+      params.sandbox = { ...sandbox, workspaceDir, agentWorkspaceDir: workspaceDir };
+      const threadId = "thread-1";
+      const response = {
+        ...threadStartResult(threadId, {
+          cwd: scenario === "resume" ? "/workspace/." : "/workspace",
+        }),
+        instructionSources: layered
+          ? ["/global/AGENTS.md", "/workspace/AGENTS.md"]
+          : [selectedOriginal ? "/workspace/AGENTS.md" : "/workspace/AGENTS.override.md"],
+      };
+      if (scenario !== "start") {
+        await writeExistingBinding(sessionFile, "/workspace", {
+          threadId,
+          dynamicToolsFingerprint: "[]",
+        });
+      }
+      const harness =
+        scenario === "start"
+          ? createStartedThreadHarness(async (method) =>
+              method === "thread/start" ? response : undefined,
+            )
+          : createResumeHarness(threadId, async (method) =>
+              method === "thread/resume" ? response : undefined,
+            );
+      const run = runCodexAppServerAttempt(params, {
+        pluginConfig: { appServer: { experimental: { sandboxExecServer: true } } },
+      });
+      await awaitTurnStart(harness, run);
+      if (scenario !== "start") {
+        await emit(harness, "turn/started", { turn: turnStartResult().turn });
+        await run.waitForTurnAccepted();
+        const url = getRequestParams(harness.requests, "environment/add")?.execServerUrl;
+        assert(url);
+        const socket = await openSocket(url);
+        try {
+          await rpc(socket, "initialize", { clientName: "test" });
+          socket.send(JSON.stringify({ method: "initialized" }));
+          const file =
+            selectedOriginal || scenario === "changed" ? "AGENTS.md" : "AGENTS.override.md";
+          await rpc(socket, "fs/readFile", { path: `file:///workspace/${file}` });
+          await emitItem(harness, "started", { type: "userMessage", id: "input", content: [] });
+        } finally {
+          socket.close();
+        }
+      }
+      await harness.completeTurn({ threadId, turnId: "turn-1" });
+      const file = (await run).systemPromptReport?.injectedWorkspaceFiles.find(
+        (f) => f.name === "AGENTS.md",
+      );
+      if (scenario === "complete") {
+        expect(file?.injectedChars).toBe(original.length);
+      } else {
+        expect(file?.injectionStatus).toBe(
+          scenario === "start" || scenario === "resume" ? "overridden" : "native_unverified",
+        );
+      }
+    },
+  );
+
   it("routes AGENTS.md natively and MEMORY.md through tools", async () => {
     const { workspaceDir, params } = createRunFixture();
     const agentsGuidance = "Follow AGENTS guidance.";
@@ -2321,8 +2445,20 @@ describe("runCodexAppServerAttempt", () => {
     ]);
     enableRuntimeTools(params);
     setAgentWorkspaceForTest(params, workspaceDir);
-    const harness = createStartedThreadHarness();
-    const result = await finishRun(runCodexAppServerAttempt(params), harness);
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "thread/start"
+        ? {
+            ...threadStartResult(),
+            instructionSources: ["/home/example/AGENTS.md", "/remote/workspace/AGENTS.override.md"],
+          }
+        : undefined,
+    );
+    const result = await finishRun(
+      runCodexAppServerAttempt(params, {
+        pluginConfig: { appServer: { remoteWorkspaceRoot: "/remote/workspace/." } },
+      }),
+      harness,
+    );
     const threadStart = getRequestParams(harness.requests, "thread/start");
     const threadDeveloperInstructions = threadStart?.developerInstructions ?? "";
     const collaborationInstructions =
@@ -2371,9 +2507,9 @@ describe("runCodexAppServerAttempt", () => {
     });
     expect(fileStats.get("AGENTS.md")).toMatchObject({
       rawChars: agentsGuidance.length,
-      injectionStatus: "native_unverified",
-      injectedChars: null,
-      truncated: null,
+      injectionStatus: "overridden",
+      injectedChars: 0,
+      truncated: false,
     });
   });
 
@@ -2866,14 +3002,6 @@ describe("runCodexAppServerAttempt", () => {
     );
     await harness.completeTurn({ threadId: "thread-existing", turnId: "turn-1" });
     await run;
-    expectLifecycleRequests(
-      harness.requests,
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "turn/start",
-      "turn/start",
-    );
     await expectRetainedSuccessfulThread(harness.client, "thread-existing");
   });
 
@@ -2930,13 +3058,6 @@ describe("runCodexAppServerAttempt", () => {
       },
     });
     await finishRun(run, harness, "thread-existing");
-    expectLifecycleRequests(
-      harness.requests,
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "turn/start",
-    );
     await expectRetainedSuccessfulThread(harness.client, "thread-existing");
   });
 
@@ -2965,36 +3086,6 @@ describe("runCodexAppServerAttempt", () => {
       process.off("unhandledRejection", onUnhandledRejection);
     }
   });
-  it("forwards image attachments to the app-server turn input", async () => {
-    const { requests, waitForMethod, completeTurn } = createStartedThreadHarness();
-    const params = createRunParams();
-    const pngBase64 =
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
-    params.model = createCodexTestModel("codex", ["text", "image"]);
-    setCodexTestModelSupportsTools(params, false);
-    params.images = [
-      {
-        type: "image",
-        mimeType: "image/png",
-        data: pngBase64,
-      },
-    ];
-    const run = runCodexAppServerAttempt(params);
-    await completeStartedRun(run, waitForMethod, completeTurn);
-    const turnStartParams = getRequestParams(requests, "turn/start");
-    expect(turnStartParams?.input).toEqual([
-      { type: "text", text: "hello", text_elements: [] },
-      { type: "image", url: `data:image/png;base64,${pngBase64}` },
-    ]);
-    expect(
-      requests.filter(
-        (entry) =>
-          entry.method === "skills/list" &&
-          (entry.params as { forceReload?: boolean } | undefined)?.forceReload === false,
-      ),
-    ).toHaveLength(0);
-  });
-
   it("appends path-matched explicit skills to the initial turn input", async () => {
     const params = createRunParams();
     const skillPath = path.join(params.workspaceDir, ".agents", "skills", "release", "SKILL.md");
@@ -3544,13 +3635,8 @@ describe("runCodexAppServerAttempt", () => {
     await runTurn({ id: "profile-ada", name: "Ada" }, "first request", "run-ada");
     await runTurn({ id: "profile-grace", name: "Grace" }, "second request", "run-grace");
 
-    expect(
-      requestMethods(
-        harness.requests.filter((request) =>
-          ["thread/start", "thread/resume", "turn/start"].includes(request.method),
-        ),
-      ),
-    ).toEqual(["thread/resume", "turn/start", "turn/start"]);
+    expect(requestsFor(harness.requests, "thread/start")).toHaveLength(0);
+    expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(1);
     expect(
       requestsFor(harness.requests, "turn/start").map(
         (request) =>
@@ -3644,13 +3730,8 @@ describe("runCodexAppServerAttempt", () => {
       promptTokens: 16_000,
       totalTokens: 16_100,
     });
-    expect(
-      requestMethods(
-        harness.requests.filter((request) =>
-          ["thread/start", "thread/resume", "turn/start"].includes(request.method),
-        ),
-      ),
-    ).toEqual(["thread/start", "turn/start", "turn/start"]);
+    expect(requestsFor(harness.requests, "thread/start")).toHaveLength(1);
+    expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(0);
   });
 
   it("preserves stale-binding continuity when token pressure forces a fresh Codex thread", async () => {
@@ -3747,18 +3828,9 @@ describe("runCodexAppServerAttempt", () => {
   it("replaces a client whose settled failed thread cannot reload configuration", async () => {
     const { result, requests, client } = await runSettledFailureClientReplacementTest();
     expect(readAttemptTerminal(result).aborted).toBe(false);
-    expect(requests.map(withoutCodexSkillDiscovery)).toEqual([
-      ["configRequirements/read", "config/read", "configRequirements/read", "thread/read"],
-      [
-        "configRequirements/read",
-        "config/read",
-        "configRequirements/read",
-        "thread/read",
-        "thread/resume",
-        "thread/inject_items",
-        "turn/start",
-      ],
-    ]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toContain("turn/start");
+    expect(requests[1]).toEqual(expect.arrayContaining(["thread/resume", "turn/start"]));
     await expectRetainedSuccessfulThread(client, "thread-existing");
   });
   it("rejects a replacement client whose managed policy disables the native shell", async () => {

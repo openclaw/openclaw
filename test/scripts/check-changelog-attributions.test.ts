@@ -26,7 +26,6 @@ function createRepoWithPrChangelogDiff(entry: string): string {
   git("add", "CHANGELOG.md");
   git("commit", "-qm", "seed");
   const baseSha = git("rev-parse", "HEAD");
-  // Direct helper callers capture this base as the operation's main snapshot.
   git("update-ref", "refs/remotes/origin/main", baseSha);
   git("checkout", "-qb", "feature");
   writeFileSync(repo + "/CHANGELOG.md", `${header}${entry}\n`, "utf8");

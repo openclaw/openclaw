@@ -113,7 +113,20 @@ export async function closeAcpRuntimeForSession(params: {
       }
       if (outcome.status === "error") {
         if (isAcpOwnerRepairRequired(outcome.error)) {
-          return errorShape(ErrorCodes.UNAVAILABLE, String(outcome.error));
+          if (params.reason !== "session-delete") {
+            return errorShape(ErrorCodes.UNAVAILABLE, String(outcome.error));
+          }
+          await resetControls.forceDiscardSessionRuntime({
+            ...target,
+            isCurrent: ownership.isCurrent,
+            assertCurrent: params.assertCurrent,
+            skipRuntimeClose: true,
+          });
+          params.assertCurrent?.();
+          logVerbose(
+            `sessions.session-delete: ACP ${step} owner-repair verdict for ${params.sessionKey}; deleting local metadata without further backend effects`,
+          );
+          break;
         }
         logVerbose(
           `sessions.${params.reason}: ACP ${step} failed for ${params.sessionKey}: ${String(outcome.error)}`,

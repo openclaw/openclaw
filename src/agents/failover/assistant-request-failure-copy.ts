@@ -413,6 +413,13 @@ export function renderModelLoadFailureCopy(
   return `Could not load model "${label}" with ${contextLength} context tokens. Wait for loading to finish on the model server, then retry, or lower the model's configured context size.`;
 }
 
+export function renderSandboxMountTimeoutCopy(message: string): string | undefined {
+  if (message.split(" | ", 1)[0] !== "Sandbox container mount inspection timed out.") {
+    return undefined;
+  }
+  return "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.";
+}
+
 export function renderRecordedAssistantFailureCopy(
   message: {
     model?: unknown;
@@ -458,6 +465,10 @@ export function renderRecordedAssistantFailureCopy(
     if (copy && (raw === copy || raw === `⚠️ ${copy}`)) {
       return `⚠️ ${copy}`;
     }
+  }
+  const sandboxMountTimeoutCopy = renderSandboxMountTimeoutCopy(raw);
+  if (sandboxMountTimeoutCopy) {
+    return sandboxMountTimeoutCopy;
   }
   if (raw === "Worker inference result exceeds the transcript message limit.") {
     return "The worker could not save the model response because it exceeded the message size limit. Retry with a smaller response or continue on the Gateway. Earlier actions may have completed; verify their results before continuing.";

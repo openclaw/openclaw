@@ -178,9 +178,6 @@ function syntheticAuthCredential(
   provider: string,
   auth: StatusSyntheticAuth,
 ): AuthProfileCredential | undefined {
-  if (!auth.mode) {
-    return undefined;
-  }
   if (auth.mode === "api-key") {
     return {
       type: "api_key",
@@ -299,6 +296,15 @@ async function runModelsStatusCommand(
         ...DISPLAY_MODEL_PARSE_OPTIONS,
       });
 
+      type ModelConfigSource = "agent" | "defaults";
+      const modelConfig:
+        | Record<"defaultSource" | "fallbacksSource", ModelConfigSource>
+        | undefined = agentId
+        ? {
+            defaultSource: agentModelPrimary ? "agent" : "defaults",
+            fallbacksSource: agentFallbacksOverride !== undefined ? "agent" : "defaults",
+          }
+        : undefined;
       const rawDefaultsModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model) ?? "";
       const rawModel = agentModelPrimary ?? rawDefaultsModel;
       const resolvedLabel = resolved && modelKey(resolved.provider, resolved.model);
@@ -408,7 +414,6 @@ async function runModelsStatusCommand(
         ? modelKey(normalizeProviderId(resolvedUtilityRef.provider), resolvedUtilityRef.model)
         : (utility.ref ?? null);
 
-      const providersFromEnv = new Set<string>();
       const envLookupParams = {
         config: cfg,
         workspaceDir,
@@ -417,20 +422,19 @@ async function runModelsStatusCommand(
       };
       const { aliasMap, envCandidateMap, authEvidenceMap } =
         resolveProviderEnvAuthLookupMaps(envLookupParams);
-      for (const provider of listProviderEnvAuthLookupKeys({ envCandidateMap, authEvidenceMap })) {
-        if (
-          resolveEnvApiKey(provider, process.env, {
-            config: cfg,
-            workspaceDir,
-            aliasMap,
-            candidateMap: envCandidateMap,
-            authEvidenceMap,
-            skipSetupProviderFallback: true,
-          })
-        ) {
-          providersFromEnv.add(provider);
-        }
-      }
+      const providersFromEnv = listProviderEnvAuthLookupKeys({
+        envCandidateMap,
+        authEvidenceMap,
+      }).filter((provider) =>
+        resolveEnvApiKey(provider, process.env, {
+          config: cfg,
+          workspaceDir,
+          aliasMap,
+          candidateMap: envCandidateMap,
+          authEvidenceMap,
+          skipSetupProviderFallback: true,
+        }),
+      );
       const syntheticAuthProviderRefs = new Set(
         resolveRuntimeSyntheticAuthProviderRefs({
           index: metadataSnapshot.index,
@@ -740,7 +744,7 @@ async function runModelsStatusCommand(
         if (!evaluation) {
           return providerAuthMap.get(provider)?.effective ?? missingProviderAuthEffective;
         }
-        if (evaluation?.availability === false) {
+        if (evaluation.availability === false) {
           return missingProviderAuthEffective;
         }
         if (evaluation.runtimeAuth?.source === "native") {
@@ -797,12 +801,14 @@ async function runModelsStatusCommand(
         usage.runtime && !nativeCredentials[usage.runtime]
           ? authResolver.evaluateModelAuth(usage.runtime)
           : usage.evaluation;
-      const hasUsableAuthForProviderInUse = (usage: StatusProviderUse): boolean => {
-        if (resolveStatusProviderUseIncompatibility(usage)) {
-          return true;
-        }
-        return evaluateProviderUseAuth(usage).availability !== false;
-      };
+      const runtimeAuthStatus = (
+        availabilities: ModelAuthAvailabilityEvaluation["availability"][],
+      ): Exclude<StatusRuntimeAuthRoute["status"], "unavailable"> =>
+        availabilities.every((availability) => availability === true)
+          ? "usable"
+          : availabilities.some((availability) => availability === false)
+            ? "missing"
+            : "indeterminate";
       const runtimeAuthRouteEntries: Array<readonly [string, StatusRuntimeAuthRoute]> = [
         ...Array.from(groupByProvider(codexRuntimeAuthUsages)).map(([provider, usages]) => {
           const representative =
@@ -816,11 +822,7 @@ async function runModelsStatusCommand(
             representative?.evaluation,
           );
           const availabilities = usages.map((usage) => usage.evaluation.availability);
-          const authStatus = availabilities.every((availability) => availability === true)
-            ? "usable"
-            : availabilities.some((availability) => availability === false)
-              ? "missing"
-              : "indeterminate";
+          const authStatus = runtimeAuthStatus(availabilities);
           const runtimeAvailability = representative?.runtimeAvailability;
           const base: StatusRuntimeAuthRoute = {
             provider,
@@ -852,12 +854,7 @@ async function runModelsStatusCommand(
               provider: usage.provider,
               runtime: usage.runtime,
               authProvider: usage.runtime,
-              status:
-                evaluation.availability === true
-                  ? "usable"
-                  : evaluation.availability === false
-                    ? "missing"
-                    : "indeterminate",
+              status: runtimeAuthStatus([evaluation.availability]),
               effective,
             },
           ] as const;
@@ -905,7 +902,11 @@ async function runModelsStatusCommand(
       const missingProvidersInUse = Array.from(
         new Set(
           providerUses
-            .filter((usage) => !hasUsableAuthForProviderInUse(usage))
+            .filter(
+              (usage) =>
+                !resolveStatusProviderUseIncompatibility(usage) &&
+                evaluateProviderUseAuth(usage).availability === false,
+            )
             .map((usage) => usage.runtime ?? usage.provider),
         ),
       )
@@ -1051,14 +1052,7 @@ async function runModelsStatusCommand(
           imageFallbacks,
           utilityModel: { ref: utilityModelDisplayRef, source: utility.source },
           utilityFallbacks: utility.fallbacks,
-          ...(agentId
-            ? {
-                modelConfig: {
-                  defaultSource: agentModelPrimary ? "agent" : "defaults",
-                  fallbacksSource: agentFallbacksOverride !== undefined ? "agent" : "defaults",
-                },
-              }
-            : {}),
+          ...(modelConfig ? { modelConfig } : {}),
           aliases,
           allowed,
           auth: {
@@ -1092,7 +1086,6 @@ async function runModelsStatusCommand(
       }
 
       const rich = isRich(opts);
-      type ModelConfigSource = "agent" | "defaults";
       const label = (value: string) => colorize(rich, theme.accent, value.padEnd(14));
       const logRow = (name: string, value: string, source?: ModelConfigSource) =>
         runtime.log(
@@ -1129,18 +1122,8 @@ async function runModelsStatusCommand(
 
       logField("Config", shortenHomePath(configPath), theme.info);
       logField("Agent dir", shortenHomePath(agentDir), theme.info);
-      logField(
-        "Default",
-        displayDefault,
-        theme.success,
-        agentId ? (agentModelPrimary ? "agent" : "defaults") : undefined,
-      );
-      logList(
-        "Fallbacks",
-        fallbacks,
-        theme.warn,
-        agentId ? (agentFallbacksOverride !== undefined ? "agent" : "defaults") : undefined,
-      );
+      logField("Default", displayDefault, theme.success, modelConfig?.defaultSource);
+      logList("Fallbacks", fallbacks, theme.warn, modelConfig?.fallbacksSource);
       logField(
         "Utility model",
         formatStatusUtilityModel(utilityModelDisplayRef, utility),
@@ -1359,20 +1342,20 @@ async function runModelsStatusCommand(
         } else {
           const tableWidth = getTerminalTableWidth();
           const sorted = sortProbeResults(probeSummary.results);
-          const statusColor = (status: string) => {
-            if (status === "ok") {
-              return theme.success;
-            }
-            if (status === "rate_limit" || status === "timeout" || status === "billing") {
-              return theme.warn;
-            }
-            if (status === "auth" || status === "format") {
-              return theme.error;
-            }
-            return theme.muted;
-          };
+          const statusColors = new Map([
+            ["ok", theme.success],
+            ["rate_limit", theme.warn],
+            ["timeout", theme.warn],
+            ["billing", theme.warn],
+            ["auth", theme.error],
+            ["format", theme.error],
+          ]);
           const rows = sorted.map((result) => {
-            const status = colorize(rich, statusColor(result.status), result.status);
+            const status = colorize(
+              rich,
+              statusColors.get(result.status) ?? theme.muted,
+              result.status,
+            );
             const latency = formatMs(result.latencyMs);
             const modelLabel = result.model ?? `${result.provider}/-`;
             const modeLabel = result.mode

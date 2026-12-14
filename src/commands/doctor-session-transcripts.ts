@@ -16,10 +16,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isHistoricalSessionSqliteMigrationIssue } from "../infra/session-sqlite-migration-issues.js";
-import { listExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
+import {
+  listExistingAgentDatabaseTargets,
+  projectExistingAgentDatabaseTargets,
+} from "../infra/session-sqlite-migration-readers.js";
 import { createLegacyStateMigrationStepReceipt } from "../infra/state-migrations.messages.js";
 import { runPostSessionPluginDoctorStateRepairs } from "../infra/state-migrations.plugin-doctor.js";
 import type {
+  LegacyStateMigrationInvocationPurpose,
   LegacyStateMigrationStepReceipt,
   MigrationMessages,
   PreparedPostSessionPluginMigration,
@@ -33,7 +37,10 @@ import {
 } from "./doctor-session-delivery-state.js";
 import { repairLegacySessionExecPolicy } from "./doctor-session-exec-policy.js";
 import { repairReservedIncognitoSessionKeys } from "./doctor-session-incognito-key-repair.js";
-import { isInformationalMissingSessionIndex } from "./doctor-session-sqlite-types.js";
+import {
+  isInformationalMissingSessionIndex,
+  type DoctorSessionSqliteReport,
+} from "./doctor-session-sqlite-types.js";
 import {
   collectSessionSqliteMigrationFindings,
   formatSessionSqliteMigrationWarnings,
@@ -178,6 +185,7 @@ export async function noteSessionTranscriptHealth(options?: {
   cfg?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   shouldRepair?: boolean;
+  invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   integrityCheck?: "quick" | "full";
   postSessionPluginMigration?: PreparedPostSessionPluginMigration;
   postSessionPluginMigrationPlanBound?: boolean;
@@ -204,31 +212,10 @@ export async function noteSessionTranscriptHealth(options?: {
     params.onStepReceipt?.(postSessionPluginReceipt);
     return postSessionPluginReceipt;
   };
-  const runSessionSqlite = async (maintenanceAuthority?: DoctorSqliteMaintenanceAuthority) => {
-    const previewTargets = params.shouldRepair
-      ? undefined
-      : listExistingAgentDatabaseTargets(params.cfg ?? {}, params.env);
-    if (!params.shouldRepair) {
-      const entryStateReport = await repairLegacySessionEntryStates({
-        apply: false,
-        cfg: params.cfg ?? {},
-        env: params.env,
-        targets: previewTargets,
-      });
-      if (entryStateReport.found > 0) {
-        return { entryStateReport };
-      }
-    }
-    const report = await runDoctorSessionSqlite(
-      {
-        allAgents: true,
-        ...(params.cfg ? { cfg: params.cfg } : {}),
-        env: params.env,
-        mode: params.shouldRepair ? "import" : "dry-run",
-        integrityCheck: params.integrityCheck,
-      },
-      maintenanceAuthority,
-    );
+  const repairSessionRows = async (
+    previewTargets: ReturnType<typeof listExistingAgentDatabaseTargets> | undefined,
+    maintenanceAuthority?: DoctorSqliteMaintenanceAuthority,
+  ) => {
     const { migrateLegacyMainSessionKeys } =
       await import("../config/sessions/legacy-main-session-migration.js");
     const legacyMainSessionResult = await migrateLegacyMainSessionKeys({
@@ -267,9 +254,7 @@ export async function noteSessionTranscriptHealth(options?: {
       apply:
         params.shouldRepair && (!legacyMainSessionResult.armed || legacyMainSessionResult.complete),
     });
-    const results = {
-      entryStateReport: undefined,
-      report,
+    return {
       legacyMainSessionResult,
       canonicalKeyReport,
       resolvedSkillsReport,
@@ -279,6 +264,47 @@ export async function noteSessionTranscriptHealth(options?: {
       titleReport,
       worktreeWorkspaceReport,
     };
+  };
+  const runSessionSqlite = async (maintenanceAuthority?: DoctorSqliteMaintenanceAuthority) => {
+    const previewTargets = params.shouldRepair
+      ? undefined
+      : listExistingAgentDatabaseTargets(params.cfg ?? {}, params.env);
+    if (!params.shouldRepair) {
+      const entryStateReport = await repairLegacySessionEntryStates({
+        apply: false,
+        cfg: params.cfg ?? {},
+        env: params.env,
+        targets: previewTargets,
+      });
+      if (entryStateReport.found > 0) {
+        return { entryStateReport };
+      }
+    }
+    const report = await runDoctorSessionSqlite(
+      {
+        allAgents: true,
+        ...(params.cfg ? { cfg: params.cfg } : {}),
+        env: params.env,
+        mode: params.shouldRepair ? "import" : "dry-run",
+        ...(params.invocationPurpose ? { invocationPurpose: params.invocationPurpose } : {}),
+        integrityCheck: params.integrityCheck,
+      },
+      maintenanceAuthority,
+    );
+    let repairs: Awaited<ReturnType<typeof repairSessionRows>> | undefined;
+    if (params.invocationPurpose !== "startup") {
+      repairs = await repairSessionRows(previewTargets, maintenanceAuthority);
+    } else if (params.shouldRepair && report.targets.length > 0) {
+      const cfg = params.cfg ?? {};
+      await repairLegacyDashboardChatTypes({
+        apply: true,
+        cfg,
+        env: params.env,
+        targets: projectExistingAgentDatabaseTargets(report.targets, params.env, cfg),
+        integrityCheck: params.integrityCheck,
+      });
+    }
+    const results = { entryStateReport: undefined, report, repairs };
     if (params.postSessionPluginMigrationPlanBound && !params.postSessionPluginMigration) {
       return results;
     }
@@ -380,6 +406,10 @@ export async function noteSessionTranscriptHealth(options?: {
     );
     return postSessionPluginReceipt;
   }
+  if (!result.repairs) {
+    noteSessionSqliteReport(result.report, params);
+    return postSessionPluginReceipt;
+  }
   const orphanStores = result.report.targets.filter((target) => target.sqliteEntries > 0);
   if (orphanStores.length > 0) {
     const { reconcileSubagentArchivePage } =
@@ -433,7 +463,6 @@ export async function noteSessionTranscriptHealth(options?: {
     }
   }
   const {
-    report,
     worktreeWorkspaceReport,
     acpKeyReport,
     titleReport,
@@ -442,7 +471,7 @@ export async function noteSessionTranscriptHealth(options?: {
     deliveryReport,
     resolvedSkillsReport,
     legacyMainSessionResult,
-  } = result;
+  } = result.repairs;
   const noteRepair = (found: number, title: string, message: () => string): void => {
     if (found > 0) {
       note(message(), title);
@@ -512,12 +541,25 @@ export async function noteSessionTranscriptHealth(options?: {
       "Legacy main sessions",
     );
   }
+  noteSessionSqliteReport(result.report, params);
+  return postSessionPluginReceipt;
+}
+
+function noteSessionSqliteReport(
+  report: DoctorSessionSqliteReport,
+  params: {
+    env: NodeJS.ProcessEnv;
+    shouldRepair: boolean;
+    onFindings?: (findings: readonly HealthFinding[]) => void;
+    onWarnings?: (warnings: readonly string[]) => void;
+  },
+): void {
   if (
     report.totals.legacyEntries === 0 &&
     report.totals.unreferencedJsonlFiles === 0 &&
     report.totals.issues === 0
   ) {
-    return postSessionPluginReceipt;
+    return;
   }
   const informationalIndexes = report.targets.filter(isInformationalMissingSessionIndex);
   const actionableTargets = report.targets.filter(
@@ -574,5 +616,4 @@ export async function noteSessionTranscriptHealth(options?: {
     );
   }
   note(lines.join("\n"), "Session SQLite");
-  return postSessionPluginReceipt;
 }

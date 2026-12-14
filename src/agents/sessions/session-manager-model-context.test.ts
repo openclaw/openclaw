@@ -5,6 +5,7 @@ import path from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { LEGACY_MISSING_TOOL_RESULT_TEXT } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptEvent,
@@ -67,13 +68,16 @@ function fingerprint(scope: Parameters<typeof SessionManager.open>[0]) {
   return hash.digest("hex");
 }
 
-it("reports context queue overload without losing context and completes every admitted read", async () => {
+it("reports context queue overload without losing context and completes every admitted read", async ({
+  signal,
+}) => {
   await withSessionState("context-pressure", async ({ scope }) => {
     const source = SessionManager.open(scope);
     source.appendMessage(makeUserMessage("retain this context", 1));
     await waitForSessionTranscriptProjection(scope);
     const expected = source.buildSessionContext();
     const release = createDeferredCore();
+    const refusal = createDeferredCore<unknown>();
     const run = Object.getOwnPropertyDescriptors(WorkerTaskPool.prototype).run.value;
     assert.ok(run);
     const spy = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
@@ -91,7 +95,6 @@ it("reports context queue overload without losing context and completes every ad
       );
     });
     const overload = { name: "WorkerTaskError", code: "overloaded" };
-    let reported: unknown;
     let completed = 0;
     const reads = Promise.allSettled(
       Array.from({ length: 129 }, async () => {
@@ -100,13 +103,13 @@ it("reports context queue overload without losing context and completes every ad
           completed++;
           return context.buildSessionContext();
         } catch (error) {
-          reported = error;
+          refusal.resolve(error);
           throw error;
         }
       }),
     );
     try {
-      await vi.waitFor(() => expect(reported).toMatchObject(overload), { timeout: 5_000 });
+      expect(await withinTest(refusal.promise, signal)).toMatchObject(overload);
       expect(completed).toBe(0);
       expect(source.buildSessionContext()).toEqual(expected);
       release.resolve();

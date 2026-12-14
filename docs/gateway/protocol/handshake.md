@@ -307,6 +307,7 @@ infer support from the protocol version or method list. Examples:
   [Chat input reconciliation](/gateway/protocol/rpc-session-control#chat-input-reconciliation).
 - `chat-send-routing-contract`: chat send routing; see
   [Session control](/gateway/protocol/rpc-session-control).
+- `ios-agent-finished-v1`: opt-in agent completion alerts for the [iOS app](/platforms/ios#agent-finished-alerts).
 - `control-ui-browser-focus`: bundled Control UI focus routing; omitted for
   configured UI roots or a disabled Control UI.
 

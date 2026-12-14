@@ -295,6 +295,7 @@ export const preservedModuleBuildAssets = [
   "scripts/plugin-release-branch-admission.py",
   "scripts/lib/vitest-worker-bootstrap.mts",
   "scripts/lib/vitest-worker-descriptor.mts",
+  "scripts/lib/vitest-outcome.mts",
 ];
 
 export const vitestWorkerBuildEntries = {
