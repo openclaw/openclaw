@@ -48,8 +48,9 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
   }
   return {
     subscribe,
-    track(message: Message, body: string, render: (message: Message) => string) {
+    track(message: Message, initialBody: string, render: (message: Message) => string) {
       const original = message.rawData;
+      let body = initialBody;
       const read = () => body;
       rows.set(message.id, {
         authorId: original.author.id,
