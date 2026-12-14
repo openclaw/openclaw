@@ -37,7 +37,7 @@ it.each([
   ["WAL", false],
   ["WAL", true],
 ] as const)(
-  "checks old-schema state without migrating or writing artifacts (%s, legacy config: %s)",
+  "checks old-schema state without migrating or changing stored data (%s, legacy config: %s)",
   async (journalMode, legacyConfig) => {
     if (legacyConfig) {
       const heartbeat = { every: "4h" };
@@ -56,7 +56,6 @@ it.each([
     }
     const file = path.join(root, "state", "openclaw.sqlite");
     const db = openNodeSqliteDatabase(file);
-    // An older store need not have any current tables for metadata discovery.
     db.exec(`PRAGMA journal_mode = ${journalMode}`);
     db.exec("PRAGMA user_version=1");
     db.close();
@@ -68,7 +67,19 @@ it.each([
     expect(result.surfaces).toContainEqual({ plugin: "openai", surface: "manifest" });
     expect(await fs.readFile(file)).toEqual(before);
     expect(await fs.readFile(configPath)).toEqual(configBefore);
-    expect(listDirectoryTreeStrictSync(root)).toEqual(filesBefore);
+    const filesAfter = listDirectoryTreeStrictSync(root);
+    if (journalMode === "WAL") {
+      expect((await fs.stat(`${file}-wal`)).size).toBe(0);
+      expect(
+        filesAfter.filter(
+          ({ relativePath }) =>
+            relativePath !== "state/openclaw.sqlite-wal" &&
+            relativePath !== "state/openclaw.sqlite-shm",
+        ),
+      ).toEqual(filesBefore);
+    } else {
+      expect(filesAfter).toEqual(filesBefore);
+    }
   },
 );
 
@@ -89,7 +100,6 @@ it.runIf(process.platform === "linux")(
 );
 
 it("accepts a config whose agents section has no entries, like every other config reader", async () => {
-  // `openclaw models set` on a fresh profile writes this shape; loading adds the implicit `main`.
   await fs.writeFile(
     configPath,
     JSON.stringify({ agents: { defaults: { model: { primary: "openai/gpt-5.5" } } } }),

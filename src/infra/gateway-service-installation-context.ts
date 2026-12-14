@@ -17,7 +17,6 @@ const installations = resolveGlobalSingleton(
   () => new AsyncLocalStorage<GatewayServiceInstallationContext>(),
 );
 
-/** A CLI invocation and its SQLite workers share observed service facts, never write authority. */
 export function withGatewayServiceInstallation<T>(
   context: GatewayServiceInstallationContext,
   run: () => T,

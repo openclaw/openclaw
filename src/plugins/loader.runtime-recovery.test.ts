@@ -485,7 +485,6 @@ describe("module recovery", () => {
       expectIdentity(restoredModule.nativeDependencyPath(), dependencyIdentity);
       expect(() => oldModule.next()).toThrow();
 
-      // Recovery remains recoverable itself after another failed update.
       const again = await capture(restored, captures);
       await restored.dispose();
       const final = newInstance();
@@ -656,7 +655,6 @@ describe("main-thread inspection authority", () => {
   const providers = (registry: PluginRegistry) =>
     registry.providers.map(({ provider }) => `${provider.id}:${provider.label}`).toSorted();
 
-  /** Writes a global native ESM plugin and runs cold main-thread inspections against it. */
   async function withInstalledEsmPlugin(
     files: Record<string, string>,
     run: (fixture: {
@@ -891,8 +889,6 @@ export function register(api) {
     );
   }, 120_000);
 
-  // Editable global installs (local or archive sources) and reinstalled npm packages must
-  // expose edited sources, including imported helpers, to the next cold inspection.
   it.each([
     {
       name: "an editable archive install",

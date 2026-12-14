@@ -1,10 +1,8 @@
 import { isMainThread, Worker } from "node:worker_threads";
 
-// The benchmark retains numeric task facts only; native cloning still owns each payload.
 if (isMainThread && process.send) {
   const dispatches = [];
   const countReads = process.env.OPENCLAW_USAGE_BENCH_COUNT_READS === "1";
-  // Install before application imports so even a worker's first task is observed.
   // oxlint-disable-next-line typescript/unbound-method -- Every call below restores the sending Worker as its receiver.
   const postMessage = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (message, ...args) {

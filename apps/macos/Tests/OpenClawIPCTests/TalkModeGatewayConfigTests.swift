@@ -3,6 +3,14 @@ import Testing
 @testable import OpenClaw
 
 struct TalkModeGatewayConfigTests {
+    @Test func `configured ElevenLabs key takes precedence over the environment`() {
+        let snapshot = Self.snapshot(talk: [
+            "resolved": ["provider": "elevenlabs", "config": ["apiKey": "configured-key"]],
+        ])
+
+        #expect(Self.parse(snapshot, envApiKey: "env-key").apiKey == "configured-key")
+    }
+
     @Test func `mlx provider does not inherit elevenlabs defaults`() {
         let snapshot = ConfigSnapshot(
             path: nil,
@@ -207,7 +215,7 @@ struct TalkModeGatewayConfigTests {
             issues: nil)
     }
 
-    private static func parse(_ snapshot: ConfigSnapshot) -> TalkModeGatewayConfigState {
+    private static func parse(_ snapshot: ConfigSnapshot, envApiKey: String? = nil) -> TalkModeGatewayConfigState {
         TalkModeGatewayConfigParser.parse(
             snapshot: snapshot,
             defaultProvider: "elevenlabs",
@@ -215,6 +223,6 @@ struct TalkModeGatewayConfigTests {
             defaultSilenceTimeoutMs: TalkDefaults.silenceTimeoutMs,
             envVoice: nil,
             sagVoice: nil,
-            envApiKey: nil)
+            envApiKey: envApiKey)
     }
 }

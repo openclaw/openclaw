@@ -62,8 +62,6 @@ export function wireUser(text: string) {
 
 export type TextOrDelta = AssistantMessageEvent & { partial?: AssistantMessage };
 
-// Mirror agent-core's replace/append contract without its replay guard.
-// Check every prefix: a final snapshot can heal an aliased/doubled delta.
 export function expectReplaceAppendText(
   events: readonly AssistantMessageEvent[],
   wireText: string,

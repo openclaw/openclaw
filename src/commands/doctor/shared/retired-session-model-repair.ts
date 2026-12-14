@@ -6,7 +6,6 @@ import {
 } from "../../../sessions/model-overrides.js";
 import type { ModelRefRepairResolver } from "./retired-model-ref-repair.js";
 
-/** Session selection owns invalidation of context/fallback metadata and profile preservation. */
 export function repairRetiredSessionModelRef(
   entry: SessionEntry,
   agentId: string,

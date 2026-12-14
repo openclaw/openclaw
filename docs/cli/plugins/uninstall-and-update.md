@@ -205,7 +205,9 @@ registrations and returns `restartRequired: true`, even if their files have not
 changed. Restart the Gateway to load updated bundled code; rebuild first for
 compiled installations. Updating code embedded in an executable requires a new
 executable. External plugins loaded from disk pick up their captured source changes
-without restarting the Gateway.
+without restarting the Gateway. SQLite worker backends inside a captured plugin
+package use that same captured source, including when the plugin supplies a
+canonical file URL. Other databases sharing the worker remain open.
 
 AOT hosts admit embedded plugins only. See
 [Runtime execution profiles](/concepts/runtime-profiles#plugins-fetched-after-the-build).

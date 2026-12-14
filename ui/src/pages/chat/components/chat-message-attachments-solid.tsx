@@ -127,7 +127,6 @@ export function AssistantAttachments(
     () => new Map(comments().map((item) => [item, resolveComment(item)])),
     { lazy: true },
   );
-  // Comment resolution can acquire resources during rendering, before settled setup runs.
   onCleanup(() => releaseChatMediaResourceOwner(refreshComments));
   return (
     <Show when={props.attachments.length}>
@@ -424,6 +423,7 @@ function AttachmentContent(
           }
           reason={model().resolved?.reason}
           onRetry={model().resolved?.onRetry}
+          retryTarget={model().imageAttachment ? attachment().label.trim() : undefined}
           onAllow={model().imageAttachment ? model().resolved?.onAllow : undefined}
           path={isLocalAssistantAttachmentSource(attachment().url) ? attachment().url : undefined}
         />
@@ -545,7 +545,6 @@ function AttachmentContent(
   );
 }
 
-/** Catalog rows retain the native admission, source, retry and sidebar policies. */
 export function MessageAttachmentAction(
   props: AttachmentProps & {
     item: AssistantAttachmentItem;

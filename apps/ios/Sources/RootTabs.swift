@@ -53,6 +53,7 @@ struct RootTabs: View {
     @Environment(GatewayConnectionController.self) private var gatewayController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -153,7 +154,6 @@ struct RootTabs: View {
         case quickSetup
         case settings
         case sidebarPages
-        case notificationSettings(path: String)
         case sessionDashboard(sessionKey: String, agentId: String?)
 
         var id: String {
@@ -161,7 +161,6 @@ struct RootTabs: View {
             case .quickSetup: "quick-setup"
             case .settings: "settings"
             case .sidebarPages: "sidebar-pages"
-            case .notificationSettings: "notification-settings"
             case let .sessionDashboard(sessionKey, agentId):
                 "session-dashboard:\(agentId ?? ""):\(sessionKey)"
             }
@@ -230,7 +229,10 @@ struct RootTabs: View {
 
     private var sidebarOpeningRegion: SidebarDrawerGesturePolicy.OpeningRegion {
         guard self.isSidebarDetailRootVisible, self.sidebarNavigationPath.isEmpty else { return .disabled }
-        return self.selectedSidebarDestination == .chat ? .content : .edge
+        return switch self.selectedSidebarDestination {
+        case .chat, .usage: .content
+        default: .edge
+        }
     }
 
     private var sidebarSplitContent: some View {
@@ -405,7 +407,8 @@ struct RootTabs: View {
                     }
                     // The strip above the composer offers the same recovery as the top banner.
                     .environment(\.gatewayProblemRecovery, GatewayProblemRecovery(
-                        perform: { self.handleGatewayProblemPrimaryAction($0, reportsRetryFailure: false) }))
+                        perform: { self.handleGatewayProblemPrimaryAction($0, reportsRetryFailure: false) },
+                        showDetails: { self.showGatewayProblemDetails = true }))
         case .automations:
             AutomationsScreen(header: self.sidebarHeaderAction, gatewayID: self.appModel.chatTranscriptCacheGatewayID)
                 .id("automations:\(self.appModel.operatorAuthorityGeneration):\(self.appModel.chatViewModelIdentityID)")
@@ -748,6 +751,7 @@ struct RootTabs: View {
                     .environment(self.gatewayController)
                     .openClawSheetChrome()
                 case .settings:
+                    // Keep an open sheet in the root's resolved mode when returning to System.
                     SettingsHubScreen(
                         navigationPath: self.$settingsSheetPath,
                         onClose: { self.presentedSheet = nil },
@@ -759,6 +763,7 @@ struct RootTabs: View {
                         toolQuery: self.settingsToolQuery,
                         gatewaySetupRequest: self.gatewaySetupRequest,
                         onGatewaySetupRequestHandled: self.handleGatewaySetupRequest)
+                        .preferredColorScheme(self.colorScheme)
                         .presentationDragIndicator(.visible)
                         .gatewayTrustPromptAlert()
                         .openClawSheetChrome()
@@ -767,12 +772,6 @@ struct RootTabs: View {
                         self.presentedSheet = nil
                         self.selectSidebarDestination(destination)
                     })
-                case let .notificationSettings(path):
-                    DashboardPageScreen(
-                        path: path,
-                        title: String(localized: "Notifications"),
-                        onClose: { self.presentedSheet = nil })
-                        .openClawSheetHeaderEdge()
                 case let .sessionDashboard(sessionKey, agentId):
                     NavigationStack {
                         SessionDashboardScreen(sessionKey: sessionKey, agentId: agentId)
@@ -941,11 +940,7 @@ extension RootTabs {
     }
 
     private func openNotificationSettings(_: String?) {
-        let path = Self.notificationSettingsPath(
-            servingEnabled: NotificationServingPreference.isEnabled(),
-            disclosureAccepted: !PushBuildConfig.current.usesOpenClawHostedRelay
-                || PushEnrollmentConsent.disclosureAccepted)
-        self.presentedSheet = .notificationSettings(path: path)
+        self.selectSettingsRoute(.notifications)
     }
 
     private func showSidebar() {

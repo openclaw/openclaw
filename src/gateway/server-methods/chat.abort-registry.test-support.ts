@@ -64,7 +64,6 @@ export function useChatAbortRegistryFixture() {
   const settle = (keepObserving = true) =>
     settleSubagentRegistryPersistenceWork(() => settleRootWork(keepObserving));
   beforeEach(async () => {
-    // A failed drain retains its stores; the next case must not replace their owner.
     if (stateDir) {
       throw new Error("Previous chat abort registry fixture cleanup is incomplete");
     }
@@ -90,7 +89,6 @@ export function useChatAbortRegistryFixture() {
       schedulerClosed = true;
     }, recordFailure);
     await settle(false).catch(recordFailure);
-    // Delivery results can settle before their detached root's cleanup tail.
     if (schedulerClosed && getActiveGatewayRootWorkCount() === 0) {
       try {
         await resetSubagentRegistryForTests({ persist: false });
@@ -100,7 +98,6 @@ export function useChatAbortRegistryFixture() {
         clearConfigCache();
         clearRuntimeConfigSnapshot();
         if (stateDir) {
-          // Resource cleanup finished; removal failure must not retain a retired owner.
           await rm(stateDir, { recursive: true, force: true }).catch(recordFailure);
         }
         env.restore();

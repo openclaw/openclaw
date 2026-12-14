@@ -102,6 +102,8 @@ Global and thread entrypoint tools accept `{}`. File entrypoints declare extensi
 
 In Control UI conversations, expanding an App opens it in the existing side panel so the transcript and message composer stay usable. Closing the panel returns the same App inline without reloading its canvas. Narrow layouts use the conversation’s existing mobile panel. Expanded tabs use the owning plugin or MCP server name, with the installed plugin’s portable icon when available. Otherwise, they use advertised App/server artwork or a generic App icon. Ordinary Review panels, board widgets, and standalone App windows keep their own display behavior.
 
+If the browser reloads an App's sandbox, OpenClaw reopens the App automatically. Unsaved state held only in the previous document may be lost.
+
 App resource metadata can declare supported and preferred display modes. Apps must inspect the actual host capabilities before using an extension: a standalone channel window does not have every capability of a connected Control UI conversation. Do not infer file, messaging, or model-context authority from a successful MCP connection alone.
 
 When an App asks to send a message to the assistant, review its preview and choose **Send** or **Cancel** in the App pane's confirmation strip.
@@ -132,6 +134,7 @@ Standalone App windows opened from a launch link are held to the same current se
 
 ## Behavior and security boundaries
 
+- App actions that can call tools use the same agent and sandbox admission rules as a new assistant turn. If your role requires a sandbox, create a new conversation instead of reopening an App in an older unsandboxed conversation.
 - OpenClaw advertises the `io.modelcontextprotocol/ui` extension only when Apps are enabled.
 - Only `ui://` resources with the exact `text/html;profile=mcp-app` MIME type render.
 - UI resources are capped at 2 MiB, placed behind a double-iframe proxy on a dedicated outer origin, loaded into an opaque inner App origin, and constrained by CSP derived from the resource metadata.

@@ -22,6 +22,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
+import { inflateSync } from "node:zlib";
 import { z } from "zod";
 import {
   crabboxArtifactEvidenceSchema,
@@ -61,6 +62,7 @@ import {
 import { verifyNoStagingUsers } from "./crabbox-staging-users.mts";
 import {
   selectSourceWitness,
+  verifyCapsuleIndex,
   verifySourceWitness,
   type FrozenSource,
   type SourceWitness,
@@ -146,7 +148,6 @@ const disposalSchema = z.strictObject({
   id: z.uuid(),
   key: z.string().regex(/^[a-f0-9]{64}$/u),
   slotIdentity: identitySchema,
-  // An absent receipt records root absence; it never authorizes deleting a root.
   receipt: receiptSchema.optional(),
 });
 type Disposal = z.infer<typeof disposalSchema>;
@@ -176,7 +177,6 @@ const manifestSchema = z.strictObject({
 });
 type Manifest = z.infer<typeof manifestSchema>;
 
-// Admission facts stay separate from the receipt bytes used for custody checks.
 const identityDeadlines = new WeakMap<Identity, bigint>();
 function sameIdentity(
   actual: Identity,
@@ -352,9 +352,6 @@ function admitReceiptIdentities(root: string, receipt: Receipt, recordedAtNs: bi
 
 function upgradeReceiptIdentities(root: string, receipt: Receipt) {
   const deadline = receiptDeadline(receipt);
-  // Preserve the original bound before an owner write renews the file timestamps.
-  // Reads never normalize raw custody records: a partially removed legacy disposal
-  // must compare identically before and after its payload disappears.
   receipt.identityRecordedAtNs ??= deadline?.toString();
   receipt.rootIdentity = upgradeDirectoryIdentity(root, receipt.rootIdentity, deadline);
   if (receipt.syncRootIdentity) {
@@ -450,7 +447,6 @@ function ownerState(
     ) {
       return "unknown";
     }
-    // A PID from another boot can name an unrelated live process now.
     return recorded.bootId !== current.bootId || ownerAbsent(receipt.ownerPid)
       ? "absent"
       : "active";
@@ -464,7 +460,6 @@ function ownerState(
   ) {
     return "absent";
   }
-  // Existing same-boot digest receipts retain their established PID check.
   return receipt.ownerDomain === processDomain(current)
     ? ownerAbsent(receipt.ownerPid)
       ? "absent"
@@ -644,8 +639,6 @@ function stagingHandle(root: string, initialReceipt: Receipt, recorded: boolean)
     }
     upgradeReceiptIdentities(root, receipt);
     receipt = receiptSchema.parse(receipt);
-    // Unsupported durability is terminal for this generation, including later
-    // metadata writes. The live producer still owns ordinary cleanup.
     if (
       !writeAtomic(root, receiptName, JSON.stringify(receipt) + "\n", receipt.durable) &&
       receipt.durable
@@ -685,9 +678,7 @@ function stagingHandle(root: string, initialReceipt: Receipt, recorded: boolean)
       let claims: ClaimNamespace | undefined;
       try {
         claims = captureClaimNamespace(join(payload, "source"));
-      } catch {
-        // Missing claim-location evidence withholds orphan recovery, not ordinary use.
-      }
+      } catch {}
       update({
         durable,
         claims,
@@ -707,21 +698,16 @@ function stagingHandle(root: string, initialReceipt: Receipt, recorded: boolean)
       assertIdentity(root, receipt.rootIdentity);
       const saved = writeArtifactRecord(root, artifacts, receipt.durable);
       update({
-        // Cleanup also preserves artifacts before admission. Keep that preparation
-        // state so a completed, unused mirror can still finish its idle handoff.
         state: receipt.users === "settled" ? "preserved" : receipt.state,
         durable: saved.durable && receipt.durable && artifacts.durable,
         artifactManifest: saved.digest,
       });
     },
-    // A retryable cleanup failure cannot certify earlier preparation writers.
     hold: (hold) => update({ hold: receipt.hold === "writers" ? "writers" : hold }),
     dispose() {
       if (disposed) {
         return;
       }
-      // The live producer may dispose its own dirty snapshot after normal
-      // settlement. Independent-source proof applies only to a later owner.
       update({ state: "removing" });
       assertIdentity(payload, receipt.payloadIdentity);
       rmSync(payload, { recursive: true, force: true });
@@ -793,9 +779,6 @@ function mirrorLock(path: string, waitForAllocation = false) {
   let database: DatabaseSync | undefined;
   try {
     database = new DatabaseSync(path, { timeout: 0 });
-    // A lock-only transaction never commits data or writes a journal. SQLite
-    // owns every open descriptor so closing a competing connection cannot drop
-    // another connection's POSIX locks. Kernel locks disappear on producer exit.
     try {
       database.exec("PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE");
     } catch (error) {
@@ -806,8 +789,6 @@ function mirrorLock(path: string, waitForAllocation = false) {
       const deadline = performance.now() + 120_000;
       database.exec("PRAGMA busy_timeout=120000");
       database.exec("PRAGMA journal_mode=MEMORY");
-      // SQLite resets its busy budget for each statement, and another allocator
-      // can win between the journal-mode probe and BEGIN.
       const remaining = Math.max(0, Math.ceil(deadline - performance.now()));
       database.exec(`PRAGMA busy_timeout=${remaining}`);
       database.exec("BEGIN EXCLUSIVE");
@@ -950,7 +931,6 @@ function readDisposal(syncRoot: string, id: string) {
     }
     admitReceiptIdentities(root, receipt, recordedAtNs);
   }
-  // A completed disposal may have a successor slot; recovery owns that check.
   identityDeadlines.set(record.slotIdentity, recordedAtNs);
   return record;
 }
@@ -990,7 +970,6 @@ function saveDisposal(syncRoot: string, input: Disposal) {
     if (JSON.stringify(readDisposal(syncRoot, record.id)) !== JSON.stringify(record)) {
       throw new Error("source mirror disposal record changed");
     }
-    // Retry an interrupted durability flush without rewriting committed custody.
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       if (!syncFile(fd) || !syncDirectory(syncRoot)) {
@@ -1015,12 +994,9 @@ function removeDisposal(syncRoot: string, expected: Disposal) {
   rmSync(disposalPath(syncRoot, expected.id));
 }
 
-/** Claim under allocation; keep the slot reserved until its recorded disposal finishes. */
 function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
   const slot = join(syncRoot, "mirrors", key);
   privateMirrorDirectory(slot);
-  // A missing stage/lock is valid only after recorded root removal. Check before
-  // mirrorLock can recreate the empty lock database during terminal recovery.
   if (
     !lstatSync(join(slot, "stage"), { throwIfNoEntry: false }) ||
     !lstatSync(join(slot, "lock"), { throwIfNoEntry: false })
@@ -1082,7 +1058,6 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
           throw new Error("source mirror disposal ownership changed");
         }
         if (!lstatSync(join(current.root, receiptName), { throwIfNoEntry: false })) {
-          // Only a durable record can admit an absent or identity-checked empty root.
           disposal = saveDisposal(syncRoot, readDisposal(syncRoot, current.id));
           return;
         }
@@ -1091,7 +1066,6 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
         if (!receipt.mirror?.disposing || lstatSync(payload, { throwIfNoEntry: false })) {
           assertIdentity(payload, receipt.payloadIdentity);
         }
-        // Never downgrade an already committed disposal during a retry.
         if (!receipt.mirror?.disposing || !current.disposal) {
           receipt = receiptSchema.parse({
             ...receipt,
@@ -1115,7 +1089,6 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
         for (const name of generations) {
           rmSync(join(current.root, name));
         }
-        // Recovery must not resurrect artifact records after their source is gone.
         if (generations.length && !syncDirectory(current.root)) {
           throw new Error("source mirror metadata removal could not be recorded durably");
         }
@@ -1130,7 +1103,6 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
           rmSync(join(current.root, name), { force: true });
         }
       },
-      // Allocation must be reacquired before unlinking the lock namespace.
       removeSlot() {
         release.assertOwned();
         if (
@@ -1158,7 +1130,6 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
         } else if (lstatSync(current.root, { throwIfNoEntry: false })) {
           throw new Error("source mirror root appeared during empty-slot disposal");
         }
-        // Root absence must persist before the slot can disappear or be reused.
         if (!syncDirectory(syncRoot)) {
           throw new Error("source mirror root removal could not be recorded durably");
         }
@@ -1223,9 +1194,7 @@ function allocateMirrorSlot(syncRoot: string, key: string) {
               if (victim) {
                 break;
               }
-            } catch {
-              // Unknown ownership stays protected and counts toward capacity.
-            }
+            } catch {}
           }
           if (!victim) {
             console.error(
@@ -1252,8 +1221,6 @@ function allocateMirrorSlot(syncRoot: string, key: string) {
           if (!allocation && !acquire()) {
             return undefined;
           }
-          // Other allocators may have created our slot or consumed capacity
-          // while deletion ran. Re-read both before making a namespace change.
           continue;
         }
         mkdirSync(slot, { mode: 0o700 });
@@ -1281,7 +1248,6 @@ type MirrorStagingHandle = {
   discard: () => void;
 };
 
-/** Own one immutable command view, with a bounded disposable cache between runs. */
 export function createMirrorStaging(
   syncRootInput: string,
   repositoryInput: string,
@@ -1338,9 +1304,7 @@ export function createMirrorStaging(
           intact =
             Boolean(receipt.mirror?.database) &&
             databaseDigest(root, receipt.witness) === receipt.mirror?.database;
-        } catch {
-          // Known disposable idle data may be rebuilt; unknown ownership may not.
-        }
+        } catch {}
         if (!intact) {
           assertIdentity(root, receipt.rootIdentity);
           rmSync(root, { recursive: true, force: true });
@@ -1438,8 +1402,6 @@ export function createMirrorStaging(
                 unlock.assertOwned();
                 assertIdentity(outputs, outputIdentity);
                 if (readdirSync(outputs).some((name) => name !== "runs" && name !== "captures")) {
-                  // Native state outside the artifact roots is disposable only
-                  // through the completed live producer's ordinary cleanup.
                   staging.dispose();
                   return;
                 }
@@ -1511,7 +1473,6 @@ function writeArtifactRecord(root: string, artifacts: CrabboxArtifactEvidence, d
     throw new Error("staging artifact evidence exceeds the recovery metadata limit");
   }
   const digest = createHash("sha256").update(bytes).digest("hex");
-  // Keep the previous committed generation readable until the receipt advances.
   return { digest, durable: writeAtomic(root, "artifacts-" + digest + ".json", bytes, durable) };
 }
 
@@ -1744,7 +1705,6 @@ function inspectStaging(
   let skipping = Boolean(options.startAfter);
   let directory;
   try {
-    // Resolve cold volume metadata once before the bounded header scan.
     identity(realpathSync(syncRoot));
     currentProcessProvenance();
     directory = opendirSync(syncRoot);
@@ -1816,7 +1776,65 @@ function inspectStaging(
   return { entries, incomplete, nextCursor, elapsedMs: performance.now() - started };
 }
 
-function validatePayload(root: string, receipt: Receipt, manifest: Manifest) {
+function capsuleTransport(manifest: Manifest) {
+  const bundlePath = ".openclaw-crabbox-changed-gate.bundle";
+  const bundle = manifest.entries.find((entry) => entry.path === "source/" + bundlePath);
+  if (bundle?.kind !== "file" || bundle.mode !== "100644" || !bundle.blob) {
+    return undefined;
+  }
+  const files: FrozenSource["files"] = [
+    ...manifest.source.files,
+    { path: bundlePath, mode: bundle.mode, blob: bundle.blob },
+  ];
+  const directories = new Map<string, { name: string; mode: string; blob: string }[]>([["", []]]);
+  for (const file of files) {
+    const parts = file.path.split("/");
+    const name = parts.pop()!;
+    for (let count = 1; count <= parts.length; count++) {
+      const directory = parts.slice(0, count).join("/");
+      if (!directories.has(directory)) {
+        directories.set(directory, []);
+      }
+    }
+    directories.get(parts.join("/"))!.push({ name, mode: file.mode, blob: file.blob });
+  }
+  for (const directory of [...directories.keys()].toSorted((a, b) => b.length - a.length)) {
+    const entries = directories.get(directory)!;
+    entries.sort((a, b) =>
+      Buffer.compare(
+        Buffer.from(a.name + (a.mode === "40000" ? "/" : "")),
+        Buffer.from(b.name + (b.mode === "40000" ? "/" : "")),
+      ),
+    );
+    const content = Buffer.concat(
+      entries.flatMap(({ name, mode, blob: oid }) => [
+        Buffer.from(`${mode} ${name}\0`),
+        Buffer.from(oid, "hex"),
+      ]),
+    );
+    const bytes = Buffer.concat([Buffer.from(`tree ${content.length}\0`), content]);
+    const hash = createHash("sha1").update(bytes).digest("hex");
+    if (!directory) {
+      const objectDirectory = "source/.git/objects/" + hash.slice(0, 2);
+      return { files, bytes, objectDirectory, objectPath: objectDirectory + "/" + hash.slice(2) };
+    }
+    const parent = dirname(directory);
+    directories.get(parent === "." ? "" : parent)!.push({
+      name: basename(directory),
+      mode: "40000",
+      blob: hash,
+    });
+  }
+  return undefined;
+}
+
+function validatePayload(
+  root: string,
+  receipt: Receipt,
+  manifest: Manifest,
+  witness: SourceWitness,
+  retainedOutputs: Entry[],
+) {
   const payload = join(root, "payload");
   const present = lstatSync(payload, { throwIfNoEntry: false });
   if (!present && receipt.state === "removing") {
@@ -1826,28 +1844,50 @@ function validatePayload(root: string, receipt: Receipt, manifest: Manifest) {
   const entries = manifest.artifacts
     ? manifest.entries.filter((entry) => !artifactPath(entry.path))
     : manifest.entries;
-  const expected = new Map(entries.map((entry) => [entry.path, entry]));
+  const expected = new Map([...entries, ...retainedOutputs].map((entry) => [entry.path, entry]));
   if (
-    expected.size !== entries.length ||
+    expected.size !== entries.length + retainedOutputs.length ||
     [...expected.keys()].some((path) => !safeRelative(path))
   ) {
     throw new Error("staging manifest contains duplicate or unsafe paths");
   }
   const actual = inventory(payload, new Map(), Boolean(manifest.artifacts));
+  const transport = receipt.kind === "capsule" ? capsuleTransport(manifest) : undefined;
+  const addedTree = transport && actual.some((entry) => entry.path === transport.objectPath);
+  let changedIndex = false;
   for (const entry of actual) {
     const frozen = expected.get(entry.path);
-    if (
-      !frozen ||
-      frozen.kind !== entry.kind ||
-      frozen.mode !== entry.mode ||
-      frozen.blob !== entry.blob
-    ) {
+    if (!frozen && transport && addedTree) {
+      if (entry.path === transport.objectDirectory && entry.kind === "directory") {
+        continue;
+      }
+      if (entry.path === transport.objectPath && entry.kind === "file" && entry.mode === "100644") {
+        const bytes = inflateSync(readBounded(join(payload, entry.path), manifestLimit), {
+          maxOutputLength: transport.bytes.length,
+        });
+        if (!bytes.equals(transport.bytes)) {
+          throw new Error("staging transport tree no longer matches the sealed source and bundle");
+        }
+        continue;
+      }
+    }
+    if (!frozen || frozen.kind !== entry.kind || frozen.mode !== entry.mode) {
       throw new Error("staging contents changed or gained an entry: " + entry.path);
+    }
+    if (frozen.blob !== entry.blob) {
+      if (transport && entry.path === "source/.git/index" && entry.kind === "file") {
+        changedIndex = true;
+      } else {
+        throw new Error("staging contents changed or gained an entry: " + entry.path);
+      }
     }
     expected.delete(entry.path);
   }
   if (expected.size && receipt.state !== "removing") {
     throw new Error("staging contents are missing before disposal");
+  }
+  if (changedIndex && transport) {
+    verifyCapsuleIndex(witness.gitDir, join(payload, "source/.git/index"), transport.files);
   }
   return JSON.stringify(actual);
 }
@@ -1936,8 +1976,6 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         if (recordedDisposal && !lstatSync(root, { throwIfNoEntry: false })) {
           const present = lstatSync(slot, { throwIfNoEntry: false });
           const current = present ? mirrorSlot(syncRoot, key, id) : undefined;
-          // Filesystems can reuse an inode for a new generation. Validate its
-          // receipt before comparing identities; never modify the successor slot.
           if (!current || (current.receipt && current.id !== id)) {
             removeDisposal(syncRoot, recordedDisposal);
             return {
@@ -2000,7 +2038,6 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         reason: status.reason,
       };
     }
-    // Metadata must be intact before either confirmation evidence or locks are written.
     const initialManifest = readManifest(root, before);
     const initialArtifacts = before.artifactManifest
       ? readArtifactRecord(root, before.artifactManifest)
@@ -2182,8 +2219,40 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         });
       }
     }
+    const retainedOutputs: Entry[] = [];
+    const outputFiles: FrozenSource["files"] = [];
+    const outputDirectories: string[] = [];
+    if (
+      receipt.users === "settled" &&
+      lstatSync(join(root, "payload"), { throwIfNoEntry: false })
+    ) {
+      const sealed = new Set(manifest.entries.map((entry) => entry.path));
+      const actual = inventory(join(root, "payload"), new Map(), Boolean(manifest.artifacts));
+      for (const entry of actual) {
+        if (
+          sealed.has(entry.path) ||
+          !entry.path.startsWith("source/") ||
+          entry.path.split("/").some((part) => part.toLowerCase() === ".git")
+        ) {
+          continue;
+        }
+        if (entry.kind === "directory") {
+          outputDirectories.push(entry.path.slice(7));
+        } else if (
+          entry.kind === "file" &&
+          (entry.mode === "100644" || entry.mode === "100755") &&
+          entry.blob
+        ) {
+          outputFiles.push({ path: entry.path.slice(7), mode: entry.mode, blob: entry.blob });
+        } else {
+          continue;
+        }
+        retainedOutputs.push(entry);
+      }
+    }
     const witness = await verifySourceWitness({
-      source: manifest.source,
+      source: { ...manifest.source, files: [...manifest.source.files, ...outputFiles] },
+      directories: outputDirectories,
       witness: selectedWitness!,
       payloadRoot: root,
       signal: options.signal,
@@ -2202,9 +2271,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     await checkClaims();
     await checkUsers(receipt, Boolean(releaseMirror));
     options.signal?.throwIfAborted();
-    // Both asynchronous readers have settled. Recheck all remaining bytes and
-    // authority immediately before recording disposal and removing this payload.
-    validatePayload(root, receipt, manifest);
+    validatePayload(root, receipt, manifest, witness.witness, retainedOutputs);
     if (manifest.artifacts) {
       verifyPreservedCrabboxArtifacts(
         source,
@@ -2282,9 +2349,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
           rmSync(join(lock, "owner.json"));
           rmdirSync(lock);
         }
-      } catch {
-        // A replaced or incomplete recovery owner never grants cleanup authority.
-      }
+      } catch {}
     }
     if (!unsettled) {
       releaseMirror?.();

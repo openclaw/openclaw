@@ -1,6 +1,3 @@
-// Run on baseline and candidate: node --import ./scripts/tsx.mjs scripts/bench-redaction-prefilters.ts
-// Add --large for 1/64/200 KiB text and content fields, with and without synthetic credentials.
-// Synthetic warm-path CPU timings; this does not estimate total Gateway CPU savings.
 import os from "node:os";
 import { performance } from "node:perf_hooks";
 import { AWS_SECRET_ACCESS_KEY_MATCHER } from "../src/logging/redact-patterns.js";

@@ -4,6 +4,7 @@ import { hasFinalInboundReplyDispatch } from "openclaw/plugin-sdk/channel-inboun
 import { resolveChannelStreamingBlockEnabled } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import {
   danger,
@@ -81,11 +82,7 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
     config,
     onMessage: async (ctx, deliveryControl) => {
       const { ctxPayload, replyToken, route } = ctx;
-      // Admission already resolved the config live for this event; the turn and
-      // its delivery run on that same one so the two can never disagree.
       const turnConfig = deliveryControl.cfg;
-      // LINE shows a loading animation only in one-to-one chats. Core starts it once
-      // the reply is admitted, so send policy and typing suppression keep it silent.
       const userId = ctx.isGroup ? undefined : ctx.userId;
       const replyPipeline = userId
         ? {
@@ -93,9 +90,7 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
               start: () =>
                 showLoadingAnimation(userId, { cfg: turnConfig, accountId: ctx.accountId }),
               keepaliveIntervalMs: 18_000,
-              // The reply lifecycle stops it when the turn settles; keep it for long runs.
               maxDurationMs: 0,
-              // showLoadingAnimation logs and swallows its own failures.
               onStartError: () => {},
             },
           }
@@ -105,21 +100,11 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
       let turnAdopted = false;
       const ingressLifecycle = deliveryControl.turnAdoptionLifecycle;
       const turnAbortSignal = ingressLifecycle?.abortSignal;
-      // A group's configured skill scope only applies if the turn answering it carries it.
-      // An empty filter is a real scope ("no skills"), so presence decides, not length.
       const skillFilter = ctx.skillFilter;
-      // Read this turn's own config: LINE resolves it per event so a hot-applied
-      // change reaches the next turn, and the streaming choice must too.
-      // Ask each scope separately. Core reads coalescing that way and lets an account
-      // override only the fields it names; an account config is merged shallowly, so
-      // reading the merged view alone would let an account that tunes nothing but
-      // coalescing erase the channel's explicit enable or disable.
       const blockStreaming =
         resolveChannelStreamingBlockEnabled(
           resolveLineAccount({ cfg: turnConfig, accountId: route.accountId }).config,
         ) ?? resolveChannelStreamingBlockEnabled(turnConfig.channels?.line);
-      // Only an explicit channel choice may speak here. Left unset the field stays
-      // undefined, which is how core reads "no opinion" and keeps the agent default.
       const disableBlockStreaming =
         typeof blockStreaming === "boolean" ? !blockStreaming : undefined;
       const replyOptions =
@@ -159,15 +144,11 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
               ctxPayload,
               record: ctx.turn.record,
               replyPipeline,
-              // Block replies are paced by the agent's own humanDelay; nothing else
-              // reads it, so a turn that never forwards it silently paces at zero.
               dispatcherOptions: {
                 humanDelay: resolveHumanDelayConfig(turnConfig, route.agentId),
               },
               ...(replyOptions ? { replyOptions } : {}),
               delivery: {
-                // Core renders presentations inside the outbound send pipeline only,
-                // so this path resolves them before either branch reads channelData.
                 preparePayload: (payload) => prepareLineReplyPayload(payload, ctxPayload.From),
                 durable: (payload, info) => {
                   if (info.kind !== "final") {
@@ -197,6 +178,9 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                     replyTokenUsed,
                     accountId: ctx.accountId,
                     cfg: turnConfig,
+                    mediaAccess: {
+                      localRoots: getAgentScopedMediaLocalRoots(turnConfig, route.agentId),
+                    },
                     textLimit,
                     onReplyError: (replyErr) => {
                       logVerbose(
@@ -207,10 +191,6 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                   replyTokenUsed = deliveryResult.replyTokenUsed;
 
                   if (deliveryResult.status === "partial") {
-                    // Text reached the user but a rich/media bubble did not.
-                    // Surface the tagged partial failure after adopting the
-                    // consumed reply-token state so later blocks in this turn
-                    // route correctly without retrying text the user already saw.
                     throw deliveryResult.error;
                   }
 

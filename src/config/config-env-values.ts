@@ -9,10 +9,8 @@ import { containsEnvVarReference } from "./env-substitution.js";
 import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "./future-version-guard.js";
 import type { OpenClawConfig } from "./types.js";
 
-/** Returns whether a config-controlled environment entry is safe to apply at runtime. */
 export function isConfigRuntimeEnvVarAllowed(key: string, value: string): boolean {
   const upperKey = key.toUpperCase();
-  // Config cannot override deployment-owned host execution, write, or startup policy or publish unresolved credentials.
   return (
     Boolean(value.trim()) &&
     upperKey !== ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV &&
@@ -22,13 +20,13 @@ export function isConfigRuntimeEnvVarAllowed(key: string, value: string): boolea
     upperKey !== "OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS" &&
     upperKey !== "OPENCLAW_DISABLE_CRON_HOST_EXECUTION" &&
     upperKey !== "OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS" &&
+    upperKey !== "OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR" &&
     !isDangerousHostEnvVarName(key) &&
     !isDangerousHostEnvOverrideVarName(key) &&
     !containsEnvVarReference(value)
   );
 }
 
-/** Collects config env vars safe to inject into runtime process environments. */
 export function collectConfigRuntimeEnvVars(cfg?: OpenClawConfig): Record<string, string> {
   const envConfig = cfg?.env;
   if (!envConfig) {
@@ -62,7 +60,6 @@ export function findCaseInsensitiveEnvKey(env: NodeJS.ProcessEnv, key: string): 
   return Object.keys(env).find((candidate) => candidate.toUpperCase() === upperKey);
 }
 
-/** Capture selected values with the same exact-key precedence as a runtime env clone. */
 export function pickConfigEnvValues(source: NodeJS.ProcessEnv, keys: readonly string[]) {
   const env: NodeJS.ProcessEnv = {};
   for (const key of keys) {
@@ -87,8 +84,6 @@ export function envSnapshotKey(key: string): string {
 export function snapshotEnvByPlatformKey(
   env: Readonly<NodeJS.ProcessEnv>,
 ): Map<string, EnvSnapshotEntry> {
-  // Windows has one logical slot per case-insensitive key. Retain its exact spelling so
-  // publication and rollback can compare-and-swap the slot without losing the original key.
   const snapshot = new Map<string, EnvSnapshotEntry>();
   for (const [key, value] of Object.entries(fsSafeEnvInput(env))) {
     const platformKey = envSnapshotKey(key);

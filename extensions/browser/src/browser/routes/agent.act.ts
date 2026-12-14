@@ -134,7 +134,6 @@ export function registerBrowserAgentActRoutes(
         preserveWarmup:
           (action.kind === "resize" || action.kind === "evaluate") &&
           toBoolean(req.query.operatorInput) === false,
-        // Batch stays guarded because nested actions can read or return page data.
         enforceCurrentUrlAllowed: action.kind !== "resize" && action.kind !== "close",
         run: async ({
           cdpUrl,
@@ -207,8 +206,6 @@ export function registerBrowserAgentActRoutes(
                 ...extra,
               });
             };
-            // Nested batch aliases can differ from the request alias, so prefixes
-            // must stay unique across the full tab set before canonicalization.
             const actionTabs =
               action.kind === "batch" && !isExistingSession ? await profileCtx.listTabs() : [tab];
             if (!actionTabs.some((candidate) => candidate.targetId === tab.targetId)) {
@@ -493,7 +490,15 @@ export function registerBrowserAgentActRoutes(
       return jsonError(res, 400, "url is required");
     }
 
-    return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, resolveTabUrl }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      resolveTabUrl,
+      assertCurrentUrlAllowed,
+    }) => {
       if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
         return jsonError(res, 501, EXISTING_SESSION_LIMITS.responseBody);
       }
@@ -506,6 +511,7 @@ export function registerBrowserAgentActRoutes(
         cdpPolicy,
         targetId: tab.targetId,
         signal,
+        assertCurrentUrlAllowed,
         url,
         timeoutMs,
         maxChars,

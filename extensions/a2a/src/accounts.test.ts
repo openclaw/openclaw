@@ -22,7 +22,6 @@ function withPeers(
         OPENCLAW_A2A_TEST_UNSET_INBOUND: undefined,
         OPENCLAW_A2A_TEST_UNSET_OUTBOUND: undefined,
       },
-      // The default read pins the first snapshot; each case needs its own fresh load.
       () => getRuntimeConfig({ pin: false }),
     );
     await run(cfg);

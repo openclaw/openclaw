@@ -14,7 +14,6 @@ export type UpdatesViewProps = {
   update: ApplicationUpdateOverlaySnapshot;
   statusRead: Promise<boolean> | null;
   commandScope?: object;
-  /** Present when this operator may read update history. */
   historyClient?: GatewayBrowserClient | null;
   captureCommandPresentation: () => UpdatesCommandPresentation;
   nativeDeviceSettings?: NativeDeviceSettingsCapability | null;
@@ -22,8 +21,6 @@ export type UpdatesViewProps = {
   gatewayVersion: string | null;
   gatewayBuildId?: string | null;
   controlUiCommit: string | null;
-  controlUiCommitAt: string | null;
-  controlUiBuiltAt: string | null;
   connected: boolean;
   configBusy: boolean;
   canAdmin: boolean;

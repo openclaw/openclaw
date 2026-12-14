@@ -1,4 +1,3 @@
-/** Recorded by the native owner; a descriptor never grants access to that owner. */
 export type AgentDatabaseFileExecutionIdentity = {
   kind: "file";
   physicalIdentity: string;

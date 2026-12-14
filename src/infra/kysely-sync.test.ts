@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { registerNodeSqliteKyselyQueryErrorHandler } from "./kysely-sync-cache-state.js";
+import {
+  registerNodeSqliteKyselyQueryErrorHandler,
+  sampleMainThreadSqliteCachedStatements,
+} from "./kysely-sync-cache-state.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   compileSqliteQueryBindings,
@@ -104,6 +107,19 @@ describe("kysely sync helpers", () => {
     database.close();
   });
 
+  it("counts only retained SQLite statements and drops their charge on close", () => {
+    const baseline = sampleMainThreadSqliteCachedStatements()!;
+    using cached = new DatabaseSync(":memory:");
+    enableNodeSqliteKyselyStatementCache(cached);
+    const query = getNodeSqliteKysely(cached).selectNoFrom((eb) => eb.val(42).as("value"));
+    expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline);
+    expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline + 1);
+    cached.close();
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline);
+  });
+
   it("stops first-row selects without evaluating later rows and releases the reader", () => {
     createItems(["Ada", "Grace", "Lin"]);
     enableNodeSqliteKyselyStatementCache(database);
@@ -192,7 +208,6 @@ describe("kysely sync helpers", () => {
     const visited = trackVisits();
     database.exec("insert into items (id, name) values (2, 'Lin')");
     const rawRows = {
-      // Raw readers share the completion path with writes; selecting a first result must drain them.
       compile: () => sql`select visit(id) as id from items order by id`.compile(db),
     };
     expect(prepareSqliteQueryTakeFirstSync(database, () => rawRows)(undefined)).toEqual({ id: 1 });
@@ -473,7 +488,6 @@ describe("kysely sync helpers", () => {
     expect(prepares()).toBe(6);
   });
 
-  // Explicit statement disposal is a public Node API starting in 26.8.
   it
     .skipIf(!Object.getOwnPropertyDescriptor(StatementSync.prototype, Symbol.dispose))
     .each(["uncached", "candidate", "oversized", "first", "iterator", "iterator-return", "error"])(
@@ -736,7 +750,6 @@ function runRetentionScenario(
     process.stdout.write(JSON.stringify(await runScenario()), () => process.exit(0));
   `;
   const result = spawnSync(
-    // These scenarios lock Node's native statement-to-database retention contract.
     resolveTestNodeExecPath(),
     [
       "--disable-warning=ExperimentalWarning",

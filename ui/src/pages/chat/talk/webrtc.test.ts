@@ -3,11 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
 import { consultRunResult } from "./consult.test-support.ts";
-import {
-  REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-  type RealtimeTalkWebRtcSdpSessionResult,
-  type RealtimeTalkCallbacks,
-} from "./shared.ts";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "./shared.ts";
 import {
   createWebRtcTransport,
   dispatchCompletedToolCall,
@@ -22,33 +18,11 @@ import {
 
 let stopInputTrack: ReturnType<typeof vi.fn>;
 
-function stubAnswerSdpFetch() {
-  const fetchMock = vi.fn<typeof fetch>(async () => new Response("answer-sdp"));
-  vi.stubGlobal("fetch", fetchMock);
-  return fetchMock;
-}
-
-async function createOpenAiTransport(
-  client: Record<string, unknown> = {},
-  callbacks: RealtimeTalkCallbacks = {},
-  session: Partial<RealtimeTalkWebRtcSdpSessionResult> = {},
-) {
-  return (
-    await createWebRtcTransport({
-      client,
-      callbacks,
-      session: { offerResponseMaxBytes: 256 * 1024, ...session },
-    })
-  ).transport;
-}
-
-function startTransport(callbacks: RealtimeTalkCallbacks = {}) {
-  return startWebRtcTransport({}, callbacks, { offerResponseMaxBytes: 256 * 1024 });
-}
+const boundedOffer = { offerResponseMaxBytes: 256 * 1024 };
 
 function pendingAnswer() {
   const pending: { signal?: AbortSignal; response?: Response } = {};
-  const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+  vi.mocked(fetch).mockImplementation(async (_url, init) => {
     pending.signal = init?.signal ?? undefined;
     pending.response = new Response(
       new ReadableStream<Uint8Array>({
@@ -63,8 +37,7 @@ function pendingAnswer() {
     );
     return pending.response;
   });
-  vi.stubGlobal("fetch", fetchMock);
-  return Object.assign(pending, { fetchMock });
+  return pending;
 }
 
 const consultRun = consultRunResult();
@@ -113,14 +86,10 @@ async function startActiveConsult(
   request: ReturnType<typeof vi.fn>,
   options: { responseAlreadyActive?: boolean } = {},
 ) {
-  const fixture = await startWebRtcTransport(
-    {
-      addEventListener: vi.fn(() => () => undefined),
-      request,
-    },
-    {},
-    { offerResponseMaxBytes: 256 * 1024 },
-  );
+  const fixture = await startWebRtcTransport({
+    addEventListener: () => () => undefined,
+    request,
+  });
   const { peer } = fixture;
   dispatchConsultToolCall(peer);
   await waitForFast(() =>
@@ -147,7 +116,10 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   });
 
   beforeEach(() => {
-    stubAnswerSdpFetch();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () => new Response("answer-sdp")),
+    );
     FakePeerConnection.instances = [];
     ({ stopInputTrack } = stubMicrophone());
     vi.stubGlobal("RTCPeerConnection", FakePeerConnection as unknown as typeof RTCPeerConnection);
@@ -176,7 +148,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
         transport.stop();
       }
     });
-    const transport = await createOpenAiTransport({}, { onInputLevel });
+    const { transport } = await createWebRtcTransport({ callbacks: { onInputLevel } });
 
     await expect(transport.start()).resolves.toBe("cancelled");
     transport.stop();
@@ -189,9 +161,8 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   });
 
   it("suppresses pending setup errors after stop", async () => {
-    const fetchMock = stubAnswerSdpFetch();
     const offer = createDeferred<RTCSessionDescriptionInit>();
-    const transport = await createOpenAiTransport();
+    const { transport } = await createWebRtcTransport();
 
     const createOfferSpy = vi
       .spyOn(FakePeerConnection.prototype, "createOffer")
@@ -202,11 +173,11 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     offer.reject(new Error("closed peer rejected offer creation"));
 
     await expect(startPromise).resolves.toBe("cancelled");
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("does not revive listening after a stopped data channel reports open", async () => {
-    const { transport, peer, onStatus } = await startTransport();
+    const { transport, peer, onStatus } = await startWebRtcTransport();
     peer.channel.dispatchEvent(new Event("open"));
     expect(onStatus).toHaveBeenCalledWith("listening");
 
@@ -218,20 +189,16 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   });
 
   it("sends provider offer headers with the WebRTC SDP request", async () => {
-    const fetchMock = stubAnswerSdpFetch();
-    const transport = await createOpenAiTransport(
-      {},
-      {},
-      {
+    const { transport } = await createWebRtcTransport({
+      session: {
         offerUrl: "https://api.openai.com/v1/realtime/calls",
         offerHeaders: { originator: "openclaw", version: "2026.3.22" },
-        offerResponseMaxBytes: undefined,
       },
-    );
+    });
 
     await transport.start();
 
-    expect(fetchMock).toHaveBeenCalledWith("https://api.openai.com/v1/realtime/calls", {
+    expect(fetch).toHaveBeenCalledWith("https://api.openai.com/v1/realtime/calls", {
       method: "POST",
       body: "offer-sdp",
       headers: {
@@ -248,14 +215,14 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   it.each(["timeout", "stop"])("aborts a pending SDP body read on %s", async (cause) => {
     vi.useFakeTimers();
     const pending = pendingAnswer();
-    const transport = await createOpenAiTransport();
+    const { transport } = await createWebRtcTransport({ session: boundedOffer });
 
     const startResult = transport.start().then(
       (result) => result,
       (error: unknown) => error,
     );
 
-    await waitForFast(() => expect(pending.fetchMock).toHaveBeenCalledTimes(1));
+    await waitForFast(() => expect(fetch).toHaveBeenCalledTimes(1));
     expect(pending.signal?.aborted).toBe(false);
     expect(pending.response?.body?.locked).toBe(true);
 
@@ -275,7 +242,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   it("reports a closed candidate when the peer fails during final setup", async () => {
     const onStatus = vi.fn();
     const onTalkEvent = vi.fn();
-    const transport = await createOpenAiTransport({}, { onStatus, onTalkEvent });
+    const { transport } = await createWebRtcTransport({ callbacks: { onStatus, onTalkEvent } });
     const start = transport.start();
     const peer = requirePeer();
     const description = createDeferred();
@@ -296,7 +263,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   });
 
   it("releases an active peer when the terminal status callback throws", async () => {
-    const { peer, onStatus } = await startTransport();
+    const { peer, onStatus } = await startWebRtcTransport();
     const consumerError = new Error("consumer failed");
     onStatus.mockImplementation(() => {
       throw consumerError;
@@ -325,12 +292,10 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   });
 
   it("releases an active peer when its closed-event callback throws", async () => {
-    const onTalkEvent = vi.fn(() => {
+    const { transport, peer, onTalkEvent } = await startWebRtcTransport();
+    onTalkEvent.mockImplementation(() => {
       throw new Error("consumer failed");
     });
-    const transport = await createOpenAiTransport({}, { onTalkEvent });
-    await expect(transport.start()).resolves.toBe("ready");
-    const peer = requirePeer();
 
     expect(() => transport.stop()).toThrow("consumer failed");
 
@@ -340,20 +305,17 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
 
   it("clears the WebRTC offer timeout after setup succeeds", async () => {
     vi.useFakeTimers();
-    const fetchMock = stubAnswerSdpFetch();
-    const transport = await createOpenAiTransport();
-
-    await transport.start();
+    const { transport } = await startWebRtcTransport({}, {}, boundedOffer);
     await vi.runAllTimersAsync();
 
-    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    expect(vi.mocked(fetch).mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
     transport.stop();
   });
 
   it.each(["error", "conversation.item.input_audio_transcription.failed"])(
     "surfaces %s without closing the OpenAI data channel",
     async (type) => {
-      const { transport, peer, onStatus, onTranscript, dispatch } = await startTransport();
+      const { transport, peer, onStatus, onTranscript, dispatch } = await startWebRtcTransport();
       const itemId = type === "error" ? undefined : "failed-input";
       dispatch({
         type,
@@ -376,7 +338,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   );
 
   it("surfaces speech and response lifecycle status from the OpenAI data channel", async () => {
-    const { transport, onStatus, dispatch } = await startTransport();
+    const { transport, onStatus, dispatch } = await startWebRtcTransport();
     for (const event of [
       { type: "input_audio_buffer.speech_started" },
       { type: "input_audio_buffer.speech_stopped" },
@@ -396,7 +358,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   it.each(["cancelled", "failed", "incomplete"] as const)(
     "keeps browser Talk reusable after a %s response",
     async (status) => {
-      const { transport, onStatus, dispatch } = await startTransport();
+      const { transport, onStatus, dispatch } = await startWebRtcTransport();
       onStatus.mockClear();
       const response = {
         id: "response-1",
@@ -428,7 +390,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   );
 
   it("publishes finalized transcripts from the OpenAI data channel", async () => {
-    const { transport, peer, onTranscript, dispatch } = await startTransport();
+    const { transport, peer, onTranscript, dispatch } = await startWebRtcTransport();
     dispatchTranscription(peer, "hello");
     dispatch({
       type: "response.audio_transcript.done",
@@ -444,19 +406,16 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
   });
 
   it("stops processing the current provider event when a transcript callback closes it", async () => {
-    const onTalkEvent = vi.fn();
-    const onTranscript = vi.fn(() => transport.stop());
-    const transport = await createOpenAiTransport({}, { onTranscript, onTalkEvent });
-
-    await transport.start();
-    dispatchTranscription(FakePeerConnection.instances[0], "overflow");
+    const { transport, peer, onTranscript, onTalkEvent } = await startWebRtcTransport();
+    onTranscript.mockImplementation(() => transport.stop());
+    dispatchTranscription(peer, "overflow");
 
     expect(onTranscript).toHaveBeenCalledOnce();
     expect(onTalkEvent.mock.calls.map(([event]) => event.type)).toEqual(["session.closed"]);
   });
 
   it("maps frameless Codex transcript events by role and finality", async () => {
-    const { transport, dispatch, onTranscript } = await startTransport();
+    const { transport, dispatch, onTranscript } = await startWebRtcTransport();
     for (const event of [
       { type: "input_transcript.added", item: { id: "user-live", text: "hel" } },
       { type: "output_transcript.added", item: { id: "assistant-live", text: "hi" } },
@@ -485,7 +444,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     ["response.output_audio_transcript", "transcript"],
     ["response.output_text", "text"],
   ])("emits assistant transcripts from %s events", async (prefix, finalField) => {
-    const { transport, onTranscript, dispatch } = await startTransport();
+    const { transport, onTranscript, dispatch } = await startWebRtcTransport();
     dispatch({ type: `${prefix}.delta`, item_id: "response-1", delta: "hi" });
     dispatch({ type: `${prefix}.done`, item_id: "response-1", [finalField]: "hi there" });
 
@@ -498,22 +457,14 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
 
   it("detaches an in-flight OpenAI tool consult when the transport stops", async () => {
     const listeners = new Set<(event: { event: string; payload?: unknown }) => void>();
-    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
-      expect(method).toBe("talk.client.toolCall");
-      expect(params.callId).toBe("call-1");
-      expect(params.name).toBe(REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME);
-      return consultRun;
-    });
-    const transport = await createOpenAiTransport({
-      addEventListener: vi.fn((listener: (event: { event: string; payload?: unknown }) => void) => {
+    const request = createControlRequest();
+    const { transport, peer } = await startWebRtcTransport({
+      addEventListener(listener: (event: { event: string; payload?: unknown }) => void) {
         listeners.add(listener);
         return () => listeners.delete(listener);
-      }),
+      },
       request,
     });
-
-    await transport.start();
-    const peer = FakePeerConnection.instances[0];
     dispatchConsultToolCall(peer);
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(1));
     expect(request).toHaveBeenCalledWith("talk.client.toolCall", {
@@ -548,7 +499,6 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
         expect(sent("response.create")).toHaveLength(1);
       } else {
         expect(sent()).toContainEqual({ type: "response.create" });
-        // ASR failure cannot settle a response still awaiting response.created.
         dispatch({
           type: "conversation.item.input_audio_transcription.failed",
           item_id: "failed-input",

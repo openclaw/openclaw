@@ -224,7 +224,6 @@ it("reuses its child after a well-formed staging refusal", async () => {
   const observed = first.catch((error: unknown) => error);
   const firstId = requestId(child);
   reply(child, { ok: false, message: "fixture staging refused" });
-  // An incorrect retirement must fail here, without waiting forever for a mock child close.
   await nextTurn();
   expect(child.kill).not.toHaveBeenCalled();
   expect(await observed).toMatchObject({
@@ -289,7 +288,6 @@ it("refuses a run after close without budgeting or sending another request", asy
   const late = session.run("/fixture/late.sqlite", { mode: "staging-create" });
   void late.catch(() => undefined);
   await nextTurn();
-  // Check delivery before awaiting rejection so the original missing guard fails promptly.
   expect(child.send).toHaveBeenCalledTimes(sends);
   expect([readBudget.mock.calls, requestArgs.mock.calls]).toEqual([[], []]);
   await expect(late).rejects.toThrow("worker is closed");
@@ -519,7 +517,6 @@ it.each([
           ([file]) => typeof file === "string" && file.endsWith("/oom_score_adj"),
         ),
       ).toEqual(adjusted ? [["/proc/4242/oom_score_adj", "1000"]] : []);
-      // Readers spawn on request paths, so the score write stays off the event loop.
       expect(syncWrite).not.toHaveBeenCalled();
     } finally {
       write.mockRestore();

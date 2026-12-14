@@ -1,9 +1,13 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { Duplex } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import * as timers from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -18,6 +22,10 @@ import {
 import { withinTest } from "../../test/helpers/promise.js";
 import { prepareArtifactDelta } from "../gateway/worker-environments/artifact-transfer-delta.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
+import { readLines } from "../process/supervisor/service-child-group-anchor.preparation.test-support.js";
+import type { ServiceChildStart } from "../process/supervisor/service-child-protocol.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   extractWorkerBundleArchive,
@@ -31,6 +39,8 @@ import {
   type BundleFixture,
   type BundleFixtureOptions,
 } from "./node-worker-bundle-installer.test-support.js";
+import { snapshotNodeWorkerEnv } from "./node-worker-environment.js";
+import { requireNodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
 import { listen } from "./node-worker-transfer-client.test-support.js";
 
 const bundleWarnings = vi.hoisted(() => vi.fn());
@@ -96,7 +106,6 @@ describe("node worker bundle installer", () => {
     if (options) {
       return await buildBundleFixture(root, options);
     }
-    // Integrity cases deliberately corrupt their inputs; share preparation, not mutable data.
     return {
       archive: Buffer.from(defaultFixture.archive),
       input: structuredClone(defaultFixture.input),
@@ -879,7 +888,7 @@ describe("node worker bundle installer", () => {
     ).resolves.toContain(fixture.input.build.bundleHash);
   });
 
-  it("reuses the prewarmed bundle when the host requests a relative compile cache", async () => {
+  it("reuses a relative compile cache and prewarms the complete host anchor graph", async () => {
     await using cache = await fs.mkdtempDisposable(path.join(process.cwd(), ".worker-cache-"));
     const fixture = await bundleFixture({ bundlePrewarm: 1 });
     const served = await serve(fixture);
@@ -889,6 +898,74 @@ describe("node worker bundle installer", () => {
     await ensure();
     await ensure();
     expect(served.requests).toHaveBeenCalledOnce();
+    if (process.platform === "win32" || process.versions.bun) {
+      return;
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      ...snapshotNodeWorkerEnv({ NODE_COMPILE_CACHE: cache.path }),
+      NODE_DEBUG_NATIVE: "COMPILE_CACHE",
+    };
+    const argv = resolveRuntimeWorkerArgv(
+      resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"),
+    );
+    const child = spawn(process.execPath, argv, {
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe", "pipe", "pipe", "ipc"],
+    });
+    const closed = once(child, "close");
+    const control = child.stdio[3];
+    const lineage = child.stdio[4];
+    assert(control instanceof Duplex && lineage instanceof Duplex);
+    let stderr = "";
+    child.stdout!.resume();
+    child.stderr!.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    lineage.resume();
+    const databasePath = path.join(root, "must-not-exist.sqlite");
+    const start: ServiceChildStart = {
+      type: "prepare",
+      generation: "prewarm-regression",
+      command: process.execPath,
+      args: ["-e", "throw new Error('prewarm must not launch the worker')"],
+      stdinMode: "pipe-closed",
+      controlFd: 3,
+      lineageFd: 4,
+      acknowledgeClosing: true,
+      ownedWorker: true,
+      cleanupBinding: {
+        databasePath,
+        externallySupervised: false,
+        launchId: "prewarm-regression",
+        planHash: "a".repeat(64),
+        supervisor: requireNodeWorkerProcessIdentity(process.pid),
+      },
+      ...(process.platform === "linux" ? { treeOwnership: "linux-subreaper" } : {}),
+    };
+    let prepared = false;
+    readLines(control, (line) => {
+      const message = JSON.parse(line);
+      if (message.type === "prepared" || message.type === "startup-error") {
+        prepared = message.type === "prepared";
+        process.kill(-child.pid!, "SIGKILL");
+      }
+    });
+    try {
+      child.send(start);
+      await closed;
+      expect(prepared, stderr).toBe(true);
+      expect(stderr).toContain("[compile cache] reading cache");
+      expect(stderr).not.toContain("no such file or directory");
+      expect(stderr).not.toContain("cache was rejected");
+      await expect(fs.access(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        process.kill(-child.pid!, "SIGKILL");
+      }
+      await closed;
+    }
   });
 
   it("prewarms a downloaded worker with the standalone executable's generic runtime", async () => {
@@ -940,7 +1017,6 @@ fs.writeFileSync(${JSON.stringify(marker)}, process.execPath);
     expect(scans).toBe(1);
     await expect(retain()).resolves.toMatchObject({ generation: 12 });
 
-    // A later request must hash the files again, including same-length edits.
     await fs.writeFile(path.join(bundleDir, "worker.mjs"), "export {};!");
     await ensure();
     expect(served.requests).toHaveBeenCalledTimes(2);
@@ -1112,15 +1188,10 @@ fs.writeFileSync(${JSON.stringify(marker)}, process.execPath);
       if (slowPid) {
         try {
           process.kill(slowPid, "SIGKILL");
-        } catch {
-          // The cancellation path already reaped the process.
-        }
+        } catch {}
       }
       await Promise.allSettled(installs);
     };
-    // Startup time is not the cancellation contract: hold the real child until
-    // abort, and retain its PID so cleanup can terminate it after assertion failure.
-    // The PID record precedes the receipt; child exit can overtake socket delivery.
     const requireStarted = (error: unknown = new Error("prewarm finished before cancellation")) => {
       if (!existsSync(slowMarker)) {
         throw error;
@@ -1137,7 +1208,6 @@ fs.writeFileSync(${JSON.stringify(marker)}, process.execPath);
 
     controller.abort(new Error("launch fenced"));
 
-    // Bound handoff from cancellation; acquisition precedes cold extraction and prewarm.
     await Promise.all([
       vi.waitFor(() => expect(fastRequested.promise).resolves.toBeUndefined(), { timeout: 750 }),
       expect(first).rejects.toThrow("launch fenced"),

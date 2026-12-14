@@ -73,7 +73,6 @@ it.each([
     const harness = createStartedThreadHarness(
       async (method, arg) => {
         if (method === "config/read") {
-          // A host-local cwd would identify a different project on this native app-server.
           return {
             config: {
               model_provider: "local",
@@ -102,7 +101,6 @@ it.each([
           };
         }
         if (method === "account/read") {
-          // Codex reports the daemon default's account even after a prepared API-key login.
           return forwarded
             ? { account: { type: "chatgpt", planType: "plus" }, requiresOpenaiAuth: true }
             : { account: null, requiresOpenaiAuth: false };

@@ -1,4 +1,3 @@
-// Fresh node owner for prepared-repository-startup's snapshot measurement.
 import { NodeWorkerWorkspaceRuntime } from "../../src/node-host/node-worker-workspace.js";
 import { getProcessSupervisor } from "../../src/process/supervisor/index.js";
 import { closeOpenClawStateDatabaseAsync } from "../../src/state/openclaw-state-db.js";
@@ -28,7 +27,6 @@ process.on("message", (message: { id: number; method: string; args: unknown[] })
         await run.wait();
         await run.waitForExtinction?.();
       } else if (message.method === "inspect") {
-        // Exercise the Linux node's bootstrap/idle service reads on either host OS.
         const platform = process.platform;
         Object.defineProperty(process, "platform", { value: "linux" });
         try {

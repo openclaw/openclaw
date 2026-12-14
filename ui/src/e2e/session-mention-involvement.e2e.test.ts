@@ -102,8 +102,6 @@ suite.define(() => {
         await chooseFilter("involving-me");
         await expectBrowser(target).toHaveCount(0);
 
-        // The Gateway owner test proves mention commit -> involvement. Here the real
-        // client receives that owner's event while its filtered list is already open.
         const involvingMeQuery = { involvingMe: true };
         const beforeMention = (await gateway.getRequests("sessions.list", involvingMeQuery)).length;
         await gateway.setMethodResponse("sessions.list", list([home, mentioned]));
@@ -157,7 +155,6 @@ suite.define(() => {
               return;
             }
           } else {
-            // All owners never loses the row when a personal choice changes.
             await expectBrowser(target).toBeVisible();
           }
           await gateway.setSessionsListResponse(list([home, hidden ? hiddenMentioned : mentioned]));

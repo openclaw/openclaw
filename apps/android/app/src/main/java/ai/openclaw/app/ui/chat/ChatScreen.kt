@@ -390,6 +390,12 @@ internal fun ChatScreen(
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
+  val errorOffersRefresh by viewModel.chatErrorOffersRefresh.collectAsState()
+  val modelDiscoveryRetrying by viewModel.chatModelDiscoveryRetrying.collectAsState()
+  val refreshChat: () -> Unit = {
+    viewModel.refreshChat()
+    viewModel.refreshChatSessions(limit = 100)
+  }
   val talkStatusText by viewModel.talkModeStatusText.collectAsState()
   val talkMicrophoneMuted by viewModel.talkMicrophoneMuted.collectAsState()
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
@@ -926,10 +932,8 @@ internal fun ChatScreen(
         dismissDetails()
         startNewChat(true)
       },
-      onRefresh = {
-        viewModel.refreshChat()
-        viewModel.refreshChatSessions(limit = 100)
-      },
+      modelDiscoveryRetrying = modelDiscoveryRetrying,
+      onRefresh = refreshChat,
       onOpenDashboard = {
         dismissDetails()
         onOpenDashboard(sessionKey)
@@ -966,7 +970,19 @@ internal fun ChatScreen(
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
-        body = userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        trailingContent =
+          if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
+            {
+              ClawSecondaryButton(
+                text = if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh"),
+                onClick = refreshChat,
+                enabled = !modelDiscoveryRetrying,
+              )
+            }
+          } else {
+            null
+          },
       )
     }
     if (talkActive) {
@@ -1122,7 +1138,7 @@ internal fun ChatScreen(
       healthOk = healthOk,
       gatewayOffline = gatewayOffline,
       offlineStatus = offlineStatus,
-      pendingRunCount = pendingRunCount,
+      activeRunCount = selectedActiveRun.count,
       shareStaging = shareStaging,
       sendInFlight = sendInFlight,
       shareImportNotice = shareImportNotice,
@@ -1543,6 +1559,7 @@ private fun ChatHeader(
   branches: List<SessionBranch>,
   branchSwitchEnabled: Boolean,
   onNewChatInWorktree: () -> Unit,
+  modelDiscoveryRetrying: Boolean,
   onRefresh: () -> Unit,
   onOpenDashboard: () -> Unit,
   onOpenBrowser: (() -> Unit)?,
@@ -1676,7 +1693,15 @@ private fun ChatHeader(
           onDismissRequest = { actionsMenuExpanded = false },
           items =
             buildList {
-              add(FoldAwareMenuItem("refresh", nativeString("Refresh chat"), onRefresh, Icons.Default.Refresh))
+              add(
+                FoldAwareMenuItem(
+                  "refresh",
+                  if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
+                  onRefresh,
+                  Icons.Default.Refresh,
+                  enabled = !modelDiscoveryRetrying,
+                ),
+              )
               add(
                 FoldAwareMenuItem(
                   "context",
@@ -3311,7 +3336,7 @@ private fun ChatComposer(
   healthOk: Boolean,
   gatewayOffline: Boolean,
   offlineStatus: String,
-  pendingRunCount: Int,
+  activeRunCount: Int,
   shareStaging: Boolean,
   sendInFlight: Boolean,
   shareImportNotice: NativeText?,
@@ -3405,7 +3430,7 @@ private fun ChatComposer(
       )
     }
     progressCard?.let { card ->
-      ProgressCardPill(card, pendingRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
+      ProgressCardPill(card, activeRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
   }
 
@@ -3523,7 +3548,7 @@ private fun ChatComposer(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
           val toolbarInset = if (maxWidth >= 360.dp) 4.dp else 0.dp
           val showEffort = thinkingSupported || fastModeEnabled || fastMode
-          val primaryAction = resolveChatComposerPrimaryAction(talkActive, pendingRunCount > 0, hasContent)
+          val primaryAction = resolveChatComposerPrimaryAction(talkActive, activeRunCount > 0, hasContent)
           Row(Modifier.fillMaxWidth().padding(horizontal = toolbarInset), verticalAlignment = Alignment.CenterVertically) {
             if (onOpenDetails != null) {
               IconButton(onClick = onOpenDetails, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {

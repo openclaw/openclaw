@@ -2,7 +2,6 @@ import path from "node:path";
 import { vi } from "vitest";
 import * as treeWatch from "./session-catalog-tree-watch.js";
 
-/** Controls cache invalidation; the tree-watch suite covers actual filesystem observation. */
 export function createClaudeCatalogWatchDriver(home: string) {
   const watchers = new Map<string, { armed: boolean; dirty: "all" | Set<string> }>();
   vi.spyOn(treeWatch, "createDirtyDirectoryWatch").mockImplementation((directory) => {

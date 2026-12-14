@@ -29,7 +29,6 @@ export type ConfigSourceObservation = {
   snapshot?: Promise<ConfigFileSnapshot>;
 };
 
-/** Source admission is separate from application: reload mode can retain an older runtime. */
 export function createConfigSource(opts: {
   path: string;
   includedPaths?: readonly string[];
@@ -60,7 +59,6 @@ export function createConfigSource(opts: {
     if (notify) {
       opts.onObserved(observation);
     }
-    // A notification cannot consume an external edit still awaiting source admission.
     if (reconcileFile) {
       observe();
     }
@@ -89,9 +87,8 @@ export function createConfigSource(opts: {
         acceptedRevision = revision;
       }
     },
-    readSnapshot(current = observation): Promise<ConfigFileSnapshot> {
-      // All consumers of an observation share its resolved bytes and include provenance.
-      return (current.snapshot ??= opts.readSnapshot());
+    readSnapshot(current = observation, read = opts.readSnapshot): Promise<ConfigFileSnapshot> {
+      return (current.snapshot ??= read());
     },
     observePaths: files.observePaths,
     acceptPaths: files.acceptPaths,

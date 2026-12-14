@@ -66,6 +66,21 @@ describe("automation invocation tools", () => {
       const tool = invocation?.tool ?? createTestCronTool({ runId, selfRemoveOnlyJobId: jobId });
       expect(tool.description.includes("scratch_get")).toBe(state !== "inactive");
       expect(tool.description.includes("record_result")).toBe(state !== "inactive");
+      expect(
+        tool.description.includes(
+          "Reserve blocked and needs_attention for problems the Gateway operator must act on",
+        ),
+      ).toBe(state !== "inactive");
+      expect(
+        tool.description.includes(
+          "stay flagged in Automations across quiet no_change checks until a later run records progress or done",
+        ),
+      ).toBe(state !== "inactive");
+      expect(
+        tool.description.includes(
+          "a delivered report or alert that only asks recipients to act records done or progress",
+        ),
+      ).toBe(state !== "inactive");
       expect(tool.description.includes("next_check")).toBe(state === "paced");
       const conversation = { agentSessionKey: "agent:main:main" };
       const user = createTestCronTool(conversation);
@@ -272,7 +287,6 @@ describe("automation invocation tools", () => {
     const whole = await read({});
     expect(whole.nextRead).toBeUndefined();
     expect(whole.scratch.content).toBe(content);
-    // If only the length field overflows, prefer a verifiable page to an unmarked full reply.
     maxBytes = Buffer.byteLength(JSON.stringify(snapshot));
     expect(await read({})).toMatchObject({
       totalChars: content.length,
@@ -357,7 +371,6 @@ describe("automation invocation tools", () => {
       "dispatch",
     );
     const call = await dispatch.execute("dispatched", { id: tool.name, args: first });
-    // A quote-heavy snapshot that fits a direct call is not paged again for dispatch.
     expect(call.content).toEqual(direct.content);
   });
 

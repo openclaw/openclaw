@@ -1,12 +1,17 @@
-import { expect, it, type Mock } from "vitest";
+import { expect, it, vi, type Mock } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { deliverOutboundPayloads } from "../../infra/outbound/deliver.js";
 import type {
   ensureOutboundSessionEntry,
   resolveOutboundSessionRoute,
 } from "../../infra/outbound/outbound-session.js";
-import { firstRespondCall } from "./send.test-helpers.js";
-import type { MessageMethodDriver, MessageMethodPlugins } from "./send.test-support.js";
+import { agentRuntimeClientForTests, firstRespondCall } from "./send.test-helpers.js";
+import {
+  makeContext,
+  type MessageMethodDriver,
+  type MessageMethodPlugins,
+} from "./send.test-support.js";
 
 type SessionRoutingTestHarness = Pick<MessageMethodDriver, "runSend"> &
   Pick<MessageMethodPlugins, "registerMessageThreadAddressingPlugin"> & {
@@ -41,6 +46,44 @@ export function registerSendSessionRoutingTests({
   }
   const main = "agent:main:main",
     slack = "agent:main:slack:channel:c1";
+
+  it("does not send after caller authority closes during session preparation", async () => {
+    const preparation = createDeferred<null>();
+    const secondLookup = vi.fn();
+    mocks.resolveOutboundSessionRoute.mockImplementationOnce(
+      async ({ assertDirectAdapterHandoff }: { assertDirectAdapterHandoff?: () => void }) => {
+        await preparation.promise;
+        assertDirectAdapterHandoff?.();
+        secondLookup();
+        return null;
+      },
+    );
+    let authorityActive = true;
+    const context = makeContext();
+    const request = runSend(
+      {
+        message: "must not escape",
+        sessionKey: "agent:main:slack:channel:C1",
+      },
+      agentRuntimeClientForTests("agent:main:slack:channel:C1"),
+      context,
+      () => {
+        if (!authorityActive) {
+          throw new Error("in-process caller closed");
+        }
+      },
+    );
+    await vi.waitFor(() => expect(mocks.resolveOutboundSessionRoute).toHaveBeenCalledTimes(1));
+    authorityActive = false;
+    preparation.resolve(null);
+
+    const { respond } = await request;
+    expect(secondLookup).not.toHaveBeenCalled();
+    expect(firstRespondCall(respond)[0]).toBe(false);
+    expect(firstRespondCall(respond)[2]?.message).toContain("Start a new turn to retry.");
+    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+    expect(mocks.ensureOutboundSessionEntry).not.toHaveBeenCalled();
+  });
 
   it.each([
     { name: "WebChat", policy: "agent:main:dashboard:send-mirror", destination: slack },

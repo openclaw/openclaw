@@ -218,8 +218,8 @@ final class AdaptiveLayoutUITests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         let transcript = app.descendants(matching: .any)["chat-transcript"].firstMatch
         XCTAssertTrue(transcript.waitForExistence(timeout: 10))
-        // The composer surface is the reading column of whatever width the chat pane gets.
-        XCTAssertEqual(composer.frame.width, Self.expectedColumn(paneWidth: transcript.frame.width), accuracy: 1)
+        XCTAssertEqual(composer.frame.minX, transcript.frame.minX + 8, accuracy: 1)
+        XCTAssertEqual(composer.frame.maxX, transcript.frame.maxX - 8, accuracy: 1)
         self.capture("iphone-portrait-compact-chat", in: app)
         self.rotateWindow(in: app, portrait: false, minimumWidth: 0)
         XCTAssertTrue(show.exists)
@@ -361,6 +361,29 @@ final class AdaptiveLayoutUITests: XCTestCase {
         self.assertReply(streaming, in: app)
     }
 
+    func testTranscriptDragDismissesKeyboardAtComposerTop() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone composer")
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = self.launchColumnFixture()
+        defer { app.terminate() }
+        let input = app.textViews["chat-message-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 30))
+        input.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.keys.firstMatch.waitForExistence(timeout: 5))
+        let composer = app.otherElements["chat-composer-surface"].firstMatch.frame
+        let top = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: composer.midX, dy: composer.minY))
+        let start = top.withOffset(CGVector(dx: 0, dy: -120))
+        start.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: -16)))
+        XCTAssertTrue(keyboard.exists)
+        let inside = top.withOffset(CGVector(dx: 0, dy: 36))
+        XCTAssertLessThan(inside.screenPoint.y, keyboard.frame.minY)
+        start.press(forDuration: 0.05, thenDragTo: inside)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
+    }
+
     /// Spec §2: one width rule from the measured pane, on iPhone and on iPad in both orientations.
     func testTranscriptColumnFollowsWidthRule() {
         continueAfterFailure = false
@@ -461,10 +484,11 @@ final class AdaptiveLayoutUITests: XCTestCase {
         let replyFrame = reply.frame
         print("Column \(context): pane=\(pane) column=\(column) composer=\(composer) reply=\(replyFrame)")
         XCTAssertGreaterThan(replyFrame.height, 0, context)
-        XCTAssertEqual(composer.width, column, accuracy: 1, "\(context): composer surface is not the column")
-        XCTAssertEqual(composer.midX, pane.midX, accuracy: 1, "\(context): column is not centred")
-        XCTAssertEqual(replyFrame.maxX, composer.maxX, accuracy: 1, "\(context): reply stops short of the column")
-        let gutter = replyFrame.minX - composer.minX
+        let compactPhone = UIDevice.current.userInterfaceIdiom == .phone && pane.width < 700
+        XCTAssertEqual(composer.width, compactPhone ? pane.width - 16 : column, accuracy: 1, context)
+        XCTAssertEqual(composer.midX, pane.midX, accuracy: 1, "\(context): composer is not centred")
+        XCTAssertEqual(replyFrame.maxX, pane.midX + column / 2, accuracy: 1, context)
+        let gutter = replyFrame.minX - (pane.midX - column / 2)
         XCTAssertTrue(
             abs(gutter) <= 1 || (UIDevice.current.userInterfaceIdiom == .pad && abs(gutter - 38) <= 1),
             "\(context): reply is inset by \(gutter)pt instead of spanning the column")
@@ -477,7 +501,6 @@ final class AdaptiveLayoutUITests: XCTestCase {
         XCTAssertTrue(reply.waitForExistence(timeout: 10), context)
         self.assertReply(reply, in: app, context: context)
         let column = Self.expectedColumn(paneWidth: pane.frame.width)
-        let composer = app.otherElements["chat-composer-surface"].firstMatch.frame
         let users = app.descendants(matching: .any).matching(identifier: "chat-user-message-body")
             .allElementsBoundByIndex.filter { $0.exists && $0.frame.intersects(pane.frame) }
         XCTAssertFalse(users.isEmpty, "\(context): no user bubble on screen")
@@ -486,7 +509,11 @@ final class AdaptiveLayoutUITests: XCTestCase {
                 user.frame.width,
                 Self.expectedUserBubbleMax(column: column) + 1,
                 "\(context): user bubble exceeds the rule's cap")
-            XCTAssertEqual(user.frame.maxX, composer.maxX, accuracy: 1, "\(context): user bubble leaves the column")
+            if user.label == "You" {
+                XCTAssertEqual(user.frame.maxX, pane.frame.midX + column / 2, accuracy: 1, context)
+            } else {
+                XCTAssertEqual(user.frame.minX, pane.frame.midX - column / 2, accuracy: 1, context)
+            }
         }
         self.capture("column-\(context)", in: app)
     }

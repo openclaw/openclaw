@@ -244,7 +244,6 @@ describe("prepared model catalog view", () => {
       });
       const canonical = [row("custom", "discovered"), row("other", "hidden")];
       expect(view.providerInventory(cfg, canonical)).toEqual([]);
-      // Authored provider declarations can omit inventory before config normalization.
       Reflect.deleteProperty(provider, "models");
       expect(view.providerInventory(cfg, canonical)).toEqual(
         discovery === "static" ? [] : [row("custom", "discovered")],

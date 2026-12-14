@@ -113,6 +113,37 @@ it("shows a held settings read, reports its failure, and retries the current app
   expect(view.alert()).toBeNull();
 });
 
+it("reports an unconfirmed settings save and rereads without submitting it again", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(settings("Library"))
+    .mockResolvedValueOnce({ toolResult: { isError: true } })
+    .mockResolvedValueOnce(settings("Shelves"));
+  const view = panel(request, () => {});
+  await view.expectValue("Library");
+  view.edit("Shelves");
+  view.save();
+
+  await waitForSolid(() =>
+    expect(view.alert()?.textContent?.trim()).toBe(
+      "OpenClaw couldn’t confirm that this app request succeeded.",
+    ),
+  );
+  expect(request).toHaveBeenCalledTimes(2);
+  [...view.container.querySelectorAll("button")]
+    .find((button) => button.textContent?.trim() === "Try again")!
+    .click();
+
+  await waitForSolid(() => expect(view.submit().disabled).toBe(true));
+  expect(view.alert()).toBeNull();
+  expect(view.input().value).toBe("Shelves");
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenLastCalledWith(
+    "mcp.app.settings",
+    expect.objectContaining({ action: "read" }),
+  );
+});
+
 it("retains the edited form while saving, reconciles accepted values, and keeps rejected edits retryable", async () => {
   const retry = createDeferred<{ toolResult?: { isError?: boolean } }>();
   const request = vi
