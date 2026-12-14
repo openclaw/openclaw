@@ -6,7 +6,11 @@ import {
 } from "../../../src/infra/update-run-record.js";
 import { classifyUpdateOutcome } from "../../../src/shared/update-outcome-classification.js";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../api/gateway.ts";
-import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
+import type {
+  ExternalSupervisorGuidance,
+  UpdateAvailable,
+  UpdateScheduleState,
+} from "../api/types.ts";
 import type { CustodianTurnAdmission } from "../components/custodian-alert-contract.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
@@ -14,6 +18,7 @@ import { resolveHeldUpdateCampaignId } from "./update-schedule-projection.ts";
 
 export type ApplicationStatusBanner = {
   source?: "read";
+  reason?: "external-supervisor-update-required";
   tone: "danger" | "warn" | "info";
   text: string;
 };
@@ -81,6 +86,7 @@ type UpdateSentinelStep = {
 };
 
 export type UpdateRestartStatusResponse = {
+  externalSupervisorGuidance?: ExternalSupervisorGuidance;
   activeRun?: UpdateRunRecord;
   lastRun?: UpdateRunRecord;
   sentinel?: {
@@ -175,6 +181,7 @@ function lastLogLine(tail: string | null | undefined): string | null {
 }
 
 export type UpdateRunResponse = {
+  externalSupervisorGuidance?: ExternalSupervisorGuidance;
   runId?: string | null;
   ok?: boolean;
   result?: {
@@ -231,7 +238,10 @@ export function createUpdateStatusRefresher(params: {
       try {
         const pending = client.request<UpdateRestartStatusResponse>(
           "update.status",
-          refreshCheckout ? { refreshCheckout: true } : {},
+          {
+            includeSupervisorGuidance: true,
+            ...(refreshCheckout ? { refreshCheckout: true } : {}),
+          },
           { timeoutMs: refreshCheckout ? null : 5_000 },
         );
         const progress = refreshCheckout ? refresh("background") : null;
@@ -297,6 +307,7 @@ export function projectUpdateStatusResponse(
     : undefined;
   return {
     failure,
+    externalSupervisorGuidance: response.externalSupervisorGuidance ?? null,
     updateStatusBanner,
     recordedUpdateAttempt,
     ...(Object.hasOwn(response, "updateAvailable")
@@ -371,6 +382,7 @@ export function resolveUpdateStatusBanner(params: {
   const cause = params.cause;
   return {
     tone: status === "skipped" ? "warn" : "danger",
+    ...(reason === "external-supervisor-update-required" ? { reason } : {}),
     text: cause
       ? `${t("updates.failedAtStep", { step: cause.step, cause: cause.detail })} ${guidance}`
       : status === "error"

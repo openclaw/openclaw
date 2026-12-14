@@ -304,6 +304,14 @@ export const UpdateRunChangedEventSchema = closedObject({
   updatedAtMs: timestamp,
 });
 
+export const ExternalSupervisorGuidanceSchema = closedObject({
+  version: Type.Literal(1),
+  action: Type.Literal("update"),
+  name: Type.String({ minLength: 1, maxLength: 128 }),
+  runFrom: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  command: Type.String({ minLength: 1, maxLength: 1024 }),
+});
+
 export const UpdateRunResultSchema = closedObject({
   // Refusals before run creation have no ID; ledger and event IDs remain required.
   runId: Type.Union([runId, Type.Null()]),
@@ -312,6 +320,7 @@ export const UpdateRunResultSchema = closedObject({
   ackDelivered: Type.Optional(Type.Boolean()),
   ackQueued: Type.Optional(Type.Boolean()),
   acknowledgement: Type.Optional(Type.String()),
+  externalSupervisorGuidance: Type.Optional(ExternalSupervisorGuidanceSchema),
   noticeInApp: Type.Optional(Type.Boolean()),
   code: Type.Optional(Type.String()),
   message: Type.Optional(Type.String()),

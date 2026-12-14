@@ -742,6 +742,6 @@ describe("application update overlays", () => {
     expect(updateRunningWhenDrained).toBe(true);
     expect(
       request.mock.calls.filter(([method]) => method === "update.run").map(([, params]) => params),
-    ).toEqual([{}]);
+    ).toEqual([{ includeSupervisorGuidance: true }]);
   });
 });
