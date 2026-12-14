@@ -37,7 +37,7 @@ import {
   type RuntimeLlmAuthority,
 } from "./runtime-model-policy.js";
 import { finalizePluginModelUsage } from "./runtime-model-usage.js";
-import type { PluginRuntimeCore, RuntimeLogger } from "./types-core.js";
+import type { RuntimeLogger } from "./types-core.js";
 
 export type { RuntimeLlmAuthority } from "./runtime-model-policy.js";
 
@@ -158,8 +158,8 @@ export async function finalizePluginLlmCompletion(params: {
 
 export function createRuntimeLlm(
   options: CreateRuntimeLlmOptions = {},
-): Pick<PluginRuntimeCore["llm"], "complete"> {
-  const llm: Pick<PluginRuntimeCore["llm"], "complete"> = {
+): { complete: ReturnType<typeof bindLlmOperatorAuthority> } {
+  const llm = {
     complete: bindLlmOperatorAuthority(options.authority?.caller, async (params, source) => {
       const authority = resolveInvocationAuthority(options.authority, source.agentBinding);
       const caller = resolveTrustedCaller(authority);

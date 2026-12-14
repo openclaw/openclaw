@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../../config/config.js";
 import { createLazyRuntimeMethod, createLazyRuntimeSurface } from "../../shared/lazy-runtime.js";
+import { captureSessionActionModelTarget } from "./gateway-request-scope.js";
 import type { PluginRuntime } from "./types.js";
 
 export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginRuntime["llm"] {
@@ -19,6 +20,10 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
   );
   return {
     acquireLocalService: loadAcquireLocalService,
-    complete: createLazyRuntimeMethod(loadLlm, (llm) => llm.complete),
+    complete: (input) => {
+      const params = { ...input };
+      const target = captureSessionActionModelTarget(params.agentId);
+      return loadLlm().then((llm) => llm.complete(params, target));
+    },
   };
 }

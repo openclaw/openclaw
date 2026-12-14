@@ -9,7 +9,8 @@ import { admitOperatorAgent } from "../../gateway/operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { readPluginSessionWorkAuthority } from "../../gateway/plugin-session-work-authority.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
-import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
+import { captureSessionActionModelTarget } from "./gateway-request-scope.js";
+import type { SessionActionModelTarget } from "./gateway-request-scope.types.js";
 import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
 import type {
   LlmCompleteCaller,
@@ -42,8 +43,11 @@ export function bindLlmOperatorAuthority(
     params: LlmCompleteParams,
     source: CompletionOperatorSource,
   ) => Promise<LlmCompleteResult>,
-): (params: LlmCompleteParams) => Promise<LlmCompleteResult> {
-  return (input) => {
+): (
+  params: LlmCompleteParams,
+  target?: SessionActionModelTarget,
+) => Promise<LlmCompleteResult> {
+  return (input, capturedTarget) => {
     const params = { ...input };
     return runWithAsyncWorkResources(async (onAcquired) => {
       if (hostCaller?.kind === "context-engine") {
@@ -56,15 +60,9 @@ export function bindLlmOperatorAuthority(
       }
       const borrowed = readPluginSessionWorkAuthority();
       const caller = getGatewayToolCallerIdentity();
-      const scope = getPluginRuntimeGatewayRequestScope();
-      const action = scope?.sessionActionModelTarget;
       const selected =
-        !borrowed &&
-        !caller &&
-        action?.active &&
-        action.agentId === params.agentId &&
-        action.pluginId === (hostCaller?.id ?? scope?.pluginId)
-          ? action
+        !borrowed && !caller
+          ? (capturedTarget ?? captureSessionActionModelTarget(params.agentId, hostCaller?.id))
           : undefined;
       const target = borrowed?.target ?? caller ?? selected;
       const agentBinding = target

@@ -31,6 +31,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
   withSessionActionModelTarget,
 } from "./gateway-request-scope.js";
+import { createRuntimeLlmFacade } from "./runtime-llm-facade.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 import type {
   LlmCompleteParams,
@@ -744,11 +745,8 @@ describe("operator model policy on plugin completions", () => {
   );
 });
 
-it("binds an authorized session action to its selected agent without enabling overrides", async () => {
-  const llm = createRuntimeLlm({
-    getConfig: () => cfg,
-    authority: { allowComplete: true, allowAgentIdOverride: false },
-  });
+it("binds an authorized session action through the lazy SDK without enabling overrides", async () => {
+  const llm = createRuntimeLlmFacade(() => cfg);
   const target = {
     pluginId: "knowledge",
     agentId: "work",

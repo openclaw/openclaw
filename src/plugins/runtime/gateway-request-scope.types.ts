@@ -18,14 +18,15 @@ export type GatewayRequestAuthorityV1 = Readonly<{
   revalidate(requiredGrantPluginId?: string): Promise<void>;
 }>;
 
+export type SessionActionModelTarget = Readonly<{
+  pluginId: string;
+  agentId: string;
+  sessionKey: string;
+  assertCurrent: () => void;
+}>;
+
 export type PluginRuntimeGatewayRequestScope = {
-  sessionActionModelTarget?: {
-    active: boolean;
-    pluginId: string;
-    agentId: string;
-    sessionKey: string;
-    assertCurrent: () => void;
-  };
+  sessionActionModelTarget?: SessionActionModelTarget & { active: boolean };
   sessionSendCompletionOwner?: {
     pluginId: string;
     requesterSessionKey: unknown;

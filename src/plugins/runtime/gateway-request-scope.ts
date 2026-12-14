@@ -15,7 +15,10 @@ import type { DeclaredProviderOwnerIndex } from "../provider-owner-index.js";
 import type { PluginRegistry } from "../registry-types.js";
 import { getPluginRegistryState } from "../runtime-state.js";
 import { getPluginRuntimeExecutionFrame, PluginRuntimeExecutionFrame } from "./execution-frame.js";
-import type { PluginRuntimeGatewayRequestScope } from "./gateway-request-scope.types.js";
+import type {
+  PluginRuntimeGatewayRequestScope,
+  SessionActionModelTarget,
+} from "./gateway-request-scope.types.js";
 import { getPluginRuntimeLoadContextState } from "./load-context-state.js";
 
 export {
@@ -278,9 +281,7 @@ export function runOutsidePluginRuntimeRegistryScope<T>(run: () => T): T {
 }
 
 export async function withSessionActionModelTarget<T>(
-  target:
-    | Omit<NonNullable<PluginRuntimeGatewayRequestScope["sessionActionModelTarget"]>, "active">
-    | undefined,
+  target: SessionActionModelTarget | undefined,
   run: () => T,
 ): Promise<T> {
   const current = getPluginRuntimeGatewayRequestScope();
@@ -298,6 +299,24 @@ export async function withSessionActionModelTarget<T>(
       selected.active = false;
     }
   }
+}
+
+export function captureSessionActionModelTarget(
+  agentId: string | undefined,
+  pluginId?: string,
+): SessionActionModelTarget | undefined {
+  const scope = getPluginRuntimeGatewayRequestScope();
+  const target = scope?.sessionActionModelTarget;
+  return target?.active &&
+    target.agentId === agentId &&
+    target.pluginId === (pluginId ?? scope?.pluginId)
+    ? {
+        pluginId: target.pluginId,
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        assertCurrent: target.assertCurrent,
+      }
+    : undefined;
 }
 
 export function getPluginRuntimeGatewayRequestScope():
