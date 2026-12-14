@@ -40,7 +40,6 @@ export function scheduleTranscriptsSidecar(params: {
     if (service) {
       withPluginRuntimeRegistryScope(params.getPluginRegistry(), () => service!.start(config));
     } else if (!sidecar && config.transcripts?.autoStart?.length) {
-      // Keep the reload handle from startup, but load capture runtime only on first use.
       sidecar = schedulePostReadySidecarTask({
         startupTrace: params.startupTrace,
         name: "sidecars.transcripts-auto-start",
@@ -70,7 +69,6 @@ export function scheduleTranscriptsSidecar(params: {
       stopped = true;
       if (!shutdownCapturePolicy) {
         shutdownCapturePolicy = prepareTranscriptCaptureDisable(stateDir);
-        // Keep admission fenced while metadata still owns the closing Gateway.
         if (params.lifetimeSignal.aborted) {
           shutdownCapturePolicy.resume();
         } else {
@@ -98,7 +96,6 @@ export function scheduleTranscriptsSidecar(params: {
           affected.add(providerId.trim().toLowerCase());
         }
       }
-      // Pause before draining: the lazy startup import may finish during replacement.
       paused = true;
       return {
         drain: () =>
@@ -113,9 +110,6 @@ export function scheduleTranscriptsSidecar(params: {
           capturePolicy?.resume();
           const registry = params.getPluginRegistry();
           const newlyAvailable = new Set<string>();
-          // Metadata preflight has no runtime provider aliases for newly enabled
-          // plugins. Retire their unavailable-provider retries once the real
-          // registration is published so capture resumes immediately.
           for (const { providerId } of resolveTranscriptsConfig(config.transcripts).autoStart) {
             const normalized = providerId.trim().toLowerCase();
             const provider = findCapabilityProviderEntry(

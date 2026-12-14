@@ -97,7 +97,6 @@ it.each(["owner", "tile"] as const)(
     expect(
       tiles[1]?.querySelector(".chat-attachment-loading")?.getAttribute("data-indeterminate"),
     ).toBe("true");
-    // Complete the later batch first. Its tile and payload must keep admission order.
     load(2, "c2Vjb25k");
     await waitForFast(() => expect(fileNames()).toEqual(["second.txt"]));
     expectStableTiles();

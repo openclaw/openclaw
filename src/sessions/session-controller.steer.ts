@@ -46,9 +46,7 @@ type SessionControllerSteerParams = {
 
 export type SessionControllerSteerResult =
   | { status: "accepted"; targetRunId?: string; result?: ReplyBackendQueueMessageResult }
-  /** Consumed without a confirmed commit; never replayable. */
   | { status: "indeterminate"; targetRunId?: string; errorMessage: string }
-  /** The input stays with the mailbox, or was retired by its own cancellation. */
   | {
       status: "rejected";
       reason:
@@ -61,7 +59,6 @@ export type SessionControllerSteerResult =
       errorMessage?: string;
     };
 
-/** Admits the input behind older reservations and injects it; custody settles on the native outcome. */
 export function beginSessionControllerSteer(
   params: SessionControllerSteerParams,
 ): Promise<ReplyMessageInjectionAttempt | undefined> {
@@ -153,7 +150,6 @@ async function beginSessionControllerInputSteer(
     attempt = await beginReplyMessageInjectionTarget(params.target, params.text, {
       ...params.options,
       queueIdentity,
-      // Deferred message preparation updates these facts on the caller's options.
       get toolAuthorityOverlay() {
         return params.options.toolAuthorityOverlay;
       },
@@ -174,7 +170,6 @@ async function beginSessionControllerInputSteer(
     injection.finish(false);
     throw error;
   }
-  // Failed acknowledgement does not settle accepted native work.
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
@@ -203,7 +198,6 @@ async function beginSessionControllerInputSteer(
       try {
         await acceptance;
       } catch (error) {
-        // The native outcome has now settled; an unknown ACK never permits replay.
         await finish(true);
         throw error;
       }
@@ -220,7 +214,6 @@ async function beginSessionControllerInputSteer(
       return nativeOutcome;
     },
     async (error: unknown) => {
-      // An exceptional result after handoff cannot prove that input was rejected.
       await finish(true);
       throw error;
     },
@@ -357,7 +350,6 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
     : undefined;
 }
 
-/** Projects the captured execution's capability; never substitutes the session's next run. */
 export function readSessionControllerSteerNow(
   input: SessionControllerInput,
 ): ReplySteerNowState | undefined {
@@ -371,7 +363,6 @@ export function readSessionControllerSteerNow(
     : undefined;
 }
 
-/** Re-admit a withdrawn input before interruption; every caller retains current write authority. */
 export async function sendSessionControllerSteerNow(
   input: SessionControllerInput,
   assertCurrent: () => void = () => {},
@@ -427,11 +418,9 @@ export async function sendSessionControllerSteerNow(
   return interrupt();
 }
 
-/** Steers once into the exact target (default: the input owner's current turn); authority failures throw. */
 export async function submitSessionControllerSteer(
   params: Omit<SessionControllerSteerParams, "target"> & {
     target?: ReplyMessageInjectionTarget;
-    /** Status-only and completion inputs cannot abort the target when its commit is unconfirmed. */
     abortOnUnconfirmedTranscript?: false;
   },
 ): Promise<SessionControllerSteerResult> {
@@ -463,12 +452,6 @@ export async function submitSessionControllerSteer(
   return { status: "accepted", targetRunId, result: undefined };
 }
 
-/**
- * Steers in-process input into one exact operation through a steer input reserved on
- * that operation's own mailbox. Target capture and reservation happen synchronously,
- * before the first await. The reservation never outlives the call: a refused steer is
- * retired, never queued as a later turn.
- */
 export async function steerSessionControllerOperation(params: {
   operation: ReplyOperation | undefined;
   text: string;

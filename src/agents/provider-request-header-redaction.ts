@@ -19,8 +19,6 @@ export function redactProviderResponseErrorText(
         values.add(encoded);
         values.add(encoded.replace(/[=]+$/u, ""));
       }
-      // Keep short, coincidental matches readable in complete diagnostics. For a
-      // substantial preview, mask every matching character, not just its first 12.
       const prefix = credential.slice(0, 12);
       if (prefix.length < 12) {
         continue;

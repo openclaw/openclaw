@@ -1,7 +1,6 @@
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { SessionWorkerPlacementContext } from "../../gateway/session-worker-placement-context.js";
 
-/** Read admission facts without treating same-destination claim settlement as revocation. */
 export async function readReplyAdmissionSession(params: {
   sessionId: string;
   placementContext?: SessionWorkerPlacementContext;
@@ -32,7 +31,6 @@ export async function readReplyAdmissionSession(params: {
       stagedWorkerInput: Boolean(currentPlacement && currentPlacement.state !== "local"),
     };
   } finally {
-    // This selects input custody; the execution claim writer owns its later guards.
     placement?.release();
   }
 }

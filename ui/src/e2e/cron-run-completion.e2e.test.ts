@@ -98,12 +98,13 @@ suite.define(() => {
           const titles = (await runs.locator(".cron-run-entry__title").allTextContents()).map(
             (title) => title.replace(/\s+/g, " ").trim(),
           );
-          expect.soft(titles, `${scope} completion labels`).toEqual(
-            // The automation's own history does not repeat its name on every run.
-            ["Not delivered", "Completed · Unknown", "Completed"].map((label) =>
-              scope === "all" ? `${job.name} · ${label}` : label,
-            ),
-          );
+          expect
+            .soft(titles, `${scope} completion labels`)
+            .toEqual(
+              ["Not delivered", "Completed · Unknown", "Completed"].map((label) =>
+                scope === "all" ? `${job.name} · ${label}` : label,
+              ),
+            );
           expect(await runs.nth(0).textContent()).toContain(
             "Synthetic delivery target unavailable.",
           );
@@ -111,7 +112,6 @@ suite.define(() => {
             "Synthetic best-effort delivery failure.",
           );
 
-          // On a phone the name may wrap, but it must not clip the run outcome or move the time.
           await page.evaluate(() => document.fonts.ready);
           const statusLayout = await runs
             .locator(".cron-run-entry__title")
@@ -144,7 +144,6 @@ suite.define(() => {
           }
 
           const previousRequests = (await gateway.getRequests("cron.runs")).length;
-          // The automation's own history keeps its filters behind one button.
           const filtersToggle = history.locator('[data-test-id="cron-runs-filters-toggle"]');
           if (
             (await filtersToggle.count()) > 0 &&

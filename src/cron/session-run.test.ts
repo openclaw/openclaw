@@ -279,7 +279,7 @@ describe("scheduled session prompts", () => {
           sessionKey: prepared.sessionKey,
           notices: await prepareAutomationSystemEvents(
             prepared.sessionKey,
-            prepared.job.id,
+            prepared.job,
             prepared.job.state.runningAtMs,
           ),
           scratch: {
@@ -493,12 +493,11 @@ describe("scheduled session execution custody", () => {
       await vi.advanceTimersByTimeAsync(120_000);
       expect(triggerTimeout).not.toHaveBeenCalled();
       options.scheduledAutomation?.onLaneWait?.({ waiting: false });
-      // The controller has the turn, but workspace/account preparation never finishes.
       await vi.advanceTimersByTimeAsync(59_999);
       expect(triggerTimeout).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(triggerTimeout).toHaveBeenCalledExactlyOnceWith(
-        "cron: isolated agent setup timed out before runner start",
+        "cron: agent setup timed out before runner start — check this automation's run history for a later attempt before retrying.",
       );
     } finally {
       terminal.resolve({ status: "cancelled", executionStarted: false, delivered: false });

@@ -11,7 +11,6 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// The Inbox is core UI: an older installed shell cannot prove this source change.
 const suite = createControlUiE2eSuite({
   name: "Owner recovery-kit notices",
   startServer: () => startControlUiE2eServer(undefined, { source: true }),
@@ -274,7 +273,6 @@ suite.define(() => {
         expect(await review.count()).toBe(0);
         await capture("recovery-browser-removed");
 
-        // The durable projection is independent of the current member/device roster.
         await gateway.setMethodResponse("openclawId.people", {
           link: { ...ownerLink, seq: 11, members: [], recoveryUses: [use] },
         });
@@ -298,8 +296,6 @@ suite.define(() => {
           await surface.getByRole("button", { name: "Remove device", exact: true }).count(),
         ).toBe(0);
         expect((await gateway.getRequests("openclawId.authority")).length).toBe(1);
-        // Sign in this synthetic owner after the history flow. The production lifetime reads
-        // the browser key, binds its mailbox, then renders notices through the real toast host.
         const mailLink = { ...ownerLink, seq: 12, recoveryUses: [use] };
         await page.evaluate(() => {
           const key = "openclaw.openclawId.account";
@@ -315,7 +311,6 @@ suite.define(() => {
         });
         try {
           for (const recovery of [true, false]) {
-            // Re-admit the same keys ordinarily while preserving their recovery history.
             for (const member of mailLink.members) {
               for (const device of member.devices) {
                 device.approvedBy.kind = recovery ? "member_recovery_kit" : "member_device";
@@ -365,7 +360,6 @@ suite.define(() => {
             await gateway.getRequests("openclawId.authority", { action: "submit" }),
           ).toHaveLength(1);
         } finally {
-          // End the held synthetic long poll rather than leaking it into fixture shutdown.
           receiveMail?.({ status: 410, body: "{}" });
         }
         console.log("Owner recovery screenshots (source Control UI):", suite.artifactDir);

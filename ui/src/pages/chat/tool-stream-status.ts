@@ -92,7 +92,6 @@ function setCompactionStatus(
 ) {
   const completed = phase === "complete";
   const previous = host.compactionStatus;
-  // A new itemless start must not inherit a completed row's item identity.
   const startsUnkeyedOperation =
     phase === "active" && !itemId && (previous?.phase !== "active" || Boolean(previous.itemId));
   const sameOperation =
@@ -178,7 +177,6 @@ function handleCompactionEvent(host: ToolStreamHost, payload: AgentEventPayload)
   }
   if (phase === "end") {
     if (completed) {
-      // Successful compaction can precede a retry; only lifecycle end completes it.
       setCompactionStatus(host, payload.runId, data.willRetry === true ? "retrying" : "complete", {
         itemId,
       });
@@ -195,8 +193,6 @@ function handleLifecycleCompactionEvent(host: ToolStreamHost, payload: AgentEven
     return;
   }
 
-  // We scope lifecycle cleanup to the visible chat session first, then
-  // use runId only to match the specific compaction retry we started tracking.
   if (!acceptsToolStreamSession(host, payload)) {
     return;
   }
@@ -369,7 +365,6 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
         seq: payload.seq,
       });
     } else {
-      // Reconnect snapshots retain the assistant sequence without copying its text.
       reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
     }
     return true;

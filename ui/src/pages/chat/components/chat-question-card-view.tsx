@@ -10,7 +10,6 @@ registerEnglishCatalog(registerChatQuestionsEnglish);
 type CardProps = { props?: QuestionPanelProps };
 export type ChatQuestionCard = SolidBridgeElement<CardProps>;
 
-// Summaries and panel props are needed during chat boot; interactive controls are not.
 const QuestionPanel = lazy(() => import("./chat-question-panel.tsx"), {
   export: "ChatQuestionPanel",
 });

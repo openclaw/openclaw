@@ -4,7 +4,6 @@ import type { Page } from "playwright-core";
 import { expect } from "vitest";
 import type { createBrowserRouteDispatcher } from "../src/browser/routes/dispatcher.js";
 
-/** Run the real snapshot/ref screenshot flow and retain its labeled image for inspection. */
 export async function proveLabeledRefScreenshot(params: {
   dispatcher: ReturnType<typeof createBrowserRouteDispatcher>;
   controlled: Page;

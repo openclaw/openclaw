@@ -98,9 +98,7 @@ type ChatBroadcastParams = {
   runId: string;
   sessionKey: string;
   agentId?: string;
-  /** The ending run's facts when its runtime id differs from `runId`. */
   notificationRun?: NotificationRunFacts;
-  /** Only this admitted connection receives the command's private display. */
   privateDisplay?: { connId: string; message: Record<string, unknown>; deltaText?: string };
 };
 
@@ -115,13 +113,7 @@ function broadcastChatPayload(
 }
 
 type ChatTerminal =
-  | {
-      state: "final";
-      message?: Record<string, unknown>;
-      stopReason?: string;
-      steerTargetRunId?: string;
-    }
-  | { state: "aborted"; message?: Record<string, unknown>; stopReason?: string }
+  | { state: "final" | "aborted"; message?: Record<string, unknown>; stopReason?: string }
   | {
       state: "error";
       errorMessage?: string;
@@ -162,9 +154,6 @@ function broadcastChatFrame(
             state: params.state,
             message: projectChatDisplayMessage(params.message),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
-            ...(params.state === "final" && params.steerTargetRunId
-              ? { steerTargetRunId: params.steerTargetRunId }
-              : {}),
           }
         : {
             state: params.state,
@@ -185,7 +174,6 @@ function broadcastChatFrame(
     (group
       ? { group, settle: params.state === "final" || params.state === "error" ? true : undefined }
       : undefined);
-  // A terminal carries its run's facts; a runtime-owned id is read here while it is current.
   const notificationRun =
     params.state === "delta"
       ? undefined
@@ -223,7 +211,6 @@ function broadcastChatFrame(
   }
 }
 
-/** Text-only clients need one acknowledgment; queue-aware clients use pending inputs. */
 export function broadcastChatQueueNotice(params: ChatBroadcastParams & { text: string }): void {
   broadcastChatFrame(
     { ...params, state: "delta" },
@@ -247,7 +234,6 @@ export function broadcastChatDelta(
   run.buffer = text;
   run.bufferIsCurrent = params.isCurrent;
   run.liveTextGroup ??= new AbortController();
-  // Command snapshots share the run's bounded queue and retire with its abort owner.
   broadcastChatFrame(
     { ...params, state: "delta", text },
     {
@@ -275,10 +261,7 @@ export function broadcastChatTerminal(params: ChatTerminalBroadcastParams & Chat
 }
 
 export function broadcastChatFinal(
-  params: ChatTerminalBroadcastParams & {
-    message?: Record<string, unknown>;
-    steerTargetRunId?: string;
-  },
+  params: ChatTerminalBroadcastParams & { message?: Record<string, unknown> },
 ): void {
   broadcastChatTerminal({ ...params, state: "final" });
 }

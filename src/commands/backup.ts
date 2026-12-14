@@ -37,7 +37,6 @@ export async function backupCreateCommand(
   const releaseCustody = opts.dryRun ? undefined : beginLifecycleWriteCustody("backup");
   const finished = createDeferredCore();
   let stopArchive: (() => void) | undefined;
-  // In-process tar/gzip must stop and join before CLI shutdown releases custody.
   const releaseExitGate = registerSignalExitGate(finished.promise, () => stopArchive?.());
   let failure: unknown;
   let namespace = opts.namespace;

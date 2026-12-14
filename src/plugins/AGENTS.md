@@ -1,62 +1,35 @@
 # Plugins Boundary
 
-Own plugin discovery, manifest validation, loading, registry assembly, contract enforcement.
-
 ## Public Contracts
 
-- Docs:
-  - `docs/plugins/architecture.md`
-  - `docs/plugins/manifest.md`
-  - `docs/plugins/sdk-overview.md`
-  - `docs/plugins/sdk-entrypoints.md`
-- Definition files:
-  - `src/plugins/types.ts`
-  - `src/plugins/runtime/types.ts`
-  - `src/plugins/contracts/registry.ts`
-  - `src/plugins/public-surface-loader.ts`
-  - `src/plugins/public-surface-runtime.ts`
-  - `src/plugins/provider-public-artifacts.ts`
-  - `src/plugins/web-provider-public-artifacts.ts`
+See `docs/plugins/` for architecture, manifests and SDK contracts. `src/plugins/` owns discovery, validation, loading and registration.
 
 ## Boundary Rules
 
-- Separate control-plane/runtime-plane concerns: discovery, manifest parsing, config validation, setup/onboarding hints, activation planning → control plane; actual plugin execution → runtime resolution.
-- Preserve manifest-first behavior: discovery, config validation, setup work from metadata before plugin runtime executes.
-- Align loader behavior with documented Plugin SDK/manifest contracts. No private backdoors for bundled plugins unavailable to external plugins.
-- Plugin values: admit once at load/registration through existing manifest, provenance, load-policy owners, then pass by reference. Plugins must not mutate values after handing them to host. Managed callables scoped; bind each stream's scope, abort propagation, lease once for its lifetime. See [plugin value boundary](../../docs/plugins/sdk-runtime.md#plugin-value-boundary).
-- Control-plane paths (discovery, inventory, setup, doctor) stay on metadata, light exports, typed contracts. Import plugin runtime only for execution, through an explicit narrow surface; loader/registry/public-artifact changes never eagerly import bundled runtime barrels.
-- Prefer explicit manifest/descriptor-owned activation planning over “load everything in this scope”. Broad registry materialization = exception, not design center.
-- Never normalize "plugin-owned" into "core-owned" via scattered direct `plugins.entries.<id>.config` reads in unrelated core paths. Prefer generic helpers, plugin runtime hooks, manifest metadata, explicit auto-enable wiring.
-- Plugin-owned tools/provider fallbacks needing core participation: generic contract; honor plugin disablement + SecretRef semantics.
-- Contract loading/tests: dedicated bundled registry path. Never depend on provider activation through unrelated production resolution flows.
-- Separate provider policy layers: auth/catalog/onboarding → plugin-owned; transport/replay/tool compat families → shared helpers; registry/runtime code composes layers, never re-encoding policy inline.
-- Mutable global runtime registry state = compatibility scaffolding, not desired request-time execution source of truth. New runtime flows: prefer immutable/request-scoped handles.
-- Resolver/public-surface loader tests: generated tiny plugin fixtures for broad `api.js` / `runtime-api.js` fallback behavior. Never real bundled plugin source APIs merely for path resolution proof.
+- Plan activation, discovery, inventory, validation, setup, onboarding and Doctor from manifests and light typed exports. Load narrow runtimes only for execution. Avoid broad registries, eager barrels and bundled-only privileges.
+- Admit [plugin values](../../docs/plugins/sdk-runtime.md#plugin-value-boundary) once through manifest, provenance and load policy. Pass by reference without further plugin mutation. Scope managed calls. Bind scope, abort and lease once per stream. Prefer immutable request handles to compatibility globals.
+- Use generic hooks, metadata and explicit auto-enable rules, not scattered `plugins.entries.<id>.config` reads. Tool/provider fallbacks honor disablement and SecretRef. Compose [provider and transport policies](../../extensions/AGENTS.md#boundary-rules) without copying them.
+- Use the dedicated bundled registry for contracts, not unrelated provider activation. Test `api.js` and `runtime-api.js` fallback resolution with tiny generated plugins.
 
 ## Availability And Selection
 
-- Gateway plugin metadata stable while Gateway runs. Metadata changes: restart or plugin owner's explicit reload/install/doctor flow. Caches: lifecycle-owned, test-clearable, not broad persistent stores.
-- Repeated availability checks/catalog selection: prepared local facts. Remote catalog discovery/provider probes → initialization or owner's refresh, never each request/UI render.
-- Keep configured/eligible state distinct from live health. Present credential/cached descriptor ≠ reachable service. Explicit health probes, credential refresh, actual provider/tool execution retain network contracts.
+- Keep metadata stable until restart or owner reload/install/Doctor. Scope clearable caches to lifecycle, not persistent stores.
+- Select from prepared facts. Discover and probe at initialization or owner refresh, never per render/request. Credentials and eligibility don't prove health. Preserve network behavior for explicit probes, refresh and execution.
 
 ## Model Listing
 
-- The hot path holds no network request. `models.list`, picker opens (web, TUI, channels) and chat replies read the last published rows; provider discovery and catalog refresh run in the background. A provider that never answers delays none of them.
-- `models.list` p99 < 300 ms after any config change, catalog swap, sign-in/out, key removal, plugin reload or restart. Rows and prices publish as one snapshot. During a rebuild, keep serving previous rows and apply removals at once: a removed key, provider or retired model disappears immediately.
-- Signed-in provider: its authenticated listing decides which models exist; the catalog only adds metadata and prices. New models appear without an OpenClaw upgrade, except that default pickers skip rows the Admission rule below marks unlikely chat. Catalog data comes from the published catalog, never a runtime models.dev fetch.
-- List with the credential that will execute the turn. Aliases fold through the shared normalizer on every publication path: one row per model per provider, labeled with its provider.
-- ChatGPT subscription listing reports the numeric OpenClaw release (`YYYY.M.P`, year 2026 or later) that Responses requests already send, falling back to `99.0.0`; do not query npm or any other network source for this value. An empty subscription list is a failed listing: ChatGPT accounts always have models. A Codex-harness binary too old for a listed model fails that turn with update instructions and a Start a new session button; do not hide the row, and do not install or update Codex for the user.
-- A failed listing keeps the last good rows and names the provider; a successful empty listing replaces them, unless the provider owns a rule that its list is never empty. Bundled rows never stand in for either.
-- Thinking levels, request shape and toggles come from listed capabilities through one resolver, never exact model-ID rules. Offer only controls request construction honors. If the catalog cannot yet express a fact, cite the live probe or vendor source in the PR that adds the ID rule.
-- New model in a known family: a manifest row with its thinking data and `input`, not new entries in ID lists.
-- Thinking profile is row data. A row with `compat.defaultThinkingLevel` owns its profile: core builds the ladder from `thinkingLevelMap` and `compat.supportedReasoningEfforts`, plus `compat.adaptiveThinking`, `thinkingRequired` (stays on when `reasoning: false`) and `thinkingLevelLabels`. Do not add a `resolveThinkingProfile` hook for a model a row can describe; hooks are the fallback for rows without that field. Add each owning row to `src/plugins/contracts/catalog-thinking-profiles.contract.test.ts`.
-- `compat.thinkingLevels` states the offered ladder outright (for example when the map aliases a level the picker should hide); a row with it owns its profile even without a default.
-- Profile and map are one unit. A hosted row published before the bundled row owned its profile keeps the bundled map, and a configured map without `compat.defaultThinkingLevel` can only exclude levels (`null`). Callers that pass no catalog use `buildThinkingCatalog`, never configured rows alone.
-- Live listing needs `catalog.liveModelDiscovery` on the entry and `modelCatalog.discovery: { <provider>: "refreshable" }` in the manifest; without the manifest half the Gateway never refreshes the provider.
-- Row ID is the ID the vendor lists. Manifest `modelIdNormalization` aliases fold typed input only; the live listing keeps the vendor's spelling, so a row under a short alias would sit beside an unenriched listed row.
-- Admission is one core rule, `buildLiveModelProviderConfig` in `src/plugin-sdk/provider-catalog-live-runtime.ts`: every listed chat model, non-chat filtered once. Providers' capability and kind fields are read in one translator, `readLiveModelChatCapability` in `provider-catalog-live-normalize.internal.ts`; teach it a new field instead of patching rows in a plugin. `inference.chat: false` means declared non-chat (a native kind or output modality, or the catalog): hidden and refused before any request. A row without evidence is unknown and treated as chat: storing unknown as `false` would hide listed chat models. Weak evidence (an ID naming a non-text family, an unfamiliar value in a field the listing uses for chat, or a plugin prior) only adds `inference.chatEvidence: "unlikely"`: default pickers and setup choices skip the row, `all` views list it, typed and configured refs run. Plugins narrow it only through its documented gates (`readModelId`, `acceptUnknownModel`, `unknownModelChatEvidence`, capability-aware projections that drop rows whose request shape they cannot build). Fix listing gaps there, not per provider.
-- Catalog data is live behavior: manifest rows reach every released install through the hosted catalog (`openclaw/catalog`, every 4 h) with no release, and released readers act on `thinkingLevelMap`, `compat` and `input`. Before changing them on a shipped row, compare offered levels and request bodies on the latest stable, extended-stable and beta readers (`pnpm catalog:compare-released --candidate <bundle.json>`), state the result in the PR, and change only what a dated live probe of that route supports ([`pnpm test:live:thinking-probe`](../../docs/help/testing-live/model-smoke.md#thinking-probe-what-a-route-accepts-per-level)). Keep probe records out of the repo; the PR states the command and one line per result.
-- Hosted rows parse strictly. One unknown row field makes released readers (2026.10.8 and earlier) reject the whole refresh and keep their last catalog; current main skips only that row. New facts go inside `compat` or `thinkingLevelMap`; any other field needs a schema decision first.
+- `models.list`, pickers and replies never wait on discovery or refresh. Keep `models.list` p99 < 300 ms even after config, catalog, credential or plugin changes and restarts. Publish rows and prices together. Serve previous rows during rebuilds but remove retired models, providers and keys immediately.
+- List with the turn credential. Authenticated listings decide availability without upgrades. The published catalog supplies metadata and prices, never fetch models.dev at runtime. Normalize aliases on every path to one provider-labeled row per listed vendor ID. Manifest `modelIdNormalization` applies only to typed input.
+- Report failed providers and retain last good rows minus removals. Successful empty lists replace rows unless defined as failure. Never substitute bundled rows.
+- ChatGPT subscriptions treat empty as failure. Send the local Responses release (`YYYY.M.P`, year ≥ 2026, fallback `99.0.0`) without network lookup. For outdated Codex binaries keep the row, fail the turn with update instructions and offer Start a new session. Never install or update Codex for users.
+- Resolve thinking, toggles and request shape together from listed capabilities. Show only honored controls. Exact IDs need a fact the catalog can't express and a cited probe or vendor source in the PR. Add known-family models as manifest rows with thinking data and `input`, not ID lists.
+- `compat.defaultThinkingLevel` or explicit `compat.thinkingLevels` makes the row own its profile. The latter sets the offered ladder directly. Otherwise derive it from `thinkingLevelMap` and `compat.supportedReasoningEfforts`. Honor `compat.adaptiveThinking` and `thinkingLevelLabels`. Keep `thinkingRequired` on even with `reasoning: false`. Reserve `resolveThinkingProfile` for unowned profiles. Test each owning row in `src/plugins/contracts/catalog-thinking-profiles.contract.test.ts`.
+- Keep profiles and maps together. Older hosted rows retain bundled maps when bundled rows gain ownership. Config maps without `compat.defaultThinkingLevel` only exclude levels (`null`). Without a catalog call `buildThinkingCatalog`, never use configuration alone.
+- Live refresh requires entry `catalog.liveModelDiscovery` and manifest `modelCatalog.discovery: { <provider>: "refreshable" }`.
+- `buildLiveModelProviderConfig` admits listed chat models once. Translate capability and kind fields only in `readLiveModelChatCapability`. Hide and refuse declared non-chat (`inference.chat: false` from kind, output modality or catalog) before requests. Unknown defaults to chat.
+- Weak signals (non-text ID family, unfamiliar chat value, plugin prior) set only `inference.chatEvidence: "unlikely"`. Skip in defaults and setup, show in `all`, run typed/configured references. Plugins narrow only through `readModelId`, `acceptUnknownModel`, `unknownModelChatEvidence` or capability projections unable to build the request.
+- `openclaw/catalog` ships rows every 4 hours without releases. Before changing shipped `thinkingLevelMap`, `compat` or `input`, compare levels and requests on latest stable, extended-stable and beta with `pnpm catalog:compare-released --candidate <bundle.json>`. Require a dated route [probe](../../docs/help/testing-live/model-smoke.md#thinking-probe-what-a-route-accepts-per-level) (`pnpm test:live:thinking-probe`). Report comparison, command and one line per result in the PR. Keep records outside the repo.
+- Add facts inside `compat` or `thinkingLevelMap`. Other fields need a schema decision first. Unknown fields invalidate the whole refresh through 2026.10.8 and only that row on main.
 
 ## Verification
 

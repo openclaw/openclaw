@@ -10,18 +10,16 @@ import type {
 export type CompleteAcpRuntimeTurn = AcpRuntimeTurn &
   Required<Pick<AcpRuntimeTurn, "promptStarted">>;
 
-/**
- * Contract for runtimes this extension resolves behind the lazy proxy. The
- * SDK keeps these hooks optional for third-party backends, but every ACPX
- * runtime (the extension's AcpxRuntime and the upstream acpx runtime)
- * implements the full surface. Requiring them here turns an absent hook into
- * a compile error instead of a silently fabricated success at runtime.
- */
 export type CompleteAcpRuntime = Omit<
   AcpRuntime,
-  "startTurn" | "getStatus" | "setConfigOption" | "prepareFreshSession"
+  "ensureSession" | "startTurn" | "getStatus" | "setConfigOption" | "prepareFreshSession"
 > &
   Required<Pick<AcpRuntime, "getCapabilities" | "setMode" | "doctor">> & {
+    ensureSession(
+      input: Parameters<AcpRuntime["ensureSession"]>[0] & {
+        onPreflightRelease?: (release: () => Promise<void>) => void;
+      },
+    ): ReturnType<AcpRuntime["ensureSession"]>;
     startTurn(input: AcpRuntimeTurnInput): CompleteAcpRuntimeTurn;
     getStatus: UpstreamRuntime["getStatus"];
     setModel: UpstreamRuntime["setModel"];
@@ -43,7 +41,6 @@ export type CompleteAcpRuntime = Omit<
     shutdown(): Promise<void>;
   };
 
-/** Start an ACP turn through a lazy runtime resolver without awaiting resolution up front. */
 function lazyStartRuntimeTurn(
   resolveRuntime: () => Promise<CompleteAcpRuntime>,
   input: AcpRuntimeTurnInput,
@@ -69,7 +66,6 @@ function lazyStartRuntimeTurn(
   };
 }
 
-/** Create an ACP runtime facade backed by an async runtime resolver. */
 export function createLazyAcpRuntimeProxy(
   resolveRuntime: () => Promise<CompleteAcpRuntime>,
 ): CompleteAcpRuntime {

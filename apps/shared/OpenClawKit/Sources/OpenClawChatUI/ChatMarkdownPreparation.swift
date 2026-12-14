@@ -57,11 +57,21 @@ final class ChatMarkdownPreparation {
 /// Parsed content only: the renderer still applies typography, appearance, file labels and wrapping at draw time.
 @MainActor
 final class ChatCompletedMarkdownCache {
+    private final class Entry {
+        let input: ChatMarkdownPreparation.Input
+        let snapshot: ChatMarkdownRenderSnapshot
+
+        init(input: ChatMarkdownPreparation.Input, snapshot: ChatMarkdownRenderSnapshot) {
+            self.input = input
+            self.snapshot = snapshot
+        }
+    }
+
     private let entryLimit: Int
     private let sourceByteLimit: Int
-    private var entries: [ChatMarkdownPreparation.Input: ChatMarkdownRenderSnapshot] = [:]
-    private var insertionOrder: [ChatMarkdownPreparation.Input] = []
-    private var protectedOrder: [ChatMarkdownPreparation.Input] = []
+    private var entries: [ChatMarkdownPreparation.Input: Entry] = [:]
+    private var insertionOrder: [Entry] = []
+    private var protectedOrder: [Entry] = []
     private var protectedSourceBytes = 0
     private var sourceBytes = 0
 
@@ -77,41 +87,43 @@ final class ChatCompletedMarkdownCache {
         let cost = input.byteCount
         guard input.isComplete, self.entryLimit > 0, cost <= self.sourceByteLimit else { return create() }
         if let cached = self.entries[input] {
-            if let index = self.protectedOrder.firstIndex(of: input) {
+            if let index = self.protectedOrder.lastIndex(where: { $0 === cached }) {
+                if index == self.protectedOrder.count - 1 { return cached.snapshot }
                 self.protectedOrder.remove(at: index)
-            } else {
-                self.insertionOrder.removeAll { $0 == input }
+            } else if let index = self.insertionOrder.lastIndex(where: { $0 === cached }) {
+                self.insertionOrder.remove(at: index)
                 self.protectedSourceBytes += cost
             }
-            self.protectedOrder.append(input)
+            self.protectedOrder.append(cached)
             while self.protectedOrder.count > max(1, self.entryLimit / 4) ||
                 self.protectedSourceBytes > self.sourceByteLimit / 4
             {
                 let oldest = self.protectedOrder.removeFirst()
-                self.protectedSourceBytes -= oldest.byteCount
+                self.protectedSourceBytes -= oldest.input.byteCount
                 self.insertionOrder.append(oldest)
             }
-            return cached
+            return cached.snapshot
         }
         let snapshot = create()
         // Source bytes do not bound decoded bitmaps. Keep inline image snapshots mounted-only.
         guard snapshot.images.isEmpty else { return snapshot }
         var evicted = 0
         while self.entries.count >= self.entryLimit || self.sourceBytes + cost > self.sourceByteLimit {
-            let oldest: ChatMarkdownPreparation.Input
+            let oldest: Entry
             if evicted < self.insertionOrder.count {
                 oldest = self.insertionOrder[evicted]
                 evicted += 1
             } else {
                 oldest = self.protectedOrder.removeFirst()
-                self.protectedSourceBytes -= oldest.byteCount
+                self.protectedSourceBytes -= oldest.input.byteCount
             }
-            self.entries.removeValue(forKey: oldest)
-            self.sourceBytes -= oldest.byteCount
+            self.entries.removeValue(forKey: oldest.input)
+            self.sourceBytes -= oldest.input.byteCount
         }
         self.insertionOrder.removeFirst(evicted)
-        self.insertionOrder.append(input)
-        self.entries[input] = snapshot
+        let entry = Entry(input: input, snapshot: snapshot)
+        self.insertionOrder.append(entry)
+        self.entries[input] = entry
         self.sourceBytes += cost
         return snapshot
     }

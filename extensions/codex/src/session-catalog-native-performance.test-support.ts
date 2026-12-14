@@ -107,7 +107,6 @@ function readPage(
   );
 }
 
-/** Return only scalar observations; retaining RPC promises would retain every native page. */
 export async function walkNativeCatalog(
   client: CodexAppServerClient,
   boundary: NativeCatalogBoundary,

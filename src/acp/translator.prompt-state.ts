@@ -7,21 +7,21 @@ export type AcpDisconnectContext = {
   reason: string;
 };
 
+export type AcpSessionMessageSubscription = {
+  key: string;
+  subscriptionId: string;
+  legacyRelease?: (() => Promise<void>) | false;
+  ready?: Promise<void> | true;
+};
+
 export type AcpPendingPrompt = {
   sessionId: string;
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
-  replyRunId?: string;
-  steerPreHandoffPrefix?: {
-    text: string;
-    agentId?: unknown;
-    observedFirstDelta: boolean;
-    replacedAfterHandoff?: boolean;
-  };
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
-  restoreSubscription?: () => Promise<void>;
+  messageSubscription: AcpSessionMessageSubscription;
   subscriptionError?: Error;
   disconnectContext?: AcpDisconnectContext;
   resolve: (response: PromptResponse) => void;
@@ -33,9 +33,9 @@ export type AcpPendingPrompt = {
   preambleNeedsSeparator?: boolean;
   preamblePreview?: { itemId: string; text: string; sent: string };
   sentThought?: string;
+  streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
   toolEventSeq?: Map<string, number>;
-  /** IDs already reported to this client, including tools that finished before a disconnect. */
   seenToolCallIds?: Set<string>;
 };
 
@@ -44,7 +44,6 @@ export type AcpPendingApprovalRelay = {
   runId: string;
   sessionId: string;
   state: "active" | "completed";
-  /** User decision captured while the gateway was unreachable; replayed on reconnect. */
   pendingDecision?: GatewayExecApprovalDecision;
 };
 
@@ -60,24 +59,4 @@ export type AcpAgentWaitResult = {
   stopReason?: string;
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
-  steerTargetRunId?: string;
 };
-
-export function activeReplyRunId(pending: AcpPendingPrompt): string {
-  return pending.replyRunId ?? pending.idempotencyKey;
-}
-
-export function isTerminalAgentWaitResult(
-  result: AcpAgentWaitResult | undefined,
-  allowEndedTimeoutWithoutDisposition = false,
-): result is AcpAgentWaitResult {
-  const disposition = result?.terminalReply?.disposition;
-  return (
-    result?.status === "ok" ||
-    result?.status === "error" ||
-    (result?.status === "timeout" &&
-      (disposition === "visible" ||
-        (result.endedAt !== undefined &&
-          (disposition !== undefined || allowEndedTimeoutWithoutDisposition))))
-  );
-}

@@ -269,7 +269,6 @@ it("drops a canceled history upgrade queued behind another viewer's request", as
     initialHistory: { limit: 20 },
     signal: view.signal,
   });
-  // Allow the second ready observer to enqueue its upgrade behind the first wire request.
   await Promise.resolve();
   view.abort();
   reply.resolve({ key: "main" });
@@ -299,7 +298,6 @@ it("replays pending approvals for a viewer that reopens after a queued replay wa
   ).rejects.toMatchObject({ name: "AbortError" });
   await Promise.resolve();
   view.abort();
-  // The full viewer can reopen approvals before the skipped replay's promise settles.
   const reopen = full.then(() => coordinator.acquire("main", { includeApprovals: true }));
   reply.resolve({ key: "main" });
   const viewer = await reopen;
@@ -318,7 +316,6 @@ it("restores narration when a shared replay has already sampled a departing full
   const sidebar = await coordinator.acquire("main", { mode: "narration" });
   const view = new AbortController();
   const replay = coordinator.acquire("main", { mode: "narration", includeApprovals: true });
-  // The replay dispatches before this viewer resumes from the shared admission.
   queueMicrotask(() => view.abort());
   const departed = expect(
     coordinator.acquire("main", { signal: view.signal }),

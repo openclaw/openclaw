@@ -130,7 +130,6 @@ async function selectBubbleText(bubble: Locator): Promise<void> {
     selection?.addRange(range);
   });
   await bubble.click({ button: "right" });
-  // Context-menu dismissal listeners install on the next animation frame.
   await bubble.page().evaluate(
     () =>
       new Promise<void>((resolve) => {
@@ -280,7 +279,6 @@ suite.define(() => {
           const sockets = await gateway.getSocketCount();
           await gateway.closeLatest(1001, "copy lifecycle proof");
           await expect.poll(() => gateway.getSocketCount()).toBeGreaterThan(sockets);
-          // Reconnection retains this transcript: copy remains owned until dismissal.
           expect(await copy.isDisabled()).toBe(true);
           await page.keyboard.press("Escape");
         }
@@ -402,7 +400,6 @@ suite.define(() => {
             .getByRole("status")
             .filter({ hasText: "Couldn’t copy. Try again." });
           await feedback.waitFor({ state: "visible" });
-          // Include child controls: their fade can outlive the footer transition.
           await message.evaluate(async (group) => {
             await Promise.all(
               group.getAnimations({ subtree: true }).map((animation) => animation.finished),

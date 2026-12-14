@@ -169,7 +169,6 @@ export function setupWorkerEnvironmentServiceSuite(
       },
     };
     configureConfig?.(testState.config, testState.root);
-    // The Gateway publishes its runtime config at startup.
     setRuntimeConfigSnapshot(testState.config);
     testState.prepareInstallation = vi.fn(async (install) =>
       install === "bundle" ? BUNDLE_ARTIFACT : NPM_ARTIFACT,
@@ -182,7 +181,6 @@ export function setupWorkerEnvironmentServiceSuite(
   });
 
   afterEach(async () => {
-    // Shutdown may schedule cleanup after a test leaves fake timers installed.
     vi.useRealTimers();
     try {
       await testState.service?.stop();
@@ -213,7 +211,6 @@ export function getDevelopmentProfile() {
 export async function reopenWorkerEnvironmentStore() {
   await testState.service?.stop();
   testState.service = undefined;
-  // Close native handles and admission for this case; retain only the reader worker code.
   await closeOpenClawStateDatabaseByPathAsync(testState.stateDb.path);
   closeOpenClawStateDatabaseForTest();
   await openWorkerEnvironmentStore();

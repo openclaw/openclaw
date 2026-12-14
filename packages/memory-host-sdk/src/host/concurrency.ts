@@ -1,7 +1,5 @@
-// Memory Host SDK concurrency helpers preserve stop-and-drain semantics.
 import pMap from "p-map";
 
-/** Run tasks with bounded concurrency, stopping admission and draining active work on failure. */
 export async function runWithConcurrency<T>(
   tasks: Array<() => Promise<T>>,
   limit: number,
@@ -25,7 +23,6 @@ export async function runWithConcurrency<T>(
       },
     );
   } catch (error) {
-    // p-map stops dequeuing on error, but active memory writes must drain before callers recover.
     await Promise.allSettled(inFlight);
     throw error;
   }

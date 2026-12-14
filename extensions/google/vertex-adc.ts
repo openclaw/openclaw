@@ -47,9 +47,6 @@ type GoogleOauthTokenResponsePayload = {
 const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_VERTEX_OAUTH_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 const GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS = 30_000;
-// Hold tokens slightly less long than reported expiry (Google's recommendation
-// is a 60s buffer) so we don't ship a request that's already revoked when it
-// leaves the gateway.
 const GOOGLE_VERTEX_TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const GOOGLE_VERTEX_DEFAULT_TOKEN_LIFETIME_SECONDS = 3600;
 const GOOGLE_OAUTH_TOKEN_RESPONSE_MAX_BYTES = 1024 * 1024;
@@ -112,7 +109,6 @@ function resolveGoogleAuthorizedUserCredentials(
   };
 }
 
-/** Google documents refresh grants as reusable; the external ADC owner retains custody. */
 async function refreshGoogleVertexAuthorizedUserAccessToken(params: {
   credentials: GoogleAuthorizedUserCredentials;
   identity: string;
@@ -185,7 +181,6 @@ async function refreshGoogleVertexAuthorizedUserAccessToken(params: {
         throw new Error("Google Vertex ADC token response has invalid access_token or token_type.");
       }
       if (payload?.refresh_token !== undefined && payload.refresh_token !== refreshToken) {
-        // We cannot publish success while discarding a rotation we cannot write to gcloud's file.
         throw new Error(
           "Google Vertex ADC returned refresh-token rotation without an owned persistence route; reauthorize with its external ADC owner.",
         );
@@ -212,7 +207,6 @@ async function refreshGoogleVertexAuthorizedUserAccessToken(params: {
       if (responseFailure) {
         throw responseFailure;
       }
-      // Keep the owner-created size/deadline diagnostic without echoing arbitrary transport text.
       const boundedDiagnostic =
         error instanceof Error &&
         (error.name === "TimeoutError" ||
@@ -293,7 +287,6 @@ function decodeGoogleOauthTokenResponseBody(bytes: Buffer, contentEncoding: stri
           { cause: error },
         );
       }
-      // Fetch may already have decompressed bytes while retaining Content-Encoding.
       if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
         throw error;
       }
@@ -320,8 +313,6 @@ async function resolveGoogleVertexAccessTokenViaGoogleAuth(
   adcConfig: GoogleAdcConfig | undefined,
   identity: string,
 ): Promise<string> {
-  // Lazy-import + cache so we don't pay the google-auth-library load cost on
-  // gateway startup; only when we actually need a non-authorized_user token.
   if (cachedGoogleAuthClient?.identity !== identity) {
     cachedGoogleAuthClient = {
       identity,
@@ -330,7 +321,6 @@ async function resolveGoogleVertexAccessTokenViaGoogleAuth(
           new GoogleAuth({
             scopes: [GOOGLE_VERTEX_OAUTH_SCOPE],
             ...(adcConfig ? { credentials: adcConfig } : {}),
-            // WIF STS and GCE metadata also need the owner-level deadline below.
             clientOptions: {
               transporterOptions: { timeout: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS },
             },
@@ -341,16 +331,12 @@ async function resolveGoogleVertexAccessTokenViaGoogleAuth(
   const authClient = cachedGoogleAuthClient;
   const auth = await authClient.promise;
 
-  // Some google-auth-library ADC implementations bypass the configured Gaxios
-  // transporter, so this owner-level deadline also bounds STS and metadata paths.
   let token: string | null | undefined;
   try {
     token = await withTimeout(auth.getAccessToken(), GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS, {
       createError: () => new DOMException("request timed out", "TimeoutError"),
     });
   } catch (error) {
-    // The dependency coalesces in-flight refreshes. Drop only this timed-out
-    // client so a recovered identity endpoint gets a fresh attempt next time.
     if (
       error instanceof DOMException &&
       error.name === "TimeoutError" &&
@@ -408,7 +394,6 @@ export async function resolveGoogleVertexAuthorizedUserHeaders(
     }
   };
   const userAdc = adcConfig ? resolveGoogleAuthorizedUserCredentials(adcConfig) : undefined;
-  // Google auth owns metadata, federation, and service-account ADC variants.
   const token =
     userAdc && adcPath
       ? await refreshGoogleVertexAuthorizedUserAccessToken({
@@ -419,7 +404,6 @@ export async function resolveGoogleVertexAuthorizedUserHeaders(
         })
       : await resolveGoogleVertexAccessTokenViaGoogleAuth(adcConfig, identity);
   assertCurrent();
-  // Google auth gives the explicit billing project precedence over ADC metadata.
   const quotaProject =
     normalizeOptionalString(process.env.GOOGLE_CLOUD_QUOTA_PROJECT) ??
     normalizeOptionalString((adcConfig as Record<string, unknown> | undefined)?.quota_project_id);

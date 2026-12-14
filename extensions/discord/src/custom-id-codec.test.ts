@@ -26,8 +26,6 @@ describe("custom-id URI component codec", () => {
     }
   });
 
-  // Discord redelivers component ids from old messages indefinitely; values
-  // that predate strict encoding must pass through unchanged.
   it("falls back to the raw value on malformed percent input", () => {
     expect(decodeCustomIdComponent("100%")).toBe("100%");
     expect(decodeCustomIdComponent("a%zzb")).toBe("a%zzb");
@@ -49,8 +47,6 @@ describe("custom-id field escape (versioned occomp/ocmodal grammar)", () => {
     expect(escapeCustomIdFieldValue("unicode-ü 🎛️")).toBe("unicode-ü 🎛️");
   });
 
-  // Wire compat: ids escaped by the pre-consolidation copies must keep
-  // decoding byte-exactly (e=1 payloads live on old Discord messages).
   it("decodes historical escaped payloads case-insensitively", () => {
     expect(unescapeCustomIdFieldValue("a%3Bb%25c")).toBe("a;b%c");
     expect(unescapeCustomIdFieldValue("a%3bb%25c")).toBe("a;b%c");

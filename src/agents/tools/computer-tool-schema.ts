@@ -34,7 +34,6 @@ export function availableComputerActions(
   const available = hasCleanupOwner
     ? actions
     : actions.filter((action) => !EXECUTION_OWNED_ACTIONS.has(action));
-  // Local pacing uses snapshot authority; providers need no native wait action.
   return available.includes("screenshot") && !available.includes("wait")
     ? [...available, "wait"]
     : available;
@@ -80,7 +79,6 @@ function buildComputerToolSchema(
       ? "get_accessibility_tree"
       : "Accessibility observations";
   return Type.Object({
-    // Attached desktops arbitrate control on the Gateway, independently of provider actions.
     action: stringEnum(actions.includes("screenshot") ? [...actions, "take_control"] : actions),
     ...(targetScope !== "session"
       ? {
@@ -102,8 +100,6 @@ function buildComputerToolSchema(
           ),
         }
       : {}),
-    // Codex accepts a single schema in array `items`, not tuple item arrays.
-    // Fixed bounds preserve the coordinate-pair contract across runtimes.
     coordinate: coordinatePair("[x, y] target in pixels of the most recent screenshot."),
     startCoordinate: coordinatePair("left_click_drag: [x, y] drag origin in screenshot pixels."),
     destinationCoordinate: coordinatePair(

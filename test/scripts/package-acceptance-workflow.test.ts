@@ -1,4 +1,3 @@
-// Package Acceptance Workflow tests cover package acceptance workflow script behavior.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -265,8 +264,6 @@ function withGuardedFixtureGit(run: () => ReturnType<typeof frozenWorkflowFixtur
   const observations = join(root, "backend.log");
   mkdirSync(bin);
   writeFileSync(observations, "");
-  // Model a configured wrapper that rediscovers Git through PATH. Bound the
-  // cycle so removing the delegation boundary fails instead of timing out.
   writeExecutable(
     join(bin, "git"),
     `#!${process.execPath}
@@ -356,7 +353,6 @@ function frozenToolingFixture(root: string, toolingPaths: string[]) {
   let template = toolingTemplates.get(templateKey);
   if (!template) {
     const directory = templateDirs.make("frozen-workflow-tooling-template-");
-    // The acquisition step also uses the existing npm-output parser.
     for (const path of [...frozenAdmissionClosure, "scripts/lib/npm-json-output.mts"]) {
       mkdirSync(dirname(join(directory, path)), { recursive: true });
       copyFileSync(path, join(directory, path));
@@ -370,12 +366,10 @@ function frozenToolingFixture(root: string, toolingPaths: string[]) {
     frozenFixtureGit(directory, "init", "-q");
     frozenFixtureGit(directory, "add", ".");
     frozenFixtureGit(directory, "commit", "-qm", "candidate tooling fixture");
-    // Pack the immutable source once; fault cases create their own loose blobs afterward.
     frozenFixtureGit(directory, "repack", "-ad");
     template = { directory, sha: frozenFixtureGit(directory, "rev-parse", "HEAD") };
     toolingTemplates.set(templateKey, template);
   }
-  // Fault cases remove objects and change config; never share mutable Git stores.
   cpSync(template.directory, tooling, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   return { tooling, toolingSha: template.sha };
 }
@@ -394,7 +388,6 @@ function frozenWorkflowFixture(
     "package.json": '{"type":"module","version":"2026.7.33"}',
     ...files,
   }).toSorted(([left], [right]) => left.localeCompare(right));
-  // PATH is part of the seed identity so guarded Git backends are still exercised.
   const targetKey = JSON.stringify([process.env.PATH, targetFiles]);
   let targetTemplate = targetTemplates.get(targetKey);
   if (!targetTemplate) {
@@ -409,7 +402,6 @@ function frozenWorkflowFixture(
     targetTemplate = { directory, sha: frozenFixtureGit(directory, "rev-parse", "HEAD") };
     targetTemplates.set(targetKey, targetTemplate);
   }
-  // Sparse-object faults need private loose objects, config and index in every copy.
   cpSync(targetTemplate.directory, target, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   const git = (...args: string[]) => frozenFixtureGit(target, ...args);
   const sha = targetTemplate.sha;
@@ -477,8 +469,6 @@ function frozenWorkflowFixture(
   }
   const gitBin = join(root, "git-bin");
   mkdirSync(gitBin);
-  // Configured Git may discover its backend through PATH. Exclude this
-  // forwarder during delegation, retaining the forbidden-command directory.
   writeExecutable(
     join(gitBin, "git"),
     `#!/bin/sh\n${gitPathShimGuard}\nfor arg in "$@"; do\ncase "$arg" in fetch|clone) printf 'hydration\\n' >> '${forbidden}'; exit 97;; esac\ndone\nexport PATH=${shellEscape(`${bin}:${lookupPath}`)}\nexec ${shellEscape(gitPath)} "$@"\n`,
@@ -550,8 +540,6 @@ function traceContractAcquisition(
   const requested = join(fixture.root, "requested-blobs");
   mkdirSync(bin);
   const { gitPath, lookupPath } = configuredFixtureGit();
-  // Acquisition intentionally permits local hydration; only remove its own
-  // observation wrapper from the configured Git's backend lookup context.
   writeExecutable(
     join(bin, "git"),
     `#!/bin/sh\n${gitPathShimGuard}\nif [ "$#" = 5 ] && [ "$3" = cat-file ] && [ "$4" = blob ]${oid ? ` && [ "$5" = '${oid}' ]` : ""}; then printf '%s\\n' "$5" >> '${requested}'; fi\nexport PATH=${shellEscape(lookupPath)}\nexec ${shellEscape(gitPath)} "$@"\n`,
@@ -683,7 +671,6 @@ function packageAdmissionBaselineFixture(
     {},
     ["scripts/resolve-upgrade-survivor-baselines.mts", "scripts/lib/release-upgrade-baseline.mjs"],
   );
-  // Only the existing trusted acquisition command needs tsx; admission uses plain Node.
   symlinkSync(resolve("node_modules"), join(f.tooling, "node_modules"), "dir");
   const calls = join(f.root, "registry-calls");
   writeExecutable(
@@ -825,7 +812,6 @@ function packageToolingCheckoutFixture() {
     templateGit("repack", "-ad");
     packageToolingTemplate = { directory, capturedSha, advancedSha };
   }
-  // Checkout and ref mutations stay local to each invocation of the workflow steps.
   cpSync(packageToolingTemplate.directory, repository, {
     recursive: true,
     mode: fsConstants.COPYFILE_FICLONE,
@@ -1455,7 +1441,6 @@ describe("frozen admission workflow barriers", () => {
     const result = f.admit();
     f.env.PATH = priorPath;
     expect(result.status, result.stderr).toBe(0);
-    // The adapter bootstraps once; planning and evaluation share one verified tooling read.
     expect(readFileSync(gitCalls, "utf8").trim().split("\n")).toHaveLength(2);
     const record = f.readJson();
     const children = reconstructAdmissionEvaluations(record);
@@ -2491,7 +2476,6 @@ describe("frozen admission workflow barriers", () => {
         const unavailable = f.admit();
         expect(unavailable.status).not.toBe(0);
         expect(unavailable.stderr).toContain("unable to read selected source");
-        // A local promisor fetch may incidentally return other missing blobs too.
         expect(traceContractAcquisition(f).trim().split("\n")).toContain(oid);
         const admitted = f.admit();
         expect(admitted.status, admitted.stderr).toBe(0);
@@ -3099,7 +3083,6 @@ function workflowStepById(job: WorkflowJob, stepId: string): WorkflowStep {
 }
 
 function runBash(script: string, options: Parameters<typeof runWorkflowShellScript>[1]) {
-  // Linux workflow guards need Bash 5 and file-backed Node probes on macOS.
   return runWorkflowShellScript(script, { ...options, linuxWorkflow: true });
 }
 
@@ -3622,7 +3605,6 @@ function runFullReleaseChildDispatch(
     PATH: `${workdir}:${process.env.PATH}`,
     ...overrides,
   };
-  // Serialize responses once: title polling must not start a Node runtime per read.
   const statuses = JSON.parse(env.MOCK_GH_STATUSES) as string[];
   const titles = JSON.parse(env.MOCK_GH_RUN_TITLES) as string[];
   const observations = Array.from(
@@ -3693,7 +3675,6 @@ exit 2
       timeout: 10_000,
     },
   );
-  // A count-prefixed NUL record preserves empty, quoted, and multiline arguments.
   const fields = readFileSync(callsPath, "utf8").split("\0");
   const calls: { args: string[]; childWorkflowRef: string; dispatchRunName?: string }[] = [];
   for (let cursor = 0; cursor < fields.length - 1;) {
@@ -4441,8 +4422,6 @@ type ProtectedPreflightConsumerParams = {
 };
 
 function writePreflightConsumerTooling(toolingDir: string) {
-  // Both trusted consumer checkouts use `sparse-checkout: scripts`, so mirror the
-  // complete tree instead of a hand-kept list of transitive imports.
   copyTreeCloseOnExec(resolve(REPO_ROOT, "scripts"), toolingDir);
 }
 
@@ -5616,7 +5595,6 @@ if (args[0] === 'run' && args[1] === 'list') {
 `,
       );
       const result = runBash(
-        // The publish parent checks the slot before its first dispatch.
         `source "$HELPER_SCRIPT"
 require_clawhub_dispatch_available "$WORKFLOW_REF" plugin-clawhub-release.yml &&
   dispatch_workflow_at_ref "$WORKFLOW_REF" "$PARENT_WORKFLOW_SHA" plugin-clawhub-release.yml -f ref="$TARGET_SHA"
@@ -6236,9 +6214,6 @@ esac
     ]);
   });
 
-  // Acquisition is not publication authority. The admitted success and producer
-  // binding proofs live in release-ci-summary.qualification.test.ts; Q ancestry
-  // cannot replace authenticated P admission.
   it.each([
     {
       name: "historical protected-tag preflight",
@@ -6605,7 +6580,6 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
       expect(step.run).toContain("^refs/tags/release-publish/[a-f0-9]{12}-[1-9][0-9]*$");
       expect(step.run).toContain('trusted_publisher_ref="refs/tags/${TRUSTED_WORKFLOW_REF}"');
       expect(step.run).toContain('git rev-parse "${trusted_publisher_ref}^{commit}")" != "${');
-      // Ancestry is authenticated by the shared evidence reader, not local Git plumbing.
       expect(step.run).not.toContain("TRUSTED_MAIN_REF");
       if (workflowPath === RELEASE_PUBLISH_WORKFLOW) {
         expect(step.env?.VALIDATOR_FILE).toBe(
@@ -7263,7 +7237,6 @@ wait_for_run "$WORKFLOW" 404 "$EXPECTED_SHA" "$STARTED_JOB" "$APPROVE_ENVIRONMEN
       const { root, result } = runAndroidPin(pin);
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("exact YYYY.M.PATCH Android version");
-      // A rejected pin must not reach GITHUB_OUTPUT at all, so it can never add output records.
       expect(existsSync(join(root, "output"))).toBe(false);
     },
   );
@@ -7307,7 +7280,6 @@ wait_for_run "$WORKFLOW" 404 "$EXPECTED_SHA" "$STARTED_JOB" "$APPROVE_ENVIRONMEN
       });
     expect(admitted("qualify_android_native")).toBe(native);
     expect(admitted("publish_android")).toBe(native);
-    // Broader evidence can omit the extra native CI, but never bypass the pin.
     outputs.coverage_policy = "";
     expect(admitted("publish_android")).toBe(native);
     outputs.coverage_policy = "npm-stable-v1";
@@ -9178,14 +9150,18 @@ test "$package_manager" = "pnpm@12.1.0"
       "Release impact: selected execution failures are blocking",
     ]);
     expect(summaryStep.env?.RELEASE_PROFILE).toBe("${{ inputs.release_profile }}");
-    expect(summaryStep.run).toBe('node "$RELEASE_STATE_SCRIPT" verify');
+    expect(summaryStep.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" verify',
+    );
     const manifestStep = workflowStep(
       workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "summary"),
       "Write release validation manifest",
     );
     expect(manifestStep.env?.RELEASE_PROFILE).toBe("${{ inputs.release_profile }}");
     expect(manifestStep.env?.GH_TOKEN).toBe("${{ github.token }}");
-    expect(manifestStep.run).toBe('node "$RELEASE_STATE_SCRIPT" write-manifest');
+    expect(manifestStep.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" write-manifest',
+    );
     const validation = workflowStep(
       workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "summary"),
       "Validate release validation manifest",
@@ -9241,7 +9217,6 @@ test "$package_manager" = "pnpm@12.1.0"
         for (const [attempt, reused, dispatched] of [
           [1, "false", true],
           [2, "false", false],
-          // Retained evidence already binds the candidate; none of the producers redispatch.
           [1, "true", false],
           [2, "true", false],
         ] as const) {
@@ -9449,7 +9424,6 @@ test "$package_manager" = "pnpm@12.1.0"
       expect(dispatches).toHaveLength(1);
       const fields = dispatches[0]!.args.filter((_, index, args) => args[index - 1] === "-f");
       expect(fields).toContain(`npm_preflight_use_github_hosted_runners=${hosted}`);
-      // GitHub rejects a dispatch carrying any input the child does not declare.
       const declared =
         readWorkflow(FULL_RELEASE_ARTIFACTS_WORKFLOW).on?.workflow_dispatch?.inputs ?? {};
       const names = fields.map((field) => field.slice(0, field.indexOf("=")));
@@ -9619,7 +9593,9 @@ test "$package_manager" = "pnpm@12.1.0"
       path: "${{ runner.temp }}/full-release-diagnostic-attempts",
       pattern: "full-release-diagnostics-${{ github.run_id }}-*",
     });
-    expect(selectState.run).toBe('node "$RELEASE_STATE_SCRIPT" select');
+    expect(selectState.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" select',
+    );
     expect(summary.needs).toEqual(expect.arrayContaining(["release_decision", "diagnostic_drain"]));
     for (const jobId of [
       "normal_ci",
@@ -10216,8 +10192,6 @@ describe("package artifact reuse", () => {
     expect(firstPreparation.outputs).toEqual(prepare.outputs);
     expect(firstPreparation.if).toContain("!cancelled()");
     expect(prepare.if).toContain("needs.resolve_target.outputs.preflight_first != 'true'");
-    // Released recovery readers discover the one literal job-level kind and
-    // use its literal name to find the original attempt's dispatch log.
     const frozen = Object.values(readWorkflow(FULL_RELEASE_VALIDATION_WORKFLOW).jobs ?? {});
     expect(
       frozen
@@ -11070,8 +11044,6 @@ describe("package artifact reuse", () => {
       "OPENCLAW_LIVE_CODEX_HARNESS_AUTH",
       "OPENCLAW_LIVE_CODEX_HARNESS_MODEL",
     ];
-    // Execute the actual workflow assignments, replacing only the live child.
-    // This proves shell scoping without credentials or paid provider calls.
     const result = spawnSync("bash", ["-c", ["node() { env; };", suite.command].join("\n")], {
       encoding: "utf8",
       env: { PATH: process.env.PATH },
@@ -12219,7 +12191,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     });
   });
 
-  // Each row is an independent scheduling promise across all three release phases.
   const releasePhaseSchedule = [
     ["cross_os_scheduled", true, false, true],
     ["docker_required", true, false, true],
@@ -13038,8 +13009,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "(inputs.expected_sha == '' || inputs.run_telegram) && (github.event_name != 'workflow_dispatch' || inputs.matrix_scenario == '')",
     );
     for (const channel of ["discord", "whatsapp", "slack"]) {
+      const aggregateRun =
+        channel === "slack"
+          ? "inputs.expected_sha == ''"
+          : "(inputs.expected_sha == '' && github.event_name != 'schedule')";
       expect(workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, `run_live_${channel}`).if).toBe(
-        `(inputs.expected_sha == '' || inputs.run_${channel}) && ${manualScenarioGuard}`,
+        `(${aggregateRun} || inputs.run_${channel}) && ${manualScenarioGuard}`,
       );
     }
     expect(releaseWorkflow).not.toContain("qa_live_matrix_release_checks");
@@ -15247,8 +15222,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
 
   it("loads the strict release validator from the isolated trusted tooling bundle", () => {
     const root = tempDirs.make("release-validation-tooling-");
-    // Both trusted publisher checkouts acquire the complete scripts tree, not an
-    // independently maintained list of the validator's transitive dependencies.
     copyTreeCloseOnExec("scripts", join(root, "scripts"));
     const result = spawnSync(
       process.execPath,
@@ -15351,8 +15324,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       copyFileSync(join(REPO_ROOT, "scripts", "lib", name), join(tooling, name));
     }
     const factsPath = join(root, "package-check-facts");
-    // Use real shallow Git history; the package-check stand-in enforces the
-    // same ancestry boundary without building or contacting a registry.
     const result = runBash(
       [
         'timeout() { shift 3; "$@"; }',
@@ -15402,7 +15373,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       expect(workflow.on?.workflow_dispatch?.inputs?.[input]).toMatchObject({ required: false });
     }
     expect(publish.needs).toEqual(["resolve_release_target"]);
-    // Core-only publication must retain approval for a later Windows attachment.
     expect(workflowStep(publish, "Write Windows release approval").if).toBe(
       "${{ inputs.publish_openclaw_npm && inputs.npm_dist_tag != 'extended-stable' }}",
     );
@@ -15824,7 +15794,6 @@ promote_windows_release_assets
     expect(clawHubInputs?.release_publish_run_attempt).toBeDefined();
     expect(clawHubInputs?.release_publish_full_ref).toBeDefined();
     expect(clawHubInputs?.release_publish_workflow_sha).toBeDefined();
-    // The parent's attested approval receipt lets the child skip its own gate.
     expect(clawHubPublish.needs).toContain("approve_plugins_clawhub_release");
 
     const bootstrapWorkflow = ".github/workflows/plugin-clawhub-new.yml";
@@ -15964,7 +15933,6 @@ promote_windows_release_assets
     expect(
       readWorkflow(PLUGIN_CLAWHUB_RELEASE_WORKFLOW).jobs?.verify_published_clawhub_package,
     ).toBeUndefined();
-    // The parent's attested approval receipt lets the child skip its own gate.
     expect(clawHubApproval.environment).toBe(
       "${{ needs.validate_release_publish_approval.outputs.parent_approval != 'receipt' && 'clawhub-plugin-release' || '' }}",
     );

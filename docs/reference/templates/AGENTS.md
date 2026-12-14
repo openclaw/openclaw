@@ -3,6 +3,7 @@ summary: "Workspace template for AGENTS.md"
 title: "AGENTS.md template"
 read_when:
   - Bootstrapping a workspace manually
+  - Editing the bootstrap loader. Follow the root AGENTS.md rule to omit explanatory source comments and preserve the seeded workspace text.
 ---
 
 # AGENTS.md - Your Workspace

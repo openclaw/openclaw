@@ -261,7 +261,6 @@ describe("Claude CLI transcript probes", () => {
         if (delay !== GRACE_MS) {
           return schedule(handler, delay, ...args);
         }
-        // Hold only this probe's grace sleep; worker completion must retain native timers.
         setTimeoutSpy.mockRestore();
         graceFires += 1;
         graceStarted.resolve();

@@ -67,7 +67,6 @@ it.each(["open", "closed"] as const)("navigates menus inside a %s shadow root", 
     replacementRoot.append(container);
     await Promise.resolve();
     expect(root.querySelector("[data-openclaw-overlay-style]")).toBeNull();
-    // Overlay and keycap styles are each shared by the root menu and its submenu.
     expect(replacementRoot.querySelectorAll("[data-openclaw-overlay-style]")).toHaveLength(2);
     expect(getComputedStyle(child.querySelector("kbd")!).borderRadius).toBe("4px");
     trigger.focus();

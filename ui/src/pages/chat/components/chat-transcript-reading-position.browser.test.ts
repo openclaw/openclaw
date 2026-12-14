@@ -36,6 +36,7 @@ function readingPosition(offset: number, presented = () => true) {
   viewport.scrollTop = offset;
   const queued: (() => void)[] = [];
   const elements = new Map<string, HTMLElement>();
+  const rowIndexes = new Map(rows.map((_, index) => [String(index), index]));
   const position = new TranscriptReadingPosition({
     virtualizer,
     layout: new TranscriptLayoutOwner(() => {}),
@@ -47,7 +48,7 @@ function readingPosition(offset: number, presented = () => true) {
     messageElements: { elements },
     initialRange: {
       pending: false,
-      rowIndexes: new Map(rows.map((_, index) => [String(index), index])),
+      rowIndexes,
     },
     searchReturn: { firstMessageKey: undefined },
     headerHeight: 0,
@@ -57,7 +58,7 @@ function readingPosition(offset: number, presented = () => true) {
   });
   position.capture();
   const distanceFromEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-  return { viewport, rows, position, queued, elements, distanceFromEnd };
+  return { viewport, rows, position, virtualizer, rowIndexes, queued, elements, distanceFromEnd };
 }
 
 it("queues reconciliation again after a hidden pane dropped the last request", () => {
@@ -67,6 +68,169 @@ it("queues reconciliation again after a hidden pane dropped the last request", (
   presented = true;
   position.queueReconcile();
   expect(queued).toHaveLength(1);
+});
+
+it("does not follow a lower row when scrolling up ahead of the painted range", () => {
+  const { viewport, rows, position } = readingPosition(800);
+  const parked = rows.slice(0, 4);
+  for (const row of parked) {
+    row.style.opacity = "0";
+  }
+  viewport.scrollTop = 200;
+  position.onScroll();
+  for (const row of parked) {
+    row.style.opacity = "";
+  }
+  position.reconcile();
+  rows[3]!.style.height = "240px";
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(200);
+});
+
+it("keeps the visible reading anchor while earlier rows are still settling", () => {
+  const { viewport, rows, position, virtualizer } = readingPosition(800);
+  for (const row of rows.slice(0, 4)) {
+    row.style.opacity = "0";
+  }
+  viewport.scrollTop = 200;
+  virtualizer.scrollOffset = viewport.scrollTop;
+  position.onScroll();
+  const reader = rows[4]!;
+  const top = reader.getBoundingClientRect().top;
+
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+  virtualizer.getVirtualItems();
+  virtualizer.resizeItem(1, 160);
+  position.syncVirtual();
+  const forecast = rows[2]!;
+  forecast.style.opacity = "";
+  forecast.dataset.preparedRow = "true";
+  position.reconcile();
+  forecast.style.position = "relative";
+  forecast.style.top = "40px";
+  position.reconcile();
+
+  expect(reader.getBoundingClientRect().top).toBe(top);
+});
+
+it("keeps the last painted position until an upward jump has a visible destination", () => {
+  const { viewport, rows, position } = readingPosition(800);
+  const reader = rows[7]!;
+  const top = reader.getBoundingClientRect().top;
+  for (const row of rows.slice(0, 7)) {
+    row.style.opacity = "0";
+  }
+
+  viewport.scrollTop = 360;
+  position.onScroll();
+  rows[0]!.style.height = "0";
+  rows[1]!.style.height = "0";
+  position.reconcile();
+
+  expect(reader.getBoundingClientRect().top).toBe(top + 440);
+});
+
+it("keeps the range contiguous up to a visible reading row", () => {
+  const { viewport, position, rowIndexes } = readingPosition(800);
+  const destination = { startIndex: 1, endIndex: 4, count: 10, overscan: 1 };
+
+  viewport.scrollTop = 650;
+  expect(position.extractRange(destination, rowIndexes)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  expect(position.extractRange({ ...destination, startIndex: 0, endIndex: 0 }, rowIndexes)).toEqual(
+    [0, 1, 7],
+  );
+
+  viewport.scrollTop = 0;
+  expect(position.extractRange(destination, rowIndexes)).toEqual([0, 1, 2, 3, 4, 5]);
+});
+
+it("anchors the painted destination before its row measurements arrive", () => {
+  const { viewport, rows, position, virtualizer } = readingPosition(800);
+  for (let index = 0; index < 6; index++) {
+    virtualizer.itemSizeCache.delete(String(index));
+  }
+
+  viewport.scrollTop = 200;
+  position.onScroll();
+  const reader = rows[2]!;
+  const top = reader.getBoundingClientRect().top;
+  rows[0]!.style.height = "60px";
+  position.reconcile();
+
+  expect(reader.getBoundingClientRect().top).toBe(top);
+});
+
+it("ignores a resize when the painted range is below the reader", () => {
+  const { viewport, rows, position } = readingPosition(800);
+  for (const row of rows.slice(0, 6)) {
+    row.style.opacity = "0";
+  }
+  viewport.scrollTop = 200;
+  position.onScroll();
+
+  rows[6]!.style.height = "160px";
+  position.reconcile();
+
+  expect(viewport.scrollTop).toBe(200);
+});
+
+it("preserves a visible image while content above it grows and its clipped caption moves", () => {
+  const { viewport, rows, position } = readingPosition(80);
+  rows[0]!.style.opacity = rows[1]!.style.opacity = "0";
+  const row = rows[2]!;
+  row.style.overflow = "hidden";
+  const image = row.appendChild(document.createElement("img"));
+  image.style.cssText = "display:block;width:20px;height:260px";
+  row.appendChild(document.createElement("p")).textContent = "Image caption";
+  position.capture();
+  const top = image.getBoundingClientRect().top;
+
+  image.style.height = "300px";
+  rows[1]!.style.height = "150px";
+  position.reconcile();
+
+  expect(viewport.scrollTop).toBe(110);
+  expect(image.getBoundingClientRect().top).toBe(top);
+});
+
+it("keeps a painted forecast row in place when it joins the measured transcript", () => {
+  const { viewport, rows, position } = readingPosition(80);
+  const row = rows[2]!;
+  for (const candidate of rows) {
+    if (candidate !== row) {
+      candidate.style.opacity = "0";
+    }
+  }
+  row.dataset.preparedRow = "true";
+  row.style.position = "relative";
+  row.style.top = "30px";
+  position.capture();
+  const top = row.getBoundingClientRect().top;
+
+  delete row.dataset.preparedRow;
+  row.style.top = "";
+  position.reconcile();
+
+  expect(viewport.scrollTop).toBe(50);
+  expect(row.getBoundingClientRect().top).toBe(top);
+});
+
+it("keeps visible measured content still when a forecast row is repositioned", () => {
+  const { viewport, rows, position } = readingPosition(80);
+  rows[0]!.style.opacity = rows[1]!.style.opacity = "0";
+  const forecast = rows[2]!;
+  forecast.dataset.preparedRow = "true";
+  forecast.style.position = "relative";
+  forecast.style.top = "30px";
+  const measured = rows[3]!;
+  position.capture();
+  const top = measured.getBoundingClientRect().top;
+
+  forecast.style.top = "";
+  position.reconcile();
+
+  expect(viewport.scrollTop).toBe(80);
+  expect(measured.getBoundingClientRect().top).toBe(top);
 });
 
 it("keeps native zero when content above the reader grows at the transcript start", () => {

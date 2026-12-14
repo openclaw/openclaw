@@ -11,7 +11,6 @@ function fitsReplayLimit(value: string): boolean {
   if (value.length <= MAX_REPLAY_ARGUMENT_CHARS) {
     return true;
   }
-  // The Responses field limit counts code points, not UTF-16 code units.
   let count = 0;
   for (const _ of value) {
     if (++count > MAX_REPLAY_ARGUMENT_CHARS) {
@@ -25,8 +24,6 @@ export function boundSerializedToolArgumentsForReplay(value: string): string {
   if (fitsReplayLimit(value)) {
     return value;
   }
-  // Keep number lexemes and duplicate keys. Parsing the whole object would change
-  // unsafe integers; only string literals can be losslessly re-encoded this way.
   const parts: string[] = [];
   let start = 0;
   let inString = false;
@@ -49,9 +46,7 @@ export function boundSerializedToolArgumentsForReplay(value: string): string {
     if (!inString && fitsReplayLimit(compact)) {
       return compact;
     }
-  } catch {
-    // Malformed oversized string literals cannot be replayed as JSON.
-  }
+  } catch {}
   return JSON.stringify(OMITTED_ARGUMENTS);
 }
 

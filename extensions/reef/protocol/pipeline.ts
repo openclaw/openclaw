@@ -40,10 +40,6 @@ export interface ReviewApproval {
 
 export type ReviewDecisionState = "none" | "pending" | { approved: boolean };
 
-// lookup runs BEFORE any guard call on redelivery: a pending review must
-// short-circuit without re-classifying, or every redelivery becomes a fresh
-// roll of a stochastic classifier and a single stray "allow" bypasses the
-// owner's still-pending review (observed live before this contract existed).
 export interface ReviewGate {
   lookup(approvalDigest: string): Promise<ReviewDecisionState>;
   request(request: ReviewRequest): Promise<ReviewApproval | undefined>;
@@ -122,8 +118,6 @@ export type InboundResult =
 
 const REPLAY_CLAIM_HEARTBEAT_MS = 60_000;
 
-// Caller MUST ack the relay with receipt. For accepted or duplicate-accepted results, it MUST
-// idempotently deliver every present body to channel ingress, keyed by envelope id.
 export async function composeInbound(options: ComposeInboundOptions): Promise<InboundResult> {
   const opened = await openClaimed(options);
   if (opened.claim === "duplicate") {
@@ -198,8 +192,6 @@ export async function composeInbound(options: ComposeInboundOptions): Promise<In
         throw error;
       }
       const reviewDenied = error.stage === "review" && error.reviewOutcome === "denied";
-      // A guard_failure records classifier unavailability, not a content denial.
-      // Release that claim for redelivery instead of signing a terminal rejection.
       const guardDenied =
         error.stage === "guard" &&
         error.verdict?.decision === "deny" &&
@@ -336,8 +328,6 @@ async function classifyWithReview(
     }
     return verdict;
   };
-  // The recorded review decision owns redelivery: consult it before spending a
-  // guard call. Pending retries add neither classifications nor audit entries.
   const existingDecision = (await options.reviewGate?.lookup(approvalDigest)) ?? "none";
   let verdict: Verdict | undefined;
   let approval: ReviewApproval | undefined;
@@ -370,8 +360,6 @@ async function classifyWithReview(
       approvalDigest,
     );
   }
-  // One post-approval classification per delivery attempt, whether the approval
-  // arrived inside the original call or before a relay redelivery.
   await options.audit.appendEvent("review_approval", { ...binding, approved: true });
   return classify(true);
 }

@@ -9,7 +9,6 @@ export type RecoveryRequest = (
 
 export async function recoverTerminalReply(params: {
   runId: string;
-  userTurnRunId?: string;
   scope: { sessionKey?: string; agentId?: string; sessionId?: string };
   result: unknown;
   request: RecoveryRequest;
@@ -63,13 +62,12 @@ export async function recoverTerminalReply(params: {
     sessionKey: scope.sessionKey,
     ...(scope.agentId ? { agentId: scope.agentId } : {}),
   };
-  const userTurnKey = `${params.userTurnRunId ?? runId}:user`;
+  const userTurnKey = `${runId}:user`;
   let offset: number | undefined;
   let sessionId = expectedSessionId;
   const pages: Record<string, unknown>[][] = [];
   let complete = false;
   try {
-    // Bound reconnect work; a missing exact occurrence must not become another run's answer.
     for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
       signal.throwIfAborted();
       const page = asRecord(
@@ -86,7 +84,6 @@ export async function recoverTerminalReply(params: {
         sessionId = page.sessionId;
       }
       const messages = Array.isArray(page.messages) ? page.messages.map(asRecord) : [];
-      // The submitted user turn precedes every assistant item for this run.
       const inputIndex = messages.findIndex(
         (message) =>
           message.role === "user" && asRecord(message["__openclaw"]).idempotencyKey === userTurnKey,
@@ -188,7 +185,6 @@ export async function recoverTerminalReply(params: {
                   : [];
               })
               .join("\n");
-      // Match the live item boundary: existing provider newlines supply the padding.
       if (outputText && text) {
         const trailing = outputText.endsWith("\n\n") ? 2 : outputText.endsWith("\n") ? 1 : 0;
         const leading = text.startsWith("\n\n") ? 2 : text.startsWith("\n") ? 1 : 0;

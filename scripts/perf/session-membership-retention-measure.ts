@@ -1,12 +1,3 @@
-/**
- * Membership read + worker-wire clone against a stopped synthetic Team-shape fixture.
- * Never use a live or production state directory. Run alternating baseline/candidate processes:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-membership-retention-measure.ts
- *   --fixture <synthetic-state> --output <new-dir> --iterations 2000 --page-size 128 --mode timing
- * Repeat with --mode allocation; sampled timings are diagnostic. --baseline-dir selects a sparse
- * source overlay containing src/config/sessions/session-membership-facts.ts. Each result records
- * its owner hash, value digest, CPU, allocation, GC, wire size and full-cohort retained heap.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

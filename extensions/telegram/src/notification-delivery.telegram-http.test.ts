@@ -13,9 +13,6 @@ import { telegramPlugin } from "./channel.js";
 import { resetTelegramAccountThrottlersForTest } from "./runtime.test-support.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 
-// The payload OpenClaw builds for a chat app notification: a linked title, the body, and
-// authored fallback text. Session titles and summaries are untrusted text, and the link
-// must survive query strings.
 const title = "Fix *bold* _x_ `code` [a](b) & \\ end";
 const body = "Compare a<b && c>d. **Shipped** it.";
 const url = 'https://claw.example/chat/a(1)?x=1&y="2"';
@@ -115,7 +112,6 @@ describe("notification delivery through the Telegram adapter", () => {
       chatId: "123",
       token: fixture.cfg.channels.telegram.botToken,
       runtime: fixture.runtime,
-      // A presentation-only reply: its text comes from the rendered presentation.
       replies: [{ presentation: payload.presentation }],
       replyToMode: "off",
       textLimit: 4000,
@@ -176,7 +172,6 @@ describe("notification delivery through the Telegram adapter", () => {
         to: "123",
       });
     }
-    // A DM reply's origin and the DM target are the same conversation.
     expect(messaging.normalizeTarget!("telegram:123")).toBe(messaging.normalizeTarget!("123"));
     expect(messaging.normalizeTarget!("telegram:-1001:topic:123")).not.toBe(
       messaging.normalizeTarget!("123"),

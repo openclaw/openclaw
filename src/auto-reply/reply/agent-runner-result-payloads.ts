@@ -29,6 +29,7 @@ import {
   createChildDiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
@@ -47,7 +48,6 @@ import {
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-import { appendCyberAccessProgramNotice } from "./access-program-notice.js";
 import {
   buildSilentFallbackFailurePayload,
   hasSuccessfulSourceReplyDelivery,
@@ -148,7 +148,6 @@ export async function prepareReplyAgentPayloads(state: {
     trigger: resolveReplyRunTrigger(context),
     currentInboundEventKind: followupRun.currentInboundEventKind,
   } satisfies Parameters<typeof shouldDeliverMissingReplyNotice>[0];
-  // A person who steered into this automatic turn turns its optional policy into an owed answer.
   const terminalReplyExpectation = resolveReplyExpectation(replyPolicy);
   const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice(replyPolicy);
   const backgroundMissingReply =
@@ -171,7 +170,6 @@ export async function prepareReplyAgentPayloads(state: {
     runResult.meta.terminalReply.code === "message-tool-not-called" &&
     followupRun.strandedReplyRetry !== true;
   const implicitContinuation = runResult.meta?.continuationPending === true;
-  // Completion-message children own their continuation; detached media retains its own run owner.
   const continuationOwner =
     implicitContinuation && hasCompletionMessageSessionSpawn(runResult.acceptedSessionSpawns)
       ? {
@@ -190,23 +188,19 @@ export async function prepareReplyAgentPayloads(state: {
     messagingToolSentMediaUrls: runResult.messagingToolSentMediaUrls,
     messagingToolSentTargets: runResult.messagingToolSentTargets,
   });
-  const committedMessagingToolSourceReplyDelivery =
-    hasCommittedSourceReplyDeliveryEvidence(runResult);
   const completedSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
-  // A terminal payload can confirm an earlier progress send as its final answer.
-  // Explicit delivery custody and unfinished/failed turns remain authoritative.
   const canCompleteFromMessagingToolDuplicate =
     runResult.sourceReplyDeliveryState === undefined &&
     (resolveExplicitFinalSourceReplyDeliveryEvidence(runResult) === undefined ||
       (successfulTerminal &&
         !pendingContinuation &&
         followupRun.run.sourceReplyDeliveryMode !== "message_tool_only"));
-  const visibleOutboundDelivery = hasVisibleOutboundDeliveryEvidence(runResult);
-  const successfulSideEffectDelivery =
+  const hasVisibleMessageDelivery =
     successfulSourceReplyDelivery ||
-    committedMessagingToolSourceReplyDelivery ||
-    visibleOutboundDelivery ||
+    hasCommittedSourceReplyDeliveryEvidence(runResult) ||
     runResult.didSendDeterministicApprovalPrompt === true;
+  const successfulSideEffectDelivery =
+    hasVisibleMessageDelivery || hasVisibleOutboundDeliveryEvidence(runResult);
   const terminalReplyDelivery = await resolveTerminalReplyDelivery({
     blockReplyPipeline,
     directBlockDeliveries,
@@ -242,14 +236,6 @@ export async function prepareReplyAgentPayloads(state: {
         }
       }
     : undefined;
-  // Compaction notices are progress, not a terminal reply. Dispatcher-backed
-  // delivery settles after this run returns, so it cannot prove turn completion here.
-  const shouldDeliverTerminalFailure = Boolean(
-    terminalFailurePayload &&
-    completion.outcome !== "delivered" &&
-    completion.outcome !== "pending" &&
-    completion.outcome !== "blocked",
-  );
   const fallbackFailureKnown =
     fallbackAttempts.length > 0 || configuredFallbackModel.persistedAutoFallback;
   const hasSpecificFallbackFailure = fallbackTransition.fallbackActive && fallbackFailureKnown;
@@ -262,19 +248,23 @@ export async function prepareReplyAgentPayloads(state: {
           continuationPending: implicitContinuation,
           mediaContinuation: implicitContinuation && !continuationOwner,
           yieldAcknowledgment: runResult.meta?.yieldAcknowledgment,
-          // Child spawns do not suppress a model-authored acknowledgment.
-          hasVisibleMessageDelivery:
-            successfulSourceReplyDelivery ||
-            committedMessagingToolSourceReplyDelivery ||
-            runResult.didSendDeterministicApprovalPrompt === true,
+          hasVisibleMessageDelivery,
+          steeredInputUnanswered: hasUnansweredSteeredUserInput(replyOperation),
         });
-  const missingReplyPayload =
-    strandedFinal ||
-    terminalFailurePayload ||
-    !missingReplyNoticeAllowed ||
-    completion.outcome !== "missing"
+  const terminalFailure =
+    completion.outcome === "delivered" ||
+    completion.outcome === "pending" ||
+    completion.outcome === "blocked"
       ? undefined
-      : createMissingReplyNotice();
+      : terminalFailurePayload;
+  const terminalNotice = waitingStatusPayload ?? terminalFailure;
+  const needsMissingNotice =
+    completion.outcome === "missing" &&
+    missingReplyNoticeAllowed &&
+    !strandedFinal &&
+    !hasSpecificFallbackFailure;
+  const additionalPayload =
+    terminalNotice ?? (needsMissingNotice ? createMissingReplyNotice() : undefined);
   const buildStrandedRetryMissingDeliveryDiagnostic = (): ReplyPayload | undefined => {
     if (
       !missingReplyNoticeAllowed ||
@@ -296,8 +286,6 @@ export async function prepareReplyAgentPayloads(state: {
       runtimePolicySessionKey,
       opts,
     });
-    // The guard above limits this to a one-shot recovery turn. A second miss
-    // always gets a diagnostic, even when the retry produced no final text.
     const recovery = resolveStrandedReplyRecovery({
       base: followupRun,
       replyOperation,
@@ -314,30 +302,17 @@ export async function prepareReplyAgentPayloads(state: {
   if (sourceReplyDelivery === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
-  // WebChat links resolve against saved transcript entries, not RPC run IDs.
   const recorder = followupRun.userTurnTranscriptRecorder;
   const currentMessageId =
     isInternalMessageChannel(replyToChannel) && recorder
       ? recorder.getAdmissionReceipt()?.entryId
       : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
-  // A terminal fallback is built separately after normal payload filtering.
-  // Share this state across deliverable lanes so replyToMode=first still threads
-  // at most one visible payload without hidden reasoning/commentary consuming it.
   const applyDeliveredReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
   const isGeneratedToolWarning = (payload: ReplyPayload) =>
     getReplyPayloadMetadata(payload)?.toolErrorWarning !== undefined;
   const isPayloadLaneEnabled = (payload: ReplyPayload) =>
     (payload.isReasoning !== true || reasoningPayloadsEnabled) &&
     (payload.isCommentary !== true || opts?.commentaryPayloadsEnabled === true);
-  const applyFinalReplyToMode = (payload: ReplyPayload) => {
-    const laneEnabled = isPayloadLaneEnabled(payload);
-    const isFilteredPayload =
-      normalizeReplyPayload(payload, { applyChannelTransforms: false }) === null;
-    const shouldDeferToolWarning = waitingStatusPayload && isGeneratedToolWarning(payload);
-    return !laneEnabled || isFilteredPayload || shouldDeferToolWarning
-      ? payload
-      : applyDeliveredReplyToMode(payload);
-  };
   const buildFinalPayloads = async (payloads: ReplyPayload[]) => {
     const result = await buildReplyPayloads({
       config: cfg,
@@ -351,7 +326,11 @@ export async function prepareReplyAgentPayloads(state: {
       replyToChannel,
       currentMessageId,
       replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
-      applyReplyToMode: applyFinalReplyToMode,
+      applyReplyToMode: (payload) =>
+        (waitingStatusPayload && isGeneratedToolWarning(payload)) ||
+        normalizeReplyPayload(payload, { applyChannelTransforms: false }) === null
+          ? payload
+          : applyDeliveredReplyToMode(payload),
       messageProvider: followupRun.run.messageProvider,
       messagingToolSentTexts: runResult.messagingToolSentTexts,
       messagingToolSentMediaUrls: runResult.messagingToolSentMediaUrls,
@@ -367,7 +346,8 @@ export async function prepareReplyAgentPayloads(state: {
     return result.replyPayloads;
   };
   const returnSilentFallbackFailureIfNeeded = async (): Promise<ReplyPayload | undefined> => {
-    if (backgroundMissingReply) {
+    // The first private final still has a delivery retry, even on a fallback model.
+    if (strandedFinal || backgroundMissingReply) {
       return undefined;
     }
     const silentFallbackFailurePayload = buildSilentFallbackFailurePayload({
@@ -440,14 +420,6 @@ export async function prepareReplyAgentPayloads(state: {
     !fallbackExhausted &&
     !preserveUserFacingSessionState &&
     (fallbackTransition.fallbackTransitioned || fallbackTransition.fallbackCleared);
-  const fallbackNoticeChatType =
-    fallbackNoticeChanged && !providerPolicyRetrySucceeded
-      ? normalizeChatType(sessionCtx.ChatType)
-      : undefined;
-  const shouldDeliverFallbackNotice =
-    fallbackNoticeChatType !== "group" &&
-    fallbackNoticeChatType !== "channel" &&
-    followupRun.providerFailureAudience !== "member";
   let fallbackNoticeText: string | null = successfulProviderPolicyRetry
     ? buildProviderPolicyRetryNotice({
         provider: successfulProviderPolicyRetry.provider,
@@ -455,56 +427,42 @@ export async function prepareReplyAgentPayloads(state: {
         cfg,
       })
     : null;
-  const fallbackModels = {
-    selectedProvider,
-    selectedModel,
-    activeProvider: sessionModel.provider,
-    activeModel: sessionModel.model,
-    requestedFastMode: runResult.meta.agentMeta?.requestedFastMode,
-  };
-  if (fallbackNoticeChanged && fallbackTransition.fallbackTransitioned) {
+  if (fallbackNoticeChanged) {
+    const { fallbackTransitioned, previousState, reasonSummary, attemptSummaries } =
+      fallbackTransition;
+    const models = {
+      selectedProvider,
+      selectedModel,
+      activeProvider: sessionModel.provider,
+      activeModel: sessionModel.model,
+      requestedFastMode: runResult.meta.agentMeta?.requestedFastMode,
+    };
+    const previousActiveModel = previousState.activeModel;
     emitAgentEvent({
       runId,
       sessionKey,
       stream: "lifecycle",
-      data: {
-        phase: "fallback",
-        ...fallbackModels,
-        reasonSummary: fallbackTransition.reasonSummary,
-        attemptSummaries: fallbackTransition.attemptSummaries,
-        attempts: fallbackAttempts,
-      },
+      data: fallbackTransitioned
+        ? {
+            phase: "fallback",
+            ...models,
+            reasonSummary,
+            attemptSummaries,
+            attempts: fallbackAttempts,
+          }
+        : { phase: "fallback_cleared", ...models, previousActiveModel },
     });
-    if (shouldDeliverFallbackNotice && !providerPolicyRetrySucceeded) {
-      fallbackNoticeText = buildFallbackNotice({
-        ...fallbackModels,
-        attempts: fallbackAttempts,
-        cfg,
-      });
+    const chatType = normalizeChatType(sessionCtx.ChatType);
+    if (
+      !providerPolicyRetrySucceeded &&
+      chatType !== "group" &&
+      chatType !== "channel" &&
+      followupRun.providerFailureAudience !== "member"
+    ) {
+      fallbackNoticeText = fallbackTransitioned
+        ? buildFallbackNotice({ ...models, attempts: fallbackAttempts, cfg })
+        : buildFallbackClearedNotice({ selectedProvider, selectedModel, previousActiveModel });
     }
-  }
-  if (fallbackNoticeChanged && fallbackTransition.fallbackCleared) {
-    emitAgentEvent({
-      runId,
-      sessionKey,
-      stream: "lifecycle",
-      data: {
-        phase: "fallback_cleared",
-        ...fallbackModels,
-        previousActiveModel: fallbackTransition.previousState.activeModel,
-      },
-    });
-    if (shouldDeliverFallbackNotice && !providerPolicyRetrySucceeded) {
-      fallbackNoticeText = buildFallbackClearedNotice({
-        selectedProvider,
-        selectedModel,
-        previousActiveModel: fallbackTransition.previousState.activeModel,
-      });
-    }
-  }
-  // Silent finals drop notices, so leave the one-time claim for a visible reply.
-  if (!authoredSilence && !automationNoChange) {
-    fallbackNoticeText = appendCyberAccessProgramNotice(fallbackNoticeText, context, accounting);
   }
   const fallbackNoticePayloads: ReplyPayload[] = fallbackNoticeText
     ? [
@@ -558,7 +516,6 @@ export async function prepareReplyAgentPayloads(state: {
     });
   }
 
-  // Dispatch installs onRawLlmResponse only when output capture is enabled.
   if (opts?.onRawLlmResponse) {
     const finalDiagnosticResponse = resolveDiagnosticModelResponse(runResult);
     if (finalDiagnosticResponse !== undefined) {
@@ -566,7 +523,6 @@ export async function prepareReplyAgentPayloads(state: {
     }
   }
 
-  // An authored NO_REPLY or no-change ending is no answer to a person who is owed one.
   const quietFinal = (authoredSilence || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
     payloadArray,
@@ -579,9 +535,7 @@ export async function prepareReplyAgentPayloads(state: {
       completion.outcome !== "delivered" &&
       payloadArray.length === 0 &&
       fallbackNoticePayloads.length === 0 &&
-      !shouldDeliverTerminalFailure &&
-      !waitingStatusPayload &&
-      (!missingReplyPayload || hasSpecificFallbackFailure))
+      !additionalPayload)
   ) {
     return finishEmptyReply();
   }
@@ -598,45 +552,36 @@ export async function prepareReplyAgentPayloads(state: {
   if (sourceReplyDelivery !== "delivered" && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
-  const replyPayloadsWithoutToolWarnings = waitingStatusPayload
+  const terminalCandidates = waitingStatusPayload
     ? replyPayloads.filter((payload) => !isGeneratedToolWarning(payload))
     : replyPayloads;
+  const requireSourceDelivery =
+    terminalNotice && followupRun.run.sourceReplyDeliveryMode === "message_tool_only";
   const hasTerminalReply =
     completion.outcome === "delivered" ||
-    replyPayloadsWithoutToolWarnings.some(
+    terminalCandidates.some(
       (payload) =>
         isReplyPayloadTerminalContent(payload) &&
-        ((!shouldDeliverTerminalFailure && !waitingStatusPayload) ||
-          followupRun.run.sourceReplyDeliveryMode !== "message_tool_only" ||
-          getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true) &&
-        normalizeReplyPayload(payload, { applyChannelTransforms: false }) !== null,
+        (!requireSourceDelivery ||
+          getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
     );
-  if (waitingStatusPayload && hasTerminalReply) {
-    replyPayloads = replyPayloadsWithoutToolWarnings;
-  }
-  if (!hasTerminalReply && !waitingStatusPayload && !strandedFinal) {
-    recordMissingReply();
-  }
-  if (shouldDeliverTerminalFailure && !hasTerminalReply && terminalFailurePayload) {
-    replyPayloads = [...replyPayloads, ...(await buildFinalPayloads([terminalFailurePayload]))];
-  } else if (waitingStatusPayload && !hasTerminalReply) {
-    const acknowledgmentPayloads = await buildFinalPayloads([waitingStatusPayload]);
-    replyPayloads =
-      acknowledgmentPayloads.length > 0
-        ? [...replyPayloadsWithoutToolWarnings, ...acknowledgmentPayloads]
-        : replyPayloads.map((payload) =>
-            isGeneratedToolWarning(payload) ? applyFinalReplyToMode(payload) : payload,
-          );
-  } else if (hasSpecificFallbackFailure && !hasTerminalReply) {
-    const silentFallbackFailurePayload = await returnSilentFallbackFailureIfNeeded();
-    if (silentFallbackFailurePayload) {
-      return { kind: "return" as const, value: silentFallbackFailurePayload };
+  if (hasTerminalReply) {
+    replyPayloads = terminalCandidates;
+  } else {
+    if (!waitingStatusPayload && !strandedFinal) {
+      recordMissingReply();
     }
-  } else if (missingReplyPayload && !hasTerminalReply) {
-    const emptyPayloads = await buildFinalPayloads([
-      buildStrandedRetryMissingDeliveryDiagnostic() ?? missingReplyPayload,
-    ]);
-    replyPayloads = [...replyPayloads, ...emptyPayloads];
+    if (additionalPayload) {
+      const added = await buildFinalPayloads([additionalPayload]);
+      if (added.length > 0) {
+        replyPayloads = [...terminalCandidates, ...added];
+      }
+    } else if (hasSpecificFallbackFailure) {
+      const failure = await returnSilentFallbackFailureIfNeeded();
+      if (failure) {
+        return { kind: "return" as const, value: failure };
+      }
+    }
   }
 
   replyPayloads = attachMcpAppChannelAction({
@@ -651,51 +596,44 @@ export async function prepareReplyAgentPayloads(state: {
   });
 
   const hasVisibleReplyPayload = replyPayloads.some(
-    (payload) =>
-      payload.isError ||
-      (!isReplyPayloadStatusNotice(payload) &&
-        isPayloadLaneEnabled(payload) &&
-        normalizeReplyPayload(payload, { applyChannelTransforms: false }) !== null),
+    (payload) => payload.isError || !isReplyPayloadStatusNotice(payload),
   );
-  const canDeliverStandaloneFallbackNotice =
-    Boolean(blockReplyPipeline?.didStream()) || successfulSideEffectDelivery;
   if (
     !strandedFinal &&
     completion.outcome !== "delivered" &&
-    (replyPayloads.length === 0 || (!hasVisibleReplyPayload && !canDeliverStandaloneFallbackNotice))
+    (replyPayloads.length === 0 ||
+      (!hasVisibleReplyPayload &&
+        !blockReplyPipeline?.didStream() &&
+        !successfulSideEffectDelivery))
   ) {
     return finishEmptyReply();
   }
 
-  const successfulCronAdds = runResult.successfulCronAdds ?? 0;
-  // The built-in harness omits its summary when no tools ran. Other harnesses may
-  // not report tool use. A winning fallback may omit earlier calendar or shell calls.
   const checkCompletion =
     fallbackAttempts.length === 0 &&
     runResult.meta?.executionTrace?.fallbackUsed !== true &&
     runResult.meta?.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
     runResult.successfulCronAdds === 0 &&
     (runResult.meta.toolSummary === undefined || runResult.meta.toolSummary.calls === 0);
-  const hasReminderCommitment = replyPayloads.some(
-    (payload) =>
-      !payload.isError &&
-      !isReplyPayloadStatusNotice(payload) &&
-      typeof payload.text === "string" &&
-      hasUnbackedReminderCommitment(payload.text, checkCompletion),
-  );
-  // Suppress the guard note when an existing cron job (created in a prior
-  // turn) already covers the commitment — avoids false positives.
-  const coveredByExistingCron =
-    hasReminderCommitment && successfulCronAdds === 0
-      ? await hasSessionRelatedCronJobs(sessionKey)
-      : false;
-  const guardedReplyPayloads =
-    hasReminderCommitment && successfulCronAdds === 0 && !coveredByExistingCron
-      ? appendUnscheduledReminderNote(
-          replyPayloads,
-          checkCompletion && coveredByExistingCron === false,
-        )
-      : replyPayloads;
+  let guardedReplyPayloads = replyPayloads;
+  if (
+    (runResult.successfulCronAdds ?? 0) === 0 &&
+    replyPayloads.some(
+      (payload) =>
+        !payload.isError &&
+        !isReplyPayloadStatusNotice(payload) &&
+        typeof payload.text === "string" &&
+        hasUnbackedReminderCommitment(payload.text, checkCompletion),
+    )
+  ) {
+    const covered = await hasSessionRelatedCronJobs(sessionKey);
+    if (!covered) {
+      guardedReplyPayloads = appendUnscheduledReminderNote(
+        replyPayloads,
+        checkCompletion && covered === false,
+      );
+    }
+  }
 
   const statusPayload = guardedReplyPayloads.find(
     (payload) => getReplyPayloadMetadata(payload)?.continuationStatus === true,
@@ -724,8 +662,6 @@ export async function prepareReplyAgentPayloads(state: {
     replyUsageState,
   });
 
-  // Refresh inherited verbosity even when it started off: session preferences
-  // and plugin diagnostics may change while the model runs.
   if (followupRun.run.verboseLevelOverride !== "off" || followupRun.run.traceAuthorized === true) {
     activeSessionEntry = context.completion
       ? await context.completion.refresh()

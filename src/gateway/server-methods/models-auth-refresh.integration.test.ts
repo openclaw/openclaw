@@ -64,7 +64,6 @@ it("publishes saved credentials and persisted removals before acknowledging an a
   await expect(client.request("models.authStatus", { agentId: "main" })).resolves.toEqual(
     expect.objectContaining({ providers: expect.any(Array) }),
   );
-  // Change durable ownership without updating the pinned shared-store location.
   writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
   runOpenClawStateWriteTransaction((database) => {
     writePersistedAuthProfileStoreRaw(

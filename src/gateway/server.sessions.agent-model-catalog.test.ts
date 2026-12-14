@@ -13,7 +13,6 @@ import { writeSessionStore } from "./test-helpers.js";
 import { testState } from "./test-helpers.runtime-state.js";
 import * as sessions from "./test/server-sessions.test-helpers.js";
 
-// Prepared runtime eligibility is covered by the native choice owner tests.
 vi.mock("../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<typeof preparePublishedModelRuntimeChoice>(
     async ({ runtimeId, preferredRuntimeId }) => ({
@@ -204,7 +203,6 @@ test.each([false, true])("preserves write-scoped adoption (subagent: %s)", async
   const { workStorePath } = await createSelectedGlobalSessionStore();
   const otherRef = "work-provider/other";
   configureAgentModels({
-    // The subagent request is globally allowed so only its default-alias comparison loses scope.
     globalAllow: subagent ? [workRef, otherRef] : [mainRef],
     agentAllow: [workRef, otherRef],
     agentAlias: "agent-choice",

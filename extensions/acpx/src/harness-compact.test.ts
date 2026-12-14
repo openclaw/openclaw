@@ -155,6 +155,7 @@ async function runTurn(runtime: CompleteAcpRuntime) {
       hasPersisted: () => true,
       isBlocked: () => false,
       getAdmissionReceipt: () => ({ entryId: "user-entry-2" }),
+      resolveMessage: async () => undefined,
       persistApproved: async () => {},
     },
     workspaceDir: testState.workspaceDir,
@@ -302,9 +303,12 @@ describe("Antigravity compaction session", () => {
       ...policy,
     } as unknown as AgentHarnessCompactParams<2>);
     expect(prompts).toEqual(["/compact"]);
-    const sent = streamMock.consume.mock.calls[0]?.[0] as { turn: { handle: AcpRuntimeHandle } };
+    const sent = streamMock.consume.mock.calls[0]?.[0] as {
+      turn: { handle: AcpRuntimeHandle & { bridgeSession?: { contained?: boolean } } };
+    };
     expect(sent.turn.handle.sessionKey).toBe(
       `agent:main:harness:acp-antigravity:${sessionId}${variant}`,
     );
+    expect(sent.turn.handle.bridgeSession?.contained).toBe(variant ? true : undefined);
   });
 });

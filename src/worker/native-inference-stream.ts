@@ -33,8 +33,6 @@ function stringParts(value: unknown, includeKeys: boolean, strings: string[]): s
 }
 
 function generatedOutput(message: AssistantMessage) {
-  // Fixed protocol/request tags are not generated output. Keep independent strings
-  // independent: a later safe argument must not conceal an earlier field's prefix.
   const {
     content,
     role: _role,
@@ -80,7 +78,6 @@ function generatedOutput(message: AssistantMessage) {
   return { all, strings, structured, text };
 }
 
-/** Guard provider output before the shared loop can publish it or execute generated tools. */
 export function createNativeInferenceStreamGuard(
   native: NativeRuntimeResolved,
   observe?: WorkerModelObserver,
@@ -157,7 +154,6 @@ export function createNativeInferenceStreamGuard(
             );
           }
           if (event.type === "toolcall_delta") {
-            // Parsed argument snapshots can lag an incomplete JSON key/value.
             const priorDelta = toolArgumentDeltas.get(event.contentIndex) ?? "";
             const delta = priorDelta + event.delta;
             if (Buffer.byteLength(delta) > WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
@@ -170,8 +166,6 @@ export function createNativeInferenceStreamGuard(
             toolArgumentDeltas.set(event.contentIndex, delta);
             strings.push(delta);
             try {
-              // JSON escape spelling is not credential spelling. Do not publish
-              // raw previews until all their strings can be checked decoded.
               strings.push(stringParts(JSON.parse(delta) as unknown, true, strings));
               incompleteToolArguments.delete(event.contentIndex);
             } catch (error) {
@@ -202,8 +196,6 @@ export function createNativeInferenceStreamGuard(
             return;
           }
           if (terminal && incompleteToolArguments.size > 0) {
-            // An interrupted/malformed preview is not certified by a later
-            // snapshot. Preserve the checked authoritative result, not raw fragments.
             pending = [];
           }
           if (event.type === "error" && pending.length) {
@@ -238,8 +230,6 @@ export function createNativeInferenceStreamGuard(
             publish(event);
           }
         }
-        // result() is authoritative, including end(result) without a terminal event.
-        // Guard it before allowing the output stream to settle or release held events.
         const final = await source.result();
         publish(
           final.stopReason === "error" || final.stopReason === "aborted"
@@ -254,7 +244,6 @@ export function createNativeInferenceStreamGuard(
               : "succeeded",
         );
       } catch {
-        // Provider exceptions can contain headers/keys. Keep failures fixed and credential-free.
         const aborted = signal?.aborted === true;
         observation?.finish(aborted ? "cancelled" : "failed");
         output.push({

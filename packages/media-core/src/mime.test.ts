@@ -13,7 +13,6 @@ import {
   normalizeMimeType,
 } from "./mime.js";
 
-// file-type classifies this generic ISO-BMFF brand as video/mp4 without track metadata.
 const ISOM_BRAND_BUFFER = Buffer.from(
   "0000001c6674797069736f6d0000000069736f6d0000000000000000",
   "hex",
@@ -293,7 +292,6 @@ describe("normalizeMimeType", () => {
 });
 
 describe("prototype-named mime keys", () => {
-  // Untrusted headers must not resolve inherited Object.prototype members.
   it.each(["__proto__", "constructor"])("normalizeMimeType(%s) stays a plain string", (input) => {
     expect(normalizeMimeType(input)).toBe(input);
   });

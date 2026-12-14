@@ -10,7 +10,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { writeFixtureFiles } from "./z0632-fixtures.test-support.js";
 
-// Start cold, then reuse the discovered inventories for the remaining planner cases.
 vi.hoisted(() => vi.resetModules());
 afterAll(() => vi.resetModules());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -51,7 +50,6 @@ it("keeps exclusive aggregates out of cold canonical metadata discovery", () => 
 it("keeps source execution when narrow config owners no longer admit an artifact", () => {
   const tuiConfig = configPath("tui-pty");
   const helper = "src/tui/tui-pty-harness-assertion-test-support.test.ts";
-  // Isolate canonical execution policy from separately tested graph discovery.
   vi.spyOn(testProjects, "hasImportGraphImpactOnTargets").mockReturnValue(false);
   vi.spyOn(testProjects, "resolveAffectedTestsFromImportGraph").mockReturnValue([]);
   for (const changedPaths of [[tuiConfig], [boundaryConfig], [tuiConfig, helper]]) {

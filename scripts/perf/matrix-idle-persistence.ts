@@ -1,16 +1,3 @@
-/**
- * Measure unchanged Matrix crypto persistence through the real plugin-state writer.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/matrix-idle-persistence.ts \
- *   --state-dir .local/matrix-idle-base --iterations 1000 [--allocation]
- * Run the same script on base/candidate, then swap order. Each operation is one
- * account's 60-second persistence tick; four isolated account namespaces rotate.
- * Fixtures contain synthetic 48 KiB crypto records (three SQLite chunks/account).
- * Warmup/setup/cleanup are excluded; sampled allocations include collected objects.
- * CPU is untraced main-thread CPU; traced timings are context only. This is owner
- * evidence, not a Gateway load test. No server or external Matrix account is used.
- * Acceptance: zero writers for unchanged ticks, durable changed data and orphan
- * cleanup retained, lower CPU/allocation per tick in both counterbalanced pairs.
- */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { Session } from "node:inspector/promises";

@@ -27,7 +27,6 @@ const FREQUENCIES: SentenceFrequency[] = [
   "custom",
 ];
 
-// 2023-01-01 was a Sunday, so day n of that week is cron weekday n.
 const weekdayDate = (day: number) => new Date(2023, 0, 1 + day);
 const timeDate = (hour: number, minute = 0) => new Date(2023, 0, 1, hour, minute);
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -61,14 +60,12 @@ function daysLabel(days: readonly number[]) {
   );
 }
 
-/** One part of the sentence: its words as a text button, its choices in a small menu. */
 function Part(props: {
   id: string;
   label: string;
   text: string;
   rowLabel?: string;
   testId: string;
-  /** Receives a way to close the menu once a single choice is made. */
   children: (close: () => void) => JSX.Element;
 }) {
   let handle: PopoverHandle | undefined;
@@ -180,7 +177,6 @@ function NumberChoice(props: {
   );
 }
 
-/** The schedule as a sentence over the existing schedule fields; Custom keeps the expression. */
 export function ScheduleSentence(
   props: CronProps & {
     frequency: SentenceFrequency | null;
@@ -241,7 +237,6 @@ export function ScheduleSentence(
     const days = current.days.includes(day)
       ? current.days.filter((value) => value !== day)
       : [...current.days, day];
-    // A sentence always names at least one day.
     if (days.length > 0) {
       if (current.frequency === "daily") {
         props.onFrequencyPreference("daily");
@@ -250,7 +245,6 @@ export function ScheduleSentence(
     }
   };
   type Of<F extends CronSentence["frequency"]> = Extract<CronSentence, { frequency: F }>;
-  // Parts stay mounted while the frequency holds, so their menus stay open across edits.
   // SAFETY: Each accessor is used only in its matching branch of the Show keyed by sentence frequency.
   const as = <F extends CronSentence["frequency"]>() => sentence() as Of<F>;
   const withDays = () => as<"hourly" | "daily">();

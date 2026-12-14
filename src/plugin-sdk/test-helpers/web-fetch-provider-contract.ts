@@ -1,6 +1,3 @@
-/**
- * Contract suite for bundled web fetch provider registration and runtime behavior.
- */
 import { describe, expect, it } from "vitest";
 import {
   getPluginRegistrationContracts,
@@ -8,7 +5,6 @@ import {
 } from "../../plugins/contracts/registry.js";
 import { installWebFetchProviderContractSuite } from "./provider-contract-suites.js";
 
-/** Installs web fetch provider contract tests for all providers owned by one plugin. */
 export function describeWebFetchProviderContracts(pluginId: string) {
   const providerIds =
     getPluginRegistrationContracts().find((entry) => entry.pluginId === pluginId)

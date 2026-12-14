@@ -4,7 +4,6 @@ import { parse } from "acorn";
 type Asset = { name: string; contents: Uint8Array };
 type Reference = { name: string; start: number; end: number };
 
-/** The immutable generation directory owns content identity; chunk names only own graph identity. */
 export function nameControlUiChunks(files: Asset[]): Asset[] {
   const assets = new Map(files.map((file) => [file.name, file]));
   const references = new Map<string, Reference[]>();
@@ -64,8 +63,6 @@ export function nameControlUiChunks(files: Asset[]): Asset[] {
     if (names.has(name)) {
       return;
     }
-    // Import order is observable, including distinct byte-identical modules.
-    // Assign before descent so cycles retain their exact module identities.
     names.set(name, name === "index.js" ? name : "chunk-" + names.size + ".js");
     for (const reference of references.get(name) ?? []) {
       visit(reference.name);

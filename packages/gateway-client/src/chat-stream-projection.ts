@@ -4,7 +4,6 @@ import { mergeChatStreamMessage } from "./chat-stream-message.js";
 type ChatStreamScope = { sessionKey: string; agentId: unknown };
 type ChatStreamEvent = { event: string; payload?: unknown };
 
-/** Connection-owned chat baselines, independent of the selected local view. */
 export class GatewayChatStreamProjection {
   private readonly runs = new Map<string, ChatStreamScope & { message: unknown }>();
 
@@ -40,20 +39,6 @@ export class GatewayChatStreamProjection {
       this.runs.delete(payload.runId);
     }
     return { event, missingBaseline: false };
-  }
-
-  getRunSnapshot(
-    runId: string,
-    scope: { sessionKey: string; agentId?: unknown },
-  ): { message: unknown; agentId: unknown } | undefined {
-    const entry = this.runs.get(runId);
-    if (!entry || entry.sessionKey !== scope.sessionKey) {
-      return undefined;
-    }
-    if (scope.agentId !== undefined && entry.agentId !== scope.agentId) {
-      return undefined;
-    }
-    return { message: entry.message, agentId: entry.agentId };
   }
 
   retire(isRetired: (scope: ChatStreamScope) => boolean): void {

@@ -72,7 +72,6 @@ test("commits foreground replacement while cold reclamation holds native integri
   await closeOpenClawAgentDatabaseByPathAsync(fixture.database.path);
   invalidateOpenClawAgentDatabaseValidation(fixture.database.path, "a maintenance write");
   revokeSqliteDatabaseAdmissionsForPath(fixture.database.path);
-  // Required unique-index repair holds verification while the foreground writer proceeds.
   {
     using database = openNodeSqliteDatabase(fixture.database.path);
     database.exec("DROP INDEX idx_agent_transcript_message_idempotency");

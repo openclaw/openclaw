@@ -22,7 +22,6 @@ type CliRunParams = Parameters<typeof import("../cli-runner.js").runCliAgent>[0]
 type CliRunResult = Awaited<ReturnType<typeof import("../cli-runner.js").runCliAgent>>;
 
 const { runCliAgentMock, storedProfiles } = vi.hoisted(() => ({
-  // The runner reports the sizes from the backend's own compaction record.
   runCliAgentMock: vi.fn(async (_params: CliRunParams): Promise<CliRunResult> => ({
     meta: {
       durationMs: 1,
@@ -40,7 +39,6 @@ const { runCliAgentMock, storedProfiles } = vi.hoisted(() => ({
 }));
 
 vi.mock("../cli-runner.js", () => ({ runCliAgent: runCliAgentMock }));
-// The real CLI account selector runs against this store, as on the reply path.
 vi.mock("../auth-profiles/store-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../auth-profiles/store-runtime.js")>()),
   loadAuthProfileStoreForRuntimeAsync: async () => ({ version: 1, profiles: storedProfiles }),
@@ -83,7 +81,7 @@ function compactParams(overrides: Record<string, unknown> = {}) {
     trigger: "manual",
     cliSessionBinding: { sessionId: "native-session", authProfileId: "anthropic:subscription" },
     sessionEntry: { execHost: "node", execNode: "paired-node" },
-    skillsSnapshot: { prompt: "stored skills prompt", skills: [] }, // stored copy: no catalogs
+    skillsSnapshot: { prompt: "stored skills prompt", skills: [] },
     customInstructions: "keep decisions",
     ...overrides,
   } as never;
@@ -303,7 +301,6 @@ describe("session pin conversion for the CLI child", () => {
 
 describe("session maintenance identity", () => {
   function endedRunAuthority(ceiling?: Parameters<typeof createParticipationTestAuthority>[0]) {
-    // The triggering turn held the only reference and released it when it ended.
     const retain = () => {
       throw createOperatorAuthorityInactiveError("closure-released", "before-sources", 0);
     };
@@ -358,7 +355,6 @@ describe("session maintenance identity", () => {
     );
 
     expect(result).toMatchObject({ ok: true, compacted: true });
-    // The participant lends nothing: the control operation runs as session maintenance.
     const admission = runCliAgentMock.mock.calls[0]?.[0]?.preparedRunAdmission;
     expect(admission?.readOperatorAuthority?.()).toBeUndefined();
   });

@@ -78,7 +78,6 @@ const enModelAccounts = {
 
 export const registerModelAccountsEnglish = Object.assign(
   () => {
-    // Account surfaces load this copy lazily; shared profile navigation stays eager.
     en.profilePage = Object.assign({}, en.profilePage, enModelAccounts.profilePage);
   },
   { catalog: enModelAccounts },

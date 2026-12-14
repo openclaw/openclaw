@@ -35,12 +35,10 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     try {
       job.assignCurrentProcess();
     } finally {
-      // The host is the sole handle owner; host death terminates this whole Job.
       job.close();
     }
     process.once("message", (launch: WindowsJobLaunch) => {
       try {
-        // The target inherits membership at creation, before any of its code can fork.
         const child = spawn(launch.command, launch.args, {
           ...launch.options,
           stdio: launch.stdio,

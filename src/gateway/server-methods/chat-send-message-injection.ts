@@ -1,17 +1,9 @@
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import {
-  hasLegacyAutoFallbackWithoutOrigin,
-  hasSessionAutoModelFallbackProvenance,
-  resolveAgentWorkspaceDir,
-} from "../../agents/agent-scope.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { bindWorkerToolPreparation } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
-import { resolveModelFallbackAvailability } from "../../agents/model-selection-config.js";
 import { resolveCommandAuthorizationAsync } from "../../auto-reply/command-auth.js";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
@@ -79,7 +71,6 @@ const mediaDocumentContextLoader = createLazyImportLoader(
   () => import("../../media-understanding/file-context.js"),
 );
 
-/** Rendering can fail independently of admission; preserve the raw steer on failure. */
 export async function prepareChatSendSteerDocumentContext(input: {
   steering: boolean;
   isInternalTextSlashCommandTurn: boolean;
@@ -102,7 +93,6 @@ export async function prepareChatSendSteerDocumentContext(input: {
     });
 }
 
-/** Captures admitted request data for the detached injection attempt. */
 export function createChatSendMessageInjectionStarter(params: {
   target: ReplyMessageInjectionTarget | undefined;
   sourceRef: RpcSourceRef;
@@ -113,13 +103,7 @@ export function createChatSendMessageInjectionStarter(params: {
   >;
   session: Pick<
     PreparedChatSendSession,
-    | "agentId"
-    | "cfg"
-    | "entry"
-    | "sessionKey"
-    | "storePath"
-    | "clientRunId"
-    | "resolvedSessionModel"
+    "agentId" | "cfg" | "entry" | "sessionKey" | "storePath" | "clientRunId"
   >;
   admittedSessionSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   turn: Pick<
@@ -141,8 +125,7 @@ export function createChatSendMessageInjectionStarter(params: {
   const rejectionMessage = activeSteer
     ? "active-only steering rejected; no fallback"
     : "chat steering rejected; falling back to follow-up dispatch";
-  const { agentId, cfg, entry, sessionKey, storePath, clientRunId, resolvedSessionModel } =
-    params.session;
+  const { agentId, cfg, entry, sessionKey, storePath, clientRunId } = params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
   params.sourceRef.input.steer = {
     retry: async (target, assertCurrent) => {
@@ -173,8 +156,7 @@ export function createChatSendMessageInjectionStarter(params: {
       params.assertCurrent?.();
       assertRetryCurrent?.();
     };
-    // Without a configured model, follow-up dispatch reports the missing model.
-    if (!target || isInternalTextSlashCommandTurn || !resolvedSessionModel) {
+    if (!target || isInternalTextSlashCommandTurn) {
       return rejected(target ? "incompatible" : "target_ended");
     }
     using phase = params.diagnostics?.scope("detail.run_admission.steer_authority");
@@ -241,7 +223,6 @@ export function createChatSendMessageInjectionStarter(params: {
         : documentImages.length > 0
           ? [
               ...(replyOptionImages ?? []),
-              // Keep the same inline-then-extracted ordering reply dispatch produces.
               ...documentImages.map((image): ChatImageContent => ({
                 type: "image",
                 data: image.data,
@@ -283,21 +264,6 @@ export function createChatSendMessageInjectionStarter(params: {
             config: cfg,
             agentId,
             sessionEntry: entry,
-          }),
-          selectedRoute: resolvedSessionModel,
-          fallbackAvailability: resolveModelFallbackAvailability({
-            cfg,
-            agentId,
-            sessionKey,
-            selectedModel: resolvedSessionModel,
-            hasSessionModelOverride:
-              entry?.modelOverrideSource !== "default" &&
-              Boolean(entry?.modelOverride || entry?.providerOverride) &&
-              !hasLegacyAutoFallbackWithoutOrigin(entry),
-            modelOverrideSource:
-              entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-            hasAutoFallbackProvenance: hasSessionAutoModelFallbackProvenance(entry),
-            modelSelectionLocked: entry?.modelSelectionLocked,
           }),
         },
       });
@@ -377,7 +343,6 @@ export function createChatSendMessageInjectionStarter(params: {
             ? buildChatSendReplyInjectionText({ body: text, cfg, ctx, sessionEntry: entry })
             : text,
         options: {
-          // Reply-target injection already includes this prefix in its text.
           currentInboundContext: followup
             ? followup.currentInboundContext
             : p.replyToId
@@ -421,7 +386,6 @@ export function createChatSendMessageInjectionStarter(params: {
             ? {
                 onQueueAccepted: (accepted: boolean) => {
                   if (accepted && !params.abortSignal.aborted) {
-                    // Admit the actual message before waking the waiting tool.
                     try {
                       replaceQuestion();
                     } catch {
@@ -453,8 +417,6 @@ export function createChatSendMessageInjectionStarter(params: {
           debounceMs !== undefined
             ? { debounceMs }
             : {}),
-          // A prepared continuation keeps the incumbent's negotiated tool
-          // surface, so this connection's capability must not retarget it.
           ...(preparedJoin
             ? {}
             : { taskSuggestionDeliveryMode: supportsTaskSuggestions ? "gateway" : undefined }),
@@ -485,7 +447,6 @@ export function createChatSendMessageInjectionStarter(params: {
   }
 }
 
-/** Keep a terminal injection decision through detached preparation and reply dispatch. */
 export function createChatSendInjectionDisposition(
   run: Parameters<typeof refuseCollaborativeSteering>[0],
   queue: QueueConfig | undefined,
@@ -530,7 +491,6 @@ export function createChatSendInjectionDisposition(
   };
 }
 
-/** Join steering before fallible source preparation can trigger a separate reply. */
 export async function settleChatSendMessageInjection(
   attempt: ReplyMessageInjectionAttempt | undefined,
 ): Promise<boolean> {
@@ -544,7 +504,6 @@ export async function settleChatSendMessageInjection(
   return outcome.status !== "rejected";
 }
 
-/** Finish an accepted steer without entering reply dispatch, or return false for fallback. */
 export async function finalizeAcceptedChatSendMessageInjection(params: {
   attempt: ReplyMessageInjectionAttempt;
   sourceRef?: RpcSourceRef;
@@ -568,8 +527,6 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
     inboundAudio: hasInboundAudio(finalizedCtx),
   });
   if (finalization.status === "rejected") {
-    // Rejection also covers withdrawing a canceled queued steer. Fallback
-    // dispatch retains the source run's abort signal and skips canceled input.
     return false;
   }
   recordAcceptedSessionParticipantInput(ctx, { agentId, sessionKey, storePath });
@@ -638,13 +595,6 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
     context.logGateway.warn(`failed to touch session after accepted steering: ${String(error)}`);
   });
   if (!context.chatRunState.hasAbortMarker(clientRunId)) {
-    const rawSteerTargetRunId =
-      !progressRefresh && !indeterminate
-        ? (normalizeOptionalString(finalization.targetRunId) ??
-          normalizeOptionalString(params.target.runId))
-        : undefined;
-    const steerTargetRunId =
-      rawSteerTargetRunId && rawSteerTargetRunId !== clientRunId ? rawSteerTargetRunId : undefined;
     setGatewayDedupeEntry({
       dedupe: context.dedupe,
       key: `chat:${clientRunId}`,
@@ -661,10 +611,7 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         ok: progressRefresh || !indeterminate,
         payload: {
           runId: clientRunId,
-          // An accepted refresh steer is not a completed status turn, even if
-          // its transcript receipt is unconfirmed. Retrying must not replay it.
           status: progressRefresh ? "accepted" : indeterminate ? "error" : "ok",
-          ...(steerTargetRunId ? { steerTargetRunId } : {}),
           ...(indeterminate ? { summary: indeterminate } : {}),
         },
         ...(!progressRefresh && indeterminate
@@ -688,7 +635,6 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         sessionKey,
         agentId,
         terminalEntry: params.sourceRef,
-        ...(steerTargetRunId ? { steerTargetRunId } : {}),
       });
     }
   }

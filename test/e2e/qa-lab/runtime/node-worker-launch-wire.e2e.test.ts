@@ -45,8 +45,6 @@ const TEST_TIMEOUT_MS = PROOF_TIMEOUT_MS + 60_000;
 const CONTROL_PROBE_MAX_MS = 4_000;
 const CONTROL_PROBE_P95_MS = 1_000;
 const FINALIZATION_LOAD_CONCURRENCY = 12;
-// One full-capacity wave covers readiness sampling and a fresh connection during
-// finalization; repeated waves add no distinct assertion before the restart audit.
 const FINALIZATION_LOAD_WAVES = 1;
 const MIN_CONTROL_PROBE_SAMPLES = 12;
 const WORKSPACE_INVENTORY_FILES = 4_096;
@@ -145,7 +143,6 @@ describe("node worker launch wire", () => {
           provider = await startMidturnProvider({
             beforeBaselineReply: async () => {
               if (launchId) {
-                // Keep the launched turn running through reconnect until status crosses the wire.
                 await baselineStatusObserved.promise;
               }
             },
@@ -168,7 +165,6 @@ describe("node worker launch wire", () => {
             onEvent: (event) => {
               const payload = event.payload;
               if (event.event === "sessions.changed" && isRecord(payload)) {
-                // An older snapshot cannot prove this turn's workspace has settled.
                 settlement.onEvent({
                   event: event.event,
                   payload: { sessionKey: payload.sessionKey },
@@ -233,7 +229,6 @@ describe("node worker launch wire", () => {
             key: SESSION_KEY,
             agentId: "qa",
             worktree: true,
-            // Worktree creation alone inherits tool policy; this probe needs explicit containment.
             permissionMode: "workspace",
             worktreeName: "node-worker-launch-wire",
             worktreeBaseRef: "main",
@@ -414,7 +409,6 @@ describe("node worker launch wire", () => {
                 { runId: permissionRunId, timeoutMs: remainingMs },
                 { timeoutMs: remainingMs + 5_000 },
               );
-              // Queued turns return immediately while the prior worker finishes settlement.
               return observation.status === "pending" ? undefined : observation;
             },
           );
@@ -431,7 +425,6 @@ describe("node worker launch wire", () => {
               }),
             ).slice(0, 8_000),
           ).toMatchObject({ status: "ok" });
-          // The reply can arrive before this turn reserves its workspace result.
           await settlement.wait(operator, SESSION_KEY, signal, permissionBaseManifestRef);
           await workerNode.waitForInvokes();
           expect(workerNode.invokeErrors).toEqual([]);
@@ -446,7 +439,6 @@ describe("node worker launch wire", () => {
             fs.access(path.join(remoteWorkspaceDir, "worker-exec-escaped.txt")),
           ).rejects.toMatchObject({ code: "ENOENT" });
           expect(provider.outsideWriteOutput).toMatch(/escape|outside|containment|workspace/iu);
-          // This redirection is refused by the shared approval binding before review.
           expect(provider.execOutput.split("\n", 1)[0]).toBe(
             "Exec denied (SYSTEM_RUN_DENIED: approval cannot safely bind this command): printf WORKER_EXEC_ESCAPED > worker-exec-escaped.txt",
           );
@@ -494,7 +486,6 @@ describe("node worker launch wire", () => {
           markPhase("load workspace dispatch");
           const loadGateway = gateway;
           const loadDeviceId = workerNode.identity.deviceId;
-          // Worktree creation shares Git state; independent remote transfers can overlap.
           await Promise.all(
             loadSessions.map((key) =>
               loadGateway.call(
@@ -559,7 +550,6 @@ describe("node worker launch wire", () => {
               const waveOperator = operator;
               const waits = Promise.all(
                 loadRuns.map(async ({ runId: loadRunId, terminal }) => {
-                  // agent.wait reports queued turns immediately; chat publishes their completion.
                   const completedLoad = await withinTest(terminal, signal);
                   expect(
                     completedLoad,
@@ -568,7 +558,6 @@ describe("node worker launch wire", () => {
                 }),
               );
               markPhase(`load wave ${wave + 1}/${FINALIZATION_LOAD_WAVES} finalization`);
-              // Committed replies may precede workspace finalization; failures still stop the wait.
               await withinTest(
                 Promise.race([waveFinalizationStarted, waits.then(() => waveFinalizationStarted)]),
                 signal,

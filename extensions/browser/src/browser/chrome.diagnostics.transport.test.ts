@@ -117,7 +117,6 @@ afterEach(() => {
 
 async function cancellableProbe<T>(probing: Promise<T>) {
   const watchdog = new AbortController();
-  // Bound broken cancellation without advancing the transport's deadline.
   try {
     return await Promise.race([
       probing,

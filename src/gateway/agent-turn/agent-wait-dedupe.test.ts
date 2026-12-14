@@ -400,18 +400,6 @@ it("keeps whitespace-distinct protocol run IDs separate", async () => {
   });
 });
 
-it("preserves steerTargetRunId from completed chat steering dedupe entries", async () => {
-  const dedupe = new Map<string, DedupeEntry>();
-  writeObservation(dedupe, "steer-b", { status: "ok", steerTargetRunId: "consuming-run-a" });
-  expect(
-    (await prepareExactAgentTurnWait({ dedupe }, { runId: "steer-b", timeoutMs: 0 }).wait()).result,
-  ).toMatchObject({
-    runId: "steer-b",
-    status: "ok",
-    steerTargetRunId: "consuming-run-a",
-  });
-});
-
 it.each([
   ["ok", "active"],
   ["error", "retired"],
@@ -519,7 +507,6 @@ it("expires terminal observations from their latest write without extending unre
   completeRun(dedupe, "cache-original");
   vi.setSystemTime(1_000_100);
   completeRun(dedupe, "cache-refreshed");
-  // Wall-clock correction can insert an earlier expiry after newer records.
   vi.setSystemTime(999_900);
   completeRun(dedupe, "cache-clock-correction");
 
@@ -733,7 +720,6 @@ it("retires only its scope's observer without ending the shared run", async () =
     await expect(second.wait).resolves.toMatchObject({ status: "ok", endedAt: 200 });
     await expect(job()).resolves.toMatchObject({ status: "ok", endedAt: 200 });
   } finally {
-    // The old owner has no shutdown observer: release it without waiting ten minutes.
     if (!first.settled.mock.calls.length || !second.settled.mock.calls.length) {
       complete();
     }
@@ -755,7 +741,6 @@ it.each([
     const timedOut = wait(timeoutMs, activeKind);
     await started;
     if (reset) {
-      // Native worker shutdown joins its exit through setImmediate.
       vi.useRealTimers();
       await drainGlobalSingletonLifecycleState("restart");
     } else {

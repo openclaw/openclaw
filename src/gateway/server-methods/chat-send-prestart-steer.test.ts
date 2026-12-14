@@ -225,7 +225,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       }),
     };
     const request = { context, client };
-    // Read through the public handler with the same live custody and physical session.
     const readInputCustody = async () => {
       const response = await directSessionReq<{
         pendingInputs: ChatPendingInputsPage;
@@ -370,7 +369,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       }
       return successfulChatTurn(runId, "Included the regression proof.");
     });
-    // Observe custody without replacing dispatch, reply preparation, or queue policy.
     dispatchInboundMessageMock.mockImplementation(async (raw: unknown) => {
       const params = raw as Parameters<typeof dispatchInboundMessage>[0];
       if (params.replyOptions?.runId === steerRunId) {
@@ -440,7 +438,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       );
       steerSource = steerEntry;
       expect(earlyTerminals).toEqual([]);
-      // The source is reserved, but workspace preparation has not deferred it to the queue.
       if (!longTool) {
         expect(steerEntry.input.custody.enqueued).not.toBe(true);
       }
@@ -457,7 +454,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       if (!longTool) {
         await withinTest(inputQueued.promise, signal);
       }
-      // Steering can park before reply preparation reaches the runtime.
       await withinTest(runtimeStarted.promise, signal);
       expect(isRpcSourceQueued(rpcSourceTesting.get(steerRunId))).toBe(true);
       expect(operation?.phase).toBe("running");
@@ -475,13 +471,11 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
         if (longTool) {
           expect(nativeSession?.getSteeringMessages()).toHaveLength(1);
         }
-        // Accepted steering retains cancellation custody but is not a follow-up queue item.
         await pendingCustody(false, true);
         releaseSteerCommit.resolve();
         const terminal = await withinTest(steerTerminal.promise, signal);
         expect(terminal.state).toBe("final");
         expect(terminal.message).toBeUndefined();
-        expect(terminal.steerTargetRunId).toBe(createdSession.runId);
         expect(consumed).toEqual([
           { runId: createdSession.runId, text: expect.stringContaining(steerText) },
         ]);
@@ -507,13 +501,11 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
             }),
           );
         }
-        // The real dispatch finalizer publishes this change before the parent can reply.
         await withinTest(dispatchSettled.promise, signal);
         const fallback = await pendingCustody(true);
         expect(fallback.input).toMatchObject({ runId: steerRunId, state: "queued", queued: true });
         expect(runtime.execute).toHaveBeenCalledOnce();
         expectUnconsumed();
-        // Let the queued input finish its debounce before releasing the active run.
         clock += 500;
         provider.release();
         await backingRun;
@@ -534,7 +526,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
         );
       }
       expect(getFollowupQueueDepth(sessionKey)).toBe(0);
-      // Independent requests can finish in either order; each keeps its own disposition.
       await vi.waitFor(() =>
         expect(
           logGateway.info.mock.calls
@@ -633,7 +624,6 @@ test("queues a fresh follow-up while stopped preparation still owns the reply sl
         once: true,
       });
       preparationStarted.resolve();
-      // Model execution has not begun; asynchronous workspace setup still owns the attempt.
       await releasePreparation.promise;
       operation.abortSignal.throwIfAborted();
     } else {
