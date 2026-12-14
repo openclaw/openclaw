@@ -70,9 +70,12 @@ async function applyPayload(
 it("maps thinking off to llama-server chat-template kwargs", async () => {
   await expect(
     applyPayload({
+      stream: true,
       chat_template_kwargs: { preserve_thinking: true, enable_thinking: true },
     }),
   ).resolves.toEqual({
+    stream: true,
+    return_progress: true,
     chat_template_kwargs: { preserve_thinking: true, enable_thinking: false },
   });
 });

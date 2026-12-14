@@ -67,6 +67,7 @@ type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> 
     usage?: ChatCompletionChunk["usage"];
     message?: ChatCompletionChunk["choices"][number]["delta"];
   })[];
+  prompt_progress?: { processed?: number };
   timings?: {
     prompt_n?: number;
     predicted_n?: number;
@@ -125,14 +126,16 @@ function readCompletionsChunk(chunk: OpenAICompatibleChatCompletionChunk) {
 export async function* observeOpenAICompletionsProgress<
   T extends ChatCompletionChunk | ChatCompletion,
 >(responseStream: AsyncIterable<T>, signal?: AbortSignal): AsyncGenerator<T> {
+  let maxProcessed = 0;
   const maxUsageTokens = { prompt: 0, completion: 0, total: 0, reasoning: 0 };
   for await (const rawChunk of responseStream) {
     throwIfModelStreamAborted(signal);
     if (rawChunk && typeof rawChunk === "object") {
-      const { hasOutput, usage } = readCompletionsChunk(
-        rawChunk as OpenAICompatibleChatCompletionChunk,
-      );
-      let hasUsageProgress = false;
+      const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
+      const { hasOutput, usage } = readCompletionsChunk(chunk);
+      const processed = asNonNegativeInteger(chunk.prompt_progress?.processed) ?? 0;
+      let hasUsageProgress = processed > maxProcessed;
+      maxProcessed = Math.max(maxProcessed, processed);
       for (const [counter, reported] of usageCounters(usage)) {
         const tokens = asPositiveFiniteNumber(reported) ?? 0;
         if (tokens > maxUsageTokens[counter]) {

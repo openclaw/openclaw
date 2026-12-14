@@ -1,4 +1,6 @@
+import { onLlmRequestProgress } from "@openclaw/ai/internal/runtime";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
@@ -79,7 +81,8 @@ const MAX_RETRIES = 3;
 const RETRY_BACKOFF = { initialMs: 30_000, maxMs: RETRY_MS, factor: 2, jitter: 0.2 };
 const MAX_CALLS_PER_HOUR = 40;
 const HOUR_MS = 3_600_000;
-const MODEL_TIMEOUT_MS = 20_000;
+const MODEL_IDLE_TIMEOUT_MS = 20_000;
+const MAX_MODEL_IDLE_TIMEOUT_MS = 120_000;
 const OMISSION_NOTICE = "(Some oversized messages were omitted.)";
 
 type RecapTarget = { agentId: string; sessionKey: string; sessionId: string; storePath: string };
@@ -399,10 +402,26 @@ export function createSessionActivitySummaries(deps: {
       };
       publish(state, "updating");
       if (work) {
-        const timer = setTimeout(
-          () => controller.abort(new Error("Activity recap timed out")),
-          MODEL_TIMEOUT_MS,
-        );
+        const expire = () => controller.abort(new Error("Activity recap timed out"));
+        let lastProgress = performance.now();
+        let idleMs = MODEL_IDLE_TIMEOUT_MS;
+        let timer = setTimeout(expire, idleMs);
+        const unsubscribe = onLlmRequestProgress(controller.signal, () => {
+          if (controller.signal.aborted) {
+            return;
+          }
+          const at = performance.now();
+          const gap = at - lastProgress;
+          lastProgress = at;
+          const nextIdleMs = Math.min(MAX_MODEL_IDLE_TIMEOUT_MS, Math.ceil(gap * 2));
+          if (nextIdleMs > idleMs) {
+            idleMs = nextIdleMs;
+            clearTimeout(timer);
+            timer = setTimeout(expire, idleMs);
+          } else {
+            timer.refresh();
+          }
+        });
         try {
           const assertRequestCurrent = () => {
             if (state.active?.controller !== controller) {
@@ -447,7 +466,7 @@ export function createSessionActivitySummaries(deps: {
                 messages: notes,
                 omittedContent: omitted,
               }),
-              timeoutMs: MODEL_TIMEOUT_MS,
+              timeoutMs: MAX_TIMER_TIMEOUT_MS,
               abortSignal: controller.signal,
               assertCurrent: assertRequestCurrent,
               answerTokenBudget: 240,
@@ -469,6 +488,7 @@ export function createSessionActivitySummaries(deps: {
             throw new Error("Activity recap returned no visible text");
           }
         } finally {
+          unsubscribe();
           clearTimeout(timer);
         }
       }

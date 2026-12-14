@@ -1,3 +1,4 @@
+import { composeLlmRequestSignal } from "@openclaw/ai/internal/runtime";
 import type {
   AgentHarnessIsolatedCompletionParamsV2,
   AgentHarnessIsolatedCompletionResult,
@@ -17,7 +18,7 @@ export async function runHostPreparedIsolatedCompletion(
   }
   const timeout = new AbortController();
   const signal = params.abortSignal
-    ? AbortSignal.any([params.abortSignal, timeout.signal])
+    ? composeLlmRequestSignal(params.abortSignal, timeout.signal)
     : timeout.signal;
   const timer = setTimeout(() => {
     timeout.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));

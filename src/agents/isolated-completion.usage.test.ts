@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
+import { notifyLlmRequestActivity, onLlmRequestProgress } from "@openclaw/ai/internal/runtime";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -231,10 +232,15 @@ it.each(["resolved", "rejected"] as const)(
   "clears the transport deadline after a %s host completion",
   async (outcome) => {
     const failure = new Error("fixture transport failed");
+    const controller = new AbortController();
+    const progress = vi.fn();
+    const unsubscribe = onLlmRequestProgress(controller.signal, progress);
     let transportSignal: AbortSignal | undefined;
     completePrepared.mockImplementation(
       async ({ options }: Parameters<typeof completeWithPreparedSimpleCompletionModel>[0]) => {
         transportSignal = options?.signal;
+        notifyLlmRequestActivity(transportSignal);
+        notifyLlmRequestActivity(transportSignal, true);
         if (outcome === "rejected") {
           throw failure;
         }
@@ -243,12 +249,14 @@ it.each(["resolved", "rejected"] as const)(
     );
     registerCompletion((params) => runHostPreparedIsolatedCompletion({ ...params, timeoutMs: 10 }));
 
-    const pending = runOwnedCompletion();
+    const pending = runOwnedCompletion({ abortSignal: controller.signal });
     if (outcome === "rejected") {
       await expect(pending).rejects.toBe(failure);
     } else {
       await expect(pending).resolves.toMatchObject({ text: "done" });
     }
+    unsubscribe();
+    expect(progress).toHaveBeenCalledOnce();
     await delay(30);
     expect(transportSignal?.aborted).toBe(false);
   },

@@ -1,9 +1,9 @@
-type ActivityListener = (progress: boolean, progressTimeoutMs?: number) => void;
+type ActivityListener = (progress?: boolean, progressTimeoutMs?: number) => void;
 const requestActivityListeners = new WeakMap<AbortSignal, Set<ActivityListener>>();
 
 export function notifyLlmRequestActivity(
   signal: AbortSignal | undefined,
-  progress = true,
+  progress?: boolean,
   progressTimeoutMs?: number,
 ): void {
   if (!signal) {
@@ -14,7 +14,22 @@ export function notifyLlmRequestActivity(
   }
 }
 
-export function onLlmRequestActivity(signal: AbortSignal, listener: ActivityListener): () => void {
+export function onLlmRequestActivity(
+  signal: AbortSignal,
+  listener: (progress: boolean, progressTimeoutMs?: number) => void,
+): () => void {
+  return subscribe(signal, (progress, timeout) => listener(progress ?? true, timeout));
+}
+
+export function onLlmRequestProgress(signal: AbortSignal, listener: () => void): () => void {
+  return subscribe(signal, (progress) => {
+    if (progress) {
+      listener();
+    }
+  });
+}
+
+function subscribe(signal: AbortSignal, listener: ActivityListener): () => void {
   const listeners = requestActivityListeners.get(signal) ?? new Set<ActivityListener>();
   listeners.add(listener);
   requestActivityListeners.set(signal, listeners);
@@ -24,4 +39,17 @@ export function onLlmRequestActivity(signal: AbortSignal, listener: ActivityList
       requestActivityListeners.delete(signal);
     }
   };
+}
+
+export function composeLlmRequestSignal(
+  callerSignal: AbortSignal,
+  runSignal: AbortSignal,
+): AbortSignal {
+  const composedSignal = AbortSignal.any([callerSignal, runSignal]);
+  subscribe(composedSignal, (...activity) => {
+    if (!composedSignal.aborted) {
+      notifyLlmRequestActivity(callerSignal, ...activity);
+    }
+  });
+  return composedSignal;
 }

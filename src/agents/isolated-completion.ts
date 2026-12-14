@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { composeLlmRequestSignal } from "@openclaw/ai/internal/runtime";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -80,7 +81,9 @@ async function complete(params: RunIsolatedCompletionParams): Promise<IsolatedCo
   const diagnostics = createIsolatedCompletionDiagnostics(params);
   const abortSignal = params.abortSignal;
   const timeout = new AbortController();
-  const signal = abortSignal ? AbortSignal.any([abortSignal, timeout.signal]) : timeout.signal;
+  const signal = abortSignal
+    ? composeLlmRequestSignal(abortSignal, timeout.signal)
+    : timeout.signal;
   const expire = () =>
     timeout.abort(
       params.timeoutError ??

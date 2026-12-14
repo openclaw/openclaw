@@ -1,4 +1,5 @@
 import { supportsOpenAITemperature } from "@openclaw/ai/internal/openai";
+import { composeLlmRequestSignal } from "@openclaw/ai/internal/runtime";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import type { Model } from "../llm/types.js";
@@ -123,7 +124,7 @@ export function createIsolatedCompletionModelAuthority(params: {
       execution.assertCurrent();
       return {
         abortSignal: params.abortSignal
-          ? AbortSignal.any([params.abortSignal, execution.signal])
+          ? composeLlmRequestSignal(params.abortSignal, execution.signal)
           : execution.signal,
         assertCurrent: () => {
           assertCurrent();

@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { backup } from "node:sqlite";
 import { emitModelTransportError } from "@openclaw/ai/diagnostics";
+import { notifyLlmRequestActivity } from "@openclaw/ai/internal/runtime";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
@@ -1132,6 +1133,28 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await expect(deletion).resolves.toMatchObject({ deleted: true });
     await service.dispose();
     expect(read()).toBeUndefined();
+  });
+
+  it("keeps a progressing recap running and cancels it after a full idle interval", async () => {
+    await messages(1);
+    const { start } = holdCompletion();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      await start();
+      const signal = complete.mock.calls[0]![0].abortSignal!;
+      await vi.advanceTimersByTimeAsync(15_000);
+      notifyLlmRequestActivity(signal, true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      notifyLlmRequestActivity(signal, true);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(signal.aborted).toBe(false);
+      notifyLlmRequestActivity(signal);
+      notifyLlmRequestActivity(signal, false);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(signal.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not let timeout release a preparation slot or dispatch a late model request", async () => {

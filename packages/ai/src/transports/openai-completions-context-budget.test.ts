@@ -167,8 +167,14 @@ it("observes provider progress once and emits thinking only for reasoning advanc
     }),
   );
   chunks.push(chunk({ content: "answer" }, "stop"));
-  const { activity, events } = await runResponse({ chunks, model: { reasoning: true } });
-  expect(activity).toEqual([true, false, false, true, true]);
+  const prefill = [0, 512, 512, 256, 1024].map((processed) =>
+    chunk({}, null, { choices: [], prompt_progress: { processed } }),
+  );
+  const { activity, events } = await runResponse({
+    chunks: [...prefill, ...chunks],
+    model: { reasoning: true },
+  });
+  expect(activity).toEqual([false, true, false, false, true, true, false, false, true, true]);
   expect(
     events.filter((event) => event.type === "thinking_delta").map((event) => event.delta),
   ).toEqual(["", ""]);

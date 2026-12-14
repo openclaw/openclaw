@@ -1,5 +1,5 @@
 import type { LlmRuntime } from "@openclaw/ai";
-import { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
+import { composeLlmRequestSignal } from "@openclaw/ai/internal/runtime";
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
 import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
 import { hasNonEmptyString as hasResolvedRuntimeApiKey } from "@openclaw/normalization-core/string-coerce";
@@ -199,16 +199,6 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   };
 }
 
-function composeRunSignal(callerSignal: AbortSignal, runSignal: AbortSignal): AbortSignal {
-  const composedSignal = AbortSignal.any([callerSignal, runSignal]);
-  onLlmRequestActivity(composedSignal, (...activity) => {
-    if (!composedSignal.aborted) {
-      notifyLlmRequestActivity(callerSignal, ...activity);
-    }
-  });
-  return composedSignal;
-}
-
 function wrapEmbeddedAgentStreamFn(
   inner: StreamFn,
   params: {
@@ -227,7 +217,7 @@ function wrapEmbeddedAgentStreamFn(
     const callerSignal = embeddedOptions?.signal;
     const signal =
       callerSignal && params.runSignal && callerSignal !== params.runSignal
-        ? composeRunSignal(callerSignal, params.runSignal)
+        ? composeLlmRequestSignal(callerSignal, params.runSignal)
         : (callerSignal ?? params.runSignal);
     let merged =
       params.sessionId && !embeddedOptions?.sessionId
