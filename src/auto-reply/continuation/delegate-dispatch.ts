@@ -46,7 +46,11 @@ import {
   buildDelegateSpawnRequest,
   delegateBudgetChainState,
 } from "./delegate-dispatch-request.js";
-import { payContinuationFoldCohorts, sumFoldCohorts } from "./delegate-fold-payment.js";
+import {
+  matchesContinuationRequesterIncarnation,
+  payContinuationFoldCohorts,
+  sumFoldCohorts,
+} from "./delegate-fold-payment.js";
 import { commitPendingDelegateSpawnAcceptance } from "./delegate-spawn-acceptance.js";
 import {
   createContinuationOwnerSessionLoader,
@@ -214,6 +218,9 @@ export async function dispatchToolDelegates(
   >();
   const unprovenAcceptedDelegates: ClaimedDelegate[] = [];
   const provableAcceptedDelegates: ClaimedDelegate[] = [];
+  let recoveryExpectedPaymentTarget:
+    | { sessionId: string; lifecycleRevision: string; chainId: string }
+    | undefined;
   for (const claimedAccepted of acceptedDelegates) {
     const admittedEvidence =
       claimedAccepted.evidence?.kind === "admitted" ? claimedAccepted.evidence : undefined;
@@ -229,15 +236,40 @@ export async function dispatchToolDelegates(
     if (acceptedRunId) {
       acceptedRunCache.set(acceptedRunId, acceptedRun);
     }
-    const matchesCurrentRequester = Boolean(
-      liveOwnerEntryForRecovery &&
-      acceptedRun?.completionRequesterSessionId &&
-      acceptedRun.completionRequesterLifecycleRevision &&
-      isSameSessionOccurrence(liveOwnerEntryForRecovery, {
-        sessionId: acceptedRun.completionRequesterSessionId,
-        lifecycleRevision: acceptedRun.completionRequesterLifecycleRevision,
-      }),
-    );
+    const hasLegacyScalar =
+      (claimedAccepted.delegate.chainTokensFold ?? 0) > 0 &&
+      !(claimedAccepted.delegate.foldCohorts?.length ?? 0);
+    let matchesCurrentRequester: boolean;
+    if (hasLegacyScalar) {
+      const target =
+        acceptedRun?.completionRequesterSessionId &&
+        acceptedRun.completionRequesterLifecycleRevision &&
+        acceptedRun.completionRequesterContinuationChainId
+          ? {
+              sessionId: acceptedRun.completionRequesterSessionId,
+              lifecycleRevision: acceptedRun.completionRequesterLifecycleRevision,
+              chainId: acceptedRun.completionRequesterContinuationChainId,
+            }
+          : undefined;
+      matchesCurrentRequester = Boolean(
+        target &&
+        liveOwnerEntryForRecovery &&
+        matchesContinuationRequesterIncarnation(liveOwnerEntryForRecovery, target),
+      );
+      if (matchesCurrentRequester && target) {
+        recoveryExpectedPaymentTarget = target;
+      }
+    } else {
+      matchesCurrentRequester = Boolean(
+        liveOwnerEntryForRecovery &&
+        acceptedRun?.completionRequesterSessionId &&
+        acceptedRun.completionRequesterLifecycleRevision &&
+        isSameSessionOccurrence(liveOwnerEntryForRecovery, {
+          sessionId: acceptedRun.completionRequesterSessionId,
+          lifecycleRevision: acceptedRun.completionRequesterLifecycleRevision,
+        }),
+      );
+    }
     if (!matchesCurrentRequester) {
       unprovenAcceptedDelegates.push(claimedAccepted);
     } else {
@@ -290,6 +322,7 @@ export async function dispatchToolDelegates(
           delegate.flowId ? [delegate.flowId] : [],
         ),
         excludeCohortIds: params.chainTokensFoldCountedCohortIds ?? [],
+        ...(recoveryExpectedPaymentTarget ? { expectedTarget: recoveryExpectedPaymentTarget } : {}),
       });
       addedChainTokensFold = payment.addedTokens;
       appliedChainTokensFold = payment.addedTokens + sumFoldCohorts(payment.uncharged);

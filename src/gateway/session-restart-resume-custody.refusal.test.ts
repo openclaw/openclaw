@@ -2593,3 +2593,132 @@ it("closes A14 ledger findings: holds surviving-child legacy 23-token scalar on 
       a5PaidCohorts: 0,
     });
   }));
+
+it("closes A15 ledger findings: holds surviving-child 23-token legacy scalar when original chain is unrecorded on both fresh-turn (0->0) and untouched original-store (30->30) controls", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const imp = (p) => import(pathToFileURL(path.join(process.cwd(), p)).href);
+         const { setRuntimeConfigSnapshot } = await imp("src/config/runtime-snapshot.ts");
+         const cfg = {
+           gateway: { mode: "local" },
+           agents: { defaults: { continuation: { enabled: true } } },
+         };
+         setRuntimeConfigSnapshot(cfg);
+         const { resolveSessionStorePathCore } = await imp("src/config/sessions/paths.ts");
+         const { replaceSessionEntrySync, loadSessionEntry } = await imp("src/config/sessions/session-accessor.sqlite-entry.ts");
+         const { recoverPendingContinuationDelegates } = await imp("src/auto-reply/continuation/delegate-dispatch-recovery.ts");
+         const { enqueuePendingDelegate, consumePendingDelegates } = await imp("src/auto-reply/continuation/delegate-store.ts");
+         const { getDelegateRecord } = await imp("src/auto-reply/continuation/delegate-flow-store.ts");
+         const { listContinuationFoldCohorts } = await imp("src/auto-reply/continuation/custody/custody-store.js");
+         const { subagentRuns } = await imp("src/agents/subagents/registry/subagent-registry-memory.ts");
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         async function runControl(name, liveEntry, recordedChainId) {
+           const rKey = "agent:main:dashboard:a15-" + name;
+           const cKey = "agent:main:subagent:a15-" + name + "-child";
+           replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+             sessionId: "sess-a15-" + name, lifecycleRevision: "rev-a15-1", updatedAt: 1000,
+             continuationChainId: "orig-chain-a15", continuationChainCount: 1, continuationChainTokens: 30,
+           });
+           await enqueuePendingDelegate(rKey, { task: "hop-2-a15-" + name, createdAt: 1000, chainTokensFold: 23 });
+           const claimed = await consumePendingDelegates(rKey);
+           const childRunId = claimed[0].spawnAttempt.childRunId;
+           subagentRuns.set(childRunId, {
+             runId: childRunId,
+             childSessionKey: cKey,
+             childAgentId: "main",
+             requesterSessionKey: rKey,
+             requesterDisplayKey: rKey,
+             completionRequesterSessionId: "sess-a15-" + name,
+             completionRequesterLifecycleRevision: "rev-a15-1",
+             ...(recordedChainId ? { completionRequesterContinuationChainId: recordedChainId } : {}),
+             task: "[continuation:chain-hop:2] hop-2-a15-" + name,
+             cleanup: "keep",
+             createdAt: 1001,
+             execution: { status: "running", startedAt: 1001 },
+           });
+           replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, liveEntry);
+           await recoverPendingContinuationDelegates({ cfg, sessionKeys: [rKey] });
+           await recoverPendingContinuationDelegates({ cfg, sessionKeys: [rKey] });
+           const after = loadSessionEntry({ sessionKey: rKey, storePath, readConsistency: "latest" });
+           const rec = await getDelegateRecord(claimed[0].flowId);
+           const cohorts = await listContinuationFoldCohorts({ ownerSessionKey: rKey, states: ["paid", "held", "unpaid", "paying"] });
+           return {
+             tokens: after?.continuationChainTokens ?? null,
+             count: after?.continuationChainCount ?? null,
+             receipts: after?.continuationChainFoldReceipts?.length ?? 0,
+             updatedAtUnchanged: after?.updatedAt === liveEntry.updatedAt,
+             claimStatus: rec?.status ?? null,
+             preservedScalar: rec ? JSON.parse(rec.stateJson).chainTokensFold ?? null : null,
+             paidCohorts: cohorts.filter((c) => c.ownerSessionKey === rKey && c.state === "paid").length,
+           };
+         }
+
+         const freshTurn = await runControl("fresh-turn", {
+           sessionId: "sess-a15-fresh-turn",
+           lifecycleRevision: "rev-a15-1",
+           updatedAt: 1797275000000,
+           continuationChainId: "fresh-turn-chain-a15",
+           continuationChainCount: 0,
+           continuationChainTokens: 0,
+         });
+         const untouchedOrig = await runControl("untouched-orig", {
+           sessionId: "sess-a15-untouched-orig",
+           lifecycleRevision: "rev-a15-1",
+           updatedAt: 1797275001000,
+           continuationChainId: "orig-chain-a15",
+           continuationChainCount: 1,
+           continuationChainTokens: 30,
+         });
+         const provedOrig = await runControl("proved-orig", {
+           sessionId: "sess-a15-proved-orig",
+           lifecycleRevision: "rev-a15-1",
+           updatedAt: 1797275002000,
+           continuationChainId: "orig-chain-a15",
+           continuationChainCount: 1,
+           continuationChainTokens: 30,
+         }, "orig-chain-a15");
+
+         console.log("A15_RESULT=" + JSON.stringify({ freshTurn, untouchedOrig, provedOrig }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A15_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A15_RESULT=".length))).toEqual({
+      freshTurn: {
+        tokens: 0,
+        count: 0,
+        receipts: 0,
+        updatedAtUnchanged: true,
+        claimStatus: "running",
+        preservedScalar: 23,
+        paidCohorts: 0,
+      },
+      untouchedOrig: {
+        tokens: 30,
+        count: 1,
+        receipts: 0,
+        updatedAtUnchanged: true,
+        claimStatus: "running",
+        preservedScalar: 23,
+        paidCohorts: 0,
+      },
+      provedOrig: {
+        tokens: 53,
+        count: 2,
+        receipts: 1,
+        updatedAtUnchanged: false,
+        claimStatus: "succeeded",
+        preservedScalar: null,
+        paidCohorts: 1,
+      },
+    });
+  }));
