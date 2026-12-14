@@ -618,6 +618,25 @@ describe("updateSessionStoreAfterAgentRun", () => {
     });
   });
 
+  it("records the Fast refusal an approved exec continuation reports", async ({ s }) => {
+    await s.seed({ fastMode: true, modelProvider: "anthropic", model: "claude-opus-5-5" });
+    const declined = { runtime: "claude-cli", reason: "extra_usage_disabled" };
+    await s.update({
+      preserveUserFacingSessionModelState: true,
+      result: runResult({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        fastModeDeclined: declined,
+      }),
+    });
+    s.check({
+      fastMode: true,
+      modelProvider: "anthropic",
+      model: "claude-opus-5-5",
+      _fastModeDeclined: { provider: "anthropic", model: "claude-opus-5-5", ...declined },
+    });
+  });
+
   it("invalidates empty usage after compaction (#67667)", async ({ s }) => {
     await s.seed({ totalTokens: 0, totalTokensFresh: true });
     await s.update({

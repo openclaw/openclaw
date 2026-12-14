@@ -152,15 +152,17 @@ export async function updateSessionStoreAfterAgentRun(params: {
     if (!preserveRuntimeModel) {
       next.contextBudgetStatus = contextBudgetStatus;
     }
-    const fastModeDeclined = recordFastModeDeclined({
-      agentMeta: result.meta.agentMeta,
-      provider: providerUsed,
-      model: modelUsed,
-      session: sessionKey,
-    });
-    if (fastModeDeclined) {
-      next._fastModeDeclined = fastModeDeclined;
-    }
+  }
+  // A confirmed Fast refusal is a runtime fact, not user-facing run state:
+  // approved exec continuations preserve the user's settings but still record it.
+  const fastModeDeclined = recordFastModeDeclined({
+    agentMeta: result.meta.agentMeta,
+    provider: providerUsed,
+    model: modelUsed,
+    session: sessionKey,
+  });
+  if (fastModeDeclined) {
+    next._fastModeDeclined = fastModeDeclined;
   }
   const hasUsage = hasNonzeroUsage(usage);
   if (!preserveUserFacingRunState) {
@@ -205,6 +207,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
     ? {
         updatedAt: next.updatedAt,
         ...(touchInteraction ? { lastInteractionAt: next.lastInteractionAt } : {}),
+        ...(fastModeDeclined ? { _fastModeDeclined: fastModeDeclined } : {}),
       }
     : next;
   const maintenanceConfig = resolveMaintenanceConfigFromInput(cfg.session?.maintenance);
@@ -223,8 +226,8 @@ export async function updateSessionStoreAfterAgentRun(params: {
       ) {
         return null;
       }
-      const patch: Partial<SessionEntry> = preserveUserFacingRunState
-        ? metadataPatch
+      const patch: Partial<InternalSessionEntry> = preserveUserFacingRunState
+        ? { ...metadataPatch }
         : projectSessionSnapshotChanges({ initial: entry, next, current: currentEntry });
       if (accessProgramRepair) {
         Object.assign(patch, reduceSessionBookkeeping(currentEntry, accessProgramRepair));
