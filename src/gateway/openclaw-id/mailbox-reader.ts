@@ -281,9 +281,9 @@ export function startMailboxReader(params: {
           }
         }
         let batch: ReceiveMailResponse | undefined;
-        if (retry && pendingAck && pendingAck.cursor !== null) {
+        if (retry && pendingAck) {
           retry = false;
-          const next = await read(pendingAck.cursor, 0).catch((error: unknown) => {
+          const next = await read(pendingAck.cursor ?? cursor, 0).catch((error: unknown) => {
             params.log.warn(`openclaw-id: mailbox retry read failed: ${String(error)}`);
           });
           if (controller.signal.aborted) {
@@ -330,7 +330,15 @@ export function startMailboxReader(params: {
         let page = openPage(pendingAck);
         const prefix = page.prefixExpiries ?? [];
         if (prefix.some((expiry, i) => batch.messages[i]?.expires_at !== expiry)) {
-          throw new Error("Invalid mailbox prefix");
+          const now = Date.now() / 1000;
+          const remaining = prefix.filter((expiry) => expiry > now);
+          if (remaining.length === prefix.length) {
+            throw new Error("Invalid mailbox prefix");
+          }
+          pendingAck = { ...page, prefixExpiries: remaining };
+          needsSave = true;
+          retry = true;
+          continue;
         }
         let index = prefix.length;
         for (; index < batch.messages.length; index++) {

@@ -85,6 +85,7 @@ describe("mailbox reader callbacks", () => {
     const page = (after: string | null, cursor: string, ...messages: MailboxMessage[]) =>
       pages.set(after, { cursor, messages });
     const reads: (string | null)[] = [];
+    const selectionTime = vi.fn(() => Date.now());
     const acks: Request[] = [];
     const accepted: Request[] = [];
     const saved = Promise.withResolvers<void>();
@@ -108,9 +109,10 @@ describe("mailbox reader callbacks", () => {
         reads.push(after);
         const batch = pages.get(after);
         if (batch) {
+          const now = selectionTime() / 1000;
           return Response.json({
             ...batch,
-            messages: batch.messages.filter((m) => m.expires_at > Date.now() / 1000),
+            messages: batch.messages.filter((m) => m.expires_at > now),
           });
         }
         if (!online && pages.size) {
@@ -197,6 +199,7 @@ describe("mailbox reader callbacks", () => {
       state,
       page,
       reads,
+      selectionTime,
       acks,
       accepted,
       expectAck,
@@ -347,6 +350,40 @@ describe("mailbox reader callbacks", () => {
       await f.restore();
       await f.settle("3", [...second, wrong.message_id]);
       await f.expectAck("1", ids(100), f.accepted[0]);
+    },
+  );
+
+  it.each(["before", "after"])(
+    "resumes a page selected %s its prefix expires in flight",
+    async (when) => {
+      const f = await mailboxFixture();
+      const second = ids(100, 100);
+      await seed(f, ids(100), second);
+      const unknown = await ownerInvite(f.claw, { email: "unknown@example.test" });
+      const first = await f.mail(unknown, "first");
+      const secondMail = await f.mail(unknown, "second");
+      first.expires_at = first.received_at + 16;
+      secondMail.expires_at = secondMail.received_at + 18;
+      const blocked = await f.mail(await f.register(10, "blocked"), "other");
+      const invite = await f.register(20);
+      f.page("2", "3", first, secondMail, blocked, await f.mail(invite, "invited"));
+      await f.outage();
+      await f.outage(5_000);
+      const select = () => {
+        const start = Date.now();
+        vi.setSystemTime(start + 2_000);
+        return when === "before" ? start : Date.now();
+      };
+      f.selectionTime.mockImplementationOnce(select).mockImplementationOnce(select);
+      await f.outage(10_000);
+      expect(f.state().authority?.invites[invite.inviteId]?.pending?.account_id).toBe("invited");
+      expect(f.onRefused.mock.calls).toEqual([
+        refusal(first, "invite_unknown"),
+        refusal(secondMail, "invite_unknown"),
+        refusal(blocked, "expired"),
+      ]);
+      await f.restore();
+      await f.settle("3", second);
     },
   );
 
