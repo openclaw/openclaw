@@ -69,7 +69,7 @@ export const templatesHandlers: GatewayRequestHandlers = {
       const workspace = resolveAgentWorkspaceDir(config, agentId);
       const scripts =
         isTemplatesEnabled(config) && !getAgentWorkspaceAccess(workspace)
-          ? await readTemplateScripts(agentId, workspace)
+          ? await readTemplateScripts(config, agentId, workspace)
           : undefined;
       respond(true, { paths: scripts?.files.map((file) => file.path) ?? [] });
     },

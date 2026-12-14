@@ -169,8 +169,9 @@ it("keeps optional scripts out of Add and only copies the reviewed bytes", async
     const source = await writeTemplate(gateway.root, {
       schemaVersion: 1,
       agent: travelCopilot.agent,
+      skills: [{ path: "skills/itinerary" }],
     });
-    const name = "scripts/brief.py";
+    const name = "skills/itinerary/scripts/brief.py";
     const bytes = Buffer.from("print('Daily brief')\n");
     source.source.scripts = [{ path: name, digest: digestTemplateBytes(bytes) }];
     const cached = gateway.state.statePath(
@@ -181,10 +182,6 @@ it("keeps optional scripts out of Add and only copies the reviewed bytes", async
     await fs.mkdir(path.dirname(cached), { recursive: true });
     await fs.writeFile(cached, bytes);
     deliver(source);
-    const [ok, result] = await gateway.add(chatAdd);
-    expect(ok).toBe(true);
-    expect(result).toMatchObject({ status: "complete" });
-    const target = path.join(gateway.workspace(chatAdd.agentId), name);
     const request = async (reviewToken?: string) => {
       const method = reviewToken ? "templates.scripts.enable" : "templates.scripts.review";
       const respond = vi.fn<RespondFn>();
@@ -197,6 +194,29 @@ it("keeps optional scripts out of Add and only copies the reviewed bytes", async
       } as unknown as GatewayRequestHandlerOptions);
       return respond.mock.calls[0]!;
     };
+    let enabledDuringSetup: boolean | undefined;
+    greeting.mockImplementationOnce(async (...args) => {
+      args[5]?.();
+      const [, early] = await request();
+      enabledDuringSetup = false;
+      if (
+        early &&
+        typeof early === "object" &&
+        "reviewToken" in early &&
+        typeof early.reviewToken === "string"
+      ) {
+        enabledDuringSetup = (await request(early.reviewToken))[0];
+      }
+      args[6]?.();
+    });
+    const [ok, result] = await gateway.add(chatAdd);
+    expect.soft(enabledDuringSetup).toBe(false);
+    expect(ok).toBe(true);
+    expect(result).toMatchObject({ status: "complete" });
+    const target = path.join(gateway.workspace(chatAdd.agentId), name);
+    expect(
+      await exists(path.join(gateway.workspace(chatAdd.agentId), "skills/itinerary/SKILL.md")),
+    ).toBe(true);
     expect(await exists(target)).toBe(false);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.writeFile(target, "my own script");

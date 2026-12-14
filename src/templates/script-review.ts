@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { root } from "../infra/fs-safe.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
+import { readTemplateMainSession } from "./add-checkpoint.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
 import { TEMPLATE_SCRIPTS, templateSourceDirectory } from "./manifest-contract.js";
 import type { TemplateScriptReceipt } from "./script-review.kernel.js";
@@ -42,19 +43,30 @@ export async function rememberTemplateScripts(
   }
 }
 
-export async function readTemplateScripts(agentId: string, workspace: string) {
+export async function readTemplateScripts(
+  config: OpenClawConfig,
+  agentId: string,
+  workspace: string,
+) {
   const execution = await captureOpenClawAgentDatabaseExecutionAsync({ agentId });
   try {
     const source = createSessionWorkerExecutionSource(
       () => execution.assertCurrent(),
       "The agent changed while reading scripts.",
     );
-    return await execution.runExisting(source, (worker) =>
+    const receipt = await execution.runExisting(source, (worker) =>
       worker.execute({
         type: "templateScripts.read",
         input: workspace,
       }),
     );
+    if (!receipt) {
+      return undefined;
+    }
+    const session = await readTemplateMainSession(config, agentId, () => execution.assertCurrent());
+    return session?.initializationPending || session?.templateSetup?.dependenciesPending
+      ? undefined
+      : receipt;
   } finally {
     await execution.release();
   }
@@ -67,7 +79,7 @@ export async function reviewTemplateScript(
   enable?: { reviewToken: string; assertCurrent: () => void },
 ) {
   const workspace = resolveAgentWorkspaceDir(config, agentId);
-  const receipt = await readTemplateScripts(agentId, workspace);
+  const receipt = await readTemplateScripts(config, agentId, workspace);
   const file = receipt?.files.find((f) => f.path === path);
   if (!receipt || !file || getAgentWorkspaceAccess(workspace)) {
     throw new Error("This script is unavailable.");
