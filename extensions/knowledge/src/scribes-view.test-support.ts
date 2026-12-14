@@ -32,7 +32,12 @@ export function fixture(world: {
     { key: string; sessionId?: string; displayName: string; archived?: boolean; status?: string }
   >;
   jobs?: unknown[];
+  signal?: AbortSignal;
+  recoveryStorage?: Storage;
   history?: Record<string, unknown[]>;
+  olderHistory?: { messages: unknown[]; olderCursor?: string };
+  pendingInputs?: unknown[];
+  inFlightRun?: { runId: string; startedAt: number };
   runs?: unknown[];
   missingTools?: string[];
   canWrite?: boolean;
@@ -59,7 +64,13 @@ export function fixture(world: {
             Object.values(world.sessions ?? {}).find((row) => row.key === params?.key) ?? null,
         };
       case "chat.history":
+        if (params?.cursor === "older") {
+          return world.olderHistory;
+        }
         return {
+          olderCursor: world.olderHistory ? "older" : undefined,
+          pendingInputs: { items: world.pendingInputs ?? [] },
+          inFlightRun: world.inFlightRun,
           messages:
             typeof params?.sessionKey === "string"
               ? (world.history?.[params.sessionKey] ?? [])
@@ -78,6 +89,8 @@ export function fixture(world: {
         };
       case "agents.files.list":
         return { files: [{ name: "MEMORY.md", missing: false, size: 8192 }] };
+      case "chat.abort":
+        return { ok: true, aborted: true, runIds: [params?.runId] };
       case "cron.run":
         return { ok: true, enqueued: true, runId: "run-1" };
       case "cron.add":
@@ -113,7 +126,15 @@ export function fixture(world: {
     canAdmin: world.canAdmin ?? world.canWrite ?? true,
   };
   const basePath = `/gateway-${++gateways}`;
-  const host = { request, connection, sessions: { create, open }, basePath };
+  const host = {
+    signal: world.signal ?? new AbortController().signal,
+    recoveryStorage: world.recoveryStorage,
+    request,
+    connection,
+    sessions: { create, open },
+    basePath,
+    ui: { showToast: vi.fn() },
+  };
   const load = vi.fn(async () => true);
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();
@@ -121,7 +142,7 @@ export function fixture(world: {
   const ui = {
     feature: { invoke },
     base: { invoke: preflight },
-    s: { context: { host }, scribe: "", storesSnapshot: undefined, tab: "scribes" },
+    s: { context: { host }, scribe: "", stoppingImports: new Set(), tab: "scribes" },
     live: () => true,
     viewedAgent: () => "main",
     displayName: (id: string) => (id === "main" ? "Main" : id),

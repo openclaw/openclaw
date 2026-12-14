@@ -212,6 +212,11 @@ extension ChatToolActivityItem {
         "sessions_yield", "github_publish", "image_generate", "video_generate", "music_generate",
     ]
 
+    private var callName: String {
+        ToolDisplayRegistry.operationName(name: self.name, args: self.arguments)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    }
+
     private var call: (name: String, args: [String: AnyCodable]?) {
         let call = ToolDisplayRegistry.operationCall(name: self.name, args: self.arguments)
         return (
@@ -258,7 +263,7 @@ extension ChatToolActivityItem {
     /// chat names that chat, never its key.
     func rowTitle(chatName: String?) -> String {
         if self.commandText != nil { return self.commandLabel(includesObject: false) }
-        if Self.commandToolNames.contains(self.call.name), self.arguments == nil {
+        if self.arguments == nil, Self.commandToolNames.contains(self.callName) {
             return self.commandLabel(includesObject: true)
         }
         #if os(iOS)
@@ -272,7 +277,7 @@ extension ChatToolActivityItem {
         if let launch = self.sessionLaunch {
             return String(ChatSessionLaunch.title([launch], linksChildren: false).characters)
         }
-        if Self.commandToolNames.contains(self.call.name) {
+        if Self.commandToolNames.contains(self.callName) {
             return self.commandPurpose ?? self.commandLabel(includesObject: true)
         }
         let call = ToolDisplayRegistry.displayCall(name: self.name, args: self.arguments)
@@ -317,7 +322,7 @@ extension ChatToolActivityItem {
 
     /// A message to another chat carries that chat in its title, so its row has no detail line.
     var namesChatInTitle: Bool {
-        self.call.name == "sessions_send"
+        self.callName == "sessions_send"
     }
 
     /// The chat a call addresses by key (web readAddressedSessionKey, chat-spawned-subagent.ts:190-210).
@@ -408,7 +413,7 @@ extension ChatToolActivityItem {
 
     /// A paired, accepted receipt proves the turn intentionally handed off (web chat-sessions-yield.ts:29-79).
     var isConfirmedHandoff: Bool {
-        let name = self.call.name
+        let name = self.callName
         guard Self.handoffToolNames.contains(name), self.arguments != nil, self.displayState == .finished,
               let receipt = ChatToolActivity.handoffReceipt(details: self.receiptDetails, text: self.receiptText)
         else { return false }
@@ -421,7 +426,7 @@ extension ChatToolActivityItem {
     /// Yield context is never a tool detail: a running or result-less call and a confirmed receipt
     /// hide; any other yield result stays visible (web chat-sessions-yield.ts:276-300).
     var isYieldContext: Bool {
-        guard self.call.name == "sessions_yield" else { return false }
+        guard self.callName == "sessions_yield" else { return false }
         if self.isPending || self.isConfirmedHandoff {
             return true
         }

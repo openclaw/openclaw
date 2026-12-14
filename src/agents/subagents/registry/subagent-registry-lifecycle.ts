@@ -53,6 +53,7 @@ import {
   settleRequesterTurnAfterSessionSpawns,
   type RequesterInitialTransfer,
 } from "./subagent-registry-requester-yield.js";
+import { startRequesterWaitTypingSafely } from "./subagent-registry-typing.js";
 import type {
   SubagentCompletionRequest,
   SubagentRunRecord,
@@ -500,6 +501,14 @@ export class SubagentLifecycleController {
             throw new Error("Steered completion no longer owns its execution");
           }
         }),
+    }).then((accepted) => {
+      if (accepted) {
+        startRequesterWaitTypingSafely({
+          requesterSessionKey: params.requesterSessionKey,
+          requesterAgentId: params.requesterAgentId,
+        });
+      }
+      return accepted;
     });
   };
 

@@ -780,6 +780,7 @@ export function prepareProjectedSessionPresentation(
         invited?: boolean,
       ) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
+      activityFacetRevision?: object,
     ) {
       if (opts.search || opts.spawnedBy || opts.activeOnly || opts.activityPulseBoundaries) {
         return select();
@@ -790,21 +791,29 @@ export function prepareProjectedSessionPresentation(
         (now < view.selectedAt || now > (view.activityExpiresAt ?? Infinity))
       ) {
         view.selection = undefined;
-        view.partitions = undefined;
+        if (now < view.selectedAt) {
+          view.partitions = undefined;
+        }
       }
-      if (!view.selection) {
+      if (!view.selection || view.activityFacetRevision !== activityFacetRevision) {
+        view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
-        const { entries, ownerSessionProfiles, ...facets } = select(
-          publicationState?.lists.partitions(view),
-          view.invited,
-        );
+        view.selectedAt = now;
+        let result: SessionEntrySelection;
+        try {
+          result = select(publicationState?.lists.partitions(view), view.invited);
+        } catch (error) {
+          publicationState?.lists.update(view);
+          throw error;
+        }
+        const { entries, ownerSessionProfiles, ...facets } = result;
         Object.freeze(entries);
         view.selection = Object.freeze({
           ...freezeTrustedJsonSnapshot(facets),
           ownerSessionProfiles,
           entries,
         });
-        view.selectedAt = now;
+        view.activityFacetRevision = activityFacetRevision;
         view.activityExpiresAt = view.selection.activityExpiresAt;
         publicationState?.lists.update(view);
       }

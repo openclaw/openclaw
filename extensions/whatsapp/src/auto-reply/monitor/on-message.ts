@@ -43,6 +43,7 @@ import {
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { normalizeWhatsAppIngressPhone } from "../../phone-identity.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { jidToE164 } from "../../targets-runtime.js";
@@ -466,13 +467,12 @@ export function createWebOnMessageHandler(params: {
         }
         commandBody = commandBody.replace(/\s+/g, " ").trim();
         const activationCommand = parseActivationCommand(commandBody);
-        const ownerSender = normalizeE164(getSenderIdentity(msg, account.authDir).e164 ?? "");
-        const owner =
-          ownerSender.length > 0 &&
-          resolveOwnerList(
-            ownerMentionConfig,
-            getSelfIdentity(msg, account.authDir).e164 ?? undefined,
-          ).includes(ownerSender);
+        const ownerSender = normalizeWhatsAppIngressPhone(
+          getSenderIdentity(msg, account.authDir).e164 ?? "",
+        );
+        const owner = Boolean(
+          ownerSender && resolveOwnerList(ownerMentionConfig, selfE164).includes(ownerSender),
+        );
         const shouldBypassMention = owner && hasControlCommand(commandBody, cfg);
 
         if (activationCommand.hasCommand && !owner) {

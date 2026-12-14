@@ -1656,6 +1656,8 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageReactions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.20c201d2df839778","source":"%@ reacted with %@"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageReactions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5c808c70af433bc1","source":"Current reactions"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageReactions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.42da4efce24f4f57","source":"Enter one emoji."},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageReactions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.181000c578669d24","source":"Reactions with %@: %lld"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageReactions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.202f17f8e6e87f4d","source":"Reactions with %@: %lld. Includes %@"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageReactions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e3aba039388d7422","source":"Type or paste one emoji."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageReactions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.08d2a68e51753488","source":"You"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageReactions.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.72cde7eee4d34d19","source":"Add Reaction"},

@@ -975,4 +975,72 @@ describe("WorkerConnection inference callback isolation", () => {
   );
 });
 
+describe("worker turn steering frames", () => {
+  it("buffers this run's steering that arrives before the turn subscribes and delivers it in order", () => {
+    const dispatcher = createFrameDispatcher();
+    const socket = { readyState: WebSocket.OPEN, close: vi.fn() };
+    const steerFrame = (steerIdentity: string, runEpoch = 1) => ({
+      type: "event" as const,
+      event: "worker.turn.steer" as const,
+      payload: { runEpoch, runId: "run-1", steerIdentity, text: steerIdentity },
+    });
+    dispatcher.dispatchReadyFrame(steerFrame("early-1"), socket);
+    dispatcher.dispatchReadyFrame(steerFrame("other-epoch", 2), socket);
+    dispatcher.dispatchReadyFrame(steerFrame("early-2"), socket);
+    const seen: string[] = [];
+    const release = dispatcher.onTurnSteer(({ payload }) => seen.push(payload.steerIdentity));
+    dispatcher.dispatchReadyFrame(steerFrame("live"), socket);
+    release();
+    expect(seen).toEqual(["early-1", "early-2", "live"]);
+    expect(socket.close).not.toHaveBeenCalled();
+  });
+});
+
+it("orders withdrawal after its steer and accepts the Gateway's receipt ACK", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint, requestTimeoutMs: 100 });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  const seen: string[] = [];
+  const release = connection.onTurnSteer(({ event, payload }) =>
+    seen.push(`${event}:${payload.steerIdentity}`),
+  );
+  const receipt = new Promise<{ id: string; method: string; params: unknown }>((resolve) => {
+    peer.on("message", (data) => {
+      const frame = JSON.parse(rawDataToString(data)) as {
+        id: string;
+        method: string;
+        params: unknown;
+      };
+      if (frame.method === "worker.turn.steer.receipt") {
+        resolve(frame);
+      }
+    });
+  });
+  const target = { runEpoch: 1, runId: "run-1", steerIdentity: "input-1" };
+  peer.send(
+    JSON.stringify({
+      type: "event",
+      event: "worker.turn.steer",
+      payload: { ...target, text: "x" },
+    }),
+  );
+  peer.send(
+    JSON.stringify({ type: "event", event: "worker.turn.steer.withdraw", payload: target }),
+  );
+  await vi.waitFor(() => expect(seen).toHaveLength(2));
+  expect(seen).toEqual(["worker.turn.steer:input-1", "worker.turn.steer.withdraw:input-1"]);
+  connection.rpc.sendTurnSteerReceipt({ ...target, state: "withdrawn" });
+  const sent = await receipt;
+  expect(sent.params).toEqual({ ...target, state: "withdrawn" });
+  reply(peer, sent.id, { recorded: true });
+  // A receipt ACK is not an unknown response: the turn socket stays open.
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  expect(connection.state.kind).toBe("ready");
+  release();
+  await connection.stop();
+});
+
 registerWorkerGatewayToolTransportTests(FRAME_CONNECT_PARAMS);
