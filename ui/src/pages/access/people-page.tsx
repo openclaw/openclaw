@@ -86,12 +86,12 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   let refreshedError: PeopleOperationError | null = null;
 
   const read = async (isCurrent: () => boolean) => {
-    const revision = inviteRevision;
     try {
       const summary = await host.request<StatusResult>("openclawId.status", {});
       if (!isCurrent()) {
         return;
       }
+      const revision = inviteRevision;
       const next =
         summary.owner && summary.link.linked
           ? {
