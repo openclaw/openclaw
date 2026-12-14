@@ -237,6 +237,7 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     requests.acceptedHistory = load;
+    state.chatInputRecall?.pending?.resume?.();
   }
   if (wasLoading !== isChatHistoryLoading(load)) {
     state.transcriptLoadingChanged?.();
@@ -302,10 +303,10 @@ export function ownsChatInputHistory(state: ChatState): boolean {
   ) {
     return false;
   }
-  if (accepted.client === state.client) {
-    return true;
+  if (!state.chatInputRecall?.pending) {
+    return accepted.client === state.client;
   }
-  if (!state.chatInputRecall?.pending || state.client?.offlineRecoveryRetired) {
+  if (state.client?.offlineRecoveryRetired) {
     return false;
   }
   const scope = state.hello?.auth?.recoveryScope ?? readOfflineStorageScope(state);

@@ -381,7 +381,7 @@ describe("chat pane connection lifecycle", () => {
     expect(h.state.chatSessionMessageSubscription).toBeNull();
   });
 
-  it.each(["failed", "interrupted", "edited", "other error", "other owner"])(
+  it.each(["failed", "interrupted", "edited", "other error", "other owner", "retry"])(
     "resumes only the requested full message after reconnect: %s",
     async (action) => {
       const preview = {
@@ -395,7 +395,11 @@ describe("chat pane connection lifecycle", () => {
         .fn()
         .mockReturnValueOnce(first.promise)
         .mockResolvedValue({ ok: true, message: { role: "user", content: "Notes in full" } });
-      const { pane, state, request } = reconnectPane(history, { "chat.message.get": load });
+      const readHistory = vi.fn().mockResolvedValue(history);
+      const { pane, state, request } = reconnectPane(history, {
+        "chat.startup": readHistory,
+        "chat.message.get": load,
+      });
       const connected = pane.context.gateway.snapshot;
       await loadChatHistory(state, { startup: true });
       expect(state.currentSessionId).toBe("retained");
@@ -416,6 +420,15 @@ describe("chat pane connection lifecycle", () => {
       } else if (action === "failed") {
         expect(await press("ArrowUp")).toBe(false);
       }
+      if (action === "retry") {
+        readHistory.mockRejectedValueOnce(
+          new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "Try again",
+            retryable: true,
+          }),
+        );
+      }
       const client = action === "failed" ? connected.client : createTestGatewayClient(request);
       const hello = sessionMutationGatewayHello();
       const recoveryScope = action === "other owner" ? "another-owner" : "test-recovery-scope";
@@ -428,7 +441,11 @@ describe("chat pane connection lifecycle", () => {
         client,
         hello: { ...hello, auth: { ...hello.auth, recoveryScope } },
       });
-      expect(await startup.mock.calls[0]![1]).toBe(true);
+      expect(await startup.mock.calls[0]![1]).toBe(action !== "retry");
+      if (action === "retry") {
+        expect(load).toHaveBeenCalledTimes(1);
+        await pane.render().layout!.primary.chat.onRefresh();
+      }
       if (action === "edited" || action === "other error" || action === "other owner") {
         expect(state.chatMessage).toBe(action === "edited" ? "New text" : "Unsent");
         if (action === "other error") {

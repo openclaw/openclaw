@@ -28,6 +28,7 @@ type ChatInputRecall = {
     input: ChatInputHistoryKeyInput;
     request?: Promise<boolean>;
     error?: string | null;
+    resume?: () => void;
   };
 };
 

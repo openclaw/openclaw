@@ -606,19 +606,10 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         return;
       }
       const pending = activeChatInputRecall(state)?.pending;
-      const historyRefresh = refreshPageChat(state, {
-        startup: true,
-        awaitHistory: true,
-        deferBranches: true,
-        historyLoad: resumedHistory,
-      });
-      this.deferSessionHydrationUntilTranscript(
-        startupSessionKey,
-        historyRefresh.then(() => {
-          const committed = getChatHistoryLoadState(state).phase === "committed";
+      if (pending) {
+        pending.resume = () => {
+          pending.resume = undefined;
           if (
-            committed &&
-            pending &&
             clientIsCurrent() &&
             activeChatInputRecall(state)?.pending === pending &&
             (state.lastError ?? null) === (pending.error ?? null) &&
@@ -630,8 +621,17 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
               state.handleChatInputHistoryKey(pending.input),
             );
           }
-          return committed;
-        }),
+        };
+      }
+      const historyRefresh = refreshPageChat(state, {
+        startup: true,
+        awaitHistory: true,
+        deferBranches: true,
+        historyLoad: resumedHistory,
+      });
+      this.deferSessionHydrationUntilTranscript(
+        startupSessionKey,
+        historyRefresh.then(() => getChatHistoryLoadState(state).phase === "committed"),
       );
       void historyRefresh.finally(() => {
         void finishStartup();
