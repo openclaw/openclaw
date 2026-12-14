@@ -1,5 +1,11 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { GroupMetadata } from "baileys";
-import { describe, expect, it, vi } from "vitest";
+import {
+  closeOpenClawStateDatabaseByPathAsync,
+  getTrackedWorkerLifecycleSnapshot,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   EXPECTED_WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES,
   nextMessageId,
@@ -19,6 +25,7 @@ import {
   type InboxMonitorOptions,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
+import { getWhatsAppRuntime } from "./runtime.js";
 
 describe("web monitor inbox metadata cache", () => {
   installStreamsInboundMessageHooks();
@@ -392,5 +399,100 @@ describe("web monitor inbox metadata cache", () => {
 
     hydration.resolve({});
     await listener.close();
+  });
+});
+
+describe("web monitor inbox state lifecycle", () => {
+  installStreamsInboundMessageHooks();
+
+  const observations: {
+    root: string;
+    workersBefore: number;
+    workersActive: number;
+    databaseCreated: boolean;
+    listenerClosed: boolean;
+    deliberateFailure: boolean;
+    removals: { workers: number; rootAbsent: boolean }[];
+  }[] = [];
+  const remove = fs.rmSync;
+  let restoreRemovalObserver: () => void;
+
+  beforeAll(() => {
+    const observer = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      const observation = observations.find(({ root }) => root === target);
+      const workers = observation ? getTrackedWorkerLifecycleSnapshot().workerCount : 0;
+      remove(target, options);
+      observation?.removals.push({ workers, rootAbsent: !fs.existsSync(observation.root) });
+    });
+    restoreRemovalObserver = () => observer.mockRestore();
+  });
+
+  async function receiveMessage(fail: boolean) {
+    const observation = {
+      root: getWhatsAppRuntime().state.resolveStateDir(),
+      workersBefore: getTrackedWorkerLifecycleSnapshot().workerCount,
+      workersActive: 0,
+      databaseCreated: false,
+      listenerClosed: false,
+      deliberateFailure: false,
+      removals: [] as { workers: number; rootAbsent: boolean }[],
+    };
+    observations.push(observation);
+    const onMessage = vi.fn(async () => {});
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    try {
+      sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: nextMessageId("state-lifecycle"),
+          remoteJid: "999@s.whatsapp.net",
+          text: "ping",
+          timestamp: 1_700_000_000,
+        }),
+      );
+      await waitForMessageCalls(onMessage, 1);
+      observation.databaseCreated = fs.existsSync(
+        path.join(observation.root, "state", "openclaw.sqlite"),
+      );
+      observation.workersActive = getTrackedWorkerLifecycleSnapshot().workerCount;
+    } finally {
+      await listener.close();
+      observation.listenerClosed = true;
+    }
+    if (fail) {
+      observation.deliberateFailure = true;
+      throw new Error("deliberate inbox test body failure");
+    }
+  }
+
+  it("receives a message before successful test teardown", () => receiveMessage(false));
+  it.fails("receives a message before failed test teardown", () => receiveMessage(true));
+
+  afterAll(async () => {
+    try {
+      // Vitest applies it.fails after teardown. Assert here so a cleanup error
+      // cannot satisfy the expected body failure or hide a missed interception.
+      await settleInboundWork();
+      expect(observations).toHaveLength(2);
+      const baseline = observations[0].workersBefore;
+      expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
+      expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([false, true]);
+      for (const observation of observations) {
+        expect(observation.databaseCreated).toBe(true);
+        expect(observation.listenerClosed).toBe(true);
+        expect(observation.workersBefore).toBe(baseline);
+        expect(observation.workersActive).toBeGreaterThan(baseline);
+        expect(observation.removals).toEqual([{ workers: baseline, rootAbsent: true }]);
+        expect(fs.existsSync(observation.root)).toBe(false);
+      }
+      expect(getTrackedWorkerLifecycleSnapshot().workerCount).toBe(baseline);
+    } finally {
+      restoreRemovalObserver();
+      // Keep negative-control runs bounded without changing the teardown verdict.
+      for (const { root } of observations) {
+        await closeOpenClawStateDatabaseByPathAsync(path.join(root, "state", "openclaw.sqlite"));
+        remove(root, { recursive: true, force: true });
+      }
+    }
   });
 });

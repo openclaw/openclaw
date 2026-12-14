@@ -7,6 +7,7 @@ import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-i
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
+import { closeOpenClawStateDatabaseByPathAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import {
@@ -406,7 +407,34 @@ export function getAuthDir(): string {
 }
 
 export function installWebMonitorInboxUnitTestHooks() {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      try {
+        resetLogger();
+        setLoggerOverride(null);
+        vi.useRealTimers();
+        if (authDir) {
+          fsSync.rmSync(authDir, { recursive: true, force: true });
+          authDir = undefined;
+        }
+      } finally {
+        // Listener drain does not retire the database worker. Join every owned
+        // database before unlinking its root, including after a failed test.
+        const closed = await Promise.allSettled(
+          [...tempDirs.dirs].map((root) =>
+            closeOpenClawStateDatabaseByPathAsync(path.join(root, "state", "openclaw.sqlite")),
+          ),
+        );
+        const errors = closed.flatMap((result) =>
+          result.status === "rejected" ? [result.reason] : [],
+        );
+        if (errors.length > 0) {
+          throw new AggregateError(errors, "WhatsApp inbox test database cleanup failed");
+        }
+        cleanup();
+      }
+    }),
+  );
 
   beforeEach(async () => {
     vi.useRealTimers();
@@ -435,15 +463,5 @@ export function installWebMonitorInboxUnitTestHooks() {
     }
     resetWebInboundDedupe();
     authDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "openclaw-auth-"));
-  });
-
-  afterEach(() => {
-    resetLogger();
-    setLoggerOverride(null);
-    vi.useRealTimers();
-    if (authDir) {
-      fsSync.rmSync(authDir, { recursive: true, force: true });
-      authDir = undefined;
-    }
   });
 }
