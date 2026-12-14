@@ -108,15 +108,16 @@ export async function scanSystemdDir(params: {
     if (!marker) {
       continue;
     }
+    const legacy = marker === "clawdbot" && unit.execStart.length === 1 && !unit.hasBindPaths;
     results.push({
       platform: "linux",
       label: entry,
       detail: `unit: ${fullPath}`,
       sourcePath: fullPath,
       scope: params.scope,
-      marker,
-      legacy: marker !== "openclaw",
-      managedGateway: marker === "openclaw",
+      marker: legacy || marker === "openclaw" ? marker : undefined,
+      legacy,
+      managedGateway: !legacy,
       extra:
         name !== resolveGatewaySystemdServiceName() &&
         !(

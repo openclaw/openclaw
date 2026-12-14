@@ -229,6 +229,15 @@ it.skipIf(originalPlatform === "win32").each(["", ".bak"])(
 it("offers cleanup only when the loaded legacy command agrees with the running service", async () => {
   const { home, write, userDir } = nativeFixture("linux");
   const sourcePath = path.join(userDir, "clawdbot-gateway.service");
+  for (const directive of [
+    "BindReadOnlyPaths=/srv/current:/opt/openclaw/lib/node_modules/clawdbot",
+    "Type=oneshot\nExecStart=/usr/bin/openclaw gateway",
+  ]) {
+    await write(sourcePath, CLAWDBOT_GATEWAY_CONTENTS + directive);
+    expect((await findExtraGatewayServices({ HOME: home })).services).toMatchObject([
+      { legacy: false },
+    ]);
+  }
   await write(sourcePath, CLAWDBOT_GATEWAY_CONTENTS);
   vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
     kind: "command",

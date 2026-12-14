@@ -233,6 +233,7 @@ export function parseSystemdServiceDirectives(content: string) {
   let environment: Record<string, string> = {};
   let workingDirectory = "";
   const execStart: string[] = [];
+  const bindPaths = new Set<string>();
   let section = "";
   for (const rawLine of splitSystemdLogicalLines(content)) {
     const line = rawLine.trim();
@@ -248,6 +249,12 @@ export function parseSystemdServiceDirectives(content: string) {
     const value = line.slice(separator + 1).trim();
     if (key === "WorkingDirectory") {
       workingDirectory = value.replace(/^-/, "");
+    } else if (key === "BindPaths" || key === "BindReadOnlyPaths") {
+      if (value) {
+        bindPaths.add(key);
+      } else {
+        bindPaths.delete(key);
+      }
     } else if (key === "ExecStart") {
       if (value) {
         execStart.push(value);
@@ -263,7 +270,7 @@ export function parseSystemdServiceDirectives(content: string) {
       }
     }
   }
-  return { environment, workingDirectory, execStart };
+  return { environment, workingDirectory, execStart, hasBindPaths: bindPaths.size > 0 };
 }
 
 export function splitSystemdLogicalLines(content: string): string[] {
