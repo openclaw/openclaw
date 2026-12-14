@@ -383,7 +383,10 @@ function Invoke-NpmCommand {
     param([string]$CommandPath, [string[]]$Arguments)
     $global:LASTEXITCODE = 0
     switch ($Arguments -join ' ') {
-        'root -g' { return Join-Path $script:NpmPrefix 'node_modules' }
+        'root -g' {
+            if ($script:PrefixFails) { $global:LASTEXITCODE = 17; return }
+            return Join-Path $script:NpmPrefix 'node_modules'
+        }
         "uninstall -g openclaw --prefix $script:NpmPrefix" {
             if ($script:DryUninstall) { return }
             if ($script:UninstallFails) {
@@ -616,6 +619,12 @@ try {
                 Move-Item -LiteralPath $file -Destination "$file.saved"
                 $script:InstallExitCode = 0
             }
+            $script:DoctorRan = $script:ForcedRefresh = $false
+            $script:PrefixFails = $true
+            $output = Main 6>&1 | Out-String
+            if ($script:InstallExitCode -ne 1 -or $script:DoctorRan -or $script:ForcedRefresh -or $output -notmatch 'npm root -g' -or $output -match 'installed successfully|Upgrade complete' -or !(Test-Path $npmEntry) -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Retry ignored failed npm prefix lookup' }
+            $script:PrefixFails = $false
+            $script:InstallExitCode = 0
             $env:Path = $script:NpmPrefix
             if (Get-OpenClawCommandPath) { throw 'Expected a terminal without Git on PATH' }
         }

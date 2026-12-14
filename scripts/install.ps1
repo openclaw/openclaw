@@ -2613,6 +2613,7 @@ function Switch-OpenClawToGit {
     $shared = $false
     $packageRoot = $null
     $switchingFromNpm = $false
+    $retry = $false
     $previousNpmRoot = $null
     $installedVersion = $null
     $restoreNpm = $true
@@ -2630,7 +2631,6 @@ function Switch-OpenClawToGit {
             if ($packageRoot -and $previousCommand -like "*.cmd") {
                 $shared = -not $newWrapper -and (Resolve-PhysicalDirectoryPath -Path $bin) -ieq (Resolve-PhysicalDirectoryPath -Path $gitBin)
                 $npmSelected = Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $packageRoot "openclaw.mjs")
-                $retry = $false
                 if ($shared -and -not $npmSelected) {
                     if (Test-Path -LiteralPath $GitDir -PathType Container) {
                         $entry = Join-Path (Resolve-PhysicalDirectoryPath -Path $GitDir) "dist\entry.js"
@@ -2638,9 +2638,10 @@ function Switch-OpenClawToGit {
                     }
                     if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "package.json") -PathType Leaf)) {
                         $bin = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath)
+                        if ($retry -and !$bin) { throw "npm root -g did not return a global package directory." }
                         $packageRoot = if ($bin) { Join-Path $bin "node_modules/openclaw" }
                         $shared = $false
-                        $retry = $retry -and $bin -and (Test-IncompleteNpmPrefix -Prefix $bin)
+                        $retry = $retry -and (Test-IncompleteNpmPrefix -Prefix $bin)
                         if ($script:InstallExitCode -ne 0) { return }
                         if ($retry) { $previousCommand = Join-Path $bin "openclaw.cmd" }
                     }
@@ -2648,6 +2649,11 @@ function Switch-OpenClawToGit {
                 $switchingFromNpm = $npmSelected -or $retry
             }
         } catch {
+            if ($retry) {
+                Write-Host "[!] Git switch incomplete. Check that npm root -g shows the original npm location, then retry with the same Git directory. $($_.Exception.Message)" -ForegroundColor Red
+                Fail-Install
+                return
+            }
             Write-Host "[!] Could not verify an npm-to-Git switch; leaving any previous npm install untouched. $($_.Exception.Message)" -ForegroundColor Yellow
         }
         if ($packageRoot -and (Test-Path -LiteralPath $packageRoot -PathType Container)) {
