@@ -182,6 +182,30 @@ final class ChatInterruptedReplyTests: XCTestCase {
         XCTAssertEqual(reloaded.map(\.isInterruptedReply), [true, false])
     }
 
+    func testTranscriptCacheWrittenBeforeThisChangeStillLoads() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"user","content":[{"type":"text","text":"Summarize"}],"__openclaw":{"id":"m0"}},
+         {"role":"assistant","content":[{"type":"text","text":"Partial"}],"stopReason":"aborted",
+          "__openclaw":{"id":"m1","runId":"r"},"openclawAbort":{"aborted":true}},
+         {"role":"assistant","content":[{"type":"text","text":"Timed out"}],"stopReason":"aborted",
+          "__openclaw":{"id":"m2","runId":"t"}}]
+        """#.utf8))
+        let written = try OpenClawClientDatabases(directoryURL: directory)
+        await written.store(gatewayID: "upgrade").storeCanonicalTranscript(
+            sessionKey: "main", agentID: nil, messages: rows, canonicalMessageIdempotencyKeys: [])
+        try written.close()
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let loaded = await reopened.store(gatewayID: "upgrade").loadTranscript(sessionKey: "main")
+        XCTAssertEqual(loaded.map(\.rawText), ["Summarize", "Partial", "Timed out"])
+        XCTAssertEqual(loaded.map(\.transcriptMessageID), ["m0", "m1", "m2"])
+        XCTAssertEqual(loaded.map(\.workRunID), [nil, "r", "t"])
+        XCTAssertEqual(loaded.map(\.isInterruptedReply), [false, true, false])
+    }
+
     func testOnlyConfirmedInterruptionsAreVisibleWithoutText() {
         let options: OpenClawChatDisplayOptions = []
         for (role, reason, marked, truncated, expected) in [
