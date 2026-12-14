@@ -39,7 +39,6 @@ import {
   scheduleFollowupDrainAfterReplyOperationClear,
   type RunReplyAgentParams,
 } from "./agent-runner-core.js";
-import { resolveModelFallbackOptions } from "./agent-runner-run-params.js";
 import type { MessageInjectionRuntimeReason } from "./message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
@@ -325,9 +324,6 @@ export async function runActiveReplySteer(
                 run: followupRun.run,
                 sessionEntry: params.sessionEntry,
               }),
-              selectedRoute: { provider: followupRun.run.provider, model: followupRun.run.model },
-              fallbackAvailability: resolveModelFallbackOptions(followupRun.run)
-                .modelFallbackAvailability,
             }
           : undefined,
     });

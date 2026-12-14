@@ -52,7 +52,6 @@ afterAll(async () => {
 });
 
 function fixtureReadyBeforeSettlement(filePath: string, operation: PromiseLike<unknown>) {
-  // Empty marker files do not establish that the report process published readiness.
   return observeFixtureReadiness(
     receipts,
     filePath,
@@ -113,7 +112,6 @@ function processFixture() {
       try {
         await settle();
       } finally {
-        // Recover ownership even when cancellation interrupted the readiness receipt.
         const pid = readPid(pidPath);
         killPidIfAlive(pid);
         if (pid !== undefined) {

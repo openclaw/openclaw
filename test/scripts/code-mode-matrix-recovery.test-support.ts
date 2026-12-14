@@ -1,4 +1,3 @@
-// Both transports run this program; the fixture evaluator independently checks its effects/report.
 export const settlementRecoveryProgram = `async ({ call, reverse = false, onFailure = async () => {} }) => {
   const batch = await call("matrix_settlement_batch");
   const failures = [];
