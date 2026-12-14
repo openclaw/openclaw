@@ -479,6 +479,17 @@ function stopTaskProcesses(
   });
 }
 
+export function canRestoreSubagentProcessTask(
+  taskRunId: string,
+  { sessionKey, agentId }: { sessionKey: string; agentId: string },
+) {
+  return (
+    latestSubagentRun(getSubagentRunsForChildSession(sessionKey, agentId), (run) =>
+      isSameSubagentTask(run, { runId: taskRunId }),
+    )?.spawnMode === "run"
+  );
+}
+
 export function reconcileRestoredSubagentProcesses(
   taskRunId: string,
   { sessionKey, agentId }: { sessionKey: string; agentId: string },
@@ -486,21 +497,14 @@ export function reconcileRestoredSubagentProcesses(
   if (taskIsLive(taskRunId, sessionKey, agentId)) {
     return;
   }
-  void runWithGatewayDetachedWorkContinuation(async () => {
-    const owner = Array.from(getSubagentRunsForChildSession(sessionKey, agentId)).find((run) =>
-      isSameSubagentTask(run, { runId: taskRunId }),
-    );
-    const bound =
-      owner && owner.spawnMode !== "session" ? false : await hasActiveBinding(sessionKey);
-    if (bound && owner) {
-      await releaseBoundCommands(taskRunId, sessionKey);
-    } else if (bound === false) {
-      const scopes = new Set([sessionKey]);
-      await stopTaskProcesses(taskRunId, sessionKey, agentId, (session) =>
+  const scopes = new Set([sessionKey]);
+  void runWithGatewayDetachedWorkContinuation(
+    () =>
+      stopTaskProcesses(taskRunId, sessionKey, agentId, (session) =>
         belongsToTask(session, taskRunId, scopes),
-      );
-    }
-  }, "subagents:restored-task-processes").catch((error: unknown) => {
+      ),
+    "subagents:restored-task-processes",
+  ).catch((error: unknown) => {
     log.warn("failed to stop a restored subagent's processes", { sessionKey, error });
   });
 }

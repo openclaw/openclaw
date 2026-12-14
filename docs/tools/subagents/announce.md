@@ -408,8 +408,11 @@ An active binding at follow-up completion also keeps the command running.
 If the launch binding check is still pending, the command can start without a
 task link. OpenClaw records the link once the original check confirms there was
 no active binding. If the Gateway restarts before that link is saved, automatic
-task cleanup can miss the command. Normal process controls still apply. A single
-announce that delivers only frozen terminal facts leaves the command section out.
+task cleanup can miss the command. After a restart, OpenClaw also leaves
+commands running when it cannot tell whether a conversation took ownership
+before shutdown. This can miss cleanup for a hidden follow-up that ended
+just before the restart. Normal process controls still apply. A single announce
+that delivers only frozen terminal facts leaves the command section out.
 
 Command labels come from the child's own command text, so the section is marked
 as child-derived data (`Commands left behind`), the same way as the child's

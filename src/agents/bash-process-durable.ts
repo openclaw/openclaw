@@ -278,8 +278,12 @@ export async function initializeDurableProcesses(
   );
   store = current;
   setExitWakeRecorder(ordinaryExitWakeRecorder);
+  const records = await current.list();
+  const taskCleanup = records.some((record) => !record.kind && record.startedByTaskRunId)
+    ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
+    : undefined;
   const restoredTasks = new Map<string, DurableProcessRecord>();
-  for (const record of await current.list()) {
+  for (const record of records) {
     if (record.kind === "ordinary") {
       if (canWakeRestoredChat(record)) {
         pendingRestartWakes.add(record);
@@ -302,11 +306,14 @@ export async function initializeDurableProcesses(
     if (canWakeRestoredChat(record)) {
       pendingRestartWakes.add(record);
     }
-    if (record.startedByTaskRunId && !record.result) {
-      restoredTasks.set(record.startedByTaskRunId, record);
+    const task = record.startedByTaskRunId;
+    const restoreTask = task && taskCleanup?.canRestoreSubagentProcessTask(task, record);
+    if (restoreTask && !record.result) {
+      restoredTasks.set(task, record);
     }
     const session = createProcessSession({
       ...record,
+      startedByTaskRunId: restoreTask ? task : undefined,
       totalOutputChars: 0,
       pendingStdoutChars: 0,
       pendingStderrChars: 0,
@@ -323,6 +330,9 @@ export async function initializeDurableProcesses(
     };
     await prepareNotification();
     const run = bind(session, record, current);
+    if (task && !restoreTask) {
+      void session.durable?.setTaskRunId?.(undefined).catch(warn);
+    }
     addSession(session);
     void run
       .wait()
@@ -353,12 +363,8 @@ export async function initializeDurableProcesses(
       .catch(warn);
   }
   setDurableProcessObserver(observe);
-  if (restoredTasks.size) {
-    const { reconcileRestoredSubagentProcesses } =
-      await import("./subagents/registry/subagent-registry-execution-cleanup.js");
-    for (const [taskRunId, record] of restoredTasks) {
-      reconcileRestoredSubagentProcesses(taskRunId, record);
-    }
+  for (const [taskRunId, record] of restoredTasks) {
+    taskCleanup?.reconcileRestoredSubagentProcesses(taskRunId, record);
   }
 }
 
