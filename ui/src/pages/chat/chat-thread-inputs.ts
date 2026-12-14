@@ -16,7 +16,7 @@ import {
   queuedSendThreadMessage,
   readPendingSendStatus,
 } from "./chat-thread-items.ts";
-import { selectChatInputDisplay } from "./history-merge.ts";
+import { followingChatInput, selectChatInputDisplay } from "./history-merge.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { isLiveTerminalForRun } from "./terminal-message-identity.ts";
 
@@ -26,6 +26,7 @@ type InputBlock = {
   initial?: boolean;
   local?: boolean;
   bypassesQueue?: boolean;
+  targetRunId?: string;
   beforeKey?: string;
 };
 
@@ -85,7 +86,11 @@ export function placeChatInputs(
       hideSearchMiss(input.message, item.key);
     }
     if (input.state === "queued") {
-      blocks.push({ items: inputItems, runId: input.runId });
+      blocks.push({
+        items: inputItems,
+        runId: input.runId,
+        targetRunId: input.steerNow ? (currentRunId ?? undefined) : undefined,
+      });
       if (currentRunId ? input.runId === currentRunId : displayed.length === 0 && !activeInputKey) {
         activeInputKey = first.key;
       }
@@ -153,16 +158,16 @@ export function placeChatInputs(
     if (historyItems.has(key)) {
       continue;
     }
-    const previousPosition = orderState.keys.indexOf(key);
-    if (previousPosition >= 0) {
-      block.beforeKey =
-        orderState.keys.slice(previousPosition + 1).find((key) => {
-          const item = historyItems.get(key);
-          return (
-            item?.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user"
-          );
-        }) ?? newInput?.key;
-    }
+    block.beforeKey = followingChatInput(
+      orderState.keys,
+      key,
+      block.targetRunId,
+      (candidate) => {
+        const item = historyItems.get(candidate);
+        return item?.kind === "message" ? item.message : undefined;
+      },
+      newInput?.key,
+    );
   }
   for (const queued of queue) {
     if (!shouldRenderQueuedSendInThread(queued)) {

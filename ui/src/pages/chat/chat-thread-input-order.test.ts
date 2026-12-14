@@ -291,6 +291,19 @@ describe("transcript input order", () => {
     }
   });
 
+  it("keeps a late prompt before a correction seen before acknowledgment", () => {
+    const input = createInput({
+      messages: [],
+      runId: "run",
+      pendingInputs: [
+        { ...acceptedInput("Change", 1), steerNow: { status: "blocked", tools: [] } },
+      ],
+    });
+    expect(visibleRows(input, buildCachedChatItems)).toEqual(["Change"]);
+    input.messages = [nativeMessage("user", "Draft", 2, { idempotencyKey: "run:user", seq: 1 })];
+    expect(visibleRows(input, buildCachedChatItems)).toEqual(["Draft", "Change"]);
+  });
+
   it.each([true, false])(
     "keeps streamed text above a waiting correction (original visible: %s)",
     (visible) => {

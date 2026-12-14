@@ -306,6 +306,26 @@ it("uses one canonical identity for an explicitly unbranched pane", () => {
   });
 });
 
+it("preserves the order of corrections when a snapshot confirms the later one first", () => {
+  const owner = emptyPane();
+  const edits = ["A", "B"].map((runId) => {
+    const edit = message("user", runId, {
+      idempotencyKey: runId + ":user",
+      steerTargetRunId: "original",
+      kind: "pending-send",
+    });
+    reduceChat(owner, { type: "sendPending", runId, message: edit });
+    return edit;
+  });
+  const saved = message("user", "B", {
+    idempotencyKey: "B:user",
+    steerTargetRunId: "original",
+    seq: 3,
+  });
+  snapshot(owner, [saved]);
+  expect(owner.chatMessages).toEqual([edits[0], saved]);
+});
+
 it("does not revive a consumed delivered copy from the cache or consume foreign provenance", () => {
   const { owner, sessionKey, initial, deliver } = initialFixture(false);
   const delivered = deliver();

@@ -172,6 +172,77 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   };
 }
 
+export function followingChatInput(
+  order: readonly string[],
+  key: string,
+  targetRunId: string | null | undefined,
+  messageFor: (key: string) => unknown,
+  fallback?: string,
+): string | undefined {
+  const position = order.indexOf(key);
+  if (position < 0) {
+    return undefined;
+  }
+  const follows = (candidate: string) => {
+    const identity = readSessionMessageIdentity(messageFor(candidate));
+    return identity?.role === "user" && (!targetRunId || identity.runId !== targetRunId);
+  };
+  return (
+    order.slice(position + 1).find(follows) ??
+    (fallback && follows(fallback) ? fallback : undefined)
+  );
+}
+
+function retainChatInputOrder(
+  previous: SessionProjectionState,
+  projection: SessionProjectionState,
+): SessionProjectionState {
+  if (!projection.entries.some((entry) => entry.pending && awaitsSteerTranscript(entry.message))) {
+    return projection;
+  }
+  const inputs = new Map<string, SessionProjectionEntry>();
+  for (const entry of projection.entries) {
+    const id = entry.identity;
+    if (id?.role === "user" && id.sendId && !id.isImported) {
+      inputs.set(id.sendId, entry);
+    }
+  }
+  const order = previous.entries.flatMap(({ identity }) =>
+    identity?.role === "user" && identity.sendId && !identity.isImported ? [identity.sendId] : [],
+  );
+  let entries: SessionProjectionEntry[] | undefined;
+  for (const key of order.toReversed()) {
+    const entry = inputs.get(key);
+    if (!entry?.pending || !awaitsSteerTranscript(entry.message)) {
+      continue;
+    }
+    const target = asNullableRecord(
+      asNullableRecord(entry.message)?.["__openclaw"],
+    )?.steerTargetRunId;
+    const next = followingChatInput(
+      order,
+      key,
+      typeof target === "string" ? target : undefined,
+      (id) => inputs.get(id)?.message,
+    );
+    const anchor = next && inputs.get(next);
+    if (!anchor) {
+      continue;
+    }
+    const current = entries ?? projection.entries;
+    const before = current.indexOf(anchor);
+    const from = current.indexOf(entry);
+    if (from > before) {
+      entries ??= projection.entries.slice();
+      entries.splice(from, 1);
+      entries.splice(before, 0, entry);
+    }
+  }
+  return entries
+    ? { ...projection, entries, messages: entries.map((entry) => entry.message) }
+    : projection;
+}
+
 function admitRetainedSubmissionProjection(
   owner: ChatSessionProjectionOwner,
   projection: SessionProjectionState,
@@ -706,7 +777,10 @@ export function reduceChatSessionProjection(
   }
   projection = reduceSessionProjection(projection, { ...preparedEvent, scope });
   if (event.type === "snapshotLoaded") {
-    projection = admitRetainedSubmissionProjection(owner, projection);
+    projection = retainChatInputOrder(
+      current,
+      admitRetainedSubmissionProjection(owner, projection),
+    );
   }
   if (event.type === "sessionReset" && projection !== current) {
     submissions?.accept(
