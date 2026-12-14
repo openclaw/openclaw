@@ -84,12 +84,15 @@ OpenClaw infers a pinned owner from `allowFrom` when all of these are true:
 - The entry can be normalized to a concrete sender ID for that channel.
 - The inbound DM sender does not match that pinned owner.
 
-In that mismatch case, OpenClaw still replies to the sender but keeps the main
-session's saved `lastRoute`, so main-session reminders keep reaching the owner.
-The pin protects a route the owner has already established; it does not create
-one, so the owner must have messaged the main session at least once.
-WhatsApp does not yet apply the pin during reply setup, so a non-owner WhatsApp
-DM can still move the main session route.
+In that mismatch case, OpenClaw still replies to the sender and, on channels
+whose reply setup carries the pin, keeps the main session's current `lastRoute`.
+Main-session reminders keep going wherever that route already points.
+
+The pin preserves the current route; it does not create or repair one. If the
+owner has not messaged yet, or the route already points at another sender, the
+owner sends a new DM to set it. Some channels, such as WhatsApp and IRC, do not
+yet carry the pin into reply setup, so a non-owner DM there can still move the
+route.
 
 ## Guarded inbound recording
 
