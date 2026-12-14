@@ -118,46 +118,51 @@ beforeEach(async () => {
       await remove();
     },
   );
-  vi.mocked(execContainer).mockImplementation(async (_engine, args) => {
-    let stdout: string;
-    if (args[0] === "info") {
-      stdout =
-        _engine.id === "podman"
-          ? JSON.stringify({
-              graphRoot: podmanStore,
-              runRoot: "/run/containers/storage",
-              graphDriverName: "overlay",
-            })
-          : "migration-test-daemon";
-    } else if (args[0] === "ps") {
-      stdout = legacyExists && _engine.id === legacyBackend ? `${runtimeId}\tlegacy-shared\n` : "";
-    } else if (args[0] === "rm") {
-      expect(args).toEqual(["rm", "-f", legacyId]);
-      legacyExists = false;
-      stdout = "";
-    } else if (args[0] === "inspect" && !legacyExists) {
-      return { stdout: "", stderr: "No such container", code: 1 };
-    } else if (args[0] === "inspect" && args.includes("{{.Id}}")) {
-      stdout = legacyId;
-    } else if (args[0] === "inspect" && args.includes("{{json .Config.WorkingDir}}")) {
-      stdout = JSON.stringify(runtimeWorkdir);
-    } else if (args[0] === "inspect") {
-      stdout = JSON.stringify({
-        Id: runtimeId,
-        State: { Running: true, Paused: false },
-        Labels: {
-          "openclaw.sessionKey": runtimeSessionKey,
-          "openclaw.configHash": runtimeConfigHash,
-          [SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL]: runtimeSharedWorkspaceCutover ? "1" : undefined,
-        },
-        ReadonlyRootfs: true,
-        Mounts: mounts,
-      });
-    } else {
-      throw new Error(`Unexpected container operation: ${args.join(" ")}`);
-    }
-    return { stdout, stderr: "", code: 0 };
-  });
+  vi.mocked(execContainer)
+    .mockReset()
+    .mockImplementation(async (_engine, args) => {
+      let stdout: string;
+      if (args[0] === "info") {
+        stdout =
+          _engine.id === "podman"
+            ? JSON.stringify({
+                graphRoot: podmanStore,
+                runRoot: "/run/containers/storage",
+                graphDriverName: "overlay",
+              })
+            : "migration-test-daemon";
+      } else if (args[0] === "ps") {
+        stdout =
+          legacyExists && _engine.id === legacyBackend ? `${runtimeId}\tlegacy-shared\n` : "";
+      } else if (args[0] === "rm") {
+        expect(args).toEqual(["rm", "-f", legacyId]);
+        legacyExists = false;
+        stdout = "";
+      } else if (args[0] === "inspect" && !legacyExists) {
+        return { stdout: "", stderr: "No such container", code: 1 };
+      } else if (args[0] === "inspect" && args.includes("{{.Id}}")) {
+        stdout = legacyId;
+      } else if (args[0] === "inspect" && args.includes("{{json .Config.WorkingDir}}")) {
+        stdout = JSON.stringify(runtimeWorkdir);
+      } else if (args[0] === "inspect") {
+        stdout = JSON.stringify({
+          Id: runtimeId,
+          State: { Running: true, Paused: false },
+          Labels: {
+            "openclaw.sessionKey": runtimeSessionKey,
+            "openclaw.configHash": runtimeConfigHash,
+            [SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL]: runtimeSharedWorkspaceCutover
+              ? "1"
+              : undefined,
+          },
+          ReadonlyRootfs: true,
+          Mounts: mounts,
+        });
+      } else {
+        throw new Error(`Unexpected container operation: ${args.join(" ")}`);
+      }
+      return { stdout, stderr: "", code: 0 };
+    });
 });
 
 it("keeps unrelated roots usable without adopting an old Podman store", async () => {
@@ -565,6 +570,7 @@ it("waits for admitted container usage before retiring the generation", async ()
   owner.assertCurrent();
   await registerLegacy();
   const release = retainSandboxContainerUsage("shared");
+  vi.mocked(execContainer).mockClear();
   const pending = prepare();
   await vi.waitFor(() =>
     expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "info")).toBe(true),
