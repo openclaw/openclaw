@@ -89,4 +89,5 @@ export async function refreshQueuedFollowupMessage(
     }
     lifecycle.queuedMessage = undefined;
   }
+  return undefined;
 }

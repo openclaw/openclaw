@@ -349,7 +349,7 @@ describe("followup queue durable input consumption", () => {
       });
       recorders.push(recorder);
       const stage = vi.spyOn(recorder, "stageApproved").mockRejectedValueOnce(new Error("busy"));
-      const read = vi.fn(async () => latest);
+      const read = vi.fn(async (): Promise<string> => latest);
       const run = createQueueTestRun(
         {
           prompt: prefix + summaryLine,

@@ -577,8 +577,7 @@ it.each(["/rewrite", "/skill:rewrite"])(
     expect(
       session.sessionManager
         .getEntries()
-        .filter((entry) => entry.type === "message" && entry.message.role === "user")
-        .at(-1),
+        .findLast((entry) => entry.type === "message" && entry.message.role === "user"),
     ).toMatchObject({ message: { content: [textBlock(command)] } });
     await session.prompt(command);
     expect(JSON.stringify(held.requests[2]!.messages)).toContain(expansion);
