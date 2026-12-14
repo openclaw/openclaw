@@ -55,6 +55,7 @@ import type { CodexAppServerHomeScope, CodexAppServerStartOptions } from "./conf
 import {
   assertNativeCodexAccountMatchesRoute,
   createCodexAppServerAuthError,
+  type CodexNativeSubscriptionReceipt,
 } from "./native-auth-validation.js";
 import type {
   CodexChatgptAuthTokensRefreshResponse,
@@ -377,6 +378,7 @@ async function withCodexHomeEnvironment(
 }
 
 export async function applyCodexAppServerAuthProfile(params: {
+  nativeSubscription?: CodexNativeSubscriptionReceipt;
   client: CodexAppServerClient;
   agentDir?: string;
   authProfileId?: string | null;
@@ -401,6 +403,7 @@ export async function applyCodexAppServerAuthProfile(params: {
       params.authRequirement,
       params.assertCurrent,
       withCurrent,
+      params.nativeSubscription,
     );
     return undefined;
   }

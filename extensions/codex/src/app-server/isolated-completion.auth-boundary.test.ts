@@ -63,8 +63,20 @@ function createNativeBoundary(
     | "other origin",
   scenario?: {
     reportedHome?: string;
-    reportedMember?: (attempt: number) => string | null | undefined;
+    reportedMember?: (attempt: number, notified: boolean) => string | null | undefined;
     onSchemaRejection?: () => void;
+    notification?: {
+      at: "model/list" | "thread/start" | "turn/start";
+      state:
+        | "ready"
+        | "member"
+        | "workspace"
+        | "origin"
+        | "provider"
+        | "logout"
+        | "wrong mode"
+        | "no member";
+    };
     retry?:
       | "stable"
       | "stable direct"
@@ -86,6 +98,7 @@ function createNativeBoundary(
   let startedOptions: Partial<CodexAppServerStartOptions> | undefined;
   let attempt = 0;
   let loginUpdatePending = false;
+  let notified = false;
   const harnessOptions = {
     onWrite(line, send) {
       const request = JSON.parse(line) as {
@@ -123,6 +136,21 @@ function createNativeBoundary(
         }
         loginUpdatePending = true;
         return;
+      }
+      if (!notified && scenario?.notification?.at === request.method) {
+        notified = true;
+        const state = scenario.notification.state;
+        if (state === "workspace") {
+          account = "other-workspace";
+        }
+        send({
+          method: "account/updated",
+          params: {
+            authMode: state === "wrong mode" ? "apiKey" : state === "logout" ? null : "chatgpt",
+            planType: "plus",
+            reason: state === "logout" ? null : "workspaceRoutingReady",
+          },
+        });
       }
       if (request.method === "thread/start" && change === "replace at thread start") {
         account = "replacement-account";
@@ -177,14 +205,15 @@ function createNativeBoundary(
         "account/read": {
           account: { type: accountType, email: null, planType: "plus" },
           userId: scenario?.reportedMember
-            ? scenario.reportedMember(attempt)
+            ? scenario.reportedMember(attempt, notified)
             : startedOptions?.args?.includes("proxy")
               ? profileMember
               : startedOptions?.homeScope === "user"
                 ? "native-member"
                 : null,
           requiresOpenaiAuth: true,
-          ...(startedOptions?.args?.includes("proxy") ||
+          ...(scenario?.notification ||
+          startedOptions?.args?.includes("proxy") ||
           change === "other origin" ||
           scenario?.retry === "changed account" ||
           (startedOptions?.homeScope === "user" &&
@@ -194,7 +223,9 @@ function createNativeBoundary(
                 workspaceRouting: {
                   chatgptAccountId: scenario?.retry === "blank account id" ? " " : account,
                   backendOrigin:
-                    change === "other origin" || scenario?.retry === "unverified origin"
+                    change === "other origin" ||
+                    scenario?.retry === "unverified origin" ||
+                    (notified && scenario?.notification?.state === "origin")
                       ? "https://other.invalid"
                       : "https://chatgpt.com",
                   accountRoutingOverride: "NO_CONSTRAINT",
@@ -214,6 +245,9 @@ function createNativeBoundary(
           return {
             config: {
               mcp_servers: {},
+              ...(notified && scenario?.notification?.state === "provider"
+                ? { model_provider: "different" }
+                : {}),
               features: {
                 hooks: true,
                 plugins: false,
@@ -341,6 +375,57 @@ describe("isolated completion account and daemon ownership", () => {
       });
     },
   );
+
+  it.each([
+    ["managed", "model/list", "ready"],
+    ["managed", "turn/start", "ready"],
+    ["managed relay", "model/list", "ready"],
+    ["managed", "model/list", "workspace"],
+    ["managed", "model/list", "no member"],
+    ["managed", "thread/start", "origin"],
+    ["managed", "thread/start", "provider"],
+    ["managed", "thread/start", "wrong mode"],
+    ["managed", "turn/start", "member"],
+    ["managed", "turn/start", "logout"],
+    ["configured", "model/list", "ready"],
+  ] as const)("checks %s routing on %s: %s", async (source, at, state) => {
+    await withTempDir("codex-routing-ready-", async (root) => {
+      selectManagedBinary(root);
+      const home = path.join(root, "configured-home");
+      vi.stubEnv("CODEX_HOME", home);
+      const pluginConfig =
+        source === "configured"
+          ? createPluginConfig(root, "user")
+          : { appServer: { homeScope: "user" as const } };
+      const boundary = createNativeBoundary("chatgpt", source !== "managed relay", undefined, {
+        reportedHome: home,
+        notification: { at, state },
+        reportedMember: (_attempt, notified) =>
+          state === "no member"
+            ? null
+            : notified && state === "member"
+              ? "other-member"
+              : "native-member",
+      });
+      const revision = boundary.client.getModelCatalogRevision();
+      const pending = runCodexIsolatedCompletion(createParams(root), { pluginConfig });
+      const allowed = source !== "configured" && state === "ready";
+      if (allowed) {
+        await expect(pending).resolves.toMatchObject({
+          assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
+        });
+      } else {
+        await expect(pending).rejects.toThrow(/account or configuration changed/u);
+      }
+      expect(boundary.client.getModelCatalogRevision()).toBe(revision + 1);
+      expect(boundary.inferenceAccounts).toEqual(
+        allowed || at === "turn/start" ? [nativeAccount] : [],
+      );
+      if (!allowed && at === "model/list") {
+        expect(boundary.calls.some(({ method }) => method === "thread/start")).toBe(false);
+      }
+    });
+  });
 
   it.each([
     ["configured command", 300],
@@ -484,23 +569,29 @@ describe("isolated completion account and daemon ownership", () => {
     },
   );
 
-  it.each([false, true])(
-    "uses managed user-home relay only for its own source (forwarded=%s)",
-    async (forwarded) => {
+  it.each([
+    ["user", false],
+    ["user", true],
+    ["agent", true],
+  ] as const)(
+    "uses the managed relay without sampling limits or direct admission (home=%s, forwarded=%s)",
+    async (homeScope, forwarded) => {
       await withTempDir("codex-managed-native-", async (root) => {
         selectManagedBinary(root);
         vi.stubEnv("CODEX_HOME", path.join(root, "user-home"));
         const boundary = createNativeBoundary();
         const pending = runCodexIsolatedCompletion(
           { ...createParams(root, forwarded), assertNativeInferenceAllowedWithoutRelay: undefined },
-          { pluginConfig: { appServer: { homeScope: "user" } } },
+          { pluginConfig: { appServer: { homeScope } } },
         );
-        if (forwarded) {
+        const refused = forwarded && homeScope === "user";
+        const selected = forwarded ? profileAccount : nativeAccount;
+        if (refused) {
           await expect(pending).rejects.toThrow("did not apply the forwarded profile");
           expect(boundary.start).not.toHaveBeenCalled();
         } else {
           await expect(pending).resolves.toMatchObject({
-            assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
+            assistant: { content: [{ text: `Garden Planning (${selected})` }] },
           });
           expect(
             boundary.calls.find(({ method }) => method === "thread/start")?.params?.config,
@@ -508,7 +599,7 @@ describe("isolated completion account and daemon ownership", () => {
             openai_base_url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/u),
           });
         }
-        expect(boundary.inferenceAccounts).toEqual(forwarded ? [] : [nativeAccount]);
+        expect(boundary.inferenceAccounts).toEqual(refused ? [] : [selected]);
       });
     },
   );
@@ -518,6 +609,7 @@ describe("isolated completion account and daemon ownership", () => {
     .each([
       "local",
       "native alias",
+      "custom native alias",
       "wrong-target alias",
       "other socket",
       "other home",
@@ -531,9 +623,14 @@ describe("isolated completion account and daemon ownership", () => {
       await fs.mkdir(dir, { mode: 0o700 });
       const socket = path.join(
         dir,
-        selection === "other socket" ? "other.sock" : "app-server-control.sock",
+        selection === "other socket" || selection === "custom native alias"
+          ? "other.sock"
+          : "app-server-control.sock",
       );
-      const alias = selection === "native alias" || selection === "wrong-target alias";
+      const alias =
+        selection === "native alias" ||
+        selection === "custom native alias" ||
+        selection === "wrong-target alias";
       let endpoint = socket;
       if (alias) {
         const realpath = fs.realpath.bind(fs);
@@ -563,12 +660,19 @@ describe("isolated completion account and daemon ownership", () => {
           appServer: {
             transport: "unix",
             homeScope: "user",
-            url: selection === "other socket" ? `unix://${socket}` : "unix://",
+            url:
+              selection === "other socket" || selection === "custom native alias"
+                ? `unix://${socket}`
+                : "unix://",
             ...(selection === "remote workspace" ? { remoteWorkspaceRoot: "/remote" } : {}),
           },
         },
       });
-      if (selection === "local" || selection === "native alias") {
+      if (
+        selection === "local" ||
+        selection === "native alias" ||
+        selection === "custom native alias"
+      ) {
         await expect(pending).resolves.toMatchObject({
           assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
         });

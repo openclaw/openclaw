@@ -31,12 +31,14 @@ import type { CodexInferenceStreamParams } from "./inference-context.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-metadata.js";
 import { readCodexAppServerConfigOptions, resolveCodexPrivateLauncher } from "./launch-args.js";
 import { readModelListResult, type CodexAppServerModel } from "./models.js";
+import type { CodexNativeSubscriptionReceipt } from "./native-auth-validation.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import {
   assertCodexThreadStartResponse,
   assertCodexTurnStartResponse,
   readCodexErrorNotification,
 } from "./protocol-validators.js";
+import { isJsonObject } from "./protocol.js";
 import type {
   CodexGetAccountResponse,
   CodexThreadItem,
@@ -177,8 +179,8 @@ export async function runBoundedCodexAppServerTurn(
       start.homeScope === "user" &&
       !appServer.remoteWorkspaceRoot &&
       socket &&
-      socket === canonicalSocket
-        ? await resolveUserOwnedCodexControlSocket(home, socket)
+      path.isAbsolute(socket)
+        ? await resolveUserOwnedCodexControlSocket(home, socket, socket === canonicalSocket)
         : undefined;
     if (!endpoint) {
       throw new Error("Codex did not confirm the local user-home control socket.");
@@ -213,6 +215,7 @@ export async function runBoundedCodexAppServerTurn(
 async function resolveUserOwnedCodexControlSocket(
   home: string,
   socket: string,
+  allowLegacySocket: boolean,
 ): Promise<string | undefined> {
   const uid = process.getuid?.();
   if (uid === undefined) {
@@ -237,7 +240,9 @@ async function resolveUserOwnedCodexControlSocket(
       return undefined;
     }
     if (entry.isSocket()) {
-      return (directory.mode & 0o077) === 0 && (entry.mode & 0o077) === 0 ? socket : undefined;
+      return allowLegacySocket && (directory.mode & 0o077) === 0 && (entry.mode & 0o077) === 0
+        ? socket
+        : undefined;
     }
     if (!entry.isSymbolicLink() || process.geteuid?.() !== uid) {
       return undefined;
@@ -316,6 +321,20 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   const authSelection = params.preparedAuth
     ? { preparedAuth: params.preparedAuth }
     : { authProfileId: params.profile };
+  const nativeSubscription: CodexNativeSubscriptionReceipt | undefined =
+    !prepared &&
+    !forwarded &&
+    params.authRequirement === "subscription" &&
+    params.requireNoExternalCapabilities &&
+    subscription?.subscriptionBaseUrl === NATIVE_SUBSCRIPTION_ENDPOINT &&
+    startOptions.homeScope === "user" &&
+    startOptions.transport === "stdio" &&
+    startOptions.commandSource === "managed" &&
+    isDeepStrictEqual(startOptions.args, ["app-server", "--listen", "stdio://"]) &&
+    !appServer.remoteWorkspaceRoot
+      ? { revision: -1 }
+      : undefined;
+  let ready: { revision: number; plan: string } | undefined;
   const clientOptions = {
     startOptions,
     ...authSelection,
@@ -329,6 +348,26 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   const client = await loadSharedClient().then(({ createIsolatedCodexAppServerClient }) =>
     createIsolatedCodexAppServerClient({
       ...clientOptions,
+      nativeSubscription,
+      onStartedClient: nativeSubscription
+        ? (started) => {
+            ready = undefined;
+            started.addNotificationHandler(({ method, params: update }) => {
+              if (
+                !ready &&
+                method === "account/updated" &&
+                isJsonObject(update) &&
+                update.reason === "workspaceRoutingReady" &&
+                update.authMode === "chatgpt" &&
+                typeof update.planType === "string" &&
+                update.planType.trim() &&
+                Object.keys(update).length === 3
+              ) {
+                ready = { revision: started.getModelCatalogRevision(), plan: update.planType };
+              }
+            });
+          }
+        : undefined,
       forwardedChatgptIdentity,
       authProfileStore: params.authProfileStore,
     }),
@@ -366,10 +405,30 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   timeout.unref?.();
   let fallbackInput: CodexUserInput[];
   let revision = params.inferenceRoute && !prepared ? client.getModelCatalogRevision() : undefined;
+  const admitted = nativeSubscription?.account;
+  const workspaceRoute = admitted?.workspaceRouting;
+  const canConfirmReady =
+    admitted?.account?.type === "chatgpt" &&
+    admitted.requiresOpenaiAuth === true &&
+    typeof admitted.userId === "string" &&
+    admitted.userId.trim() !== "" &&
+    typeof workspaceRoute?.chatgptAccountId === "string" &&
+    workspaceRoute.chatgptAccountId.trim() !== "" &&
+    workspaceRoute.backendOrigin === "https://chatgpt.com" &&
+    ["NO_CONSTRAINT", "us", "us_cr"].includes(workspaceRoute.accountRoutingOverride) &&
+    resolveCodexAppServerVerifiedLocalHomeDir(
+      appServer,
+      agentDir,
+      client.getRuntimeIdentity()?.codexHome,
+    );
+  if (nativeSubscription?.account) {
+    revision = nativeSubscription.revision;
+  }
   let account: CodexGetAccountResponse | undefined;
   let assertRelayCurrent: (() => void) | undefined;
   let retry: CodexBoundedRetrySelection | undefined;
-  const assertRouteCurrent = () => {
+  let relayExposed = false;
+  const assertRouteCurrent = (allowPendingReadiness = false) => {
     abortController.signal.throwIfAborted();
     params.assertCurrent?.();
     if (params.inferenceRoute) {
@@ -377,7 +436,19 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       if (closed) {
         throw closed;
       }
-      if (revision !== undefined && client.getModelCatalogRevision() !== revision) {
+      const current = client.getModelCatalogRevision();
+      if (
+        revision !== undefined &&
+        current !== revision &&
+        !(
+          allowPendingReadiness &&
+          canConfirmReady &&
+          current === revision + 1 &&
+          ready?.revision === current &&
+          admitted?.account?.type === "chatgpt" &&
+          ready.plan === admitted.account.planType
+        )
+      ) {
         throw new Error("Codex account or configuration changed during isolated inference.");
       }
     }
@@ -386,10 +457,52 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   const requestOptions = {
     timeoutMs,
     signal: abortController.signal,
-    assertCurrent: assertRouteCurrent,
+    assertCurrent: () => assertRouteCurrent(true),
+  };
+  let effectiveConfig: Awaited<ReturnType<typeof readCodexEffectiveConfig>> | undefined;
+  let selected: CodexAppServerModel | undefined;
+  const confirmRoute = async () => {
+    assertRouteCurrent(true);
+    if (revision !== undefined && client.getModelCatalogRevision() !== revision) {
+      const current = client.getModelCatalogRevision();
+      const observed = await client.request(
+        "account/read",
+        { refreshToken: false },
+        requestOptions,
+      );
+      const config = await readCodexEffectiveConfig(client, workspace.cwd, requestOptions);
+      const model = await resolveCodexBoundedTurnModel({
+        client,
+        selection: params.model,
+        requiredModalities: params.requiredModalities,
+        ...requestOptions,
+      });
+      if (
+        (account !== undefined && !isDeepStrictEqual(account, admitted)) ||
+        !isDeepStrictEqual(observed, admitted) ||
+        !isDeepStrictEqual(model, selected) ||
+        !isDeepStrictEqual(config, effectiveConfig) ||
+        (config.config.model_provider ?? "openai") !== "openai" ||
+        (config.config.openai_base_url ?? NATIVE_SUBSCRIPTION_ENDPOINT) !==
+          NATIVE_SUBSCRIPTION_ENDPOINT ||
+        (config.config.chatgpt_base_url != null &&
+          config.config.chatgpt_base_url !== NATIVE_CHATGPT_BASE_URL &&
+          config.config.chatgpt_base_url !== `${NATIVE_CHATGPT_BASE_URL}/`)
+      ) {
+        throw new Error("Codex account or configuration changed during isolated inference.");
+      }
+      await assertCodexManagedRequirementsDoNotOverrideToolPolicy(
+        client,
+        { restrictedToolSurface: true },
+        abortController.signal,
+      );
+      assertRouteCurrent(true);
+      revision = current;
+    }
+    assertRouteCurrent();
   };
   try {
-    assertRouteCurrent();
+    assertRouteCurrent(true);
     if (prepared) {
       // Codex serializes account/read behind login and its post-response account/updated.
       // Pin the read's wire revision, not a later revision observed after the await.
@@ -434,6 +547,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       requiredModalities: params.requiredModalities,
       ...requestOptions,
     });
+    selected = modelSelection;
     const previous = timing?.retry;
     if (
       previous &&
@@ -441,7 +555,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     ) {
       throw new Error("Codex model selection changed during the isolated retry.");
     }
-    const effectiveConfig =
+    effectiveConfig =
       params.inferenceRoute && params.requireNoExternalCapabilities
         ? await readCodexEffectiveConfig(client, workspace.cwd, requestOptions)
         : undefined;
@@ -494,7 +608,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
           boundedModel: modelSelection.model,
           effectiveConfig,
           signal: abortController.signal,
-          assertCurrent: assertRouteCurrent,
+          assertCurrent: () => assertRouteCurrent(!relayExposed),
         })
       : undefined;
     if (previous && previous.relay !== inference?.route.configurationIdentity) {
@@ -516,7 +630,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       subscription?.subscriptionBaseUrl === NATIVE_SUBSCRIPTION_ENDPOINT &&
       (params.outputSchema || previous?.nativeHome);
     if (assertUnrelayed || checkNativeRetry) {
-      assertRouteCurrent();
+      assertRouteCurrent(true);
       assertUnrelayed?.();
       account ??= await client.request("account/read", { refreshToken: false }, requestOptions);
     }
@@ -570,7 +684,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       ) {
         throw new Error("Codex did not confirm the prepared subscription account and endpoint.");
       }
-      assertRouteCurrent();
+      assertRouteCurrent(true);
     }
     if (inference) {
       if (
@@ -583,15 +697,24 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       }
       assertRelayCurrent = inference.route.assertCurrent;
     }
-    const dispatchOptions = assertUnrelayed
-      ? {
-          ...requestOptions,
-          assertCurrent: () => {
-            assertRouteCurrent();
-            assertUnrelayed();
-          },
-        }
-      : requestOptions;
+    const dispatchOptions = {
+      ...requestOptions,
+      assertCurrent: () => {
+        assertRouteCurrent();
+        assertUnrelayed?.();
+      },
+      ...(canConfirmReady
+        ? {
+            withCurrent: async (write: () => void) => {
+              if (revision !== client.getModelCatalogRevision()) {
+                await confirmRoute();
+              }
+              relayExposed ||= Boolean(inference);
+              write();
+            },
+          }
+        : {}),
+    };
     threadConfig = inference?.config ?? threadConfig;
     const modelProvider =
       typeof threadConfig.model_provider === "string"
@@ -672,8 +795,11 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       await client.request(
         "thread/inject_items",
         { threadId: thread.thread.id, items: params.historyItems },
-        requestOptions,
+        canConfirmReady ? dispatchOptions : requestOptions,
       );
+    }
+    if (inference && canConfirmReady && revision !== client.getModelCatalogRevision()) {
+      await confirmRoute();
     }
     const registration = await inference?.route.context.register({
       threadId: thread.thread.id,
@@ -767,6 +893,9 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       if (!text && !params.allowEmptyText) {
         throw new Error(`Codex app-server ${params.taskLabel} turn returned no text.`);
       }
+      if (canConfirmReady && revision !== client.getModelCatalogRevision()) {
+        await confirmRoute();
+      }
       assertRouteCurrent();
       return {
         text,
@@ -798,6 +927,9 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       !isCodexOutputSchemaUnsupported(error)
     ) {
       throw codexPrewriteRejectionCause(error);
+    }
+    if (canConfirmReady && revision !== client.getModelCatalogRevision()) {
+      await confirmRoute();
     }
     assertRouteCurrent();
     fallbackInput = [

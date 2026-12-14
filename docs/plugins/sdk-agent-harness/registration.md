@@ -169,6 +169,12 @@ operator grant for that attempt. The host supplies
 thread and turn dispatch, including retries. A forwarded profile must have been
 applied to the same native client. A missing grant, an unknown route, explicit
 sampling limits, or API-key auth requires the relay. A relay failure is not retried directly.
+Omitting sampling limits does not grant direct access. A caller with a selected
+ChatGPT profile but no admitted operator can still run on that account through
+the owned relay: use the managed local stdio app-server without a command override,
+with a compatible proxy and trust configuration. A configured command that cannot
+establish a relay requires a host-admitted unrestricted operator for native
+defaults. Do not add a synthetic grant or switch credentials to recover the call.
 The mode does not change the selected route or credential.
 Harness-authorized calls may resolve only the supplied prepared
 route and scoped profiles, or the harness's native account when the plan leaves
