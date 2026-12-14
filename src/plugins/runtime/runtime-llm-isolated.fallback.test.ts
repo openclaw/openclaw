@@ -8,6 +8,13 @@ import {
 } from "../../agents/isolated-completion.test-support.js";
 import type { LlmIsolatedAgentRuntimeCompleteParams } from "./runtime-llm.types.js";
 
+const { createTestOperatorAuthority } =
+  await import("../../agents/admitted-run-context.test-support.js");
+const { withGatewayToolCallerIdentity } =
+  await import("../../agents/tools/gateway-caller-context.js");
+const { makeConfiguredModel } = await import("../../agents/test-helpers/provider-model-fixture.js");
+const { recordModelFallbackStop } = await import("../../agents/model-fallback-stop.js");
+const rateLimits = await import("../../llm/provider-rate-limit.js");
 const { createCliExitFailoverError } = await import("../../agents/cli-runner/exit-error.js");
 const { createRuntimeLlm } = await import("./runtime-llm.runtime.js");
 const { withPluginRuntimePluginScope } = await import("./gateway-request-scope.js");
@@ -25,6 +32,7 @@ function weeklyLimit() {
 
 beforeEach(() => {
   resetIsolatedCompletionTestState();
+  mocks.runCliAgent.mockReset();
   mocks.resolveCliRuntimeExecutionProvider.mockReturnValueOnce("claude-cli");
   registerIsolatedHarness({ id: "openclaw", runIsolatedCompletionV2: harness });
 });
@@ -36,6 +44,15 @@ function complete(
   const llm = createRuntimeLlm({
     getConfig: () => ({
       agents: { defaults: { model: { primary, fallbacks: [backup] }, utilityModel: primary } },
+      models: {
+        providers: {
+          anthropic: {
+            baseUrl: "https://provider.invalid",
+            api: "anthropic-messages",
+            models: [makeConfiguredModel({ id: "claude-opus-5-5" })],
+          },
+        },
+      },
       plugins: {
         entries: {
           reports: {
@@ -54,11 +71,27 @@ function complete(
   return withPluginRuntimePluginScope({ pluginId: "reports" }, () =>
     llm.complete({
       messages: [{ role: "user", content: "Return JSON" }],
-      execution: { mode: "isolated-agent-runtime", timeoutMs: 1000 },
+      execution: { mode: "isolated-agent-runtime" },
       ...overrides,
     }),
   );
 }
+
+it("keeps a healthy isolated primary first despite a shared transport limit", async () => {
+  using clock = vi.spyOn(performance, "now");
+  clock.mockReturnValue(0);
+  using gate = vi.spyOn(rateLimits, "getProviderRateLimitState");
+  gate.mockReturnValueOnce({ retryAt: Date.now() + 1000, expiresAt: Date.now() + 2000 });
+  mocks.runCliAgent.mockResolvedValueOnce({ payloads: [{ text: "primary report" }] });
+  const answer = await complete();
+  expect(answer).toMatchObject({ text: "primary report", provider: "anthropic" });
+  expect(mocks.runCliAgent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      requesterModel: { provider: "anthropic", model: "claude-opus-5-5" },
+    }),
+  );
+  expect(harness).not.toHaveBeenCalled();
+});
 
 it("uses the remaining isolated budget on the authorized backup after a CLI weekly limit", async () => {
   using clock = vi.spyOn(performance, "now");
@@ -67,7 +100,7 @@ it("uses the remaining isolated budget on the authorized backup after a CLI week
     clock.mockReturnValue(400);
     throw weeklyLimit();
   });
-  const result = await complete();
+  const result = await complete({ execution: { mode: "isolated-agent-runtime", timeoutMs: 1000 } });
   expect(mocks.runCliAgent).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ provider: "claude-cli", model: "claude-opus-5-5" }),
   );
@@ -94,7 +127,42 @@ it("stops at the original deadline even if the CLI reports a weekly limit", asyn
     clock.mockReturnValue(1000);
     throw weeklyLimit();
   });
-  await expect(complete()).rejects.toMatchObject({ code: "LLM_COMPLETION_TIMEOUT" });
+  await expect(
+    complete({ execution: { mode: "isolated-agent-runtime", timeoutMs: 1000 } }),
+  ).rejects.toMatchObject({ code: "LLM_COMPLETION_TIMEOUT" });
+  expect(harness).not.toHaveBeenCalled();
+});
+
+it("keeps one operator grant across fresh isolated CLI sessions", async () => {
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "reporter",
+    scopes: ["operator.write"],
+  });
+  mocks.resolveCliRuntimeExecutionProvider.mockReturnValueOnce("backup-cli");
+  mocks.runCliAgent.mockImplementation(async ({ preparedRunAdmission, provider }) => {
+    expect(preparedRunAdmission.readOperatorAuthority?.()).toBe(operatorAuthority);
+    if (provider === "claude-cli") {
+      throw weeklyLimit();
+    }
+    return { payloads: [{ text: "backup CLI report" }] };
+  });
+  await expect(
+    withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey: "agent:main:reports", operatorAuthority },
+      () => complete(),
+    ),
+  ).resolves.toMatchObject({ text: "backup CLI report" });
+  expect(mocks.runCliAgent).toHaveBeenCalledTimes(2);
+  expect(mocks.runCliAgent.mock.calls[0]?.[0].sessionId).not.toBe(
+    mocks.runCliAgent.mock.calls[1]?.[0].sessionId,
+  );
+});
+
+it("honors the CLI's terminal stop even on a typed weekly limit", async () => {
+  const error = weeklyLimit();
+  recordModelFallbackStop(error);
+  mocks.runCliAgent.mockRejectedValueOnce(error);
+  await expect(complete()).rejects.toMatchObject({ code: "LLM_COMPLETION_FAILED", cause: error });
   expect(harness).not.toHaveBeenCalled();
 });
 

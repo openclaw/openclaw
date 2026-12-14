@@ -251,8 +251,9 @@ Backend adapters retain protocol validation and special-mode handling.
     original timeout. Each backup must pass the same completion policy and
     support the requested reasoning level. A backup provider can receive the
     prompt and charge a different price. Explicit model selections, pinned
-    auth profiles, and utility routing stay on the selected model. Rejected
-    output does not trigger another model call.
+    auth profiles, and utility routing stay on the selected model. A plugin
+    policy refusal, unsupported reasoning level, or rejected output stops the
+    chain rather than triggering another model call.
 
     Agents API has a documented exception to the literal zero-tool guarantee:
     its restricted sessions may retain service-owned helpers despite having no

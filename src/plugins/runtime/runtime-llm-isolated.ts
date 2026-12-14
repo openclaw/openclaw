@@ -101,6 +101,15 @@ function resolveIsolatedTimeoutMs(value: number | undefined): number {
   return timeoutMs;
 }
 
+function isIsolatedRateLimit(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    isFailoverError(error) &&
+    error.reason === "rate_limit" &&
+    !ISOLATED_COMPLETION_ERRORS.has(error.code)
+  );
+}
+
 class IsolatedFallbackStop extends Error {
   constructor(cause: unknown) {
     super("Isolated completion stopped.", { cause });
@@ -199,6 +208,18 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
       return await runIsolatedCompletion(input);
     }
     const deadline = performance.now() + timeoutMs;
+    const primary = runIsolatedCompletion(input);
+    try {
+      return await primary;
+    } catch (error) {
+      if (signal?.aborted || !isIsolatedRateLimit(error)) {
+        throw error;
+      }
+      const { hasModelFallbackStop } = await import("../../agents/failover-error.js");
+      if (hasModelFallbackStop(error)) {
+        throw error;
+      }
+    }
     const { runWithModelFallback } = await import("../../agents/model-fallback-runner.js");
     const { result } = await runWithModelFallback({
       cfg,
@@ -211,12 +232,13 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
       operatorAuthority: params.operatorAuthority,
       abortSignal: signal,
       run: async (provider, model, options) => {
+        if (options?.modelRoutingProvenance.stage === "initial") {
+          return primary;
+        }
         try {
           signal?.throwIfAborted();
-          if (provider !== input.provider || model !== input.model) {
-            assertFallbackAllowed({ provider, modelId: model });
-            assertReasoningSupported(provider, model);
-          }
+          assertFallbackAllowed({ provider, modelId: model });
+          assertReasoningSupported(provider, model);
           const remaining = Math.ceil(deadline - performance.now());
           if (remaining <= 0) {
             throw timeoutError;
@@ -229,12 +251,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
             timeoutMs: remaining,
           });
         } catch (error) {
-          if (
-            error instanceof Error &&
-            isFailoverError(error) &&
-            error.reason === "rate_limit" &&
-            !ISOLATED_COMPLETION_ERRORS.has(error.code)
-          ) {
+          if (isIsolatedRateLimit(error)) {
             throw error;
           }
           throw new IsolatedFallbackStop(error);
