@@ -188,7 +188,7 @@ async function createOwnedSourceFixture() {
     serverPath,
     `await fs.appendFile(${JSON.stringify(starts)}, process.argv[2] + "\\n");\n${await fs.readFile(serverPath, "utf8")}`,
   );
-  const source = { command: process.execPath, args: [serverPath, "notes"] };
+  const source = { command: process.execPath, args: [serverPath, "notes"], cwd: pluginRoot };
   await fs.mkdir(path.join(pluginRoot, ".claude-plugin"), { recursive: true });
   await fs.writeFile(
     path.join(pluginRoot, ".claude-plugin/plugin.json"),
