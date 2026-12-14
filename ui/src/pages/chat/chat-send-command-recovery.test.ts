@@ -55,17 +55,17 @@ describe.each(["steer", "redirect"] as const)("handleSendChat /%s recovery", (co
       );
       expect(host.chatComposerFallbackByScope).toEqual({});
       expect(host.chatError).toBeFalsy();
-      const expectedContent =
-        command === "steer"
-          ? status === "ok"
-            ? "Steered."
-            : "Steering…"
-          : status === "ok"
-            ? "Redirected."
-            : "Redirecting…";
-      expect(host.chatMessages).toContainEqual(
-        expect.objectContaining({ role: "system", content: expectedContent }),
-      );
+      if (command === "steer" && status === "started") {
+        expect(host.chatMessages).toMatchObject([
+          { role: "user", __openclaw: { idempotencyKey: "command-run:user" } },
+        ]);
+      } else {
+        const content =
+          command === "steer" ? "Steered." : status === "ok" ? "Redirected." : "Redirecting…";
+        expect(host.chatMessages).toContainEqual(
+          expect.objectContaining({ role: "system", content }),
+        );
+      }
     }
   });
 

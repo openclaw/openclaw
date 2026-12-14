@@ -158,41 +158,25 @@ export function preparePendingInputItems(
 }
 
 type PendingInput = ChatPendingInputsPage["items"][number];
-type SteerRow = { newest?: true; sendNow?: true; deferToSendNow?: true };
-export type PendingSteer = PendingInput & SteerRow;
-const markedSteers = new WeakMap<PendingInput, PendingSteer>();
-
-function markSteer(input: PendingInput, row: SteerRow): PendingSteer {
-  const cached = markedSteers.get(input);
-  if (
-    cached &&
-    cached.newest === row.newest &&
-    cached.sendNow === row.sendNow &&
-    cached.deferToSendNow === row.deferToSendNow
-  ) {
-    return cached;
-  }
-  const steer = { ...input, ...row };
-  markedSteers.set(input, steer);
-  return steer;
-}
+export type PendingSteer = PendingInput & { sendNow?: true };
+const sendableSteers = new WeakMap<PendingInput, PendingSteer>();
 
 export function createPendingSteerLookup(inputs: ChatPendingInputsPage["items"] | undefined) {
   const pendingSteers = new Map<string, PendingSteer>();
   const steers = (inputs ?? []).filter((input) => input.steerNow && input.runId);
-  const newer = (a: PendingInput | undefined, b: PendingInput) =>
-    !a || b.acceptedAt >= a.acceptedAt ? b : a;
-  const newest = steers.reduce<PendingInput | undefined>(newer, undefined);
-  const sendable = steers
-    .filter((input) => input.steerNow?.status === "available")
-    .reduce<PendingInput | undefined>(newer, undefined);
+  const sendable = steers.reduce<PendingInput | undefined>(
+    (latest, input) =>
+      input.steerNow?.status === "available" && (!latest || input.acceptedAt >= latest.acceptedAt)
+        ? input
+        : latest,
+    undefined,
+  );
   for (const input of steers) {
-    const row: SteerRow = {
-      ...(input === newest ? { newest: true } : {}),
-      ...(input === sendable ? { sendNow: true } : {}),
-      ...(input === newest && sendable && sendable !== input ? { deferToSendNow: true } : {}),
-    };
-    const steer = row.newest || row.sendNow ? markSteer(input, row) : input;
+    let steer: PendingSteer = input;
+    if (input === sendable) {
+      steer = sendableSteers.get(input) ?? { ...input, sendNow: true };
+      sendableSteers.set(input, steer);
+    }
     pendingSteers.set(`${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${input.id}`, steer);
     if (input.runId) {
       pendingSteers.set(input.runId, steer);

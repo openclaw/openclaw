@@ -20,7 +20,12 @@ const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
   it.each([
-    { command: "steer", mode: "steer", requested: "Steering…", completed: "Steered." },
+    {
+      command: "steer",
+      mode: "steer",
+      requested: "Waiting for the next model turn",
+      completed: "Steered.",
+    },
     {
       command: "redirect",
       mode: "interrupt",
@@ -33,13 +38,14 @@ suite.define(() => {
       const { page } = await newChatPage(suite);
       const runId = "original-run";
       const sessionKey = "agent:main:main";
-      const gateway = await installMockGateway(page, {
+      const history = {
         historyMessages: [
           persistedText("user", "Compare these release notes.", { id: "original-user", seq: 1 }),
         ],
         inFlightRun: { runId, text: "Reviewing the release notes." },
         sessionInfo: { key: sessionKey, activeRunIds: [runId], hasActiveRun: true },
-      });
+      };
+      const gateway = await installMockGateway(page, history);
       await page.goto(`${suite.server.baseUrl}chat`);
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       await stop.waitFor();
@@ -56,6 +62,41 @@ suite.define(() => {
         "command request identity",
       );
       await gateway.resolveDeferred("chat.send", { runId: requestRunId, status: "started" });
+      if (command === "steer") {
+        const correction = page.getByText(message, { exact: true });
+        await correction
+          .or(page.getByText("Steering…", { exact: true }))
+          .first()
+          .waitFor();
+        expect(await correction.count()).toBe(1);
+        await gateway.setMethodResponse("chat.history", {
+          ...history,
+          messages: history.historyMessages,
+          sessionId: "session:" + sessionKey,
+          pendingInputs: {
+            items: [
+              {
+                id: "correction",
+                runId: requestRunId,
+                acceptedAt: Date.now(),
+                state: "queued",
+                message: persistedText("user", message, { id: "pending:correction" }),
+                steerNow: { status: "blocked", tools: [] },
+              },
+            ],
+            total: 1,
+          },
+        });
+        await gateway.emitGatewayEvent("sessions.changed", {
+          ...history.sessionInfo,
+          sessionKey,
+          reason: "agent.input.steering",
+          updatedAt: Date.now(),
+        });
+        await page.getByText(requested, { exact: true }).waitFor();
+        expect(await correction.count()).toBe(1);
+        expect(await page.getByText("Steering…", { exact: true }).count()).toBe(0);
+      }
       const notice = page
         .getByText(requested, { exact: true })
         .or(page.getByText(completed, { exact: true }));

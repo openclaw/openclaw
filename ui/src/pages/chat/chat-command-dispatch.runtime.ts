@@ -20,8 +20,13 @@ import {
   type ChatCommandTarget,
 } from "./chat-commands.ts";
 import { setChatError } from "./chat-history-state.ts";
-import { publishChatSessionProjectionMessages } from "./history-merge.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
+import {
+  publishChatSessionProjectionMessages,
+  reduceChatSessionProjection,
+} from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+import { buildLocalUserMessage } from "./user-message-content.ts";
 
 function isChatCommandModelCacheOwnerCurrent(
   host: ChatCommandHost,
@@ -173,6 +178,21 @@ export async function dispatchCapturedChatSlashCommand(
     return "failed";
   }
 
+  const pendingRunId = result.pendingInputRunId;
+  if (
+    pendingRunId &&
+    targetIsCurrent() &&
+    !getChatPendingInputs(host)?.page.items.some((input) => input.runId === pendingRunId)
+  ) {
+    const message = buildLocalUserMessage(
+      { text: args, attachments, runId: pendingRunId, createdAt: Date.now() },
+      "available",
+    );
+    if (message) {
+      reduceChatSessionProjection(host, { type: "sendPending", runId: pendingRunId, message });
+    }
+  }
+
   if (result.trackRunId && targetIsCurrent()) {
     host.chatRunId = result.trackRunId;
     host.chatStream = "";
@@ -185,7 +205,7 @@ export async function dispatchCapturedChatSlashCommand(
 
   if (targetIsCurrent()) {
     scheduleChatScroll(host, false, false, {
-      contentChanged: Boolean(result.content),
+      contentChanged: Boolean(result.content || pendingRunId),
     });
   }
   return "completed";
