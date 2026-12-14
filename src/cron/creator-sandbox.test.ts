@@ -7,11 +7,18 @@ const { configuredOwner, linkedProfile, profileSandbox } = vi.hoisted(() => ({
   linkedProfile: vi.fn<() => Promise<string | undefined>>(),
   profileSandbox: vi.fn<() => "required" | undefined>(),
 }));
-vi.mock("../auto-reply/command-auth.js", () => ({ isConfiguredCommandOwner: configuredOwner }));
-vi.mock("../state/user-channel-identity-operations.js", () => ({
+vi.mock("../auto-reply/command-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/command-auth.js")>()),
+  isConfiguredCommandOwner: configuredOwner,
+}));
+vi.mock("../state/user-channel-identity-operations.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/user-channel-identity-operations.js")>()),
   readCanonicalUserChannelIdentityProfileId: linkedProfile,
 }));
-vi.mock("../gateway/operator-role-policy.js", () => ({ resolveCreatorSandbox: profileSandbox }));
+vi.mock("../gateway/operator-role-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/operator-role-policy.js")>()),
+  resolveCreatorSandbox: profileSandbox,
+}));
 
 const cfg: OpenClawConfig = {
   gateway: {

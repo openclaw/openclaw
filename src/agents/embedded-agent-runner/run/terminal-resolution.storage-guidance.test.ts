@@ -11,7 +11,8 @@ import {
   textAssistant,
 } from "./terminal-resolution.test-support.js";
 
-vi.mock("./auth-profile-success.js", () => ({
+vi.mock("./auth-profile-success.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-profile-success.js")>()),
   markEmbeddedRunAuthProfileSuccess: vi.fn(),
   reportEmbeddedRunSuccessfulAuthBinding: vi.fn(),
 }));

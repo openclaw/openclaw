@@ -11,7 +11,10 @@ const handleGatewayRequest = vi.hoisted(() =>
     options.respond(true, options.req.method === "node.list" ? { nodes: [] } : {});
   }),
 );
-vi.mock("./server-methods.js", () => ({ handleGatewayRequest }));
+vi.mock("./server-methods.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./server-methods.js")>()),
+  handleGatewayRequest,
+}));
 
 test("provider sign-in nodes keep the scoped caller and stop on cancellation", async () => {
   const controller = new AbortController();

@@ -8,13 +8,17 @@ import { ADMIN_SCOPE } from "../operator-scopes.js";
 import type { RespondFn } from "./types.js";
 
 const { install } = vi.hoisted(() => ({ install: vi.fn() }));
-vi.mock("../../plugins/management-mutations.js", () => ({
+vi.mock("../../plugins/management-mutations.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-mutations.js")>()),
   installManagedPlugin: install,
   refreshManagedPlugins: vi.fn(),
   reloadManagedPlugin: vi.fn(),
   setManagedPluginEnabled: vi.fn(),
 }));
-vi.mock("../../plugins/management-uninstall.js", () => ({ uninstallManagedPlugin: vi.fn() }));
+vi.mock("../../plugins/management-uninstall.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-uninstall.js")>()),
+  uninstallManagedPlugin: vi.fn(),
+}));
 
 const { pluginMutationHandlers } = await import("./plugins-mutations.js");
 
