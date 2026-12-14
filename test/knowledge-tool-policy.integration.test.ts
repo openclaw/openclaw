@@ -160,7 +160,7 @@ it("dates only the cited event when importing a Memory note", async () => {
   const closed = "The hotel closed.";
   const opened = "The hotel opened";
   const renewal = "Dr. Chen renewed the permit in 2025-06.";
-  const due = "File the report or request an extension by 2026-12-15.";
+  const due = "File the income and expense report or request an extension by 2026-12-15.";
   const submit = "Submit the forms on 2026-12-16.";
   const discussion =
     "We discussed the report due on 2026-12-15 and agreed to file the extension next Friday.";
@@ -270,6 +270,22 @@ it.each([true, false])(
 it.each([
   { text: "The Orchard committee meets at noon.", kind: "event", occurred_at: "12:00" },
   { text: "The committee meets at 1200.", kind: "event", occurred_at: "1200" },
+  { text: "Clock in 1200 UTC.", kind: "event", occurred_at: "1200" },
+  {
+    text: "Submit the report by 2026-12-15 or by 2026-12-16.",
+    kind: "commitment",
+    due_at: "2026-12-16",
+  },
+  {
+    text: "The pass expires at 2035-01-01T00:00:00Z, or at 2036-01-01T00:00:00Z.",
+    kind: "fact",
+    expires_at: "2035-01-01T00:00:00Z",
+  },
+  {
+    text: "Submit the report we discussed on 2026-12-16.",
+    kind: "commitment",
+    due_at: "2026-12-16",
+  },
   {
     text: "Processing of the permit was paused until 2025-01-01T00:00:00Z.",
     kind: "fact",
@@ -291,6 +307,7 @@ it.each([
     metadataView: "full",
   });
   expect(saved.record.occurredAt).toBeUndefined();
+  expect(saved.record.metadata.due_at).toBeUndefined();
   expect(saved.record.metadata.expires_at).toBeUndefined();
   expect(saved.evidence[0]).toMatchObject({ verified: true, excerpt: text });
 });

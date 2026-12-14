@@ -51,7 +51,9 @@ function dateRole(
     /\b(?:due(?: on| at| by)?|deadline(?: is)?|by|no later than)[: ]*$/iu.test(prefix) ||
     (kind === "commitment" &&
       !suffix &&
-      /^(?:submit|file|deliver|send|pay|return|complete|finish)\b.*\bon\s+$/iu.test(prefix))
+      /^(?:submit|file|deliver|send|pay|return|complete|finish)\s+(?:(?:the|a|an|your)\s+)?[\p{L}\p{N}_-]+\s+on\s+$/iu.test(
+        prefix,
+      ))
   ) {
     return "due_at";
   }
@@ -59,45 +61,57 @@ function dateRole(
 }
 
 function statedDates(text: string, kind: RememberItem["kind"]) {
-  const dates: { value: string; role: DateField | undefined }[] = [];
+  const dates = new Map<DateField, string | null>();
+  const mentions = Array.from(text.matchAll(calendar));
   let afterValidityStart: number | undefined;
-  for (const match of text.matchAll(calendar)) {
+  let previousEnd = 0;
+  for (const [index, match] of mentions.entries()) {
     const [raw, ordinal, first, month, last, year] = match;
     if ((first || ordinal) && last) {
       continue;
     }
     const prefix = text.slice(0, match.index);
     const suffix = text.slice(match.index + raw.length);
+    const preceding = text.slice(previousEnd, match.index);
+    previousEnd = match.index + raw.length;
     if (
-      /\b(?:before|after|around|approximately|maybe|or|of)\s+$/iu.test(prefix) ||
-      /^\s+or\b|^\s*\?/iu.test(suffix) ||
+      (index > 0 && /\bor\b/iu.test(preceding)) ||
+      /\b(?:before|after|around|approximately|maybe|of)\s+$/iu.test(prefix) ||
+      /^,?\s+or\b|^\s*\?/iu.test(suffix) ||
       /\b(?:not|never)\b[^.;!?\n]*$/iu.test(prefix)
     ) {
       continue;
     }
     if (
       raw.length === 4 &&
-      !/\b(?:in|during|year|founded|established|since)[: ]+$/iu.test(prefix) &&
-      !(prefix === "" && /^[: ,]+(?:was|is|marked|saw)\b/iu.test(suffix))
+      !/\b(?:year|founded|established)[: ]+$/iu.test(prefix) &&
+      !(prefix === "" && /^[: ,]+(?:was|is|marked|saw)\b/iu.test(suffix)) &&
+      !(
+        /\b(?:in|during|since)\s+$/iu.test(prefix) &&
+        !/\bclock(?:ed|ing)? in\s+$/iu.test(prefix) &&
+        /^(?:$|[,.;!?])/u.test(suffix)
+      )
     ) {
       continue;
     }
     const closesValidity =
       afterValidityStart !== undefined &&
       /^\s+(?:until|through)\s+$/iu.test(prefix.slice(afterValidityStart));
-    const role = closesValidity ? "expires_at" : dateRole(prefix, suffix, kind);
+    const role = closesValidity ? "expires_at" : (dateRole(prefix, suffix, kind) ?? "occurred_at");
     afterValidityStart =
       role === "valid_from" && validSourceDate(raw) ? match.index + raw.length : undefined;
-    if (!month) {
-      dates.push({ value: raw, role });
+    if (role === "due_at" && /[;\n]|\b(?:and|but|while|then|whereas)\b/iu.test(suffix)) {
       continue;
     }
-    const number = months.findIndex((name) => name.toLowerCase() === month.toLowerCase()) + 1;
-    const day = ordinal ? String(ordinals.indexOf(ordinal.toLowerCase()) + 1) : (first ?? last);
-    dates.push({
-      value: `${year}-${String(number).padStart(2, "0")}` + (day ? "-" + day.padStart(2, "0") : ""),
-      role,
-    });
+    let value = raw;
+    if (month) {
+      const number = months.findIndex((name) => name.toLowerCase() === month.toLowerCase()) + 1;
+      const day = ordinal ? String(ordinals.indexOf(ordinal.toLowerCase()) + 1) : (first ?? last);
+      value =
+        `${year}-${String(number).padStart(2, "0")}` + (day ? "-" + day.padStart(2, "0") : "");
+    }
+    const previous = dates.get(role);
+    dates.set(role, previous === undefined || previous === value ? value : null);
   }
   return dates;
 }
@@ -167,22 +181,11 @@ export function memoryImportDates(learning: MemoryImportLearning, verified: bool
       return item;
     }
     const statement = verified && citedStatement(learning.excerpt.trim(), statementText(item.text));
-    const dates = statement ? statedDates(statement, item.kind) : [];
-    const compound = statement && /[;\n]|\b(?:and|but|while|then|whereas)\b/iu.test(statement);
+    const dates = statement ? statedDates(statement, item.kind) : undefined;
     for (const field of fields) {
       const value = proposed[field];
-      if (value == null || !supported(field, value, item)) {
-        continue;
-      }
-      if (field === "due_at" && compound) {
-        continue;
-      }
-      const match = dates.findIndex(
-        ({ role, value: stated }) =>
-          (role ?? "occurred_at") === field && matchesDate(stated, value),
-      );
-      if (match >= 0) {
-        dates.splice(match, 1);
+      const stated = dates?.get(field);
+      if (value && stated && supported(field, value, item) && matchesDate(stated, value)) {
         item[field] = value;
       }
     }
