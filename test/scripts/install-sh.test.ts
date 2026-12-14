@@ -3775,8 +3775,8 @@ WRITER
       rm "$release/src/update/git-reinstall.ts"
       cp relative-status.json status.json
       cp git-launcher.mjs "$prefix/openclaw-launcher.mjs"
-      prepare_stopped_git_gateway node "$PWD/linked" > queued.log 2>&1
-      grep -Fq 'next time it starts' queued.log
+      prepare_stopped_git_gateway node "$PWD/linked" > queued.log 2>&1 || { cat queued.log; exit 1; }
+      grep -Fq 'next time it starts' queued.log || { cat queued.log; exit 1; }
       node -e 'const fs=require("fs"), f=process.argv[1], t=JSON.parse(fs.readFileSync(f));delete t.buildId;fs.writeFileSync(f,JSON.stringify(t))' "$prefix/releases/.trial"
       prepare_stopped_git_gateway node "$PWD/linked"
       node -e 'const s=require("./status.json");s.service.layout={packageRootReal:process.argv[1],entrypoint:process.argv[1]+"/dist/entry.js"};s.service.command.programArguments=["node",s.service.layout.entrypoint,"gateway"];require("fs").writeFileSync("status.json",JSON.stringify(s))' "$release"
