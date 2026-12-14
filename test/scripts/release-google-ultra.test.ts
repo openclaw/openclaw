@@ -7,14 +7,18 @@ import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const releaseChecks = parse(
-  readFileSync(".github/workflows/openclaw-release-checks.yml", "utf8"),
-) as {
+type Workflow = {
   jobs: Record<
     string,
     { needs?: string[]; uses?: string; steps?: { name: string; run?: string }[] }
   >;
 };
+const releaseChecks = parse(
+  readFileSync(".github/workflows/openclaw-release-checks.yml", "utf8"),
+) as Workflow;
+const reusable = parse(
+  readFileSync(".github/workflows/google-ultra-release-reusable.yml", "utf8"),
+) as Workflow;
 
 function between(script: string | undefined, start: string, end: string) {
   const begin = script?.indexOf(start) ?? -1;
@@ -95,7 +99,33 @@ describe("Google AI Ultra stable release validation", () => {
   it("uses the protected reusable job as a release summary dependency", () => {
     expect(releaseChecks.jobs.summary?.needs).toContain("google_ultra_release_check");
     expect(releaseChecks.jobs.google_ultra_release_check?.uses).toBe(
-      "openclaw/openclaw/.github/workflows/google-ultra-release-reusable.yml@main",
+      "./.github/workflows/google-ultra-release-reusable.yml",
+    );
+  });
+
+  it("rejects a different reusable revision before contacting the candidate source", () => {
+    const script = reusable.jobs.admit?.steps?.find(
+      (step) => step.name === "Verify protected source lineage before runner admission",
+    )?.run;
+    expect(script).toBeDefined();
+    const q = "a".repeat(40);
+    const ref = "refs/heads/release-ci/aaaaaaaaaaaa-1";
+    const result = spawnSync("bash", ["-c", script ?? "false"], {
+      encoding: "utf8",
+      env: {
+        GITHUB_REPOSITORY: "openclaw/openclaw",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_REF: ref,
+        GITHUB_SHA: q,
+        CALLER_WORKFLOW: "openclaw/openclaw/.github/workflows/openclaw-release-checks.yml@" + ref,
+        QUALIFICATION_SHA: q,
+        PROBE_JOB: JSON.stringify({ workflow_sha: "b".repeat(40) }),
+        TARGET_SHA: "c".repeat(40),
+      },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "Expected the upstream Release Checks controller and exact source SHAs",
     );
   });
 

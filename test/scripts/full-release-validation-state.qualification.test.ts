@@ -41,6 +41,14 @@ describe("candidate-owned frozen qualification coverage", () => {
     expect(release?.requiredJobs?.includes(GOOGLE_ULTRA_RELEASE_JOB)).toBe(required);
   });
 
+  it("does not add Ultra to an older frozen Q that does not declare it", () => {
+    const { stableFullRequiredJobs: _, ...historical } = policy;
+    const coverage = resolveQualificationCoverage(historical, inputs);
+    expect(
+      coverage.children.find((child) => child.key === "releaseChecksIndependent")?.requiredJobs,
+    ).toEqual(["Verify release checks"]);
+  });
+
   it.each(["exact", "changelog", "beta promotion"])(
     "revalidates admitted whole-parent reuse through decision, drain, and manifest upload validation (%s)",
     async (mode) => {

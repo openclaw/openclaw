@@ -88,6 +88,11 @@
       ]
     }
   ],
+  "stableFullRequiredJobs": {
+    "releaseChecksIndependent": [
+      "Verify Google AI Ultra plan OAuth / Refresh OAuth and run one Gemini text turn"
+    ]
+  },
   "requiredParentJobs": [
     "Resolve target ref",
     "Acquire full release candidate"

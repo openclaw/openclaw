@@ -1707,7 +1707,7 @@ jobs:
       vars.OPENCLAW_GOOGLE_ULTRA_RELEASE_RUNNER_GROUP != ''
     permissions:
       contents: read
-    uses: openclaw/openclaw/.github/workflows/google-ultra-release-reusable.yml@main
+    uses: ./.github/workflows/google-ultra-release-reusable.yml
     with:
       target_sha: ${{ needs.resolve_target.outputs.revision }}
       target_context_ref: ${{ inputs.target_context_ref }}

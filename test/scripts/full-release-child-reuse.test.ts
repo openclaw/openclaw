@@ -264,7 +264,9 @@ describe("independent release child reuse", () => {
       release_profile: "stable",
       rerun_group: "all",
     });
-    expect(await discoverReusableReleaseChild(data.request, data.deps)).toBeNull();
+    expect(await discoverReusableReleaseChild(data.request, data.deps)).not.toBeNull();
+    const upgradedRequest = { ...data.request, requiredJobs: [GOOGLE_ULTRA_RELEASE_JOB] };
+    expect(await discoverReusableReleaseChild(upgradedRequest, data.deps)).toBeNull();
     const probe = data.receipt.jobs.find((job) => job.name === "resolve target")!;
     const job = data.jobs[1]!;
     probe.name = job.name = GOOGLE_ULTRA_RELEASE_JOB;
@@ -278,7 +280,7 @@ describe("independent release child reuse", () => {
         jobs: data.receipt.jobs,
       });
       await data.seal();
-      const reusable = await discoverReusableReleaseChild(data.request, data.deps);
+      const reusable = await discoverReusableReleaseChild(upgradedRequest, data.deps);
       expect(Boolean(reusable)).toBe(conclusion === "success");
     }
   });

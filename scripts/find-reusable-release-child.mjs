@@ -8,6 +8,10 @@ import {
 } from "./lib/full-release-child-request.mjs";
 import { discoverReusableReleaseChild } from "./lib/full-release-child-reuse.mjs";
 import { isWaived } from "./lib/release-validation-waivers.mjs";
+import {
+  qualificationProfileAdditionalJobs,
+  QUALIFICATION_COVERAGE_PATH,
+} from "./release-qualification-coverage.mjs";
 
 const [workflow, ...args] = process.argv.slice(2);
 const kind = process.env.CHILD_WORKFLOW_KIND;
@@ -47,13 +51,37 @@ const sourcePath = process.env.CHILD_WORKFLOW_DIRECTORY
 const source = readFileSync(sourcePath, "utf8");
 let selection;
 try {
+  const inputs = releaseChildDispatchInputs(source, args);
+  const requiredJobs =
+    role === "releaseChecksIndependent" &&
+    ["stable", "full"].includes(inputs.release_profile) &&
+    ["all", "live-e2e"].includes(inputs.rerun_group) &&
+    !inputs.live_suite_filter
+      ? qualificationProfileAdditionalJobs(
+          JSON.parse(
+            readFileSync(
+              process.env.CHILD_WORKFLOW_DIRECTORY
+                ? resolve(
+                    process.env.CHILD_WORKFLOW_DIRECTORY,
+                    "../..",
+                    QUALIFICATION_COVERAGE_PATH,
+                  )
+                : new URL("../" + QUALIFICATION_COVERAGE_PATH, import.meta.url),
+              "utf8",
+            ),
+          ),
+          inputs.release_profile,
+          role,
+        )
+      : undefined;
   selection = await discoverReusableReleaseChild({
     repository: process.env.GITHUB_REPOSITORY,
     targetSha: process.env.TARGET_SHA,
     policyTargetVersion: process.env.TARGET_VERSION,
     workflowSha: process.env.PARENT_WORKFLOW_SHA,
     role,
-    inputs: releaseChildDispatchInputs(source, args),
+    inputs,
+    requiredJobs,
     excludeRunId: process.env.GITHUB_RUN_ID,
   });
 } catch (error) {
