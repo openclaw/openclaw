@@ -15,6 +15,7 @@ async function send(
   finishReason = "stop",
   compat: Record<string, unknown> = {},
   context: Context = replyContext(),
+  modelOverrides: Record<string, unknown> = {},
 ) {
   let request: Record<string, unknown> = {};
   let result: Awaited<ReturnType<typeof collectStream>>["result"] | undefined;
@@ -38,6 +39,7 @@ async function send(
         provider: "openrouter",
         baseUrl,
         compat,
+        ...modelOverrides,
       });
       ({ result } = await collectStream(
         createOpenAICompletionsTransportStreamFn()(model, context, {
@@ -132,9 +134,18 @@ it("keeps the cache checkpoint off the prewarm's placeholder, where the next tur
       .filter((message) => JSON.stringify(message.content).includes("cache_control"))
       .map((message) => message.role);
   const anthropicCompat = { cacheControlFormat: "anthropic" };
+  // Without thinking: an Anthropic-format prewarm of a thinking request is refused.
+  const noThinking = { reasoning: false };
 
-  const ordinary = await send({}, readUsage, "stop", anthropicCompat, context);
-  const prewarm = await send({ cachePrewarm: true }, readUsage, "stop", anthropicCompat, context);
+  const ordinary = await send({}, readUsage, "stop", anthropicCompat, context, noThinking);
+  const prewarm = await send(
+    { cachePrewarm: true },
+    readUsage,
+    "stop",
+    anthropicCompat,
+    context,
+    noThinking,
+  );
 
   expect(marked(ordinary.request).at(-1)).toBe("user");
   expect(JSON.stringify((ordinary.request.messages as unknown[]).at(-1))).toContain(
@@ -146,19 +157,26 @@ it("keeps the cache checkpoint off the prewarm's placeholder, where the next tur
   expect(JSON.stringify((prewarm.request.messages as unknown[]).at(1))).toContain("cache_control");
 
   // The ping's runtime-context carrier follows the placeholder; the placeholder still opts out.
-  const withCarrier = await send({ cachePrewarm: true }, readUsage, "stop", anthropicCompat, {
-    ...context,
-    messages: [
-      ...context.messages,
-      {
-        role: "user",
-        content: "OpenClaw runtime context",
-        runtimeContextCarrier: true,
-        cacheCheckpoint: false,
-        timestamp: 3,
-      },
-    ],
-  } as Context);
+  const withCarrier = await send(
+    { cachePrewarm: true },
+    readUsage,
+    "stop",
+    anthropicCompat,
+    {
+      ...context,
+      messages: [
+        ...context.messages,
+        {
+          role: "user",
+          content: "OpenClaw runtime context",
+          runtimeContextCarrier: true,
+          cacheCheckpoint: false,
+          timestamp: 3,
+        },
+      ],
+    } as Context,
+    noThinking,
+  );
   const sent = withCarrier.request.messages as unknown[];
   expect(JSON.stringify(sent.at(-1))).not.toContain("cache_control");
   expect(JSON.stringify(sent.at(-2))).not.toContain("cache_control");
