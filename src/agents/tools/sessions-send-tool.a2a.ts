@@ -94,11 +94,14 @@ function remainingStreamText(
     }
     if (shouldSkipReplyPart(block.delivery, target)) {
       chars.fill("", offset, end);
-    } else if (block.delivery?.status === "pending" && block.delivery.captionRemainder) {
-      const suffix = block.delivery.captionRemainder.replace(/\s+/gu, "");
-      if (suffix && candidate.endsWith(suffix)) {
-        chars.fill("", offset, end - Array.from(suffix).length);
-      }
+    } else if (
+      end > offset &&
+      block.delivery?.status === "pending" &&
+      block.delivery.captionRemainder
+    ) {
+      const leading = chars[offset]?.match(/^\s*/u)?.[0] ?? "";
+      chars[offset] = leading + block.delivery.captionRemainder;
+      chars.fill("", offset + 1, end);
     }
     offset = end;
   }

@@ -150,30 +150,34 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       "mediaUrls",
     );
   });
-  it("resumes a streamed caption without repeating its file or accepted prefix", async () => {
-    const text = "First 🦞 the rest";
-    await runFlow({
-      ...topic,
-      reply: {
-        ...visibleReply(text + "\nMEDIA:" + file),
-        streamedParts: [
-          {
-            sourceText: text,
-            mediaUrls: [file],
-            delivery: {
-              status: "pending",
-              route: undefined,
-              mediaRoutes: [route],
-              captionRemainder: "the rest",
+  it.each(["the rest", "updated ending"])(
+    "resumes a streamed caption with %s",
+    async (remainder) => {
+      const text = "First 🦞 the rest";
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply(text + "\nMEDIA:" + file),
+          finalParts: [{ text: "", mediaUrls: [file] }],
+          streamedParts: [
+            {
+              sourceText: text,
+              mediaUrls: [file],
+              delivery: {
+                status: "pending",
+                route: undefined,
+                mediaRoutes: [route],
+                captionRemainder: remainder,
+              },
             },
-          },
-        ],
-      },
-    });
-    const sends = gatewayCalls.filter((c) => c.method === "send");
-    expect(sends).toMatchObject([{ params: { message: "the rest", threadId: "554" } }]);
-    expect(sends[0]?.params).not.toHaveProperty("mediaUrls");
-  });
+          ],
+        },
+      });
+      const sends = gatewayCalls.filter((c) => c.method === "send");
+      expect(sends).toMatchObject([{ params: { message: remainder, threadId: "554" } }]);
+      expect(sends[0]?.params).not.toHaveProperty("mediaUrls");
+    },
+  );
 
   it("keeps a hook-removed caption out of a file retry after a media block", async () => {
     await runFlow({
