@@ -36,16 +36,29 @@ export function limitHistoryTurns<T extends { role?: string }>(
     return messages;
   }
   const userTurnIndexes: number[] = [];
+  const admissionKeys = new Set<unknown>();
+  let previousRole = messages[conversationStart - 1]?.role;
   for (let i = conversationStart; i < messages.length; i++) {
-    // An attachment that resolved after admission is its own user row; it continues the
-    // admission it belongs to and never starts a turn.
+    const message = asOptionalRecord(messages[i]);
+    const key = message?.idempotencyKey;
+    // A late-resolved attachment is its own user row keyed `<admission>:late-media`. It
+    // continues that admission and never starts a turn; a row replay merged it into still does.
+    if (
+      asOptionalRecord(message?.__openclaw)?.lateMedia === true &&
+      typeof key === "string" &&
+      key.endsWith(":late-media") &&
+      admissionKeys.has(key.slice(0, -":late-media".length))
+    ) {
+      continue;
+    }
+    admissionKeys.add(key);
     if (
       messages[i]?.role === "user" &&
-      asOptionalRecord(asOptionalRecord(messages[i])?.__openclaw)?.lateMedia !== true &&
-      (!options.groupConsecutiveUserTurns || messages[i - 1]?.role !== "user")
+      (!options.groupConsecutiveUserTurns || previousRole !== "user")
     ) {
       userTurnIndexes.push(i);
     }
+    previousRole = messages[i]?.role;
   }
 
   const targetUserTurns = Math.floor(limit);
