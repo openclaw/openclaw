@@ -1,5 +1,9 @@
-import { resolvePrimaryStringValue } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  resolvePrimaryStringValue,
+} from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentConfig, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { AGENT_LANE_SUBAGENT } from "../agents/lanes.js";
 import { parseModelRef } from "../agents/model-selection-normalize.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -13,29 +17,29 @@ import {
   resolveAcpDispatchPolicyError,
   resolveAcpExplicitTurnPolicyError,
 } from "./policy.js";
-import { getAcpRuntimeBackend } from "./runtime/registry.js";
+import { getAcpRuntimeBackend, isAcpRuntimeBackendHealthy } from "./runtime/registry.js";
 
 export function resolveRunnableConfiguredAcpTarget(
   cfg: OpenClawConfig,
   agentId: string,
-  turnSource?: "manual_spawn",
+  turn: { acpTurnSource?: "manual_spawn"; lane?: string },
 ): ConfiguredAcpTarget | undefined {
-  if (resolveAgentConfig(cfg, agentId)?.runtime?.type !== "acp") {
+  if (
+    resolveAgentConfig(cfg, agentId)?.runtime?.type !== "acp" ||
+    normalizeOptionalString(turn.lane) === AGENT_LANE_SUBAGENT
+  ) {
     return undefined;
   }
   const target = resolveConfiguredAcpAgentTarget(cfg, agentId);
   const turnPolicyError =
-    turnSource === "manual_spawn"
+    turn.acpTurnSource === "manual_spawn"
       ? resolveAcpExplicitTurnPolicyError(cfg)
       : resolveAcpDispatchPolicyError(cfg);
-  if (
-    turnPolicyError ||
-    resolveAcpAgentPolicyError(cfg, target.acpAgentId ?? agentId) ||
-    !getAcpRuntimeBackend(target.backend ?? cfg.acp?.backend)
-  ) {
+  if (turnPolicyError || resolveAcpAgentPolicyError(cfg, target.acpAgentId ?? agentId)) {
     return undefined;
   }
-  return target;
+  const backend = getAcpRuntimeBackend(target.backend ?? cfg.acp?.backend);
+  return backend && isAcpRuntimeBackendHealthy(backend) ? target : undefined;
 }
 
 export function resolveConfiguredAcpAgentTarget(

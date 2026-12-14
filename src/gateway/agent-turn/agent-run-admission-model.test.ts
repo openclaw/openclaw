@@ -5,6 +5,7 @@ import {
   unregisterAcpRuntimeBackend,
 } from "../../acp/runtime/registry.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -116,11 +117,11 @@ it("admits a runnable configured ACP agent without a native model; others still 
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
   registerAcpRuntimeBackend({ id: "acp-admission-test", runtime: {} as AcpRuntime });
-  const admitAgent = async (agentId: string) => {
+  const admitAgent = async (agentId: string, lane?: string) => {
     const emitAcceptance = vi.fn();
     const admission = await resolveAgentRunAdmissionModel({
       cfg,
-      request: {},
+      request: { lane },
       sessionEntry: { sessionId: `${agentId}-session`, updatedAt: 1 },
       resolvedSessionKey: `agent:${agentId}:main`,
       activeSessionAgentId: agentId,
@@ -135,8 +136,8 @@ it("admits a runnable configured ACP agent without a native model; others still 
     expect(acp.emitAcceptance).not.toHaveBeenCalled();
     expect(acp.admission).toMatchObject({ resolvedRuntime: undefined, providerFacts: {} });
 
-    for (const agentId of ["main", "denied"]) {
-      const refused = await admitAgent(agentId);
+    for (const [agentId, lane] of [["main"], ["denied"], ["coder", AGENT_LANE_SUBAGENT]]) {
+      const refused = await admitAgent(agentId, lane);
       expect(refused.admission).toBeUndefined();
       expect(refused.emitAcceptance).toHaveBeenCalledWith([
         false,

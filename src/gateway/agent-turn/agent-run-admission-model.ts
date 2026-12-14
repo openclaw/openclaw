@@ -26,7 +26,7 @@ export async function resolveAgentRunAdmissionModel(
   > & {
     request: Pick<
       PrepareAgentRunDispatchParams["request"],
-      "thinking" | "internalEvents" | "modelRun" | "promptMode" | "acpTurnSource"
+      "thinking" | "internalEvents" | "modelRun" | "promptMode" | "acpTurnSource" | "lane"
     >;
     io: Pick<PrepareAgentRunDispatchParams["io"], "emitAcceptance">;
   },
@@ -70,11 +70,7 @@ export async function resolveAgentRunAdmissionModel(
     if (
       params.request.modelRun !== true &&
       params.request.promptMode !== "none" &&
-      resolveRunnableConfiguredAcpTarget(
-        runtimeConfig,
-        params.activeSessionAgentId,
-        params.request.acpTurnSource,
-      )
+      resolveRunnableConfiguredAcpTarget(runtimeConfig, params.activeSessionAgentId, params.request)
     ) {
       const providerFacts: { providerId?: string; authProviderId?: string } = {};
       return { resolvedRuntime: undefined, providerFacts, modelSelection };
