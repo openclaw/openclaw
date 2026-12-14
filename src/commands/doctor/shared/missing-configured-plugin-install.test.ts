@@ -756,7 +756,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(mockCallArg(installClawHub, 1)).toMatchObject({
       spec: "clawhub:@openclaw/plugin-matrix",
     });
-    expect(result.notices).not.toContainEqual(expect.stringContaining("release is published"));
+    expect(result.notices).toBeUndefined();
     expect(result.warnings).toEqual([]);
   });
 
