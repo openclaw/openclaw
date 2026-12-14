@@ -329,14 +329,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   const prepareLocally = Boolean(
     pin || opts.tag || opts.firstDevSwitch || switchingToPackage || nested,
   );
+  const viaGateway = opts.restart && !prepareLocally;
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
-    if (
-      !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
-      !opts.restart ||
-      prepareLocally
-    ) {
+    if (!viaGateway || !(error instanceof UnverifiedForegroundUpdateOwnerError)) {
       throw error;
     }
   }
@@ -403,14 +400,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   if (!opts.firstDevSwitch && !pin) {
     await saveChannel();
   }
-  let request =
-    opts.restart && !prepareLocally ? await requestGatewayUpdate(target, opts, deadline) : null;
+  let request = viaGateway ? await requestGatewayUpdate(target, opts, deadline) : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
   try {
     let restartConnection: RestartConnection | null | undefined;
-    const result = request
+    record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
       : await updateWithoutGateway(opts, deadline, installStatus, pin, async () => {
           if (opts.restart) {
@@ -418,7 +414,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           }
           await saveChannel();
         });
-    record = result;
     const syncFailure = pendingSyncFailure(record);
     if (syncFailure) {
       process.exitCode = 1;

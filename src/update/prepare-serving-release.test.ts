@@ -442,6 +442,7 @@ describe("preparing the selected Git release", () => {
         json: true,
         storedChannel: "dev",
       });
+      expect(process.exitCode).toBe(1);
     } finally {
       process.execPath = execPath;
       process.exitCode = exitCode;
@@ -451,7 +452,10 @@ describe("preparing the selected Git release", () => {
     const trial = await readTrial();
     assert(trial);
     expect(trial).toMatchObject({ phase: "pending", attempts: 0, buildId: fixture.targetSha });
-    expect(report).toHaveBeenCalledWith(expect.objectContaining({ runId: trial.runId }));
+    expect(report).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: trial.runId, status: "running" }),
+    );
+    expect((await getUpdateRunAsync(trial.runId))?.status).toBe("running");
     const entry = path.resolve(fixture.prefix, trial.target, "dist", "index.js");
     expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe(fixture.targetSha);
     await settleTrialHistory(

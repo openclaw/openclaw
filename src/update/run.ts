@@ -142,9 +142,11 @@ export async function prepareUpdate(params: {
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let supersededTrial: Trial | undefined;
+  const interrupt = (runId: string) =>
+    finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
   const interruptSuperseded = async (runId: string) => {
     if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
-      await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
+      await interrupt(runId);
     }
   };
   let serving: ServingRelease | undefined;
@@ -311,11 +313,7 @@ export async function prepareUpdate(params: {
           break;
         }
         for (const run of unfinished) {
-          await finishUpdateRunAsync(
-            run.runId,
-            { status: "failed", reason: "interrupted" },
-            { env },
-          );
+          await interrupt(run.runId);
         }
       }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
@@ -325,12 +323,9 @@ export async function prepareUpdate(params: {
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
       const targetKind = resolveTargetKind(install.kind, params.requestedChannel);
-      const residentPackage = install.kind === "package" && (await hasReleaseUpdateOwner(env));
-      if (
-        install.kind === "package" &&
-        !residentPackage &&
-        (await isNodeOnlyUpdateInstallation(env))
-      ) {
+      const isPackage = install.kind === "package";
+      const residentPackage = isPackage && (await hasReleaseUpdateOwner(env));
+      if (isPackage && !residentPackage && (await isNodeOnlyUpdateInstallation(env))) {
         return await fail(
           "package-installer-owned",
           "No local Gateway can activate a release trial on this node-only installation. Nothing was staged. Rerun openclaw update to use its package installer.",
@@ -347,7 +342,7 @@ export async function prepareUpdate(params: {
           : npmBesideNode(node);
       const refusal =
         targetKind === "package" &&
-        !params.firstDevSwitch &&
+        !firstSwitch &&
         nodeNpm &&
         (await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs())));
       if (refusal) {
@@ -630,13 +625,8 @@ export async function prepareUpdate(params: {
               rebuilt.stderrTail,
             );
           }
-          const probe = await runReleaseCommand(
-            rollbackRoot,
-            node,
-            env,
-            ["--version"],
-            Math.min(30_000, remainingMs()),
-          );
+          const timeout = Math.min(30_000, remainingMs());
+          const probe = await runReleaseCommand(rollbackRoot, node, env, ["--version"], timeout);
           if (probe.code !== 0 || (await readBuiltRuntimeCommit(rollbackRoot)) !== servingSha) {
             return await fail(
               "release-check-failed",
@@ -732,12 +722,8 @@ export async function prepareUpdate(params: {
             "The update is queued but saving it could not be confirmed. No restart was requested. Run `openclaw update status` before restarting.";
           const step = { step: "trial-sync", status: "failed", detail: message } as const;
           const saved = await recordStep(step).catch(() => undefined);
-          return {
-            status: "failed",
-            reason: "update-failed",
-            message,
-            record: saved ?? { ...record, steps: [...record.steps, step] },
-          };
+          const queued = saved ?? { ...record, steps: [...record.steps, step] };
+          return { status: "failed", reason: "update-failed", message, record: queued };
         }
       }
       undoPinChannel = undefined;
