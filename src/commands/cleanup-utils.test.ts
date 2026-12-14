@@ -298,7 +298,9 @@ describe("cleanup path removals", () => {
     const removed = path.join(stateDir, "Workspace-main");
     await fs.mkdir(kept);
     const alias = await fs.lstat(removed).catch((error: unknown) => {
-      if (hasNodeErrorCode(error, "ENOENT")) return undefined;
+      if (hasNodeErrorCode(error, "ENOENT")) {
+        return undefined;
+      }
       throw error;
     });
     if (alias) {
@@ -347,6 +349,104 @@ describe("cleanup path removals", () => {
         await expect(fs.readFile(notes, "utf8")).resolves.toBe("Reachable workspace notes");
       } finally {
         await fs.chmod(tmpRoot, mode);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").for(["disjoint", "state", "credentials"] as const)(
+    "checks an unlisted workspace link against %s cleanup",
+    async (location, context) => {
+      if (process.getuid?.() === 0) {
+        context.skip("Root bypasses directory read permissions.");
+        return;
+      }
+      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
+      const parent = path.join(location === "state" ? stateDir : tmpRoot, "unlisted");
+      const target = path.join(tmpRoot, "workspace-target");
+      const link = path.join(parent, "workspace");
+      const notes = path.join(target, "MEMORY.md");
+      await fs.mkdir(parent);
+      await fs.mkdir(target);
+      await fs.writeFile(notes, "Retained linked workspace");
+      await fs.symlink(target, link, "dir");
+      const mode = (await fs.stat(parent)).mode & 0o777;
+      await fs.chmod(parent, 0o111);
+      try {
+        await expect(fs.readdir(parent)).rejects.toMatchObject({ code: "EACCES" });
+        const selected =
+          location === "credentials" ? { oauthDir: parent, oauthInsideState: false } : {};
+        for (const dryRun of [true, false]) {
+          const operation = remove(selected, { preservePaths: [link], dryRun });
+          if (location === "disjoint") {
+            await expect(operation).resolves.toBe(true);
+          } else {
+            await expect(operation).rejects.toThrow(/preserved workspace needs the link/);
+            await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+          }
+          await expect(fs.readlink(link)).resolves.toBe(target);
+          await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained linked workspace");
+        }
+        if (location === "disjoint") {
+          await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      } finally {
+        await fs.chmod(parent, mode);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses an external config parent redirected to a retained unlisted link during cleanup",
+    async (context) => {
+      if (process.getuid?.() === 0) {
+        context.skip("Root bypasses directory read permissions.");
+        return;
+      }
+      const { tmpRoot, stateDir, remove } = await cleanupFixture();
+      const parent = path.join(tmpRoot, "selected");
+      const retired = path.join(tmpRoot, "selected-before-cleanup");
+      const retainedParent = path.join(tmpRoot, "retained");
+      const workspace = path.join(tmpRoot, "workspace");
+      const config = path.join(parent, "selected.json");
+      const link = path.join(retainedParent, "selected.json");
+      const notes = path.join(workspace, "MEMORY.md");
+      const trigger = path.join(stateDir, "trigger.txt");
+      await fs.mkdir(parent);
+      await fs.mkdir(retainedParent);
+      await fs.mkdir(workspace);
+      await fs.writeFile(config, "{}");
+      await fs.writeFile(notes, "Retained workspace notes");
+      await fs.writeFile(trigger, "Pause state removal");
+      await fs.symlink(workspace, link, "dir");
+      const mode = (await fs.stat(retainedParent)).mode & 0o777;
+      await fs.chmod(retainedParent, 0o333);
+      const pause = pauseRemovalAt(trigger);
+      let operation: Promise<boolean> | undefined;
+      try {
+        await expect(fs.readdir(retainedParent)).rejects.toMatchObject({ code: "EACCES" });
+        operation = remove(
+          { configPath: config, configInsideState: false },
+          { preservePaths: [link] },
+        );
+        await Promise.race([
+          pause.started,
+          operation.then(() => {
+            throw new Error("Cleanup completed before the state-removal pause.");
+          }),
+        ]);
+        await fs.rename(parent, retired);
+        await fs.symlink(retainedParent, parent, "dir");
+        pause.resume();
+
+        await expect(operation).rejects.toThrow(/Cannot verify|changed after cleanup planning/);
+        await expect(fs.readlink(link)).resolves.toBe(workspace);
+        await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace notes");
+        await expect(fs.readFile(path.join(retired, "selected.json"), "utf8")).resolves.toBe("{}");
+      } finally {
+        pause.resume();
+        await operation?.catch(() => {});
+        pause.restore();
+        await fs.chmod(retainedParent, mode);
       }
     },
   );
@@ -774,7 +874,7 @@ describe("cleanup path removals", () => {
       const rm = vi.spyOn(fs, "rm");
       const removal = remove({}, { preservePaths: [workspaceDir] });
       if (failure === "inspection failure") {
-        await expect(removal).rejects.toBe(error);
+        await expect(removal).rejects.toHaveProperty("cause", error);
         expect(rm).not.toHaveBeenCalled();
       } else {
         await expect(removal).rejects.toThrow(/overlaps the active state lock/);

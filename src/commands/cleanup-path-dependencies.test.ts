@@ -5,7 +5,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import {
+  assertCleanupUnlistedLinkCurrent,
   captureCleanupPath,
+  cleanupEntryMayRemoveUnlistedLink,
   collectCleanupPathDependencies,
   isCleanupEntryInside,
 } from "./cleanup-path-dependencies.js";
@@ -100,7 +102,9 @@ it("records the actual case-equivalent link entry without following its leaf", a
   }
   const existing = await fs.lstat(actual, { bigint: true });
   const folded = await fs.lstat(alias, { bigint: true }).catch((error: unknown) => {
-    if (hasNodeErrorCode(error, "ENOENT")) return undefined;
+    if (hasNodeErrorCode(error, "ENOENT")) {
+      return undefined;
+    }
     throw error;
   });
   if (!folded || existing.dev !== folded.dev || existing.ino !== folded.ino) {
@@ -121,7 +125,9 @@ it("captures a case-equivalent file's actual name without conflating its other h
   const alias = path.join(external, "config-file");
   await fs.writeFile(actual, "Shared file contents");
   const folded = await fs.lstat(alias, { bigint: true }).catch((error: unknown) => {
-    if (hasNodeErrorCode(error, "ENOENT")) return undefined;
+    if (hasNodeErrorCode(error, "ENOENT")) {
+      return undefined;
+    }
     throw error;
   });
   if (!folded) {
@@ -148,7 +154,9 @@ it("keeps distinct literal case names out of the same link cycle", async (contex
   try {
     await fs.symlink(external, lower, process.platform === "win32" ? "junction" : "dir");
     const folded = await fs.lstat(upper, { bigint: true }).catch((error: unknown) => {
-      if (hasNodeErrorCode(error, "ENOENT")) return undefined;
+      if (hasNodeErrorCode(error, "ENOENT")) {
+        return undefined;
+      }
       throw error;
     });
     if (folded) {
@@ -177,9 +185,9 @@ it("keeps distinct literal case names out of the same link cycle", async (contex
     kind: "resolved",
     path: path.join(external, "child"),
   });
-  expect(captured.inputs[0]?.links.map((link) => link.entry)).toEqual(
-    expect.arrayContaining([upper, lower]),
-  );
+  expect(
+    captured.inputs[0]?.links.flatMap((link) => (link.kind === "named" ? [link.entry] : [])),
+  ).toEqual(expect.arrayContaining([upper, lower]));
   expect(captured.inputs[0]?.links.every((link) => !link.cycle)).toBe(true);
   expect(isCleanupEntryInside(upper, lower)).toBe(false);
   expect(isCleanupEntryInside(lower, upper)).toBe(false);
@@ -399,5 +407,100 @@ it.skipIf(process.platform === "win32")(
         lastResolvedParent: state,
       }),
     );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "retains unlistable links without assigning them an exact directory-entry name",
+  async (context) => {
+    if (process.getuid?.() === 0) {
+      context.skip("Root bypasses directory read permissions.");
+      return;
+    }
+    const { state, external } = await fixture();
+    const target = path.join(external, "config.json");
+    const link = path.join(state, "Config-Link");
+    await fs.writeFile(target, "Retained configuration");
+    await fs.symlink(target, link);
+    const mode = (await fs.stat(state)).mode & 0o777;
+    await fs.chmod(state, 0o111);
+    try {
+      await expect(fs.readdir(state)).rejects.toMatchObject({ code: "EACCES" });
+      await expect(captureCleanupPath(link)).rejects.toThrow("Cannot verify");
+      const dependencies = await collectCleanupPathDependencies([link]);
+      const observed = dependencies.inputs[0]?.links.find((entry) => entry.kind === "unlisted");
+      expect(observed).toBeDefined();
+      if (!observed || observed.kind !== "unlisted") {
+        throw new Error("Expected a verified unlisted link.");
+      }
+      expect(observed).toMatchObject({ lookup: link, parent: state, rawTarget: target });
+      expect(observed).not.toHaveProperty("entry");
+      expect(dependencies.entries.some((entry) => entry.requested === link)).toBe(false);
+      expect(dependencies.inputs[0]?.resolution).toEqual({ kind: "resolved", path: target });
+      expect(dependencies.entries.some((entry) => entry.entry === target)).toBe(true);
+      expect(dependencies.unresolved).toEqual([]);
+      await assertCleanupUnlistedLinkCurrent(observed);
+      expect(cleanupEntryMayRemoveUnlistedLink(await captureCleanupPath(state), observed)).toBe(
+        true,
+      );
+      expect(cleanupEntryMayRemoveUnlistedLink(await captureCleanupPath(external), observed)).toBe(
+        false,
+      );
+      const linkStat = await fs.lstat(link, { bigint: true });
+      expect(
+        cleanupEntryMayRemoveUnlistedLink(
+          { requested: link, entry: link, parent: state, stat: linkStat },
+          observed,
+        ),
+      ).toBe(true);
+      await fs.chmod(state, 0o700);
+      await fs.unlink(link);
+      await fs.symlink(path.join(external, "replacement.json"), link);
+      await fs.chmod(state, 0o111);
+      await expect(assertCleanupUnlistedLinkCurrent(observed)).rejects.toThrow("Cannot verify");
+    } finally {
+      await fs.chmod(state, mode);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "follows raw dependencies of unlisted links and terminates their cycles",
+  async () => {
+    const { state, external } = await fixture();
+    const nested = path.join(external, "nested");
+    const target = path.join(external, "config.json");
+    await fs.mkdir(nested);
+    await fs.writeFile(target, "Retained configuration");
+    const pivot = path.join(state, "pivot");
+    const link = path.join(state, "config-link");
+    const loop = path.join(state, "loop");
+    await fs.symlink(nested, pivot);
+    await fs.symlink("pivot/../config.json", link);
+    await fs.symlink("loop/child", loop);
+    const readdir = fs.readdir;
+    vi.spyOn(fs, "readdir").mockImplementation((entry, options) =>
+      String(entry) === state
+        ? Promise.reject(Object.assign(new Error("Search-only parent"), { code: "EACCES" }))
+        : readdir(entry, options),
+    );
+
+    const dependencies = await collectCleanupPathDependencies([link, loop]);
+
+    expect(dependencies.inputs[0]?.resolution).toEqual({ kind: "resolved", path: target });
+    expect(dependencies.inputs[0]?.links).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "unlisted", lookup: link }),
+        expect.objectContaining({ kind: "unlisted", lookup: pivot }),
+      ]),
+    );
+    expect(dependencies.inputs[0]?.unresolved).toEqual([]);
+    expect(
+      dependencies.inputs[1]?.links.some((entry) => entry.kind === "unlisted" && entry.cycle),
+    ).toBe(true);
+    expect(dependencies.inputs[1]?.resolution).toMatchObject({
+      kind: "unresolved",
+      reason: "link-loop",
+    });
   },
 );

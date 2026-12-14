@@ -1,6 +1,7 @@
 import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { hasErrnoCode } from "../infra/errno.js";
 import { isMissingPathError } from "../infra/errors.js";
 import { canonicalizeForContainment, type ContainmentPath } from "../infra/path-containment.js";
 import { shortenHomeInString } from "../utils.js";
@@ -21,13 +22,28 @@ export function isCleanupEntryInside(parent: string, target: string): boolean {
   );
 }
 
-type CleanupPathLink = {
+type LinkFields = {
   requested: string;
-  entry: string;
   rawTarget: string;
   target: string;
   cycle: boolean;
 };
+
+type UnlistedLinkIdentity = {
+  lookup: string;
+  parent: string;
+  parentStat: BigIntStats;
+  stat: BigIntStats;
+  rawTarget: string;
+};
+
+export type CleanupUnlistedLink = LinkFields & UnlistedLinkIdentity & { kind: "unlisted" };
+
+type CleanupPathLink = (LinkFields & { kind: "named"; entry: string }) | CleanupUnlistedLink;
+
+type EntryCapture =
+  | { kind: "captured"; value: Omit<CleanupPathEntry, "requested"> }
+  | { kind: "unlisted"; value: UnlistedLinkIdentity };
 
 type UnresolvedPath = {
   requested: string;
@@ -64,18 +80,18 @@ function sameEntry(left: BigIntStats, right: BigIntStats): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode;
 }
 
-async function captureExistingEntry(entry: string, before: BigIntStats) {
+async function captureExistingEntry(entry: string, before: BigIntStats): Promise<EntryCapture> {
   assertKnownIdentity(before);
   const parent = path.dirname(entry);
   if (parent === entry) {
-    return { parent, entry, stat: before };
+    return { kind: "captured", value: { parent, entry, stat: before } };
   }
   const parentBefore = await fs.lstat(parent, { bigint: true });
   assertKnownIdentity(parentBefore);
   if (!parentBefore.isDirectory()) {
     throw new CleanupPathIdentityError("Cleanup path parent is no longer a real directory.");
   }
-  let selected = entry;
+  let selected: string;
   if (before.isDirectory() || before.isFile()) {
     // An ordinary file or directory has no terminal link to preserve. Native realpath
     // resolves its spelling without requiring read access to its parent.
@@ -90,7 +106,25 @@ async function captureExistingEntry(entry: string, before: BigIntStats) {
       );
     }
   } else {
-    const names = await fs.readdir(parent);
+    let names: string[];
+    try {
+      names = await fs.readdir(parent);
+    } catch (error) {
+      if (
+        !before.isSymbolicLink() ||
+        (!hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM"))
+      ) {
+        throw error;
+      }
+      const rawTarget = await fs.readlink(entry).catch((cause: unknown) => {
+        throw new CleanupPathIdentityError("Cleanup link changed while resolving its entry.", {
+          cause,
+        });
+      });
+      const value = { lookup: entry, parent, parentStat: parentBefore, stat: before, rawTarget };
+      await assertCleanupUnlistedLinkCurrent({ ...value, requested: entry });
+      return { kind: "unlisted", value };
+    }
     const requestedName = path.basename(entry);
     let selectedName = requestedName;
     // Literal spelling wins even when another hardlink shares its identity.
@@ -131,14 +165,75 @@ async function captureExistingEntry(entry: string, before: BigIntStats) {
   ) {
     throw new CleanupPathIdentityError("Cleanup path changed while resolving its directory entry.");
   }
-  return { parent: path.dirname(selected), entry: selected, stat: originalAfter };
+  return {
+    kind: "captured",
+    value: { parent: path.dirname(selected), entry: selected, stat: originalAfter },
+  };
+}
+
+export async function assertCleanupUnlistedLinkCurrent(
+  link: UnlistedLinkIdentity & { requested: string },
+): Promise<void> {
+  try {
+    const parent = await fs.realpath(link.parent);
+    const [parentBefore, before] = await Promise.all([
+      fs.lstat(link.parent, { bigint: true }),
+      fs.lstat(link.lookup, { bigint: true }),
+    ]);
+    const rawTarget = await fs.readlink(link.lookup);
+    const [parentAfter, after] = await Promise.all([
+      fs.lstat(link.parent, { bigint: true }),
+      fs.lstat(link.lookup, { bigint: true }),
+    ]);
+    if (
+      parent !== link.parent ||
+      rawTarget !== link.rawTarget ||
+      !sameEntry(link.parentStat, parentBefore) ||
+      !sameEntry(link.parentStat, parentAfter) ||
+      !sameEntry(link.stat, before) ||
+      !sameEntry(link.stat, after)
+    ) {
+      throw new CleanupPathIdentityError("Cleanup link or its parent changed.");
+    }
+  } catch (cause) {
+    throw new CleanupPathIdentityError(verificationMessage(link.requested), { cause });
+  }
+}
+
+export function cleanupEntryMayRemoveUnlistedLink(
+  removal: CleanupPathEntry,
+  retained: CleanupUnlistedLink,
+): boolean {
+  if (removal.stat?.isDirectory()) {
+    return isCleanupEntryInside(removal.entry, retained.parent);
+  }
+  return Boolean(
+    removal.stat && removal.parent === retained.parent && sameEntry(removal.stat, retained.stat),
+  );
+}
+
+function linkTraversalKey(link: CleanupPathLink): string {
+  return link.kind === "named"
+    ? JSON.stringify(["named", link.entry])
+    : JSON.stringify([
+        "unlisted",
+        link.parent,
+        String(link.parentStat.dev),
+        String(link.parentStat.ino),
+        String(link.stat.dev),
+        String(link.stat.ino),
+        String(link.stat.mode),
+        link.rawTarget,
+      ]);
 }
 
 async function inspectPath(
   requested: string,
   probe = requested,
 ): Promise<
-  { kind: "captured"; value: CleanupPathEntry } | { kind: "unresolved"; value: UnresolvedPath }
+  | { kind: "captured"; value: CleanupPathEntry }
+  | { kind: "unresolved"; value: UnresolvedPath }
+  | { kind: "unlisted"; value: UnlistedLinkIdentity & { requested: string } }
 > {
   const parent = await canonicalizeForContainment(path.dirname(probe));
   if (parent.kind === "unresolved") {
@@ -152,10 +247,13 @@ async function inspectPath(
       }
       throw error;
     });
-    const captured = stat
+    const captured: EntryCapture = stat
       ? await captureExistingEntry(entry, stat)
-      : { parent: path.dirname(entry), entry, stat };
-    return { kind: "captured", value: { requested, ...captured } };
+      : { kind: "captured", value: { parent: path.dirname(entry), entry, stat } };
+    if (captured.kind === "unlisted") {
+      return { kind: "unlisted", value: { requested, ...captured.value } };
+    }
+    return { kind: "captured", value: { requested, ...captured.value } };
   } catch (error) {
     if (error instanceof CleanupPathIdentityError) {
       throw new CleanupPathIdentityError(verificationMessage(requested), { cause: error });
@@ -175,8 +273,10 @@ async function inspectPath(
 export async function captureCleanupPath(target: string): Promise<CleanupPathEntry> {
   const requested = path.isAbsolute(target) ? target : `${process.cwd()}${path.sep}${target}`;
   const result = await inspectPath(requested);
-  if (result.kind === "unresolved") {
-    throw new Error(verificationMessage(target), { cause: result.value.error });
+  if (result.kind !== "captured") {
+    throw new Error(verificationMessage(target), {
+      cause: result.kind === "unresolved" ? result.value.error : undefined,
+    });
   }
   return result.value;
 }
@@ -226,17 +326,33 @@ export async function collectCleanupPathDependencies(targets: readonly string[])
           });
           continue;
         }
-        const identity = captured.value;
-        entries.set(current, identity);
-        if (!identity.stat?.isSymbolicLink()) {
-          continue;
+        if (captured.kind === "captured") {
+          entries.set(current, captured.value);
+          if (!captured.value.stat?.isSymbolicLink()) {
+            continue;
+          }
         }
+        const identity = captured.value;
         try {
-          const rawTarget = await fs.readlink(identity.entry);
+          const rawTarget =
+            captured.kind === "unlisted"
+              ? captured.value.rawTarget
+              : await fs.readlink(captured.value.entry);
           const target = path.isAbsolute(rawTarget)
             ? rawTarget
             : `${identity.parent}${path.sep}${rawTarget}`;
-          const linkKey = identity.entry;
+          const link: CleanupPathLink =
+            captured.kind === "unlisted"
+              ? { ...captured.value, kind: "unlisted", rawTarget, target, cycle: false }
+              : {
+                  kind: "named",
+                  requested: current,
+                  entry: captured.value.entry,
+                  rawTarget,
+                  target,
+                  cycle: false,
+                };
+          const linkKey = linkTraversalKey(link);
           const cycleStart = chain.indexOf(linkKey);
           const cycle = cycleStart >= 0;
           if (cycle) {
@@ -244,13 +360,8 @@ export async function collectCleanupPathDependencies(targets: readonly string[])
               cyclicLinks.add(entry);
             }
           }
-          via = {
-            requested: current,
-            entry: identity.entry,
-            rawTarget,
-            target,
-            cycle,
-          };
+          link.cycle = cycle;
+          via = link;
           links.push(via);
           if (!cycle && !followedLinks.has(linkKey)) {
             followedLinks.add(linkKey);
@@ -258,9 +369,12 @@ export async function collectCleanupPathDependencies(targets: readonly string[])
             pending.push({ target, via, chain });
           }
         } catch (error) {
+          if (captured.kind === "unlisted") {
+            throw error;
+          }
           unresolved.push({
             requested: current,
-            frontier: { kind: "unresolved", reason: "unreadable", prefix: identity.entry },
+            frontier: { kind: "unresolved", reason: "unreadable", prefix: captured.value.entry },
             lastResolvedParent: identity.parent,
             target: probe,
             rawSuffix: "",
@@ -271,7 +385,7 @@ export async function collectCleanupPathDependencies(targets: readonly string[])
       }
     }
     for (const link of links) {
-      link.cycle = cyclicLinks.has(link.entry);
+      link.cycle = cyclicLinks.has(linkTraversalKey(link));
     }
     inputs.push({
       requested,

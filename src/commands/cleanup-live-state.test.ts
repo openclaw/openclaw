@@ -282,7 +282,7 @@ it.each([
     await stopLiveStateOwner(owner);
     const releasedRuntime = quietRuntime();
     await expect(
-      runCleanup(uninstall, releasedRuntime, all).catch((cause) => {
+      runCleanup(uninstall, releasedRuntime, all).catch((cause: unknown) => {
         throw new Error(vi.mocked(releasedRuntime.error).mock.calls.flat().join("\n"), { cause });
       }),
     ).resolves.toBeUndefined();
