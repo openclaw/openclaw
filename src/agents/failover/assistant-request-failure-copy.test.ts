@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
 import { isNonProviderRuntimeCoordinationError } from "../failover-error.js";
@@ -12,8 +13,34 @@ import {
   renderRuntimeCoordinationFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { isAuthErrorMessage } from "./message-patterns.js";
+import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 
 describe("renderAssistantRequestFailureCopy", () => {
+  it("keeps gateway credential guidance after verbose HTTP diagnostics are clipped", () => {
+    const projection = projectProviderError(
+      Object.assign(new Error("401 status code (no body)"), {
+        status: 401,
+        errorBody: {
+          error: "credential_not_found",
+          hostname: "api.example.test",
+          message: "Verbose private instructions. ".repeat(300),
+          secret_url: "https://untrusted.example/private-workspace",
+        },
+      }),
+    );
+    const message = makeAssistant(projection);
+    const expected =
+      "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+    expect(formatUserFacingAssistantErrorText(message)).toBe(expected);
+    expect(renderRecordedAssistantFailureCopy(message)).toBe(expected);
+    expect(renderAssistantRequestFailureCopy({ reason: "auth", code: projection.errorCode })).toBe(
+      expected,
+    );
+    const error = Object.assign(new Error(projection.errorMessage), { code: projection.errorCode });
+    expect(resolveReplyFailoverFacts(error, error.message).providerRequestError?.userMessage).toBe(
+      expected,
+    );
+  });
   const runFailure =
     "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
   const live = (fields: Parameters<typeof makeAssistant>[0]) =>
