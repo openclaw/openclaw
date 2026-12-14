@@ -10,7 +10,7 @@ public struct OpenClawWorktreeRestoreTarget: Equatable, Sendable {
     public let sessionKey: String
     /// No saved workspace is left; restoring makes a fresh checkout.
     public let fresh: Bool
-    private let creatorOwnsRow: Bool
+    private let managesRow: Bool
 
     public init?(_ row: OpenClawChatSessionEntry) {
         guard row.worktreeState == "removed-snapshot" || row.worktreeState == "removed-fresh",
@@ -19,12 +19,12 @@ public struct OpenClawWorktreeRestoreTarget: Equatable, Sendable {
         self.worktreeID = id
         self.sessionKey = row.key
         self.fresh = row.worktreeState == "removed-fresh"
-        self.creatorOwnsRow = row.sharingRole == .owner
+        self.managesRow = OpenClawComposerReplacementAccess.managesRow(row)
     }
 
-    /// The Gateway restores for an administrator or the conversation's creator only.
+    /// The Gateway restores for an administrator, or for the conversation's creator with a write grant.
     public func allows(scopes: Set<String>) -> Bool {
-        scopes.contains("operator.admin") || self.creatorOwnsRow
+        OpenClawComposerReplacementAccess.allows(scopes: scopes, managesRow: self.managesRow)
     }
 
     public static let method = "worktrees.restore"
@@ -36,9 +36,37 @@ public struct OpenClawWorktreeRestoreTarget: Equatable, Sendable {
     }
 }
 
-/// Acquire the restore on the connection that advertised it. A changed route cannot receive the old tap.
+/// What the line standing in the composer's place may offer on the current connection: the Gateway refuses
+/// an unarchive or a restore from anyone who doesn't manage the conversation, so the line doesn't offer one.
+public struct OpenClawComposerReplacementAccess: Sendable {
+    public let canUnarchive: Bool
+    public let restore: OpenClawWorktreeRestoreAction?
+
+    public init(canUnarchive: Bool, restore: OpenClawWorktreeRestoreAction?) {
+        self.canUnarchive = canUnarchive
+        self.restore = restore
+    }
+
+    /// The conversation's creator or one of its admins (ui/src/lib/session-method-access.ts).
+    static func managesRow(_ row: OpenClawChatSessionEntry) -> Bool {
+        row.sharingRole == .owner || row.sharingRole == .admin
+    }
+
+    /// An operator administrator, or someone who manages the row and holds a write grant.
+    static func allows(scopes: Set<String>, managesRow: Bool) -> Bool {
+        scopes.contains("operator.admin") ||
+            (managesRow && (scopes.contains("operator.write") || scopes.contains("operator.sessions.write")))
+    }
+
+    /// Unarchiving is a session patch the Gateway reserves to the same people.
+    public static func allowsUnarchive(_ row: OpenClawChatSessionEntry, scopes: Set<String>) -> Bool {
+        self.allows(scopes: scopes, managesRow: self.managesRow(row))
+    }
+}
+
+/// Acquire the line's actions on the connection that advertised them. A changed route cannot receive the old tap.
 public protocol OpenClawWorktreeRestoreTransport: OpenClawChatTransport {
-    func prepareWorktreeRestore(_ target: OpenClawWorktreeRestoreTarget) async -> OpenClawWorktreeRestoreAction?
+    func prepareComposerReplacement(_ row: OpenClawChatSessionEntry) async -> OpenClawComposerReplacementAccess
 }
 
 public struct OpenClawWorktreeRestoreAction: Sendable {
@@ -71,7 +99,7 @@ extension OpenClawChatViewModel {
             self.worktreeRestorePhase = .idle
             self.refreshSessions()
         } catch {
-            chatUILogger.error("worktree restore failed: \(error.localizedDescription, privacy: .public)")
+            chatUILogger.error("worktree restore failed")
             self.worktreeRestorePhase = .failed(sessionKey: action.target.sessionKey)
         }
     }
@@ -82,23 +110,45 @@ extension OpenClawChatViewModel {
 /// place while it lasts.
 /// The restore is prepared on the current connection, so the line offers it only to someone who can restore.
 struct ChatComposerReplacementStrip: ViewModifier {
+    /// What the line's actions depend on: the chat, whether it is archived, its workspace, and the connection.
     private struct Preparation: Equatable {
+        let sessionKey: String?
+        let archived: Bool
         let target: OpenClawWorktreeRestoreTarget?
         let connected: Bool
     }
 
+    private struct Prepared {
+        let id = UUID()
+        let preparation: Preparation
+        let access: OpenClawComposerReplacementAccess
+    }
+
+    /// The line shows the same text before and after a reconnect, so its actions are republished whenever
+    /// they are prepared again.
+    private struct Publication: Equatable {
+        let status: OpenClawChatStatus?
+        let preparedID: UUID?
+    }
+
     let viewModel: OpenClawChatViewModel
-    @State private var prepared: (target: OpenClawWorktreeRestoreTarget, action: OpenClawWorktreeRestoreAction?)?
+    @State private var prepared: Prepared?
 
     func body(content: Content) -> some View {
         let row = self.viewModel.activeSessionEntry()
         let target = row.flatMap(OpenClawWorktreeRestoreTarget.init)
-        let preparedHere = self.prepared.flatMap { $0.target == target ? $0 : nil }
-        let action = preparedHere?.action
-        let canRestore: Bool? = target == nil ? false : preparedHere.map { $0.action != nil }
+        let preparation = Preparation(
+            sessionKey: row?.key,
+            archived: row?.isArchived == true,
+            target: target,
+            connected: self.viewModel.healthOK)
+        let preparedHere = self.prepared.flatMap { $0.preparation == preparation ? $0 : nil }
+        let action = preparedHere?.access.restore
+        let canRestore: Bool? = target == nil ? false : preparedHere.map { $0.access.restore != nil }
         let status = ChatComposerReplacement.status(
             row: row,
             phase: self.viewModel.worktreeRestorePhase,
+            canUnarchive: preparedHere?.access.canUnarchive == true,
             canRestore: canRestore,
             fresh: target?.fresh == true,
             unarchive: { [viewModel = self.viewModel] in
@@ -109,15 +159,20 @@ struct ChatComposerReplacementStrip: ViewModifier {
             })
         let strip = self.viewModel.statusStrip
         return content
-            .task(id: Preparation(target: target, connected: self.viewModel.healthOK)) {
-                guard let target else { return }
+            .task(id: preparation) {
+                guard let row, ChatComposerReplacement.replacesComposer(row) else { return }
                 let transport = self.viewModel.transport as? any OpenClawWorktreeRestoreTransport
-                let action = await transport?.prepareWorktreeRestore(target)
+                let access = await transport?.prepareComposerReplacement(row)
+                    ?? OpenClawComposerReplacementAccess(canUnarchive: false, restore: nil)
                 guard !Task.isCancelled else { return }
-                self.prepared = (target, action)
+                self.prepared = Prepared(preparation: preparation, access: access)
             }
-            .onChange(of: status, initial: true) { _, status in
-                if let status { strip.post(status) } else { strip.clear(ChatComposerReplacement.stripID) }
+            .onChange(of: Publication(status: status, preparedID: preparedHere?.id), initial: true) { _, publication in
+                if let status = publication.status {
+                    strip.post(status)
+                } else {
+                    strip.clear(ChatComposerReplacement.stripID)
+                }
             }
     }
 }

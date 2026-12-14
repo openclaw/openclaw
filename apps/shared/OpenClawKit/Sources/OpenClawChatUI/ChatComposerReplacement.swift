@@ -14,11 +14,13 @@ struct ChatComposerReplacement {
         return state != "ready"
     }
 
-    /// `canRestore` is whether this person can restore the workspace, nil while it is unknown.
+    /// `canUnarchive` is whether this person may unarchive the chat; `canRestore` is whether they can restore
+    /// the workspace, nil while it is unknown.
     @MainActor
     static func status(
         row: OpenClawChatSessionEntry?,
         phase: ChatWorktreeRestorePhase,
+        canUnarchive: Bool,
         canRestore: Bool?,
         fresh: Bool,
         unarchive: @escaping @MainActor @Sendable () async -> Void,
@@ -46,7 +48,9 @@ struct ChatComposerReplacement {
                 String(localized: "This session is archived"),
                 tone: .info,
                 systemImage: "archivebox",
-                action: OpenClawChatStatus.Action(title: String(localized: "Unarchive"), perform: unarchive))
+                action: canUnarchive
+                    ? OpenClawChatStatus.Action(title: String(localized: "Unarchive"), perform: unarchive)
+                    : nil)
         }
         if phase == .restoring(sessionKey: row.key) {
             return status(String(localized: "Restoring workspace…"), tone: .progress)

@@ -21,11 +21,13 @@ struct ChatComposerReplacementTests {
     private func status(
         _ row: OpenClawChatSessionEntry,
         phase: ChatWorktreeRestorePhase = .idle,
+        canUnarchive: Bool = true,
         canRestore: Bool? = true) -> OpenClawChatStatus?
     {
         ChatComposerReplacement.status(
             row: row,
             phase: phase,
+            canUnarchive: canUnarchive,
             canRestore: canRestore,
             fresh: row.worktreeState == "removed-fresh",
             unarchive: {},
@@ -48,6 +50,9 @@ struct ChatComposerReplacementTests {
         #expect(status.action?.title == "Unarchive")
         #expect(status.systemImage == "archivebox")
         #expect(try ChatComposerReplacement.replacesComposer(self.row(nil, archived: true)))
+        let member = try #require(try self.status(self.row(nil, role: "member", archived: true), canUnarchive: false))
+        #expect(member.text == "This session is archived")
+        #expect(member.action == nil)
     }
 
     @Test func `a removed workspace offers Restore in the composer's place`() throws {
@@ -90,11 +95,25 @@ struct ChatComposerReplacementTests {
         #expect(owner.request.method == "worktrees.restore")
         #expect(owner.request.params["id"]?.value as? String == "wt-1")
         #expect(owner.request.params["sessionKey"]?.value as? String == "agent:main:a")
+        #expect(owner.allows(scopes: ["operator.sessions.write"]))
+        #expect(!owner.allows(scopes: ["operator.sessions.read"]))
+        let admin = try #require(OpenClawWorktreeRestoreTarget(self.row("removed-snapshot", role: "admin")))
+        #expect(admin.allows(scopes: ["operator.sessions.write"]))
         let member = try #require(OpenClawWorktreeRestoreTarget(self.row("removed-fresh", role: "member")))
         #expect(member.fresh)
         #expect(!member.allows(scopes: ["operator.write"]))
         #expect(member.allows(scopes: ["operator.admin"]))
         #expect(try OpenClawWorktreeRestoreTarget(self.row("unavailable")) == nil)
         #expect(try OpenClawWorktreeRestoreTarget(self.row("removed-snapshot", worktreeID: nil)) == nil)
+    }
+
+    @Test func `only the creator or an admin with a write grant may unarchive`() throws {
+        let owner = try self.row(nil, archived: true)
+        #expect(OpenClawComposerReplacementAccess.allowsUnarchive(owner, scopes: ["operator.write"]))
+        #expect(OpenClawComposerReplacementAccess.allowsUnarchive(owner, scopes: ["operator.sessions.write"]))
+        #expect(!OpenClawComposerReplacementAccess.allowsUnarchive(owner, scopes: ["operator.sessions.read"]))
+        let member = try self.row(nil, role: "member", archived: true)
+        #expect(!OpenClawComposerReplacementAccess.allowsUnarchive(member, scopes: ["operator.write"]))
+        #expect(OpenClawComposerReplacementAccess.allowsUnarchive(member, scopes: ["operator.admin"]))
     }
 }
