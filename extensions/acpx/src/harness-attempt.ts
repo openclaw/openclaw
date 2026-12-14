@@ -1376,7 +1376,13 @@ export async function runAcpHarnessAttempt(params: {
       const notice = antigravity ? AGY_NOTICE.exec(text) : null;
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
-      if (!notice || (!backend && body !== AGY_VERIFICATION_REQUIRED)) {
+      if (
+        !notice ||
+        (!backend &&
+          (body !== AGY_VERIFICATION_REQUIRED ||
+            text.slice(0, notice.index).trim() ||
+            toolUpdates.size))
+      ) {
         return undefined;
       }
       text = text.slice(0, notice.index).trimEnd();
@@ -1490,6 +1496,12 @@ export async function runAcpHarnessAttempt(params: {
     );
     const addUsage = (a: number | undefined, b: number | undefined) =>
       a === undefined || b === undefined ? (a ?? b) : a + b;
+    const requestTotal = (request: NonNullable<typeof firstUsage>) =>
+      request.totalTokens ??
+      (request.inputTokens ?? 0) +
+        (request.outputTokens ?? 0) +
+        (request.cachedReadTokens ?? 0) +
+        (request.cachedWriteTokens ?? 0);
     const usage =
       firstUsage && retryUsage
         ? {
@@ -1498,7 +1510,7 @@ export async function runAcpHarnessAttempt(params: {
             cachedReadTokens: addUsage(firstUsage.cachedReadTokens, retryUsage.cachedReadTokens),
             cachedWriteTokens: addUsage(firstUsage.cachedWriteTokens, retryUsage.cachedWriteTokens),
             thoughtTokens: addUsage(firstUsage.thoughtTokens, retryUsage.thoughtTokens),
-            totalTokens: addUsage(firstUsage.totalTokens, retryUsage.totalTokens),
+            totalTokens: requestTotal(firstUsage) + requestTotal(retryUsage),
           }
         : (firstUsage ?? retryUsage);
     assertActive();

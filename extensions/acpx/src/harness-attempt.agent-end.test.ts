@@ -2343,6 +2343,25 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     expect(result.assistantTexts).toEqual([]);
     expect(result.replayMetadata).toMatchObject({ replaySafe: true });
   });
+
+  it("keeps an answer that ends with the verification notice text", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: "Antigravity shows this line when the account needs checking:\n⚠ Verification Required\n",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts[0]).toContain("⚠ Verification Required");
+  });
 });
 
 describe("runAcpHarnessAttempt Antigravity backend errors", () => {
@@ -2481,7 +2500,9 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
           perRequest: Object.fromEntries(
             requestIds.map((id, index) => [
               id,
-              { inputTokens: 5 + index, outputTokens: 1, totalTokens: 6 + index },
+              index === 0
+                ? { inputTokens: 5, outputTokens: 1 }
+                : { inputTokens: 6, outputTokens: 1, totalTokens: 7 },
             ]),
           ),
         },
