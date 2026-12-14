@@ -11,6 +11,7 @@ import {
 import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-operation-admission.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { appendTranscriptMessage, waitForSessionTranscriptProjection } from "./session-accessor.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
 import {
   readSessionTranscriptContextMessages,
@@ -83,7 +84,13 @@ async function readWorker(
   }
 }
 
-const importedCases = ["opaque-keep", "blank-parent", "cycle", "unindexed-cycle"] as const;
+const importedCases = [
+  "opaque-keep",
+  "blank-parent",
+  "cycle",
+  "unindexed-cycle",
+  "side-cycle",
+] as const;
 const cases = [
   "compaction",
   "prefix-rewrite",
@@ -128,8 +135,17 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             const message = (id: string, value: Record<string, unknown>) =>
               add(id, { type: "message", message: value });
             if (imported) {
-              if (kind === "unindexed-cycle") {
-                append({ type: "session_info", name: "Imported", timestamp });
+              if (kind === "unindexed-cycle" || kind === "side-cycle") {
+                if (kind === "side-cycle") {
+                  add("side", {
+                    type: "custom",
+                    appendMode: "side",
+                    customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                    data: { afterEntryId: null, resultEntryIds: [] },
+                  });
+                } else {
+                  append({ type: "session_info", name: "Imported", timestamp });
+                }
                 parentId = "ancestor";
                 message("ancestor", { role: "user", content: "Cyclic ancestor", timestamp: 0 });
               }
@@ -444,13 +460,16 @@ it("skips compacted history for messages and admitted-key seed reads while prese
       sessionKey: "agent:main:unbounded-compacted",
       storePath: state.statePath("transcript.sqlite"),
     };
-    await importSqliteSessionRowsBatch([
-      {
-        ...scope,
-        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+    const other = { ...scope, sessionId: "other", sessionKey: "agent:main:other" };
+    await importSqliteSessionRowsBatch(
+      [scope, other].map((target) => ({
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        storePath: target.storePath,
+        entry: { sessionId: target.sessionId, updatedAt: 1 },
         transcriptMtimeMs: 1,
         readTranscriptEvents(append) {
-          append({ ...header, id: scope.sessionId });
+          append({ ...header, id: target.sessionId });
           let parentId: string | null = null;
           const add = (id: string, event: Record<string, unknown>) => {
             append({ id, parentId, timestamp, ...event });
@@ -512,25 +531,52 @@ it("skips compacted history for messages and admitted-key seed reads while prese
             },
           });
         },
-      },
-    ]);
+      })),
+    );
     const seedRequest = {
       maxBytes: 64 * 1024,
       tokenBudget: 8000,
       admittedKey: "admitted-current",
       beforeAdmittedUser: true,
     };
-    const [unbounded, messages, seed] = await readWorker({
-      scope,
-      requests: [
-        { mode: "model-context" },
-        { mode: "messages" },
-        { mode: "seed", seed: seedRequest },
-      ],
-    });
-    expect(unbounded!.json).toBe(JSON.stringify(readSessionTranscriptModelContext(scope)));
-    expect(messages!.json).toBe(JSON.stringify(readMessages(scope)));
-    expect(seed!.json).toBe(JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest)));
+    const expected = JSON.stringify(readMessages(scope));
+    const expectedSeed = JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest));
+    const expectedFull = JSON.stringify(readSessionTranscriptModelContext(scope));
+    const [unbounded, cold, otherCold, messages, seed, otherWarm, updated] = await readWorker(
+      {
+        scope,
+        requests: [
+          { mode: "model-context" },
+          { mode: "messages" },
+          { mode: "messages", scope: other },
+          { mode: "messages" },
+          { mode: "seed", seed: seedRequest },
+          { mode: "messages", scope: other },
+          { mode: "messages" },
+        ],
+      },
+      async (index) => {
+        if (index === 5) {
+          await appendTranscriptMessage(scope, {
+            eventId: "follow-up",
+            message: { role: "user", content: "Follow-up", timestamp: 82 },
+          });
+          await waitForSessionTranscriptProjection(scope);
+        }
+      },
+    );
+    expect(unbounded!.json).toBe(expectedFull);
+    expect(cold!.json).toBe(expected);
+    expect(messages!.json).toBe(expected);
+    expect(seed!.json).toBe(expectedSeed);
+    expect(otherCold!.json).toBe(JSON.stringify(readMessages(other)));
+    expect(otherWarm!.json).toBe(otherCold!.json);
+    expect(updated!.json).toBe(JSON.stringify(readMessages(scope)));
+    expect(updated!.json).not.toBe(expected);
+    expect(cold!.rows).toBeGreaterThan(80);
+    expect(otherCold!.rows).toBeGreaterThan(80);
+    expect(otherWarm!.rows).toBeLessThan(30);
+    expect(updated!.rows).toBeGreaterThan(80);
     expect(unbounded!.navigationRows).toBeGreaterThan(150);
     expect(messages!.navigationRows).toBeLessThan(20);
     expect(seed!.navigationRows).toBeLessThan(20);
