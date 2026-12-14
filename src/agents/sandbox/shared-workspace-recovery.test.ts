@@ -4,17 +4,25 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
+import { resolveSandboxRecoverableTmpfsMounts } from "./mount-plan.js";
 import type { SharedWorkspaceMigration } from "./shared-workspace-migration.types.js";
+import { startSharedWorkspaceRecoveryHelper } from "./shared-workspace-recovery-helper.js";
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 
 const archiveExit = vi.hoisted(() => ({ code: 1, wait: false }));
+const archiveArgs = vi.hoisted(() => [] as string[][]);
+const helperId = "2".repeat(64);
+vi.mock("./shared-workspace-recovery-helper.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-workspace-recovery-helper.js")>()),
+  startSharedWorkspaceRecoveryHelper: vi.fn(async () => "2".repeat(64)),
+}));
 vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
   execContainer: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })),
 }));
 vi.mock("./mount-plan.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./mount-plan.js")>()),
-  resolveSandboxRecoverableTmpfsMounts: async () => [],
+  resolveSandboxRecoverableTmpfsMounts: vi.fn(async () => [] as string[]),
 }));
 vi.mock("./container-inspect.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-inspect.js")>()),
@@ -30,8 +38,9 @@ vi.mock("../../process/spawn-to-file.js", async (importOriginal) => {
       options: Parameters<typeof actual.spawnProcessToFile>[2],
       output: Parameters<typeof actual.spawnProcessToFile>[3],
       before: Parameters<typeof actual.spawnProcessToFile>[4],
-    ) =>
-      actual.spawnProcessToFile(
+    ) => {
+      archiveArgs.push(_args);
+      return actual.spawnProcessToFile(
         process.execPath,
         [
           "-e",
@@ -40,7 +49,8 @@ vi.mock("../../process/spawn-to-file.js", async (importOriginal) => {
         options,
         output,
         before,
-      ),
+      );
+    },
   };
 });
 
@@ -51,6 +61,10 @@ beforeEach(async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", directory);
   archiveExit.code = 1;
   archiveExit.wait = false;
+  archiveArgs.length = 0;
+  vi.mocked(startSharedWorkspaceRecoveryHelper).mockReset().mockResolvedValue(helperId);
+  vi.mocked(resolveSandboxRecoverableTmpfsMounts).mockReset().mockResolvedValue([]);
+  vi.mocked(execContainer).mockClear();
   migration = {
     key: "test",
     phase: "pending",
@@ -91,6 +105,7 @@ it("reclaims an unsuccessful archive attempt before retry", async () => {
       recovered,
       remove,
       resume: async () => {},
+      cleanupHelper: async () => {},
     }),
   ).rejects.toThrow("Sandbox recovery archive failed");
   expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
@@ -113,6 +128,7 @@ it("retains published recovery files when physical removal fails", async () => {
         throw new Error("engine unavailable");
       },
       resume: async () => {},
+      cleanupHelper: async () => {},
     }),
   ).rejects.toThrow("engine unavailable");
   const receipt = receipts.at(-1)!;
@@ -136,6 +152,7 @@ it("cancels its archive process and reclaims unpublished output after access is 
     recovered,
     remove,
     resume: async () => {},
+    cleanupHelper: async () => {},
   });
   const rejected = expect(result).rejects.toThrow();
   await vi.waitFor(async () => {
@@ -169,6 +186,7 @@ it("restores a runtime paused by a cancelled recovery", async () => {
     recovered: async () => {},
     remove,
     resume,
+    cleanupHelper: async () => {},
   });
   const rejected = expect(result).rejects.toThrow();
   await vi.waitFor(async () => {
@@ -187,4 +205,129 @@ it("restores a runtime paused by a cancelled recovery", async () => {
   expect(resume).toHaveBeenCalledWith(expect.objectContaining({ pausedByMigration: false }));
   expect(remove).not.toHaveBeenCalled();
   expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
+});
+
+it("captures tmpfs through the trusted helper only after pausing the target", async () => {
+  archiveExit.code = 0;
+  const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
+  vi.mocked(containerState).mockResolvedValue({ ...initial, running: true });
+  const events: string[] = [];
+  vi.mocked(startSharedWorkspaceRecoveryHelper).mockImplementationOnce(async () => {
+    events.push("helper");
+    return helperId;
+  });
+  vi.mocked(execContainer).mockImplementationOnce(async (_engine, args) => {
+    expect(args).toEqual(["pause", migration.id]);
+    events.push("pause");
+    return { code: 0, stdout: "", stderr: "" };
+  });
+  vi.mocked(resolveSandboxRecoverableTmpfsMounts).mockImplementationOnce(async (params) => {
+    expect(params).toMatchObject({
+      containerName: helperId,
+      mountInfoPath: "/proc/1/mountinfo",
+    });
+    events.push("mountinfo");
+    return ["/tmp"];
+  });
+  await preserveSharedWorkspaceRuntime({
+    engine: DOCKER_SANDBOX_ENGINE,
+    migration,
+    assertCurrent: () => {},
+    recovered: async (receipt) => {
+      if (receipt.phase === "recovered") {
+        expect(receipt.files).toHaveLength(3);
+        events.push("receipt");
+      }
+    },
+    cleanupHelper: async (id) => {
+      expect(id).toBe(helperId);
+      events.push("cleanup");
+    },
+    remove: async () => {
+      events.push("remove");
+    },
+    resume: async () => {
+      events.push("resume");
+    },
+  });
+  expect(events).toEqual([
+    "helper",
+    "pause",
+    "mountinfo",
+    "receipt",
+    "cleanup",
+    "remove",
+    "resume",
+  ]);
+  expect(archiveArgs[0]).toEqual([
+    "exec",
+    "--user",
+    "0",
+    helperId,
+    "/usr/bin/env",
+    "-i",
+    "PATH=/usr/bin:/bin",
+    "LC_ALL=C",
+    "/bin/tar",
+    "--one-file-system",
+    "-C",
+    "/proc/1/root",
+    "-cf",
+    "-",
+    "--",
+    "tmp",
+  ]);
+  expect(archiveArgs[1]).toEqual(["export", migration.id]);
+});
+
+it("retains the runtime when the recovery helper cannot start", async () => {
+  const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
+  vi.mocked(containerState).mockResolvedValue({ ...initial, running: true });
+  vi.mocked(startSharedWorkspaceRecoveryHelper).mockRejectedValueOnce(
+    new Error("image unavailable"),
+  );
+  const remove = vi.fn();
+  const resume = vi.fn();
+  await expect(
+    preserveSharedWorkspaceRuntime({
+      engine: DOCKER_SANDBOX_ENGINE,
+      migration,
+      assertCurrent: () => {},
+      recovered: async () => {},
+      cleanupHelper: async () => {},
+      remove,
+      resume,
+    }),
+  ).rejects.toThrow("image unavailable");
+  expect(remove).not.toHaveBeenCalled();
+  expect(resume).not.toHaveBeenCalled();
+  expect(vi.mocked(execContainer)).not.toHaveBeenCalled();
+  expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
+});
+
+it("resumes the retained runtime even when helper cleanup fails", async () => {
+  archiveExit.code = 0;
+  const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
+  vi.mocked(containerState).mockResolvedValue({ ...initial, running: true });
+  const cleanupHelper = vi.fn(async () => {
+    throw new Error("helper removal failed");
+  });
+  const remove = vi.fn();
+  const resume = vi.fn(async () => {});
+  await expect(
+    preserveSharedWorkspaceRuntime({
+      engine: DOCKER_SANDBOX_ENGINE,
+      migration,
+      assertCurrent: () => {},
+      recovered: async () => {},
+      cleanupHelper,
+      remove,
+      resume,
+    }),
+  ).rejects.toThrow("helper removal failed");
+  expect(cleanupHelper).toHaveBeenCalledTimes(2);
+  expect(remove).not.toHaveBeenCalled();
+  expect(resume).toHaveBeenCalledWith(
+    expect.objectContaining({ phase: "recovered", pausedByMigration: false }),
+  );
 });

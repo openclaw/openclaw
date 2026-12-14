@@ -426,7 +426,6 @@ it("recognizes configured read-only sharing from another legacy scope", async ()
   await fs.mkdir(other);
   await registerLegacy("agent:other:main", "docker", false, {
     workspaceDir: other,
-    pinTarget: false,
   });
   mounts = [
     { Type: "bind", Source: other, Destination: "/workspace", RW: false },
@@ -809,10 +808,32 @@ it.each(["docker", "podman"] as const)(
     config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
     await registerLegacy("agent:main:main", backend, false, {
       workspaceDir: agentWorkspace,
-      pinTarget: false,
     });
     mounts[0]!.Source = agentWorkspace;
     expect((await prepare())?.workspaceDir).toBe(agentWorkspace);
+    expect(legacyExists).toBe(true);
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["docker", "podman"] as const)(
+  "requires original-engine confirmation for every unpinned legacy %s runtime",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    config.agents!.defaults!.sandbox!.backend = "ssh";
+    await registerLegacy("shared", backend, false, {
+      workspaceDir: path.join(state.root, "unrelated-root"),
+      pinTarget: false,
+    });
+    await expect(prepare()).rejects.toThrow("select the original engine");
+    config.agents!.defaults!.workspace = agentWorkspace;
+    config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
+    await updateRegistry({
+      ...(await readRegistry()).entries[0]!,
+      workspaceDir: agentWorkspace,
+    });
+    await expect(prepare()).rejects.toThrow("select the original engine");
     expect(legacyExists).toBe(true);
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
   },

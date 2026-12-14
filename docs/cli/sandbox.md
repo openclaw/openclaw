@@ -81,16 +81,22 @@ Shared workspaces now use their own directory beside agent and session
 workspaces. Files in the old shared root stay in place for recovery. When an
 older runtime can still expose the requested workspace, including through a
 read-only mount, OpenClaw first requires its recorded physical identity. It then
-waits for its admitted work to settle, saves its writable layer and
-live tmpfs files under the state directory's `workspace-recovery` directory,
+waits for its admitted work to settle, pauses it, and saves its writable layer and
+tmpfs files under the state directory's `workspace-recovery` directory,
 and retires that exact runtime. The next use recreates it with current config.
 The original request continues after successful recovery. Completed migrations
 are recorded and interrupted migrations resume on retry. If recovery or engine
 inspection is unavailable, preparation stops when it cannot establish that the
 legacy runtime is unrelated. Resolve the recovery error before retrying.
 
+Recovery uses a temporary, network-disabled helper from a pinned image. If the
+engine cannot start the helper or capture the files, OpenClaw keeps the original
+runtime and resumes it if this recovery paused it.
+
 Some older registry entries do not identify their original physical generation,
-Docker daemon, or Podman container store. OpenClaw leaves those runtimes intact. Stop the Gateway,
+Docker daemon, or Podman container store. Every such entry requires one-time
+confirmation, including entries whose recorded workspace looks unrelated or
+intentionally shared. OpenClaw leaves those runtimes intact. Stop the Gateway,
 select the original engine, and run `sandbox recreate --runtime <name>` (add
 `--browser` for a browser runtime). The command shows the selected engine,
 immutable container ID, and recovery directory. Confirming that exact runtime
@@ -99,6 +105,11 @@ without a prompt. If that runtime is already absent on the confirmed original
 engine, the command removes only its stale registry entry. A changed recorded
 identity still refuses cleanup. Bulk, agent, and session selectors refuse
 legacy container runtimes and show the exact commands needed for individual recovery.
+
+Automatic discovery checks the selected local engines and recorded engine targets.
+If an older runtime is absent from the registry and lives on another engine,
+select that original engine and remove its obsolete parent-workspace mount before
+using the new layout.
 
 Recovery files remain available until you remove them. Inspect an archive with
 `tar -tf <archive>` and recover only the files you recognize into the new shared

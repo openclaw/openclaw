@@ -68,13 +68,19 @@ type ContainerMountInfo = {
 async function readContainerMountInfo(params: {
   engine: SandboxContainerEngine;
   containerName: string;
+  mountInfoPath?: "/proc/1/mountinfo";
   assertCurrent?: () => void;
 }): Promise<Map<string, ContainerMountInfo>> {
   params.assertCurrent?.();
   const deadline = AbortSignal.timeout(5_000);
   const { stdout } = await execContainer(
     params.engine,
-    ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
+    [
+      "exec",
+      params.containerName,
+      params.mountInfoPath ? "/bin/cat" : "cat",
+      params.mountInfoPath ?? "/proc/self/mountinfo",
+    ],
     { signal: deadline },
   ).catch((error: unknown) => {
     if (deadline.aborted && isAbortError(error)) {
@@ -111,6 +117,7 @@ async function readContainerMountInfo(params: {
 export async function resolveSandboxRecoverableTmpfsMounts(params: {
   engine: SandboxContainerEngine;
   containerName: string;
+  mountInfoPath?: "/proc/1/mountinfo";
   assertCurrent?: () => void;
 }): Promise<string[]> {
   const entries = await readContainerMountInfo(params);

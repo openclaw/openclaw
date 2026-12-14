@@ -144,22 +144,6 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     );
     const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
     const target = receipt?.engineTarget ?? recordedTarget;
-    const recordedWorkspace =
-      receipt?.rootDir ??
-      (runtime.entry.workspaceDir
-        ? resolveSandboxHostPathViaExistingAncestor(runtime.entry.workspaceDir)
-        : undefined);
-    const intentionalWorkspace = intentionalWorkspaceSource(runtime, params.config);
-    const relevant =
-      !intentionalWorkspace &&
-      (!recordedWorkspace ||
-        ((isPathInside(recordedWorkspace, requestedWorkspace) ||
-          isPathInside(requestedWorkspace, recordedWorkspace)) &&
-          (recordedWorkspace !== requestedWorkspace ||
-            runtime.entry.sessionKey !== params.scopeKey)));
-    if (!receipt && !relevant && !target) {
-      continue;
-    }
     let engine: SandboxContainerEngine;
     try {
       if (backend === "podman") {
@@ -181,14 +165,11 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         await validateSharedWorkspaceEngineTarget(engine, target!);
       }
     } catch (cause) {
-      if (!relevant && !target && !receipt) {
-        continue;
-      }
       const command = formatCliCommand(
         `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
       );
       throw new Error(
-        `Cannot establish the workspace mounts of shared sandbox ${runtime.entry.containerName} before preparing ${params.rootDir}. ` +
+        `Cannot establish the workspace mounts of legacy sandbox ${runtime.entry.containerName} before preparing ${params.rootDir}. ` +
           `Stop this Gateway, select the original engine, and use ${command} to confirm ownership and preserve its runtime work before recreation. ${cause instanceof Error ? cause.message : String(cause)}`,
         { cause },
       );

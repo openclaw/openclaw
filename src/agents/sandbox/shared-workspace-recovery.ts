@@ -22,6 +22,7 @@ import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRecoveryFile,
 } from "./shared-workspace-migration.types.js";
+import { startSharedWorkspaceRecoveryHelper } from "./shared-workspace-recovery-helper.js";
 
 async function archive(
   engine: SandboxContainerEngine,
@@ -99,6 +100,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
   recovered: (migration: SharedWorkspaceMigration) => Promise<void>;
   remove: () => Promise<void>;
   resume: (migration: SharedWorkspaceMigration) => Promise<void>;
+  cleanupHelper: (id: string) => Promise<void>;
 }): Promise<void> {
   const { engine, assertCurrent } = params;
   let migration = params.migration;
@@ -138,6 +140,13 @@ export async function preserveSharedWorkspaceRuntime(params: {
     await params.recovered(migration);
   }
   let paused = false;
+  let helperId: string | undefined;
+  const cleanupHelper = async () => {
+    if (helperId) {
+      await params.cleanupHelper(helperId);
+      helperId = undefined;
+    }
+  };
   let uncommittedAttempt: string | undefined;
   try {
     if (migration.phase !== "recovered") {
@@ -151,13 +160,22 @@ export async function preserveSharedWorkspaceRuntime(params: {
       await root.mkdir(path.relative(root.rootReal, attempt));
       uncommittedAttempt = attempt;
       const files: SharedWorkspaceRecoveryFile[] = [];
-      // Engine export excludes mounted files. At the admitted idle boundary,
-      // capture live tmpfs contents through the container's own tar before pause.
-      // docker cp can silently return the underlying empty mountpoint instead.
       if (state.running) {
+        helperId = await startSharedWorkspaceRecoveryHelper({
+          engine,
+          id: migration.id,
+          key: migration.key,
+          assertCurrent,
+          signal: params.signal,
+        });
+        migration = { ...migration, pausedByMigration: true };
+        await params.recovered(migration);
+        paused = true;
+        await execContainer(engine, ["pause", migration.id], { assertCurrent });
         const ephemeral = await resolveSandboxRecoverableTmpfsMounts({
           engine,
-          containerName: migration.id,
+          containerName: helperId,
+          mountInfoPath: "/proc/1/mountinfo",
           assertCurrent,
         });
         for (const [index, destination] of ephemeral.entries()) {
@@ -168,9 +186,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
                 "exec",
                 "--user",
                 "0",
-                "--env",
-                "TAR_OPTIONS=",
-                migration.id,
+                helperId,
                 "/usr/bin/env",
                 "-i",
                 "PATH=/usr/bin:/bin",
@@ -178,7 +194,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
                 "/bin/tar",
                 "--one-file-system",
                 "-C",
-                "/",
+                "/proc/1/root",
                 "-cf",
                 "-",
                 "--",
@@ -190,10 +206,6 @@ export async function preserveSharedWorkspaceRuntime(params: {
             ),
           );
         }
-        migration = { ...migration, pausedByMigration: true };
-        await params.recovered(migration);
-        await execContainer(engine, ["pause", migration.id], { assertCurrent });
-        paused = true;
       }
       files.push(
         await archive(
@@ -232,6 +244,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
       uncommittedAttempt = undefined;
       await params.recovered(migration);
     }
+    await cleanupHelper();
     assertCurrent();
     await params.remove();
   } catch (cause) {
@@ -246,8 +259,12 @@ export async function preserveSharedWorkspaceRuntime(params: {
     }
     throw cause;
   } finally {
-    if (paused) {
-      await params.resume({ ...migration, pausedByMigration: false });
+    try {
+      await cleanupHelper();
+    } finally {
+      if (paused) {
+        await params.resume({ ...migration, pausedByMigration: false });
+      }
     }
   }
 }

@@ -237,6 +237,17 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
           const record = async (next: SharedWorkspaceMigration) => {
             migration = await writeSharedWorkspaceMigration(selected, next, guard);
           };
+          const assertCleanupCurrent = () => {
+            database.assertCurrent();
+            assertPruneCurrent();
+          };
+          const validateCleanupTarget = async () => {
+            await validateSharedWorkspaceEngineTarget(engine, target);
+            if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
+              throw new Error("Original sandbox container store changed; recovery retained");
+            }
+            assertCleanupCurrent();
+          };
           await removeSandboxRuntimeGeneration({
             runtime: selected,
             database,
@@ -259,14 +270,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                 assertCurrent,
                 signal: params.signal,
                 resume: async (next) => {
-                  const assertCleanupCurrent = () => {
-                    database.assertCurrent();
-                    assertPruneCurrent();
-                  };
-                  await validateSharedWorkspaceEngineTarget(engine, target);
-                  if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
-                    throw new Error("Original sandbox container store changed; recovery retained");
-                  }
+                  await validateCleanupTarget();
                   const current = await containerState(engine, params.id, {
                     strict: true,
                     includePaused: true,
@@ -281,6 +285,23 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                     stateOwnerPath: guard.stateOwnerPath,
                     assertHost: assertCleanupCurrent,
                   });
+                },
+                cleanupHelper: async (helperId) => {
+                  if (!/^[a-f0-9]{64}$/u.test(helperId)) {
+                    throw new Error("Invalid sandbox recovery helper identity");
+                  }
+                  await validateCleanupTarget();
+                  const removed = await execContainer(engine, ["rm", "-f", helperId], {
+                    allowFailure: true,
+                    assertCurrent: assertCleanupCurrent,
+                  });
+                  if (
+                    removed.code !== 0 &&
+                    (await containerState(engine, helperId, { strict: true })).exists
+                  ) {
+                    throw new Error("Could not remove sandbox recovery helper; recovery retained");
+                  }
+                  assertCleanupCurrent();
                 },
                 recovered: record,
                 remove: async () => {
