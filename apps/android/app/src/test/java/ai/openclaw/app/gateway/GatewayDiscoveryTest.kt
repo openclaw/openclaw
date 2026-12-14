@@ -20,6 +20,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.ClassName
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -518,6 +519,8 @@ private data class LegacyDiscoveryHarness(
   fun resolvers(service: NsdServiceInfo): List<NsdManager.ResolveListener> = nsd.getResolveListeners(service).orEmpty()
 }
 
+private const val NSD_SERVICE_INFO_CALLBACK = "android.net.nsd.NsdManager\$ServiceInfoCallback"
+
 /** Controls API 34 callback scheduling while retaining the platform shadow's legacy bookkeeping. */
 @Implements(NsdManager::class)
 class ServiceInfoNsdShadow : ShadowNsdManager() {
@@ -527,13 +530,14 @@ class ServiceInfoNsdShadow : ShadowNsdManager() {
   override fun registerServiceInfoCallback(
     serviceInfo: NsdServiceInfo,
     executor: Executor,
-    callback: NsdManager.ServiceInfoCallback,
+    @ClassName(NSD_SERVICE_INFO_CALLBACK) callbackObject: Any,
   ) {
-    registrations.add(ServiceInfoRegistration(executor, callback))
+    require(callbackObject is NsdManager.ServiceInfoCallback)
+    registrations.add(ServiceInfoRegistration(executor, callbackObject))
   }
 
   @Implementation(minSdk = 34)
-  override fun unregisterServiceInfoCallback(callback: NsdManager.ServiceInfoCallback) {
+  override fun unregisterServiceInfoCallback(@ClassName(NSD_SERVICE_INFO_CALLBACK) callbackObject: Any) {
     // Like NsdManager, unregister does not cancel listener lambdas already captured for delivery.
   }
 }
