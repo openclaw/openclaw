@@ -10,6 +10,7 @@ import { createHarnessUpdateSession } from "../chat-pane-session-operations.runt
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
 import { renderChatComposerNotices } from "../chat-view-notices.tsx";
 import { ChatFailedReply as ChatNotice } from "./chat-failed-reply.tsx";
+import { readRetiredChatFailureTitle } from "./chat-failure-text.ts";
 import { nativeRows } from "./chat-transcript-rows.ts";
 
 let container: HTMLDivElement;
@@ -526,6 +527,45 @@ it("keeps explicitly text-only notices and non-retryable streaks in history", ()
   expect(part("title")?.textContent).toBe("The reply stopped.");
   expect(query(".chat-run-failure--card, button")).toBeNull();
 });
+
+it.each([
+  {
+    cause: { provider: "acme", failoverReason: "tls_certificate" },
+    title: "Couldn't connect securely to the AI service.",
+  },
+  {
+    cause: { provider: "acme", code: "harness_update_required" },
+    title: undefined,
+  },
+  {
+    cause: { provider: "acme", failoverReason: "auth" },
+    curatedTitle: "Sign-in failed",
+    title: "Sign-in failed",
+  },
+  {
+    cause: { provider: "acme", failoverReason: "auth" },
+    curatedTitle: "Check the provider's sign-in settings.",
+    title: undefined,
+  },
+] satisfies Array<{ cause: RunFailureCause; curatedTitle?: string; title?: string }>)(
+  "uses the same safe inline title for retired typed failures ($cause)",
+  ({ cause, curatedTitle, title }) => {
+    const item = failure("Private synthetic diagnostic");
+    const runError = {
+      ...item.runError,
+      cause,
+      ...(curatedTitle
+        ? { summaryAsTitle: true as const, presentation: { title: curatedTitle } }
+        : {}),
+    };
+    const retired = { ...item, runError };
+    expect(readRetiredChatFailureTitle(runError)).toBe(title);
+    drawNotice(retired, { isFailureRetired: () => true });
+    expect(part("title")?.textContent).toBe(title);
+    expect(query(".chat-run-failure--card, button")).toBeNull();
+    expect(container.textContent).not.toContain("Private synthetic diagnostic");
+  },
+);
 
 it("renders structured descriptions and only runnable, native actions", () => {
   const message = {

@@ -5,22 +5,9 @@ import {
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
   type RunFailureNotice,
-  type RunFailurePresentation,
 } from "../../../../../src/shared/run-failure-notice.js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
-import { formatWebUiIconErrorText } from "../../../components/error-presentation.ts";
-import { getLocale, t } from "../../../lib/reactive/i18n.ts";
-
-export const isSingleFailure = (repeatCount: number | undefined) => (repeatCount ?? 1) === 1;
-
-export function usesProviderModelRecovery(failure: RunFailureNotice) {
-  const reason = failure.cause?.failoverReason;
-  return reason === "rate_limit" || reason === "billing";
-}
-
-export function requestedFailureRecoveries(presentation: RunFailurePresentation | undefined) {
-  return presentation ? (presentation.recoveries ?? []) : (["retry"] as const);
-}
+import { getLocale } from "../../../lib/reactive/i18n.ts";
 
 export function readChatFailurePresentation(
   failure: RunFailureNotice,
@@ -67,37 +54,4 @@ export function readChatFailurePresentation(
         : rendered.description,
     details: presentation?.details,
   };
-}
-
-const possibleRecovery = { startNewSession: true, openModels: () => true, chooseModel: true };
-
-export function isTextOnlyChatFailure(
-  failure: RunFailureNotice,
-  repeatCount: number | undefined,
-  catalog: ModelCatalogEntry[] | undefined,
-) {
-  if (usesProviderModelRecovery(failure) || failure.cause?.rateLimitResetAt !== undefined) {
-    return false;
-  }
-  const presentation = readChatFailurePresentation(failure, catalog, possibleRecovery);
-  return (
-    !presentation?.description &&
-    !requestedFailureRecoveries(presentation).some(
-      (id) => id !== "retry" || isSingleFailure(repeatCount),
-    )
-  );
-}
-
-export function readChatFailureTitle(
-  failure: RunFailureNotice,
-  presentation: RunFailurePresentation | undefined,
-) {
-  if (presentation) {
-    return presentation.title;
-  }
-  const { summaryAsTitle, summary } = failure;
-  const curated = summaryAsTitle
-    ? formatWebUiIconErrorText(summary).trim().split(/\r?\n/u, 1)[0]
-    : undefined;
-  return curated && curated.length <= 240 ? curated : t("chat.recovery.failedTitle");
 }

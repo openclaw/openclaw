@@ -7,14 +7,14 @@ import {
 import { getLocale, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
+import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
   isSingleFailure,
-  isTextOnlyChatFailure,
-  readChatFailurePresentation,
   readChatFailureTitle,
+  readRetiredChatFailureTitle,
   requestedFailureRecoveries,
   usesProviderModelRecovery,
-} from "./chat-failure-presentation.ts";
+} from "./chat-failure-text.ts";
 import { ChatRunFailureNotice, type ChatRunFailureAction } from "./chat-run-failure-notice.tsx";
 
 export { readModelProviderSettingsLink } from "../../model-providers/settings-link.ts";
@@ -26,6 +26,9 @@ export {
 export function ChatFailedReply(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
   const retired = () => props.recovery?.isFailureRetired?.(failure().runId);
+  const retiredTitle = createMemo(() =>
+    retired() ? readRetiredChatFailureTitle(failure(), props.item.repeatCount) : undefined,
+  );
   const activeRecovery = () => {
     const recovery = props.recovery;
     return recovery?.failureActionsRunId === failure().runId && !recovery.runActive && !retired()
@@ -158,9 +161,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
   };
   return (
     <Show
-      when={
-        !retired() || isTextOnlyChatFailure(failure(), props.item.repeatCount, props.modelCatalog)
-      }
+      when={!retired() || retiredTitle() !== undefined}
       fallback={<span class="chat-retired-failure" hidden />}
     >
       <div
@@ -171,7 +172,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       >
         <ChatRunFailureNotice
           feedback={feedback()}
-          title={readChatFailureTitle(failure(), resolvedPresentation())}
+          title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
           description={description()}
           repeatCount={props.item.repeatCount}
           actions={actions()}
