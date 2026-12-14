@@ -8,6 +8,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
@@ -200,7 +201,14 @@ it("runs a script copy only with the cloner’s authority across another operato
       }
       const unchangedSave = { ...settings, name: "Script copy", schedule: definition.schedule };
       const beforeDeniedSave = (await loadCronStore(storePath)).jobs;
-      await expect(rpc(manager, "cron.update", { id, patch: unchangedSave })).rejects.toThrow(
+      const save = {
+        id,
+        expectedConfigRevision: resolveCronJobConfigRevision(
+          expectDefined(await cron.readJob(id), "locked script"),
+        ),
+        patch: unchangedSave,
+      };
+      await expect(rpc(manager, "cron.update", save)).rejects.toThrow(
         /original requester|person who made it/,
       );
       expect((await loadCronStore(storePath)).jobs).toEqual(beforeDeniedSave);
@@ -210,10 +218,7 @@ it("runs a script copy only with the cloner’s authority across another operato
           patch: { ...settings, name: "Script copy", payload },
         }),
       ).rejects.toThrow(/role on this Gateway does not allow/i);
-      await rpc(cloner, "cron.update", {
-        id,
-        patch: unchangedSave,
-      });
+      await rpc(cloner, "cron.update", save);
       saved = await cron.readJob(id);
       source = saved?.operatorSource;
       expect(source?.executionRevision).toBe(
@@ -254,6 +259,7 @@ it("runs a script copy only with the cloner’s authority across another operato
           await saveCronStore(storePath, staleStore);
           await rpc(cloner, "cron.update", {
             id,
+            expectedConfigRevision: resolveCronJobConfigRevision(staleCopy),
             patch: { ...settings, name: staleCopy.name, payload: staleCopy.payload },
           });
           expectedSource = (await cron.readJob(id))?.operatorSource;

@@ -18,6 +18,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
@@ -852,9 +853,26 @@ it.each([false, true])("reauthorizes a held parent (legacySource=%s)", async (le
   const recipient = clientFor(bob);
   const capture = captureGatewayDeviceRevocation(fixture.context, { role: "operator" }, () => true);
   try {
+    const before = expectDefined(await cronService.readJob(job.id), "held before metadata edit");
     await dispatchGatewayRequestInProcess(
       "cron.update",
-      { id: job.id, patch: { enabled: false, name: bound.name, payload: bound.payload } },
+      {
+        id: job.id,
+        expectedConfigRevision: resolveCronJobConfigRevision(before),
+        patch: { displayName: "Recipient label" },
+      },
+      { client: recipient, context: fixture.context, hasCurrentClientAuthority: capture.isCurrent },
+    );
+    const held = expectDefined(await cronService.readJob(job.id), "held after metadata edit");
+    expect(held).toMatchObject({ displayName: "Recipient label", ownerTransferPending: true });
+    expect(held.operatorSource).toEqual(before.operatorSource);
+    await dispatchGatewayRequestInProcess(
+      "cron.update",
+      {
+        id: job.id,
+        expectedConfigRevision: resolveCronJobConfigRevision(held),
+        patch: { enabled: false, name: bound.name, payload: bound.payload },
+      },
       {
         client: recipient,
         context: fixture.context,

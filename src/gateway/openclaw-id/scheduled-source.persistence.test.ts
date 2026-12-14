@@ -9,6 +9,7 @@ import { resolveToolSearchConfig } from "../../agents/tool-search.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { readScheduledSenderBit } from "../../cron/execution-context-registry.js";
 import { CronService } from "../../cron/service.js";
@@ -1264,13 +1265,18 @@ it("keeps owner-only standing within the retained scope and fences control edits
           { id: job.id, patch: { description: "Paused notes" } },
           { client, context, hasCurrentClientAuthority: () => true },
         );
-        expect((await cron.readJob(job.id))?.operatorSource).toEqual(staleSource);
+        const paused = expectDefined(await cron.readJob(job.id), "paused after metadata edit");
+        expect(paused.operatorSource).toEqual(staleSource);
         await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(
           /sign-in.*Automations/i,
         );
         await dispatchGatewayRequestInProcess(
           "cron.update",
-          { id: job.id, patch: { enabled: false, name: job.name, payload: job.payload } },
+          {
+            id: job.id,
+            expectedConfigRevision: resolveCronJobConfigRevision(paused),
+            patch: { enabled: false, name: job.name, payload: job.payload },
+          },
           { client, context, hasCurrentClientAuthority: () => true },
         );
         job = expectDefined(await cron.readJob(job.id), "saved authorization");

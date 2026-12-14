@@ -32,6 +32,7 @@ import {
 } from "../../config/config.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { resolveScheduledRequester } from "../../cron/execution-context.js";
 import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-policy.js";
@@ -264,19 +265,21 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
   if (legacy.payload.kind !== "agentTurn") {
     throw new Error("Expected conversation work");
   }
-  legacy.payload.message = "Legacy changed work";
+  const message = "Legacy changed work";
+  legacy.payload.message = message;
+  legacy.trigger = { script: "return { fire: true, message: 'Changed trigger' };" };
   await saveCronStore(storePath, stored);
   const read = async () =>
     expectDefined(
       (await loadCronStore(storePath)).jobs.find(({ id }) => id === job.id),
       "saved job",
     );
-  const dashboardUpdate = async (patch: CronJobPatch) => {
+  const dashboardUpdate = async (patch: CronJobPatch, expectedConfigRevision?: string) => {
     const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
     try {
       await dispatchGatewayRequestInProcess(
         "cron.update",
-        { id: job.id, patch },
+        { id: job.id, patch, expectedConfigRevision },
         { client: author.client, context, hasCurrentClientAuthority: capture.isCurrent },
       );
     } finally {
@@ -320,6 +323,7 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
       { schedule: beforeControls.schedule },
       { name: beforeControls.name, displayName: "Compound name" },
       { payload: { kind: "agentTurn" }, description: "No instructions" },
+      { payload: { kind: "agentTurn", message } },
     ];
     for (const patch of unchangedControls) {
       await expect(dashboardUpdate(patch)).rejects.toThrow(/sign-in.*Automations/i);
@@ -348,7 +352,10 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
     expect(headless).not.toHaveBeenCalled();
     expect(payload).not.toHaveBeenCalled();
     expect((await read()).operatorSource).toEqual(beforeControls.operatorSource);
-    await dashboardUpdate({ payload: { kind: "agentTurn", message: "Reviewed fresh work" } });
+    await dashboardUpdate(
+      { payload: { kind: "agentTurn", message: "Reviewed fresh work" } },
+      resolveCronJobConfigRevision(await read()),
+    );
     const renewed = await read();
     expect(renewed.operatorSource?.executionRevision).toBe(
       resolveCronOperatorExecutionRevision(renewed),
@@ -474,6 +481,7 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
       "cron.update",
       {
         id: job.id,
+        expectedConfigRevision: resolveCronJobConfigRevision(afterPause),
         patch: {
           enabled: false,
           name: job.name,

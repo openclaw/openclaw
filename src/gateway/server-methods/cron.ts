@@ -477,18 +477,27 @@ export const cronHandlers: GatewayRequestHandlers = {
         ((currentJob.payload.kind === "script" || currentJob.payload.kind === "command") &&
           patch.sessionTarget !== undefined &&
           patch.wakeMode !== undefined);
-      const authenticatedSave =
+      const dashboard =
         !creatorScope &&
         isDirectGatewayUserClient(client) &&
-        client?.internal?.authenticatedControlUi === true &&
-        (touchesToolRuntime || "name" in patch || "description" in patch || "displayName" in patch);
+        client?.internal?.authenticatedControlUi === true;
+      const staleDefinition =
+        sealed && sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob);
+      const needsReview = staleDefinition || currentJob.ownerTransferPending;
+      const authenticatedSave =
+        dashboard &&
+        (needsReview
+          ? savesExecution && p.expectedConfigRevision !== undefined
+          : touchesToolRuntime ||
+            "name" in patch ||
+            "description" in patch ||
+            "displayName" in patch);
       if (
-        sealed &&
-        (!authenticatedSave || !savesExecution) &&
+        !authenticatedSave &&
         !takingOwnership &&
         currentJob.ownerProfileId === nextJob.ownerProfileId &&
-        sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) &&
-        cronJobControlInputsEqual(currentJob, nextJob)
+        ((dashboard && needsReview) ||
+          (staleDefinition && cronJobControlInputsEqual(currentJob, nextJob)))
       ) {
         keepExecutionSource = true;
       }
@@ -511,9 +520,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         takingOwnership ||
         (currentJob.requiresOperatorSource
           ? renewScriptCopy ||
-            (authenticatedSave &&
-              savesExecution &&
-              sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) ||
+            (authenticatedSave && staleDefinition) ||
             resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
               resolveCronOperatorExecutionRevision(currentJob)
           : receivingOwnerSave ||
