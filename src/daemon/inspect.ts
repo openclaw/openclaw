@@ -245,7 +245,8 @@ async function scanWindowsStartupEntries(
       errors.push({ source: directory, message: "Startup inventory deadline expired." });
       break;
     }
-    if (!/\.(?:cmd|vbs)$/i.test(entry)) {
+    const batch = includeNode && /\.bat$/i.test(entry);
+    if (!batch && !/\.(?:cmd|vbs)$/i.test(entry)) {
       continue;
     }
     const name = entry.slice(0, -4);
@@ -256,6 +257,13 @@ async function scanWindowsStartupEntries(
       (includeNode && /openclaw.*node/iu.test(name));
     let marker: Marker | undefined;
     try {
+      if (batch) {
+        const { readTaskFile } = await import("./schtasks-inspection-deadline.js");
+        if (detectLauncherGatewayMarker(await readTaskFile(pathname, deadline), true)) {
+          errors.push({ source: pathname, message: "A Startup batch file may need OpenClaw." });
+        }
+        continue;
+      }
       const command = await readStartupEntryCommand(pathname, {
         deadline,
         onLauncherContent: (content) => {

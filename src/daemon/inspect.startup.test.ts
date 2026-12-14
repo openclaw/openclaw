@@ -708,6 +708,23 @@ describe("inventory projections", () => {
     },
   );
 
+  it("checks Startup batch files for npm dependencies without managing them", async () => {
+    const env = environment();
+    const directory = path.dirname(resolveStartupEntryPath(env));
+    await fs.mkdir(directory, { recursive: true });
+    const file = path.join(directory, "OpenClaw Node.bat");
+    const blocked = () => hasOtherWindowsServiceBindings(env, "OpenClaw Gateway");
+    await fs.writeFile(file, "@echo off\r\nwhoami\r\n");
+    await expect(blocked()).resolves.toBe(false);
+    const command = '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run';
+    await fs.writeFile(file, command);
+    await expect(blocked()).resolves.toBe(true);
+    await expect(discoverManagedGatewayBindings(env, { requireComplete: true })).resolves.toEqual(
+      [],
+    );
+    await expect(fs.readFile(file, "utf8")).resolves.toBe(command);
+  });
+
   it("exempts only the verified Startup entry from the npm dependency check", async () => {
     const { startupPath, taskName } = await startup("cmd", "OpenClaw Gateway");
     vi.mocked(taskLayout.readScheduledTaskCommand).mockResolvedValue({
