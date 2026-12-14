@@ -48,16 +48,9 @@ fi
   };
 }
 
-export function macosAppCliDispatch(
-  root: string,
-  dirs: ReadonlySet<string>,
-  env: NodeJS.ProcessEnv,
-) {
+export function macosAppCliDispatch(root: string, env: NodeJS.ProcessEnv) {
   const state = resolveGatewayStateDir(env);
   const bin = path.join(state, "bin");
-  if (![...dirs].some((dir) => path.resolve(dir) === bin)) {
-    return "";
-  }
   const cli = macosAppCliScripts(state, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
   const entry = fs.realpathSync.native(path.join(root, "openclaw.mjs"));
   const matches = [cli.script, ...cli.previous]

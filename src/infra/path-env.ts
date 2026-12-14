@@ -97,7 +97,6 @@ function isolateGatewayCli(
   existingPathParts: ReadonlySet<string>,
   fallbackPath: string,
   root: string,
-  siblingCli: boolean,
 ) {
   try {
     const cli = resolveExecutableFromPathEnv("openclaw", [...existingPathParts], process.env, {
@@ -105,10 +104,6 @@ function isolateGatewayCli(
       useCache: false,
     });
     if (!cli) {
-      return undefined;
-    }
-    const dispatch = macosAppCliDispatch(root, existingPathParts, process.env);
-    if (!dispatch && (!siblingCli || path.dirname(cli) === path.dirname(process.execPath))) {
       return undefined;
     }
     const configured = os.tmpdir();
@@ -131,7 +126,7 @@ if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
   PATH=${shellEscape(fallbackPath)}
   cli=$(command -v openclaw) || exit 127
 fi
-${dispatch}
+${macosAppCliDispatch(root, process.env)}
 exec "$cli" "$@"
 `;
     fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });
@@ -146,7 +141,6 @@ exec "$cli" "$@"
 function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   prepend: string[];
   append: string[];
-  siblingCli: boolean;
 } {
   const execPath = process.execPath;
   const cwd = tryProcessCwd();
@@ -157,8 +151,11 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   const append: string[] = [];
 
   const execDir = path.dirname(execPath);
-  const siblingCli = canAccessSync(path.join(execDir, "openclaw"), fs.constants.X_OK);
-  if (siblingCli || canAccessSync(execPath, fs.constants.X_OK)) {
+  if (canAccessSync(execPath, fs.constants.X_OK)) {
+    prepend.push(execDir);
+  }
+
+  if (canAccessSync(path.join(execDir, "openclaw"), fs.constants.X_OK)) {
     prepend.push(execDir);
   }
 
@@ -232,7 +229,6 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   });
 
   return {
-    siblingCli,
     prepend: prepend.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
     append: [
       ...append.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
@@ -256,7 +252,7 @@ export function ensureOpenClawCliOnPath() {
   const existingPathParts = new Set(
     appRoot ? existing.filter(Boolean) : normalizeStringEntries(existing),
   );
-  const { prepend, append, siblingCli } = candidateBinDirs(existingPathParts);
+  const { prepend, append } = candidateBinDirs(existingPathParts);
   if (prepend.length === 0 && append.length === 0) {
     return;
   }
@@ -267,7 +263,7 @@ export function ensureOpenClawCliOnPath() {
     ...normalizeStringEntries(append),
   ]).join(path.delimiter);
   if (merged) {
-    const cliDir = appRoot && isolateGatewayCli(existingPathParts, merged, appRoot, siblingCli);
+    const cliDir = appRoot && isolateGatewayCli(existingPathParts, merged, appRoot);
     process.env.PATH = cliDir ? `${cliDir}${path.delimiter}${merged}` : merged;
   }
 }
