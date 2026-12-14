@@ -4,6 +4,7 @@ import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number
 import { FailoverError } from "../agents/failover/error.js";
 import { isRateLimitErrorMessage } from "../agents/failover/message-patterns.js";
 import {
+  hasKeyWideRateLimitEvidence,
   hasOrganizationTpmRateLimitEvidence,
   hasSharedRateLimitEvidence,
   resolveRetryAfterMs,
@@ -269,6 +270,20 @@ function requestScope(model: Pick<Model, "id" | "provider" | "baseUrl">): string
   return sha256Hex(JSON.stringify([model.provider, model.baseUrl, model.id]));
 }
 
+function keyWideRateLimitKey(
+  model: Pick<Model, "provider" | "baseUrl">,
+  credential: string | null | undefined,
+) {
+  const scope = requestScope({ provider: model.provider, baseUrl: model.baseUrl, id: "" });
+  return rateLimitKey(scope, undefined, credential);
+}
+
+function findGate(key: string | undefined, keyWide: string | undefined): Gate | undefined {
+  const own = key ? gates.get(key) : undefined;
+  const wide = keyWide ? gates.get(keyWide) : undefined;
+  return wide && (!own || wide.retryAt > own.retryAt) ? wide : own;
+}
+
 export function claimTargetedProbeFetch(
   model: Pick<Model, "id" | "provider" | "baseUrl">,
   headers: HeadersInit | undefined,
@@ -317,15 +332,15 @@ function requestIdentity(
   const organization = headers.get("openai-organization");
   const credential = headers.get("authorization") ?? options?.apiKey;
   const key = rateLimitKey(scope, organization, credential);
-  return { scope, key, organization };
+  return { scope, key, keyWide: keyWideRateLimitKey(model, credential), organization };
 }
 
 export function getProviderRateLimitState(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options?: Pick<SimpleStreamOptions, "apiKey" | "headers">,
 ): { retryAt: number; expiresAt: number } | undefined {
-  const { key } = requestIdentity(model, options);
-  const gate = key ? gates.get(key) : undefined;
+  const { key, keyWide } = requestIdentity(model, options);
+  const gate = findGate(key, keyWide);
   if (!gate) {
     return undefined;
   }
@@ -377,12 +392,9 @@ export function waitForOrdinaryProviderSend(
     return undefined;
   }
   const physical = headers instanceof Headers ? headers : new Headers(headers);
-  const key = rateLimitKey(
-    requestScope(model),
-    physical.get("openai-organization"),
-    physical.get("authorization"),
-  );
-  const gate = key ? gates.get(key) : undefined;
+  const credential = physical.get("authorization");
+  const key = rateLimitKey(requestScope(model), physical.get("openai-organization"), credential);
+  const gate = findGate(key, keyWideRateLimitKey(model, credential));
   if (!gate || gate.retryAt <= monotonicNow()) {
     return undefined;
   }
@@ -402,7 +414,7 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options: T & { [admittedAccount]?: string },
 ) {
-  const { scope, key, organization } = requestIdentity(model, options);
+  const { scope, key, keyWide, organization } = requestIdentity(model, options);
   const signal = options?.signal;
   const inherited = key !== undefined && options?.[admittedAccount] === key;
   const retryDeadline = admissionContext.getStore();
@@ -425,7 +437,8 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
       priority: "interactive" | "background" = "background",
     ): Promise<void> {
       signal?.throwIfAborted();
-      const gate = key && !inherited ? gates.get(key) : undefined;
+      const currentGate = () => (key && !inherited ? findGate(key, keyWide) : undefined);
+      let gate = currentGate();
       const probe = !inherited ? retryDeadline?.probe : undefined;
       if (probe) {
         if (probe.admission !== undefined) {
@@ -438,6 +451,7 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
           !organization &&
           gate.keys.size === 1 &&
           !gate.probe &&
+          (gates.get(keyWide ?? "")?.retryAt ?? 0) <= monotonicNow() &&
           !hasActiveQueue(gate)
         ) {
           gate.probe = "checking";
@@ -453,15 +467,18 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         }
         return;
       }
-      await waitAtGate(gate, {
-        priority,
-        maxRetryDelayMs: options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS,
-        provider: model.provider,
-        model: model.id,
-        retryDeadline: retryDeadline?.pendingUntil,
-        signal,
-        onWait,
-      });
+      do {
+        await waitAtGate(gate, {
+          priority,
+          maxRetryDelayMs: options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS,
+          provider: model.provider,
+          model: model.id,
+          retryDeadline: retryDeadline?.pendingUntil,
+          signal,
+          onWait,
+        });
+        gate = currentGate();
+      } while (gate && gate.retryAt > monotonicNow());
       if (probe?.admission === "waiting") {
         probe.admission = { scope };
       }
@@ -471,7 +488,7 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
     },
     observe:
       key && !inherited
-        ? observeProviderRateLimit.bind(undefined, model.provider, scope, key)
+        ? observeProviderRateLimit.bind(undefined, model.provider, scope, key, keyWide)
         : undefined,
   };
 }
@@ -480,6 +497,7 @@ function observeProviderRateLimit(
   provider: string,
   scope: string,
   key: string,
+  keyWide: string | undefined,
   message: AssistantMessage,
 ): void {
   if (message.stopReason !== "error" || message.retryAfterMs === null) {
@@ -490,11 +508,11 @@ function observeProviderRateLimit(
     return;
   }
   const sharedScope = hasSharedRateLimitEvidence(message.errorMessage);
-  const existing = gates.get(key);
-  if (existing && sharedScope) {
-    existing.probe = "shared";
-  } else if (existing?.probe === "checking") {
-    existing.probe = "superseded";
+  const own = gates.get(key);
+  if (own && sharedScope) {
+    own.probe = "shared";
+  } else if (own?.probe === "checking") {
+    own.probe = "superseded";
   }
   const delay =
     message.retryAfterMs ??
@@ -512,14 +530,20 @@ function observeProviderRateLimit(
       : delay;
   const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
-  const gate: Gate = existing ?? {
-    keys: new Set([key]),
+  const target =
+    keyWide &&
+    hasKeyWideRateLimitEvidence(message.errorMessage) &&
+    providerManagesOwnAvailability(provider)
+      ? keyWide
+      : key;
+  const gate: Gate = gates.get(target) ?? {
+    keys: new Set([target]),
     retryAt: 0,
     nextAt: 0,
     expiresAt: 0,
     queue: [],
   };
-  gates.set(key, gate);
+  gates.set(target, gate);
   const orgGate = orgKey ? gates.get(orgKey) : undefined;
   if (orgGate && orgGate !== gate) {
     merge(gate, orgGate);
