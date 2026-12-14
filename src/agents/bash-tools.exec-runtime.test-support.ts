@@ -250,7 +250,13 @@ export function registerGatewayApprovalEventCases({
     }
 
     expect(events).toEqual([
-      { phase: "waiting-approval", approvalId: approvalRouteFixture.id, toolCallId: "tool-inline" },
+      {
+        phase: "waiting-approval",
+        approvalId: approvalRouteFixture.id,
+        toolCallId: "tool-inline",
+        command: "pwd",
+        host: "gateway",
+      },
       {
         phase: "approval-resolved",
         approvalId: approvalRouteFixture.id,
