@@ -154,7 +154,8 @@ export function createDreamingSourceFiles({
           verified = true;
         }
         if (lineRangeOverlapsDreamingFence(lines, startLine, endLine)) {
-          break;
+          recovering = true;
+          continue;
         }
         const citationPath = path.relative(workspaceDir, file).replaceAll(path.sep, "/");
         selected.push({

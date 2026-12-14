@@ -547,6 +547,8 @@ describe("dreaming sweep diary publication", () => {
     "healthy moved",
     "recovered list",
     "recovered moved",
+    "fenced matching",
+    "fenced unrelated",
   ])("checks a %s legacy fallback", async (kind) => {
     const sweep = await createSweep();
     const source = "2026-03-01.md";
@@ -554,12 +556,22 @@ describe("dreaming sweep diary publication", () => {
     const primary = path.join(sweep.workspaceDir, source);
     if (kind === "looping alias") {
       await fs.symlink(source, primary, "file");
+    } else if (kind.startsWith("fenced ")) {
+      await fs.writeFile(
+        primary,
+        [
+          "<!-- openclaw:dreaming:light:start -->",
+          snippet,
+          "<!-- openclaw:dreaming:light:end -->",
+          "deploy on Friday.",
+        ].join("\n"),
+      );
     } else if (!kind.startsWith("healthy ")) {
       await fs.writeFile(primary, Buffer.of(0x93));
     }
     await fs.writeFile(
       path.join(sweep.workspaceDir, "memory", source),
-      kind === "unrelated"
+      kind.endsWith("unrelated")
         ? "deploy on Friday."
         : kind.endsWith("list")
           ? `- ${snippet}`
@@ -582,8 +594,14 @@ describe("dreaming sweep diary publication", () => {
     for (const phase of ["light", "rem"]) {
       const report = await sweep.readReport(phase);
       expect(report.includes(`memory/${source}:`)).toBe(
-        kind === "matching" || kind === "looping alias" || kind.startsWith("recovered "),
+        kind === "matching" ||
+          kind === "looping alias" ||
+          kind.startsWith("recovered ") ||
+          kind === "fenced matching",
       );
+      if (kind.endsWith("unrelated")) {
+        expect(report).not.toContain(snippet);
+      }
       if (kind === "recovered moved") {
         const citation = report.split("memory/" + source + ":")[1]?.match(/^(\d+)-(\d+)/);
         const lines = (
