@@ -185,6 +185,42 @@ it("preserves bundled Mistral choices when configuration lists the same wire eff
   }
 });
 
+it("omits Mistral choices whose mapped wire effort is rejected", () => {
+  const registry = {
+    providers: resolveProviderContractProvidersForPluginIds(["mistral"]).map((provider) => ({
+      provider,
+    })),
+  };
+  const route = { api: "openai-completions", baseUrl: "https://api.mistral.ai/v1" };
+  const glm = expectDefined(
+    readRowsOwningThinking().find((row) => row.provider === "mistral" && row.id === "zai-glm-5-3"),
+    "bundled zai-glm-5-3",
+  );
+  const glmCompat = resolveCatalogOwnedModelCompat({
+    catalogRoute: route,
+    configuredRoute: route,
+    catalogCompat: {
+      defaultThinkingLevel: glm.compat?.defaultThinkingLevel,
+      thinkingLevels: glm.compat?.thinkingLevels?.slice(),
+    },
+    configuredCompat: {
+      supportedReasoningEfforts: ["low", "high"],
+      reasoningEffortMap: { max: "max" },
+    },
+  });
+  expect(resolve({ ...glm, compat: glmCompat }, registry).levels).not.toContain("max");
+  const custom: ThinkingCatalogEntry = {
+    provider: "mistral",
+    id: "custom-reasoner",
+    name: "custom-reasoner",
+    reasoning: true,
+    ...route,
+    compat: { supportedReasoningEfforts: ["low", "high"], reasoningEffortMap: { low: "none" } },
+  };
+  expect(resolve(custom, registry).levels).not.toContain("low");
+  expect(resolve(custom, registry).levels).toContain("high");
+});
+
 it("sends a row without a default thinking level to its provider hook", () => {
   const rows = readRowsOwningThinking();
   const row = expectDefined(rows[0], "a row that owns its thinking profile");
