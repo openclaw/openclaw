@@ -408,9 +408,7 @@ async function assertLegacySystemdProcessOwnership(
       { programArguments: inspectedArguments, environment, workingDirectory },
       env,
     )) ||
-    !(await detectGatewayCommandMarker(inspectedArguments, environment, {
-      allowMissingEntrypoint: false,
-    })) ||
+    !(await detectGatewayCommandMarker(inspectedArguments, environment)) ||
     after.mainpid !== state.mainpid ||
     after.activestate !== state.activestate ||
     after.job !== state.job
@@ -420,6 +418,7 @@ async function assertLegacySystemdProcessOwnership(
 }
 
 async function assertLegacySystemdMutationScope(
+  env: GatewayServiceEnv,
   unit: LegacySystemdCandidate,
   command: GatewayServiceCommandConfig,
 ): Promise<void> {
@@ -437,6 +436,41 @@ async function assertLegacySystemdMutationScope(
         throw legacySystemdOwnershipError(`${unit.name}.service`);
       }
     }
+  }
+  const unitName = `${unit.name}.service`;
+  const unavailable = () => legacySystemdOwnershipError(unitName);
+  const { query, binding, destination, close } = await createSystemdCommandQuery(
+    env,
+    unitName,
+    { timeoutMs: 5000 },
+    unavailable,
+  );
+  try {
+    const loaded = await query(systemdUnitCallArgs(destination, unitName, "LoadUnit"), ["o"]);
+    const objectPath = readSystemdUnitObjectPath(loaded?.[0], unavailable);
+    const relationships = await query(
+      [
+        "get-property",
+        destination,
+        objectPath,
+        "org.freedesktop.systemd1.Unit",
+        "RequiredBy",
+        "RequisiteOf",
+        "BoundBy",
+        "ConsistsOf",
+        "PropagatesStopTo",
+      ],
+      ["as", "as", "as", "as", "as"],
+    );
+    await binding?.verify();
+    if (
+      relationships?.length !== 5 ||
+      relationships.some((names) => !isStringArray(names) || names.length !== 0)
+    ) {
+      throw unavailable();
+    }
+  } finally {
+    await close();
   }
 }
 
@@ -485,20 +519,6 @@ export async function uninstallLegacySystemdUnits({
       throw legacySystemdOwnershipError(unitName);
     }
     const effectiveEnvironment = { ...inheritedEnvironment, ...command?.environment };
-    const owned =
-      unit.definition !== undefined &&
-      Boolean(
-        await detectSelectedSystemdGatewayServiceMarker(
-          unit.definition,
-          inheritedEnvironment,
-          env,
-          command ? { effectiveEnvironment } : {},
-        ),
-      );
-    if (!owned) {
-      await assertLegacySystemdRuntimeQuiescent(env, unitName);
-      continue;
-    }
     if (unit.backupOnly) {
       const state = await readLegacySystemdUnitState(env, unitName);
       if (
@@ -522,22 +542,28 @@ export async function uninstallLegacySystemdUnits({
     if (
       !command ||
       !effectiveOwned ||
-      !(await isSelectedLegacyGatewayInstance(
-        { ...command, environment: effectiveEnvironment },
-        env,
-      )) ||
+      command.programArguments.some((argument) => argument.includes("$")) ||
       command.sourcePath !== unit.unitPath ||
       command.reloadPending ||
       hasGatewayServiceLauncherOverride(command)
     ) {
       throw legacySystemdOwnershipError(unitName);
     }
+    if (
+      !(await isSelectedLegacyGatewayInstance(
+        { ...command, environment: effectiveEnvironment },
+        env,
+      ))
+    ) {
+      await assertLegacySystemdRuntimeQuiescent(env, unitName);
+      continue;
+    }
     const backupPath = `${unit.unitPath}.bak`;
     const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);
     const ownedBackup =
       backup !== undefined &&
       (await detectSelectedSystemdGatewayServiceMarker(backup, inheritedEnvironment, env));
-    await assertLegacySystemdMutationScope(unit, command);
+    await assertLegacySystemdMutationScope(env, unit, command);
     await assertLegacySystemdProcessOwnership(env, unitName, command);
     await disableAndStopSystemdUserUnitForRemoval(env, unitName);
     await assertLegacySystemdRuntimeQuiescent(env, unitName);

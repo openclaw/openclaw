@@ -226,18 +226,19 @@ export async function detectSelectedSystemdGatewayServiceMarker(
   inheritedEnvironment: GatewayServiceEnv,
   selectedEnvironment: GatewayServiceEnv,
   options: {
-    effectiveEnvironment?: GatewayServiceEnv;
     allowUnresolvedEnvironment?: boolean;
   } = {},
 ): Promise<Marker | null> {
-  const environment = options.effectiveEnvironment ?? {
+  const environment = {
     ...inheritedEnvironment,
     ...parseSystemdInlineEnvironment(contents),
   };
-  const { commands, hasEnvironmentFiles, hasUnsetEnvironment, workingDirectory } =
+  const { commands: rawCommands, hasEnvironmentFiles, hasUnsetEnvironment, workingDirectory } =
     readSystemdExecutionDefinition(contents);
+  const commands = rawCommands.map((command) =>
+    command.map((argument) => expandSystemdSpecifier(argument, inheritedEnvironment)),
+  );
   if (
-    !options.effectiveEnvironment &&
     !options.allowUnresolvedEnvironment &&
     (hasEnvironmentFiles || hasUnsetEnvironment)
   ) {
@@ -245,20 +246,18 @@ export async function detectSelectedSystemdGatewayServiceMarker(
   }
   const markers = await Promise.all(
     commands.map((command) =>
-      detectGatewayCommandMarker(command, environment, {
-        allowMissingEntrypoint: Boolean(
-          options.effectiveEnvironment || options.allowUnresolvedEnvironment,
-        ),
-      }),
+      detectGatewayCommandMarker(
+        command,
+        options.allowUnresolvedEnvironment
+          ? { ...environment, NODE_OPTIONS: undefined, OPENCLAW_CONTAINER: undefined }
+          : environment,
+        { allowMissingEntrypoint: options.allowUnresolvedEnvironment },
+      ),
     ),
   );
   const marker =
     markers.length > 0 && markers.every((value) => value !== null) ? markers[0]! : null;
-  if (
-    !marker ||
-    options.effectiveEnvironment ||
-    (options.allowUnresolvedEnvironment && (hasEnvironmentFiles || hasUnsetEnvironment))
-  ) {
+  if (!marker || options.allowUnresolvedEnvironment) {
     return marker;
   }
   return (
@@ -308,6 +307,9 @@ export async function isSelectedLegacyGatewayInstance(
   },
   selectedEnvironment: GatewayServiceEnv,
 ): Promise<boolean> {
+  if (command.programArguments.some((argument) => argument.includes("$"))) {
+    return false;
+  }
   const environment = legacyGatewayIdentityEnvironment(command.environment ?? {});
   const profile = resolveGatewayCommandProfile({ ...command, environment });
   if (profile.kind !== "resolved" || profile.profile !== "default") {
@@ -490,7 +492,7 @@ export async function detectGatewayCommandMarker(
     try {
       resolved = await fs.realpath(entrypoint);
     } catch (error) {
-      return options.allowMissingEntrypoint !== false &&
+      return options.allowMissingEntrypoint === true &&
         (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR"))
         ? marker === "openclaw" || marker === "clawdbot"
           ? marker
