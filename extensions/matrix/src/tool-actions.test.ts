@@ -270,6 +270,18 @@ describe("Matrix public message actions", () => {
     });
   });
 
+  it("still reads an exact event when a leftover pageToken is present", async () => {
+    mocks.readMatrixMessage.mockResolvedValueOnce(makeMessage("$older", "older"));
+    const result = await runScoped("read", {
+      roomId,
+      messageId: "$older",
+      pageToken: "s123_456",
+    });
+    expect(mocks.readMatrixMessage).toHaveBeenCalledWith(roomId, "$older", authorizedOpts);
+    expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
+    expect(result.details).toMatchObject({ ok: true, roomId, messages: [{ id: "$older" }] });
+  });
+
   it("applies account action overrides before authorizing or fetching exact reads", async () => {
     await expect(
       runMatrixAction(

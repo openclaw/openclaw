@@ -259,7 +259,8 @@ export async function handleMatrixAction(
     const limit = readPositiveIntegerParam(params, "limit", {
       message: "limit must be a positive integer.",
     });
-    if (readStringParam(params, "pageToken")) {
+    const messageId = readStringParam(params, "messageId");
+    if (!messageId && readStringParam(params, "pageToken")) {
       throw new Error(
         "Matrix read does not support pageToken. Pass nextBatch as before for older messages, or prevBatch as after for newer messages.",
       );
@@ -268,7 +269,6 @@ export async function handleMatrixAction(
     const before = readStringParam(params, "before");
     const after = readStringParam(params, "after");
     const threadId = readStringParam(params, "threadId");
-    const messageId = readStringParam(params, "messageId");
     const { withReadTarget } = prepareAction("messages");
     const result = await withReadTarget(roomId, async (resolvedRoom, actionOpts) => {
       if (messageId) {
