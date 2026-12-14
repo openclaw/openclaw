@@ -21,7 +21,7 @@ import {
   type MentionTarget,
 } from "./chat-composer-mention-menu-state.ts";
 
-type MentionEngineOwner = {
+export type MentionEngineOwner = {
   directory: HumanMentionDirectory | undefined;
   readonly generation: number;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -272,37 +272,21 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       return;
     }
     owner.close(draft);
-    const context = source.inviteContext;
-    let resolvedBy = source;
-    const resolvePerson = async (email: string, profileId: string) => {
-      const current = owner.directory;
-      if (
-        !current ||
-        current.client !== context.gateway.snapshot.client ||
-        !owner.matchesDirectory({
-          ...source,
-          client: current.client,
-          ownerKey: "sessionKey" in source.params ? current.ownerKey : source.ownerKey,
-        })
-      ) {
-        return undefined;
-      }
-      resolvedBy = current;
-      results.delete(email);
-      const result = await requestPeople(email, current);
-      return result.users.find((user) => user.profileId === profileId);
-    };
     void openMentionInviteDialog({
-      context,
-      client: source.client,
+      source,
+      menu: owner,
       email: target.query,
-      resolvePerson,
+      requestPeople: (email, current) => {
+        results.delete(email);
+        return requestPeople(email, current);
+      },
     })
-      .then((person) => {
+      .then((result) => {
         const textarea = host.getTextarea();
-        if (!person || owner.directory !== resolvedBy || !textarea) {
+        if (!result || owner.directory !== result.source || !textarea) {
           return;
         }
+        const { person } = result;
         const options = person.inviteAccessOptions ?? [];
         const access = options.includes("send") ? "send" : options.at(-1);
         owner.setState((next) => {

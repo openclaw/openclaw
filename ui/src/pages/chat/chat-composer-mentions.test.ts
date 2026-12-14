@@ -16,12 +16,11 @@ afterEach(resetMentionComposerFixture);
 
 // mock-isolation: the real dialog signs with an owner key held in IndexedDB.
 vi.mock("../../components/openclaw-id/mention-invite-dialog.tsx", () => ({
-  showMentionInviteDialog: vi.fn(
-    async (params: {
-      email: string;
-      resolvePerson: (email: string, profileId: string) => Promise<unknown>;
-    }) => params.resolvePerson("dana@example.test", "placeholder-dana"),
-  ),
+  showMentionInviteDialog: vi.fn(async (params: Parameters<typeof showMentionInviteDialog>[0]) => {
+    const result = await params.requestPeople("dana@example.test", params.source);
+    const person = result.users.find((user) => user.profileId === "placeholder-dana");
+    return person ? { person, source: params.source } : undefined;
+  }),
 }));
 
 const peter = { profileId: "profile-peter", displayName: "Peter Steinberger", online: true };

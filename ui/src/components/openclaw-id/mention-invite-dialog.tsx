@@ -2,8 +2,6 @@ import "../../pages/access/access-page.css";
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { registerChatMentionInviteEnglish } from "../../i18n/locales/en-chat-mention-invite.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
@@ -35,6 +33,8 @@ import { observePeople } from "../../pages/access/people-refresh.ts";
 import { administratorWarning, grantableRoles } from "../../pages/access/people-roles.ts";
 import { RolePicker } from "../../pages/access/role-picker.tsx";
 import type { Link, Role } from "../../pages/access/types.ts";
+import type { MentionEngineOwner } from "../../pages/chat/components/chat-composer-mention-menu-engine.ts";
+import type { HumanMentionDirectory } from "../../pages/chat/components/chat-composer-mention-menu-state.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { CopyButton } from "../solid/copy-button.tsx";
 
@@ -43,24 +43,48 @@ registerEnglishCatalog(registerChatMentionInviteEnglish);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 type MentionPerson = UsersMentionableResult["users"][number];
+type MentionInviteSelection = { person: MentionPerson; source: HumanMentionDirectory };
 
 const sessionRoles = (roles: readonly Role[]) =>
   grantableRoles([...roles]).filter((role) => role.defined && role.sessions !== "none");
 
 export function showMentionInviteDialog(params: {
-  context: ApplicationContext;
-  client: GatewayBrowserClient;
+  source: HumanMentionDirectory;
+  menu: Pick<MentionEngineOwner, "directory" | "matchesDirectory">;
   email: string;
-  resolvePerson: (email: string, profileId: string) => Promise<MentionPerson | undefined>;
-}): Promise<MentionPerson | undefined> {
-  const { gateway } = params.context;
+  requestPeople: (email: string, source: HumanMentionDirectory) => Promise<UsersMentionableResult>;
+}): Promise<MentionInviteSelection | undefined> {
+  const { source, menu } = params;
+  const context = source.inviteContext;
+  if (!context) {
+    return Promise.resolve(undefined);
+  }
+  const { gateway } = context;
   const scope = gatewayPresentationScope(gateway);
   const owner = scope.displayUser?.identity;
-  if (gateway.snapshot.client !== params.client || owner?.type !== "profile") {
+  if (gateway.snapshot.client !== source.client || owner?.type !== "profile") {
     return Promise.resolve(undefined);
   }
   const lifetime = { signal: openClawIdFeatureSignal(), value: undefined };
-  return withPromiseModalHost<MentionPerson | undefined>(lifetime, (modal) => {
+  let resolvedBy = source;
+  const resolvePerson = async (email: string, profileId: string) => {
+    const current = menu.directory;
+    if (
+      !current ||
+      current.client !== gateway.snapshot.client ||
+      !menu.matchesDirectory({
+        ...source,
+        client: current.client,
+        ownerKey: "sessionKey" in source.params ? current.ownerKey : source.ownerKey,
+      })
+    ) {
+      return undefined;
+    }
+    resolvedBy = current;
+    const result = await params.requestPeople(email, current);
+    return result.users.find((user) => user.profileId === profileId);
+  };
+  return withPromiseModalHost<MentionInviteSelection | undefined>(lifetime, (modal) => {
     modal.render(() => {
       const [link, setLink] = createSignal<Link | null>(null);
       const [ownerBrowser, setOwnerBrowser] = createSignal<boolean | null>(null);
@@ -124,7 +148,7 @@ export function showMentionInviteDialog(params: {
         roles().find((entry) => entry.name === selected()) ??
         roles().find((entry) => entry.defined && entry.sessions === "invited") ??
         roles()[0];
-      const host = createAccessHost(params.context, lifetime.signal);
+      const host = createAccessHost(context, lifetime.signal);
       let observer: ReturnType<typeof observePeople>;
       const connected = () => {
         const { client, phase, selfUser } = gateway.snapshot;
@@ -133,9 +157,9 @@ export function showMentionInviteDialog(params: {
           phase === "stopped" ||
           client.offlineRecoveryRetired ||
           gatewayPresentationScope(gateway) !== scope ||
-          client.gatewayUrl !== params.client.gatewayUrl ||
+          client.gatewayUrl !== source.client.gatewayUrl ||
           (phase === "connected" &&
-            (!canInviteNewFromMentions(params.context) ||
+            (!canInviteNewFromMentions(context) ||
               (selfUser !== undefined &&
                 (selfUser?.identity?.type !== "profile" || selfUser.identity.id !== owner.id))))
         ) {
@@ -173,7 +197,7 @@ export function showMentionInviteDialog(params: {
           const invite = made?.invite;
           if (
             invite &&
-            ((!own && !ownerError) || !matchesInviteTarget(invite, next, params.client.gatewayUrl))
+            ((!own && !ownerError) || !matchesInviteTarget(invite, next, source.client.gatewayUrl))
           ) {
             modal.finish(undefined);
             return;
@@ -228,7 +252,7 @@ export function showMentionInviteDialog(params: {
         const address = email().trim().toLowerCase();
         return link()?.members?.find((member) => member.email?.trim().toLowerCase() === address);
       };
-      const retainInvite = (invite: CreatedInvite, resume = false) => {
+      const retainInvite = async (invite: CreatedInvite, resume = false) => {
         if (modal.settled) {
           return;
         }
@@ -251,7 +275,7 @@ export function showMentionInviteDialog(params: {
         if (!peopleCurrent?.() || (personLookup && !resume)) {
           return;
         }
-        return refreshPerson(invite, invite.profileId, peopleCurrent);
+        await refreshPerson(invite, invite.profileId, peopleCurrent);
       };
       const refreshPerson = async (
         invite: CreatedInvite,
@@ -262,7 +286,7 @@ export function showMentionInviteDialog(params: {
         let person: MentionPerson | undefined;
         let lookup: PeopleError | undefined;
         try {
-          person = await params.resolvePerson(invite.email, profileId);
+          person = await resolvePerson(invite.email, profileId);
         } catch (failure) {
           if (isUnconfirmedInviteError(peopleErrorCode(failure))) {
             lookup = peopleError(failure, "refresh", host.redact);
@@ -324,7 +348,7 @@ export function showMentionInviteDialog(params: {
             await retryInvitePublication(
               request,
               { ...current, roles: sessionRoles(current.roles ?? []) },
-              params.client.gatewayUrl,
+              source.client.gatewayUrl,
               invite,
               canContinue,
             ),
@@ -399,7 +423,7 @@ export function showMentionInviteDialog(params: {
               chosen.name,
               confirmedAdmin,
               { placeholder: true },
-              params.client.gatewayUrl,
+              source.client.gatewayUrl,
             ),
           );
         } catch (failure) {
@@ -605,7 +629,10 @@ export function showMentionInviteDialog(params: {
                         type="button"
                         class="btn primary"
                         ref={(element) => (mentionButton = element)}
-                        onClick={() => modal.finish(made().person)}
+                        onClick={() => {
+                          const person = made().person;
+                          modal.finish(person ? { person, source: resolvedBy } : undefined);
+                        }}
                       >
                         {t("chat.mentions.inviteMention")}
                       </button>
