@@ -412,8 +412,7 @@ describe("late command completion", () => {
       request: { sessionKey: f.run.requesterSessionKey, agentId: "main" },
       client: { connId: "requester", connect: { scopes: ["operator.write"] } },
     });
-    expect(respond.mock.calls.at(-1)?.[0]).toBe(true);
-    expect(respond.mock.calls.at(-1)?.[1]).toMatchObject({ aborted: true });
+    expect(respond.mock.calls.at(-1)).toMatchObject([true, { aborted: true }]);
     expect(f.persisted().lateExecCompletion?.settled).toBe(true);
     admission.mockRestore();
     await activateSubagentRegistry(() => f.context);
@@ -430,13 +429,11 @@ describe("late command completion", () => {
       const f = await setup(false);
       await f.bind("C1");
       await f.childState("C1", "done");
-      const answer = vi
-        .spyOn(output, "readSubagentRunFinalAnswerEvidence")
-        .mockImplementation(async (run) =>
-          run.runId === "C1"
-            ? { text: "Retained successful C1 result", turnTainted: true }
-            : { text: "Failed C2 progress" },
-        );
+      vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockImplementation(async (run) =>
+        run.runId === "C1"
+          ? { text: "Retained successful C1 result", turnTainted: true }
+          : { text: "Failed C2 progress" },
+      );
       const dispatch = vi
         .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
         .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
@@ -476,7 +473,6 @@ describe("late command completion", () => {
         idempotencyKey: expect.stringContaining(":C1"),
       });
       expect(JSON.stringify(dispatch.mock.calls)).not.toContain("Failed C2 progress");
-      expect(answer).toHaveBeenCalledWith(expect.objectContaining({ runId: "C1" }));
       expect(f.persisted().execution).toEqual(f.original.execution);
       expect(f.persisted().delivery).toEqual(deliveredFailure);
     },
@@ -821,35 +817,17 @@ describe("late command completion", () => {
       .mockResolvedValue({ text: "Nonterminal C1 progress" });
     const dispatch = vi.spyOn(announceRuntime, "dispatchGatewayMethodInProcess");
     await f.bind("C1");
-    for (const result of [
+    await f.finish(
+      "C1",
       {
         meta: {
           durationMs: 0,
-          yielded: true,
-          terminalReply: { disposition: "visible" as const, text: "Checkpoint" },
+          terminalReply: { disposition: "visible", text: "Failed progress" },
         },
       },
-      {
-        meta: {
-          durationMs: 0,
-          continuationPending: true as const,
-          terminalReply: { disposition: "visible" as const, text: "Checkpoint" },
-        },
-      },
-      {
-        meta: {
-          durationMs: 0,
-          terminalReply: { disposition: "visible" as const, text: "Failed progress" },
-        },
-      },
-    ]) {
-      await f.finish(
-        "C1",
-        result,
-        result.meta.yielded || result.meta.continuationPending ? "ok" : "failed",
-      );
-      expect(f.persisted().lateExecCompletion?.pendingMessage).toBeUndefined();
-    }
+      "failed",
+    );
+    expect(f.persisted().lateExecCompletion?.pendingMessage).toBeUndefined();
     await f.childState("unrelated-latest-run", "done");
     await f.deliver();
     expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });

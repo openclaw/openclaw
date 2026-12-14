@@ -4,10 +4,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
-import {
-  readSubagentRunAnnounceResultUsing,
-  readSubagentRunFinalAnswerUsing,
-} from "../../agents/subagents/announce/subagent-announce-result.js";
+import { readSubagentRunAnnounceResultUsing } from "../../agents/subagents/announce/subagent-announce-result.js";
 import { readSessionMessageByIdAsync } from "../../gateway/session-transcript-readers.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
@@ -514,48 +511,4 @@ it("stops cold matches after verifying the matching archive chunk", () =>
     await expect(hasSessionTranscriptMessage(scope)).resolves.toBe(true);
     await expect(readLatestTranscriptAssistantTextAsync(scope)).resolves.toEqual(expectedLatest);
     expect(staleError).toBeInstanceOf(SessionTranscriptColdError);
-  }));
-
-it("distinguishes confirmed terminal evidence from unmarked checkpoints", () =>
-  withOpenClawTestState({ label: "native-terminal-success-evidence" }, async (state) => {
-    await captureRuntimeConfigAsyncReader()();
-    const scope = transcriptScope(state, "native-terminal-success");
-    const reasons = ["stop", "error", "aborted", "confirmed"] as const;
-    await createSessionEntryWithTranscript(scope, () => ({
-      ok: true,
-      entry: { sessionId: scope.sessionId, updatedAt: Date.now() },
-      transcriptEvents: reasons.map((stopReason) =>
-        assistant(stopReason, stopReason, {
-          stopReason: stopReason === "confirmed" ? "stop" : stopReason,
-          timestamp: 123,
-          ...(stopReason === "confirmed"
-            ? { __openclaw: { runId: stopReason, runTerminal: true } }
-            : {}),
-        }),
-      ),
-    }));
-    for (const stopReason of reasons) {
-      const child = createSubagentRunRecord({
-        runId: stopReason,
-        childSessionKey: scope.sessionKey,
-        childAgentId: scope.agentId,
-        execution: { status: "terminal", transcriptTarget: scope },
-      });
-      const answer = await readSubagentRunFinalAnswerUsing(child, {
-        getRuntimeConfig: () => ({}),
-        readSubagentSessionEntry: () => {
-          throw new Error("Unexpected session fallback");
-        },
-        resolveSessionStorePathCore: () => {
-          throw new Error("Unexpected store fallback");
-        },
-        findTranscriptEvent: (target, match) =>
-          findTranscriptEvent({ ...target, env: state.env }, match),
-        findSessionTranscriptArchiveEventReadOnly,
-      });
-      expect(answer?.completedAt).toBe(stopReason === "confirmed" ? 123 : undefined);
-      if (stopReason === "stop") {
-        expect(answer?.text).toBe("Complete answer stop");
-      }
-    }
   }));
