@@ -474,7 +474,10 @@ a cache hit for the summary slot to count in the prewarm record. An error or a s
 check holds nothing. A cache miss stops the prewarm series, but a valid
 summary is kept. A miss or missing usage does not extend the previous cache
 deadline. If generation needed a second response, the deadline follows the
-last response that actually reported a cache hit.
+last response that actually reported a cache hit. Each summary response that
+reports usage, including a failed or later discarded one, adds a usage receipt
+to the session transcript (never sent to the model), so session usage and cost
+totals count it once.
 
 Right after the summary, while the cache is still warm, the session runs its
 [memory flush](/concepts/compaction#memory-flush) as background maintenance on
