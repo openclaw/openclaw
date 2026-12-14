@@ -4,6 +4,7 @@ import { setTimeout as nextTimer } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { acquireSqliteStagingToken } from "../infra/sqlite-staging-token.js";
 import { NativeWorker } from "../infra/worker-native-handle.js";
 import {
   captureRetainedNativeWorkerSource,
@@ -33,6 +34,7 @@ import { createFixture } from "./plugin-generation-artifact.admission.test-suppo
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { expectBytes } from "./plugin-generation-capture.test-support.js";
 import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lookup.js";
+import { GenerationCodec } from "./plugin-generation-worker-codec.js";
 import type { GenerationWorkerInput } from "./plugin-generation-worker-contract.js";
 import { preparePluginGenerationArtifact } from "./plugin-generation-worker.js";
 import { isPluginSourceAcquisitionError } from "./plugin-instance-error.js";
@@ -374,8 +376,21 @@ it.each(["rotation", "invalidation", "shared dependency invalidation"] as const)
         }
         const view = nativeAdmissionStateFor(cache);
         const original = view.files.get(fixture.filename)!.namespace;
+        if (shared) {
+          // Evict the only receipt naming the dependency as the host takes the worker reply.
+          const third = createFixture(state.path("third"), false);
+          const release = GenerationCodec.prototype.releaseReceivedHandles;
+          vi.spyOn(GenerationCodec.prototype, "releaseReceivedHandles").mockImplementationOnce(
+            function (this: GenerationCodec, handles) {
+              capturePluginGenerationArtifact(third.root).dispose();
+              release.call(this, handles);
+            },
+          );
+        }
         const child = withPluginGenerationSourceCustody(async () => {
-          await withPrepared(prepare(fixture), () => undefined);
+          await withPrepared(prepare(fixture), (artifact) => {
+            expectBytes(artifact.resolve(fixture.filename), fixture.bytes);
+          });
           if (change === "rotation") {
             await capturePluginGenerationArtifact(other.root).disposeAsync();
           } else {
@@ -396,6 +411,32 @@ it.each(["rotation", "invalidation", "shared dependency invalidation"] as const)
     });
   },
 );
+
+it("releases worker custody when the last native staging reader blocks cleanup", async () => {
+  await withOpenClawTestState({ label: "worker-busy-retirement" }, async (state) => {
+    await using cache = createPluginCache();
+    await withPluginCache(cache, async () => {
+      const fixture = createFixture(state.path("installed"), false);
+      await withPrepared(prepare(fixture), () => undefined);
+      const [root] = nativeAdmissionStateFor(cache).roots;
+      const instance = path.dirname(path.dirname(root.directory));
+      const unlock = acquireSqliteStagingToken(instance, "read");
+      try {
+        invalidatePluginCacheMetadata(cache);
+        await settlePluginNativeAdmissions(cache);
+        expect(fs.existsSync(instance)).toBe(true);
+      } finally {
+        unlock();
+      }
+      await withPrepared(prepare(fixture), (artifact) => {
+        expectBytes(artifact.resolve(fixture.filename), fixture.bytes);
+      });
+      expect(fs.existsSync(instance)).toBe(false);
+    });
+  });
+  const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+  expect(await source.retireIdleBroker()).toBe(true);
+});
 
 it("bounds unindexed worker admission state across distinct roots while preserving a live sibling", async () => {
   await withWorkerFixture("worker-changed-roots", async ({ state, fixture, cache }) => {

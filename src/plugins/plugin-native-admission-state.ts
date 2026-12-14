@@ -122,10 +122,7 @@ export function findAdmissionRoot(
   return undefined;
 }
 
-export function acquirePluginNativeAdmissionConsumer(
-  state: AdmissionState,
-  retainExistingRoot?: (root: NativeSnapshot) => void,
-): PluginNativeAdmissionConsumer {
+function registerAdmissionConsumer(state: AdmissionState): AdmissionConsumerRecord {
   const record: AdmissionConsumerRecord = {
     receipts: new Set(),
     namespaces: new Set(),
@@ -133,6 +130,35 @@ export function acquirePluginNativeAdmissionConsumer(
     roots: new Set(),
   };
   state.consumers.add(record);
+  return record;
+}
+
+// A worker can reuse a directory from an unrelated receipt. Keep the roots in
+// the sent snapshot alive until the reply identifies which ones it actually used.
+export function capturePluginNativeAdmissionInputs(state: AdmissionState) {
+  const record = registerAdmissionConsumer(state);
+  const namespaces = new Map(state.namespaces);
+  for (const root of state.roots) {
+    if (namespaces.has(root.directory)) {
+      record.roots.add(root);
+    }
+  }
+  return {
+    files: new Map(state.files),
+    namespaces,
+    [Symbol.dispose]() {
+      state.consumers.delete(record);
+      retireNativeRootsInBackground(state, pruneObsoleteAdmissionState(state, record, true));
+      void retireInvalidatedScopesIfIdle(state);
+    },
+  };
+}
+
+export function acquirePluginNativeAdmissionConsumer(
+  state: AdmissionState,
+  retainExistingRoot?: (root: NativeSnapshot) => void,
+): PluginNativeAdmissionConsumer {
+  const record = registerAdmissionConsumer(state);
   let released = false;
   const detachAndPrune = () => {
     released = true;

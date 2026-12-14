@@ -47,6 +47,7 @@ import {
 import {
   acquirePluginNativeAdmissionConsumer,
   adoptPluginNativeAdmissions,
+  capturePluginNativeAdmissionInputs,
   nativeAdmissionStateFor,
   settlePluginNativeAdmissionState,
   type PluginNativeAdmissionTransfer,
@@ -602,6 +603,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         admissionConsumer.trackPath(fact.capturedPath);
       }
     }
+    using inputs = capturePluginNativeAdmissionInputs(admission);
     const artifact = await request({
       operation: "capture",
       captureId,
@@ -624,8 +626,8 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         owners: new Map([...admission.owners].filter(([rootDir]) => admissionRoots.has(rootDir))),
         managedRoots: admission.managedRoots,
         receipts,
-        files: admission.files,
-        namespaces: admission.namespaces,
+        files: inputs.files,
+        namespaces: inputs.namespaces,
       },
     });
     return {

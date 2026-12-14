@@ -183,8 +183,8 @@ export function createNativeWorkerResource(
       owned.sources.delete(command.captureId);
       for (const [rootId, entry] of owned.roots) {
         if (entry.captureId === command.captureId && !entry.announced) {
-          await entry.root.disposeAsync();
           owned.roots.delete(rootId);
+          await entry.root.disposeAsync();
         }
       }
     } else if (command.type === "commit-native") {
@@ -194,8 +194,10 @@ export function createNativeWorkerResource(
       }
       entry.root.commit();
     } else {
-      await owned.roots.get(command.rootId)?.root.disposeAsync();
+      const entry = owned.roots.get(command.rootId);
+      // Disposal consumes the root even if the staging instance needs a later retry.
       owned.roots.delete(command.rootId);
+      await entry?.root.disposeAsync();
     }
     return {};
   };
