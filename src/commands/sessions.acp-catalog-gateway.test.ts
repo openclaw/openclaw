@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ModelsListResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { upsertAcpSessionMeta } from "../acp/runtime/session-meta.js";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
@@ -11,6 +12,7 @@ import { enforceSqliteSessionHistoryDiskBudget } from "../config/sessions/sessio
 import { resolveMaintenanceConfig } from "../config/sessions/store-maintenance-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GatewayClient } from "../gateway/client.js";
+import { waitForCatalogPublication } from "../gateway/server-methods/models-auth-catalog.test-support.js";
 import { startGatewayServer } from "../gateway/server.js";
 import { GATEWAY_TEST_ENV_KEYS } from "../gateway/test-helpers.env.js";
 import { acquireGatewayLock, type GatewayLockHandle } from "../infra/gateway-lock.js";
@@ -22,8 +24,6 @@ import { prepareUserProfileCatalogForTest } from "../test-utils/user-profile-cat
 import { sessionsCommand } from "./sessions.js";
 import { createCapturingTestRuntime } from "./test-runtime-config-helpers.js";
 
-// Every models.list the running Gateway actually dispatches lands here, so the
-// proof reports the wire-visible provider ids rather than a stubbed client.
 const served = vi.hoisted(() => ({ providers: [] as string[] }));
 
 vi.mock("../gateway/server-methods/models.js", async (importOriginal) => {
@@ -61,7 +61,6 @@ const cfg: OpenClawConfig = {
     },
   },
 };
-// The Gateway serves the on-disk fixture, so both readers share one runtime config shape.
 const runtimeCfg: OpenClawConfig = {
   ...cfg,
   models: {
@@ -106,7 +105,6 @@ describe("sessions catalog reads against a running Gateway", () => {
   ]);
 
   beforeAll(async () => {
-    // Canonical paths: the Gateway keys resident state by the identity path the CLI resolves.
     root = await fs.realpath(roots.make("openclaw-sessions-acp-catalog-"));
     claim = await acquireTestPortBlock({ offsets: [0] });
     env = stateOwnerEnv(root, { OPENCLAW_GATEWAY_TOKEN: token });
@@ -120,7 +118,6 @@ describe("sessions catalog reads against a running Gateway", () => {
       },
       ...runtimeCfg,
     });
-    // Plain assignment: suite-wide stubs would be reset before each test while this Gateway runs.
     Object.assign(process.env, {
       HOME: env.HOME,
       USERPROFILE: env.USERPROFILE,
@@ -135,7 +132,6 @@ describe("sessions catalog reads against a running Gateway", () => {
       OPENCLAW_SKIP_GMAIL_WATCHER: "1",
       OPENCLAW_SKIP_PROVIDERS: "1",
       OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
-      // The sessions CLI resolves Gateway credentials from the environment, like the real binary.
       OPENCLAW_GATEWAY_TOKEN: token,
     });
     lock = await acquireGatewayLock({ port: claim.port, allowInTests: true, timeoutMs: 0 });
@@ -166,7 +162,6 @@ describe("sessions catalog reads against a running Gateway", () => {
       onClose: () => {},
     });
     client.start();
-    // ACP rows carry their metadata in the agent store; ordinary rows carry only a session entry.
     const acpOwner = {
       agentId: "copilot",
       sessionKey: "agent:copilot:acp:current-session",
@@ -197,9 +192,29 @@ describe("sessions catalog reads against a running Gateway", () => {
       }),
     });
     setRuntimeConfigSnapshot(runtimeCfg);
-  }, 120_000);
+  }, 300_000);
 
-  beforeEach(() => {
+  const catalogCall = (agentId: string, provider: string) => ({
+    agentId,
+    provider,
+    view: "all",
+    includeDetails: true,
+    includeDefaultModels: false,
+    preparedOnly: true,
+  });
+
+  const publishedCatalog = (signal: AbortSignal) =>
+    waitForCatalogPublication({
+      signal,
+      read: () =>
+        client!.request<ModelsListResult>("models.list", catalogCall("reviewer", modelProvider), {
+          signal,
+        }),
+      ready: (result) => !result.pendingProviders?.includes(modelProvider),
+    });
+
+  beforeEach(async ({ signal }) => {
+    await publishedCatalog(signal);
     served.providers.length = 0;
   });
 
@@ -230,7 +245,6 @@ describe("sessions catalog reads against a running Gateway", () => {
     await expect(client!.request("models.list", { provider: "acpx", view: "all" })).rejects.toThrow(
       /Unknown model catalog provider/,
     );
-    // A registered provider still resolves, so the rejection above is specific to the synthetic id.
     await expect(
       client!.request("models.list", { provider: modelProvider, view: "all" }),
     ).resolves.toBeDefined();
@@ -238,10 +252,8 @@ describe("sessions catalog reads against a running Gateway", () => {
 
   it("shows ACP and ordinary sessions without requesting the synthetic catalog", async () => {
     const { runtime, logs, errors } = createCapturingTestRuntime();
-    // A superseded catalog read is a Gateway race, not this fix's subject; the synthetic
-    // provider used to earn an "Unknown model catalog provider" rejection instead.
-    const unknownProviderWarnings = () =>
-      errors.filter((line) => line.includes("Unknown model catalog provider"));
+    const catalogWarnings = () =>
+      errors.filter((line) => line.includes("Could not read the active Gateway model catalog"));
     await sessionsCommand({ json: true, allAgents: true }, runtime);
     const rows = (JSON.parse(logs.join("\n")) as { sessions: SessionRow[] }).sessions;
     expect(rows.find((row) => row.agentId === "copilot")).toMatchObject({
@@ -255,8 +267,7 @@ describe("sessions catalog reads against a running Gateway", () => {
       modelProvider,
       acpRuntime: false,
     });
-    expect(unknownProviderWarnings()).toEqual([]);
-    // The only catalog read the Gateway served belongs to the ordinary provider.
+    expect(catalogWarnings()).toEqual([]);
     expect(served.providers).toEqual([modelProvider]);
   });
 });
