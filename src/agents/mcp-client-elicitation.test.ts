@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { AgentHarnessQuestionGatewayCall } from "./harness/gateway-question-dispatch.js";
+import type { RunAgentHarnessGatewayQuestionParams } from "./harness/user-input-bridge.js";
 import {
   createMcpClientElicitationHandler,
   runWithMcpElicitationHandler,
@@ -96,11 +97,12 @@ it.each([
 });
 
 it("shows the question in the chat that started the run", async () => {
-  type Delivery = NonNullable<Parameters<typeof createMcpClientElicitationHandler>[0]["delivery"]>;
   const delivered = createDeferred();
   let requestId: string | undefined;
   let questionId: string | undefined;
-  const onBlockReply = vi.fn<NonNullable<Delivery["onBlockReply"]>>(async () => {
+  const onBlockReply = vi.fn<
+    NonNullable<RunAgentHarnessGatewayQuestionParams["delivery"]["onBlockReply"]>
+  >(async () => {
     delivered.resolve();
   });
   const gatewayCall: AgentHarnessQuestionGatewayCall = async (method, _options, raw) => {
