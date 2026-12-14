@@ -3400,9 +3400,12 @@ JS
       plan() { macos_gateway_runtime_from_status node "$(cd "$1" && pwd -P)" git < "$gateway_status_before"; }
       git -C "$repo" worktree add -q --detach "$prefix/releases/older/openclaw"
       trial releases/older/openclaw
+      cp "$launcher" "$HOME/openclaw-launcher.mjs"
+      printf '%s\\n' "$HOME/openclaw-launcher.mjs" > "$repo/.git/openclaw-launcher"
       plan "$repo"
       (
-        printf '%s\\n' "$launcher" > "$repo/.git/openclaw-launcher"
+        ln -s "$OPENCLAW_STATE_DIR" "$HOME/state-alias"
+        printf '%s\\n' "$HOME/state-alias/git-install/openclaw-launcher.mjs" > "$repo/.git/openclaw-launcher"
         cp "$release/dist/entry.js" "$repo/dist/entry.js"
         export refuse=1
         gateway_before_install="" install_openclaw_from_git "$repo"

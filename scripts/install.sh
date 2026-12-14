@@ -4082,8 +4082,9 @@ function runtime() {
       const previous = fs.realpathSync(path.resolve(prefix, trial.previous));
       if (previous === installRoot) return "running-release " + root;
       const marker = fs.statSync(installRoot + "/.git").isDirectory() ? ".git/openclaw-launcher" : ".openclaw-launcher";
-      if (/^releases\/[^/]+\/openclaw$/.test(path.relative(prefix, previous)) &&
-          fs.readFileSync(path.join(installRoot, marker), "utf8").trim() === path.join(prefix, "openclaw-launcher.mjs"))
+      const forwarded = fs.readFileSync(path.join(installRoot, marker), "utf8").trim();
+      if (/^releases\/[^/]+\/openclaw$/.test(path.relative(prefix, previous)) && path.isAbsolute(forwarded) &&
+          fs.realpathSync(forwarded) === path.join(prefix, "openclaw-launcher.mjs"))
         return "verify-release " + root;
       return "blocked-release";
     } catch { return "blocked-release"; }
