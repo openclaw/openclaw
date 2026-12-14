@@ -512,6 +512,7 @@ it.each([true, false])(
 
 const nextStartScenarios = [
   "followed",
+  "sync-and-forwarding-failed",
   "expired-before-restart",
   "restart-unconfirmed",
   "no-restart",
@@ -528,8 +529,19 @@ it.each(nextStartScenarios)(
     const deadline = Date.now() + 5_000;
     localRun.status = "running";
     localRun.phase = "activating";
+    const syncFailed = scenario === "sync-and-forwarding-failed";
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
     vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(
-      createUpdateRunRecordFixture("run-cli", { ...localRun, after: { version: VERSION } }),
+      createUpdateRunRecordFixture("run-cli", {
+        ...localRun,
+        after: { version: VERSION },
+        steps: syncFailed
+          ? [
+              { step: "checkout-forwarding", status: "failed", detail: "Not attached" },
+              { step: "trial-sync", status: "failed", detail: "Check update status first" },
+            ]
+          : [],
+      }),
     );
     prepareReply.mockImplementationOnce(async () => {
       if (scenario === "expired-before-restart") {
@@ -562,6 +574,13 @@ it.each(nextStartScenarios)(
     expect(
       log.mock.calls.flat().join("\n").includes("starts the next time the Gateway starts."),
     ).toBe(!restart);
+    if (syncFailed) {
+      expect(error).toHaveBeenCalledWith("Check update status first");
+      expect(log.mock.calls.flat().join("\n")).not.toContain("gateway run");
+      expect(sent).toEqual([]);
+      expect(process.exitCode).toBe(1);
+      return;
+    }
     if (scenario === "no-service") {
       expect(log).toHaveBeenCalledWith(
         `OpenClaw ${VERSION} is prepared but not active: no Gateway service is installed. Start the Gateway with openclaw gateway run, or stop and rerun it if it is already running.`,

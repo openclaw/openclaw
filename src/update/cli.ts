@@ -472,7 +472,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
     const forwarding = record.steps.find((step) => step.step === "checkout-forwarding")?.detail;
-    if (forwarding) {
+    if (forwarding && !syncFailure) {
       const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
       defaultRuntime.log(
         `${forwarding} Start the Gateway with ${quote === quotePowerShellArg ? "& " : ""}${quote(process.execPath)} ${quote(path.join(resolvePrefix(), "openclaw-launcher.mjs"))} gateway run`,

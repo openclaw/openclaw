@@ -609,7 +609,9 @@ export async function prepareUpdate(params: {
           );
         }
         if (legacyPin && legacyPin.nested) {
-          if (!servingSha || !isFullGitObjectId(servingSha)) {
+          const rollbackSha =
+            owner?.version === null && owner.root === serving.root ? serving.sha : servingSha;
+          if (!rollbackSha || !isFullGitObjectId(rollbackSha)) {
             return await fail(
               "release-check-failed",
               "Could not identify the running Git build for rollback.",
@@ -617,7 +619,7 @@ export async function prepareUpdate(params: {
           }
           const dirs = await createGitReleaseDirs(prefix);
           rollbackRoot = dirs.releaseRoot;
-          const rebuilt = await buildGit(target, dirs.releasePrefix, servingSha);
+          const rebuilt = await buildGit(target, dirs.releasePrefix, rollbackSha);
           if (!rebuilt.ok) {
             return await fail(
               rebuilt.reason,
@@ -627,7 +629,7 @@ export async function prepareUpdate(params: {
           }
           const timeout = Math.min(30_000, remainingMs());
           const probe = await runReleaseCommand(rollbackRoot, node, env, ["--version"], timeout);
-          if (probe.code !== 0 || (await readBuiltRuntimeCommit(rollbackRoot)) !== servingSha) {
+          if (probe.code !== 0 || (await readBuiltRuntimeCommit(rollbackRoot)) !== rollbackSha) {
             return await fail(
               "release-check-failed",
               "The rebuilt rollback version could not start as the running build.",

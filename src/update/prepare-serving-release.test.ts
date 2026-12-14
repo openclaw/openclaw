@@ -854,13 +854,21 @@ describe("preparing the selected Git release", () => {
     "checkout",
     "nested retry",
     "nested receipt",
+    "nested unknown version",
     "nested no-restart",
   ] as const)(
     "preserves the dirty repository and running release when invoked by %s",
     async (invoker) => {
       const localPin = invoker === "nested no-restart";
+      const unknownVersion = invoker === "nested unknown version";
       const nested = invoker.startsWith("nested");
       const fixture = await selectedRelease(nested);
+      if (unknownVersion) {
+        vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+          root: fixture.serving,
+          version: null,
+        });
+      }
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
       const entry = path.join(fixture.checkout, "dist", "entry.mjs");
       if (invoker === "checkout" || (nested && !localPin)) {
@@ -947,6 +955,7 @@ describe("preparing the selected Git release", () => {
             runningRoot: localPin ? fixture.updater : fixture.checkout,
             sha: fixture.targetSha,
             restart: invoker === "nested receipt",
+            yes: unknownVersion,
             json,
             storedChannel: "dev",
           });
@@ -1082,11 +1091,15 @@ describe("preparing the selected Git release", () => {
       } else {
         expect(previous).toBe(fixture.serving);
       }
-      expect((await getUpdateRunAsync(trial.runId))?.before).toMatchObject({
-        version: servingVersion,
-        sha: fixture.servingSha,
-        buildId: invoker === "nested receipt" ? fixture.servingSha : "serving-build",
-      });
+      expect((await getUpdateRunAsync(trial.runId))?.before).toMatchObject(
+        unknownVersion
+          ? { version: null, sha: null }
+          : {
+              version: servingVersion,
+              sha: fixture.servingSha,
+              buildId: invoker === "nested receipt" ? fixture.servingSha : "serving-build",
+            },
+      );
       expect(await fs.readFile(fixture.packagePath)).toEqual(ownerContents);
       expect((await fixture.git("status", "--porcelain")).stdout).toBe(ownerStatus);
       expect(await fs.readFile(path.join(fixture.checkout, "local-work.txt"), "utf8")).toBe(
