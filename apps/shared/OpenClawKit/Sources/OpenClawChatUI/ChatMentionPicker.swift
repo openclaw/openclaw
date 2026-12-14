@@ -111,23 +111,24 @@ extension OpenClawChatViewModel {
 /// The list of people to mention, above the composer.
 struct ChatMentionPickerList: View {
     let viewModel: OpenClawChatViewModel
-    @ScaledMetric(relativeTo: .body) private var scaledRowHeight: CGFloat = 44
     /// How far down the screen the card ends, from the top of the screen.
     @State private var spaceAbove: CGFloat = .infinity
     /// Edges with more people past them; only those fade.
     @State private var hiddenEdges: Edge.Set = []
+    /// The height of every row together; rows grow with the text size.
+    @State private var contentHeight: CGFloat?
 
     /// Rows the card shows before it scrolls; the half row says there is more.
     static let visibleRows: CGFloat = 3.5
     private static let verticalPadding: CGFloat = 4
-
-    private var rowHeight: CGFloat {
-        max(44, self.scaledRowHeight)
-    }
+    private static let minimumRowHeight: CGFloat = 44
 
     /// Three and a half rows, but never more than half of the screen above the composer.
-    private var limit: CGFloat {
-        min(self.rowHeight * Self.visibleRows + Self.verticalPadding * 2, self.spaceAbove / 2)
+    private func height(rows: Int) -> CGFloat {
+        let padding = Self.verticalPadding * 2
+        let content = self.contentHeight ?? CGFloat(rows) * Self.minimumRowHeight + padding
+        let rowHeight = max(Self.minimumRowHeight, (content - padding) / CGFloat(max(rows, 1)))
+        return min(content, rowHeight * Self.visibleRows + padding, self.spaceAbove / 2)
     }
 
     var body: some View {
@@ -144,7 +145,6 @@ struct ChatMentionPickerList: View {
     private func list(_ candidates: [OpenClawChatMentionCandidate]) -> some View {
         if !candidates.isEmpty {
             let shown = Array(candidates.prefix(5))
-            let height = CGFloat(shown.count) * self.rowHeight + Self.verticalPadding * 2
             ScrollView { self.rows(shown) }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollDismissesKeyboard(.never)
@@ -154,9 +154,12 @@ struct ChatMentionPickerList: View {
                     if geometry.visibleRect.maxY < geometry.contentSize.height - 1 { edges.insert(.bottom) }
                     return edges
                 } action: { _, edges in self.hiddenEdges = edges }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+                    if height > 0 { self.contentHeight = height }
+                }
                 .onDisappear { self.hiddenEdges = [] }
                 .mask { self.fade }
-                .frame(height: min(height, self.limit))
+                .frame(height: self.height(rows: shown.count))
                 .chatComposerSuggestionSurface()
                 .padding(.horizontal, 4)
                 .padding(.bottom, 6)
@@ -192,7 +195,8 @@ struct ChatMentionPickerList: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 12)
-                    .frame(height: self.rowHeight)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: Self.minimumRowHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
