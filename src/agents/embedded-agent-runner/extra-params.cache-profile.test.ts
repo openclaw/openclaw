@@ -1,6 +1,7 @@
-import { resolveAnthropicEphemeralCacheControl } from "@openclaw/ai/transports";
+import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CacheRetention, Model } from "../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
@@ -87,203 +88,158 @@ function prepare(
 beforeEach(() => vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined));
 afterEach(() => vi.unstubAllEnvs());
 
-describe("cache profile preparation", () => {
-  it.each([
-    { provider: "fixture", api: "anthropic-messages", id: "claude-fixture" },
-    { provider: "amazon-bedrock", api: "bedrock-converse-stream", id: "amazon.nova-pro-v1:0" },
-    { provider: "google", api: "google-generative-ai", id: "gemini-3-pro" },
-  ])("does not lower profile defaults for $provider/$api", (route) => {
-    const model = makeProviderModelFixture({ ...route, baseUrl: "https://fixture.invalid" });
-    expect(prepare({ model, retention: "long" }).prepared).toEqual({});
+describe("post-review cache origin", () => {
+  it.each(["prepared", "call"] as const)(
+    "preserves an explicit %s Responses TTL above profile none",
+    async (source) => {
+      const model = makeProviderModelFixture({ ...openaiModel, id: "gpt-6.1-sol" });
+      const { prepared, handle } = prepare({
+        model,
+        retention: "none",
+        override: source === "prepared" ? { promptCacheTtl: "12h" } : undefined,
+      });
+      const requests: Array<ReturnType<typeof buildOpenAIResponsesParams>> = [];
+      const base: StreamFn = (callModel, context, options) => {
+        requests.push(buildOpenAIResponsesParams(callModel, context, options));
+        return createAssistantMessageEventStream();
+      };
+      const agent: { streamFn: StreamFn } = { streamFn: base };
+      const attached = attachModelProviderRuntimePluginHandle(model, handle);
+      applyExtraParamsToAgent(
+        agent,
+        handle.config,
+        model.provider,
+        model.id,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        attached,
+        undefined,
+        undefined,
+        { preparedExtraParams: prepared },
+      );
+      await agent.streamFn(
+        attached,
+        { messages: [] },
+        source === "call" ? { promptCacheTtl: "12h" } : undefined,
+      );
+      expect(requests[0]?.prompt_cache_options).toEqual({ ttl: "12h" });
+    },
+  );
+
+  it("keeps an explicitly disabled cache above an explicit TTL", () => {
+    const model = makeProviderModelFixture({ ...openaiModel, id: "gpt-6.1-sol" });
+    const options = { cacheRetention: "none" as const, promptCacheTtl: "12h" as const };
+    const request = buildOpenAIResponsesParams(model, { messages: [] }, options);
+    expect(request.prompt_cache_options).toBeUndefined();
   });
 
-  it("does not promote implicit environment retention to an explicit custom-host TTL", () => {
-    vi.stubEnv("OPENCLAW_CACHE_RETENTION", "long");
+  it("keeps an existing explicit TTL without a profile", () => {
+    const model = makeProviderModelFixture({ ...openaiModel, id: "gpt-6.1-sol" });
+    const request = buildOpenAIResponsesParams(model, { messages: [] }, { promptCacheTtl: "12h" });
+    expect(request.prompt_cache_options).toEqual({ ttl: "12h" });
+  });
+
+  it("does not opt a dual-capability proxy into one-hour markers", () => {
     const model = makeProviderModelFixture({
-      id: "claude-fixture",
-      provider: "anthropic",
-      api: "anthropic-messages",
+      ...openaiModel,
+      api: "openai-completions",
+      provider: "fixture",
       baseUrl: "https://custom.invalid/v1",
+      compat: {
+        supportsPromptCacheKey: true,
+        cacheControlFormat: "anthropic",
+        supportsLongCacheRetention: true,
+      },
     });
-    const baseline = resolveAnthropicEphemeralCacheControl(
-      model.baseUrl,
-      parseCacheRetention(prepare({ model, modelProfile: undefined }).prepared.cacheRetention),
-    );
-    expect(baseline).toEqual({ type: "ephemeral" });
-    const projected = resolveAnthropicEphemeralCacheControl(
-      model.baseUrl,
-      parseCacheRetention(prepare({ model, retention: "short" }).prepared.cacheRetention),
-    );
-    expect(projected).toEqual(baseline);
+    const context = { messages: [], systemPrompt: "Fixture system prompt" };
+    const baseline = buildOpenAICompletionsParams(model, context, {});
+    const projected = buildOpenAICompletionsParams(model, context, {
+      cacheRetention: parseCacheRetention(
+        prepare({ model, retention: "long" }).prepared.cacheRetention,
+      ),
+    });
+    expect(baseline.messages).toEqual(expect.any(Array));
+    expect(JSON.stringify(baseline.messages)).toContain('"type":"ephemeral"');
+    expect(JSON.stringify(baseline.messages)).not.toContain('"ttl":"1h"');
+    expect(projected.messages).toEqual(baseline.messages);
   });
 
-  it("exposes the typed cache preference without projecting it as an explicit override", () => {
+  it("retains explicit long markers on a dual-capability proxy", () => {
+    const model = makeProviderModelFixture({
+      ...openaiModel,
+      api: "openai-completions",
+      provider: "fixture",
+      baseUrl: "https://custom.invalid/v1",
+      compat: {
+        supportsPromptCacheKey: true,
+        cacheControlFormat: "anthropic",
+        supportsLongCacheRetention: true,
+      },
+    });
+    const request = buildOpenAICompletionsParams(
+      model,
+      { messages: [], systemPrompt: "Fixture system prompt" },
+      { cacheRetention: "long" },
+    );
+    expect(JSON.stringify(request.messages)).toContain('"ttl":"1h"');
+  });
+});
+
+describe("typed cache profile preference", () => {
+  it.each(["none", "short", "long"] as const)(
+    "exposes %s without flattening it into explicit parameters",
+    (retention) => {
+      let observed: CacheRetention | undefined;
+      const result = resolveExtraParams({
+        cfg: {},
+        provider: "openai",
+        modelId: "fixture-model",
+        modelProfile: cacheProfile(retention),
+        profilePolicy: {
+          prepareModelProfileExtraParams({ defaults, extraParams }) {
+            observed = defaults?.cache?.retention;
+            return extraParams;
+          },
+        },
+      });
+      expect(observed).toBe(retention);
+      expect(result).toBeUndefined();
+    },
+  );
+  it("keeps explicit configuration separate from the profile preference", () => {
+    let observed: CacheRetention | undefined;
+    const result = resolveExtraParams({
+      cfg: { agents: { defaults: { params: { cacheRetention: "none" } } } },
+      provider: "openai",
+      modelId: "fixture-model",
+      modelProfile: cacheProfile("long"),
+      profilePolicy: {
+        prepareModelProfileExtraParams({ defaults, extraParams }) {
+          observed = defaults?.cache?.retention;
+          return extraParams;
+        },
+      },
+    });
+    expect(observed).toBe("long");
+    expect(result).toEqual({ cacheRetention: "none" });
+  });
+  it("preserves absent preferences", () => {
     let observed: CacheRetention | undefined;
     const result = resolveExtraParams({
       cfg: {},
       provider: "openai",
       modelId: "fixture-model",
-      modelProfile: cacheProfile("none"),
+      modelProfile: cacheProfile(),
       profilePolicy: {
         prepareModelProfileExtraParams({ defaults, extraParams }) {
           observed = defaults?.cache?.retention;
-          return { ...extraParams };
+          return extraParams;
         },
       },
     });
-    expect(observed).toBe("none");
+    expect(observed).toBeUndefined();
     expect(result).toBeUndefined();
-  });
-  it.each(["none", "short", "long"] as const)(
-    "projects an eligible %s profile default",
-    (retention) => {
-      expect(prepare({ retention }).prepared).toEqual({ cacheRetention: retention });
-    },
-  );
-
-  it.each(["none", "short", "long"] as const)(
-    "keeps explicit %s above a profile and environment",
-    (retention) => {
-      vi.stubEnv("OPENCLAW_CACHE_RETENTION", "long");
-      expect(
-        prepare({ retention: "none", override: { cacheRetention: retention } }).prepared,
-      ).toEqual({ cacheRetention: retention });
-    },
-  );
-
-  it.each(["none", "short"] as const)("keeps the environment above profile %s", (retention) => {
-    vi.stubEnv("OPENCLAW_CACHE_RETENTION", "long");
-    expect(prepare({ retention }).prepared).toEqual({ cacheRetention: "long" });
-  });
-
-  it("does not extend the existing environment vocabulary", () => {
-    vi.stubEnv("OPENCLAW_CACHE_RETENTION", "none");
-    expect(prepare({ retention: "long" }).prepared).toEqual({ cacheRetention: "long" });
-  });
-
-  it("keeps config layers and run overrides above the profile", () => {
-    const cfg: OpenClawConfig = {
-      agents: {
-        defaults: {
-          params: { cacheRetention: "none" },
-          models: { "openai/fixture-model": { params: { cacheRetention: "short" } } },
-        },
-        entries: {
-          worker: {
-            models: { "openai/fixture-model": { params: { cacheRetention: "long" } } },
-            params: { cacheRetention: "none" },
-          },
-        },
-      },
-    };
-    expect(prepare({ retention: "long", cfg }).prepared.cacheRetention).toBe("none");
-    expect(
-      prepare({ retention: "none", cfg, override: { cacheRetention: "short" } }).prepared
-        .cacheRetention,
-    ).toBe("short");
-  });
-
-  it.each(["5m", "1h"] as const)(
-    "keeps eligible legacy %s above the profile and environment",
-    (cacheControlTtl) => {
-      vi.stubEnv("OPENCLAW_CACHE_RETENTION", "long");
-      const model = makeProviderModelFixture({
-        provider: "anthropic",
-        id: "claude-fixture",
-        api: "anthropic-messages",
-        baseUrl: "https://api.anthropic.com",
-      });
-      expect(prepare({ model, retention: "none", override: { cacheControlTtl } }).prepared).toEqual(
-        {
-          cacheControlTtl,
-          cacheRetention: cacheControlTtl === "5m" ? "short" : "long",
-        },
-      );
-    },
-  );
-
-  it("does not reinterpret legacy TTL as OpenAI retention", () => {
-    expect(prepare({ retention: "none", override: { cacheControlTtl: "1h" } }).prepared).toEqual({
-      cacheControlTtl: "1h",
-      cacheRetention: "none",
-    });
-  });
-
-  it.each([undefined, "standard"])(
-    "preserves omission or invalid explicit input %s without normalization",
-    (cacheRetention) => {
-      const prepared = prepare({ retention: "long", override: { cacheRetention } }).prepared;
-      expect(prepared.cacheRetention).toBe(cacheRetention === undefined ? "long" : cacheRetention);
-    },
-  );
-
-  it("does not manufacture a value for omitted, deferred, or native profiles", () => {
-    vi.stubEnv("OPENCLAW_CACHE_RETENTION", "long");
-    expect(prepare().prepared).toEqual({});
-    expect(prepare({ modelProfile: undefined }).prepared).toEqual({});
-    expect(prepare({ modelProfile: cacheProfile("long", "codex") }).prepared).toEqual({});
-  });
-
-  it("does not expand endpoint eligibility", () => {
-    const model = makeProviderModelFixture({
-      ...openaiModel,
-      baseUrl: "https://custom.invalid/v1",
-    });
-    expect(prepare({ model, retention: "long" }).prepared).toEqual({});
-  });
-
-  it("honors existing explicit compatibility eligibility", () => {
-    const model = makeProviderModelFixture({
-      ...openaiModel,
-      provider: "fixture",
-      api: "openai-completions",
-      baseUrl: "https://custom.invalid/v1",
-      compat: { supportsPromptCacheKey: true },
-    });
-    expect(prepare({ model, retention: "none" }).prepared).toEqual({ cacheRetention: "none" });
-  });
-
-  it("keeps provider preparation and transport overrides above the profile", () => {
-    expect(
-      prepare({
-        retention: "long",
-        plugin: {
-          prepareExtraParams: ({ extraParams }) => ({ ...extraParams, cacheRetention: "short" }),
-          extraParamsForTransport: () => ({ patch: { cacheRetention: "none" } }),
-        },
-      }).prepared,
-    ).toEqual({ cacheRetention: "none" });
-  });
-
-  it("forwards a default while preserving final call overrides and actual-model eligibility", async () => {
-    const { prepared, handle, model } = prepare({ retention: "long" });
-    const base = vi.fn<StreamFn>(() => createAssistantMessageEventStream());
-    const agent: { streamFn: StreamFn } = { streamFn: base };
-    const attached = attachModelProviderRuntimePluginHandle(model, handle);
-    applyExtraParamsToAgent(
-      agent,
-      handle.config,
-      model.provider,
-      model.id,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      attached,
-      undefined,
-      undefined,
-      { preparedExtraParams: prepared },
-    );
-    await agent.streamFn(attached, { messages: [] });
-    await agent.streamFn(attached, { messages: [] }, { cacheRetention: "none" });
-    await agent.streamFn(
-      makeProviderModelFixture({ ...model, baseUrl: "https://custom.invalid/v1" }),
-      { messages: [] },
-    );
-    expect(base.mock.calls.map((args) => args[2]?.cacheRetention)).toEqual([
-      "long",
-      "none",
-      undefined,
-    ]);
   });
 });

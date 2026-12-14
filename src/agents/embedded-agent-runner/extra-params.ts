@@ -225,27 +225,6 @@ export function resolvePreparedExtraParams(params: {
     merged: result,
     sources: [prepared, transportPatch ?? undefined],
   });
-  const profileCacheRetention =
-    modelProfile?.resolved.context.runtime === "embedded" &&
-    modelProfile.resolved.context.task === "chat"
-      ? modelProfile.resolved.common?.behavior?.chat?.defaults?.cache?.retention
-      : undefined;
-  if (result.cacheRetention === undefined && profileCacheRetention !== undefined) {
-    const cacheRetention = resolveCacheRetention(
-      result,
-      params.provider,
-      params.model?.api,
-      params.model?.id ?? params.modelId,
-      params.model?.api === "openai-completions"
-        ? resolveOpenAICompletionsCompat(params.model)
-        : params.model?.compat,
-      params.model?.baseUrl,
-      profileCacheRetention,
-    );
-    if (cacheRetention !== undefined) {
-      return { ...result, cacheRetention };
-    }
-  }
   return result;
 }
 
