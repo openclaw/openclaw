@@ -23,6 +23,7 @@ import {
   writeFixtureFiles,
 } from "../infra/update-runner-git-candidate.test-support.js";
 import * as processExec from "../process/exec.js";
+import { defaultRuntime } from "../runtime.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -842,16 +843,23 @@ describe("preparing the selected Git release", () => {
       const legacySlot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
       const canonicalSlot = path.join(fixture.prefix, "openclaw");
       let previousOnRetry: string | undefined;
-      if (invoker === "checkout") {
-        const writeFile = fs.writeFile;
-        const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
-        const denied = vi
+      const writeFile = fs.writeFile;
+      const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
+      const denyForwarding = () =>
+        vi
           .spyOn(fs, "writeFile")
           .mockImplementation((file, ...args) =>
             file === marker
               ? Promise.reject(new Error("Cannot write checkout marker"))
               : writeFile(file, ...args),
           );
+      const publish = updateStore.createTrialPending;
+      const failAfterWrite = async (...args: Parameters<typeof publish>) => {
+        await publish(...args);
+        throw new Error("Receipt was accepted before sync failed");
+      };
+      if (invoker === "checkout") {
+        const denied = denyForwarding();
         try {
           expect((await prepare()).status).toBe("failed");
         } finally {
@@ -859,8 +867,11 @@ describe("preparing the selected Git release", () => {
         }
         expect(await readTrial()).toBeNull();
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
+        vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(failAfterWrite);
+        expect((await prepare()).status).toBe("failed");
+        expect(await readTrial()).toMatchObject({ phase: "pending" });
       }
-      const pinFromCheckout = async () => {
+      const pinFromCheckout = async (json = true) => {
         const { exitCode, execPath } = process;
         try {
           process.execPath = node;
@@ -868,7 +879,7 @@ describe("preparing the selected Git release", () => {
             runningRoot: localPin ? fixture.updater : fixture.checkout,
             sha: fixture.targetSha,
             restart: invoker === "nested receipt",
-            json: true,
+            json,
             storedChannel: "dev",
           });
         } finally {
@@ -914,17 +925,36 @@ describe("preparing the selected Git release", () => {
         expect(await readTrial()).toBeNull();
         previousOnRetry = await fs.realpath(canonicalSlot);
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
-        const publish = updateStore.createTrialPending;
-        writeReceipt.mockImplementationOnce(async (...args) => {
-          await publish(...args);
-          throw new Error("Receipt was accepted before sync failed");
-        });
+        writeReceipt.mockImplementationOnce(failAfterWrite);
       }
       if (nested) {
-        const record = await pinFromCheckout();
+        const denied = invoker === "nested receipt" ? denyForwarding() : undefined;
+        const messages = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+        if (denied) {
+          vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+            createMockGatewayService({
+              isLoaded: async () => false,
+              hasInstalledDefinition: async () => false,
+            }),
+          );
+        }
+        const record = await pinFromCheckout(!denied).finally(() => denied?.mockRestore());
         expect(record?.phase, [record?.reason, record?.origin.nextAction].join(": ")).toBe(
           "activating",
         );
+        if (denied) {
+          expect(record?.steps).toContainEqual(
+            expect.objectContaining({
+              step: "checkout-forwarding",
+              status: "failed",
+              detail: expect.stringContaining(path.join(fixture.prefix, "openclaw-launcher.mjs")),
+            }),
+          );
+          expect(messages).toHaveBeenCalledWith(expect.stringContaining("gateway run"));
+          expect(messages).not.toHaveBeenCalledWith(
+            expect.stringContaining("with openclaw gateway run"),
+          );
+        }
       } else {
         expect((await prepare()).status).toBe("pending");
       }
@@ -945,7 +975,9 @@ describe("preparing the selected Git release", () => {
         ]);
         expect(await fs.realpath(legacySlot)).toBe(previous);
         if (!localPin) {
-          expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe(fixture.servingSha);
+          expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe(
+            invoker === "nested receipt" ? "source-checkout" : fixture.servingSha,
+          );
         }
         for (const [release, sha] of [
           [previous, fixture.servingSha],

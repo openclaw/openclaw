@@ -3,6 +3,7 @@ import path from "node:path";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import {
   assertGlobalUpdateOwner,
   requestUpdateDowngradeConfirmation,
@@ -254,15 +255,19 @@ export async function prepareUpdate(params: {
           }
         }
       }
-      const canMigrate = !trial && params.sha && !params.firstDevSwitch;
       const gitTarget = resolveTargetKind("git", params.requestedChannel) === "git";
-      const legacyPin = canMigrate && gitTarget ? await readNestedGitSlot(prefix) : undefined;
+      const legacyPin =
+        !trial &&
+        params.sha &&
+        !params.firstDevSwitch &&
+        gitTarget &&
+        (await readNestedGitSlot(prefix));
       serving = await captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
         prefix,
         trial,
-        nestedSlot: legacyPin?.nested,
+        nestedSlot: legacyPin ? legacyPin.nested : undefined,
         env,
       });
       const servingVersion = owner ? owner.version : serving.version;
@@ -333,11 +338,13 @@ export async function prepareUpdate(params: {
         isBunRuntime(node) || (node === process.execPath && process.versions.bun)
           ? undefined
           : npmBesideNode(node);
-      if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
-        const refusal = await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs()));
-        if (refusal) {
-          return await fail("missing-tool", refusal.message, refusal.detail);
-        }
+      const refusal =
+        targetKind === "package" &&
+        !params.firstDevSwitch &&
+        nodeNpm &&
+        (await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs())));
+      if (refusal) {
+        return await fail("missing-tool", refusal.message, refusal.detail);
       }
       const releases = path.join(prefix, "releases");
       const globalPackage =
@@ -366,15 +373,12 @@ export async function prepareUpdate(params: {
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
-      if (pin && Date.now() >= deadline) {
-        return await timedOut();
-      }
-      if (pin && params.requestedChannel) {
+      if (pin && params.requestedChannel && Date.now() < deadline) {
         await writeUpdateChannel(params.requestedChannel);
         undoPinChannel = () => writeUpdateChannel(pin.previousChannel);
-        if (Date.now() >= deadline) {
-          return await timedOut();
-        }
+      }
+      if (pin && Date.now() >= deadline) {
+        return await timedOut();
       }
       const staging = await allocateStaging({}, prefix);
       candidateRoot = staging.releaseRoot;
@@ -421,23 +425,18 @@ export async function prepareUpdate(params: {
           ...(target.kind === "git" ? { sha: target.sha } : {}),
         },
       });
-      if (
-        target.kind === "package" &&
-        install.kind === "package" &&
-        isPackageTargetAlreadyCurrent({
-          currentVersion: serving.version,
-          targetVersion: target.version,
-          target: target.spec,
-        })
-      ) {
-        return await current(target.version, serving);
-      }
-      if (
-        !firstSwitch &&
-        target.kind === "git" &&
-        !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
-        (await gitTargetIsCurrent(target, servingSha, remainingMs()))
-      ) {
+      const alreadyCurrent =
+        target.kind === "package"
+          ? install.kind === "package" &&
+            isPackageTargetAlreadyCurrent({
+              currentVersion: serving.version,
+              targetVersion: target.version,
+              target: target.spec,
+            })
+          : !firstSwitch &&
+            !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
+            (await gitTargetIsCurrent(target, servingSha, remainingMs()));
+      if (alreadyCurrent) {
         return await current(target.version, serving);
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
@@ -609,7 +608,7 @@ export async function prepareUpdate(params: {
             repaired.stderr,
           );
         }
-        if (legacyPin?.nested) {
+        if (legacyPin && legacyPin.nested) {
           if (!servingSha || !isFullGitObjectId(servingSha)) {
             return await fail(
               "release-check-failed",
@@ -673,18 +672,12 @@ export async function prepareUpdate(params: {
         env,
         warn: (message) => warnings.push(message),
       });
-      const forward = () =>
-        target.kind === "git" && target.checkout !== runningRoot
-          ? markForwarding(target.checkout, launcher, prefix)
-          : undefined;
-      await (legacyPin ? undefined : forward());
-      if (warnings.length > 0) {
-        await recordStep({
-          step: "service-definition",
-          status: "completed",
-          detail: warnings.join("\n"),
-        });
+      const checkout = target.kind === "git" && target.checkout !== runningRoot && target.checkout;
+      if (checkout && !legacyPin) {
+        await markForwarding(checkout, launcher, prefix);
       }
+      const detail = warnings.join("\n");
+      await (detail && recordStep({ step: "service-definition", status: "completed", detail }));
       if (servingVersion && (compareSemverStrings(servingVersion, prepared.version) ?? 0) > 0) {
         const schemas = parsePackageOpenClawSchemaVersions(
           JSON.parse(await fs.readFile(path.join(releaseRoot, "package.json"), "utf8")),
@@ -700,17 +693,13 @@ export async function prepareUpdate(params: {
         }
       }
       if (frontend) {
-        try {
-          await markForwarding(frontend.root, launcher, prefix);
-        } catch (error) {
-          await recordStep({
-            step: "forwarding",
-            status: "failed",
-            detail: `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
-          });
-        }
+        await markForwarding(frontend.root, launcher, prefix).catch((error: unknown) => {
+          const detail = `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`;
+          return recordStep({ step: "forwarding", status: "failed", detail });
+        });
       }
-      const recordSha = target.kind === "git" && (firstSwitch || legacyPin?.nested) && target.sha;
+      const recordSha =
+        target.kind === "git" && (firstSwitch || (legacyPin && legacyPin.nested)) && target.sha;
       const record = await recordPhase("activating", {
         after: {
           version: prepared.version,
@@ -718,9 +707,7 @@ export async function prepareUpdate(params: {
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
-      if (!fallback) {
-        await verifyServingRelease(serving);
-      }
+      await (fallback || verifyServingRelease(serving));
       try {
         await createTrialPending(
           {
@@ -736,7 +723,7 @@ export async function prepareUpdate(params: {
           prefix,
         );
       } catch (error) {
-        const receipt = await readTrial(prefix);
+        const receipt = firstSwitch || legacyPin ? await readTrial(prefix) : null;
         if (receipt?.runId !== params.runId || receipt.target !== publishedTarget) {
           if (!fallback) {
             throw error;
@@ -749,7 +736,16 @@ export async function prepareUpdate(params: {
         }
       }
       undoPinChannel = undefined;
-      await (legacyPin ? forward()?.catch(console.warn) : undefined);
+      if (checkout && legacyPin) {
+        const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
+        await markForwarding(checkout, launcher, prefix).catch((error: unknown) => {
+          const command = `${quote === quotePowerShellArg ? "& " : ""}${quote(node)} ${quote(launcher)} gateway run`;
+          const detail = `Update queued; checkout attachment failed: ${formatErrorMessage(error)}. Start the Gateway with ${command}`;
+          return recordStep({ step: "checkout-forwarding", status: "failed", detail }).catch(
+            console.warn,
+          );
+        });
+      }
       if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
         await finishUpdateRunAsync(
           superseded,
@@ -764,8 +760,10 @@ export async function prepareUpdate(params: {
       }
       throw error;
     } finally {
-      const retained = publishedTarget && (await readTrial(prefix))?.target;
-      if (candidateRoot && (!publishedTarget || retained !== publishedTarget)) {
+      if (
+        candidateRoot &&
+        (!publishedTarget || (await readTrial(prefix))?.target !== publishedTarget)
+      ) {
         await discardBuild(candidateRoot);
       }
       if (rollbackRoot && serving) {
