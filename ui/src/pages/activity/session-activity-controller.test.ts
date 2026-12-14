@@ -56,6 +56,25 @@ function setupPage(visibilityState: DocumentVisibilityState = "visible") {
   };
 }
 
+it("keeps only the resolved person across superseded period reads", async () => {
+  const filters = { personId: "a1b2c3d41234", time: "7d" as const, query: "design" };
+  const id = "a1b2c3d4-1234-4567-89ab-0123456789ab";
+  request.mockResolvedValueOnce(sessionActivityListing([active], { involvingProfileId: id }));
+  await controller.load(client, filters);
+  request.mockReturnValueOnce(held.promise);
+  const older = controller.load(client, { ...filters, time: "15d" });
+  expect(controller.resolvedPersonId).toBe(id);
+  expect(controller.result).toBeUndefined();
+  request.mockResolvedValueOnce(sessionActivityListing([], { involvingProfileId: id }));
+  await controller.load(client, { ...filters, time: "90d" });
+  held.resolve(sessionActivityListing([active], { involvingProfileId: "obsolete" }));
+  await older;
+  expect(controller.resolvedPersonId).toBe(id);
+  expect(controller.result?.sessions).toEqual([]);
+  void controller.load(client, { ...filters, personId: "other" });
+  expect(controller.resolvedPersonId).toBeUndefined();
+});
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
   const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
@@ -395,6 +414,33 @@ it("keeps denial across pulse rollovers but admits explicit retry, reconnect and
   expect(request).toHaveBeenCalledTimes(3);
   await controller.load(client, { ...filters, personId: "different" });
   expect(request).toHaveBeenCalledTimes(4);
+});
+
+it("coalesces patches outside the person profile's loaded rows into the slow refresh", async () => {
+  const filters = { personId: "other", time: "7d" as const, query: "" };
+  request.mockResolvedValue(sessionActivityListing([active], { involvingProfileId: "other" }));
+  await controller.load(client, filters);
+  const initial = request.mock.calls.length;
+  for (let index = 0; index < 12; index++) {
+    controller.invalidate({ reason: "patch", sessionKey: `agent:main:other-${index}` });
+    await advance(5_000, initial);
+  }
+  await advance(5_000, initial + 1);
+
+  controller.invalidate({ reason: "patch", sessionKey: active.key });
+  const recentReads = () =>
+    request.mock.calls.filter(([, params]) => !(params as { activeOnly?: boolean })?.activeOnly)
+      .length;
+  const before = recentReads();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(recentReads()).toBe(before + 1);
+  controller.invalidate({
+    reason: "patch",
+    sessionKey: "agent:main:new-match",
+    session: { participants: [{ identity: { type: "profile", id: "other" } }] },
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(recentReads()).toBe(before + 2);
 });
 
 it("defers hidden authority changes, absorbs the catch-up and rejects pre-change responses", async () => {

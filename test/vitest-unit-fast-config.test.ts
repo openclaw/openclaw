@@ -404,7 +404,6 @@ describe("unit-fast vitest lane", () => {
   );
 
   it("keeps excluded stateful files out of directory-scoped CLI runs", () => {
-    // Directory filters must not admit stateful siblings into the shared worker.
     const otherLaneFiles = new Set([
       ...paths.getUnitFastTimerTestFiles(),
       ...paths.getUnitFastIsolatedTestFiles(),
