@@ -49,14 +49,6 @@ const loadPlanUsage = createLazyRuntimeSurface(
   (runtime) => runtime.fetchGooglePlanUsage,
 );
 
-function usesVertexStream(model: { api: string; provider: string; baseUrl?: string }) {
-  return (
-    model.api === "google-vertex" ||
-    (model.api === "google-generative-ai" &&
-      (model.provider === "google-vertex" || isGoogleVertexBaseUrl(model.baseUrl)))
-  );
-}
-
 export function buildGoogleProvider(): ProviderPlugin {
   return {
     ...googleProviderDiscovery,
@@ -188,7 +180,13 @@ export function buildGoogleProvider(): ProviderPlugin {
     },
     supportsSystemPromptCacheBoundary: true,
     async resolveRequestOutputTokens(model, options) {
-      if (model.api !== "google-generative-ai" || usesVertexStream(model) || !options.maxTokens) {
+      if (model.api === "google-interactions") {
+        return options.maxTokens;
+      }
+      if (
+        !options.maxTokens ||
+        (model.api !== "google-generative-ai" && model.api !== "google-vertex")
+      ) {
         return undefined;
       }
       const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
@@ -200,7 +198,11 @@ export function buildGoogleProvider(): ProviderPlugin {
       ).maxOutputTokens;
     },
     createStreamFn: ({ model }) => {
-      if (usesVertexStream(model)) {
+      if (
+        model.api === "google-vertex" ||
+        (model.api === "google-generative-ai" &&
+          (model.provider === "google-vertex" || isGoogleVertexBaseUrl(model.baseUrl)))
+      ) {
         return async (...args) => (await loadVertexStream())(...args);
       }
       if (model.api === "google-generative-ai") {

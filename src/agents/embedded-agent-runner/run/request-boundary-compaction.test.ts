@@ -909,7 +909,9 @@ describe("warm text compaction at the request boundary", () => {
     baseUrl: "https://generativelanguage.googleapis.com",
     id: "gemini-2.5-pro",
     reasoning: true,
+    maxTokens: 3_000,
   };
+  const googleOff = { maxTokens: 1_200, reasoning: "off" } as const;
   const native = { ...model, api: "ollama", provider: "ollama", maxTokens: 1_200 };
   const converse = {
     ...model,
@@ -926,15 +928,17 @@ describe("warm text compaction at the request boundary", () => {
   it.each([
     [model, { maxTokens: 512 }, true, false],
     [model, { maxTokens: 512 }, true, true],
+    [google, googleOff, true, false, "google"],
+    [{ ...google, api: "google-vertex" }, googleOff, true, false, "google"],
     [
-      { ...google, maxTokens: 3_000 },
-      { maxTokens: 1_200, reasoning: "off" },
+      { ...google, api: "google-interactions" },
+      { ...googleOff, maxTokens: 1_800 },
       true,
       false,
       "google",
     ],
     [{ ...google, maxTokens: 1_800 }, googleOptions, true, false, "google"],
-    [{ ...google, maxTokens: 3_000 }, googleOptions, false, false, "google"],
+    [google, googleOptions, false, false, "google"],
     [{ ...native, params: { num_predict: 3_000 } }, {}, false, false, "ollama"],
     [{ ...native, params: { num_predict: -1 } }, {}, false, false, "ollama"],
     [converse, { maxTokens: 1_200, reasoning: "off" }, true, false, "amazon-bedrock"],
