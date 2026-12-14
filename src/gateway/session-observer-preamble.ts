@@ -9,6 +9,7 @@ const PREAMBLE_HEADLINE_MAX_CHARS = 120;
 const PREAMBLE_PUBLISH_INTERVAL_MS = 2_000;
 
 type PreambleEntry = {
+  complete: boolean;
   headline: string;
   lastPublishedAt: number;
   published: boolean;
@@ -19,7 +20,8 @@ type PreambleEntry = {
 export function createSessionObserverPreamblePublisher(params: {
   isCurrent: (state: SessionObserverState) => boolean;
   preparePublication?: (state: SessionObserverState, publish: () => void) => void | Promise<void>;
-  publish: (state: SessionObserverState, digest: SessionObserverDigest) => void;
+  broadcast: (state: SessionObserverState, digest: SessionObserverDigest) => void;
+  persist: (state: SessionObserverState, digest: SessionObserverDigest) => void;
 }) {
   const entries = new Map<SessionObserverState, PreambleEntry>();
 
@@ -40,7 +42,10 @@ export function createSessionObserverPreamblePublisher(params: {
     }
     const previous = state.previousDigest;
     if (previous?.runId === state.runId && previous.headline === entry.headline) {
-      clear(state);
+      if (entry.complete) {
+        params.persist(state, previous);
+        clear(state);
+      }
       return;
     }
     state.revision += 1;
@@ -65,7 +70,10 @@ export function createSessionObserverPreamblePublisher(params: {
     state.lastPublishedPreambleHeadline = entry.headline;
     entry.lastPublishedAt = Date.now();
     entry.published = true;
-    params.publish(state, digest);
+    params.broadcast(state, digest);
+    if (entry.complete) {
+      params.persist(state, digest);
+    }
   };
   const publish = (state: SessionObserverState, entry: PreambleEntry): void | Promise<void> => {
     if (params.preparePublication) {
@@ -103,19 +111,26 @@ export function createSessionObserverPreamblePublisher(params: {
         state.lastPublishedPreambleHeadline = headline;
         return true;
       }
+      const complete = event.data.phase === "end" || event.data.phase === undefined;
       const entry = existing ?? {
+        complete,
         headline: "",
         lastPublishedAt: 0,
         published: false,
         updatedAt: event.ts,
       };
       state.lastPreambleHeadline = headline;
+      entry.complete = complete;
       entry.headline = headline;
       entry.updatedAt = event.ts;
       entries.set(state, entry);
 
       const elapsed = Date.now() - entry.lastPublishedAt;
-      if (!entry.published || elapsed >= PREAMBLE_PUBLISH_INTERVAL_MS) {
+      if (
+        event.data.phase === "end" ||
+        !entry.published ||
+        elapsed >= PREAMBLE_PUBLISH_INTERVAL_MS
+      ) {
         clearTimeout(entry.timer);
         const pending = publish(state, entry);
         if (pending) {

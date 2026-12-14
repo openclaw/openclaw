@@ -168,8 +168,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
   const preamblePublisher = createSessionObserverPreamblePublisher({
     isCurrent: (state) => audienceLifecycle.stateIsCurrent(state),
     preparePublication: work.preparePublication,
-    publish: (state, digest) => {
-      broadcastDigest(digest, audience.recipients(state.sessionKey, state.agentId), state.agentId);
+    broadcast: (state, digest) =>
+      broadcastDigest(digest, audience.recipients(state.sessionKey, state.agentId), state.agentId),
+    persist: (state, digest) => {
       work.background(() => persistAcceptedDigest(state, digest, false, "preamble"));
     },
   });

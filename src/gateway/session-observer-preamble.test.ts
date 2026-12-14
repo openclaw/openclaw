@@ -43,7 +43,8 @@ function fixture(
   const publisher = createSessionObserverPreamblePublisher({
     isCurrent: () => true,
     preparePublication,
-    publish,
+    broadcast: publish,
+    persist: vi.fn(),
   });
   onTestFinished(() => publisher.dispose());
   return {
