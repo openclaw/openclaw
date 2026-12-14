@@ -91,7 +91,7 @@ describe("grouped chat rendering", () => {
       onRewind: vi.fn(),
     });
   it.each([
-    { tools: [], canSteer: true, label: "Waiting for the next model turn" },
+    { tools: [], canSteer: true, label: "The agent will see this before its next reply." },
     { tools: ["upload"], canSteer: true, label: "Waiting for the current step to finish" },
     {
       tools: [],

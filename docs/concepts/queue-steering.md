@@ -36,8 +36,8 @@ request.
 
 In the Control UI, each waiting correction shows its status below the message.
 When the runtime reports a running tool, the status reads **Waiting for the
-current step to finish**. Otherwise, it reads **Waiting for the next model
-turn**. Some runtimes cannot report tool activity.
+current step to finish**. Otherwise, it reads "The agent will see this
+before its next reply." Some runtimes cannot report tool activity.
 
 Session writers see **Send now** instead on the newest message that can
 interrupt the running tools without stopping the run. Each interrupted tool

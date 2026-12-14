@@ -23,7 +23,7 @@ suite.define(() => {
     {
       command: "steer",
       mode: "steer",
-      requested: "Waiting for the next model turn",
+      requested: "The agent will see this before its next reply.",
       completed: "Steered.",
     },
     {

@@ -511,10 +511,10 @@ keeping the same agent run alive. The model receives a tool result explaining
 the user interruption. The link sits in the slot the message's footer actions use
 once it is delivered, so spacing stays the same.
 
-Other waiting messages explain the wait below the bubble. **Waiting for the
-next model turn** means the agent can finish its current response before it
-sees your message. This also applies to automation turns in the chat and
-runtimes that cannot report tool activity. When the runtime reports a tool
+While the agent is writing, the label below your message says "The agent
+will see this before its next reply." The current reply can still finish
+first. This label also appears during an automation in the chat or when
+the runtime cannot report tool activity. When the runtime reports a tool
 that is still running, the label reads **Waiting for the current step to
 finish**. If **Send now** is refused, the message keeps its status without a
 separate error.
