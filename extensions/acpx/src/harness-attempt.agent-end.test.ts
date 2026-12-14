@@ -2829,6 +2829,44 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     }
   });
 
+  it("keeps a fitting correction and its reply ahead of the attachment omission notice", async () => {
+    const fixed = await fixedPromptBytes();
+    const turn = "\n\n[User]: Use parser B";
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async ({ message }) => ({
+        images:
+          message.timestamp === 10
+            ? [{ type: "image" as const, mimeType: "image/png", data: "x".repeat(700_000) }]
+            : [],
+      }),
+    };
+    let checked = 0;
+    for (let room = 60; room <= 160; room += 2) {
+      streamMock.consume.mockClear();
+      const runtime = missed([
+        { role: "user", content: `OLDER ${"x".repeat(5_000)}`, timestamp: 10 },
+        { role: "user", content: "Use parser B", timestamp: 11 },
+        { role: "assistant", content: [{ type: "text", text: "OK" }], timestamp: 12 },
+      ]);
+      await runAttempt(input, runtime, ["fixture"], "fixture", fixed + room);
+      const text = sent();
+      expect(Buffer.byteLength(text), `room ${room}`).toBeLessThanOrEqual(fixed + room);
+      const withoutNotice = text
+        .replace("\n\n[Earlier attachment contents omitted to fit the model context]", "")
+        .replace("[Earlier attachment contents omitted to fit the model context]\n\n", "");
+      if (
+        text.includes("[Assistant]: OK") &&
+        Buffer.byteLength(withoutNotice) + Buffer.byteLength(turn) <= fixed + room
+      ) {
+        checked += 1;
+        expect(text, `room ${room}`).toContain("[User]: Use parser B");
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
   it("keeps a fitting newest correction ahead of an earlier attachment description", async () => {
     const fixed = await fixedPromptBytes();
     const runtime = missed([

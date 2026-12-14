@@ -1043,7 +1043,19 @@ export async function runAcpHarnessAttempt(params: {
       const priority = replayPriority;
       const noticeWanted = mediaOmitted && noticeFits();
       let noticeIndex = historyIndex;
-      if (serializedReplay && (priority < REPLAY_PRIORITY.newestAndSummary || !noticeWanted)) {
+      if (serializedReplay) {
+        const wholeTurns = (text: string | undefined) => {
+          let kept = 0;
+          let suffix = "";
+          for (const turn of serializedReplay.turns.toReversed()) {
+            suffix = suffix ? `${turn.text}${PART_SEPARATOR}${suffix}` : turn.text;
+            if (!text?.endsWith(suffix)) {
+              break;
+            }
+            kept += 1;
+          }
+          return kept;
+        };
         const replaySize = replay === undefined ? 0 : Buffer.byteLength(replay);
         const replayCost = replay === undefined ? 0 : estimateTextTokens(replay);
         const frameBytes =
@@ -1060,9 +1072,9 @@ export async function runAcpHarnessAttempt(params: {
         if (
           reclaimed !== undefined &&
           (reclaimed.priority > priority ||
-            (!noticeWanted &&
-              reclaimed.priority === priority &&
-              Buffer.byteLength(reclaimed.text) > replaySize))
+            (reclaimed.priority === priority &&
+              Buffer.byteLength(reclaimed.text) > replaySize &&
+              (!noticeWanted || wholeTurns(reclaimed.text) > wholeTurns(replay))))
         ) {
           promptParts.splice(
             replay === undefined ? historyIndex : historyIndex - 1,
