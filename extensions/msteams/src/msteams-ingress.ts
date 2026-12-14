@@ -183,6 +183,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     waitForDeliveryIdleBeforeRepump: false,
     waitForDeliveryIdleOnStop: false,
     drain: {
+      deferredLaneOccupancy: "release",
       deriveLaneKey: (record) => {
         try {
           const activity = parseClaimedActivity(record.payload, record.id);

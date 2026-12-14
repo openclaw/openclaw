@@ -199,7 +199,8 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         if (!inboundDebouncer.flushMatching || !inboundDebouncer.updatePendingMatching) {
           throw new Error("Teams edits require matching inbound debounce support");
         }
-        const matches = (pending: DebounceEntry) => pending.context.activity.id === messageId;
+        const matches = (pending: DebounceEntry) =>
+          pending.context.activity.id === messageId && senderIdFor(pending) === senderId;
         if (
           inboundDebouncer.updatePendingMatching(key, matches, (pending) => {
             (pending.historyEdits ??= []).push({ edit, lifecycle: params.turnAdoptionLifecycle });
@@ -692,6 +693,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     }
   };
 
+  const senderIdFor = (entry: MSTeamsDebounceEntry) =>
+    entry.context.activity.from?.aadObjectId ?? entry.context.activity.from?.id ?? "";
+
   const buildDebounceKey = (entry: MSTeamsDebounceEntry) => {
     const activity = entry.context.activity;
     const rawConversationId = activity.conversation?.id ?? "";
@@ -700,18 +704,21 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       activity.conversation?.conversationType === "channel"
         ? (extractMSTeamsConversationMessageId(rawConversationId) ?? activity.replyToId)
         : undefined;
-    const senderId =
-      entry.context.activity.from?.aadObjectId ?? entry.context.activity.from?.id ?? "";
+    const senderId = senderIdFor(entry);
     if (!senderId || !conversationId) {
       return null;
     }
-    return JSON.stringify(["msteams", appId, conversationId, threadId ?? null, senderId]);
+    return JSON.stringify(["msteams", appId, conversationId, threadId ?? null]);
   };
 
   const inboundDebouncer = core.channel.debounce.createInboundDebouncer<DebounceEntry>({
     debounceMs: resolveDebounceMs(),
     resolveDebounceMs,
     buildKey: buildDebounceKey,
+    canAppend: (entry, pending) => {
+      const last = pending.at(-1);
+      return !last || senderIdFor(last) === senderIdFor(entry);
+    },
     shouldDebounce: (entry) => {
       if (!entry.text.trim()) {
         return false;

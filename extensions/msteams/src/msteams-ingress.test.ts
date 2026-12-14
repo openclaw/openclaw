@@ -415,53 +415,68 @@ describe("Microsoft Teams durable ingress", () => {
     expect(verdict).toMatchObject({ kind: "failed", record: { reason: "authentication-failed" } });
   });
 
-  it("caps active deliveries across repeated drain pumps", async () => {
-    const deliveryGate = createDeferred<void>();
-    let active = 0;
-    let maxActive = 0;
-    const dispatch = vi.fn(async (_activity, lifecycle) => {
-      active += 1;
-      maxActive = Math.max(maxActive, active);
-      await lifecycle.onAdopted();
+  it.each([
+    { deferred: false, capacity: 8 },
+    { deferred: true, capacity: 16 },
+  ])(
+    "caps active deliveries across repeated drain pumps (deferred: $deferred)",
+    async ({ deferred, capacity }) => {
+      const deliveryGate = createDeferred<void>();
+      let active = 0;
+      let maxActive = 0;
+      const dispatch = vi.fn(async (_activity, lifecycle) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        if (deferred) {
+          lifecycle.onDeferred();
+        } else {
+          await lifecycle.onAdopted();
+        }
+        try {
+          await deliveryGate.promise;
+          if (deferred) {
+            await lifecycle.onAdopted();
+          }
+        } finally {
+          active -= 1;
+        }
+      });
+      const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
+      const ingress = makeIngress(dispatch);
+      const result = factory.mock.results[0];
+      factory.mockRestore();
+      if (result?.type !== "return") {
+        throw new Error("Microsoft Teams ingress did not create its ingress monitor");
+      }
+      const monitor = result.value;
+      ingress.start();
       try {
-        await deliveryGate.promise;
+        for (let index = 0; index < capacity; index += 1) {
+          await ingress.accept(
+            activity({ id: `activity-concurrency-${index}`, conversationId: `lane-${index}` }),
+          );
+        }
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(capacity));
+        await monitor.waitForPumpIdle();
+        await ingress.accept(activity({ id: "activity-next", conversationId: "lane-next" }));
+        await monitor.waitForPumpIdle();
+
+        expect(dispatch).toHaveBeenCalledTimes(capacity);
+        expect(maxActive).toBe(capacity);
+        expect(await queue.listClaims()).toHaveLength(deferred ? capacity : 0);
+        expect(await queue.listPending()).toEqual([
+          expect.objectContaining({ id: "activity-next", laneKey: "lane-next" }),
+        ]);
+
+        deliveryGate.resolve();
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(capacity + 1));
+        expect(maxActive).toBe(capacity);
       } finally {
-        active -= 1;
+        deliveryGate.resolve();
+        await monitor.waitForIdle();
       }
-    });
-    const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
-    const ingress = makeIngress(dispatch);
-    const result = factory.mock.results[0];
-    factory.mockRestore();
-    if (result?.type !== "return") {
-      throw new Error("Microsoft Teams ingress did not create its ingress monitor");
-    }
-    const monitor = result.value;
-    ingress.start();
-    try {
-      for (let index = 0; index < 8; index += 1) {
-        await ingress.accept(
-          activity({ id: `activity-concurrency-${index}`, conversationId: `lane-${index}` }),
-        );
-      }
-      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(8));
-      await monitor.waitForPumpIdle();
-      await ingress.accept(activity({ id: "activity-concurrency-8", conversationId: "lane-8" }));
-      await monitor.waitForPumpIdle();
-
-      expect(dispatch).toHaveBeenCalledTimes(8);
-      expect(maxActive).toBe(8);
-      expect(await queue.listPending()).toEqual([
-        expect.objectContaining({ id: "activity-concurrency-8", laneKey: "lane-8" }),
-      ]);
-
-      deliveryGate.resolve();
-      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(9));
-      expect(maxActive).toBe(8);
-    } finally {
-      deliveryGate.resolve();
-    }
-  });
+    },
+  );
 
   it("waits for active delivery to finish before stopping", async () => {
     const deliveryGate = createDeferred<void>();
