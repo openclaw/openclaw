@@ -18,7 +18,8 @@ the first page of a transcript is not a complete original.
 ## Structured transcript originals
 
 When the existing authorized source route provides structured originals, prefer
-them to generated notes: [label-only summaries can lose speaker identity](https://github.com/openclaw/openclaw/blob/89cfd41d0cbd2545d06ffe2fcb18b52f703d9274/src/transcripts/summary.ts#L60-L66).
+them to generated notes: [OpenClaw’s transcript summaries](https://github.com/openclaw/openclaw/blob/main/src/transcripts/summary.ts)
+keep speaker labels, not the original speaker IDs.
 Native transcript JSONL uses nested `speaker.id` and `speaker.label`; reader
 JSONL uses `speakerId` and `speakerLabel`. Preserve supplied IDs, labels, order
 and the provider/account/capture scope from the source metadata. An ID is not a
@@ -34,24 +35,28 @@ still does not establish complete ingestion.
 ## Granola through the Granola plugin (MCP)
 
 Prefer this when the Granola plugin is installed and connected: its tools are
-`list_meetings`, `get_meetings` and `get_meeting_transcript` (find them with
+`search_meetings`, `get_meetings` and `get_meeting_transcript` (find them with
 tool search for "granola"). The plugin holds the sign-in; never ask for or store
 an API key. If the tools are missing or report that the account is not
 connected, stop and say the Granola plugin needs to be installed or connected
 from the Plugins page.
 
-- **IDs.** Tools return the meeting UUID, the same one as in
-  `https://notes.granola.ai/d/<uuid>`. They also accept the REST API's `not_…`
-  note ID. Record the UUID and the notes URL on the meeting page as the source
-  ID. Earlier ingestions may cite only a `not_…` ID, so dedup by UUID or URL
-  first, then by title, attendees and date ([speakers](speakers.md)).
-- **List.** `list_meetings` with `time_range: "custom"`, `from_date`,
-  `to_date` (`YYYY-MM-DD`, user's time zone) filters by the scheduled meeting
-  start, newest first. Follow `next_cursor` with the same filters while
-  `has_more` is true. `updated_after` picks up changed notes. Without an
-  `involvement` filter it includes notes other people captured and shared;
-  `involvement: {captured_by_me: true, listed_as_participant: true}` keeps the
-  owner's meetings. `known_participants` is the invite list, not attendance.
+- **IDs.** Tools return the meeting's public `not_…` note ID, the same one as
+  in `https://notes.granola.ai/d/<id>`. Record the ID and the notes URL on the
+  meeting page as the source ID. Earlier ingestions may cite a UUID notes URL
+  instead, so dedup by ID or URL first, then by title, attendees and date
+  ([speakers](speakers.md)).
+- **List.** `search_meetings` with `from_date` and `to_date` (`YYYY-MM-DD`,
+  user's time zone) and `limit: 100`. Pass `cursor` from `next_cursor` with the
+  same filters until no `next_cursor` is returned; a page can be short or
+  empty before the end. Cursors expire after 15 minutes, so finish listing
+  before reading meetings; `completion_status: "incomplete"` means the search
+  cannot continue, so split the date range and list each part. Skip the
+  separate `upcoming_meetings` block: those meetings have not ended yet.
+  `updated_after` picks up changed notes. Without an
+  attendance filter it includes notes other people captured and shared;
+  `attended_only: true` keeps the owner's meetings (recorded by them or with
+  them invited).
 - **Metadata.** `get_meetings` (up to 10 IDs, `attachments: "none"`) returns
   title, `meeting_at`, `created_at`, `updated_at`, participants, the AI
   summary and the owner's private notes. The summary is a source claim.

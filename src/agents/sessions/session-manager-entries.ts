@@ -62,6 +62,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     fromHook?: boolean,
     metadata?: CompactionEntry["__openclaw"],
     tokensAfter?: number,
+    entryId?: string,
   ): Promise<string> {
     const entry = createSessionCompactionEntry(
       this.appendParentId,
@@ -72,6 +73,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
       fromHook,
       metadata,
       tokensAfter,
+      entryId,
     );
     await this.appendEntryAsync(entry, {
       invalidateSerializedPrefixCache: fromHook === true || details !== undefined,
@@ -179,7 +181,6 @@ export class SessionManagerEntries extends SessionManagerAppend {
     details?: unknown,
     timestamp?: number,
   ): Promise<string> {
-    // Runtime context replays as user input, including its original timestamp.
     const entry: CustomMessageEntry = this.createEntry(
       { type: "custom_message", customType, content, display, details },
       timestamp,
@@ -194,7 +195,6 @@ export class SessionManagerEntries extends SessionManagerAppend {
   ): Promise<string> {
     const target = this.getSessionTarget();
     const actor = target ? getOwnedSessionTranscriptActor(target)?.actor : undefined;
-    // Join user admission before entering the manager's append queue.
     const projection =
       actor && actor.target.database.kind !== "memory" ? await prepare() : undefined;
     const { customType, content, display, details, timestamp } = message;
@@ -239,7 +239,6 @@ export class SessionManagerEntries extends SessionManagerAppend {
       const entry = this.createSelectedLeafControl(captured);
       const target = this.getSessionTarget();
       const assertNavigation = this.captureTranscriptNavigationAssertion();
-      // This control selects the loaded tree; retrying could hide a newer user turn.
       const committed = await this.persistWorkerRecord(
         entry,
         undefined,
@@ -365,10 +364,8 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return buildCoreSessionContext(this.getBranch() as CoreSessionTreeEntry[]) as SessionContext;
   }
 
-  /** Omitted projection metadata follows its retained branch anchors, outside model history. */
   getToolResultProjectionEntries() {
     this.getBranch();
-    // Prefix arrays come from the frozen hydration owner; detach only on SDK exposure.
     this.cacheTtlProjectionPrefixes = this.cacheTtlProjectionPrefixes?.map((prefix) =>
       Object.isFrozen(prefix.entries)
         ? {

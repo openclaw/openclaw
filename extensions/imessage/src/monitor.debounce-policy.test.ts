@@ -1,5 +1,6 @@
 import path from "node:path";
 import { createChannelInboundDebouncer } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
@@ -65,6 +66,7 @@ it("changes iMessage batching delay without replacing the attached RPC client", 
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
   });
   const monitor = monitorIMessageProvider({
+    channelRuntime: createPluginRuntimeMock().channel,
     scheduler: createTestPluginServiceScheduler(),
     config: cfg,
     abortSignal: abort.signal,

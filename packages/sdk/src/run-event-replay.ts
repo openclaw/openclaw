@@ -95,8 +95,6 @@ function matchesUnsubscribedSession(
     return false;
   }
   if (subscription.agentId && !owner) {
-    // An ACK can bind the same default-agent address, but cannot infer an owner
-    // for a differently addressed request or a qualified sentinel literal.
     return (
       subscription.requestedAgentId === undefined &&
       key === subscription.requestKey &&
@@ -108,8 +106,6 @@ function matchesUnsubscribedSession(
   if (key === subscription.key || key === subscription.requestKey) {
     return true;
   }
-  // Main aliases depend on Gateway config; the acknowledgment binds its exact
-  // request alias. Raw global/unknown remain distinct from qualified literals.
   return (
     key !== "global" &&
     key !== "unknown" &&
@@ -121,8 +117,6 @@ function matchesUnsubscribedSession(
 
 function recoveryRetryDelay(attempt: number): number {
   const base = computeBackoff({ initialMs: 1_000, maxMs: 25_000, factor: 2, jitter: 0 }, attempt);
-  // Match Gateway reconnect's positive 20% spread, including its 25–30s cap
-  // interval, without clamping random draws into a synchronized retry spike.
   return Math.ceil(base * (1 + Math.random() * 0.2));
 }
 
@@ -145,7 +139,6 @@ type ReplayRun = {
   recovery?: AbortController;
 };
 
-/** Owns normalized event publication, retained run text, and delivery-lifetime retirement. */
 export class SdkRunReplay {
   readonly events = new EventHub<OpenClawEvent>();
   private readonly replayByRunId = new Map<string, ReplayRun>();
@@ -263,8 +256,6 @@ export class SdkRunReplay {
     if (projection?.state === "delta") {
       replay.chatMessage = mergeChatStreamMessage(replay.chatMessage, projection.payload);
       if (replay.chatMessage !== undefined) {
-        // Retained normalized events keep a baseline even when the raw prefix is
-        // evicted. `raw` and rawEvents() still describe the received wire frame.
         event = { ...event, data: { ...projection.payload, message: replay.chatMessage } };
       }
     } else if (projection || isTerminalRunEvent(event)) {
@@ -355,7 +346,6 @@ export class SdkRunReplay {
       if (!replay.scope || !matchesUnsubscribedSession(replay.scope, subscription)) {
         continue;
       }
-      // Unsubscribe is best-effort if the caller starts another send before it finishes.
       delete replay.chatMessage;
       delete replay.assistant;
       if (replay.observers === 0) {
@@ -374,7 +364,6 @@ export class SdkRunReplay {
     }
     const events = this.events.stream((event) => event.raw === watermark)[Symbol.asyncIterator]();
     try {
-      // Projection failure cannot undo an acknowledged transport transition.
       await events.next().catch(() => undefined);
     } finally {
       await events.return?.();
@@ -611,7 +600,6 @@ export class SdkRunReplay {
       return;
     }
     let retained = 0;
-    // Active baselines cannot be evicted: later wire frames contain only suffixes.
     for (const [runId, candidate] of [...this.replayByRunId].toReversed()) {
       if (
         candidate.chatMessage === undefined &&

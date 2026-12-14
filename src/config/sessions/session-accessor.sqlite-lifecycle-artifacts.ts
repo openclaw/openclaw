@@ -37,7 +37,7 @@ import {
   assertCanonicalSqliteSessionKeysCurrent,
   readWithCanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
-import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { readTranscriptPayload, transcriptEventJsonSql } from "./transcript-payload.js";
 
 function sessionKeySegmentStartsWith(sessionKey: string, prefix: string): boolean {
   const firstSeparator = sessionKey.indexOf(":");
@@ -100,44 +100,80 @@ function readOrphanTranscriptMarkerSessionIds(params: {
   if (params.sessionIds.length === 0) {
     return marked;
   }
+  const markSessionId = (sessionId: string) => {
+    if (marked.has(sessionId)) {
+      return;
+    }
+    marked.add(sessionId);
+    if (params.diagnostics) {
+      params.diagnostics.markerRows = (params.diagnostics.markerRows ?? 0) + 1;
+      params.diagnostics.markerWindows = (params.diagnostics.markerWindows ?? 0) + 1;
+    }
+  };
   const startedAt = params.diagnostics ? performance.now() : 0;
   try {
     const db = getSessionKysely(params.database.db);
-    const rows = iterateSqliteQuerySync(
-      params.database.db,
-      db
-        .selectFrom("transcript_events")
-        .select("session_id")
-        .distinct()
-        .where(
-          "session_id",
-          "in",
+    if (isPostgresSqlConnection(params.database.db)) {
+      const rows = iterateSqliteQuerySync(
+        params.database.db,
+        db
+          .selectFrom("transcript_events")
+          .select("session_id")
+          .distinct()
+          .where(
+            "session_id",
+            "in",
+            db
+              .selectFrom("transcript_events")
+              .select("session_id")
+              .where("session_id", "in", params.sessionIds)
+              .groupBy("session_id")
+              .having((eb) => eb(eb.fn.max("created_at"), "<=", params.updatedBefore)),
+          )
+          .where((eb) =>
+            eb(
+              eb.fn<number>("strpos", [
+                transcriptEventJsonSql(params.database.db),
+                eb.val(params.transcriptContentMarker),
+              ]),
+              ">",
+              0,
+            ),
+          )
+          .orderBy("session_id", "asc"),
+      );
+      for (const row of rows) {
+        markSessionId(row.session_id);
+      }
+    } else {
+      const eligibleSessionIds: string[] = [];
+      for (const row of iterateSqliteQuerySync(
+        params.database.db,
+        db
+          .selectFrom("transcript_events")
+          .select("session_id")
+          .where("session_id", "in", params.sessionIds)
+          .groupBy("session_id")
+          .having((eb) => eb(eb.fn.max("created_at"), "<=", params.updatedBefore)),
+      )) {
+        eligibleSessionIds.push(row.session_id);
+      }
+      if (eligibleSessionIds.length > 0) {
+        const payloadRows = iterateSqliteQuerySync(
+          params.database.db,
           db
             .selectFrom("transcript_events")
-            .select("session_id")
-            .where("session_id", "in", params.sessionIds)
-            .groupBy("session_id")
-            .having((eb) => eb(eb.fn.max("created_at"), "<=", params.updatedBefore)),
-        )
-        .where((eb) =>
-          eb(
-            eb.fn<number>(isPostgresSqlConnection(params.database.db) ? "strpos" : "instr", [
-              transcriptEventJsonSql(params.database.db),
-              eb.val(params.transcriptContentMarker),
-            ]),
-            ">",
-            0,
-          ),
-        )
-        .orderBy("session_id", "asc"),
-    );
-    // Consume every row so late SQLite errors still abort cleanup planning.
-    for (const row of rows) {
-      if (params.diagnostics) {
-        params.diagnostics.markerRows = (params.diagnostics.markerRows ?? 0) + 1;
-        params.diagnostics.markerWindows = (params.diagnostics.markerWindows ?? 0) + 1;
+            .select(["session_id", "event_json", "event_zstd", "event_utf8_bytes"])
+            .where("session_id", "in", eligibleSessionIds)
+            .orderBy("session_id", "asc")
+            .orderBy("seq", "asc"),
+        );
+        for (const row of payloadRows) {
+          if (readTranscriptPayload(row).includes(params.transcriptContentMarker)) {
+            markSessionId(row.session_id);
+          }
+        }
       }
-      marked.add(row.session_id);
     }
     return marked;
   } finally {
@@ -169,8 +205,6 @@ function readOrphanWindowPage(database: OpenClawAgentReadOnlyDatabase, afterSess
   ).rows;
 }
 
-// Plans orphan cleanup without file writes or row deletion; finalization
-// handles archive durability before removing rows.
 function* planSqliteOrphanLifecycleTranscriptStateDeletes(params: {
   agentId?: string;
   archiveRemovedEntryTranscripts: boolean;
@@ -187,8 +221,6 @@ function* planSqliteOrphanLifecycleTranscriptStateDeletes(params: {
 }): Generator<void, SessionStateDeletePlan[]> {
   let rows = params.firstPage;
   const deletePlans: SessionStateDeletePlan[] = [];
-  // Orphan transcript state is represented by a historical window that is no
-  // longer the node's current id. The marker scopes cleanup to this lifecycle.
   while (rows.length > 0) {
     if (params.diagnostics) {
       params.diagnostics.windowRows = (params.diagnostics.windowRows ?? 0) + rows.length;
@@ -236,7 +268,6 @@ function* planSqliteOrphanLifecycleTranscriptStateDeletes(params: {
   return deletePlans;
 }
 
-/** Called inside the lifecycle writer FIFO; only candidate stores need writable preparation. */
 export async function prepareSessionLifecycleArtifactCleanupForMaintenance(
   databaseOptions: OpenClawAgentDatabaseOptions,
   params: Parameters<typeof planSessionLifecycleArtifactCleanup>[1],
@@ -248,9 +279,7 @@ export async function prepareSessionLifecycleArtifactCleanupForMaintenance(
         databaseOptions,
       );
       return plan.found ? plan.value : { entries: [], deletePlans: [] };
-    } catch {
-      // Uncertain sources retain writable admission's repair and integrity diagnosis.
-    }
+    } catch {}
   }
   return withSqliteSessionDatabase(
     databaseOptions,
@@ -328,7 +357,6 @@ function* planSessionLifecycleArtifactCleanupPages(
         sessionKeySegmentStartsWith(row.session_key, params.sessionKeySegmentPrefix) &&
         sqliteTranscriptStateIsReclaimable({
           database,
-          // Admission touches nodes even when a run has no new event.
           sessionUpdatedAt: sqliteNumber(row.updated_at),
           sessionId: row.current_session_id,
           nowMs: params.nowMs,
@@ -359,8 +387,6 @@ function* planSessionLifecycleArtifactCleanupPages(
           row.current_session_id,
           ...(entry ? collectSessionStateIdsForEntry(entry) : []),
         ]);
-        // Window ownership survives placeholder nodes and ownerless row projections; preserve
-        // the entire node when any referenced generation belongs to another plugin.
         if (
           (params.pluginOwnerId &&
             entry?.pluginOwnerId &&
@@ -433,7 +459,6 @@ function* planSessionLifecycleArtifactCleanupPages(
   } finally {
     recordPhase();
     if (diagnostics?.orphanPlanningMs !== undefined) {
-      // Marker reads have their own timer; keep the emitted planning phases disjoint.
       diagnostics.orphanPlanningMs -= diagnostics.markerScanMs ?? 0;
     }
   }

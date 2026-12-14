@@ -8,7 +8,6 @@ export function ChatPaneModelControl(props: {
 }) {
   const snapshot = createMemo(() => props.model.snapshot);
   const sessionKey = createMemo(() => props.model.sessionKey);
-  // Unrelated pane frames must not manufacture a new offline catalog and selection.
   const savedModel = createMemo(() => resolveChatModelSnapshot(snapshot(), sessionKey()));
   return (
     <div

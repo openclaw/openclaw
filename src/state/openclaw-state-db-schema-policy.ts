@@ -29,7 +29,6 @@ function canonicalPath(pathname: string): string {
   }
 }
 
-/** A managed runtime consumes this exact schema without taking over its repair owner. */
 export function withExistingOpenClawStateSchema<T>(
   options: { path: string },
   run: () => Promise<T>,
@@ -76,17 +75,19 @@ export function getExistingOpenClawStateSchemaPath(): string | undefined {
   return scope?.path;
 }
 
-/** Admit this source once; retained reads only need the original scope's live lifetime. */
 export function captureOpenClawStateSchemaReadAdmission(pathname: string) {
   const scope = schemaPolicies.scopes.getStore();
   if (!scope) {
     return undefined;
   }
   isExistingOpenClawStateSchema(pathname);
-  return { path: scope.path, assertCurrent: () => assertSchemaScopeActive(scope) };
+  return {
+    path: scope.path,
+    isCurrent: () => scope.active,
+    assertCurrent: () => assertSchemaScopeActive(scope),
+  };
 }
 
-/** Check supplied and cached handles before exposing them to another admission policy. */
 export function isExistingOpenClawStateSchema(
   pathname: string,
   database?: EngineConnection,
@@ -128,7 +129,6 @@ export function recordExistingOpenClawStateSchemaDatabase(
   schemaPolicies.hasAdmittedExistingDatabase = true;
 }
 
-/** The cache owns the handle inventory, including owners retained after failed cleanup. */
 export function assertExistingOpenClawStateSchemaCacheAdmission(
   pathname: string,
   cache: {
@@ -137,7 +137,6 @@ export function assertExistingOpenClawStateSchemaCacheAdmission(
   },
 ): void {
   const scopedPath = getExistingOpenClawStateSchemaPath();
-  // Once a restricted handle exists, keep checking even through failed cleanup and native reopen.
   if (!schemaPolicies.hasAdmittedExistingDatabase) {
     return;
   }

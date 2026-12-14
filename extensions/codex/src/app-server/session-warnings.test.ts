@@ -176,7 +176,6 @@ it("allows independent chats and same-id reset generations their own first warni
     update: () => ({ lifecycleRevision: "generation-2" }),
     skipMaintenance: true,
   });
-  // A stale attempt must not consume the successor's first notification.
   await deliver(session, project);
   expect(project).toHaveBeenCalledTimes(2);
   await deliver({ ...session, expectedLifecycleRevision: "generation-2" }, project);

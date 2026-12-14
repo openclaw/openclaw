@@ -31,12 +31,6 @@ function describeCommands<T extends Pick<SlashCommandInfo, "description" | "sour
 
 export * from "./agent-session-types.js";
 
-/**
- * Core abstraction for agent lifecycle and session management.
- *
- * Shared by interactive, print, and RPC modes. Mode-specific I/O stays above
- * this class while the feature layers below own session behavior.
- */
 export class AgentSession extends AgentSessionCompaction {
   protected readonly disposeBackgroundResultPlacement: () => void;
 
@@ -182,7 +176,6 @@ export class AgentSession extends AgentSessionCompaction {
             reportSendError("send_user_message", err),
           );
         },
-        // Retained third-party synchronous persistence adapters.
         appendEntry: (customType, data) => {
           this.sessionManager.appendCustomEntry(customType, data);
         },
@@ -258,7 +251,6 @@ export class AgentSession extends AgentSessionCompaction {
     );
   }
 
-  /** Replace a runtime-owned tool surface without restarting its active agent loop. */
   replaceCustomTools(customTools: ToolDefinition[], activeToolNames: string[]): void {
     this.customTools = customTools;
     this.allowedToolNames = new Set(activeToolNames);
@@ -335,10 +327,6 @@ export class AgentSession extends AgentSessionCompaction {
     }
   }
 
-  /**
-   * Check if an error is retryable (overloaded, rate limit, server errors).
-   * Context overflow errors are NOT retryable (handled by compaction instead).
-   */
   protected isRetryableError(message: AssistantHistoryMessage): boolean {
     if (message.stopReason !== "error" || !message.errorMessage) {
       return false;
@@ -352,10 +340,6 @@ export class AgentSession extends AgentSessionCompaction {
     return isResponsesOutputLimitToolCallError(message) || isRetryableAssistantError(message);
   }
 
-  /**
-   * Prepare a retryable error for continuation with exponential backoff.
-   * @returns true if the caller should continue the agent, false otherwise
-   */
   protected async prepareRetry(message: AssistantHistoryMessage): Promise<boolean> {
     const settings = this.settingsManager.getRetrySettings();
     if (!settings.enabled) {
@@ -365,7 +349,6 @@ export class AgentSession extends AgentSessionCompaction {
     this.retryCount++;
 
     if (this.retryCount > settings.maxRetries) {
-      // Preserve the completed attempt count so post-run handling can emit the final failure.
       this.retryCount--;
       return false;
     }
@@ -384,7 +367,6 @@ export class AgentSession extends AgentSessionCompaction {
     try {
       await sleep(delayMs, this.retryAbortController.signal);
     } catch {
-      // Aborted during sleep - emit end event so UI can clean up
       this.retryCount = 0;
       this.emit({ type: "auto_retry_end" });
       return false;
@@ -395,7 +377,6 @@ export class AgentSession extends AgentSessionCompaction {
     return true;
   }
 
-  /** Cancel an in-progress retry. */
   abortRetry(): void {
     this.retryAbortController?.abort();
   }

@@ -151,7 +151,6 @@ it("forwards live status and invalidates config.get on watcher commit", async ()
       setRuntimeConfigSnapshot(candidate);
       expect(original.authority.signal?.aborted).not.toBe(true);
       duringActivation = await capture();
-      // An unrelated Gateway publication cannot turn this tentative policy into source loss.
       publishOperatorRoleConfigChange({});
       expect(duringActivation.authority.signal?.aborted).not.toBe(true);
       setRuntimeConfigSnapshot(initialConfig);

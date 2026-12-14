@@ -1,4 +1,3 @@
-// Discord plugin module implements send harness behavior.
 import { createServer } from "node:http";
 import type { MockFn } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -79,7 +78,6 @@ export async function createDiscordLoopbackRest(options?: {
         path: request.url,
       };
       requests.push(received);
-      // server.close() does not await the fetch client's deferred keep-alive timer.
       response.writeHead(options?.status?.(received) ?? 200, {
         "Content-Type": "application/json",
         Connection: "close",

@@ -15,7 +15,6 @@ const moduleUrl = (relative: string) => JSON.stringify(new URL(relative, registr
 
 it("repairs an included legacy config without flattening and restores both authored files", () => {
   const root = fs.realpathSync(dirs.make("state-upgrade-includes-"));
-  // Reuse the prepared native graph and executable cleanup owner, not cold source loaders.
   const result = spawnNodeEvalSync(
     String.raw`
       import assert from "node:assert/strict";

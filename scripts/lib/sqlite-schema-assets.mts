@@ -5,7 +5,6 @@ import { directoryIdFilter } from "./rolldown-id-filter.mts";
 
 const schemaAssetDirectory = "src/state/postgres-schema.generated";
 
-/** Include lazy catalogs in build fingerprints and reduced source checkouts. */
 export function resolveSqliteSchemaAssetInputs(rootDir = process.cwd()): string[] {
   const directory = fs.realpathSync(path.resolve(rootDir, schemaAssetDirectory));
   return fs
@@ -15,7 +14,6 @@ export function resolveSqliteSchemaAssetInputs(rootDir = process.cwd()): string[
     .map((name) => path.join(directory, name));
 }
 
-/** Keep diagnostic catalogs lazy in installed packages and sealed worker archives. */
 export function createSqliteSchemaAssetsPlugin(
   rootDir = process.cwd(),
   recordInput?: (file: string) => void,

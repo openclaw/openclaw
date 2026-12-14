@@ -4,7 +4,6 @@ import { readSessionArtifacts } from "../session-transcript-readers.js";
 import { prepareArtifactSessionRead } from "./artifacts-session-read.js";
 import type { ArtifactSessionAccess } from "./artifacts-session-resolution.js";
 
-/** Recover only the referenced persisted bitmap; transcript bytes remain in their existing owner. */
 export async function findTranscriptImageArtifact(
   params: ArtifactsGetParams,
   access: ArtifactSessionAccess,

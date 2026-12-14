@@ -42,6 +42,7 @@ import { resolveAgentMainSessionKey, type SessionEntry } from "../config/session
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import { resolveSessionCommunicationPolicy } from "../sessions/communication-policy.js";
@@ -78,8 +79,6 @@ function resolveGatewaySessionThinkingLevel(
         modelId: params.model,
       })
     : undefined;
-  // Lightweight projections can omit the catalog or carry identity-only entries.
-  // Projections must not infer an execution clamp without authoritative metadata.
   if (
     !catalogEntry ||
     (params.providerPolicySource !== undefined &&
@@ -94,7 +93,6 @@ function resolveGatewaySessionThinkingLevel(
 type GatewayModelThinkingParams = {
   cfg: OpenClawConfig;
   agentId: string;
-  /** Resolve the level the agent inherits when its own thinkingDefault is cleared. */
   withoutAgentThinkingDefault?: boolean;
   provider: string;
   model: string;
@@ -132,7 +130,6 @@ function resolveGatewayModelThinkingFacts(
   const thinkingPolicyProvider = params.thinkingPolicyProvider ?? params.provider;
   const policySource =
     typeof params.providerPolicySource === "object" ? "prepared" : params.providerPolicySource;
-  // Config and catalog publications replace the context; partial rows reuse its model facts.
   const key = `${params.agentId}${params.withoutAgentThinkingDefault ? "\0inherited" : ""}\0${agentRuntime}\0${normalizeLowercaseStringOrEmpty(thinkingPolicyProvider)}\0${policySource ?? "active-or-bundled"}\0${createSessionRowModelCacheKey(
     params.provider,
     params.model,
@@ -141,43 +138,55 @@ function resolveGatewayModelThinkingFacts(
   if (cached) {
     return cached;
   }
-  const thinkingProfile = resolveThinkingProfile({
-    provider: thinkingPolicyProvider,
-    model: params.model,
-    catalog: params.modelCatalog,
-    catalogResolver: params.catalogResolver,
-    agentRuntime,
-    configuredReasoning: params.configuredReasoning,
-    providerPolicySource: params.providerPolicySource,
-  });
-  const thinkingLevels = thinkingProfile.levels.map(({ id, label }) => ({ id, label }));
+  let thinkingProfile: ReturnType<typeof resolveThinkingProfile>;
   let thinkingDefault: GatewayModelThinkingProfile["thinkingDefault"];
-  if (thinkingLevels.length > 0) {
-    const defaultLevel = resolveThinkingDefaultCore({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      withoutAgentThinkingDefault: params.withoutAgentThinkingDefault,
-      provider: params.provider,
+  try {
+    thinkingProfile = resolveThinkingProfile({
+      provider: thinkingPolicyProvider,
       model: params.model,
       catalog: params.modelCatalog,
       catalogResolver: params.catalogResolver,
       agentRuntime,
+      configuredReasoning: params.configuredReasoning,
       providerPolicySource: params.providerPolicySource,
     });
-    const resolved = resolveGatewaySessionThinkingLevel(params, thinkingProfile, defaultLevel);
-    // A harness-only Ultra choice must not invent an unsupported Off default.
-    // An explicit Ultra default remains valid even without native effort controls.
-    thinkingDefault =
-      thinkingProfile.levels.some(({ id }) => id !== "ultra") || resolved === "ultra"
-        ? resolved
-        : undefined;
+    if (thinkingProfile.levels.length > 0) {
+      const defaultLevel = resolveThinkingDefaultCore({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        withoutAgentThinkingDefault: params.withoutAgentThinkingDefault,
+        provider: params.provider,
+        model: params.model,
+        catalog: params.modelCatalog,
+        catalogResolver: params.catalogResolver,
+        agentRuntime,
+        providerPolicySource: params.providerPolicySource,
+      });
+      const resolved = resolveGatewaySessionThinkingLevel(params, thinkingProfile, defaultLevel);
+      thinkingDefault =
+        thinkingProfile.levels.some(({ id }) => id !== "ultra") || resolved === "ultra"
+          ? resolved
+          : undefined;
+    }
+  } catch (error) {
+    if (!(error instanceof PluginInstanceUnavailableError)) {
+      throw error;
+    }
+    return resolveGatewayModelThinkingFacts({
+      ...params,
+      agentRuntime,
+      modelCatalog: [],
+      catalogResolver: undefined,
+      rowContext: undefined,
+      providerPolicySource: { providers: [] },
+    });
   }
+  const thinkingLevels = thinkingProfile.levels.map(({ id, label }) => ({ id, label }));
   const facts = { profile: thinkingProfile, metadata: { thinkingLevels, thinkingDefault } };
   params.rowContext?.thinkingFactsByModelRef.set(key, facts);
   return facts;
 }
 
-// Public callers spread this into replies; keep the resolved profile private.
 export function resolveGatewayModelThinkingProfile(
   params: GatewayModelThinkingParams,
 ): GatewayModelThinkingProfile {
@@ -197,7 +206,6 @@ export function resolveGatewaySessionThinkingProjectionInternal(
 ) {
   const { acpMeta, agentRuntime, runtimeSelectionLocked, configuredRuntime, embeddedAutoRuntime } =
     resolveGatewaySessionRuntimeProjection(params);
-  // ACP owns runtime selection, but context-window projection still needs model metadata.
   const logicalEntry = params.modelCatalog
     ? (params.rowContext?.findModelCatalogEntry ?? findModelCatalogEntry)(params.modelCatalog, {
         provider: params.provider,
@@ -274,21 +282,19 @@ export function resolveGatewaySessionThinkingProjectionInternal(
     runtimeSelectionLocked,
     thinkingLevel: storedThinkingLevel,
     effectiveThinkingLevel: effectiveThinkingLevel ?? metadata.thinkingDefault,
-    // Preserve the established serialized projection order for byte-stable responses.
     thinkingLevels: metadata.thinkingLevels,
     thinkingOptions: metadata.thinkingLevels.map((level) => level.label),
     thinkingDefault: metadata.thinkingDefault,
   };
 }
 
-/** A session with no selected model has no model-derived thinking or capacity facts. */
-export function resolveGatewaySessionUnconfiguredThinkingProjection(params: {
+export function resolveGatewaySessionUnconfiguredRuntimeProjection(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
   entry?: SessionEntry;
   preparedAcpMeta?: SessionEntry["acp"] | null;
-}): ReturnType<typeof resolveGatewaySessionThinkingProjectionInternal> {
+}) {
   const acpMeta = params.preparedAcpMeta ?? undefined;
   const agentRuntime = resolveCurrentSessionAgentRuntimeMetadata({
     cfg: params.cfg,
@@ -298,6 +304,13 @@ export function resolveGatewaySessionUnconfiguredThinkingProjection(params: {
     acpRuntime: acpMeta != null,
     acpBackend: acpMeta?.backend,
   });
+  return { acpMeta, agentRuntime };
+}
+
+export function resolveGatewaySessionUnconfiguredThinkingProjection(
+  params: Parameters<typeof resolveGatewaySessionUnconfiguredRuntimeProjection>[0],
+): ReturnType<typeof resolveGatewaySessionThinkingProjectionInternal> {
+  const { acpMeta, agentRuntime } = resolveGatewaySessionUnconfiguredRuntimeProjection(params);
   const thinkingLevel = normalizeThinkLevel(params.entry?.thinkingLevel);
   return {
     acpMeta,
@@ -348,7 +361,6 @@ export function getSessionDefaults(
           manifestPlugins,
         }));
   if (!resolved) {
-    // No configured model: report none rather than a model the agent would not run.
     return {
       modelProvider: null,
       model: null,
@@ -416,7 +428,6 @@ export function getSessionDefaults(
     contextWindows: contextWindowProfile.contextWindows,
     contextWindowDefault: contextWindowProfile.contextWindowDefault,
     agentRuntime,
-    // Preserve the established serialized projection order for byte-stable responses.
     thinkingLevels: thinkingProfile.thinkingLevels,
     thinkingOptions: thinkingProfile.thinkingLevels.map((level) => level.label),
     thinkingDefault: thinkingProfile.thinkingDefault,
@@ -518,8 +529,6 @@ export async function resolveGatewayModelSupportsImages(params: {
   }
 
   try {
-    // Attachment admission first consumes lifecycle-prepared capabilities. Runtime-only models
-    // retain the evidence-based live fallback without making known models wait for discovery.
     for (const readOnly of [true, false]) {
       const loadParams = {
         ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -535,8 +544,6 @@ export async function resolveGatewayModelSupportsImages(params: {
         provider: params.provider,
         modelId: params.model,
       });
-      // Same-generation provider facts repair stale discovered capabilities without
-      // crossing agent ownership, physical routes, or authored input policy.
       const staticEntry =
         snapshot && (!catalogEntry || !modelSupportsInput(catalogEntry, "image"))
           ? resolveGatewayProviderStaticModel({
@@ -568,8 +575,6 @@ export async function resolveGatewayModelSupportsImages(params: {
         if (modelSupportsInput(modelEntry, "image")) {
           return true;
         }
-        // Legacy safety shim for stale persisted Foundry rows that predate
-        // provider-owned capability normalization.
         if (
           normalizedProvider === "microsoft-foundry" &&
           normalizedCandidates.some(
@@ -674,7 +679,6 @@ export function projectSessionPatchResult(params: {
     agentId: params.targetAgentId,
   }).path;
   if (!resolved) {
-    // No configured model: the receipt omits model-derived facts.
     return { ok: true, path, key: params.canonicalKey, entry };
   }
   const displayModel = resolveSessionDisplayModelIdentityRefCached({
@@ -694,7 +698,6 @@ export function projectSessionPatchResult(params: {
     modelCatalog,
     modelCatalogRouteVariants: params.modelCatalogRouteVariants,
   };
-  // Metadata-only receipts omit thinking/context fields; resolve only their runtime facts.
   const thinking = modelCatalog
     ? resolveGatewaySessionThinkingProjectionInternal(projection)
     : undefined;

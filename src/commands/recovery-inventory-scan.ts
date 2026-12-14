@@ -3,7 +3,6 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { hasErrnoCode } from "../infra/errno.js";
 
-/** Diagnostic work allowance only: never retention policy or deletion authority. */
 export class RecoveryInventoryScan {
   readonly reasons = new Set<string>();
   private entries = 0;
@@ -79,7 +78,6 @@ export class RecoveryInventoryScan {
 
   logicalBytes(directory: string): number {
     let bytes = 0;
-    // Iterative walk also bounds stack use for unexpectedly deep capture trees.
     const pending = [directory];
     while (pending.length && this.available()) {
       for (const entry of this.directory(pending.pop()!)) {

@@ -9,7 +9,7 @@ import {
   recordDeferredPluginMigrations,
 } from "../infra/deferred-plugin-migrations.js";
 import {
-  applyPluginDoctorCompatibilityMigrations as migrateCompatibility,
+  readPluginDoctorContracts,
   withDeferredPluginDoctorMigrations as withDeferredMigrations,
 } from "../plugins/doctor-contract-registry.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
@@ -29,7 +29,6 @@ it("publishes deferred official Teams listener pins before candidate startup", a
       await fs.mkdir(bundledTeams, { recursive: true });
       const write = (root: string, name: string, data: unknown) =>
         fs.writeFile(path.join(root, name), typeof data === "string" ? data : JSON.stringify(data));
-      // Retain the real Teams contract without scanning unrelated bundled plugins.
       const contract = `export * from ${JSON.stringify(pathToFileURL(path.resolve("extensions/msteams/config-doctor-api.ts")).href)};\n`;
       const manifest = { id: "msteams", channels: ["msteams"], configSchema: { type: "object" } };
       await write(bundledTeams, "package.json", { type: "module" });
@@ -90,13 +89,17 @@ it("publishes deferred official Teams listener pins before candidate startup", a
       });
       const io = createConfigIO({ configPath, observe: false, shellEnvFallback: "defer" });
       const { snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite();
-      const migration = withDeferredMigrations(
+      const migration = await withDeferredMigrations(
         readDeferredPluginMigrations().map(({ pluginId }) => pluginId),
-        () =>
-          migrateCompatibility(snapshot.sourceConfig, {
+        async () => {
+          const contracts = await readPluginDoctorContracts({
+            config: snapshot.sourceConfig,
+            surface: "configRepair",
             pluginIds: ["msteams"],
             historicalWebhookListeners: true,
-          }),
+          });
+          return contracts.applyCompatibilityMigrations(snapshot.sourceConfig);
+        },
       );
       await replaceConfigFile({
         io,

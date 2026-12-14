@@ -90,12 +90,9 @@ export function registerChatCollectedInputReplayCases(
       }
       if (legacy) {
         const legacyMessage = structuredClone(message);
-        // Legacy receipts predate the admitted request identity.
         delete legacyMessage["__openclaw"]?.chatRequestIdentity;
         delete legacyMessage["__openclaw"]?.requesterOrigin;
         if (!recordedClient) {
-          // Shipped Gateway receipts predate transport.clients. Seed only after
-          // collection, whose live owner still requires its exact accepted bytes.
           delete legacyMessage["__openclaw"]?.transport;
         }
         const { timestamp: _timestamp, ...stableMessage } = legacyMessage;
@@ -118,7 +115,6 @@ export function registerChatCollectedInputReplayCases(
           );
         expect(seeded.changes).toBe(1);
         if (disposition === "interrupted") {
-          // Old installs may retain these bytes, but ordinary history never revives their custody.
           database.db
             .prepare(
               "UPDATE session_pending_inputs SET state = 'interrupted' WHERE session_key = ? AND session_id = ? AND run_id = ?",

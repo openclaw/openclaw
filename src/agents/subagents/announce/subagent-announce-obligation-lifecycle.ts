@@ -6,7 +6,6 @@ import {
   type SubagentAnnounceFlowOutcome,
 } from "./subagent-announce-obligation.js";
 
-/** A committed transport receipt wins even when its persistence observer fails. */
 type AnnounceObligation = {
   readonly outcome: SubagentAnnounceFlowOutcome;
   readonly reported: boolean;
@@ -83,8 +82,6 @@ export function createSubagentAnnounceObligation<Completion>(
   return lifecycle ? registerDetachedCompletion(lifecycle, obligation) : obligation;
 }
 
-// Detached native results retain only delivery custody between attempts. Their
-// six-delay budget predates the persisted registry's separate expiry policy.
 const DETACHED_COMPLETION_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
 type DetachedCompletionOwner = {
   obligation: AnnounceObligation;
@@ -174,7 +171,6 @@ function registerDetachedCompletion<Completion>(
     timer.unref();
   };
   const retire = async () => {
-    // Native cleanup can release its handle before the persistence call returns.
     shared.retiring = true;
     const consumed = isConsumed();
     try {
@@ -202,9 +198,11 @@ function registerDetachedCompletion<Completion>(
   };
   const attempt = async () => {
     if (completion === undefined || released || timer || !lifecycle.isCurrent()) {
+      inFlight = undefined;
       return;
     }
     let waiting = false;
+    let consumedAtAdmission: boolean | undefined;
     try {
       if (shared.retiring && !shared.token && !isConsumed()) {
         await lifecycle.retire("unavailable", assertActive);
@@ -212,7 +210,6 @@ function registerDetachedCompletion<Completion>(
         return;
       }
       if (!claim()) {
-        // A duplicate still observes native receipts while the delivery owner runs.
         if (isConsumed()) {
           await lifecycle.retire("consumed", assertActive);
           release();
@@ -249,7 +246,13 @@ function registerDetachedCompletion<Completion>(
         waiting = true;
         return;
       }
-      const delivery = await lifecycle.deliver(completion, assertCurrent);
+      const delivery = await lifecycle.deliver(completion, () => {
+        assertCurrent();
+        consumedAtAdmission ??= isConsumed();
+        if (consumedAtAdmission) {
+          throw new Error("Completion was already consumed");
+        }
+      });
       if (released || !lifecycle.isCurrent()) {
         return;
       }
@@ -273,6 +276,10 @@ function registerDetachedCompletion<Completion>(
       }
     } catch (error) {
       if (!released && lifecycle.isCurrent()) {
+        if (consumedAtAdmission) {
+          await retire();
+          return;
+        }
         if (lifecycle.readiness() === "unavailable") {
           await lifecycle.retire("unavailable", assertCurrent);
           release();
@@ -287,6 +294,7 @@ function registerDetachedCompletion<Completion>(
         }
       }
     } finally {
+      inFlight = undefined;
       if (!waiting) {
         lifecycle.settleExecution();
       }
@@ -296,12 +304,14 @@ function registerDetachedCompletion<Completion>(
     if (inFlight) {
       return inFlight;
     }
-    inFlight = Promise.resolve().then(attempt);
-    const finished = () => {
-      inFlight = undefined;
-    };
-    void inFlight.then(finished, finished);
-    return inFlight;
+    const pending = Promise.resolve().then(attempt);
+    inFlight = pending;
+    void pending.catch(() => {
+      if (inFlight === pending) {
+        inFlight = undefined;
+      }
+    });
+    return pending;
   };
   function wake() {
     clearTimeout(timer);

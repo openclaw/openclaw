@@ -1,11 +1,33 @@
+import { escapeMarkdownText } from "../../../../src/shared/text/escape-markdown.ts";
 import type { ChatSelectionAnnotation } from "./chat-types.ts";
 
-/** Quotes a transcript selection, followed by its comment, as message text. */
+export function escapeChatSelectionText(text: string): string {
+  return escapeMarkdownText(text).replaceAll("\\[", "&#91;").replaceAll("\\(", "&#40;");
+}
+
 export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): string {
+  let paragraph = false;
+  let literal = false;
+  const prepared = annotation.quoteText?.split("\n");
   const quote = annotation.text
-    .trim()
+    .trimEnd()
     .split("\n")
-    .map((line) => (line.trim() ? `> ${line}` : ">"))
+    .map((line, index) => {
+      if (!line.trim()) {
+        paragraph = false;
+        return ">";
+      }
+      const indent = /^(?: {4}| {0,3}\t)/.exec(line);
+      if (indent) {
+        const separator = paragraph ? ">\n" : "";
+        literal ||= paragraph;
+        paragraph = false;
+        return `${separator}>     ${literal ? line : line.slice(indent[0].length)}`;
+      }
+      literal = false;
+      paragraph = true;
+      return `> ${prepared?.[index] ?? escapeChatSelectionText(line)}`;
+    })
     .join("\n");
   const comment = annotation.comment.trim();
   return comment ? `${quote}\n\n${comment}` : quote;
