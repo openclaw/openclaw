@@ -282,10 +282,13 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
 
     // A WebChat room session resolves the room policy under the same owner sender mode:
     // the room's toolsBySender wildcard is skipped, its ordinary tools policy is not.
+    // A WebChat owner replying in an existing channel-room session resolves the room
+    // policy under the same owner sender mode: its toolsBySender wildcard is skipped,
+    // its ordinary tools policy is not.
     const roomCfg = {
       tools: { allow: ["read"] },
       channels: {
-        webchat: {
+        telegram: {
           groups: {
             ops: {
               toolsBySender: { "*": { deny: ["read"] } },
@@ -296,7 +299,8 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
     } as unknown as OpenClawConfig;
     const roomResult = resolveAgentScopedOutboundMediaAccess({
       cfg: roomCfg,
-      sessionKey: "agent:main:webchat:group:ops",
+      sessionKey: "agent:main:telegram:group:ops",
+      requesterSurface: "webchat",
       senderIsOwner: true,
       requesterSenderId: "owner",
       mediaSources: ["/Users/peter/Pictures/photo.png"],
@@ -307,7 +311,7 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
     const roomDenyCfg = {
       tools: { allow: ["read"] },
       channels: {
-        webchat: {
+        telegram: {
           groups: {
             ops: {
               tools: { deny: ["read"] },
@@ -318,7 +322,8 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
     } as unknown as OpenClawConfig;
     const roomDenyResult = resolveAgentScopedOutboundMediaAccess({
       cfg: roomDenyCfg,
-      sessionKey: "agent:main:webchat:group:ops",
+      sessionKey: "agent:main:telegram:group:ops",
+      requesterSurface: "webchat",
       senderIsOwner: true,
       requesterSenderId: "owner",
       mediaSources: ["/Users/peter/Pictures/photo.png"],
