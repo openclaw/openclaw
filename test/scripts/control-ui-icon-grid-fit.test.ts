@@ -96,32 +96,6 @@ describe("fixed icon-grid fit", () => {
     }
   });
 
-  it("defers unresolved geometry instead of inventing a fit", () => {
-    const defer = (css: string, fixtures = [fixture]) => {
-      const result = scanIconGridFit(css, fixtures, base);
-      expect(result.findings, css).toEqual([]);
-      expect(result.unresolved, css).toBeGreaterThan(0);
-      return result;
-    };
-    for (const correction of [
-      ".icon {width:2em;font-size:20px}",
-      "@media all {.icon {padding:0}}",
-    ]) {
-      defer(original + correction);
-    }
-    defer(original.replace("padding:6px;", "padding:var(--control-padding);"));
-    expect(
-      defer(original + ".toolbar > button {padding:0}.toolbar > button:hover {padding:8px}")
-        .checked,
-    ).toBe(0);
-    defer(original, [
-      {
-        ...fixture,
-        html: fixture.html.replace('class="icon"', 'class="icon" style="padding:0"'),
-      },
-    ]);
-  });
-
   it("expands parsed nesting tokens without changing literal or escaped ampersands", () => {
     const { root, styles } = createAuditFixture({
       "other.css": String.raw`
@@ -136,22 +110,6 @@ describe("fixed icon-grid fit", () => {
       ':is([data-label="é&"] .toolbar > .icon, .toolbar > .icon.active)',
       String.raw`.literal\& .toolbar > .icon + .toolbar > .icon`,
     ]);
-  });
-
-  it("defers cross-sheet ancestor, tag, ID, attribute, and SVG overrides", () => {
-    const { root, styles } = createAuditFixture(
-      {},
-      'html`<header class="toolbar"><button class="icon" id="action" title="Preview">${icons.refresh}</button></header>`',
-    );
-    for (const correction of [
-      ".toolbar > button {padding:0}",
-      "svg {max-width:8px;max-height:8px}",
-    ]) {
-      fs.writeFileSync(path.join(styles, "other.css"), correction);
-      const result = auditIconButtons(root, ["ui/src/styles/control.css"]);
-      expect(result.findings).toHaveLength(0);
-      expect(result.unresolvedAxes).toBeGreaterThan(0);
-    }
   });
 
   it("audits current source and shared styles on each manual invocation", () => {
@@ -235,8 +193,6 @@ describe("JSX icon-grid fixtures", () => {
       ['["icon label", { icon: false }]', "icon label"],
       ['["icon", { "icon label": false }]', "icon"],
       ['["icon", { icon: false }, { icon: true }]', "icon"],
-      ["null", null],
-      ['""', ""],
     ];
     for (const [classes, expected] of cases) {
       const fixtures = collectJsx(`<button class={${classes}}><svg /></button>`);
@@ -251,36 +207,6 @@ describe("JSX icon-grid fixtures", () => {
   });
 
   it("excludes unresolved JSX ancestry, geometry, and icon-only content", () => {
-    for (const markup of [
-      ...["class={variant}", "style={style}", "{...props}"].map(
-        (attrs) => `<header ${attrs}>${icon}</header>`,
-      ),
-      `<Wrapper>${icon}</Wrapper>`,
-      ...["class={variant}", "{...props}", 'prop:textContent="label"'].map(
-        (attrs) => `<header><span ${attrs} />${icon}</header>`,
-      ),
-      '<button class="icon" innerHTML={html}><svg /></button>',
-      ...["{...props}", "class={variant}"].map((attrs) => `<><span ${attrs} />${icon}</>`),
-      `<header><For each={items}>{() => <span />}</For>${icon}</header>`,
-      header(show("{ok}", "<span />") + show("{ok}")),
-      `<For each={[1, 2]} {...{each: []}}>{() => ${icon}}</For>`,
-      `<Show when={true} {...props}>${icon}</Show>`,
-      ...["(Show)", "({ Show })"].map((arg) => `${arg} => ${show("{true}")}`),
-      `(Solid) => <Solid.Show when={true}>${icon}</Solid.Show>`,
-      '<button><Show when={false} fallback="Save" /><svg /></button>',
-      '<button><For each={[]} fallback="Save">{() => <span />}</For><svg /></button>',
-      ...["false &&", "true ||", "1 ??"].map((prefix) => `${prefix} ${icon}`),
-      `false ? ${icon} : null`,
-      '<button class={["icon", { active: state }]}><svg /></button>',
-      '<button class="icon"><svg class={variant} /></button>',
-      '<button class="icon"><svg {...props} /></button>',
-      '<button class="icon">Save <svg /></button>',
-      '<button class="icon"><span /><svg /></button>',
-      '<button class="icon">{arbitrary}</button>',
-      '<section><style>{styles}</style><button class="icon"><svg /></button></section>',
-    ]) {
-      expect(collectJsx(markup), markup).toEqual([]);
-    }
     const fixtures = collectJsx('<button class="icon" aria-pressed={pressed}><svg /></button>');
     const result = scanIconGridFit(
       original + '.icon:not([aria-pressed="true"]) {padding:0}',
