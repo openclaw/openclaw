@@ -15,6 +15,10 @@ import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
+  persistedUserTurnKey,
+  turnHoldsToolFailureInstruction,
+} from "../../internal-runtime-context.js";
+import {
   observeReplyDelivery,
   resolveReplyCompletion,
   resolveReplyExpectation,
@@ -372,6 +376,7 @@ export function isSettledTurnCutOffByLengthLimit(
 export function resolveSettledToolTerminalContinuation(
   params: IncompleteTurnRecoveryParams & {
     allowEmptyStopContinuation?: boolean;
+    currentUserIdempotencyKey?: string;
     replyDeliveryState: ReplyDeliveryState;
     payloadCount: number;
     hasTerminalToolPresentation?: boolean;
@@ -448,7 +453,9 @@ export function resolveSettledToolTerminalContinuation(
       }`;
   return {
     instruction:
-      allToolsProvenSettled && (failedToolNames.size > 0 || hasStaleToolError)
+      allToolsProvenSettled &&
+      (failedToolNames.size > 0 || hasStaleToolError) &&
+      !turnHoldsToolFailureInstruction(attempt.messagesSnapshot, params.currentUserIdempotencyKey)
         ? `${instruction} ${TOOL_FAILURE_INSTRUCTION}`
         : instruction,
     disableTools: !keepTools,
@@ -554,6 +561,7 @@ export function resolveNonVisibleTurnRetryInstructions(
     replyDeliveryState: ReplyDeliveryState;
     settledToolPayloadCount: number;
     hasTerminalToolPresentation?: boolean;
+    currentUserIdempotencyKey?: string;
   },
 ): [reasoningOnly: string | null, emptyResponse: string | null] {
   const settled = resolveSettledToolTerminalContinuation({
@@ -618,6 +626,7 @@ export function resolveSettledTurnFinalizationRequest(input: {
     aborted: terminalAborted,
     timedOut: terminalTimedOut,
     attempt: input.attempt,
+    currentUserIdempotencyKey: persistedUserTurnKey(input.runParams.userTurnTranscriptRecorder),
   });
   return continuation?.disableTools ? continuation.instruction : null;
 }

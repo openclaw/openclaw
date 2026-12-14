@@ -2,6 +2,7 @@ import { assert, expect, it } from "vitest";
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import type { Context } from "../../../llm/types.js";
 import { readSessionTranscriptReplayGroups } from "../../../plugin-sdk/context-engine-transcript-runtime.js";
+import { persistedUserTurnKey } from "../../internal-runtime-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import {
   createAssistant,
@@ -12,6 +13,7 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import {
   persistSessionSystemPrompt,
@@ -19,6 +21,7 @@ import {
   retainEmbeddedSessionPromptState,
 } from "../session-prompt-state.js";
 import { withInterruptedTurn, withReplaySession } from "./attempt-session-replay.test-support.js";
+import { resolveSettledToolTerminalContinuation } from "./incomplete-turn-recovery.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
 
@@ -278,6 +281,82 @@ it("reuses recorded tool-failure guidance when a resumed request is rejected aga
   for (const request of requests.slice(2)) {
     expect(occurrences(request, TOOL_FAILURE_INSTRUCTION)).toBe(1);
   }
+});
+
+it("adds recorded tool-failure guidance once to a settled-tool continuation after a resumed request", async () => {
+  const requests: Context["messages"][] = [];
+  const write = {
+    ...createStubTool("write"),
+    execute: async () => {
+      throw new Error("Write failed.");
+    },
+  };
+  streamMocks.streamSimple.mockImplementation((model, context) => {
+    const step = requests.push(structuredClone(context.messages));
+    if (step === 1 || step === 3) {
+      const id = step === 1 ? "original-write" : "retried-write";
+      const call = { type: "toolCall" as const, id, name: "write", arguments: {} };
+      return createAssistantResultStream(createAssistant(model, [call], "toolUse"));
+    }
+    if (step === 2) {
+      return createAssistantResultStream({
+        ...createAssistant(model, [], "error"),
+        errorMessage: "HTTP 401: authentication expired",
+      });
+    }
+    if (step === 4) {
+      return createAssistantResultStream(createAssistant(model, [], "stop"));
+    }
+    return createAssistantResultStream(createAssistant(model, "Write failed."));
+  });
+  await withInterruptedTurn(
+    true,
+    async (fixture) => {
+      await withReplaySession(
+        fixture,
+        async (session, submit) => {
+          await submit();
+          fixture.attempt.replayCurrentTranscript = "with_tool_failure_instruction";
+          await submit();
+          const continuation = resolveSettledToolTerminalContinuation({
+            executionContract: "strict-agentic",
+            replyDeliveryState: "missing",
+            allowEmptyStopContinuation: true,
+            payloadCount: 0,
+            aborted: false,
+            timedOut: false,
+            currentUserIdempotencyKey: persistedUserTurnKey(
+              fixture.attempt.userTurnTranscriptRecorder,
+            ),
+            attempt: makeEmbeddedRunnerAttempt({
+              messagesSnapshot: session.messages,
+              lastAssistant: session.messages.findLast((message) => message.role === "assistant"),
+              itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+              toolMetas: [{ toolName: "write", toolCallId: "retried-write", isError: true }],
+            }),
+          });
+          assert(continuation, "Expected a settled-tool continuation");
+          Object.assign(fixture.attempt, {
+            prompt: continuation.instruction,
+            replayCurrentTranscript: undefined,
+            skipPreparedUserTurnMessage: true,
+            suppressNextUserMessagePersistence: true,
+          });
+          await submit();
+          expect(session.getLastAssistantText()).toBe("Write failed.");
+        },
+        { withoutPendingInput: true, customTools: [write] },
+      );
+    },
+    { interruptedTurn: false, admittedReceipt: true },
+  );
+  const [, , , previousRequest, continuationRequest] = requests;
+  assert(
+    previousRequest && continuationRequest && requests.length === 5,
+    "Expected the resumed requests and one continuation request",
+  );
+  expect(continuationRequest.slice(0, previousRequest.length)).toEqual(previousRequest);
+  expect(occurrences(continuationRequest, TOOL_FAILURE_INSTRUCTION)).toBe(1);
 });
 
 it("keeps the repetition reminder in place for the rest of the attempt", async () => {

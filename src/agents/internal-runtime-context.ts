@@ -7,7 +7,9 @@ import {
   RUNTIME_CONTEXT_CUSTOM_TYPE,
   RUNTIME_CONTEXT_END_MARKER,
 } from "../llm/types.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { escapeRegExp } from "../shared/regexp.js";
+import { TOOL_FAILURE_INSTRUCTION } from "./tool-outcome-instructions.js";
 
 export {
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
@@ -403,6 +405,31 @@ export function historyLengthBeforeUser(messages: readonly unknown[], key: strin
     ? messages.findLastIndex((message) => isUserMessage(message) && message.idempotencyKey === key)
     : -1;
   return index < 0 ? messages.length : index;
+}
+
+export function persistedUserTurnKey(
+  recorder:
+    | Pick<UserTurnTranscriptRecorder, "hasPersisted" | "getPersistedMessage" | "message">
+    | undefined,
+): string | undefined {
+  return recorder?.hasPersisted() === true
+    ? (recorder.getPersistedMessage?.() ?? recorder.message)?.idempotencyKey
+    : undefined;
+}
+
+export function turnHoldsToolFailureInstruction(
+  messages: readonly unknown[],
+  userIdempotencyKey: string | undefined,
+): boolean {
+  return messages
+    .slice(historyLengthBeforeUser(messages, userIdempotencyKey))
+    .some(
+      (message) =>
+        typeof message === "object" &&
+        message !== null &&
+        Reflect.get(message, "role") === "custom" &&
+        Reflect.get(message, "content") === TOOL_FAILURE_INSTRUCTION,
+    );
 }
 
 export function resolvePendingRuntimeContextReplay<T>(params: {

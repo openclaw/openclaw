@@ -32,6 +32,7 @@ import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
 } from "../../failover/assistant-request-failure-copy.js";
+import { persistedUserTurnKey } from "../../internal-runtime-context.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
@@ -229,6 +230,7 @@ export async function resolveEmbeddedRunTerminal(input: {
             attempt,
           }),
           hasTerminalToolPresentation: Boolean(input.readTerminalToolPresentation()),
+          currentUserIdempotencyKey: persistedUserTurnKey(runParams.userTurnTranscriptRecorder),
         })
       : [null, null];
   const emptyResponseRetryCounter = textToolCallAttempt

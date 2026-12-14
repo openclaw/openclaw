@@ -8,7 +8,12 @@ import type { ContextEngineSessionTarget } from "../../../context-engine/types.j
 import { getAgentRunContext, registerAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { adoptExecRequestSession } from "../../../infra/exec-request-context.js";
+import {
+  persistedUserTurnKey,
+  turnHoldsToolFailureInstruction,
+} from "../../internal-runtime-context.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import type { CustomMessage } from "../../sessions/messages.js";
 import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
@@ -189,16 +194,14 @@ export async function createEmbeddedRunSessionPromptState(input: {
   const canReplayCurrentUserTurn = () => {
     const recorder = params.userTurnTranscriptRecorder;
     return (
-      !activePrompt.internal &&
-      activePrompt.persisted &&
-      recorder?.hasPersisted() === true &&
-      Boolean((recorder.getPersistedMessage?.() ?? recorder.message)?.idempotencyKey)
+      !activePrompt.internal && activePrompt.persisted && Boolean(persistedUserTurnKey(recorder))
     );
   };
   const continueTranscript = (options?: {
     unsettledTail?: boolean;
     includeToolFailureInstruction?: boolean;
     afterRepetition?: true;
+    transcript?: readonly AgentMessage[];
   }) => {
     if (options?.includeToolFailureInstruction) {
       activePrompt.includeToolFailureInstruction = true;
@@ -210,7 +213,11 @@ export async function createEmbeddedRunSessionPromptState(input: {
       return;
     }
     activateInternalPrompt(
-      activePrompt.includeToolFailureInstruction
+      activePrompt.includeToolFailureInstruction &&
+        !turnHoldsToolFailureInstruction(
+          options?.transcript ?? [],
+          persistedUserTurnKey(params.userTurnTranscriptRecorder),
+        )
         ? `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
         : TRANSCRIPT_CONTINUATION_PROMPT,
       options?.afterRepetition,
@@ -355,6 +362,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
       includeToolFailureInstruction?: boolean;
       afterRepetition?: true;
       messages?: NonNullable<EmbeddedRunAttemptParams["continuation"]>["messages"];
+      transcript?: readonly AgentMessage[];
     }) => {
       if (params.modelRun === true || params.promptMode === "none") {
         return;

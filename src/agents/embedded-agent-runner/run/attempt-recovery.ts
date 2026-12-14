@@ -465,7 +465,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       }
     }
     sessionPromptState.markOwnedTranscriptRetry();
-    sessionPromptState.continueFromCurrentTranscript();
+    sessionPromptState.continueFromCurrentTranscript({ transcript: attempt.messagesSnapshot });
     recordRecoveryDecision("accepted", "boundary_maintenance");
     return retry();
   }
@@ -496,6 +496,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
       unsettledTail: true,
+      transcript: attempt.messagesSnapshot,
       ...(stoppedOutputCode === REPETITIVE_OUTPUT_ERROR_CODE ? { afterRepetition: true } : {}),
     });
     await emitRetryStatus({
@@ -576,6 +577,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     sessionPromptState.continueFromCurrentTranscript({
       messages: runtime.pluginHarnessOwnsTransport ? attempt.messagesSnapshot : undefined,
       unsettledTail: !rejectedWithoutOutput,
+      transcript: attempt.messagesSnapshot,
     });
     recordRecoveryDecision("accepted", "transient_retry");
     return outputLimitFailure ? retry() : retry({ lastRetryFailoverReason: failureReason });
@@ -686,7 +688,10 @@ export async function recoverEmbeddedRunAttempt(input: {
       (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal)
     ) {
       sessionPromptState.markOwnedTranscriptRetry();
-      sessionPromptState.continueFromCurrentTranscript(continuation);
+      sessionPromptState.continueFromCurrentTranscript({
+        ...continuation,
+        transcript: attempt.messagesSnapshot,
+      });
     }
     recordRecoveryDecision("accepted", "settled_tools_fallback");
     if (!promptError) {
