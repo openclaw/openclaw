@@ -1,3 +1,4 @@
+import { hasOutboundMedia } from "../../infra/outbound/reply-payload-parts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type {
   PluginHookReplyPayloadSendingContext,
@@ -44,7 +45,7 @@ export async function runReplyPayloadSendingHook(
     return null;
   }
   const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
-  if (params.kind === "block" && originalText !== payload.text) {
+  if (params.kind === "block" && originalText !== payload.text && hasOutboundMedia(payload)) {
     setReplyPayloadMetadata(payload, { blockTextBeforeHook: originalText ?? "" });
   }
   const metadata = getReplyPayloadMetadata(params.payload);

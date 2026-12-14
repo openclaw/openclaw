@@ -35,30 +35,31 @@ import type { AgentStepSession } from "./sessions-send-tool.types.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
 
-function shouldSkipReplyPart(
+function replyPartOutcome(
   delivery: FinalDelivery | undefined,
   target: SourceDeliveryTarget,
   index?: number,
-): boolean {
+): "covered" | "rejected" | undefined {
   if (!delivery) {
-    return false;
-  }
-  if (delivery.status === "rejected") {
-    return true;
+    return undefined;
   }
   const route =
-    index !== undefined && delivery.mediaRoutes ? delivery.mediaRoutes[index] : delivery.route;
-  return (
-    route === "rejected" ||
-    Boolean(
-      route &&
-      route.accountId === target.accountId &&
-      sourceDeliveryTargetsMatch(
-        { provider: route.channel, to: route.to, threadId: stringifyRouteThreadId(route.threadId) },
-        target,
-      ),
+    delivery.status === "rejected"
+      ? "rejected"
+      : index !== undefined && delivery.mediaRoutes
+        ? delivery.mediaRoutes[index]
+        : delivery.route;
+  if (route === "rejected") {
+    return route;
+  }
+  return route &&
+    route.accountId === target.accountId &&
+    sourceDeliveryTargetsMatch(
+      { provider: route.channel, to: route.to, threadId: stringifyRouteThreadId(route.threadId) },
+      target,
     )
-  );
+    ? "covered"
+    : undefined;
 }
 
 function approvedCaption(block: FollowupStreamedPart) {
@@ -100,7 +101,7 @@ function remainingStreamText(
       continue;
     }
     const approved = approvedCaption(block);
-    if (shouldSkipReplyPart(block.delivery, target)) {
+    if (replyPartOutcome(block.delivery, target)) {
       chars.fill("", offset, end);
     } else if (end > offset && approved !== undefined) {
       const leading = chars[offset]?.match(/^\s*/u)?.[0] ?? "";
@@ -125,14 +126,24 @@ function resolveSelfReplyParts(
   }
   const parts: FollowupReplyPart[] = finals.length ? [...finals] : [reply];
   const listed = new Set(
-    parts.flatMap((part) => part.mediaUrls ?? []).map(normalizeMediaReferenceForComparison),
+    parts
+      .flatMap(
+        (part) =>
+          part.mediaUrls?.filter(
+            (_, i) => replyPartOutcome(part.delivery, target, i) !== "rejected",
+          ) ?? [],
+      )
+      .map(normalizeMediaReferenceForComparison),
   );
   const covered = new Set<string>();
   for (const block of blocks) {
     const mediaUrls = block.mediaUrls.filter((url, index) => {
       const key = normalizeMediaReferenceForComparison(url);
-      if (shouldSkipReplyPart(block.delivery, target, index)) {
-        covered.add(key);
+      const outcome = replyPartOutcome(block.delivery, target, index);
+      if (outcome) {
+        if (outcome === "covered" || !finals.length) {
+          covered.add(key);
+        }
         return false;
       }
       if (listed.has(key)) {
@@ -142,10 +153,9 @@ function resolveSelfReplyParts(
       return true;
     });
     const caption =
-      !reply.text &&
+      (block.sourceText === "" || !reply.text) &&
       block.mediaUrls.length &&
-      !shouldSkipReplyPart(block.delivery, target) &&
-      !finals.some((part) => part.text || part.delivery?.status === "rejected")
+      !replyPartOutcome(block.delivery, target)
         ? (approvedCaption(block) ?? "")
         : "";
     if (mediaUrls.length || caption) {
@@ -157,7 +167,7 @@ function resolveSelfReplyParts(
   const missing = remainingStreamText(reply.text, blocks, target, streamedOnly);
   const original = reply.text.replace(/\s+/gu, "");
   const outstanding = parts.map(({ text: caption, mediaUrls, audioAsVoice, delivery }) => ({
-    text: shouldSkipReplyPart(delivery, target)
+    text: replyPartOutcome(delivery, target)
       ? ""
       : caption &&
           delivery?.status === "pending" &&
@@ -169,7 +179,7 @@ function resolveSelfReplyParts(
           : caption,
     mediaUrls: mediaUrls?.filter(
       (url, i) =>
-        !shouldSkipReplyPart(delivery, target, i) &&
+        !replyPartOutcome(delivery, target, i) &&
         !covered.has(normalizeMediaReferenceForComparison(url)),
     ),
     audioAsVoice,

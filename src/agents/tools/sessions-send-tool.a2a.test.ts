@@ -213,6 +213,41 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
+  it.each(["block veto", "final veto", "added caption"])(
+    "keeps approved parts independent with %s",
+    async (mode) => {
+      const veto = { status: "rejected" as const };
+      const caption = mode === "added caption";
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply("Done"),
+          streamedParts: [
+            {
+              sourceText: "",
+              mediaUrls: [file],
+              approvedText: caption ? "Log" : undefined,
+              delivery: mode === "block veto" ? veto : undefined,
+            },
+          ],
+          finalParts: [
+            {
+              text: "Done",
+              mediaUrls: caption ? [] : [file],
+              delivery: mode === "final veto" ? veto : undefined,
+            },
+          ],
+        },
+      });
+      const sends = gatewayCalls.filter((c) => c.method === "send").map((c) => c.params);
+      expect(sends).toMatchObject(
+        caption
+          ? [{ message: "Done" }, { message: "Log", mediaUrls: [file] }]
+          : [{ message: mode === "final veto" ? "" : "Done", mediaUrls: [file] }],
+      );
+    },
+  );
+
   it("keeps a hook-removed caption out of a file retry after a media block", async () => {
     await runFlow({
       ...topic,
