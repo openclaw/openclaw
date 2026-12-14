@@ -20,48 +20,49 @@ describe("chat composer status localization", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders translated fallback status", () => {
+  it.each([undefined, "active"] as const)(
+    "renders no floating notice for fallback phase %s",
+    (phase) => {
+      const view = mountSolid(() =>
+        renderFallbackIndicatorSolid({
+          phase,
+          selected: "provider/selected",
+          active: "provider/active",
+          requestedFastMode: false,
+          attempts: ["provider/selected: rate limit"],
+          occurredAt: 900,
+        }),
+      );
+      expect(view.container.childElementCount).toBe(0);
+      expect(view.container.textContent).toBe("");
+    },
+  );
+
+  it("renders translated recovery details in the notice and tooltip", () => {
     const view = mountSolid(() =>
       renderFallbackIndicatorSolid({
+        phase: "cleared",
         selected: "provider/selected",
-        active: "provider/active",
+        active: "provider/selected",
+        previous: "provider/active",
         attempts: ["provider/selected: rate limit"],
         occurredAt: 900,
       }),
     );
-    const fallback = view.container.querySelector(".compaction-indicator--fallback");
+    const fallback = view.container.querySelector('[role="status"]');
     const german = flattenTranslations(de);
     expect(fallback?.textContent?.trim()).toBe(
-      german.get("chat.composer.fallbackActive")?.replace("{model}", "provider/active"),
+      german.get("chat.composer.fallbackCleared")?.replace("{model}", "provider/selected"),
     );
-    expect(fallback?.getAttribute("aria-label")).toBe(
-      [
-        german.get("chat.composer.fallbackSelected")?.replace("{model}", "provider/selected"),
-        german.get("chat.composer.fallbackCurrent")?.replace("{model}", "provider/active"),
-        german
-          .get("chat.composer.fallbackAttempts")
-          ?.replace("{attempts}", "provider/selected: rate limit"),
-      ].join(" • "),
-    );
-  });
-
-  it("omits the requested speed from the active fallback notice and its details", async () => {
-    await i18n.setLocale("en");
-    const view = mountSolid(() =>
-      renderFallbackIndicatorSolid({
-        selected: "provider/selected",
-        active: "provider/active",
-        requestedFastMode: false,
-        reason: "rate limit",
-        attempts: ["provider/selected: rate limit"],
-        occurredAt: 900,
-      }),
-    );
-    const status = view.container.querySelector('[role="status"]');
-    const details =
-      "Selected: provider/selected • Active: provider/active • Reason: rate limit • Attempts: provider/selected: rate limit";
-    expect(status?.textContent?.trim()).toBe("Fallback active: provider/active");
-    expect(status?.getAttribute("aria-label")).toBe(details);
+    const details = [
+      german.get("chat.composer.fallbackSelected")?.replace("{model}", "provider/selected"),
+      german.get("chat.composer.fallbackCurrent")?.replace("{model}", "provider/selected"),
+      german.get("chat.composer.fallbackPrevious")?.replace("{model}", "provider/active"),
+      german
+        .get("chat.composer.fallbackAttempts")
+        ?.replace("{attempts}", "provider/selected: rate limit"),
+    ].join(" • ");
+    expect(fallback?.getAttribute("aria-label")).toBe(details);
     expect(view.container.querySelector("openclaw-tooltip")?.content).toBe(details);
   });
 
