@@ -32,7 +32,7 @@ import {
 import type { FollowupRun } from "./queue.js";
 
 const log = createSubsystemLogger("auto-reply/memory-flush");
-const MEMORY_FLUSH_FILE_WRITE_TOOLS = ["write", "edit", "apply_patch", "exec"] as const;
+const MEMORY_FLUSH_FILE_WRITE_TOOLS = ["write"] as const;
 
 export async function prepareMemoryFlushAttempt(params: {
   cfg: OpenClawConfig;

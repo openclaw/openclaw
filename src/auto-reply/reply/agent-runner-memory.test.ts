@@ -676,15 +676,23 @@ describe("runMemoryFlushIfNeeded", () => {
   });
 
   it.each([
-    [["read"], "skipped"],
-    [["read", "write"], "completed"],
-  ] as const)(
-    "gates the daily note on the caller's file-write ceiling (%j -> %s)",
-    async (tools, expectedOutcome) => {
+    { tools: ["read"], existing: false, expectedOutcome: "skipped" },
+    { tools: ["read"], existing: true, expectedOutcome: "skipped" },
+    { tools: ["read", "edit", "apply_patch", "exec"], existing: false, expectedOutcome: "skipped" },
+    { tools: ["read", "edit", "apply_patch", "exec"], existing: true, expectedOutcome: "skipped" },
+    { tools: ["read", "write"], existing: false, expectedOutcome: "completed" },
+  ])(
+    "gates the daily note on the caller's append-only writer ($tools, existing=$existing -> $expectedOutcome)",
+    async ({ tools, existing, expectedOutcome }) => {
       const storePath = path.join(rootDir, "sessions.json");
       const sessionEntry = createFlushSessionEntry();
       const sessionStore = { main: sessionEntry };
       await writeTestSessionStore(storePath, "main", sessionEntry);
+      const targetPath = path.join(rootDir, "memory/2023-11-14.md");
+      if (existing) {
+        await fs.mkdir(path.dirname(targetPath), { recursive: true });
+        await fs.writeFile(targetPath, "existing note\n");
+      }
       const followupRun = createTestFollowupRun({ workspaceDir: rootDir });
       followupRun.operatorAuthority = createTestOperatorAuthority({
         profileId: "guest",
@@ -710,11 +718,14 @@ describe("runMemoryFlushIfNeeded", () => {
         storePath,
       });
 
-      const targetPath = path.join(rootDir, "memory/2023-11-14.md");
       expect(result.outcome).toBe(expectedOutcome);
       if (expectedOutcome === "skipped") {
-        await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
         expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+        if (existing) {
+          await expect(fs.readFile(targetPath, "utf8")).resolves.toBe("existing note\n");
+        } else {
+          await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+        }
       } else {
         await expect(fs.stat(targetPath)).resolves.toBeDefined();
         expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
