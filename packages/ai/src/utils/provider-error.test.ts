@@ -100,6 +100,30 @@ describe("projectProviderError", () => {
     expect(projected.errorMessage).toContain("Connection closed before any response");
   });
 
+  it.each([undefined, "7"])(
+    "keeps structured errors parseable with a request ID and retry header %s",
+    (retryAfter) => {
+      const error = Object.assign(
+        new Error('400: {"error":{"message":"Model is not available","code":"model_not_found"}}'),
+        {
+          status: 400,
+          headers: new Headers({
+            "x-request-id": "req_json",
+            ...(retryAfter ? { "retry-after": retryAfter } : {}),
+          }),
+        },
+      );
+      const projected = projectProviderError(error);
+      expect(projected.errorMessage).toMatch(/^400: \{/u);
+      expect(JSON.parse(projected.errorMessage.slice(5))).toMatchObject({
+        error: { message: "Model is not available", code: "model_not_found" },
+        request_id: "req_json",
+        ...(retryAfter ? { retry_after: 7 } : {}),
+      });
+      expect(projected.retryAfterMs).toBe(retryAfter ? 7_000 : undefined);
+    },
+  );
+
   it("keeps parser causes private instead of treating generated text as a provider diagnostic", () => {
     const error = new Error("OpenClaw transport error: malformed_streaming_fragment", {
       cause: new SyntaxError('Unexpected token "private-generated-text"'),

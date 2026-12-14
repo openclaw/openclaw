@@ -88,7 +88,7 @@ async function surfacedFailure(input: ReturnType<typeof makeInput>): Promise<Fai
 function replyText(failure: FailoverError) {
   return buildKnownAgentRunFailureReplyPayload({
     err: failure,
-    sessionCtx: {},
+    sessionCtx: { ChatType: "direct" },
     resolvedVerboseLevel: "off",
   })?.text;
 }

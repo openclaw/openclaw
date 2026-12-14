@@ -1,5 +1,6 @@
 import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
@@ -228,6 +229,19 @@ export function projectProviderError(
       suffixes.push(`; Retry-After: ${retryAfterSeconds} seconds`);
     }
     if (requestId) {
+      const structured = /^(\d{3}:?\s*)?(\{[\s\S]*\})$/u.exec(projection.errorMessage);
+      const body = structured?.[2] ? safeParseJsonRecord(structured[2]) : undefined;
+      if (structured && body) {
+        const message = `${structured[1] ?? ""}${stableStringify({
+          ...body,
+          request_id: requestId,
+          ...(retryAfterSeconds !== undefined ? { retry_after: retryAfterSeconds } : {}),
+        })}`;
+        if (message.length <= 4096) {
+          projection.errorMessage = message;
+          return projection;
+        }
+      }
       suffixes.push(`; request ID: ${requestId}`);
     }
     if (suffixes.length) {
