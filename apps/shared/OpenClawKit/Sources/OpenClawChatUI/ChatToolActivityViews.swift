@@ -525,6 +525,7 @@ enum ChatToolActivity {
             !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         guard let value = details?.dictionaryValue?["permissionMissing"],
+              !(value.dictionaryValue?["nodeName"]?.value is NSNull),
               let data = try? JSONEncoder().encode(value),
               let request = try? JSONDecoder().decode(NodePermissionRequest.self, from: data),
               filled(request.nodeId), filled(request.command), request.nodeName.map(filled) != false,
@@ -1286,13 +1287,14 @@ struct ChatToolActivityList: View {
                     #endif
                 } else {
                     #if os(iOS)
-                    if let request = shown[run[0]].permissionRequest {
-                        ChatPermissionNotice(request: request)
-                    } else {
-                        ChatToolActivityRow(
-                            item: shown[run[0]],
-                            attempts: self.repeats.attempts[shown[run[0]].id] ?? [])
+                    let item = shown[run[0]]
+                    // A failed call is the refusal itself; an action that landed keeps its receipt above it.
+                    if item.permissionRequest == nil || !item.isError {
+                        ChatToolActivityRow(item: item, attempts: self.repeats.attempts[item.id] ?? [])
                             .equatable()
+                    }
+                    if let request = item.permissionRequest {
+                        ChatPermissionNotice(request: request)
                     }
                     #else
                     ChatToolActivityRow(

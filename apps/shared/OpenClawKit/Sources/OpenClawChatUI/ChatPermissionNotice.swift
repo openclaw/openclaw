@@ -3,9 +3,28 @@ import OpenClawKit
 import SwiftUI
 
 /// A paired Mac refused a call for a missing permission. The iPhone can't grant it, so the notice names the
-/// permission, the Mac and where to grant it there; the person then asks the agent again.
+/// permission, the Mac and what clears it there; the person then asks the agent again.
 struct ChatPermissionNotice: View {
+    /// What clears the refusal on the Mac, following its own recovery for the reported state.
+    enum Recovery: Equatable {
+        /// Settings › This Mac › Permissions: request access, or open System Settings for a denied grant.
+        case permissions
+        /// Settings › This Mac › Capabilities: a capability that is off in OpenClaw.
+        case capabilities
+        /// macOS applies the grant after OpenClaw relaunches.
+        case relaunch
+    }
+
     let request: NodePermissionRequest
+
+    static func recovery(for request: NodePermissionRequest) -> Recovery {
+        switch request.state {
+        case .restartRequired: .relaunch
+        // Location's switch lives with its grant on the Permissions page.
+        case .disabledInOpenClaw: request.capabilities.allSatisfy { $0 == "location" } ? .permissions : .capabilities
+        case .notDetermined, .denied, .staleGrant: .permissions
+        }
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -53,14 +72,24 @@ struct ChatPermissionNotice: View {
     }
 
     private var instruction: Text {
+        let section: String
+        switch Self.recovery(for: self.request) {
+        case .relaunch:
+            return Text(verbatim: String(
+                localized: "On that Mac, quit and reopen OpenClaw",
+                comment: "macOS applies a new permission grant after the Mac app relaunches"))
+        case .permissions: section = String(localized: "Permissions")
+        case .capabilities: section = String(localized: "Capabilities")
+        }
         let parts = String(
             localized: "On that Mac, open OpenClaw and go to %@",
             comment: "The path to the Mac app's permission settings").components(separatedBy: "%@")
-        return parts.dropFirst().reduce(Text(verbatim: parts[0])) { $0 + self.path + Text(verbatim: $1) }
+        let path = self.path(to: section)
+        return parts.dropFirst().reduce(Text(verbatim: parts[0])) { $0 + path + Text(verbatim: $1) }
     }
 
-    private var path: Text {
-        let steps = [String(localized: "Settings"), String(localized: "This Mac"), String(localized: "Permissions")]
+    private func path(to section: String) -> Text {
+        let steps = [String(localized: "Settings"), String(localized: "This Mac"), section]
         let separator = Text(Image(systemName: "chevron.right"))
             .font(OpenClawChatTypography.body(size: 10, weight: .semibold, relativeTo: .caption2))
             .foregroundStyle(Color(uiColor: OpenClawIOSBrand.tertiaryText))
