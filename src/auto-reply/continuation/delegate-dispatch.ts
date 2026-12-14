@@ -190,13 +190,25 @@ export async function dispatchToolDelegates(
     pendingDelegates.slice(0, delegateSlotsAvailable).map((delegate) => ({ delegate })),
   );
   const delegatesOverLimit = pendingDelegates.slice(delegateSlotsAvailable);
+  const isUnprovenRecoveryInterruptedClaim = (delegate: PendingContinuationDelegate): boolean =>
+    Boolean(
+      params.persistBeforeTerminalCommit &&
+      (!delegate.persistedChainState?.expectedRequesterOccurrence?.sessionId ||
+        !delegate.persistedChainState?.expectedRequesterOccurrence?.lifecycleRevision),
+    );
+  const unprovenInterruptedDelegates = interruptedDelegates.filter(({ delegate }) =>
+    isUnprovenRecoveryInterruptedClaim(delegate),
+  );
+  const provableInterruptedDelegates = interruptedDelegates.filter(
+    ({ delegate }) => !isUnprovenRecoveryInterruptedClaim(delegate),
+  );
   let dispatched = 0,
-    rejected = delegatesOverLimit.length + interruptedDelegates.length;
+    rejected = delegatesOverLimit.length + provableInterruptedDelegates.length;
   let currentChainCount = chainState.currentChainCount;
   const foldBearingDelegates = acceptedDelegates
     .map(({ delegate }) => delegate)
     .concat(
-      interruptedDelegates.map(({ delegate }) => delegate),
+      provableInterruptedDelegates.map(({ delegate }) => delegate),
       pendingDelegates,
     );
   // Each distinct cohort the claimed rows carry is charged once, with its receipt, into the
@@ -284,20 +296,14 @@ export async function dispatchToolDelegates(
     enqueueSystemEvent(text, ownerEventOptions({ sessionKey, trusted: true }));
   };
 
+  for (const { delegate } of unprovenInterruptedDelegates) {
+    log.warn(
+      `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding interrupted claim without requester write`,
+    );
+  }
   // Q3 (RFC §5.4.4): a claim whose admission cannot be proven ends in one
   // durable interrupted notice and is never spawned again.
-  for (const { delegate, evidence } of interruptedDelegates) {
-    if (
-      params.persistBeforeTerminalCommit &&
-      (!delegate.persistedChainState?.expectedRequesterOccurrence?.sessionId ||
-        !delegate.persistedChainState?.expectedRequesterOccurrence?.lifecycleRevision)
-    ) {
-      log.warn(
-        `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding interrupted claim without requester write`,
-      );
-      rejected -= 1;
-      continue;
-    }
+  for (const { delegate, evidence } of provableInterruptedDelegates) {
     log.info(
       `[continuation:delegate-spawn-interrupted] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} evidence=${evidence?.kind ?? "none"}`,
     );

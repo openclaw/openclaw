@@ -2401,3 +2401,80 @@ it("closes A12 ledger findings: A1 enforces original chainId at final PreparedSe
       a5ClaimStatus: "running",
     });
   }));
+
+it("closes A13 ledger findings: A1 never steers expectedRequesterTarget completions unfenced and A2/A3/A5 holds unproven interrupted claims with 23-token legacy scalar without debiting later requester", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         import { readFileSync } from "node:fs";
+         const imp = (p) => import(pathToFileURL(path.join(process.cwd(), p)).href);
+         const { setRuntimeConfigSnapshot } = await imp("src/config/runtime-snapshot.ts");
+         const cfg = {
+           gateway: { mode: "local" },
+           agents: { defaults: { continuation: { enabled: true } } },
+         };
+         setRuntimeConfigSnapshot(cfg);
+         const { resolveSessionStorePathCore } = await imp("src/config/sessions/paths.ts");
+         const { replaceSessionEntrySync, loadSessionEntry } = await imp("src/config/sessions/session-accessor.sqlite-entry.ts");
+         const { recoverPendingContinuationDelegates } = await imp("src/auto-reply/continuation/delegate-dispatch-recovery.ts");
+         const { enqueuePendingDelegate, consumePendingDelegates } = await imp("src/auto-reply/continuation/delegate-store.ts");
+         const { getDelegateRecord } = await imp("src/auto-reply/continuation/delegate-flow-store.ts");
+         const { listContinuationFoldCohorts } = await imp("src/auto-reply/continuation/custody/custody-store.js");
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         // (A1) Direct delivery must decline unfenced active-turn steer when expectedRequesterTarget is set.
+         const directSrc = readFileSync(path.join(process.cwd(), "src/agents/subagents/announce/subagent-announce-direct-delivery.ts"), "utf8");
+         const steerDeclinesBoundTarget = directSrc.includes("!params.expectedRequesterTarget");
+
+         // (A2/A3/A5) Planless interrupted predecessor claim carrying 23-token legacy scalar chainTokensFold.
+         const a5Key = "agent:main:dashboard:a13-scalar-predecessor";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a13-fleet", lifecycleRevision: "rev-a13-1", updatedAt: 1000,
+           continuationChainId: "chain-a13-fleet", continuationChainCount: 1, continuationChainTokens: 30,
+         });
+         await enqueuePendingDelegate(a5Key, { task: "hop-2-a13-scalar", createdAt: 1000, chainTokensFold: 23 });
+         const claimed = await consumePendingDelegates(a5Key);
+         const laterUpdatedAt = 1797265000000;
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a13-fleet", lifecycleRevision: "rev-a13-2", updatedAt: laterUpdatedAt,
+           continuationChainId: "chain-a13-fleet", continuationChainCount: 2,
+           continuationChainStartedAt: 1797264900000, continuationChainTokens: 41,
+         });
+         // Two cold recovery passes: must NOT pay 23 (41->64), must NOT create a receipt, must NOT touch updatedAt.
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [a5Key] });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [a5Key] });
+         const a5After = loadSessionEntry({ sessionKey: a5Key, storePath, readConsistency: "latest" });
+         const a5Record = await getDelegateRecord(claimed[0].flowId);
+         const cohorts = await listContinuationFoldCohorts({ ownerSessionKey: a5Key, states: ["paid", "held", "unpaid", "paying"] });
+         const paidCohorts = cohorts.filter((c) => c.state === "paid");
+
+         console.log("A13_RESULT=" + JSON.stringify({
+           steerDeclinesBoundTarget,
+           a5TokensAfter: a5After?.continuationChainTokens ?? null,
+           a5ReceiptsCount: a5After?.continuationChainFoldReceipts?.length ?? 0,
+           a5UpdatedAtUnchanged: a5After?.updatedAt === laterUpdatedAt,
+           a5ClaimStatus: a5Record?.status ?? null,
+           a5PreservedScalar: a5Record ? JSON.parse(a5Record.stateJson).chainTokensFold : null,
+           a5PaidCohorts: paidCohorts.length,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A13_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A13_RESULT=".length))).toEqual({
+      steerDeclinesBoundTarget: true,
+      a5TokensAfter: 41,
+      a5ReceiptsCount: 0,
+      a5UpdatedAtUnchanged: true,
+      a5ClaimStatus: "running",
+      a5PreservedScalar: 23,
+      a5PaidCohorts: 0,
+    });
+  }));

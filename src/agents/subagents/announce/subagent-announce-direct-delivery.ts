@@ -4,6 +4,7 @@ import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
 import { bindInProcessSessionRun } from "../../../gateway/in-process-session-run.js";
+import { ExpectedExistingSessionChangedError } from "../../../gateway/server-methods/agent-expected-session.js";
 import { resolveExternalBestEffortDeliveryTarget } from "../../../infra/outbound/best-effort-delivery.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -250,12 +251,16 @@ async function sendSubagentAnnounceDirectlyBound(
     });
     // A public completion steers once into the requester's running turn. Ordinary
     // rejection leaves its input queued for the dispatch below.
+    // Continuation-bound completions (expectedRequesterTarget) decline active-turn
+    // steering and use the fenced PreparedSessionRun Gateway admission path so the
+    // original chain incarnation is enforced atomically at admission.
     if (
       !participating &&
       !parentOnly &&
       !params.requireDirectDelivery &&
       params.expectsCompletionMessage &&
-      params.controllerInput
+      params.controllerInput &&
+      !params.expectedRequesterTarget
     ) {
       let steer: SessionControllerSteerResult;
       try {
@@ -541,6 +546,9 @@ async function sendSubagentAnnounceDirectlyBound(
       }
       if (err instanceof SourceOwnerChangedError) {
         return { delivered: false, path: "none", reason: "source_owner_changed" };
+      }
+      if (params.expectedRequesterTarget && err instanceof ExpectedExistingSessionChangedError) {
+        return { delivered: false, path: "none", reason: "requester_incarnation_mismatch" };
       }
       if (hasAnnounceSendEvidence(err)) {
         throw err;
