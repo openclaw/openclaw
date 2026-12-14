@@ -63,6 +63,11 @@ const diagnosticTaskKinds = new Set([
   "session-store-target",
   "session-target-inventory",
   "combined-store-topology",
+  "pluginState.lookup",
+  "pluginState.lookupMany",
+  "pluginState.entries",
+  "pluginState.entriesInKeyRange",
+  "pluginState.count",
 ]);
 
 const diagnosticUsageOperations = new Set([

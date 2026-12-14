@@ -138,12 +138,22 @@ describe("runtime context prompt submission", () => {
       content: "Continue the OpenClaw runtime event.",
       timestamp: 1,
     };
-    attachSteeringRuntimeContext(user, {
-      text: "Private completion",
-      fragments: [{ kind: "conversation-data", text: "Private completion" }],
-    });
-
+    let reads = 0;
+    const context = {
+      text: "Draft completion",
+      consumeForSubmission() {
+        reads++;
+        return { text: this.text };
+      },
+    };
+    attachSteeringRuntimeContext(user, context);
+    const copy = { ...user };
+    context.text = "Private completion";
+    expect(reads).toBe(0);
     const projected = materializeSteeringRuntimeContext([user]);
+    context.text = "Later edit";
+    expect(materializeSteeringRuntimeContext([copy])[0]).toBe(projected[0]);
+    expect(reads).toBe(1);
     expect(projected).toHaveLength(2);
     expect(projected[0]).toMatchObject({
       role: "custom",
