@@ -379,15 +379,18 @@ async function registerLegacy(
   scope = "shared",
   backend: "docker" | "podman" = "docker",
   recordIdentity = true,
+  options: { workspaceDir?: string; pinTarget?: boolean } = {},
 ) {
   runtimeSessionKey = scope;
   legacyBackend = backend;
   await updateRegistry({
     containerName: "legacy-shared",
     backendId: backend,
-    backendTarget: backend === "podman" ? { key: "local", globalArgs: [] } : dockerTarget,
+    ...(options.pinTarget === false
+      ? {}
+      : { backendTarget: backend === "podman" ? { key: "local", globalArgs: [] } : dockerTarget }),
     sessionKey: scope,
-    workspaceDir: root,
+    workspaceDir: options.workspaceDir ?? root,
     image: "test-image",
     createdAtMs: 1,
     lastUsedAtMs: 1,
@@ -446,8 +449,7 @@ it("detects a historical shared mount within the current namespace root", async 
   owner.assertCurrent();
   const historicalRoot = generatedDirectory();
   mounts[0]!.Source = historicalRoot;
-  await registerLegacy("shared", "docker", false);
-  await updateRegistry({ ...(await readRegistry()).entries[0]!, workspaceDir: historicalRoot });
+  await registerLegacy("shared", "docker", false, { workspaceDir: historicalRoot });
   await expect(prepare()).rejects.toThrow("physical generation is not recorded");
   expect(legacyExists).toBe(true);
 });
@@ -527,9 +529,10 @@ it.each(["docker", "podman"] as const)(
     owner.assertCurrent();
     config.agents!.defaults!.workspace = agentWorkspace;
     config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
-    await registerLegacy("agent:main:main", backend, false);
-    const entry = (await readRegistry()).entries[0]!;
-    await updateRegistry({ ...entry, backendTarget: undefined, workspaceDir: agentWorkspace });
+    await registerLegacy("agent:main:main", backend, false, {
+      workspaceDir: agentWorkspace,
+      pinTarget: false,
+    });
     mounts[0]!.Source = agentWorkspace;
     expect((await prepare())?.workspaceDir).toBe(agentWorkspace);
     expect(legacyExists).toBe(true);
@@ -546,11 +549,7 @@ it("preserves an expressly configured legacy custom bind", async () => {
     agentId: "private",
     workspaceDir: agentWorkspace,
   }).scopeKey;
-  await registerLegacy(scopeKey, "docker", false);
-  await updateRegistry({
-    ...(await readRegistry()).entries[0]!,
-    workspaceDir: generatedDirectory(),
-  });
+  await registerLegacy(scopeKey, "docker", false, { workspaceDir: generatedDirectory() });
   config.agents!.defaults!.sandbox!.docker = { binds: [`${root}:/intentional-share`] };
   mounts = [
     { Type: "bind", Source: generatedDirectory(), Destination: "/workspace", RW: true },
@@ -598,7 +597,7 @@ it("retains an incomplete recovery and retries only that exact generation", asyn
   owner.assertCurrent();
   await registerLegacy();
   vi.mocked(preserveSharedWorkspaceRuntime).mockRejectedValueOnce(new Error("archive unavailable"));
-  await expect(prepare()).rejects.toThrow("still exposes managed workspace root");
+  await expect(prepare()).rejects.toThrow("archive unavailable");
   expect(legacyExists).toBe(true);
   expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("pending");
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
