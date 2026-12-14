@@ -50,7 +50,7 @@ it.each(["rendered", "different row", "over history limit", "omitted from submis
       undefined,
       undefined,
       {
-        owner: Symbol(),
+        owner: Symbol("discord-quote-history"),
         key,
         limit: 1,
         rowCount: history.length,
