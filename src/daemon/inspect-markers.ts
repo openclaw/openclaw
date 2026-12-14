@@ -56,8 +56,9 @@ export function classifyGatewayCommand(
     return "unknown";
   }
   const compound = hasTopLevelShellControlOperator(command);
+  const stages = compound ? splitTopLevelStages(command) : [command];
   let result: GatewayCommand = "unknown";
-  for (const stage of compound ? splitTopLevelStages(command) : [command]) {
+  for (const [index, stage] of stages.entries()) {
     const inner = splitShellArgs(stage);
     if (!inner) {
       continue;
@@ -70,13 +71,11 @@ export function classifyGatewayCommand(
       workingDirectory,
       environment,
     );
-    if (typeof job === "object") {
-      if (!compound || job.marker === "openclaw") {
-        return job;
-      }
-      result = { marker: null };
-    } else if (result === "unknown") {
-      result = job;
+    if (!compound || (typeof job === "object" && job.marker === "openclaw")) {
+      return job;
+    }
+    if (index === 0) {
+      result = typeof job === "object" ? { marker: null } : job;
     }
   }
   return result;
