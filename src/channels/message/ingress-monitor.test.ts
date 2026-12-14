@@ -178,6 +178,21 @@ describe("channel ingress monitor", () => {
     });
   });
 
+  it("does not open a lazy queue for ignored input", async () => {
+    const queue = vi.fn(() => {
+      throw new Error("ignored input must not open storage");
+    });
+    const monitor = createMonitor(queue, vi.fn(), { inspect: () => null });
+    try {
+      await expect(monitor.admit({ id: "ignored", lane: "a", text: "ignored" })).resolves.toEqual({
+        kind: "ignored",
+      });
+      expect(queue).not.toHaveBeenCalled();
+    } finally {
+      await monitor.stop();
+    }
+  });
+
   it("keeps mixed receipt times in order and ages retries from actual admission", async () => {
     await withQueue(async (queue) => {
       let now = 100;

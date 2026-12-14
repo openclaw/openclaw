@@ -567,9 +567,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     assertAdmissionOpen("durable");
     const receipt = {
       receivedAt: admitOptions?.receivedAt ?? now(),
-      ...(getQueue().receiptTimeSource &&
-      options.drain.orderBy !== "id" &&
-      admitOptions?.receivedAt === undefined
+      ...(options.drain.orderBy !== "id" && admitOptions?.receivedAt === undefined
         ? { preserveOrder: true }
         : {}),
     };

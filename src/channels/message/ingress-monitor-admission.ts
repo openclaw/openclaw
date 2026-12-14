@@ -53,8 +53,7 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
     }> = [];
     const results: ChannelIngressMonitorAdmissionResult<Awaited<ReturnType<Queue["enqueue"]>>>[] =
       [];
-    const { receipt } = admitOptions;
-    const { receivedAt } = receipt;
+    const { receivedAt } = admitOptions.receipt;
     for (const raw of rawEvents) {
       try {
         const facts = admitOptions.facts ?? (await options.inspect(raw));
@@ -107,6 +106,12 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
     const assertCurrent = () => prepared.forEach((entry) => entry.assertCurrent?.());
     try {
       admissionQueue = options.getQueue();
+      const receipt = {
+        receivedAt,
+        ...(admitOptions.receipt.preserveOrder && admissionQueue.receiptTimeSource
+          ? { preserveOrder: true }
+          : {}),
+      };
       await options.pruneBeforeAdmission();
       assertCurrent();
       const enqueueBatch = admissionQueue.enqueueBatch?.bind(admissionQueue);
