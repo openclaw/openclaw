@@ -37,7 +37,7 @@ media3 = "1.11.1"
 okhttp = "5.5.1"
 play-services-wearable = "20.0.1"
 barcode-scanning = "17.3.0"
-robolectric = "4.18.1"
+robolectric = "4.17"
 room = "3.0.3"
 serialization-json = "1.13.0"
 
