@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { assertAppContainerSpawnSupported } from "../infra/windows-appcontainer-spawn.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
+import type { OomSpawnOptions } from "./linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "./linux-oom-score.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import { brokerSpawnOptions } from "./spawn-broker/pipe.js";
@@ -14,7 +15,7 @@ import type { SpawnInitiation } from "./spawn-initiation.js";
 export function spawnProcess(
   command: string,
   args: string[],
-  options: SpawnOptions,
+  options: OomSpawnOptions,
   initiateSpawn?: SpawnInitiation,
   executionIntent: ProcessExecutionIntent = "gateway-internal",
   executionScopeKey?: string,
@@ -80,7 +81,7 @@ export async function spawnAndWait(params: {
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   argv: string[];
-  options: SpawnOptions;
+  options: OomSpawnOptions;
   spawnImpl?: typeof spawnProcess;
 }): Promise<ChildProcess> {
   assertAppContainerSpawnSupported(params.spawnImpl ? undefined : params.options.stdio);
