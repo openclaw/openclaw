@@ -427,11 +427,7 @@ function canInspectEndedTask(
 }
 
 function endedSubagentTask(entry: SubagentRunRecord) {
-  if (
-    !canInspectEndedTask(entry) ||
-    (entry.spawnMode === "session" &&
-      boundAtCompletion.get(getSubagentRunRuntimeKey(entry))?.bound !== false)
-  ) {
+  if (!canInspectEndedTask(entry)) {
     return undefined;
   }
   const { childSessionKey, childAgentId } = entry;
@@ -551,6 +547,9 @@ async function finishEndedSubagentTask(
     await releaseBoundCommands(taskRunId, childSessionKey);
     return;
   }
+  if (run.spawnMode === "session" && bound !== false) {
+    return;
+  }
   const ended = endedSubagentTask(run);
   if (ended) {
     await stopTaskProcesses(ended.taskRunId, childSessionKey, childAgentId, ended.matches);
@@ -580,8 +579,24 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
 }
 
 export function describeReadyEndedSubagentCommands(entry: SubagentRunRecord | undefined) {
-  const ended = entry && endedSubagentTask(entry);
-  return ended ? describeEndedTaskCommands(ended.matches, ended.endedAt) : undefined;
+  if (!entry) {
+    return undefined;
+  }
+  const bound =
+    entry.spawnMode === "session"
+      ? boundAtCompletion.get(getSubagentRunRuntimeKey(entry))?.bound
+      : false;
+  if (bound === true) {
+    return undefined;
+  }
+  const ended = endedSubagentTask(entry);
+  return ended
+    ? describeEndedTaskCommands(
+        (session) =>
+          (bound === false || session.startedByTaskRunId !== undefined) && ended.matches(session),
+        ended.endedAt,
+      )
+    : undefined;
 }
 
 export function captureSubagentRetainedWork() {

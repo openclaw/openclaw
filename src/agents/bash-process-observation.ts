@@ -178,7 +178,9 @@ export function describeEndedTaskCommands(
             ? isConfirmedRequestedStop(session)
               ? "stopped"
               : `exited, ${renderExecExitLabel(session)}`
-            : "stopping"
+            : session.cancellationRequested
+              ? "stopping"
+              : "still running"
       }`;
     }),
     ...section(

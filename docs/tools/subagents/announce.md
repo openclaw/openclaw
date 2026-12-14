@@ -389,10 +389,10 @@ section with the inline reply, single announcement, or batch of child results
 after `sessions_yield`. It comes from OpenClaw's process records, not the child's reply:
 
 - Commands left running, including during descendant review: the command label
-  `process list` shows, how long each ran, and whether the stop has finished
-  (`stopped`), is still in progress (`stopping`), or could not be confirmed
-  (`stop not confirmed`). If the command exited naturally before the notice
-  was built, it shows the exit result instead of claiming a stop.
+  `process list` shows, how long each ran, and whether it is `still running`
+  without a stop request, `stopping`, `stopped`, or `stop not confirmed`.
+  If the command exited naturally before the notice was built, it shows the exit
+  result instead of claiming a stop.
 - Commands that exited without the child receiving their result (never polled or
   logged, and their exit notice never reached a turn): the label and exit code.
   This includes commands that exit during descendant review.
@@ -400,10 +400,12 @@ after `sessions_yield`. It comes from OpenClaw's process records, not the child'
 Each list shows at most five commands and says how many more were left out. The
 section is left out when there is nothing to report. It is read when the
 completion is built from the current process records without waiting for cleanup.
-It does not mark a stop as confirmed until the process record shows it. If a
-binding check is still pending, the reply can be delivered without the command
-section. Visible spawned sessions keep their commands. A command started in a
-persistently bound conversation stays with it, even if it is later unbound.
+It does not mark a stop as confirmed until the process record shows it. While
+the binding check is pending or unavailable, the reply can still report commands
+already linked to the task without claiming that a stop has started. An active
+binding known at delivery suppresses the notice. Visible spawned sessions keep
+their commands. A command started in a persistently bound conversation stays
+with it, even if it is later unbound.
 An active persistent binding at follow-up completion also keeps the command
 running. A thread created for a one-shot run ends its binding with that run;
 it does not extend the command's lifetime.

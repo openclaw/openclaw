@@ -96,7 +96,7 @@ it("tells the requester which commands the finished child left running or never 
       "Commands left behind:",
       "<prompt-data>",
       "Commands left running:",
-      "- bash scripts/run-tests.sh (ran 1m25s, stopping)",
+      "- bash scripts/run-tests.sh (ran 1m25s, still running)",
       "- node scripts/serve.js (ran 1m15s, stop not confirmed)",
       "Commands that exited; the worker never received the result:",
       "- bash scripts/lint.sh (code 3)",

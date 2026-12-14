@@ -4,12 +4,14 @@ import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { sessionMutationHandlers } from "../../../gateway/server-methods/sessions-mutations.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { recordOperationBackendRunId } from "../../../sessions/session-controller.state.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { isPidAlive } from "../../../shared/pid-alive.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outcome.js";
@@ -22,6 +24,7 @@ import {
 } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { createExecTool } from "../../bash-tools.exec-run.js";
+import { finishSessionsSendReply } from "../../tools/sessions-send-reply-flow.js";
 import { killAllControlledSubagentRuns } from "./subagent-control-kill.js";
 import {
   describeReadyEndedSubagentCommands,
@@ -297,6 +300,161 @@ it.skipIf(process.platform === "win32")(
     }
   },
   60_000,
+);
+
+it.skipIf(process.platform === "win32").each(["unbound", "active", "unavailable"] as const)(
+  "returns an inline command notice before the follow-up binding settles (%s)",
+  async (binding) => {
+    const silent = binding === "active";
+    const runId = "inline-followup";
+    const childSessionKey = "agent:main:subagent:inline-notice";
+    const storePath = await writeChildSession(fixture.stateDir, childSessionKey, runId, "revision");
+    const { operation } = await admitRequesterTurnForTest(parentKey, storePath);
+    const requesterTurnRunId = "inline-parent";
+    recordOperationBackendRunId(operation, requesterTurnRunId);
+    onTestFinished(async () => {
+      operation.complete();
+      await operation.ownerSettlement;
+    });
+    const sessionEntry = loadSessionEntry({ storePath, sessionKey: childSessionKey })!;
+    await registerSubagentRun({
+      runId,
+      childSessionKey,
+      childAgentId: "main",
+      sessionEntry,
+      requesterSessionKey: parentKey,
+      requesterAgentId: "main",
+      requesterDisplayKey: parentKey,
+      requesterTurnRunId,
+      task: "Report the unfinished command",
+      cleanup: "keep",
+      spawnMode: "session",
+      completionTarget: "parent",
+      expectsCompletionMessage: true,
+    });
+    const pids = await startChildProcesses(childSessionKey, runId);
+    const terminalWait = createDeferredCore();
+    const bindingStarted = createDeferredCore();
+    const bindings = await import("../../../infra/outbound/session-binding-service.js");
+    const completionBinding =
+      createDeferredCore<Awaited<ReturnType<typeof bindings.listSessionBindingsBySessionAsync>>>();
+    const listBindings = bindings.listSessionBindingsBySessionAsync;
+    using _ = vi.spyOn(bindings, "listSessionBindingsBySessionAsync").mockImplementation((key) => {
+      if (key !== childSessionKey) {
+        return listBindings(key);
+      }
+      bindingStarted.resolve();
+      return completionBinding.promise;
+    });
+    const answer = "The background command has started.";
+    const terminalReply = silent
+      ? { disposition: "silent" as const }
+      : { disposition: "visible" as const, text: answer };
+    const startedAt = Date.now();
+    const inline = finishSessionsSendReply({
+      start: { ok: true, runId, targetDisposition: "queued" },
+      registryCompletion: true,
+      requesterTurnRunId,
+      replyContext: {
+        callGateway: async <T>(request: { method: string }) => {
+          expect(request.method).toBe("agent.wait");
+          terminalWait.resolve();
+          return { status: "ok", terminalReply } as T;
+        },
+        requesterSessionKey: parentKey,
+        targetSessionKey: childSessionKey,
+        targetAgentId: "main",
+        displayKey: childSessionKey,
+        replyTimeoutMs: 10_000,
+      },
+      targetSession: {
+        agentId: "main",
+        canonicalKey: childSessionKey,
+        storeKeys: [childSessionKey],
+        storePath,
+        store: { [childSessionKey]: sessionEntry },
+      },
+      cfg: getRuntimeConfig(),
+      requesterAgentId: "main",
+      promptedAt: startedAt,
+      timeoutSeconds: 10,
+      deadlineAtMs: startedAt + 10_000,
+      targetIsSubagent: true,
+      isIsolatedCronRequester: false,
+    });
+    try {
+      await awaitGateBeforeSettlement(
+        terminalWait.promise,
+        inline,
+        "Reply did not wait for task end",
+      );
+      lifecycle(runId, childSessionKey, { phase: "end", terminalReply });
+      await awaitGateBeforeSettlement(
+        bindingStarted.promise,
+        inline,
+        "Cleanup lookup did not start",
+      );
+      const { details } = await inline;
+      expect(details).toMatchObject(
+        silent ? { status: "no_reply" } : { status: "ok", reply: answer },
+      );
+      expect(subagentRuns.get(runId)?.completion?.required).toBe(false);
+      const tracked = liveInScope(childSessionKey).filter(
+        (process) => process.startedByTaskRunId === runId,
+      );
+      expect(tracked).not.toHaveLength(0);
+      expect(tracked.every((process) => !process.cancellationRequested)).toBe(true);
+      expect(pids.every(isPidAlive)).toBe(true);
+      const notice = JSON.stringify(details);
+      expect.soft(notice).toContain("Commands left behind");
+      expect.soft(notice).toContain("still running");
+      expect.soft(notice).not.toMatch(/, stop(?:ping|ped))/);
+      if (binding === "unavailable") {
+        completionBinding.reject(new Error("Binding lookup unavailable"));
+      } else {
+        completionBinding.resolve(
+          binding === "active"
+            ? [
+                {
+                  bindingId: "persistent-thread",
+                  targetSessionKey: childSessionKey,
+                  targetKind: "subagent",
+                  conversation: {
+                    channel: "discord",
+                    accountId: "default",
+                    conversationId: "thread",
+                  },
+                  boundAt: Date.now(),
+                  status: "active",
+                },
+              ]
+            : [],
+        );
+      }
+      await fixture.settle();
+      if (binding !== "unbound") {
+        expect(pids.every(isPidAlive)).toBe(true);
+        if (binding === "active") {
+          expect(describeReadyEndedSubagentCommands(subagentRuns.get(runId))).toBeUndefined();
+        }
+      } else {
+        await vi.waitFor(() => expect(tracked.every((process) => process.exited)).toBe(true), {
+          timeout: 10_000,
+        });
+        expect(pids.filter(isPidAlive)).toEqual(pids.slice(0, 1));
+      }
+      expect(subagentRuns.get(runId)?.completion?.required).toBe(false);
+    } finally {
+      completionBinding.resolve([]);
+      await inline.catch(() => undefined);
+      for (const pid of pids) {
+        if (isPidAlive(pid)) {
+          process.kill(pid, "SIGKILL");
+        }
+      }
+    }
+  },
+  45_000,
 );
 
 it.each(["original-run", "intermediate-run"])(
