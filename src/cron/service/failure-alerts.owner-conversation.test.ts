@@ -30,8 +30,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// The scheduler and the real Gateway transport together: the incident was a routing
-// decision in the transport, which the service suites replace with a mock.
 async function recordSession(storePath: string, key: string, sessionId: string, to?: string) {
   await replaceSessionEntry(
     { agentId: "main", sessionKey: key, storePath },
@@ -346,7 +344,6 @@ it.each([
                 sessionTarget: "isolated",
                 owner: { agentId: "main", sessionKey: captured.sessionKey },
               },
-          // A channel:last failure alert with primary delivery disabled is an alternate route.
           { channel: "last", inheritSessionThread: false },
         );
         if (binding === "wrong parent peer" || binding === "shared owner") {

@@ -7,7 +7,6 @@ import { withPreparedTranscriptCorrection } from "./session-transcript-correctio
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { withSessionTranscriptWriteAssertion } from "./transcript-write-context.js";
 
-/** Amend only the emitting run's existing receipt in the admitted user's transcript. */
 export async function amendSessionFailureNotice(
   input: TranscriptEntryAnchor,
   terminal: { runId: string; sessionId?: string },

@@ -88,8 +88,6 @@ export async function pollPendingIMessageApprovalReactions(params: {
     }
   }
   const explicitChatIds = [...targetChatIds];
-  // Send-side DM registration may know only a handle, not a chat id. Scan recent chats
-  // for those typed GUID targets or a watch-missed tapback would silently resolve nothing.
   const shouldDiscoverRecentChats =
     params.allowRecentChatDiscovery === true &&
     targets.some((target) => normalizeChatId(target.conversation.chatId) === null);

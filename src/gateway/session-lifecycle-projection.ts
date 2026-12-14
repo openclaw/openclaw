@@ -16,7 +16,6 @@ export function resolveLifecycleFailureSummary(event: LifecycleEventLike): strin
   ) {
     const notice = resolvePublicLifecycleErrorNotice(event.data);
     if (notice) {
-      // Rows and lifecycle fallback snapshots expose the summary, not the private receipt.
       return notice.text;
     }
   }

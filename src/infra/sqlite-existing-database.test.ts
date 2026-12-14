@@ -30,8 +30,6 @@ it("releases a retained reader's snapshot lock while its connection stays open",
   const options = { busyTimeoutMs: 37, assertIdentity() {} };
   using reader = createExistingSqliteRollbackReader(file, options);
 
-  // An observation that reads no table rows still took its snapshot in EXCLUSIVE mode.
-  // The retained connection stays open; a writer must not wait on that ended snapshot.
   reader((db) => {
     expect(prepare.mock.calls.filter(([sql]) => /PRAGMA busy_timeout/iu.test(sql))).toEqual([]);
     expect(exec.mock.calls.filter(([sql]) => /PRAGMA busy_timeout/iu.test(sql))).toEqual([]);
@@ -49,7 +47,6 @@ it("releases a retained reader's snapshot lock while its connection stays open",
     expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 37 });
     prepare.mockClear();
     transact(() => {
-      // Constructor policy is already known; lock admission restores it before the write.
       expect(prepare.mock.calls.filter(([sql]) => /PRAGMA busy_timeout/iu.test(sql))).toEqual([]);
       expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 37 });
       db.exec("INSERT INTO t VALUES (4)");

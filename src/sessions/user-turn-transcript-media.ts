@@ -12,8 +12,6 @@ import type {
 const uncertainInputOwners = new WeakSet<UserTurnTranscriptRecorder>();
 
 function retainUncertainInputMedia(recorder: UserTurnTranscriptRecorder, error: unknown): never {
-  // Lost settlement can hide a committed input that references the media.
-  // Missing commit evidence does not give cleanup ownership of those bytes.
   if (hasSqliteWorkerOutcomeUnknown(error)) {
     uncertainInputOwners.add(recorder);
   }

@@ -1,10 +1,3 @@
-/**
- * Use a disposable clone of a synthetic SQLite fixture and a synthetic workspace.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-entry-read-measure.ts
- *   <seed|measure> <sqlite-path> <workspace> [turns] [parent-placement-source.ts]
- * Run five serial, counterbalanced A1/A2/B rounds in fresh processes. Compare warm
- * request-hook CPU, wall time and collected allocation, with the same history digest.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session, type HeapProfiler } from "node:inspector/promises";

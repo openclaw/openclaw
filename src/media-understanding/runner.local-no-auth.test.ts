@@ -47,7 +47,6 @@ vi.mock("../plugins/providers.js", async (importOriginal) => ({
 
 vi.mock("../plugins/provider-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/provider-runtime.js")>()),
-  // This plugin-free suite must not load bundled plugins to find retired profiles.
   resolveProviderDeprecatedAuthProfileIds: () => [],
 }));
 
@@ -117,7 +116,6 @@ async function checkAudioCase(params: AudioCase, expected: Expected) {
 }
 
 const hookAuth = { kind: "api-key", apiKey: "hook-key", source: "media auth hook" } as const;
-// Plugin no-auth remains available after generic auth misses.
 it.each<[AudioCase, Expected]>([
   [{ resolveAuth: noAuth }, { apiKey: CUSTOM_LOCAL_AUTH_MARKER, auth: noAuth() }],
   [{ resolveAuth: () => hookAuth }, { apiKey: "hook-key", auth: hookAuth }],

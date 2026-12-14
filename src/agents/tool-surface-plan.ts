@@ -22,7 +22,6 @@ export type AgentToolSurfacePlanParams = {
   modelId?: string;
   codeModeOverride?: boolean | "auto";
   disableToolSearch?: true;
-  /** Restore only the restricted catalog of a memory flush on its source's dispatcher pin. */
   memoryFlushDispatcher?: "tool-search" | "code-mode";
   toolsEnabled: boolean;
   disableTools?: boolean;
@@ -35,8 +34,6 @@ export function selectAgentToolSurfaceRuntimeConfig(
   params: AgentToolSurfacePlanParams,
   privateMessageOnly: boolean,
 ) {
-  // Select before overlay cloning; cloning source config first loses snapshot identity and can
-  // reintroduce unresolved SecretRefs into plugin tool factories.
   const runtimeConfig = selectLiveRuntimeConfig(params.config);
   const selectedToolConfig: OpenClawConfig | undefined =
     privateMessageOnly ||
@@ -58,12 +55,6 @@ const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 13_000;
 const log = createSubsystemLogger("agents/tool-surface");
 let lastOverBudgetWarning: string | undefined;
 
-/**
- * Each plugin gets an equal share of the budget. Plugins asking for less go first, so the share they
- * leave unused goes to the others. Inside a plugin, tools are offered in the order its manifest lists
- * them in `contracts.tools`. A tool that does not fit what is left of its plugin's share loads only if
- * bytes are still free after every plugin had its turn; otherwise it stays deferred.
- */
 function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): string[] {
   const requests = new Map<string, { name: string; bytes: number; rank: number }[]>();
   for (const tool of tools) {
@@ -117,7 +108,6 @@ function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): stri
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
 type ApplyAgentToolSurfaceCatalogParams = Omit<CodeModeCatalogParams, "directToolNames"> & {
   model?: AgentToolSurfacePlanParams["model"];
-  /** Keep the selected host configuration for Tool Search catalog hooks and gateway tool policy. */
   toolSearchRuntimeConfig: OpenClawConfig | undefined;
   codeModeControlsEnabled: boolean;
   toolSearchConfig: ToolSearchConfig;
@@ -130,18 +120,13 @@ export function applyAgentToolSurfaceCatalog({
   model,
   ...catalogParams
 }: ApplyAgentToolSurfaceCatalogParams) {
-  // Reply delivery changes per turn; keep an authorized message tool visible
-  // throughout the conversation instead of changing the provider's tool prefix.
   const applyCatalog = codeModeControlsEnabled
     ? applyCodeModeCatalog
     : toolSearchConfig.mode === "directory"
       ? applyToolSchemaDirectoryCatalog
       : applyToolSearchCatalog;
-  // Code Mode updates the card from the same exec cell that does the work; a separate
-  // top-level progress_card call costs a whole model request.
   const directToolNames = codeModeControlsEnabled ? ["message"] : ["message", "progress_card"];
   if (!codeModeControlsEnabled && catalogParams.config?.tools?.toolSearch === undefined) {
-    // A fixed session inventory can include a refused executor. Do not promote its schema.
     if (
       catalogParams.tools.some(
         (tool) => tool.name === "web_search" && isAgentToolExecutionAvailable(tool),
@@ -153,7 +138,6 @@ export function applyAgentToolSurfaceCatalog({
       directToolNames.push("web_fetch", "memory_search", "memory_get");
     }
   }
-  // Operator include/exclude selectors already decide placement; Code Mode ignores them.
   if (
     codeModeControlsEnabled ||
     (toolSearchConfig.enabled && !toolSearchConfig.include && !toolSearchConfig.exclude)

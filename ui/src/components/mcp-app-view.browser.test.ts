@@ -5,7 +5,6 @@ it("keeps inline MCP App reloads transparent without changing dashboard surfaces
   async function readFrameBackground(boardSurface?: string) {
     const { container, view, unmount } = mountView({});
     try {
-      // The old inline fallback must be visibly different from transparency.
       container.style.setProperty("--card", "rgb(90, 80, 70)");
       if (boardSurface) {
         container.style.setProperty("--board-surface", boardSurface);

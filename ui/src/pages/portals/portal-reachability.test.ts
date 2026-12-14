@@ -33,7 +33,6 @@ describe("probePortalReachable", () => {
     await expect(result).resolves.toBe("unreachable");
     expect(timeoutMock).toHaveBeenCalledWith(4_000);
   });
-  // Probe CSP is not frame-src; unrelated violations must not mask unreachable Portals.
   it.each([
     ["http://127.0.0.1:42065", "blocked"],
     ["inline", "unreachable"],

@@ -51,14 +51,12 @@ function registerDecoder(database: DatabaseSync): void {
           projection.number === true,
         );
       }
-      // Only selected scalars cross the SQLite UDF boundary; the decoded event stays in this call.
       return JSON.stringify(fields);
     },
   );
   registeredDecoders.add(database);
 }
 
-/** `$.a.b[0]` steps; callers pass constant paths. */
 function parseFieldPath(path: string): Array<string | number> {
   const steps = [...path.matchAll(/\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]/g)];
   if (!path.startsWith("$") || steps.map((step) => step[0]).join("") !== path.slice(1)) {
@@ -82,7 +80,6 @@ function projectTranscriptField(
   if (numberOnly || value === undefined || value === null) {
     return null;
   }
-  // json_extract results: TEXT for strings, 1/0 for booleans, JSON text for containers.
   if (typeof value === "string") {
     return value;
   }
@@ -123,7 +120,6 @@ function decodeCompressedTranscriptPayload(bytes: unknown, rawBytes: unknown): s
   }
 }
 
-/** Decode selected rows without copying expanded payloads back through SQLite. */
 export function readTranscriptPayload(row: {
   event_json: string | null;
   event_zstd: Uint8Array | null;
@@ -132,7 +128,6 @@ export function readTranscriptPayload(row: {
   return row.event_json ?? decodeCompressedTranscriptPayload(row.event_zstd, row.event_utf8_bytes);
 }
 
-/** Only selected bodies decode; identity TEXT remains inside SQLite for native repairs. */
 export function transcriptEventJsonSql(
   database: EngineConnection,
   alias: TranscriptPayloadAlias = "transcript_events",
@@ -162,13 +157,6 @@ export function transcriptEventJsonSql(
   return /* kysely-allow-raw: lazy selection evaluates identity expressions once and keeps giant TEXT out of the bounded JS decoder. */ sql<string>`coalesce(${identity}, ${decode})`;
 }
 
-/**
- * One field of the event body, as `json_extract` reads it; `number` keeps only JSON numbers.
- * Use this instead of `json_extract` over `transcriptEventJsonSql` in statements that scan
- * many rows: node:sqlite holds every function result until the statement step returns, so a
- * step that decodes whole compressed bodies keeps all of them alive. This one returns only the
- * field.
- */
 export function transcriptEventFieldSql<T>(
   database: DatabaseSync,
   alias: TranscriptPayloadAlias,
@@ -197,7 +185,6 @@ export function transcriptEventFieldSql<T>(
   return /* kysely-allow-raw: identity bodies stay in SQLite JSON; compressed bodies return one decoded field. */ sql<T | null>`CASE WHEN ${identity} IS NOT NULL THEN ${plain} ELSE ${sql.raw(FIELD_FUNCTION)}(${compressed}, ${bytes}, ${path}, ${options.number ? 1 : 0}) END`;
 }
 
-/** Project several scalar fields from one decoded compressed body; materialize its result per row. */
 export function transcriptEventFieldsSql(
   database: DatabaseSync,
   alias: TranscriptPayloadAlias,

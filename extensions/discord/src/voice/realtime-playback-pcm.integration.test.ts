@@ -81,7 +81,6 @@ it("plays continuous audio arriving during the player's starvation retirement", 
     const stopped = stop(force);
     if (!force && !resumed) {
       resumed = true;
-      // The SDK still plays five silence packets after its natural starvation stop.
       fixture.callbacks.onAudio(pcmTone(100));
     }
     return stopped;
@@ -94,7 +93,6 @@ it("plays continuous audio arriving during the player's starvation retirement", 
       4_000,
     );
     await vi.waitFor(() => expect(fixture.playback.isOutputAudioActive()).toBe(false), {
-      // A successor resource may need its own two-second starvation retirement.
       timeout: 6_000,
     });
     expect(resumed).toBe(true);
@@ -137,7 +135,6 @@ it.each([
         fixture.callbacks.onMark?.("last", playbackComplete.resolve);
       };
       if (resumeAfterMs > 0) {
-        // Resume while the quiet output is draining PCM accepted before its idle deadline.
         resumeTimer = setTimeout(resume, resumeAfterMs);
       } else {
         resume();

@@ -1,6 +1,5 @@
 import { canonicalizeBase64 } from "./base64.js";
 
-/** Prefix used to distinguish inline data URLs from remote/local image references. */
 export const INLINE_IMAGE_DATA_URL_PREFIX = "data:";
 
 const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heis", "heim", "hevm", "hevs"]);
@@ -8,7 +7,6 @@ const HEIF_BRANDS = new Set(["mif1", "msf1"]);
 const IMAGE_SIGNATURE_PREFIX_BASE64_CHARS = 128;
 const INLINE_IMAGE_DATA_URL_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
-/** Sniffs supported inline image formats from decoded bytes. */
 export function sniffInlineImageMime(buffer: Buffer): string | undefined {
   if (buffer.length >= 8 && buffer.readBigUInt64BE(0) === 0x89504e470d0a1a0an) {
     return "image/png";
@@ -50,7 +48,6 @@ export type SanitizedInlineImageBase64 = {
   base64: string;
 };
 
-/** Canonicalizes trusted inline image base64 and rejects malformed or non-image payloads. */
 export function sanitizeInlineImageBase64(params: {
   mimeType: string;
   base64: string;
@@ -105,19 +102,13 @@ function sanitizeInlineImageDataUrlWithAllowedMimes(
   if (allowedMimes && !allowedMimes.has(sanitized.mimeType)) {
     return undefined;
   }
-  // Trust the byte signature over caller-supplied metadata before reinlining.
   return `data:${sanitized.mimeType};base64,${sanitized.base64}`;
 }
 
-/**
- * Canonicalizes trusted inline image data URLs for persistence.
- * Accepts every image signature supported by `sanitizeInlineImageBase64`.
- */
 export function sanitizeInlineImageDataUrlForStorage(imageUrl: string): string | undefined {
   return sanitizeInlineImageDataUrlWithAllowedMimes(imageUrl);
 }
 
-/** Canonicalizes provider-safe inline image data URLs and rejects unsupported formats. */
 export function sanitizeInlineImageDataUrl(imageUrl: string): string | undefined {
   return sanitizeInlineImageDataUrlWithAllowedMimes(imageUrl, INLINE_IMAGE_DATA_URL_MIMES);
 }

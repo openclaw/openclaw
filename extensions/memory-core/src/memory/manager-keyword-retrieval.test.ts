@@ -1,4 +1,3 @@
-// Memory Core tests cover manager keyword retrieval behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
@@ -12,13 +11,10 @@ import { describe, expect, it, vi } from "vitest";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("memory index", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   const { provider: providerFixture } = fixture;
   const {
     createConfig: createCfg,
@@ -59,8 +55,6 @@ describe("memory index", () => {
     });
     const manager = await getPersistentManager(createCfg({ minScore: 0.35, vectorEnabled: false }));
     await manager.sync({ reason: "test" });
-    // Seed the candidate boundary directly; indexing 201 files adds no coverage
-    // of the score completion between keyword and vector retrieval.
     const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId: "main" }).db);
     const insert = db.prepare(
       "INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at) VALUES (?, 'memory/noise.md', 'memory', ?, ?, ?, 'mock-embed', ?, ?, 1)",
@@ -180,7 +174,6 @@ describe("memory index", () => {
   it("keeps the strict threshold for semantic-only hits with active projects", async () => {
     const manager = await getPersistentManager(createCfg({ minScore: 0.35 }));
     expect(manager.status().fts?.available).toBe(true);
-    // Low relevance, not age, must keep this semantic match below the threshold.
     await writeFiles({
       "2026-01-12.md": "Beta unrelated detail.",
       "current.md": "Alpha current detail.",
@@ -188,7 +181,6 @@ describe("memory index", () => {
     });
     await manager.sync({ reason: "test" });
 
-    // The fixture embeds the alpha substring, while FTS requires the complete alphabet token.
     for (const activeProjectKeys of [undefined, ["unrelated-project"]]) {
       const candidates = await manager.search("alphabet", {
         maxResults: 6,

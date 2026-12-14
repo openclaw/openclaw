@@ -1,7 +1,3 @@
-// Entry census only; instrumented results are not CPU/allocation measurements.
-// node --import ./scripts/tsx.mjs scripts/perf/sqlite-context-siblings-measure.mjs [iterations=100]
-// Seeds 1,000 synthetic workspace records, then verifies two warm write arms through
-// the actual SQLite worker. No schema-maintenance or plugin invocation is simulated.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";

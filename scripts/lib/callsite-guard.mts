@@ -1,4 +1,3 @@
-// Shared scanner for guard scripts that reject disallowed source callsites.
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { SourceFile } from "typescript/ast";
@@ -18,7 +17,6 @@ type CallsiteGuardParams = {
   sortViolations?: boolean;
 };
 
-/** Run a callsite guard over TypeScript roots and exit non-zero on violations. */
 export async function runCallsiteGuard(params: CallsiteGuardParams): Promise<void> {
   const repoRoot = resolveRepoRoot(params.importMetaUrl);
   const sourceRoots = resolveSourceRoots(repoRoot, params.sourceRoots);

@@ -34,7 +34,6 @@ export const ORIGINAL_RESOURCE: WorkerResourceReceipt = {
 export const RETAINED_SELECTOR = { mode: "retained-disk", computeWindowSeconds: 600 } as const;
 type Durability = typeof RETAINED_SELECTOR | { mode: "mirrored" };
 
-/** Parse the actual profile boundary: never inject retainedPolicy or bindDisk in this fixture. */
 export function configureRepositoryDurability(workspaceDurability?: Durability) {
   const state = support.testState;
   state.config.cloudWorkers = CloudWorkersConfigSchema.parse({
@@ -49,10 +48,6 @@ export function configureRepositoryDurability(workspaceDurability?: Durability) 
   setRuntimeConfigSnapshot(state.config);
 }
 
-/**
- * Real dispatch, environment/placement/repository writers, Git and node workspace HTTP transfer.
- * Only allocation, enrollment/build and node connection transport are synthetic. No cloud or model.
- */
 export async function repositoryActivationFixture(
   options: {
     workspaceDurability?: Durability;
@@ -127,7 +122,6 @@ export async function repositoryActivationFixture(
   }> = [];
   const provision = vi.fn<WorkerProvider["provision"]>(async (_profile, operationId, request) => {
     request?.assertCurrent?.();
-    // Observe committed policy at the external allocation boundary, not a mocked create result.
     acquisition.push({
       requested: request,
       persisted: structuredClone(

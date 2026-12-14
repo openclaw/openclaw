@@ -130,7 +130,6 @@ describe("memory chunk publication", () => {
         );
       });
       expect(snapshot()).toEqual(before);
-      // Completed provider work is durable even when index publication rolls back.
       const retainedCache = cacheSnapshot();
       expect(retainedCache).toEqual(expect.arrayContaining(cacheBefore));
       expect(retainedCache).toHaveLength(cacheBefore.length + 1);

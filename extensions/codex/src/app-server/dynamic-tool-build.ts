@@ -12,6 +12,7 @@ import {
   resolveAttemptSpawnWorkspaceDir,
   resolveSandboxContext,
   supportsModelTools,
+  type AgentMessage,
   type RuntimeToolSchemaDiagnostic,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
@@ -74,7 +75,6 @@ type OpenClawCodingToolsOptions = NonNullable<
   >[0]
 >;
 
-/** Factory seam for constructing OpenClaw runtime tools without eagerly loading agent-harness. */
 type OpenClawCodingToolsFactory =
   (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"];
 type OpenClawDynamicTool = Awaited<ReturnType<OpenClawCodingToolsFactory>>[number];
@@ -83,6 +83,7 @@ type CodexDynamicToolBuildEvent = Parameters<NonNullable<CodexRunAttemptParams["
 const CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW = new Set(["read", "write"]);
 
 type DynamicToolBuildParams = {
+  getConsumedUserMessages?: () => readonly AgentMessage[] | undefined;
   getToolResultMaxBytes?: OpenClawCodingToolsOptions["getToolResultMaxBytes"];
   params: CodexRunAttemptParams;
   resolvedWorkspace: string;
@@ -106,7 +107,6 @@ type DynamicToolBuildParams = {
   cronCreatorAuthorityUnavailableReason?: OpenClawCodingToolsOptions["cronCreatorAuthorityUnavailableReason"];
   ignoreDisableMessageTool?: boolean;
   ignoreRuntimePlan?: boolean;
-  /** Host fact resolver; injectable only for focused plugin contract tests. */
   isHostScopedToolActive?: (toolName: string) => boolean;
   onYieldDetected: (message: string, acknowledgment?: string) => void;
   claimYieldCompletion?: OpenClawCodingToolsOptions["claimYieldCompletion"];
@@ -196,6 +196,16 @@ export async function buildDynamicTools(
       agentId: input.sessionAgentId,
       policyAgentId: input.policyAgentId,
       ...toolRunContext,
+      getCurrentUserMessages: () => {
+        const consumed = input.getConsumedUserMessages?.();
+        if (consumed) {
+          return consumed;
+        }
+        const opener =
+          !params.skipPreparedUserTurnMessage &&
+          params.userTurnTranscriptRecorder?.getPersistedMessage?.();
+        return opener ? [opener] : [];
+      },
       exec: {
         ...params.execOverrides,
         ...(input.sessionPermissionPolicy ? { mode: input.sessionPermissionPolicy.execMode } : {}),
@@ -211,8 +221,6 @@ export async function buildDynamicTools(
       ...(toolConstructionPlan ? { toolConstructionPlan } : {}),
       messageProvider: messageToolProvider,
       toolPolicyMessageProvider: params.messageProvider ?? params.messageChannel,
-      // Codex dispatches dynamic tools itself, so no tool-start handler reserves a
-      // blocking question's prompt. Hand the tools this run's own way to show one.
       ...(params.onToolResult
         ? {
             questionPrompt: { send: params.onToolResult, messageChannel: messageToolProvider },
@@ -311,7 +319,6 @@ export async function buildDynamicTools(
       disabledNativeSurface:
         input.nativeToolSurfaceEnabled === false
           ? {
-              // Disabled Code Mode has no shell; retain the policy-filtered direct replacement.
               preserveShell:
                 !isCodexMemoryFlushRun(params) &&
                 input.sandbox?.enabled !== true &&
@@ -346,7 +353,6 @@ export async function buildDynamicTools(
       nativeImageInspectionEnabled: input.nativeToolSurfaceEnabled === true,
     });
     toolBuildStages.mark("vision-filtering");
-    // A web_search this turn refuses is listed but enables no search; the policy owner decides.
     const webSearchPresent =
       !webSearchPlan.suppressManagedWebSearch &&
       visionFilteredTools.some(
@@ -355,8 +361,6 @@ export async function buildDynamicTools(
     const persistentCodexWebSearchSurface =
       params.config?.tools?.web?.search?.enabled !== false &&
       !isCodexDynamicToolExcluded(input.pluginConfig, ["web_search"]);
-    // A turn-scoped native restriction must not erase persistent hosted availability.
-    // Permission still comes from the policy owner, independently of managed tools.
     const persistentHostedWebSearchEligible =
       resolveCodexWebSearchPlan({
         config: params.config,
@@ -413,7 +417,6 @@ export async function buildDynamicTools(
               ? ["exec", "process"]
               : [];
         },
-        // A tool the turn already refused stays listed; its executor answers.
         onDenied: (tool) => (isCodexDynamicToolCallable(tool) ? undefined : tool),
       },
     );
@@ -428,15 +431,11 @@ export async function buildDynamicTools(
       modelId: params.modelId,
       modelApi: params.model.api,
       model: params.model,
-      // Durable registration projects the prepared catalog; it must not activate
-      // a different provider runtime while building the thread-stable schema.
       allowProviderRuntimePluginLoad: input.ignoreRuntimePlan ? false : undefined,
       onPreNormalizationSchemaDiagnostics: (diagnostics) =>
         preNormalizationDiagnostics.push(...diagnostics),
     });
     toolBuildStages.mark("runtime-normalization");
-    // Resolve policy before hiding the managed tool. Hosted search follows the
-    // same effective policy, while only one search implementation is exposed.
     const webSearchAllowed =
       nativeWebSearchAllowed ||
       (!webSearchPlan.suppressManagedWebSearch &&
@@ -516,11 +515,7 @@ export function shouldEnableCodexAppServerNativeToolSurface(
     params.pluginHarnessToolPolicyRestricted === true ||
     isCodexMemoryFlushRun(params) ||
     params.disableTools ||
-    // Strict one-shots need the host tool owner's joined process cleanup.
-    // Native command completion cannot certify retired descendant settlement.
     params.oneShotCliRun === true ||
-    // Codex's environment policy is a serialized overlay, not a launch binding.
-    // Let the common host tools own credentials, approvals, and process lifetime.
     params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true
   ) {
     return false;
@@ -529,9 +524,6 @@ export function shouldEnableCodexAppServerNativeToolSurface(
     return false;
   }
   const toolsAllow = params.toolsAllow;
-  // Codex native code mode exposes its shell/file surface as one app-server
-  // capability, so narrow OpenClaw allowlists must fail closed rather than
-  // widening `message` or `web_search` into shell access.
   return (
     (toolsAllow === undefined ||
       toolsAllow.some((name) => normalizeCodexDynamicToolName(name) === "*")) &&
@@ -545,10 +537,6 @@ function canCodexAppServerNativeToolSurfaceHonorSandbox(
   if (!sandbox?.enabled) {
     return true;
   }
-  // Codex app-server native shell, filesystem, and user MCP execution are owned
-  // by the app-server process. Without the explicit exec-server integration,
-  // active OpenClaw sandboxing must disable the native surface and route shell
-  // access through sandbox-backed dynamic tools instead.
   return (
     options.sandboxExecServerEnabled === true &&
     (sandbox.backend || isCodexRemoteExecPlacementSandbox(sandbox)) &&
@@ -560,7 +548,6 @@ function isCodexMemoryFlushRun(
 ): boolean {
   return params?.trigger === "memory" && Boolean(params.memoryFlushWritePath?.trim());
 }
-/** Requires a Codex sandbox environment only when native tools must run inside OpenClaw sandboxing. */
 export function shouldRequireCodexSandboxExecServerEnvironment(params: {
   sandbox?: OpenClawSandboxContext;
   nativeToolSurfaceEnabled: boolean;
@@ -582,8 +569,6 @@ export function resolveCodexSandboxEnvironmentSelection(
   environment: CodexSandboxExecEnvironment | undefined,
   nativeToolSurfaceEnabled: boolean,
 ): CodexTurnEnvironmentParams[] | undefined {
-  // Omitting this selection while a turn sets cwd restores Codex's local
-  // environment; an explicit empty selection keeps native tools disabled.
   return nativeToolSurfaceEnabled ? (environment ? [environment] : undefined) : [];
 }
 export function resolveCodexAppServerExecutionCwd(params: {
@@ -623,7 +608,6 @@ export function disableCodexPluginThreadConfig(config: CodexPluginConfig = {}): 
     },
   };
 }
-/** Adds policy-selected shell aliases in sandbox, Gateway, then node order. */
 async function addShellDynamicTools(
   filteredTools: OpenClawDynamicTool[],
   allTools: OpenClawDynamicTool[],
@@ -633,7 +617,6 @@ async function addShellDynamicTools(
   if (isCodexMemoryFlushRun(input.params)) {
     return filteredTools;
   }
-  // A listed exec or process this turn refuses gets no shell alias.
   const execTool = allTools.find(
     (tool) =>
       normalizeCodexDynamicToolName(tool.name) === "exec" && isCodexDynamicToolCallable(tool),
@@ -662,7 +645,6 @@ async function addShellDynamicTools(
     ])
   ) {
     additions.push(createSandboxShellProjection(execTool, "exec"));
-    // Core exec already disables backgrounding when process is filtered out.
     if (processTool) {
       additions.push(createSandboxShellProjection(processTool, "process"));
     }

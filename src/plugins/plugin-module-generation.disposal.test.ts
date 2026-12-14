@@ -296,7 +296,6 @@ it.each(["consumer", "context engine"])(
         await consumer!.close(cleanup);
       }
       expect(cleanup).toHaveBeenCalledOnce();
-      // A released scope stops routing, so the retired instance refuses the ordinary call.
       expect(() => run(() => value.read())).toThrow(
         scope ? "reloaded or disabled" : "consumer is closed",
       );

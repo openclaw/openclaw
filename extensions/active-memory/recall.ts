@@ -81,8 +81,8 @@ type ActiveRecallParams = {
   storePath: string;
   messageProvider?: string;
   channelId?: string;
+  senderId?: string;
   query: string;
-  /** Undefined uses legacy query identity; null disables request-local reuse. */
   requestKey?: string | null;
   searchQuery: string;
   currentModelProviderId?: string;
@@ -96,7 +96,6 @@ type ActiveRecallParams = {
   memoryAudience?: Parameters<
     OpenClawPluginApi["runtime"]["agent"]["runEmbeddedAgent"]
   >[0]["memoryAudience"];
-  /** Host check for the parent turn's audience; recall state is never retained once it lapses. */
   assertMemoryAudienceCurrent?: () => void;
 };
 
@@ -137,8 +136,6 @@ async function resolveActiveRecall(
     modelProviderId: params.currentModelProviderId,
     modelId: params.currentModelId,
   });
-  // Memory Core re-authorizes every conversation-recall request against live
-  // session state. Never replay a cached private summary after eligibility changes.
   const cacheKey = params.conversationRecall
     ? undefined
     : buildCacheKey({
@@ -189,8 +186,6 @@ async function resolveActiveRecall(
     return cached;
   }
 
-  // Circuit breaker: skip recall when the same agent/model has timed out
-  // too many times in a row.
   const cbKey = buildCircuitBreakerKey(
     params.agentId,
     resolvedModelRef?.provider,
@@ -299,8 +294,6 @@ async function resolveActiveRecall(
       onTranscriptSources: (sources) => {
         transcriptSources = sources;
       },
-      // Completed execution owns the result; transcript recovery and cleanup
-      // must not let a later poll replace it with terminal unavailability.
       onEmbeddedRunSettled: () => terminalMemorySearchWatch?.stop(),
     });
     terminalMemorySearchWatch = watchTerminalMemorySearchResult({
@@ -308,8 +301,6 @@ async function resolveActiveRecall(
       abortSignal: controller.signal,
       toolsAllow: params.config.toolsAllow,
     });
-    // Silently catch late rejections after timeout so they don't become
-    // unhandled promise rejections.
     subagentPromise.catch(() => undefined);
 
     let raceResult = await Promise.race([
@@ -325,8 +316,6 @@ async function resolveActiveRecall(
       "status" in raceResult &&
       raceResult.hasUsableMemoryResult
     ) {
-      // A later unavailable call must not discard a summary grounded in an
-      // earlier successful recall. The existing watchdog remains the deadline.
       fallbackSearchDebug = raceResult.searchDebug;
       fallbackHasUsableMemoryResult = true;
       raceResult = await Promise.race([subagentPromise, timeoutPromise]);
@@ -444,7 +433,6 @@ export async function maybeResolveActiveRecall(
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     sessionId: params.sessionId,
-    // Run-local reuse follows request identity; the cross-turn content cache stays query-based.
     query: params.requestKey ?? params.query,
     authorityFingerprint: params.authorityFingerprint,
     memoryAudience: params.memoryAudience,

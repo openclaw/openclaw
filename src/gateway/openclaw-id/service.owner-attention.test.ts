@@ -16,7 +16,6 @@ import {
   type LinkedClaw,
 } from "./openclaw-id.test-support.js";
 
-// Delivers a member's redemption through the mailbox path the Gateway's reader uses.
 async function redeem(claw: LinkedClaw, authority: OpenClawIdAuthority, email: string) {
   const invite = await ownerInvite(claw, { email });
   expect(
@@ -39,7 +38,6 @@ async function redeem(claw: LinkedClaw, authority: OpenClawIdAuthority, email: s
     redeemNode: (redemption: unknown) => authority.redeemNode(redemption),
   };
   await applyMailboxMessage(mail.message, sink);
-  // Discovery may deliver the same mail again.
   await applyMailboxMessage(mail.message, sink);
   return invite.inviteId;
 }
@@ -111,7 +109,6 @@ describe("OpenClaw ID owner alerts", () => {
     });
     expect(isCurrent()).toBe(true);
 
-    // A cancelled request is no longer worth sending.
     await claw.authority.memberBrowserRequest(browserMail(claw, "a".repeat(32), "cancel"));
     expect(isCurrent()).toBe(false);
     expect(alerts).toHaveBeenCalledOnce();
@@ -131,7 +128,6 @@ describe("OpenClaw ID owner alerts", () => {
     ]);
     expect(alerts.mock.calls[0]![0].id).toContain(first);
 
-    // The restarted Gateway loads the still-pending request and stays quiet about it.
     const restarted = createOpenClawIdAuthority(store);
     const restartedAlerts = vi.fn();
     const { service: restartedService } = serviceFor(restarted, undefined, claw.stateDir, {

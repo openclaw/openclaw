@@ -143,7 +143,6 @@ export async function getAccessTokenResultAsync(
   ) as AzAccessToken;
 }
 
-// Entra device codes default to 15 minutes; keep five minutes for az to finish.
 const AZ_LOGIN_TIMEOUT_MS = 20 * 60 * 1000;
 
 export async function azLoginDeviceCodeWithOptions(params: {

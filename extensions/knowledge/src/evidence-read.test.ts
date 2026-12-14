@@ -12,7 +12,6 @@ import { storeFixture, toolContext, useTestTempDirs, jsonRoundTrip } from "./tes
 
 const tempDirs = useTestTempDirs();
 
-// Every filesystem change stays inside this disposable service fixture.
 async function fixture() {
   const base = tempDirs.make("knowledge-evidence-read-");
 
@@ -23,7 +22,6 @@ async function fixture() {
   return { ...f, base, owner, service, read };
 }
 
-// Upload original bytes through real service operations, including chunking.
 async function upload(f: any, value: any, metadata = {}, context = f.owner) {
   const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value);
   const input = {
@@ -50,7 +48,6 @@ async function upload(f: any, value: any, metadata = {}, context = f.owner) {
   return result.evidence;
 }
 
-// Publish source references instead of constructing internal records.
 async function publish(f: any, attachments: any, context = f.owner) {
   return f.service.save_page(
     {
@@ -64,7 +61,6 @@ async function publish(f: any, attachments: any, context = f.owner) {
   );
 }
 
-// Optimistic-concurrency fields for a mutation of the record's current revision.
 function fence(record: any) {
   return {
     requestId: randomUUID(),
@@ -74,12 +70,10 @@ function fence(record: any) {
   };
 }
 
-// Build immutable source identity for every continuation.
 function inputFor(record: any, evidence: any, extra = {}) {
   return { id: record.id, path: evidence.path, sha256: evidence.sha256, ...extra };
 }
 
-// Verify the schema, JSON byte budget, and scalar safety on every page.
 function checkPage(page: any, maxChars = 3000) {
   expect(Check(contract.operations.evidence_read.output, page)).toBeTruthy();
   expect(page).toStrictEqual(jsonRoundTrip(page));
@@ -92,7 +86,6 @@ function checkPage(page: any, maxChars = 3000) {
   expect(page.verification).toStrictEqual({ hashMatches: true, rangeValid: true });
 }
 
-// Bound iteration so a stuck cursor fails instead of hanging the suite.
 async function collect(f: any, input: any, context = f.owner, service = f.service) {
   const pages = [];
   let cursor: any,
@@ -134,7 +127,6 @@ it("short and empty passages expose exact identity, inclusive lines, normalizati
   expect(whole.text).toBe("one 🌱\ntwo\nthree\n");
   expect(whole.offset).toBe(0);
   expect(whole.nextCursor).toBe(null);
-  // Explicit inclusive ranges omit the delimiter after their last line.
   for (const [bounds, expected, range] of [
     [{ startLine: 2, endLine: 3 }, "two\nthree", { startLine: 2, endLine: 3 }],
     [{ endLine: 1 }, "one 🌱", { startLine: 1, endLine: 1 }],
@@ -188,7 +180,6 @@ it("streaming normalizes boundary-spanning CRLF and decodes split UTF-8 scalars"
   const pages = await collect(f, inputFor(saved, evidence));
   expect(pages.map((page) => page.text).join("")).toBe(firstLine + "\n🌱 end\n");
   expect(pages.at(-1).range).toStrictEqual({ startLine: 1, endLine: 3 });
-  // A four-byte scalar starts in the last byte of a decoder input chunk.
   const split = "y".repeat(65535) + "🧪";
   const splitEvidence = await upload(f, split),
     splitSaved = await publish(f, [splitEvidence]);
@@ -248,8 +239,6 @@ it("malformed, cross-source, cross-record and changed-range cursors are rejected
   ]) {
     await expect(f.read({ ...input, cursor: cursor!, ...changed })).rejects.toThrow(/cursor/i);
   }
-  // Cursors select positions, never authority: malformed offsets and positions
-  // halfway through a surrogate pair must fail even with valid source identity.
   const position = JSON.parse(Buffer.from(cursor!, "base64url").toString("utf8"));
   for (const changed of [
     { offset: -1 },
@@ -301,12 +290,9 @@ it("private and conversation passages cannot share access or continuation cursor
   const input = inputFor(saved, evidence, { maxChars: 256 }),
     first = await f.read(input);
   expect(first.nextCursor).toBeTruthy();
-  // Plain partition isolation is proven for attachment reads; passages add cursor binding.
   await expect(f.read({ ...input, cursor: first.nextCursor! }, group)).rejects.toThrow(
     /unavailable/i,
   );
-  // Retain record/source identity but author valid conversation metadata.
-  // Simply copying private metadata is correctly rejected before cursor checks.
   const record = (await f.service.record_detail({ id: saved.id, view: "raw" }, f.owner)).record;
   const scopeRoot = path.join(f.root, "conversations", sessionId);
   const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(record!.raw!);
@@ -323,7 +309,6 @@ it("private and conversation passages cannot share access or continuation cursor
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, bytes);
   }
-  // A digest is not authority: the receiving partition must retain its descriptor too.
   await expect(f.read(input, group)).rejects.toThrow(/unavailable/i);
   const descriptorPath = `artifacts/sources/${evidence.source}.json`;
   await mkdir(path.join(scopeRoot, "artifacts/sources"), { recursive: true });
@@ -372,7 +357,6 @@ it("withdrawal blocks new and continuing reads even after stale record restorati
       /unavailable/i,
     );
   }
-  // Durable tombstones must dominate an externally restored pre-withdrawal file.
   await writeFile(path.join(f.root, "private", before!.path), before!.raw!);
   const restarted = createKnowledgeService(f.api);
   await expect(
@@ -413,8 +397,6 @@ it("binary and malformed UTF-8 are rejected even beyond a selected passage", asy
   }
 });
 
-// Final-file symlinks and hardlinks are rejected by the shared evidence-file opener,
-// proven through attachment reads; a linked parent directory is the passage-specific case.
 it("a linked parent directory cannot expose retained bytes", async () => {
   const f = await fixture(),
     evidence = await upload(f, "link isolation ".repeat(100)),
@@ -426,7 +408,6 @@ it("a linked parent directory cannot expose retained bytes", async () => {
   await expect(f.read(inputFor(saved, evidence))).rejects.toThrow(/Unsafe|unavailable|link/i);
 });
 
-// Annotation sources remain scoped to the record that explicitly cites them.
 it("annotation-only identity and attribution sources are readable and downloadable", async () => {
   const f = await fixture(),
     evidence = await upload(f, "Annotation-only retained source.");
@@ -451,7 +432,6 @@ it("annotation-only identity and attribution sources are readable and downloadab
     const before = (await f.service.record_detail({ id: saved.id }, f.owner)).record;
     const input = { ...fence(before), reason: "Synthetic annotation coverage", annotations };
     await f.service.annotate(input, f.owner);
-    // A direct Markdown edit may keep only the nested citation.
     const { record } = await f.service.record_detail({ id: saved.id, view: "raw" }, f.owner);
     const edited = record!.raw!.replace(/^evidence:\n(?:[ -].*\n)*/m, "evidence: []\n");
     expect(edited).not.toBe(record!.raw);

@@ -519,6 +519,21 @@ closes. This does not sandbox trusted in-process plugin code.
 
     Gateway-backed runs return the normalized accepted `sessionKey` alongside `runId`. The field is optional in the TypeScript result only so explicit custom runtimes remain compatible.
 
+    `getSessionMessages({ sessionKey, limit, inputRunIds })` can also return optional
+    `inputReceipts` for 1–50 unique nonempty run IDs, including long IDs returned
+    by `run(...)` when a caller supplies an idempotency key. Receipts describe only
+    the current physical session (`sessionId`) and use the same read access as
+    messages. Access is session-scoped, not sender-scoped; receipts do not grant
+    access to another session or to generic Gateway requests.
+    A receipt has `runId` and either `state: "pending"` with optional
+    `cancelled: true`, or `state: "consumed"` with `consumedByEventId`. Queued
+    cancellation remains `pending` with `cancelled: true` because the input never
+    entered the transcript. These are durable input facts, not live queue status.
+    Receipts are independent of the message limit and contain no pending-input
+    content. Omit `inputRunIds` to keep the existing messages-only response. Older
+    or custom runtimes may omit `inputReceipts`; neither an absent field nor a
+    missing receipt proves that retrying is safe.
+
     `waitForRun(...)` returns the standard Gateway wait result. `status` is `"ok"`, `"error"`, `"timeout"`, or `"pending"`; pending is a normal nonterminal observation, not an exception. Optional `error`, `startedAt`, `endedAt`, `stopReason`, `livenessState`, `yielded`, `pendingError`, `timeoutPhase`, `providerStarted`, and `terminalReply` metadata is preserved so callers can distinguish observation timeouts from terminal outcomes. `timeoutMs` bounds the wait call; it does not cancel the run.
 
     A yielded execution can return `status: "ok"` with `yielded: true`; this does

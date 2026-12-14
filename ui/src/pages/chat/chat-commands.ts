@@ -60,7 +60,6 @@ export function requireChatSessionAction(
   host: ChatCommandHost,
   action: "abort" | "compact" | "reset",
 ): boolean {
-  // Typed Stop is session-scoped, so it needs sessions.abort even while a run is local.
   const access = readChatSessionActionAccess(currentSessionAccessSnapshot(host), false, {
     session: host.sessionsResult?.sessions.find((row) =>
       visibleSessionMatches(host, row.key, row.agentId ?? host.sessionsResultAgentId ?? undefined),

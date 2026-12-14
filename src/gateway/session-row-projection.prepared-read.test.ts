@@ -30,7 +30,6 @@ import {
 } from "./worker-environments/placement-record.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
-// Hold GatewayScheduler timeouts so WAL maintenance stays outside the request SQL budget.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => {
   vi.useRealTimers();
@@ -138,7 +137,6 @@ async function heldPlacementReads(
   let pendingBytes = 0;
   const readProjection = vi.fn(
     async (ids: readonly string[]): Promise<WorkerSessionPlacementProjection> => {
-      // A small admission budget reproduces the shared worker's bounded queue.
       const inputBytes = Buffer.byteLength(JSON.stringify(ids));
       if (
         pending >= 2 ||
@@ -236,7 +234,6 @@ it.for([
       }
     } else {
       describe(fixture.rows[0]!);
-      // Bind waits to the test signal so a stall still releases the held placement reads.
       await waitForRead(
         fixture.entered.promise,
         requests[0]!.completion,

@@ -1,4 +1,3 @@
-// Nostr outbound tests exercise signed EVENT/OK frames through the real pool.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -43,7 +42,6 @@ vi.mock("openclaw/plugin-sdk/fetch-runtime", async (importOriginal) => {
   };
 });
 
-// Keep existing state persistence isolation; transport, signatures and NIP-04 are real.
 vi.mock("./nostr-state-store.js", () => ({
   readNostrBusState: vi.fn(async () => null),
   writeNostrBusState: vi.fn(async () => {}),

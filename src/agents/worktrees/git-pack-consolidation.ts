@@ -56,7 +56,6 @@ export async function runBoundedPackGit(
   return result;
 }
 
-/** Bound the union before native Git publication; never retire inputs for a rejected fold. */
 export async function writeConsolidatedPack(
   repoRoot: string,
   directory: string,
@@ -65,17 +64,12 @@ export async function writeConsolidatedPack(
   promisor: boolean,
   options: NonNullable<Parameters<typeof git.runGit>[2]>,
 ): Promise<string | undefined> {
-  // This owned prefix also participates in the existing abandoned-pack cleanup after a crash.
   const nonce = randomBytes(20).toString("hex");
   const staging = path.join(directory, `.tmp-${process.pid}-pack-${nonce}.pack`);
   const index = path.join(directory, `tmp_idx_${nonce}`);
   const objects = `${index}-objects`;
   let retainStaging = false;
   try {
-    // index-pack leaves partial files on rejection. Give it a known private name,
-    // then publish only the bounded union through Git's existing atomic pack writer.
-    // Feed exact IDs in pack-offset order so Git can reuse compact delta chains
-    // without the ancestry walk that --stdin-packs uses to find delta hints.
     const alias = `!failed() { result=$?; printf 'Git %s failed (exit %s)\\n' "$1" "$result" >&2; return "$result"; }
     f() {
       if command -v ionice >/dev/null 2>&1; then ionice -c 3 -p $$ >/dev/null 2>&1; fi

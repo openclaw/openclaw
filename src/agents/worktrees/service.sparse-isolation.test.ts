@@ -13,7 +13,6 @@ const read = (target: string, file: string) => fs.readFile(path.join(target, fil
 const readFiles = (files: string[]) => Promise.all(files.map((file) => fs.readFile(file)));
 
 async function gitMetadata(target: string) {
-  // Resolve fresh metadata in one process: sparse setup changes Git path routing.
   const [commit, commonDir, indexPath, headPath] = (
     await git(
       target,

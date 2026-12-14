@@ -1,4 +1,3 @@
-// Parses execution allowlist patterns for approval policy checks.
 import path from "node:path";
 import { safeRealpathSync } from "@openclaw/fs-safe/path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -70,7 +69,6 @@ export function compileExecAllowlistPattern(pattern: string): (target: string) =
     return () => false;
   }
   let hasWildcard = WILDCARD.test(trimmed);
-  // Home selection and literal Windows realpaths can change without a policy write.
   const dynamic = trimmed.startsWith("~") || (process.platform === "win32" && !hasWildcard);
   const resolvePattern = () => {
     const expanded = trimmed.startsWith("~") ? expandHomePrefix(trimmed) : trimmed;
@@ -87,7 +85,6 @@ export function compileExecAllowlistPattern(pattern: string): (target: string) =
     let normalizedTarget =
       process.platform === "win32" && !hasWildcard ? (safeRealpathSync(target) ?? target) : target;
     normalizedTarget = normalizeMatchTarget(normalizedTarget);
-    // Only targets normalize dot segments; doing so to a glob changes `*/..`.
     if (hasWildcard && DOT_PATH_SEGMENT.test(normalizedTarget)) {
       normalizedTarget = normalizeDotPathSegments(normalizedTarget);
     }

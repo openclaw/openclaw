@@ -44,12 +44,9 @@ export function createRuntimeConfigEditor(
   },
   initialRead?: Promise<unknown>,
 ) {
-  // A read-only boot snapshot becomes an editable base with its original hash/raw pair.
   if (state.configSnapshot) {
     applyConfigSnapshot(state, state.configSnapshot);
   }
-  // Raw edits never autosave; form edits and outstanding writes also remain
-  // owned by this capability when a worker update or reconnect wants to reload.
   const canReload = () =>
     !state.configFormDirty &&
     !state.configSaving &&
@@ -58,7 +55,6 @@ export function createRuntimeConfigEditor(
   const stopReloadGuard = registerControlUiReloadGuard(canReload, () =>
     showToast({ severity: "error", message: t("configView.reloadBlocked") }),
   );
-  // Browser reloads and tab closes bypass the managed guard; the draft lives only in memory.
   const stopBeforeUnload =
     typeof window === "undefined"
       ? undefined
@@ -78,7 +74,6 @@ export function createRuntimeConfigEditor(
     if (disposed) {
       return;
     }
-    // Pre-hello demand belongs to one client; admitted demand survives reconnects.
     if (
       !schemaRead &&
       (schemaDemand === "admitted" || (schemaDemand && schemaDemand === state.client)) &&
@@ -92,18 +87,14 @@ export function createRuntimeConfigEditor(
     }
   };
   const savedNotice = createConfigSavedNotice(state, publish);
-  // Bootstrap changes update the capability's fallback config before views read it.
   const stopBootstrap = bootstrap?.subscribe(publish);
   const run = async <T>(task: () => Promise<T>, loadKey?: "config" | "schema"): Promise<T> => {
     let result: Promise<T> | undefined;
     try {
       result = task();
-      // Subscribers can ensure missing config even when a load is offline or background.
       if (loadKey) {
         loads.set(loadKey, result);
       }
-      // Async config owners mutate their busy flag before the first await.
-      // Publish that transition so editors can lock before accepting more input.
       publish();
       return await result;
     } finally {
@@ -129,7 +120,6 @@ export function createRuntimeConfigEditor(
     if (loads.has("schema") && schemaRead) {
       return schemaRead;
     }
-    // Retain the admitted completion, including failure, until retry or reconnect.
     return run(() => (schemaRead = loadConfigSchema(state)), "schema");
   };
 
@@ -150,9 +140,7 @@ export function createRuntimeConfigEditor(
     const previousSchema = schemaRead;
     const config = run(() => loadConfig(state, { ...options, draftWrites: writes }), "config");
     if ((state.configSchemaVersion !== null || pendingSchema) && canLoadConfigSchema()) {
-      // Refresh schema after this config replacement unless an independent read supersedes it.
       void config.then(async () => {
-        // A plugin change during a schema read needs one catch-up after that read.
         await pendingSchema;
         if (currentConfigConnectionEpoch(state) === epoch && schemaRead === previousSchema) {
           await loadSchema();
@@ -169,7 +157,6 @@ export function createRuntimeConfigEditor(
     run,
     mutate,
     resetLoads: () => {
-      // Denied read access retires demand; transport reconnects keep admitted interest.
       if (
         (gateway.snapshot.phase === "connected" && !canLoadConfigSchema()) ||
         (schemaDemand !== "admitted" && (schemaDemand !== state.client || !canLoadConfigSchema()))
@@ -188,7 +175,6 @@ export function createRuntimeConfigEditor(
     isDisposed: () => disposed,
   });
 
-  // Schema reads use the same read-access policy as the settings pages.
   const canLoadConfigSchema = () => {
     const snapshot = gateway.snapshot;
     if (!snapshot.client || snapshot.phase !== "connected") {
@@ -196,8 +182,6 @@ export function createRuntimeConfigEditor(
     }
     return hasOperatorReadAccess(snapshot.hello?.auth ?? null);
   };
-  // The display reader keeps its request; editing takes custody without waiting
-  // to expose independent schema reads or an explicit replacement refresh.
   if (initialRead) {
     void run(() => initialRead, "config");
   }
@@ -222,7 +206,6 @@ export function createRuntimeConfigEditor(
       return canCallConfigMethod("config.openFile", { requireAdvertisement: false });
     },
     ensureLoaded: async () => {
-      // A held load joins; a read that cannot start or just failed must not publish again.
       if (!state.configSnapshot && (loads.has("config") || canEnsureConfigRead(state))) {
         await loadConfigOnce(() => loadConfig(state, { draftWrites: writes }));
       }

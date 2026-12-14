@@ -40,6 +40,7 @@ import type {
   DashboardsRouteData,
 } from "./gallery-filters.ts";
 import { dashboardTrackLayout } from "./gallery-layout.ts";
+import type { DashboardReturnEntry, DashboardReturnRequest } from "./gallery-return.ts";
 
 registerDashboardsEnglish();
 
@@ -88,11 +89,14 @@ function DashboardGrid(props: {
   data: DashboardsRouteData;
   groups: ReturnType<typeof dashboardGroups>;
   view: DashboardGalleryFilters["view"];
+  returnEntry?: DashboardReturnRequest;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
   let gallery!: HTMLDivElement;
   let scroller: HTMLElement | null = null;
+  let alignedReturn: DashboardReturnEntry | undefined;
+  let restoredLink: HTMLAnchorElement | undefined;
   const grids = new Map<string, HTMLDivElement>();
   const headings = new Map<string, HTMLHeadingElement>();
   const content = new Map<string, HTMLElement>();
@@ -109,12 +113,15 @@ function DashboardGrid(props: {
   );
   const windowed = createMemo(() => rowCount() > 60 && view().available);
   const layout = createMemo(() => dashboardTrackLayout(props.groups, props.view, metrics()));
-  // Pin endpoints and neighboring dashboard tracks globally, including across group headings.
-  const focusedTrack = createMemo(() => layout().indexes.get(focused() ?? "")?.track);
+  const positioned = () => windowed() && view().measurements.length > 0;
   const pinned = createMemo(() => {
-    const { tracks, groups } = layout();
+    const { indexes, tracks, groups } = layout();
     const result = new Set<number>([groups[0]!.bodyStart, tracks.length - 1]);
-    const track = focusedTrack();
+    const returnTrack = indexes.get(props.returnEntry?.key ?? "")?.track;
+    if (returnTrack !== undefined) {
+      result.add(returnTrack);
+    }
+    const track = indexes.get(focused() ?? "")?.track;
     if (track !== undefined) {
       result.add(track);
       for (const step of [-1, 1]) {
@@ -168,7 +175,9 @@ function DashboardGrid(props: {
       view: props.view,
       pinned: pinned(),
       windowed: windowed(),
+      positioned: positioned(),
       metrics: metrics(),
+      returnEntry: props.returnEntry,
     }),
     (next) => {
       const firstGrid = grids.values().next().value;
@@ -193,6 +202,28 @@ function DashboardGrid(props: {
           viewport.getBoundingClientRect().top +
           viewport.scrollTop
         : 0;
+      const restore = next.returnEntry;
+      const returnLink = restore && content.get(restore.key);
+      const returnScroll =
+        viewport &&
+        returnLink instanceof HTMLAnchorElement &&
+        restore &&
+        (!next.windowed || next.positioned)
+          ? {
+              link: returnLink,
+              top: Math.max(
+                0,
+                Math.min(
+                  viewport.scrollTop +
+                    returnLink.getBoundingClientRect().top -
+                    viewport.getBoundingClientRect().top -
+                    restore.top,
+                  viewport.scrollHeight - viewport.clientHeight,
+                ),
+              ),
+              focus: restore.focus,
+            }
+          : undefined;
       const heights = new Map<number, number>();
       for (const group of next.layout.groups) {
         const heading = headings.get(group.key);
@@ -210,7 +241,6 @@ function DashboardGrid(props: {
       for (const [key, element] of content) {
         const index = next.layout.indexes.get(key);
         if (index) {
-          // Measure intrinsic content so resizing can shrink a track as well as grow it.
           const height =
             element.getBoundingClientRect().height +
             (next.view === "grid" ? 2 : 0) +
@@ -240,6 +270,42 @@ function DashboardGrid(props: {
           }
         }
         publish();
+        if (restore === null) {
+          if (restoredLink && restoredLink.ownerDocument.activeElement === restoredLink) {
+            restoredLink.blur();
+          }
+          props.handlers.onReturnComplete?.(null, "restored");
+        } else if (returnScroll && viewport && returnScroll.link.isConnected) {
+          const document = viewport.ownerDocument;
+          const active = document.activeElement;
+          const carriedFocus = active === restoredLink ? restoredLink : undefined;
+          const canRestore =
+            active === document.body || active === returnScroll.link || carriedFocus !== undefined;
+          if (canRestore) {
+            if (Math.abs(viewport.scrollTop - returnScroll.top) > 1) {
+              alignedReturn = undefined;
+              viewport.scrollTop = returnScroll.top;
+              measure();
+              return;
+            }
+            if (alignedReturn !== restore) {
+              alignedReturn = restore;
+              measure();
+              return;
+            }
+            if (returnScroll.focus && active !== returnScroll.link) {
+              returnScroll.link.focus({ preventScroll: true });
+              if (document.activeElement === returnScroll.link) {
+                restoredLink = returnScroll.link;
+              }
+            } else if (!returnScroll.focus) {
+              carriedFocus?.blur();
+            }
+          }
+          props.handlers.onReturnComplete?.(restore, canRestore ? "restored" : "blocked");
+        } else if (restore && !next.layout.indexes.has(restore.key)) {
+          props.handlers.onReturnComplete?.(restore, "unavailable");
+        }
       };
     },
     {
@@ -253,7 +319,6 @@ function DashboardGrid(props: {
       fonts: true,
     },
   );
-  const positioned = () => windowed() && view().measurements.length > 0;
   const visible = createMemo(() => {
     const { groups, tracks } = layout();
     if (!windowed()) {
@@ -261,7 +326,6 @@ function DashboardGrid(props: {
     }
     const visibleGroups: typeof groups = [];
     if (!view().tracks.length) {
-      // Before measurement, bound cards rather than tracks containing several cards.
       let remaining = 12;
       for (const group of groups) {
         const rows = group.rows.slice(0, remaining);
@@ -275,7 +339,6 @@ function DashboardGrid(props: {
     }
     const selected = new Set([...view().tracks.map((track) => track.index), ...pinned()]);
     for (const index of [...selected].toSorted((a, b) => a - b)) {
-      // The measured range may still refer to the previous, larger layout.
       const track = tracks[index];
       if (!track) {
         continue;
@@ -411,6 +474,20 @@ function DashboardGrid(props: {
   return (
     <div
       ref={(element) => (gallery = element)}
+      onFocusOut={(event) => {
+        if (!restoredLink || event.target !== restoredLink) {
+          return;
+        }
+        const document = restoredLink.ownerDocument;
+        if (
+          event.relatedTarget !== null ||
+          document.hasFocus() ||
+          document.activeElement !== restoredLink ||
+          !restoredLink.isConnected
+        ) {
+          restoredLink = undefined;
+        }
+      }}
       style={positioned() ? { position: "relative", height: `${view().height}px` } : undefined}
     >
       <For each={visible()} keyed={(group) => group.key}>
@@ -420,7 +497,6 @@ function DashboardGrid(props: {
   );
 }
 
-/** A sample dashboard drawn with the app's own surfaces and accent; decorative only. */
 function DashboardSample() {
   const tile = (value: string, change?: string) => (
     <div class="dashboards-sample__tile">
@@ -475,7 +551,11 @@ function DashboardSample() {
   );
 }
 
-function DashboardsEmpty(props: { handlers: DashboardGalleryHandlers }) {
+function DashboardsEmpty(props: {
+  handlers: DashboardGalleryHandlers;
+  returnEntry?: DashboardReturnRequest;
+}) {
+  onSettled(() => props.handlers.onReturnComplete?.(props.returnEntry, "unavailable"));
   return (
     <section class="dashboards-empty" data-dashboards-empty>
       <DashboardSample />
@@ -495,9 +575,23 @@ function DashboardsEmpty(props: { handlers: DashboardGalleryHandlers }) {
   );
 }
 
+function DashboardNoResults(props: { onReturnComplete: () => void }) {
+  onSettled(() => props.onReturnComplete());
+  return (
+    <div class="dashboards-no-results" data-dashboards-no-results>
+      <span aria-hidden="true">
+        <Icon name="search" />
+      </span>
+      <strong>{t("dashboardsPage.noResultsTitle")}</strong>
+      <span>{t("dashboardsPage.noResultsDescription")}</span>
+    </div>
+  );
+}
+
 function DashboardList(props: {
   data: DashboardsRouteData;
   filters: DashboardGalleryFilters;
+  returnEntry?: DashboardReturnRequest;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
@@ -506,7 +600,10 @@ function DashboardList(props: {
   const visibleRows = createMemo(() => visibleDashboardRows(props.data, props.filters));
   return (
     <Show when={!(props.data.error && !props.data.result)}>
-      <Show when={rows().length > 0} fallback={<DashboardsEmpty handlers={props.handlers} />}>
+      <Show
+        when={rows().length > 0}
+        fallback={<DashboardsEmpty handlers={props.handlers} returnEntry={props.returnEntry} />}
+      >
         <section class="dashboards-gallery" aria-label={t("tabs.dashboards")}>
           <DashboardAuthorChip
             authors={authors()}
@@ -517,13 +614,11 @@ function DashboardList(props: {
           <Show
             when={visibleRows().length > 0}
             fallback={
-              <div class="dashboards-no-results" data-dashboards-no-results>
-                <span aria-hidden="true">
-                  <Icon name="search" />
-                </span>
-                <strong>{t("dashboardsPage.noResultsTitle")}</strong>
-                <span>{t("dashboardsPage.noResultsDescription")}</span>
-              </div>
+              <DashboardNoResults
+                onReturnComplete={() =>
+                  props.handlers.onReturnComplete?.(props.returnEntry, "unavailable")
+                }
+              />
             }
           >
             <DashboardGrid
@@ -535,6 +630,7 @@ function DashboardList(props: {
                 props.gatewaySnapshot?.selfUser?.id,
               )}
               view={props.filters.view}
+              returnEntry={props.returnEntry}
               handlers={props.handlers}
               gatewaySnapshot={props.gatewaySnapshot}
             />
@@ -602,6 +698,7 @@ export function DashboardsView(props: {
   data?: DashboardsRouteData;
   onRetry?: () => void;
   filters: DashboardGalleryFilters;
+  returnEntry?: DashboardReturnRequest;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
@@ -662,6 +759,7 @@ export function DashboardsView(props: {
               <DashboardList
                 data={data()}
                 filters={props.filters}
+                returnEntry={props.returnEntry}
                 handlers={props.handlers}
                 gatewaySnapshot={props.gatewaySnapshot}
               />

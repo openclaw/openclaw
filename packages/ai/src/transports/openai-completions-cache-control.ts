@@ -9,8 +9,6 @@ import {
 import type { resolveAnthropicEphemeralCacheControl } from "./anthropic-payload-policy.js";
 import type { ResolvedOpenAICompletionsCompat } from "./openai-completions-compat.js";
 
-// Payload identity lasts only for one request. Wrappers must not reinterpret a
-// builder's already-shaped boundary or its transient-message exclusions.
 const shapedPayloads = new WeakSet<object>();
 
 type CacheControl = NonNullable<ReturnType<typeof resolveAnthropicEphemeralCacheControl>>;
@@ -36,7 +34,6 @@ export function resolveCompletionsCacheControl(
   };
 }
 
-/** Shared Chat Completions policy; repeated wrapper application preserves existing checkpoints. */
 export function applyCompletionsAnthropicCacheControl(
   payload: Record<string, unknown>,
   cacheControl: CacheControl | null = { type: "ephemeral" },
@@ -67,7 +64,6 @@ export function applyCompletionsAnthropicCacheControl(
   const blocks = messages
     .filter(isRecord)
     .flatMap((message) => (Array.isArray(message.content) ? message.content.filter(isRecord) : []));
-  // The opening OpenRouter Anthropic turn may add a fourth shared-system breakpoint.
   for (const block of blocks) {
     delete block.cache_control;
   }
@@ -114,10 +110,8 @@ export function applyCompletionsAnthropicCacheControl(
   };
 
   if (!systemOnly && markTools && lastToolIndex >= 0) {
-    // Request-specific markers must not mutate a reusable provider descriptor.
     tools[lastToolIndex] = { ...tools[lastToolIndex], cache_control: cacheControl };
   }
-  // String-only endpoints cannot carry block markers; wrappers retain this decision.
   if (!markMessages) {
     return;
   }
@@ -155,8 +149,6 @@ export function applyCompletionsAnthropicCacheControl(
       }
     }
   }
-  // OpenRouter Gemini caches one whole systemInstruction; Runtime facts were
-  // moved to the first user turn by the converter when a carrier exists.
   if (systemOnly) {
     return;
   }

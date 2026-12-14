@@ -112,6 +112,35 @@ suite.define(() => {
     },
   );
 
+  it("returns keyboard focus to the Chat composer when the approval opener expires", async () => {
+    const { page, gateway, request } = await openChat();
+    await page.clock.install();
+    const first = approval("first", "Preview first report", 1_000);
+    await gateway.emitGatewayEvent("exec.approval.requested", {
+      ...first,
+      expiresAtMs: Date.now() + 30_000,
+    });
+    await request("second", "Preview second report", 2_000);
+    const opener = inlineApproval(page, first.id).getByRole("button", {
+      name: "1 more pending",
+      exact: true,
+    });
+    await opener.press("Enter");
+    const dialog = page.locator("openclaw-exec-approval").getByRole("dialog");
+    await dialog.getByRole("button", { name: /: Preview second report$/ }).press("Enter");
+    await dialog.locator('[data-approval-id="second"]').waitFor();
+    await page.clock.fastForward(31_000);
+    await opener.waitFor({ state: "detached" });
+    await dialog
+      .getByRole("button", { name: /: Preview first report$/ })
+      .waitFor({ state: "detached" });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
+    await expect.poll(() => composer.evaluate((el) => el === document.activeElement)).toBe(true);
+    expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
+  });
+
   it("keeps approvals passive through detail review and queued decisions", async () => {
     const currentSession = {
       key: activeSessionKey,

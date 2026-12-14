@@ -1,3 +1,4 @@
+import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
   orderCliHistoryRows,
   createCliHistoryRow,
@@ -19,17 +20,19 @@ function addToGroup(groups: Map<string, HistoryRow[]>, key: string, row: History
   }
 }
 
-/** Request-owned display projection; the session actor remains the transcript owner. */
 export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   private readonly messages = new Map<number, HistoryRow>();
   private readonly imports: HistoryRow[] = [];
   private order: HistoryRow[] = [];
   private readonly messageOrdinals = new Map<string, number>();
+  private readonly nativeTurns = new ChatTurnVisibility();
+  private readonly localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   count = 0;
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
     for (const { message, seq } of messages) {
+      this.localRuns.observeRun(message);
       const id = seq - 1;
       this.nextLocal = Math.max(this.nextLocal, id + 1);
       if (!this.messages.has(id)) {
@@ -39,6 +42,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   }
 
   appendImported(message: unknown): void {
+    this.nativeTurns.observeNative(message);
     this.imports.push(createCliHistoryRow(message, this.imports.length));
   }
 
@@ -63,7 +67,6 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         addToGroup(textGroups, key(row.role, row.text), row);
       }
     }
-    // Identity matches reserve their canonical row before weaker text matches run.
     for (const row of this.imports) {
       const match = row.external_key ? external.get(row.external_key) : undefined;
       if (match) {
@@ -112,6 +115,8 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
       return { any: create("any"), window: create("window"), missing: create("missing") };
     };
     const store: CliHistoryMergeStore = {
+      nativeTurns: this.nativeTurns,
+      localRuns: this.localRuns,
       matchExternal: (identity) => external.get(identity),
       matchMedia: (identity) =>
         media.get(identity)?.find((row) => row.consumed === RESERVED_FOR_MEDIA_MATCH),

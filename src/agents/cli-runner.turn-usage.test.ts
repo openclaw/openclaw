@@ -1,4 +1,3 @@
-/** Tests that a CLI turn's whole-turn usage reaches the persisted assistant transcript. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, expect, it, onTestFinished, vi } from "vitest";
@@ -73,7 +72,6 @@ async function createTurn() {
   return { context, sessionTarget, messages, persistFallback };
 }
 
-// The parser reports the last model call separately from the whole turn.
 const measured = {
   usage: { input: 2, output: 1, cacheRead: 27_376 },
   diagnosticUsage: { input: 6, output: 77, cacheRead: 54_631 },
@@ -84,18 +82,15 @@ it("persists the terminal Claude turn usage for a multi-call turn", async () => 
   executePreparedCliRunMock.mockResolvedValue({ text: "done", rawText: "done", ...measured });
   const result = await runPreparedCliAgent(context);
 
-  // Live context metadata stays on the latest model call.
   expect(result.meta.agentMeta?.lastCallUsage).toMatchObject({ output: 1, cacheRead: 27_376 });
   const messages = await readMessages();
   expect(messages).toHaveLength(1);
-  // Transcript counters account for the whole turn; the context marker keeps the last call.
   expect(requireRecord(messages[0], "assistant message").usage).toEqual({
     input: 6,
     output: 77,
     cacheRead: 54_631,
     cacheWrite: 0,
     totalTokens: 54_714,
-    // The whole turn is priced once at the Sonnet API rate ($2/$10/$0.10 per M), via priceAs.
     cost: {
       input: 0.000012,
       output: 0.00077,
@@ -127,7 +122,6 @@ it.each(["empty", "room", "room-opt-out", "mirror", "receipt"] as const)(
       text: kind === "empty" ? "" : "final text",
       sessionId: "native-session",
       resumeCheckpointId: "native-final",
-      // A child call without a local receipt retains the priced parent subtotal in diagnosticUsage.
       ...(kind === "receipt" ? { toolSummary: { calls: 1, tools: ["Agent"] } } : {}),
       ...(delivered
         ? { didSendViaMessagingTool: true, didDeliverSourceReplyViaMessageTool: true }
@@ -249,7 +243,6 @@ it.each(["mirror", "receipt", "delivered-failure"] as const)(
     expect(deny).toHaveBeenCalledOnce();
     expect(await messages()).toEqual([]);
     expect(result.didDeliverSourceReplyViaMessageTool).toBe(true);
-    // The same selector feeds pending transcript repair after an independent user write fails.
     expect(resolveCliTranscriptReplyText(result)).toBe("");
     if (kind === "receipt") {
       expect(result.meta.finalAssistantVisibleText).toBe("Done.");
@@ -285,7 +278,6 @@ it("prices only the current child invocation and retains the subtotal if another
     { type: "user", uuid: "now", promptId: "current" },
     call("new-call", "now"),
     call("new-call", "now"),
-    // Even a matching parent UUID, prompt and agent cannot authorize another native transcript.
     { ...call("foreign-call", "now"), sessionId: "other", promptId: "current" },
   ];
   writeFileSync(

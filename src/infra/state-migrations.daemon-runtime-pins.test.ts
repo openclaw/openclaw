@@ -360,7 +360,6 @@ describe("daemon runtime pin owner migration", () => {
       };
       const preceding = { ...pin, state_key: "daemon-runtime-pin:0" };
       seedSource([preceding, pin]);
-      // A target without a copy receipt has unknown provenance.
       seedTarget(conflicting, null);
       const originalReceipt = receipt();
       const result = await migrateDaemonRuntimePins(env);
@@ -373,7 +372,6 @@ describe("daemon runtime pin owner migration", () => {
   );
 
   it("keeps pins copied without custody authoritative and retires their source rows", async () => {
-    // The copy ran while an older Gateway served; a service rewrite then updated the pin.
     seedSource([pin]);
     copyDaemonRuntimePins(env);
     expectCustody([pin], [pin], "copied");
@@ -406,7 +404,6 @@ describe("daemon runtime pin owner migration", () => {
       expect(interrupted.changes).toEqual([]);
       expect(interrupted.warnings.join("\n")).toContain("interrupted pin retirement");
       expectCustody([pin], [pin], "copied");
-      // Reopening drops the interrupted connection's TEMP trigger, as a restart would.
       closeOpenClawStateDatabaseForTest();
       expect((await migrateDaemonRuntimePins(env)).warnings).toEqual([]);
       expectCustody([], [pin], "complete");

@@ -188,7 +188,6 @@ async function withAcpSession(
     },
     {
       prefix: "openclaw-agent-acp-",
-      // ACP fixtures own plugin selection.
       env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
     },
   );

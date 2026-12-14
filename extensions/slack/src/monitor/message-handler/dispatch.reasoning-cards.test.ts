@@ -41,14 +41,11 @@ it("renders streamed reasoning as segment task cards instead of narration", asyn
     planUpdate("Thinking"),
     taskUpdate(reasoningCardId, "🧠 Checking", "in_progress"),
   ]);
-  // The second snapshot arrives inside the throttle window and rides the
-  // completion append, sealed by the end of the reasoning phase.
   expectNativeProgressAppend(0, [
     planUpdate(expect.stringMatching(/^Thought for \d+s$/u)),
     taskUpdate(reasoningCardId, "🧠 Checking the Slack handler", "complete"),
   ]);
   expectNativeStreamText(`\n${FINAL_REPLY_TEXT}`);
-  // A short think is one stream message.
   expectOneStreamMessage();
   const streamTexts = [...startSlackStreamMock.mock.calls, ...appendSlackStreamMock.mock.calls]
     .map((call) => requireRecord(call[0], "native stream call").text)
@@ -163,7 +160,6 @@ it("renders the quiet card with reasoning off as one summary row naming the runn
     ],
   });
 
-  // One summary row, no other rows; while it runs it names the current tool.
   expect(streamCalls()).toEqual([
     expect.objectContaining({
       kind: "start",

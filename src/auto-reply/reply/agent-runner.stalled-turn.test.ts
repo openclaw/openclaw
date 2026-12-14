@@ -1,4 +1,3 @@
-// Tests how an admitted interactive run continues a turn the stale watchdog dropped.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
@@ -269,7 +268,6 @@ describe("runReplyAgent stalled turn continuation", () => {
   });
 
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
-    // Leave worker and SQLite timers real; only advance the controller's wall clock.
     vi.useFakeTimers({ toFake: ["Date"] });
     const bridgeStarted = createDeferred();
     const toolSettled = createDeferred<unknown>();
@@ -356,7 +354,6 @@ describe("runReplyAgent stalled turn continuation", () => {
 
     expect(stalled.runState.continueStalledTurn?.()).toBe(true);
     expect(getFollowupQueueDepth(queueKey)).toBe(1);
-    // The lane stays dormant until the stalled owner releases the session.
     expect(drainedRuns).not.toHaveBeenCalled();
 
     await settleStalledOwner(stalled);
@@ -447,7 +444,6 @@ describe("runReplyAgent stalled turn continuation", () => {
     },
   );
 
-  // Default DM scope shares one main session across senders.
   it("never hands the stalled request past another sender's earlier queued request", async () => {
     const stalled = await createStalledRun();
     const queued = createQueuedRequest(stalled, { senderId: "bystander", to: "67890" });

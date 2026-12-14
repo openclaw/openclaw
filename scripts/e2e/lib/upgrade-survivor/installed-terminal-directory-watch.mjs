@@ -1,5 +1,3 @@
-// This helper intentionally clears NODE_OPTIONS. Its closed native lifetime is
-// evidence of teardown, never a substitute for JavaScript or SQLite observation.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -12,8 +10,6 @@ import { readInstalledTerminalDependencyTree } from "./installed-terminal-contra
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const host = "dist/infra/directory-watch-host.worker.js";
 const parent = "dist/infra/directory-watch-parent.worker.js";
-// Both reviewed closures include the manifest-resolved parent thread. The older
-// closure still has an unfinished installed-proof consumer; filenames alone never qualify.
 const closures = [
   {
     sha256: "2b9bd475ccf1542ce947df99bd9235baa066a23d01b6b7ec3ac9676c3c377941",
@@ -128,15 +124,11 @@ const closures = [
     ],
   },
 ];
-// fs-safe/json is eagerly imported by runtime-worker-url, even though this
-// .js worker never calls its JSON reader. Bind content, not a version label.
 const dependencySha256 = "4b955b777dce5967e0564965b8d673cf96f640aace7dc2ca99f14b00c156feb0";
 const dependencyManifestSha256 = "0c154a03725c38851263848b9f133baafd4eec359b0d2d843d7865ef07202b16";
 const registrationKey = Symbol.for("openclaw.retainedUpdateRuntimes");
 // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply below supplies the actual native Set receiver.
 const setForEach = Set.prototype.forEach;
-// Node can inject permission flags into NODE_OPTIONS after spawn normalization.
-// That mode is outside the reviewed empty-preload launch contract.
 const permissionMode = Object.hasOwn(process, "permission");
 const identityPattern = /^\d+:\d+$/u;
 const inside = (root, file) => file.startsWith(`${root}${path.sep}`);
@@ -245,7 +237,6 @@ function runtime(root) {
   };
 }
 
-/** Called before the native spawn, using the observer's inert launch snapshot. */
 export function captureDirectoryWatchLaunch(command, launch, environment) {
   const { argv, options } = launch;
   if (
@@ -268,8 +259,6 @@ export function captureDirectoryWatchLaunch(command, launch, environment) {
     (!Object.hasOwn(options.env, "NODE_V8_COVERAGE") && process.env.NODE_V8_COVERAGE) ||
     Object.entries(options.env).some(
       ([key, value]) =>
-        // Node serializes key=value; an '=' in the key can introduce a loader
-        // even when the original NODE_OPTIONS property is explicitly undefined.
         (value !== undefined && key.includes("=")) ||
         (value &&
           /^(?:NODE_OPTIONS$|NODE_PATH$|BUN_OPTIONS$|LD_|DYLD_|OPENSSL_CONF$|OPENSSL_MODULES$|NODE_EXTRA_CA_CERTS$|NODE_V8_COVERAGE$|NODE_REDIRECT_WARNINGS$)/iu.test(
@@ -286,7 +275,6 @@ export function captureDirectoryWatchLaunch(command, launch, environment) {
   };
 }
 
-/** Registration belongs to this parent, before the retained worker can start. */
 export function captureRetainedDirectoryWatchRuntime(launch, qualified, spec) {
   if (
     !qualified ||
@@ -308,7 +296,6 @@ export function captureRetainedDirectoryWatchRuntime(launch, qualified, spec) {
     return undefined;
   }
   const directories = [];
-  // Use the captured native operation, never a product-supplied iterator/getter.
   Reflect.apply(setForEach, active, [
     (directory) => {
       assert(directories.length < 16, "Retained runtime registration census exceeded");
@@ -358,7 +345,6 @@ export function captureRetainedDirectoryWatchRuntime(launch, qualified, spec) {
   return undefined;
 }
 
-/** Admission joins producer custody to observed startup; identical copies are not owners. */
 export function directoryWatchCoverage(created, rows, spec, isPackageRoot) {
   const facts = created.directoryWatch;
   if (!facts) {

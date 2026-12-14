@@ -80,7 +80,6 @@ vi.mock("../update/run.js", async (original) => ({
   prepareUpdate: prepareUpdateMock,
 }));
 
-// Package permissions have separate owner coverage; startup fixtures use synthetic roots.
 vi.mock("../update/package-write-access.js", async (original) => ({
   ...(await original<typeof PackageWriteAccess>()),
   canWriteUpdatePackage: vi.fn(async () => true),

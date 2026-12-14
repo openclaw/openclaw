@@ -7,7 +7,6 @@ import {
   selectActivitySummaryBatch,
 } from "./session-activity-summary-batch.js";
 
-/** Only byte-bounded bodies leave the transcript worker. */
 export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInput) {
   return withCurrentProjectionSnapshot(
     params.scope,

@@ -109,7 +109,6 @@ function buildAifcFixture(
     8 + AIFC_PACKET_COUNT * bytesPerPacket + (params.malformedSoundData ? 1 : 0),
   );
   const chunks = Buffer.concat([
-    // Odd-sized chunks exercise the IFF padding rule before locating COMM.
     buildAiffChunk("JUNK", Buffer.from([0])),
     buildAiffChunk("COMM", common),
     buildAiffChunk("SSND", sound),
@@ -221,7 +220,6 @@ export function registerMatrixMediaTests(context: {
       const samples = [
         { buffer: Buffer.alloc(0), fileName: undefined, contentType: "video/webm", kind: "video" },
         {
-          // One 16-bit mono PCM sample at 44,100 Hz rounds to zero milliseconds.
           buffer: Buffer.from(
             "524946462600000057415645666d7420100000000100010044ac0000885801000200100064617461020000000000",
             "hex",

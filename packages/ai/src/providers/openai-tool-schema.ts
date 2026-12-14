@@ -36,12 +36,6 @@ export function prepareOpenAIToolParameterNormalizer(modelCompat?: ToolSchemaCom
   return <T>(schema: T): T => normalize(schema ?? {}) as T;
 }
 
-/**
- * Strict field for one OpenAI-protocol route, from the resolved model compat only. A route
- * that accepts the field gets explicit `strict: false` on every tool: OpenAI Responses treats
- * an omitted field as strict, and strict tools measured slower with no gain. Other routes omit
- * it. A provider plugin that wants strict tools sets them in its own payload hook.
- */
 export function resolveOpenAIStrictToolSetting(compat: {
   supportsStrictMode?: boolean;
 }): false | undefined {

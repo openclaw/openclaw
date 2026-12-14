@@ -25,9 +25,6 @@ afterEach(async () => {
   tempDirs.cleanup();
 });
 
-// Each start logs "<server pid> <helper pid>"; the helper stands in for the
-// grandchildren a package-runner launch leaves under the server. tools/list reads
-// the advertised tool name from a file so a later listing can see a change.
 const serverSource = (logPath: string, toolNamePath: string) => `
 import { appendFileSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -67,7 +64,6 @@ function isAlive(pid: number): boolean {
   }
 }
 
-// The fixture launches through a non-exec POSIX shell chain.
 it.skipIf(process.platform === "win32")(
   "starts a session's stdio server only when that session calls it",
   async () => {
@@ -79,7 +75,6 @@ it.skipIf(process.platform === "win32")(
     fs.writeFileSync(logPath, "");
     fs.writeFileSync(toolNamePath, "whoami");
     fs.writeFileSync(serverPath, serverSource(logPath, toolNamePath));
-    // Non-exec shell chain, like `npm exec` -> sh -> server.
     fs.writeFileSync(wrapperPath, `#!/bin/sh\nsh -c '"${process.execPath}" "${serverPath}"'\n`, {
       mode: 0o755,
     });
@@ -90,7 +85,6 @@ it.skipIf(process.platform === "win32")(
         .split("\n")
         .filter(Boolean)
         .map((line) => line.split(" ").map(Number));
-    // Each start line is "<server pid> <helper pid>".
     const liveServers = () =>
       starts().flatMap(([server]) => (server !== undefined && isAlive(server) ? [server] : []));
 
@@ -109,12 +103,10 @@ it.skipIf(process.platform === "win32")(
       for (const catalog of catalogs) {
         expect(catalog.tools.map((tool) => tool.toolName)).toEqual(["whoami"]);
       }
-      // One cold listing serves every session, and its process does not stay running.
       expect(starts()).toHaveLength(1);
       await vi.waitFor(() => expect(starts().flat().filter(isAlive)).toEqual([]), {
         timeout: 15_000,
       });
-      // A session that only listed still reports the shared tools.
       for (const runtime of runtimes) {
         expect(runtime.peekCatalog()?.tools.map((tool) => tool.toolName)).toEqual(["whoami"]);
       }
@@ -125,12 +117,10 @@ it.skipIf(process.platform === "win32")(
       const calledPids = results.map((result) =>
         Number(JSON.stringify(result.content).match(/\d+/)?.[0]),
       );
-      // Each caller starts its own process; the 7 sessions that never call start none.
       expect(new Set(calledPids).size).toBe(3);
       expect(starts()).toHaveLength(4);
       expect(new Set(liveServers())).toEqual(new Set(calledPids));
 
-      // Parallel first calls in one session share the single process they start.
       const parallel = await Promise.all([
         runtimes[3]!.callTool("probe", "whoami", {}),
         runtimes[3]!.callTool("probe", "whoami", {}),
@@ -141,8 +131,6 @@ it.skipIf(process.platform === "win32")(
       const callerPids = liveServers();
       expect(callerPids).toHaveLength(4);
 
-      // A stale shared catalog is refreshed by one short-lived listing that keeps no
-      // process, and sessions that never called follow the refreshed tools.
       fs.writeFileSync(toolNamePath, "whoami_v2");
       const realNow = performance.now.bind(performance);
       vi.spyOn(performance, "now").mockImplementation(() => realNow() + 10 * 60_000);
@@ -162,7 +150,6 @@ it.skipIf(process.platform === "win32")(
     } finally {
       await manager.disposeAll();
     }
-    // Stop reaps every tree, including grandchildren under the non-exec shell chain.
     expect(starts().flat().filter(isAlive)).toEqual([]);
   },
   60_000,

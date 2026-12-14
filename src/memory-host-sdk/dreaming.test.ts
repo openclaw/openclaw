@@ -16,7 +16,6 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const resolveConfig = (dreaming: Record<string, unknown>, cfg?: OpenClawConfig) =>
   resolveMemoryDreamingConfig({ pluginConfig: { dreaming }, cfg });
-// Field, accepted decimal value, malformed input, fallback.
 const deepFields = [
   ["limit", 5, "0x10", 10],
   ["minScore", 0.9, undefined, 0.75],
