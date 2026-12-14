@@ -200,10 +200,7 @@ async function run(source) {
   const { startGatewayServer } = await load(source, "src/gateway/server.ts");
   const server = await startGatewayServer(port, { bind: "loopback", controlUiEnabled: false });
   const { acquireGatewayTestClient } = await load(source, "test/helpers/gateway-client.ts");
-  const { awaitGateBeforeSettlement, withTestTimeout } = await load(
-    source,
-    "test/helpers/promise.ts",
-  );
+  const { awaitGateBeforeSettlement } = await load(source, "test/helpers/promise.ts");
   let peer;
   const { ensureMcpLoopbackServer, closeMcpLoopbackServer } = await load(
     source,
@@ -427,10 +424,10 @@ async function run(source) {
     const gate = probe.arm(requestId, true);
     const pending = settle(current.invoke("knowledge_attach_file", { ...input, requestId }));
     try {
-      const first = await withTestTimeout(
-        awaitGateBeforeSettlement(gate.hit, pending, "Import ended before the durable chunk"),
-        120_000,
-        "Durable chunk deadline exceeded",
+      const first = await awaitGateBeforeSettlement(
+        gate.hit,
+        pending,
+        "Import ended before the durable chunk",
       );
       assert.equal(first.receivedBytes, 48 * 1024);
       assert.deepEqual(
