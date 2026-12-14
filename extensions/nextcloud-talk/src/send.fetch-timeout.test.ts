@@ -187,6 +187,25 @@ it.each(["message", "reaction", "preflight"] as const)(
   15_000,
 );
 
+it.each([403, 502])("distinguishes definitive refusal from unconfirmed HTTP %i", async (status) => {
+  await withServer(
+    (request, response) => {
+      request.resume();
+      response.writeHead(status);
+      response.end("upstream response");
+    },
+    async (baseUrl) => {
+      const outcome = await observe(send("message", baseUrl)).result;
+      expect(outcome).toMatchObject({ status });
+      if (status === 403) {
+        expect(outcome).toMatchObject({ deliveryStatus: "rejected" });
+      } else {
+        expect(outcome).not.toHaveProperty("deliveryStatus");
+      }
+    },
+  );
+});
+
 it("keeps send error body snippets UTF-16 safe", async () => {
   const prefix = "e".repeat(199);
 

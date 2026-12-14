@@ -30,10 +30,7 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
-import {
-  isAmbiguousDeliveryTransportError,
-  isProvenDeliveryNotSentError,
-} from "../../infra/delivery-recovery.shared.js";
+import { isProvenDeliveryNotSentError } from "../../infra/delivery-recovery.shared.js";
 import {
   resolveMessageBroadcastAccountPlan,
   validateExplicitMessageAccountSelection,
@@ -798,12 +795,9 @@ function* createMessageToolSteps(
               run &&
               postDispatched &&
               !isProvenDeliveryNotSentError(error) &&
-              (isAmbiguousDeliveryTransportError(error) ||
-                collectNestedErrorCandidates(error).some(
-                  (cause) =>
-                    cause instanceof Error &&
-                    (cause.name === "TimeoutError" || cause.name === "AbortError"),
-                ))
+              !collectNestedErrorCandidates(error).some(
+                (cause) => asOptionalRecord(cause)?.deliveryStatus === "rejected",
+              )
             ) {
               return jsonResult({
                 post: "unconfirmed",

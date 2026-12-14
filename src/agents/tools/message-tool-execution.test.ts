@@ -593,6 +593,27 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           notice: expect.stringContaining("Do not resend"),
         });
         expect(sessionsSend).toHaveBeenCalledOnce();
+        post.mockRejectedValueOnce(Object.assign(new Error("upstream error"), { status: 502 }));
+        const proxy = await tool.execute("proxy", {
+          ...args,
+          run: true,
+          message: "Review the proxy case.",
+        });
+        expect(proxy.details).toMatchObject({
+          post: "unconfirmed",
+          session: "not_started",
+          notice: expect.stringContaining("Do not resend"),
+        });
+        post.mockRejectedValueOnce(
+          Object.assign(new Error("permission denied"), {
+            status: 403,
+            deliveryStatus: "rejected",
+          }),
+        );
+        await expect(
+          tool.execute("refused", { ...args, run: true, message: "Rejected post." }),
+        ).rejects.toThrow("permission denied");
+        expect(sessionsSend).toHaveBeenCalledOnce();
         vi.spyOn(messageActionRunner, "runMessageAction").mockRejectedValueOnce(reset);
         await expect(tool.execute("before-dispatch", { ...args, run: true })).rejects.toThrow(
           "connection dropped",
