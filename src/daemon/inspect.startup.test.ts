@@ -173,7 +173,10 @@ describe("Startup entries", () => {
 
   it("excludes a batch status command from managed Startup Gateways", async () => {
     const { scriptPath } = await startup("cmd");
-    await fs.writeFile(scriptPath, "C:\\Tools\\openclaw.bat gateway status\r\n");
+    await fs.writeFile(
+      scriptPath,
+      'set "OPENCLAW_SERVICE_MARKER=openclaw"\r\nset "OPENCLAW_SERVICE_KIND=gateway"\r\nC:\\Tools\\openclaw.bat gateway status\r\n',
+    );
     expect(await discoverManagedGatewayBindings(environment())).toEqual([]);
   });
 

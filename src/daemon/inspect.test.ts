@@ -302,15 +302,19 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
   ] as const) {
     await writeCommand(name, `/usr/bin/node /opt/openclaw/openclaw.mjs ${args}`);
   }
+  const legacyMetadata =
+    "Environment=CLAWDBOT_SERVICE_MARKER=clawdbot CLAWDBOT_SERVICE_KIND=gateway";
   await writeCommand(
     "runtime-options",
     "/usr/bin/node -C development --import /opt/bootstrap.mjs ./openclaw/dist/entry.js --profile rescue gateway run\n" +
-      "Environment=CLAWDBOT_SERVICE_MARKER=clawdbot CLAWDBOT_SERVICE_KIND=gateway",
+      legacyMetadata,
   );
   await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
+  await write(path.join(home, "current/openclaw/package.json"), "{");
   await writeCommand(
     "clawdbot-upgraded",
-    "/opt/openclaw/bin/clawdbot gateway\nExecStart=\nExecStart=/usr/bin/openclaw gateway",
+    "/opt/openclaw/bin/clawdbot gateway\nExecStart=\nExecStart=/usr/bin/node ./current/openclaw/dist/entry.js gateway\n" +
+      legacyMetadata,
   );
   await write(path.join(home, "clawdbot/package.json"), '{"name":"clawdbot"}');
   await fs.mkdir(path.join(home, "apps"));

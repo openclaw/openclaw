@@ -22,12 +22,11 @@ import {
 } from "./inspect-files.js";
 import {
   areSystemdCommandsMaintenance,
-  hasGatewaySubcommandArg,
   hasGatewayServiceMarker,
   detectSystemdGatewayExecutionMarker,
   detectLaunchdGatewayExecutionMarker,
   isOpenClawGatewayTaskName,
-  detectWindowsServiceExecutionMarker,
+  classifyWindowsServiceCommand,
   detectLauncherGatewayMarker,
   classifyWindowsRecoveryTask,
   EXTRA_MARKERS,
@@ -255,25 +254,15 @@ async function scanWindowsStartupEntries(
     const name = entry.slice(0, -4);
     const pathname = path.join(directory, entry);
     const pathIdentity = path.win32.normalize(pathname).toLowerCase();
-    let gateway = /(?:openclaw|clawdbot).*gateway/i.test(name);
-    let marker: Marker | undefined;
+    let recognizable = /(?:openclaw|clawdbot).*gateway/i.test(name);
     try {
       const command = await readStartupEntryCommand(pathname, {
         deadline,
         onLauncherContent: (content) => {
-          const hint = detectLauncherGatewayMarker(content);
-          gateway ||= Boolean(hint);
-          marker = hint ?? marker;
+          recognizable ||= Boolean(detectLauncherGatewayMarker(content));
         },
       });
-      const commandMarker = detectWindowsServiceExecutionMarker(
-        command.programArguments,
-        command.workingDirectory,
-        command.environment,
-      );
-      const serviceMarker = hasGatewayServiceMarker(command.environment);
-      gateway = hasGatewaySubcommandArg(command.programArguments) || serviceMarker;
-      marker = serviceMarker ? "openclaw" : (commandMarker ?? undefined);
+      const { marker, gateway } = classifyWindowsServiceCommand(command);
       const profile = resolveWindowsServiceCommandProfile(command);
       const label = command.environment?.OPENCLAW_WINDOWS_TASK_NAME?.trim() || name;
       if (!marker || (!gateway && marker !== "clawdbot")) {
@@ -293,7 +282,7 @@ async function scanWindowsStartupEntries(
       });
     } catch {
       const expired = performance.now() >= deadline;
-      if (expired || gateway || selected.has(pathIdentity)) {
+      if (expired || recognizable || selected.has(pathIdentity)) {
         errors.push({ source: pathname, message: "Startup launcher could not be inspected." });
       }
       if (expired) {
@@ -537,11 +526,14 @@ async function scanGatewayServices(
         }
         continue;
       }
-      const actionMarkers = actionArgv.map((argv, index) =>
-        detectWindowsServiceExecutionMarker(argv, task.actions?.[index]?.workingDirectory),
+      const actions = actionArgv.map((programArguments, index) =>
+        classifyWindowsServiceCommand({
+          programArguments,
+          workingDirectory: task.actions?.[index]?.workingDirectory,
+        }),
       );
-      const hasGatewayAction = actionArgv.some(
-        (argv, index) => actionMarkers[index] === "openclaw" && hasGatewaySubcommandArg(argv),
+      const hasGatewayAction = actions.some(
+        (action) => action.marker === "openclaw" && action.gateway,
       );
       const hasLauncherAction = actionArgv.some((argv) =>
         argv.some((arg) => /\.(?:bat|cmd|vbs)$/i.test(arg)),
@@ -557,7 +549,9 @@ async function scanGatewayServices(
         });
         continue;
       }
-      let marker = hasGatewayAction ? "openclaw" : (actionMarkers.find(Boolean) ?? null);
+      let marker: Marker | null = hasGatewayAction
+        ? "openclaw"
+        : (actions.find((action) => action.marker)?.marker ?? null);
       let gateway = hasGatewayAction;
       let profile =
         actionArgv.length === 1
@@ -582,23 +576,9 @@ async function scanGatewayServices(
             throw new Error("Registered launcher disappeared during inspection.");
           }
           profile = command ? resolveWindowsServiceCommandProfile(command) : undefined;
-          const serviceMarker = command?.environment?.OPENCLAW_SERVICE_MARKER;
-          const serviceKind = command?.environment?.OPENCLAW_SERVICE_KIND;
-          marker = command
-            ? detectWindowsServiceExecutionMarker(
-                command.programArguments,
-                command.workingDirectory,
-                command.environment,
-              )
-            : null;
-          gateway = Boolean(command && hasGatewaySubcommandArg(command.programArguments));
-          if (
-            serviceMarker === "openclaw" &&
-            (serviceKind === "gateway" || serviceKind === "node")
-          ) {
-            marker = "openclaw";
-            gateway = serviceKind === "gateway";
-          }
+          const effective = command && classifyWindowsServiceCommand(command);
+          marker = effective?.marker ?? null;
+          gateway = effective?.gateway ?? false;
         } catch {
           if (expired()) {
             recordDeadline();

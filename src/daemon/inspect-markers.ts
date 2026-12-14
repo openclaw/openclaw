@@ -10,6 +10,7 @@ import {
 import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/command-carriers.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { classifyOpenClawArgv, readProcessPackageIdentity } from "../infra/gateway-process-argv.js";
+import { pathMayExistSync } from "../infra/path-existence.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
@@ -21,11 +22,13 @@ import { parseCmdSetAssignment } from "./cmd-set.js";
 import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
+  NODE_SERVICE_KIND,
   resolveGatewayWindowsTaskName,
 } from "./constants.js";
 import { resolveGeneratedEnvWrapperLayout } from "./launchd-plist.js";
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveServiceEntrypoint } from "./service-layout.js";
+import type { GatewayServiceCommandSnapshot } from "./service-types.js";
 import { expandSystemdSpecifier } from "./systemd-environment-files.js";
 import { parseSystemdExecStart, splitSystemdLogicalLines } from "./systemd-unit.js";
 
@@ -79,10 +82,6 @@ function classifyGatewayCommand(
   return marker && subcommand !== undefined && subcommand !== "run" ? "maintenance" : { marker };
 }
 
-export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
-  return typeof classifyGatewayCommand(programArguments) === "object";
-}
-
 function detectGatewayEntrypointMarker(script: string, environment?: unknown): Marker | null {
   const entry = path.isAbsolute(script) ? (safeRealpathSync(script) ?? script) : script;
   const packageEntry =
@@ -92,6 +91,9 @@ function detectGatewayEntrypointMarker(script: string, environment?: unknown): M
   if (paths.isAbsolute(entry) && packageEntry.test(entry.replaceAll("\\", "/"))) {
     const root = paths.dirname(paths.dirname(entry));
     const pkg = path.isAbsolute(entry) ? readProcessPackageIdentity(root) : undefined;
+    if (pkg?.kind === "unknown" && pathMayExistSync(path.join(root, "package.json"))) {
+      return null;
+    }
     const packageName =
       pkg?.kind === "package"
         ? pkg.name
@@ -294,32 +296,44 @@ export async function classifyWindowsRecoveryTask(
   return { status: "missing", path: missingPath };
 }
 
-export function detectWindowsServiceExecutionMarker(
-  args: string[],
-  cwd?: string,
-  environment?: Record<string, string | undefined>,
-): Marker | null {
-  const gateway = classifyGatewayCommand(args, cwd, environment);
-  if (gateway === "maintenance") {
-    return null;
+export function classifyWindowsServiceCommand({
+  programArguments: args,
+  workingDirectory: cwd,
+  environment,
+}: GatewayServiceCommandSnapshot): { marker: Marker | null; gateway: boolean } {
+  const command = classifyGatewayCommand(args, cwd, environment);
+  if (command === "maintenance") {
+    return { marker: null, gateway: false };
   }
-  if (typeof gateway === "object" && gateway.marker) {
-    return gateway.marker;
+  if (hasGatewayServiceMarker(environment)) {
+    return { marker: "openclaw", gateway: true };
+  }
+  if (
+    environment?.OPENCLAW_SERVICE_MARKER === GATEWAY_SERVICE_MARKER &&
+    environment.OPENCLAW_SERVICE_KIND === NODE_SERVICE_KIND
+  ) {
+    return { marker: "openclaw", gateway: false };
+  }
+  const gateway = typeof command === "object";
+  if (gateway && command.marker) {
+    return { marker: command.marker, gateway };
   }
   if (
     classifyOpenClawArgv(args, { command: "gateway", cwd }).kind === "openclaw" ||
     classifyOpenClawArgv(args, { command: "node", cwd }).kind === "openclaw"
   ) {
-    return "openclaw";
+    return { marker: "openclaw", gateway };
   }
-  const command = normalizeLowercaseStringOrEmpty(args.join("\n"));
-  if (command.includes("clawdbot")) {
-    return "clawdbot";
+  const text = normalizeLowercaseStringOrEmpty(args.join("\n"));
+  if (text.includes("clawdbot")) {
+    return { marker: "clawdbot", gateway };
   }
-  return command.includes("openclaw") &&
+  const marker =
+    text.includes("openclaw") &&
     args.some((arg) => /^(?:gateway|node)$/.test(normalizeLowercaseStringOrEmpty(arg)))
-    ? "openclaw"
-    : null;
+      ? "openclaw"
+      : null;
+  return { marker, gateway };
 }
 
 export function detectLauncherGatewayMarker(contents: string): Marker | null {
