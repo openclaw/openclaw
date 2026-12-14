@@ -85,24 +85,27 @@ export function readSessionTranscriptSourcePageFromProjection(
     selectedIds.length > 0 &&
     selectedIds.length <= SOURCE_PAGE_MAX_MESSAGES
   ) {
-    const coverage = executeSqliteQueryTakeFirstSync(
+    const uncovered = executeSqliteQueryTakeFirstSync(
       projection.database.db,
-      db.selectNoFrom((eb) => [
-        eb
-          .selectFrom("transcript_events")
-          .select(({ fn }) => fn.countAll<number | string>().as("count"))
-          .where("session_id", "=", sessionId)
-          .where("seq", "<=", snapshot.indexedSeq)
-          .as("events"),
-        eb
-          .selectFrom("transcript_event_identities")
-          .select(({ fn }) => fn.count<number | string>("seq").distinct().as("count"))
-          .where("session_id", "=", sessionId)
-          .where("seq", "<=", snapshot.indexedSeq)
-          .as("identities"),
-      ]),
+      db
+        .selectFrom("transcript_events as event")
+        .select("event.seq")
+        .where("event.session_id", "=", sessionId)
+        .where("event.seq", "<=", snapshot.indexedSeq)
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("transcript_event_identities as identity")
+                .select("identity.seq")
+                .whereRef("identity.session_id", "=", "event.session_id")
+                .whereRef("identity.seq", "=", "event.seq"),
+            ),
+          ),
+        )
+        .limit(1),
     );
-    if (coverage !== undefined && Number(coverage.events) === Number(coverage.identities)) {
+    if (uncovered === undefined) {
       matchedSeqs = executeSqliteQuerySync(
         projection.database.db,
         db

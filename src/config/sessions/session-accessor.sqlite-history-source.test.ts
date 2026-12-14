@@ -66,7 +66,7 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
             requireNativeSqliteDatabase(database.db),
             ["coverageProbe", "fallbackScan", "activeLookup"],
             (sql) => {
-              if (sql.includes('as "identities"')) {
+              if (sql.startsWith('select "event"."seq" from "transcript_events" as "event"')) {
                 return "coverageProbe";
               }
               if (sql.includes('not exists (select "identity"."seq"')) {
