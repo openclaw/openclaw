@@ -1834,6 +1834,7 @@ describe("loadGatewayPlugins", () => {
         accountId: "work",
         threadId: 42,
       },
+      capturedIdentity: null,
     });
   });
 

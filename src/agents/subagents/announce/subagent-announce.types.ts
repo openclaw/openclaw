@@ -59,6 +59,8 @@ export type SubagentAnnounceFlowParams = Omit<
   onContinuationElectionUnresolved?: () => void | Promise<void>;
   /** Invoked solely when coordinateSubagentContinuation resolves the election. */
   onContinuationElectionResolved?: (info?: { durableBracketDecision?: boolean }) => void;
+  /** Invoked when continuation accounting holds an unproven requester identity so notices stay suppressed. */
+  onRequesterIdentityUnproven?: () => void;
   /** Suppress requester delivery after coordination (e.g. already-delivered run verifying bracket custody). */
   suppressRequesterPost?: boolean;
   traceparent?: string;

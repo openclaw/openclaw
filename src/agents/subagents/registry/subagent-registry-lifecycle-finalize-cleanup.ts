@@ -404,6 +404,38 @@ export const finalizeResumedAnnounceGiveUp = async (
   if (!isCurrent()) {
     return;
   }
+  const continuationEnabled =
+    params.getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
+  const hasProvedRequesterTuple = Boolean(
+    entry.completionRequesterSessionId &&
+    entry.completionRequesterLifecycleRevision &&
+    entry.completionRequesterContinuationChainId,
+  );
+  if (continuationEnabled && !hasProvedRequesterTuple) {
+    await finishSubagentCleanup(context, {
+      entry,
+      cleanup: cleanup ?? entry.cleanup,
+      cleanupGeneration,
+      completedAt,
+      stateContext,
+      isCurrent,
+      skipRequesterSettleWake: true,
+      completionReason: entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
+      finalizeDelivery: (draft) => {
+        clearSubagentPendingDelivery(draft);
+        const delivery = ensureDeliveryState(draft);
+        if (delivery.status !== "delivered") {
+          delivery.status = "not_required";
+          delivery.disposition = undefined;
+        }
+        if (giveUpParams.continuationElectionResolved) {
+          clearUnresolvedContinuationElection(draft, true);
+        }
+      },
+      ...(giveUpParams.continuationElectionResolved ? { durableBracketDecision: true } : {}),
+    });
+    return;
+  }
   const settled = await settleSubagentCompletionInHistory({ subagent: entry });
   entry = getCurrentSubagentRunOwner(params.runs, entry) ?? entry;
   if (!settled) {

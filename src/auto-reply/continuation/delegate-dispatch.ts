@@ -382,22 +382,28 @@ export async function dispatchToolDelegates(
         : currentChainCount + 1;
     const tokens = delegate.persistedChainState?.accumulatedChainTokens ?? currentAccumulatedTokens;
     const acceptedRunId = admitted?.runId ?? delegate.spawnAttempt?.childRunId;
-    let acceptedRunForDelegate = acceptedRunId ? subagentRuns.get(acceptedRunId) : undefined;
-    if (!acceptedRunForDelegate && acceptedRunId) {
+    const readSubagentRunDurableWithRetry = async (runId: string) => {
+      const cached = subagentRuns.get(runId);
+      if (cached) {
+        return cached;
+      }
       for (let attempt = 0; attempt < 8; attempt += 1) {
-        const preparedRun = await prepareSubagentRunsSnapshotForRunIds(subagentRuns, [
-          acceptedRunId,
-        ]);
-        const readResult = preparedRun.consume((runs) => runs.get(acceptedRunId));
+        const preparedRun = await prepareSubagentRunsSnapshotForRunIds(subagentRuns, [runId]);
+        const readResult = preparedRun.consume((runs) => runs.get(runId));
         if (readResult.ready) {
-          acceptedRunForDelegate = readResult.value;
-          break;
+          return readResult.value;
         }
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
       }
-    }
+      throw new Error(
+        `Subagent run snapshot was not ready for ${runId}; refusing delegate dispatch recovery write.`,
+      );
+    };
+    const acceptedRunForDelegate = acceptedRunId
+      ? await readSubagentRunDurableWithRetry(acceptedRunId)
+      : undefined;
     const acceptedRunChainId =
       acceptedRunForDelegate?.completionRequesterContinuationChainId ??
       acceptedRunForDelegate?.childSessionIdentity?.continuationChainId;
@@ -422,7 +428,11 @@ export async function dispatchToolDelegates(
                 : {}),
             },
           }
-        : {}),
+        : delegate.persistedChainState?.expectedRequesterOccurrence
+          ? {
+              expectedRequesterOccurrence: delegate.persistedChainState.expectedRequesterOccurrence,
+            }
+          : {}),
     };
     const commitPlannedChainState = (chainId: string | undefined): void => {
       dispatched++;
@@ -585,7 +595,9 @@ export async function dispatchToolDelegates(
         );
         const acceptedChildSessionKey = result.childSessionKey ?? childSessionKey;
         const justAcceptedRunId = result.runId ?? delegate.spawnAttempt?.childRunId;
-        const justAcceptedRun = justAcceptedRunId ? subagentRuns.get(justAcceptedRunId) : undefined;
+        const justAcceptedRun = justAcceptedRunId
+          ? await readSubagentRunDurableWithRetry(justAcceptedRunId)
+          : undefined;
         const acceptedTerminalChainState: ChainState = justAcceptedRun
           ? {
               ...plannedTerminalChainState,

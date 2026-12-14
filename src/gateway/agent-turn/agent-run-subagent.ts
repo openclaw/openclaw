@@ -35,10 +35,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
-import {
-  capturePluginSubagentRequesterIdentity,
-  registerPluginSubagentRunFromGateway,
-} from "../server-methods/agent-subagent-registration.js";
+import { registerPluginSubagentRunFromGateway } from "../server-methods/agent-subagent-registration.js";
 import { prepareParentSubagentResume } from "../session-subagent-resume.js";
 import { consumeSubagentCompletionToolHandoff } from "../subagent-completion-tool-handoff.js";
 import { formatForLog } from "../ws-log.js";
@@ -151,14 +148,10 @@ export async function prepareGatewaySubagentRun(params: {
       : internalOwner === "plugin_subagent"),
   );
   params.assertResumeAdmissionCurrent();
-  // Prefer the incarnation captured when the requester was selected; fall back to eager capture at closure creation.
+  // Consume only the incarnation captured when the requester context was created/selected; never fall back to a live lookup.
   const pluginRequesterCtx = params.client?.internal?.pluginSubagentRequester;
   const capturedRequesterIdentity =
-    pluginSubagent && sessionKey
-      ? pluginRequesterCtx?.capturedIdentity !== undefined
-        ? pluginRequesterCtx.capturedIdentity
-        : (capturePluginSubagentRequesterIdentity(pluginRequesterCtx) ?? null)
-      : undefined;
+    pluginSubagent && sessionKey ? (pluginRequesterCtx?.capturedIdentity ?? null) : undefined;
   const registerPluginSubagent =
     pluginSubagent && sessionKey
       ? async () => {

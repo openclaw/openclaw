@@ -370,6 +370,7 @@ export const startSubagentAnnounceCleanupFlow = (
     announceOutcome: SubagentAnnounceFlowOutcome,
     continuationElectionResolved = false,
     durableBracketDecision = false,
+    requesterIdentityUnproven = false,
   ) => {
     assertPersistenceCurrent();
     if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
@@ -426,7 +427,11 @@ export const startSubagentAnnounceCleanupFlow = (
       }),
       cleanupGeneration,
       stateContext,
-      { continuationElectionResolved, durableBracketDecision },
+      {
+        continuationElectionResolved,
+        durableBracketDecision,
+        ...(requesterIdentityUnproven ? { skipRequesterDelivery: true } : {}),
+      },
     );
   };
 
@@ -563,6 +568,7 @@ export const startSubagentAnnounceCleanupFlow = (
     assertCurrent();
     let continuationElectionResolved = false;
     let durableBracketDecision = false;
+    let requesterIdentityUnproven = false;
     let announceOutcome: SubagentAnnounceFlowOutcome = hasUnresolvedContinuationElection(entry)
       ? "election_unresolved"
       : "undelivered";
@@ -646,6 +652,9 @@ export const startSubagentAnnounceCleanupFlow = (
                 durableBracketDecision = true;
               }
             },
+            onRequesterIdentityUnproven: () => {
+              requesterIdentityUnproven = true;
+            },
             signal: deadline.signal,
             onAccepted: releasePreparation,
             // Delivery expiry bounds admission; the requester owns its execution budget.
@@ -701,6 +710,7 @@ export const startSubagentAnnounceCleanupFlow = (
       announceOutcome,
       continuationElectionResolved,
       durableBracketDecision,
+      requesterIdentityUnproven,
     );
   });
   return true;

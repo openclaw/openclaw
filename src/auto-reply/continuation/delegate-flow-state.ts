@@ -125,6 +125,12 @@ const PendingDelegateStateSchema = z
         chainStartedAt: z.number().int().nonnegative(),
         accumulatedChainTokens: z.number().int().nonnegative(),
         chainId: z.string().min(1).optional(),
+        expectedRequesterOccurrence: z
+          .object({
+            sessionId: z.string().min(1).optional(),
+            lifecycleRevision: z.string().min(1).optional(),
+          })
+          .optional(),
       })
       .optional(),
     persistedChainStateKind: z.enum(["advanced", "terminal"]).optional(),

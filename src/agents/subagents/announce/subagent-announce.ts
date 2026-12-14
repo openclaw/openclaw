@@ -621,6 +621,10 @@ async function runSubagentAnnounceFlowBound(
       shouldDeleteChildSession = false;
       return "undelivered";
     }
+    if (continuation.requesterIdentityUnproven) {
+      params.onRequesterIdentityUnproven?.();
+      return "delivered";
+    }
     if (suppressPostCompletionAnnounce || continuation.skipAnnounceDelivery) {
       return "delivered";
     }

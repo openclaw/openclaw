@@ -16,6 +16,7 @@ import {
   mergeDeferredFinalText,
 } from "../../tts/captioned-final.js";
 import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
+import { resolveCompletionRequesterContinuationChainId } from "../continuation/delegate-fold-payment.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
   copyReplyPayloadMetadata,
@@ -563,6 +564,19 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     // This outer lookup key is resolved from the routed context; fields inside
     // sessionStoreEntry.entry cannot redirect hook or requester lineage.
     const beforeDispatchSessionKey = sessionStoreEntry.sessionKey ?? sessionKey;
+    const beforeDispatchEntry = sessionStoreEntry.entry;
+    const beforeDispatchChainId = beforeDispatchEntry
+      ? resolveCompletionRequesterContinuationChainId(beforeDispatchEntry)
+      : undefined;
+    const beforeDispatchCapturedIdentity = beforeDispatchEntry?.sessionId
+      ? {
+          sessionId: beforeDispatchEntry.sessionId,
+          ...(beforeDispatchEntry.lifecycleRevision
+            ? { lifecycleRevision: beforeDispatchEntry.lifecycleRevision }
+            : {}),
+          ...(beforeDispatchChainId ? { continuationChainId: beforeDispatchChainId } : {}),
+        }
+      : null;
     const pluginSubagentRequester = createPluginSubagentRequesterContext({
       sessionKey: beforeDispatchSessionKey,
       origin: {
@@ -571,6 +585,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         accountId: replyContextAccountId,
         threadId: routeReplyThreadId,
       },
+      capturedIdentity: beforeDispatchCapturedIdentity,
     });
     const beforeDispatchResult = await traceReplyPhase("reply.before_dispatch_hooks", () =>
       runWithDispatchLifecycleAdmission(() =>

@@ -53,6 +53,7 @@ import {
 } from "./subagent-announce.continuation-owner-events.js";
 import { scheduleSubagentSelfContinuationWork } from "./subagent-announce.continuation-self-work.js";
 import {
+  ContinuationFoldHoldPersistenceError,
   type ContinuationChainSource,
   type ContinuationChainState,
   mergeContinuationChainStateFloor,
@@ -278,6 +279,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   originDelegateFlowStatus?: OriginDelegateFlowStatus;
   bracketElectionResolved?: boolean;
   bracketElectionUnresolved?: boolean;
+  requesterIdentityUnproven?: boolean;
 }> {
   const ownerSession = createContinuationOwnerSessionLoader(
     params.childSessionKey,
@@ -310,8 +312,12 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
       });
     }
     if (!resolved) {
-      throw new Error(
-        `Subagent run snapshot was not ready for ${params.childRunId}; refusing to mint an incomplete hold.`,
+      throw new ContinuationFoldHoldPersistenceError(
+        params.childRunId,
+        "origin-run-snapshot-unready",
+        new Error(
+          `Subagent run snapshot was not ready for ${params.childRunId}; refusing to mint an incomplete hold.`,
+        ),
       );
     }
   }
@@ -368,6 +374,9 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
       bracketElectionUnresolved: undefined,
       ...(accounting.childChainFoldHeld
         ? { childChainFoldHeld: accounting.childChainFoldHeld }
+        : {}),
+      ...(accounting.isContinuationChainDelegate && !originHasFullRequesterBinding
+        ? { requesterIdentityUnproven: true }
         : {}),
     };
   }
@@ -917,5 +926,6 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     ...(originDelegateFlowStatus ? { originDelegateFlowStatus } : {}),
     ...(bracketElectionResolved ? { bracketElectionResolved: true } : {}),
     ...(bracketElectionUnresolved ? { bracketElectionUnresolved: true } : {}),
+    ...(!originHasFullRequesterBinding ? { requesterIdentityUnproven: true } : {}),
   };
 }

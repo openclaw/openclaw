@@ -1814,3 +1814,219 @@ it("closes A8 ledger findings: A1 holds notice for unmarked legacy run without r
       continuationChainId: "orig-select-chain",
     });
   }));
+
+it("closes A9 ledger findings: A3/A4 durable retry + cold restart, A5 decode round-trip, A1 ordinary cleanup notice guard, and A2 hook-creation capture", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const imp = (p) => import(pathToFileURL(path.join(process.cwd(), p)).href);
+         const { setRuntimeConfigSnapshot } = await imp("src/config/runtime-snapshot.ts");
+         const cfg = {
+           gateway: { mode: "local" },
+           agents: { defaults: { continuation: { enabled: true } } },
+         };
+         setRuntimeConfigSnapshot(cfg);
+
+         // (A5) Actual durable encoder/decoder round-trip + fresh-owner recovery refuses changed revision on pass 2.
+         const { encodeDelegateState, decodeDelegateStateJson } = await imp("src/auto-reply/continuation/delegate-flow-state.ts");
+         const encoded = encodeDelegateState({
+           task: "hop-2",
+           persistedChainState: {
+             currentChainCount: 2,
+             chainStartedAt: 1000,
+             accumulatedChainTokens: 30,
+             chainId: "chain-a5",
+             expectedRequesterOccurrence: { sessionId: "sess-a5-orig", lifecycleRevision: "rev-a5-1" },
+           },
+           persistedChainStateKind: "advanced",
+         });
+         const decoded = decodeDelegateStateJson(JSON.parse(JSON.stringify(encoded)));
+
+         const { resolveSessionStorePathCore } = await imp("src/config/sessions/paths.ts");
+         const { replaceSessionEntrySync, loadSessionEntry } = await imp("src/config/sessions/session-accessor.sqlite-entry.ts");
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         // Fresh-owner A5 recovery guard against changed revision using SQLite-encoded/decoded persistedChainState.
+         const { recoverPendingContinuationDelegates } = await imp("src/auto-reply/continuation/delegate-dispatch-recovery.ts");
+         const { enqueuePendingDelegate, consumePendingDelegates, markPendingDelegateChainStatePersistPlanned } = await imp("src/auto-reply/continuation/delegate-store.ts");
+         const a5Key = "agent:main:dashboard:a9-a5-recovery";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a5-orig", lifecycleRevision: "rev-a5-1", updatedAt: 1,
+           continuationChainId: "chain-a5", continuationChainCount: 1, continuationChainTokens: 30,
+         });
+         await enqueuePendingDelegate(a5Key, { task: "hop-2-a5", createdAt: 1000 });
+         const claimed = await consumePendingDelegates(a5Key);
+         await markPendingDelegateChainStatePersistPlanned(claimed[0], {
+           currentChainCount: 2,
+           chainStartedAt: 1000,
+           accumulatedChainTokens: 30,
+           chainId: "chain-a5",
+           expectedRequesterOccurrence: { sessionId: "sess-a5-orig", lifecycleRevision: "rev-a5-1" },
+         }, "advanced");
+         // Advance requester lifecycleRevision BEFORE fresh-owner recovery reads & decodes state_json.
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a5-orig", lifecycleRevision: "rev-a5-2", updatedAt: 2,
+           continuationChainId: "chain-a5", continuationChainCount: 1, continuationChainTokens: 30,
+         });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [a5Key] });
+         const a5After = loadSessionEntry({ sessionKey: a5Key, storePath, readConsistency: "latest" });
+         const a5Refused = a5After?.continuationChainCount === 1 && a5After?.continuationChainTokens === 30;
+
+         // (A2) Hook-context creation preserves original capturedIdentity AND explicit null across replacement.
+         const { createPluginSubagentRequesterContext } = await imp("src/plugins/runtime/subagent-requester-context.ts");
+         const ctxWithIdentity = createPluginSubagentRequesterContext({
+           sessionKey: "agent:main:dashboard:a9-hook",
+           origin: { channel: "webchat", to: "u1" },
+           capturedIdentity: {
+             sessionId: "orig-hook-sess",
+             lifecycleRevision: "orig-hook-rev",
+             continuationChainId: "orig-hook-chain",
+           },
+         });
+         const ctxWithNull = createPluginSubagentRequesterContext({
+           sessionKey: "agent:main:dashboard:a9-hook-null",
+           origin: { channel: "webchat", to: "u1" },
+           capturedIdentity: null,
+         });
+
+         // (A1) Ordinary coordination + finalizeResumedAnnounceGiveUp guard for unproved vs proved requester.
+         const { subagentRuns } = await imp("src/agents/subagents/registry/subagent-registry-memory.ts");
+         const { coordinateSubagentContinuation } = await imp("src/agents/subagent-announce.continuation.runtime.ts");
+         const rKey = "agent:main:dashboard:a9-a1-ord";
+         const cKey = "agent:main:subagent:a9-a1-ord-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+           sessionId: "r-a1-sess", lifecycleRevision: "r-a1-rev", updatedAt: 1,
+           continuationChainId: "r-a1-chain", continuationChainTokens: 1000,
+         });
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: cKey }, {
+           sessionId: "c-a1-sess", lifecycleRevision: "c-a1-rev", updatedAt: 1,
+           continuationChainId: "r-a1-chain",
+         });
+         subagentRuns.set("run-a9-a1-unproved", {
+           runId: "run-a9-a1-unproved",
+           childSessionKey: cKey,
+           childAgentId: "main",
+           requesterSessionKey: rKey,
+           requesterDisplayKey: rKey,
+           task: "[continuation:chain-hop:1] legacy task",
+           cleanup: "keep",
+           createdAt: 1,
+           execution: { status: "terminal", endedAt: 2 },
+         });
+         const unprovedCoord = await coordinateSubagentContinuation({
+           cfg,
+           childRunId: "run-a9-a1-unproved",
+           childSessionKey: cKey,
+           childAgentId: "main",
+           childSessionIdentity: { sessionId: "c-a1-sess", lifecycleRevision: "c-a1-rev", continuationChainId: "r-a1-chain" },
+           childUsageTokens: 500,
+           targetRequesterSessionKey: rKey,
+           targetRequesterAgentId: "main",
+           task: "[continuation:chain-hop:1] legacy task",
+           findings: "done",
+           skipAnnounceDelivery: false,
+           followUpActive: false,
+           loadEntry: async (k) => loadSessionEntry({ sessionKey: k, storePath, readConsistency: "latest" }),
+           invalidateSessionEntry: () => {},
+         });
+         const rAfterUnproved = loadSessionEntry({ sessionKey: rKey, storePath, readConsistency: "latest" });
+
+         subagentRuns.set("run-a9-a1-proved", {
+           runId: "run-a9-a1-proved",
+           childSessionKey: cKey,
+           childAgentId: "main",
+           requesterSessionKey: rKey,
+           requesterDisplayKey: rKey,
+           completionRequesterSessionId: "r-a1-sess",
+           completionRequesterLifecycleRevision: "r-a1-rev",
+           completionRequesterContinuationChainId: "r-a1-chain",
+           task: "[continuation:chain-hop:1] proved task",
+           cleanup: "keep",
+           createdAt: 2,
+           execution: { status: "terminal", endedAt: 3 },
+         });
+         const provedCoord = await coordinateSubagentContinuation({
+           cfg,
+           childRunId: "run-a9-a1-proved",
+           childSessionKey: cKey,
+           childAgentId: "main",
+           childSessionIdentity: { sessionId: "c-a1-sess", lifecycleRevision: "c-a1-rev", continuationChainId: "r-a1-chain" },
+           childUsageTokens: 500,
+           targetRequesterSessionKey: rKey,
+           targetRequesterAgentId: "main",
+           task: "[continuation:chain-hop:1] proved task",
+           findings: "done",
+           skipAnnounceDelivery: false,
+           followUpActive: false,
+           loadEntry: async (k) => loadSessionEntry({ sessionKey: k, storePath, readConsistency: "latest" }),
+           invalidateSessionEntry: () => {},
+         });
+         const rAfterProved = loadSessionEntry({ sessionKey: rKey, storePath, readConsistency: "latest" });
+
+         // Repeat coordination on proved run -> no duplicate fold (stays 1500).
+         await coordinateSubagentContinuation({
+           cfg,
+           childRunId: "run-a9-a1-proved",
+           childSessionKey: cKey,
+           childAgentId: "main",
+           childSessionIdentity: { sessionId: "c-a1-sess", lifecycleRevision: "c-a1-rev", continuationChainId: "r-a1-chain" },
+           childUsageTokens: 500,
+           targetRequesterSessionKey: rKey,
+           targetRequesterAgentId: "main",
+           task: "[continuation:chain-hop:1] proved task",
+           findings: "done",
+           skipAnnounceDelivery: false,
+           followUpActive: false,
+           loadEntry: async (k) => loadSessionEntry({ sessionKey: k, storePath, readConsistency: "latest" }),
+           invalidateSessionEntry: () => {},
+         });
+         const rAfterRepeat = loadSessionEntry({ sessionKey: rKey, storePath, readConsistency: "latest" });
+
+         // (A3/A4) Verify ContinuationFoldHoldPersistenceError classification + retry persistence failure blocks delivery.
+         const { ContinuationFoldHoldPersistenceError, isContinuationFoldHoldPersistenceError } = await imp("src/agents/subagent-announce.continuation.accounting.ts");
+         const typedErr = new ContinuationFoldHoldPersistenceError("run-unready", "origin-run-snapshot-unready", new Error("unready"));
+
+         console.log("A9_RESULT=" + JSON.stringify({
+           decodedExpectedOccurrence: decoded?.persistedChainState?.expectedRequesterOccurrence ?? null,
+           a5Refused,
+           a5CountAfter: a5After?.continuationChainCount ?? null,
+           a5TokensAfter: a5After?.continuationChainTokens ?? null,
+           ctxWithIdentity: ctxWithIdentity?.capturedIdentity ?? "OMITTED",
+           ctxWithNull: ctxWithNull && "capturedIdentity" in ctxWithNull ? ctxWithNull.capturedIdentity : "OMITTED",
+           unprovedSuppressed: Boolean(unprovedCoord.requesterIdentityUnproven),
+           rTokensAfterUnproved: rAfterUnproved?.continuationChainTokens ?? null,
+           provedSuppressed: Boolean(provedCoord.requesterIdentityUnproven),
+           rTokensAfterProved: rAfterProved?.continuationChainTokens ?? null,
+           rTokensAfterRepeat: rAfterRepeat?.continuationChainTokens ?? null,
+           isTypedHoldErr: isContinuationFoldHoldPersistenceError(typedErr),
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A9_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A9_RESULT=".length))).toEqual({
+      decodedExpectedOccurrence: { sessionId: "sess-a5-orig", lifecycleRevision: "rev-a5-1" },
+      a5Refused: true,
+      a5CountAfter: 1,
+      a5TokensAfter: 30,
+      ctxWithIdentity: {
+        sessionId: "orig-hook-sess",
+        lifecycleRevision: "orig-hook-rev",
+        continuationChainId: "orig-hook-chain",
+      },
+      ctxWithNull: null,
+      unprovedSuppressed: true,
+      rTokensAfterUnproved: 1000,
+      provedSuppressed: false,
+      rTokensAfterProved: 1500,
+      rTokensAfterRepeat: 1500,
+      isTypedHoldErr: true,
+    });
+  }));

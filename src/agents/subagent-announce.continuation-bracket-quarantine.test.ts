@@ -994,6 +994,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       { sessionKey: "global", agentId: "ops", storePath: opsStorePath },
       {
         sessionId: "sess-ops-global",
+        lifecycleRevision: "rev-ops-global",
         updatedAt: Date.now(),
         continuationChainId: "qr",
         continuationChainCount: 1,
