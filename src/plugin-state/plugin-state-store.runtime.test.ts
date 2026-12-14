@@ -357,7 +357,10 @@ describe("plugin-state-store.authority", () => {
       };
       const store =
         authority === "plugin"
-          ? createPluginStateRuntimeStores("visitor-access", assertInvocationCurrent).openKeyedStore<{
+          ? createPluginStateRuntimeStores(
+              "visitor-access",
+              assertInvocationCurrent,
+            ).openKeyedStore<{
               expiresAt: number;
             }>(options)
           : createPluginStateKeyedStore<{ expiresAt: number }>("visitor-access", options);
@@ -509,9 +512,7 @@ describe("plugin-state-store.published-caller", () => {
         admit(request, grant);
       });
       const writing =
-        entrypoint === "native"
-          ? store.deleteKeys!(["key"])
-          : store.register("key", "denied");
+        entrypoint === "native" ? store.deleteKeys!(["key"]) : store.register("key", "denied");
       try {
         await expect(writing).rejects.toMatchObject({ code: "PLUGIN_STATE_WRITE_FAILED" });
         expect(stages).toEqual(

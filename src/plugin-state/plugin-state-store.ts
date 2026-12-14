@@ -158,7 +158,13 @@ function createKeyedStoreForPluginId<T>(
       assertActive,
     ));
   const asyncStore: Required<PluginStateKeyedStore<T>> = {
-    ...createAsyncKeyedStore<T>(prepared, assertActive, undefined, moduleSource, assertPluginActive),
+    ...createAsyncKeyedStore<T>(
+      prepared,
+      assertActive,
+      undefined,
+      moduleSource,
+      assertPluginActive,
+    ),
     withCurrent: (authority) => {
       if (typeof authority.assertCurrent !== "function") {
         throw invalidInput("Plugin state action authority requires assertCurrent.");
