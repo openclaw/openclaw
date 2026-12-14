@@ -46,9 +46,6 @@ sockets.on("connection", (front) => {
     if (request.type === "req" && request.method === "connect") {
       clientMode = request.params?.client?.mode;
     }
-    // The token-auth fixture uses probe mode for reachability and CLI mode for
-    // diagnostic preflight (resolveReadOnlyLocalGatewayAuth). The final health
-    // command uses callGateway's backend mode. Keep preflight retries intact.
     if (
       request.type === "req" &&
       request.method === "health" &&

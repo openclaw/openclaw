@@ -145,7 +145,6 @@ start_wizard_gateway() {
   gw_pid="$GATEWAY_PID"
   gw_backend_pid="${GATEWAY_BACKEND_PID:-}"
   wait_for_gateway || return $?
-  # Listening precedes operator handshake admission during startup.
   for _ in $(seq 1 60); do
     if openclaw_e2e_probe_http_status "http://127.0.0.1:18789/startupz" 200 1000; then
       return 0
@@ -411,7 +410,6 @@ validate_guided_health_log() {
         echo "Diagnostic preflight never completed successfully"
         return 1
       }
-      # A retry of diagnostic preflight must not masquerade as the final RPC failure.
       if log_contains "Gateway not reachable after waiting" || log_contains "Gateway diagnostic budget exhausted"; then
         echo "The health fault occurred in preflight, not the final health RPC"
         return 1
