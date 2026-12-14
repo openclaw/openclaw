@@ -174,8 +174,11 @@ struct ChatInfoMachineRow: View {
                     systemImage: "stop.circle"))
             } catch {
                 let failure = ChatInfoMachine.failure(error)
-                let retry: (@MainActor () -> Void)? = failure.retries ? { self.select() } : nil
-                self.app.toasts.post(.failure(failure.message, retry: retry))
+                if failure.retries {
+                    self.app.toasts.post(.failure(failure.message, retry: { self.select() }))
+                } else {
+                    self.app.toasts.post(.failure(failure.message))
+                }
             }
             self.stopping = false
         }
