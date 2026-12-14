@@ -222,9 +222,12 @@ it("recovers the same saved mention invitation and its placeholder after repeate
   expect(button("Copy link")).toBeUndefined();
   expect(button("Mention them")).toBeUndefined();
   expect(resolvePerson).not.toHaveBeenCalled();
-  expect(document.querySelector(".chat-mention-invite .ocid-access__error")?.textContent).toContain(
-    "same link",
-  );
+  const message = () => document.querySelector(".chat-mention-invite [role=alert] p")?.textContent;
+  expect(message()).toContain("same link");
+  vi.mocked(client.request).mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
+  button("Retry")!.click();
+  await vi.waitFor(() => expect(message()).toMatch(/saved.*this page.*reconnect.*Retry/i));
+  expect(message()).not.toMatch(/refresh/i);
   button("Retry")!.click();
   await vi.waitFor(() => expect(authority).toHaveLength(2));
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));

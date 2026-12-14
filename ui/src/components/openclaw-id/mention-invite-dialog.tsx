@@ -128,7 +128,7 @@ export function showMentionInviteDialog(params: {
           );
         } catch (failure) {
           if (!modal.settled) {
-            setError(peopleError(failure, "update", (text) => text));
+            setError(peopleError(failure, { retryInvite: invite.publication }, (text) => text));
           }
         } finally {
           finishAttempt();

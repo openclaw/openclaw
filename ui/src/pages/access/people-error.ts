@@ -1,6 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { CreatedInvite } from "./invites.ts";
 
-export type PeopleErrorAction = "load" | "update" | "approve";
+export type PeopleErrorAction =
+  | "load"
+  | "update"
+  | "approve"
+  | { retryInvite: CreatedInvite["publication"] };
 
 export type PeopleError = { message: string; diagnostic: string; approvalUncertain?: boolean };
 
@@ -106,6 +111,17 @@ export function peopleError(
   redact: (text: string) => string,
 ): PeopleError {
   const code = peopleErrorCode(error);
+  const diagnostic = diagnosticText(error, code, redact);
+  if (typeof action === "object" && (code === "CLIENT_TIMEOUT" || code === "UNAVAILABLE")) {
+    const status =
+      action.retryInvite === "unconfirmed"
+        ? "Could not confirm whether the invitation was saved."
+        : "Your invitation was saved, but we couldn’t check the link.";
+    return {
+      message: `${status} Stay on this page, reconnect and select Retry to recover the same link.`,
+      diagnostic,
+    };
+  }
   const fallback =
     action === "load"
       ? "Could not load people. Refresh this page to try again."
@@ -120,7 +136,7 @@ export function peopleError(
         : fallback;
   return {
     message,
-    diagnostic: diagnosticText(error, code, redact),
+    diagnostic,
     ...(action === "approve" && message === fallback ? { approvalUncertain: true } : {}),
   };
 }

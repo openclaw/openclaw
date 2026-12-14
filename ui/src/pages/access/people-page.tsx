@@ -384,10 +384,13 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                         )
                       }
                       onRetry={(invite) =>
-                        run("invite", async (link, gateway, gatewayUrl) =>
-                          retainInvite(
-                            await retryInvitePublication(gateway, link, gatewayUrl, invite),
-                          ),
+                        run(
+                          "invite",
+                          async (link, gateway, gatewayUrl) =>
+                            retainInvite(
+                              await retryInvitePublication(gateway, link, gatewayUrl, invite),
+                            ),
+                          { retryInvite: invite.publication },
                         )
                       }
                     />

@@ -195,7 +195,10 @@ it("keeps the saved Access invitation across pending and reconnect without expos
     if (params?.action === "register_invite") {
       throw pending();
     }
-    return { status: ++retries === 1 ? "pending" : "ready" };
+    if (++retries === 1) {
+      throw Object.assign(new Error("Timed out"), { code: "CLIENT_TIMEOUT" });
+    }
+    return { status: retries === 2 ? "pending" : "ready" };
   });
   await vi.waitFor(() => expect(button(container, "Create invite link")).toBeDefined());
   const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
@@ -207,9 +210,9 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   expect(document.activeElement).toBe(button(container, "Retry"));
   expect(container.querySelector(".ocid-access__url")).toBeNull();
   expect(button(container, "Copy link")).toBeUndefined();
-  expect(container.querySelector(".ocid-access__invite-card [role=alert]")?.textContent).toContain(
-    "same link",
-  );
+  const message = () =>
+    container.querySelector(".ocid-access__invite-card [role=alert] p")?.textContent;
+  expect(message()).toContain("same link");
   connect(false);
   flush();
   expect(button(container, "Retry")?.disabled).toBe(true);
@@ -218,13 +221,18 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   button(container, "Retry")!.click();
   await vi.waitFor(() => expect(authority).toHaveLength(2));
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  expect(message()).toMatch(/saved.*this page.*reconnect.*Retry/i);
+  expect(message()).not.toMatch(/refresh/i);
+  button(container, "Retry")!.click();
+  await vi.waitFor(() => expect(authority).toHaveLength(3));
+  await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
   expect(document.activeElement).toBe(button(container, "Retry"));
   expect(container.querySelector(".ocid-access__url")).toBeNull();
   button(container, "Retry")!.click();
   await vi.waitFor(() => expect(button(container, "Copy link")).toBeDefined());
   expect(document.activeElement).toBe(button(container, "Copy link"));
-  expect(authority).toHaveLength(3);
   expect(authority[1]).toEqual(authority[2]);
+  expect(authority[2]).toEqual(authority[3]);
   const url = container.querySelector(".ocid-access__url")!.textContent!;
   expect(parseInviteFragment(new URL(url).hash)?.invite_id).toBe(authority[1]!.inviteId);
   expect(authority.filter((call) => call.action === "register_invite")).toHaveLength(1);
@@ -237,7 +245,7 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   await vi.waitFor(() =>
     expect(container.textContent).toContain("does not match the current access"),
   );
-  expect(authority).toHaveLength(3);
+  expect(authority).toHaveLength(4);
 });
 
 it("keeps a terminal saved-invitation refusal visible without creating or revealing another link", async () => {
