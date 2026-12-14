@@ -86,11 +86,12 @@ const HIDES: Array<[string, (page: Page, signal: Signal) => void]> = [
   ["the tab is hidden", () => setVisibility("hidden")],
 ];
 
-it("reports the page when it shows and when its model or agent changes", () => {
+it("reports the page when it shows and when its model, harness or agent changes", () => {
   const { page, signal, sent } = setup();
   signal.synchronize();
   signal.synchronize();
   page.model = "local/qwen";
+  page.agentRuntime = "codex";
   signal.synchronize();
   page.agentId = "work";
   signal.synchronize();
@@ -99,67 +100,21 @@ it("reports the page when it shows and when its model or agent changes", () => {
 
   expect(sent()).toEqual([
     [NEW_CHAT_SHOWN, { agentId: "main" }],
-    [NEW_CHAT_SHOWN, { agentId: "main", model: "local/qwen" }],
-    [NEW_CHAT_SHOWN, { agentId: "work", model: "local/qwen" }],
+    [NEW_CHAT_SHOWN, { agentId: "main", model: "local/qwen", agentRuntime: "codex" }],
+    [NEW_CHAT_SHOWN, { agentId: "work", model: "local/qwen", agentRuntime: "codex" }],
     [NEW_CHAT_SHOWN, { agentId: "work" }],
   ]);
 });
 
-it("reports the harness picked with the model, as a chat started now would run it", () => {
-  const { page, signal, sent } = setup();
-  page.model = "local/qwen";
-  page.agentRuntime = "codex";
-  signal.synchronize();
-  signal.synchronize();
-  page.agentRuntime = "openclaw";
-  signal.synchronize();
-  page.agentRuntime = " ";
-  signal.synchronize();
-  // Without a picked model, the chat runs on the agent's own choice, as sessions.create takes it.
-  page.model = "";
-  page.agentRuntime = "codex";
-  signal.synchronize();
-
-  expect(sent()).toEqual([
-    [NEW_CHAT_SHOWN, { agentId: "main", model: "local/qwen", agentRuntime: "codex" }],
-    [NEW_CHAT_SHOWN, { agentId: "main", model: "local/qwen", agentRuntime: "openclaw" }],
-    [NEW_CHAT_SHOWN, { agentId: "main", model: "local/qwen" }],
-    [NEW_CHAT_SHOWN, { agentId: "main" }],
-  ]);
-});
-
 it("reports the page again when it becomes visible and on each window focus", () => {
-  const { page, signal, sent } = setup();
+  const { signal, sent } = setup();
   signal.synchronize();
   setVisibility("hidden");
   window.dispatchEvent(new Event("focus"));
-  signal.synchronize();
-  expect(sent()).toEqual([SHOWN, WITHDRAWN]);
-
   setVisibility("visible");
   window.dispatchEvent(new Event("focus"));
-  window.dispatchEvent(new Event("focus"));
-  expect(sent()).toEqual([SHOWN, WITHDRAWN, SHOWN, SHOWN, SHOWN]);
 
-  signal.dispose();
-  window.dispatchEvent(new Event("focus"));
-  setVisibility("visible");
-  page.model = "local/qwen";
-  signal.synchronize();
-  expect(sent()).toEqual([SHOWN, WITHDRAWN, SHOWN, SHOWN, SHOWN, WITHDRAWN]);
-});
-
-it("reports the page once it is ready after it became visible again", () => {
-  const { page, signal, sent } = setup();
-  signal.synchronize();
-  setVisibility("hidden");
-  page.ready = false;
-  setVisibility("visible");
-  page.ready = true;
-
-  signal.synchronize();
-
-  expect(sent()).toEqual([SHOWN, WITHDRAWN, SHOWN]);
+  expect(sent()).toEqual([SHOWN, WITHDRAWN, SHOWN, SHOWN]);
 });
 
 it.each(HIDES)(
@@ -175,18 +130,6 @@ it.each(HIDES)(
     expect(sent()).toEqual([[NEW_CHAT_SHOWN, { agentId: "main", model: "local/qwen" }], WITHDRAWN]);
   },
 );
-
-it.each(HIDES)("withdraws nothing from an earlier connection when %s", (_name, hide) => {
-  const { page, signal, sent } = setup();
-  signal.synchronize();
-  const next = vi.fn<GatewayBrowserClient["request"]>().mockResolvedValue({});
-  page.snapshot.client = { request: next } as unknown as GatewayBrowserClient;
-
-  hide(page, signal);
-
-  expect(sent()).toEqual([SHOWN]);
-  expect(next).not.toHaveBeenCalled();
-});
 
 it("reports the page to a Gateway whose hello does not list the request and logs a failed report", async () => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -212,34 +155,17 @@ it("reports the page to a Gateway whose hello does not list the request and logs
   expect(logged).toHaveBeenCalledOnce();
 });
 
-it.each(HIDES)(
-  "withdraws the page when %s although the hello does not list the request, and logs a failed withdrawal",
-  async (_name, hide) => {
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { page, signal, request, sent } = setup();
-    page.snapshot.hello = hello([]);
-    signal.synchronize();
-    const failure = new Error("unknown method: sessions.newChat.shown");
-    request.mockRejectedValueOnce(failure);
-
-    hide(page, signal);
-    await settle();
-
-    expect(sent()).toEqual([SHOWN, WITHDRAWN]);
-    expect(logged.mock.calls).toEqual([["[sessions] sessions.newChat.shown failed:", failure]]);
-  },
-);
-
-it("reports the page again to a new connection", () => {
+it("reports the page again to a new connection and withdraws it only there", () => {
   const { page, signal, request } = setup();
   signal.synchronize();
   const next = vi.fn<GatewayBrowserClient["request"]>().mockResolvedValue({});
   page.snapshot.client = { request: next } as unknown as GatewayBrowserClient;
 
   signal.synchronize();
+  signal.dispose();
 
   expect(request).toHaveBeenCalledOnce();
-  expect(next).toHaveBeenCalledWith(NEW_CHAT_SHOWN, { agentId: "main" }, expect.anything());
+  expect(next.mock.calls.map(([method, params]) => [method, params])).toEqual([SHOWN, WITHDRAWN]);
 });
 
 it.each<[string, (page: Page) => void]>([

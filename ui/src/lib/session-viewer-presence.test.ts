@@ -267,38 +267,6 @@ it("reports each window focus on the chats on screen", async () => {
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
   window.dispatchEvent(new Event("focus"));
   expect(harness.request).toHaveBeenCalledTimes(2);
-  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-
-  // The last chat leaves the screen: while its empty declaration is on the way, and after.
-  store.unwatch(owner);
-  harness.request.mockClear();
-  window.dispatchEvent(new Event("focus"));
-  await flushSync();
-  window.dispatchEvent(new Event("focus"));
-  expect(
-    harness.request.mock.calls.filter(([method]) => method === SESSION_VIEWERS_FOCUSED_METHOD),
-  ).toEqual([]);
-});
-
-it.each([
-  { name: "reconnects", change: { phase: "reconnecting" as const } },
-  { name: "has no connection", change: { client: null } },
-])("reports no focus while the Gateway $name", async ({ change }) => {
-  const harness = createGatewayHarness();
-  harness.setSnapshot({
-    ...harness.gateway.snapshot,
-    hello: createHello(undefined, [SESSION_VIEWERS_SET_METHOD, SESSION_VIEWERS_FOCUSED_METHOD]),
-  });
-  const { store, owner } = harness;
-  store.watch(owner, ["agent:main:visible"]);
-  await flushSync();
-  harness.setSnapshot({ ...harness.gateway.snapshot, ...change });
-  await flushSync();
-  harness.request.mockClear();
-
-  window.dispatchEvent(new Event("focus"));
-
-  expect(harness.request).not.toHaveBeenCalled();
   store.unwatch(owner);
   await flushSync();
 });

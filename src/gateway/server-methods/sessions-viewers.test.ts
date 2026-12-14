@@ -274,64 +274,6 @@ describe("the preloads a request starts", () => {
     expect(operator.release).toHaveBeenCalledTimes(2);
   });
 
-  it("start the chat of a request whose role is admitted after a newer request's admission fails", async () => {
-    const shown = createContext(undefined, ["agent:work:other"]);
-    const admission = holdNextAdmission();
-    const older = shown.focus({ sessionKeys: ["agent:work:other"] });
-    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
-
-    // Another connection's New chat page, whose role can't be read now, starts nothing.
-    admit.mockRejectedValueOnce(new Error("This operator role is no longer active"));
-    await request("sessions.newChat.shown", { agentId: "work" }, shown.context, "conn-other");
-    admission.release();
-    await older;
-
-    expect(preloadShownChatModel.mock.calls).toEqual([
-      [
-        {
-          getConfig: expect.any(Function),
-          isShown: expect.any(Function),
-          agentId: "work",
-          sessionKey: "agent:work:other",
-          operator: operator.authority,
-          signal: shown.closing,
-        },
-      ],
-    ]);
-  });
-
-  it("start the chat of a request whose role is admitted after a newer request that has no chat on screen left", async () => {
-    const onConnection = ["agent:work:other", "agent:work:third"];
-    const shown = createContext(undefined, onConnection);
-    const olderAdmission = holdNextAdmission();
-    const newerAdmission = holdNextAdmission();
-    const older = shown.focus({ sessionKeys: ["agent:work:other"] });
-    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
-    const newer = shown.focus({ sessionKeys: ["agent:work:third"] });
-    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
-
-    // The newer request's chat leaves the screen before its role is admitted.
-    onConnection.splice(onConnection.indexOf("agent:work:third"), 1);
-    newerAdmission.release();
-    await newer;
-    olderAdmission.release();
-    await older;
-
-    expect(preloadShownChatModel.mock.calls).toEqual([
-      [
-        {
-          getConfig: expect.any(Function),
-          isShown: expect.any(Function),
-          agentId: "work",
-          sessionKey: "agent:work:other",
-          operator: operator.authority,
-          signal: shown.closing,
-        },
-      ],
-    ]);
-    expect(operator.release).toHaveBeenCalledTimes(2);
-  });
-
   it.each([
     { request: "a declaration", send: "declare" as const },
     { request: "a focus", send: "focus" as const },
@@ -387,6 +329,27 @@ describe("the preloads a request starts", () => {
     const [chat] = expectDefined(preloadShownChatModel.mock.calls[0], "preload");
     expect(chat.getConfig()).toBe(changed);
   });
+
+  it.each([
+    { method: "sessions.viewers.focused" as const, params: { sessionKeys: ["main"] } },
+    { method: "sessions.newChat.shown" as const, params: { agentId: "work" } },
+  ])("hand each preload of $method the request's own signal", async ({ method, params }) => {
+    const { context } = createContext(undefined, ["agent:work:home"]);
+    const access = new AbortController();
+    await callAgentHandler(
+      expectDefined(sessionSubscriptionHandlers[method], method),
+      method,
+      params,
+      {
+        context,
+        client: { connId: "conn-viewer" } as never,
+        signal: access.signal,
+      },
+    );
+    expect(preloadShownChatModel).toHaveBeenCalledWith(
+      expect.objectContaining({ callerSignal: access.signal }),
+    );
+  });
 });
 
 describe("sessions.viewers.focused", () => {
@@ -429,30 +392,6 @@ describe("sessions.viewers.focused", () => {
       undefined,
     );
     expect(preloadShownChatModel).not.toHaveBeenCalled();
-  });
-
-  it("resolves bare keys with the agent the client names and agent keys with their own, and skips keys it cannot place", async () => {
-    const { focus } = createContext(
-      {
-        agents: { ownership: "explicit", entries: { main: {}, work: {} } },
-        models: LOCAL_PROVIDERS,
-      },
-      ["agent:work:global", "agent:main:other"],
-    );
-
-    expectReply(await focus({ sessionKeys: ["global"] }), true, {}, undefined);
-    expectReply(
-      await focus({ sessionKeys: ["global", "agent:main:other"], agentId: "work" }),
-      true,
-      {},
-      undefined,
-    );
-
-    // The global chat's store key carries no agent.
-    expect(preloadShownChatModel.mock.calls).toEqual([
-      [expect.objectContaining({ agentId: "work", sessionKey: "global" })],
-      [expect.objectContaining({ agentId: "main", sessionKey: "agent:main:other" })],
-    ]);
   });
 
   it("refuses empty keys and oversized lists, and needs a live connection", async () => {

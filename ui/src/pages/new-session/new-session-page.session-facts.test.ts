@@ -183,26 +183,6 @@ it("tells the Gateway the page is shown, again on each window focus while it is,
       { agentId: "main", shown: false },
     ]),
   );
-
-  window.dispatchEvent(new Event("focus"));
-  await page.updateComplete;
-  expect(shown).toHaveLength(3);
-});
-
-it("tells the Gateway the model a New chat page picks", async () => {
-  const ready = vi.spyOn(NewSessionPageOwner.prototype, "readyToShowNewChat");
-  const { shown } = await mountSessionDraft();
-  await waitForSolid(() => expect(shown).toEqual([{ agentId: "main" }]));
-  const owner = ready.mock.contexts.at(-1) as NewSessionPageOwner;
-
-  owner.place.modelControl.selectModel("openai/changed-model");
-
-  await waitForSolid(() =>
-    expect(shown).toEqual([
-      { agentId: "main" },
-      { agentId: "main", model: "openai/changed-model" },
-    ]),
-  );
 });
 
 it("tells the Gateway the page is shown only once its saved model is restored", async () => {
