@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LiveSessionModelSwitchError } from "../agents/live-model-switch-error.js";
 import { createMediaGenerationOperation } from "../agents/media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generation-activity.test-support.js";
 import { getPreparedModelRuntimePluginGeneration } from "../agents/prepared-model-runtime-generation-scope.js";
@@ -199,6 +200,46 @@ describe("isolated cron runtime readmission", () => {
 
     expect(result.status).toBe("error");
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "retains readmission eligibility across a live model switch (execution started: %s)",
+    async (started) => {
+      h.runEmbeddedAgentMock.mockImplementationOnce(async (request) => {
+        if (started) {
+          await request.onExecutionStarted?.();
+        }
+        throw new LiveSessionModelSwitchError({ provider: "openai", model: "gpt-5.4" });
+      });
+      h.runEmbeddedAgentMock.mockRejectedValueOnce(
+        new PreparedModelRuntimeSupersededBeforeRequestError(
+          new PreparedModelRuntimePublicationSupersededError("Selected account catalog changed"),
+        ),
+      );
+
+      const result = await run();
+
+      expect(result.status).toBe(started ? "error" : "ok");
+      expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(started ? 2 : 3);
+      expect(h.dispatchCronDeliveryMock).toHaveBeenCalledTimes(started ? 0 : 1);
+    },
+  );
+
+  it("does not reset the readmission budget after a live model switch", async () => {
+    const superseded = new PreparedModelRuntimePublicationSupersededError(
+      "Selected account catalog changed",
+    );
+    h.runEmbeddedAgentMock.mockRejectedValueOnce(superseded);
+    h.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new LiveSessionModelSwitchError({ provider: "openai", model: "gpt-5.4" }),
+    );
+    h.runEmbeddedAgentMock.mockRejectedValueOnce(superseded);
+
+    const result = await run();
+
+    expect(result.status).toBe("error");
+    expect(result.error).toContain("Selected account catalog changed");
+    expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
   });
 
   it("does not readmit a superseded run after cancellation", async () => {

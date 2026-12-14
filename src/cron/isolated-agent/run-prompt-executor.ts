@@ -131,6 +131,7 @@ export function createCronPromptExecutor(
     | {
         promptText: string;
         recorder: UserTurnTranscriptRecorder;
+        canReadmitRuntime: boolean;
       }
     | undefined;
   let attemptMediaTaskIds: ReadonlySet<string> = new Set();
@@ -149,7 +150,6 @@ export function createCronPromptExecutor(
       : undefined;
   return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
-    let executionStarted = false;
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
     params.lifecycle.beginAttempt();
@@ -159,21 +159,26 @@ export function createCronPromptExecutor(
       sessionKey: params.runSessionKey,
       storePath: params.cronSession.storePath,
     };
-    const userTurnTranscriptRecorder =
+    const userTurn =
       pendingUserTurn?.promptText === promptText
-        ? pendingUserTurn.recorder
-        : createUserTurnTranscriptRecorder({
-            input: { text: promptText, provenance: params.inputProvenance },
-            target: {
-              ...sessionTarget,
-              sessionEntry: params.cronSession.sessionEntry,
-              cwd: params.workspaceDir,
-              config: params.cfgWithAgentDefaults,
-            },
-            beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
-            errorContext: "cron user turn transcript",
-          });
-    pendingUserTurn = { promptText, recorder: userTurnTranscriptRecorder };
+        ? pendingUserTurn
+        : {
+            promptText,
+            canReadmitRuntime: true,
+            recorder: createUserTurnTranscriptRecorder({
+              input: { text: promptText, provenance: params.inputProvenance },
+              target: {
+                ...sessionTarget,
+                sessionEntry: params.cronSession.sessionEntry,
+                cwd: params.workspaceDir,
+                config: params.cfgWithAgentDefaults,
+              },
+              beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
+              errorContext: "cron user turn transcript",
+            }),
+          };
+    pendingUserTurn = userTurn;
+    const userTurnTranscriptRecorder = userTurn.recorder;
     const scheduledExecution = await params.occurrence.mint({
       cfg: params.cfgWithAgentDefaults,
       agentId: params.agentId,
@@ -373,7 +378,7 @@ export function createCronPromptExecutor(
             messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault,
             scheduledToolPolicy,
             onExecutionStarted: (info?: { lifecycleGeneration?: string }) => {
-              executionStarted = true;
+              userTurn.canReadmitRuntime = false;
               return params.onExecutionStarted?.({
                 ...info,
                 ...(runOptions.isFallbackRetry ? { isFallback: true } : {}),
@@ -585,12 +590,13 @@ export function createCronPromptExecutor(
       .catch((error: unknown) => {
         if (
           !isPreparedModelRuntimePublicationSupersededError(error) ||
-          executionStarted ||
+          !userTurn.canReadmitRuntime ||
           params.abortSignal?.aborted ||
           currentAttemptCommittedMedia()
         ) {
           throw error;
         }
+        userTurn.canReadmitRuntime = false;
         return runOutsidePreparedModelRuntimePluginGenerationScope(() =>
           runOutsidePluginRuntimeGenerationScope(runEntry),
         );
