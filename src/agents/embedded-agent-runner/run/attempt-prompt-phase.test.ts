@@ -439,6 +439,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(fixture.readState().promptErrorSource).toBe("precheck");
     expect(mocks.submitPrompt).not.toHaveBeenCalled();
     expect(beforePrompt).not.toHaveBeenCalled();
+    expect(mocks.beforeAgentRun).not.toHaveBeenCalled();
   });
 
   it("reads yield state after submission fails and publishes abort state before recovery", async () => {

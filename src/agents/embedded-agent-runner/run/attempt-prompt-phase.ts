@@ -219,7 +219,7 @@ export async function runEmbeddedAttemptPromptPhase(
     });
     runAbortController.signal.throwIfAborted();
     promptAssembly.assertHostActive?.();
-    if (attempt.operation !== "settled-tool-finalization") {
+    if (!skipPromptSubmission && attempt.operation !== "settled-tool-finalization") {
       if (hookRunner?.hasHooks("before_agent_run", hookCtx)) {
         await attempt.beforePrompt?.();
       }
@@ -305,29 +305,31 @@ export async function runEmbeddedAttemptPromptPhase(
       contextBudgetStatus: promptState.contextBudgetStatus,
       promptError: terminal.promptError,
       promptErrorSource: terminal.promptErrorSource,
-      skipPromptSubmission: (await observeEmbeddedAttemptPrompt({
-        ...promptContext,
-        cacheTrace,
-        diagnosticTrace,
-        hookAgentId: sessionAgentId,
-        hookRunner,
-        isRawModelRun,
-        runTrace,
-        streamStrategy,
-        systemPromptText,
-        toolSearchCompacted,
-        trajectoryRecorder,
-        transport: effectiveAgentTransport,
-        effectiveTools: promptToolPolicy.current.effectiveTools,
-        tools: promptToolPolicy.current.tools,
-        uncompactedEffectiveTools: promptToolPolicy.current.uncompactedEffectiveTools,
-        attempt,
-        imageCount: imageResult.images.length,
-        reserveTokens,
-        sessionMessages: activeSession.messages,
-        skipPromptSubmission,
-        transcriptLeafId,
-      })).skipPromptSubmission,
+      skipPromptSubmission: (
+        await observeEmbeddedAttemptPrompt({
+          ...promptContext,
+          cacheTrace,
+          diagnosticTrace,
+          hookAgentId: sessionAgentId,
+          hookRunner,
+          isRawModelRun,
+          runTrace,
+          streamStrategy,
+          systemPromptText,
+          toolSearchCompacted,
+          trajectoryRecorder,
+          transport: effectiveAgentTransport,
+          effectiveTools: promptToolPolicy.current.effectiveTools,
+          tools: promptToolPolicy.current.tools,
+          uncompactedEffectiveTools: promptToolPolicy.current.uncompactedEffectiveTools,
+          attempt,
+          imageCount: imageResult.images.length,
+          reserveTokens,
+          sessionMessages: activeSession.messages,
+          skipPromptSubmission,
+          transcriptLeafId,
+        })
+      ).skipPromptSubmission,
     };
     publishDispatchState(state);
 
