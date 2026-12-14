@@ -1553,7 +1553,23 @@ describe("buildGatewayCronService", () => {
     });
   });
 
-  it("announces clipped successful output without its trailing silence marker", async () => {
+  it.each([
+    {
+      stdout: "discarded prefix\nOK\nNO_REPLY\n",
+      outputMaxBytes: 12,
+      text: "OK",
+    },
+    {
+      stdout: "discarded prefix\nNO_REPLY\n",
+      outputMaxBytes: 9,
+      text: undefined,
+    },
+    {
+      stdout: "Visit https://example.com/device\nNO_REPLY\n",
+      outputMaxBytes: 9,
+      text: "action-required output preserved:\nVisit [redacted-url]",
+    },
+  ])("presents clipped successful command output: %#", async ({ stdout, outputMaxBytes, text }) => {
     const cfg = createCronConfig("server-cron-successful-clipped-command");
     await withCronService(cfg, async (state) => {
       const job = await addCronJob(
@@ -1561,12 +1577,8 @@ describe("buildGatewayCronService", () => {
         "clipped-successful-command",
         {
           kind: "command",
-          argv: [
-            process.execPath,
-            "-e",
-            "process.stdout.write('discarded prefix\\nOK\\nNO_REPLY\\n')",
-          ],
-          outputMaxBytes: 12,
+          argv: [process.execPath, "-e", `process.stdout.write(${JSON.stringify(stdout)})`],
+          outputMaxBytes,
         },
         {
           deleteAfterRun: false,
@@ -1577,11 +1589,16 @@ describe("buildGatewayCronService", () => {
 
       expect(state.cron.getJob(job.id)?.state).toMatchObject({
         lastRunStatus: "ok",
-        lastDeliveryStatus: "delivered",
+        lastDeliveryStatus: text ? "delivered" : "not-delivered",
       });
-      expect(mocks.announce).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ payload: [{ text: "OK" }] }),
-      );
+      if (text) {
+        expect(mocks.announce).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ payload: [{ text }] }),
+        );
+      } else {
+        expect(mocks.announce).not.toHaveBeenCalled();
+        expect(state.cron.getJob(job.id)?.state.deliverySuppressionReason).toBe("empty");
+      }
     });
   });
 
