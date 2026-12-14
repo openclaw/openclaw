@@ -18,7 +18,6 @@ export function resolveSandboxHostUrl(
   gatewayUrl: string,
   hostOrigin: string,
   invalidMessage = "Sandbox host URL is invalid",
-  /** Exact capability shell path returned by the authenticated session-file preview RPC. */
   expectedSandboxPath?: string,
 ): string {
   if (!Number.isInteger(sandboxPort) || sandboxPort < 1 || sandboxPort > 65535) {

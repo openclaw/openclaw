@@ -80,7 +80,6 @@ async function inspectSessionDirectory(directory: string) {
   return { names, exclusive: root.length === 1 && names.length === files.length };
 }
 
-/** Startup and offline Doctor share this one-time relocation of the former default. */
 export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
   const result: {
     stateDir: string;
@@ -130,7 +129,6 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
         return result;
       }
     }
-    // An unreadable legacy directory still needs the documented override, not an empty store.
     legacyFallback = true;
     const { names, exclusive } = await inspectSessionDirectory(source);
     legacyFallback = names.length > 0;
@@ -182,7 +180,6 @@ export async function adoptAcpxStateDirectory(input: StateDirectoryInput) {
       },
     );
   } catch (error) {
-    // Once published, the destination owns the complete copy even if source cleanup fails.
     result.stateDir = !published && legacyFallback ? source : input.stateDir;
     result.warnings.push(
       published
@@ -235,14 +232,12 @@ async function legacyRecords(
   if (ids.length === 0) {
     return { directory, ids };
   }
-  // Only legacy records need resource naming; empty directories must not load its runtime graph.
   const { resolveAcpxSessionResource } = await import("./session-resource.js");
   const evidence = await input.context.inspectAcpSessionClaims?.();
   const { decodeAcpxRuntimeHandleState } = await import("acpx/runtime");
   return {
     directory,
     ids: ids
-      // Already-owned records are identified by canonical claims, never a prefix.
       .filter(
         (id) =>
           !evidence?.claims.some((claim) => {
@@ -352,8 +347,6 @@ async function migrateRecord(
   const { resolveAcpxSessionResource } = await import("./session-resource.js");
   const { createFileSessionStore, decodeAcpxRuntimeHandleState, encodeAcpxRuntimeHandleState } =
     await import("acpx/runtime");
-  // A roster match alone is never ownership evidence. Canonical metadata and its current
-  // entry binding must claim this exact locator and all available upstream identifiers.
   const candidates = claims.filter((claim) =>
     matchesClaimRecord(
       claim,
@@ -372,8 +365,6 @@ async function migrateRecord(
   if (oneshot !== (raw.name !== oldId)) {
     throw new Error("current claim and backend record mode disagree");
   }
-  // A preceding source repair can make its published destination current during
-  // this pass. Its matching claim was verified above; never archive that resource.
   if (!oneshot && oldId === resource) {
     return;
   }
@@ -413,8 +404,6 @@ async function migrateRecord(
   if (!source) {
     throw new Error("pinned ACPX reader rejected the source record");
   }
-  // ACPX requires the filename to match the record ID. A private store on the
-  // same filesystem validates the real locator before atomic publication.
   const temporaryDirectory = await fs.mkdtemp(path.join(directory, ".openclaw-owner-"));
   const temporarySessions = path.join(temporaryDirectory, "sessions");
   const temporaryPath = recordPath(temporarySessions, recordId);
@@ -458,8 +447,6 @@ async function migrateRecord(
     ) {
       throw new Error("destination conflicts; no files were overwritten");
     }
-    // The source remains the recovery record until both file publication and canonical
-    // metadata verification finish. Link publishes atomically without overwriting.
     if (existing === undefined) {
       await fs.link(temporaryPath, destinationPath);
     }
@@ -514,8 +501,6 @@ async function migrateRecord(
     changes.push(
       `Migrated ACP backend history for ${claim.agentId}/${claim.sessionKey} to its owner-qualified resource.`,
     );
-    // Oneshot IDs are unique physical history locators. Keep their bytes and ID;
-    // only the canonical handle and future ensures adopt the owner-qualified name.
     if (!oneshot) {
       await archiveLegacyStateSource({
         filePath: sourcePath,

@@ -118,7 +118,6 @@ describe("grouped chat rendering", () => {
       );
       expect(label.title).toBe(label.getAttribute("aria-label"));
       expectAbsent(".chat-steer-now button");
-      // Identity, time and actions follow delivery.
       expectAbsent(".chat-group-footer-actions");
       expectAbsent(".chat-group-footer__meta");
     },
@@ -448,7 +447,6 @@ describe("grouped chat rendering", () => {
     expectAbsent(".chat-reading-indicator");
     expectPresent(".chat-working-indicator--continuation");
     expect(elementText(".chat-working-indicator__status")).toContain("Working");
-    // The footer row is reserved but empty until the turn settles.
     expect(element(".chat-group-footer")?.childElementCount).toBe(0);
 
     renderAssistantMessage(message);

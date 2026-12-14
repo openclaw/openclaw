@@ -161,6 +161,7 @@ export type CronServiceDeps = {
       sessionKey?: string;
       contextKey?: string;
       deliver?: false;
+      skipRepairAfterPost?: true;
       requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;
@@ -188,9 +189,21 @@ export type CronServiceDeps = {
     createIfMissing?: true,
   ) => void | Promise<void>;
   restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  deferredNoticeWarning?: (
+    previous: CronStoredJob,
+    job: CronStoredJob,
+  ) => Promise<string | undefined>;
   releaseDeferredSessionEvents?: () => Promise<void>;
-  rescheduleDeferredSessionEvents?: (jobId: string, fromMs: number, toMs: number) => Promise<void>;
-  discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
+  rescheduleDeferredSessionEvents?: (
+    jobId: string,
+    from: number | ReadonlySet<string>,
+    toMs: number,
+    overflowForJobCreatedAtMs?: number,
+  ) => Promise<void>;
+  discardDeferredSessionEvents?: (
+    jobId: string,
+    keepOverflowForJobCreatedAtMs?: number,
+  ) => Promise<ReadonlySet<string> | void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {
     agentId?: string;
@@ -476,9 +489,13 @@ export function prepareCronServiceStore(state: CronServiceState): Promise<void> 
   return promise;
 }
 
-export async function discardCommittedJobNotices(state: CronServiceState, jobId: string) {
+export async function discardCommittedJobNotices(
+  state: CronServiceState,
+  jobId: string,
+  keepOverflowForJobCreatedAtMs?: number,
+) {
   try {
-    await state.deps.discardDeferredSessionEvents?.(jobId);
+    await state.deps.discardDeferredSessionEvents?.(jobId, keepOverflowForJobCreatedAtMs);
   } catch (error) {
     state.deps.log.warn(
       { jobId, error: String(error) },
@@ -597,7 +614,7 @@ type CronDeclarativeAddResult = CronStoredJob & {
   job: CronStoredJob;
 };
 export type CronAddResult = CronStoredJob | CronDeclarativeAddResult;
-export type CronUpdateResult = CronJob;
+export type CronUpdateResult = CronJob & { warning?: string };
 
 export type CronListResult = CronJob[];
 export type CronAddInput = CronJobCreate;

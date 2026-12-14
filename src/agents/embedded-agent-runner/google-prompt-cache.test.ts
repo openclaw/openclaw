@@ -1,4 +1,3 @@
-// Coverage for Google prompt-cache creation, reuse, and request rewriting.
 import crypto from "node:crypto";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -291,8 +290,6 @@ describe("google prompt cache", () => {
   });
 
   it("creates cached content from the system prompt and strips that prompt from live requests", async () => {
-    // Cached system prompts should move out of live request context and into the
-    // cachedContent option to avoid paying prompt tokens repeatedly.
     const now = 1_000_000;
     const expireTime = new Date(now + 3_600_000).toISOString();
     const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.\n").digest("hex");
@@ -601,28 +598,8 @@ describe("google prompt cache", () => {
     expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/system-cache-4");
   });
 
-  it("does not bypass failed-cache backoff when the process clock is invalid", async () => {
-    const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.\n").digest("hex");
-    const sessionManager = makeSessionManager([
-      {
-        id: "entry-1",
-        parentId: null,
-        timestamp: new Date(1_000).toISOString(),
-        type: "custom",
-        customType: "openclaw.google-prompt-cache",
-        data: {
-          status: "failed",
-          timestamp: 1_000,
-          provider: "google",
-          modelId: "gemini-3.1-pro-preview",
-          modelApi: "google-generative-ai",
-          baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-          systemPromptDigest,
-          cacheRetention: "long",
-          retryAfter: Date.parse("2030-01-01T00:00:00.000Z"),
-        },
-      },
-    ]);
+  it("skips cache requests when the process clock is invalid", async () => {
+    const sessionManager = makeSessionManager();
     const fetchMock = createCacheFetchMock({
       name: "cachedContents/system-cache-invalid-clock",
       expireTime: "2030-01-01T00:00:00.000Z",
@@ -685,9 +662,6 @@ describe("google prompt cache", () => {
       streamFn: innerStreamFn,
     });
 
-    // The TTL-refresh read swallows errors (.catch(() => null)) and falls back
-    // to the still-valid cached content, so the oversized body must be cancelled
-    // by the byte cap rather than fully buffered.
     await invoke(wrapped);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);

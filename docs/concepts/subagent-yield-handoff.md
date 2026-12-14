@@ -387,6 +387,18 @@ subagent's wake is not ended this way, because its reply is the result its own
 parent receives. Paused or unarmed children resume nothing, so
 their result always leaves the turn active for the model to act on.
 
+A user message steered into a running interactive turn always gets a visible
+answer before that turn ends waiting. If the model yields without replying to
+it, `sessions_yield` first returns `acknowledgment_required` and keeps the turn
+active; if the turn still ends waiting without a reply, OpenClaw sends one
+waiting status in its place.
+
+While a top-level parent waits after yielding, Telegram and Discord keep showing
+typing in the parent's chat until its last running child that owes a visible
+completion settles, so the chat does not look idle during a long wait. This also
+covers a worker the parent steered with `sessions_send`. See
+[Typing indicators](/concepts/typing-indicators) for the stop conditions.
+
 When settlement resumes a top-level parent with automatic channel delivery,
 OpenClaw keeps the channel's typing indicator active while that continuation
 executes. The indicator starts after execution begins, not while admission is

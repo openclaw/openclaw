@@ -1,4 +1,3 @@
-// Workspace access registration without loading agent execution runtime.
 export { createWorkspaceAttachmentPreparer } from "../agents/workspace-attachment-preparer.js";
 export {
   isWorkspaceAccessUnavailableError,

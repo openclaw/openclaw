@@ -81,8 +81,6 @@ export function parseIrcPrefix(prefix?: string) {
   return prefix.includes(".") ? {} : { nick: prefix };
 }
 
-// Only real CR/LF and control characters can break out of an IRC line. Literal
-// backslash sequences such as "\n" or "C:\temp" are ordinary text and pass through.
 export function sanitizeIrcOutboundText(text: string): string {
   return stripIrcControlChars(text.replace(/\r?\n/g, " ")).trim();
 }
@@ -91,7 +89,6 @@ export function sanitizeIrcTarget(raw: string): string {
   if (!raw) {
     throw new Error("IRC target is required");
   }
-  // Reject any surrounding whitespace instead of trimming it away.
   if (raw !== raw.trim() || hasIrcControlChars(raw) || !IRC_TARGET_PATTERN.test(raw)) {
     throw new Error(`Invalid IRC target: ${raw}`);
   }

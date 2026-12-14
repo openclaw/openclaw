@@ -23,7 +23,6 @@ export function createDeferredGatewayUpdateCheck(params: {
   scheduler: GatewayScheduler;
   startupTrace?: GatewayStartupTrace;
   getConfig: () => OpenClawConfig;
-  /** Catalog republication borrows unchanged plugin instances from this live Gateway registry. */
   getPluginRegistry: () => PluginRegistry | undefined;
   log: {
     info: (msg: string) => void;
@@ -67,8 +66,6 @@ export function createDeferredGatewayUpdateCheck(params: {
     );
   };
 
-  // Early RPC discovery shares the same cancellation and publication owner,
-  // even before the post-ready background factory has been admitted.
   const lifecycle = createGatewayUpdateLifecycle(params.scheduler, {
     onUpdateAvailableChange: (updateAvailable) => {
       latestUpdateAvailable = updateAvailable;
@@ -91,8 +88,6 @@ export function createDeferredGatewayUpdateCheck(params: {
   const stopGatewayUpdateCheck = () => {
     stopped = true;
     return (stopPromise ??= (async () => {
-      // Fence immediately; a lazy factory that finishes later stops its own
-      // owner below. Never join the post-ready barrier during failed startup.
       const cleanup = Promise.all([lifecycle.stop(), runWatcher?.stop(), owner?.stop()]);
       await ownerReady;
       await cleanup;

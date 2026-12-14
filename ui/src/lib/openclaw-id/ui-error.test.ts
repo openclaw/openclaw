@@ -2,7 +2,6 @@
 import { describe, expect, it } from "vitest";
 import { openClawIdUiError } from "./ui-error.ts";
 
-// Match the Gateway request error shape, not backend message substrings.
 function refusal(code: string, message = "internal diagnostic") {
   return Object.assign(new Error(message), { details: { code } });
 }

@@ -297,7 +297,6 @@ it.each(["read", "retain"] as const)(
     const delayed = scope.run(
       { ...target, validation: initial.validation, assertSourceCurrent },
       async () => {
-        // Let the sibling use this database with its own current admission first.
         await Promise.resolve();
         if (method === "read") {
           scope.read(() => true, options);

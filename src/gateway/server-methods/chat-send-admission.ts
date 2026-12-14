@@ -25,7 +25,7 @@ import {
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import {
   isProgressCardRefreshInputProvenance,
-  progressCardRefreshRunProjection,
+  internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import {
   beginSessionEffect,
@@ -38,6 +38,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
+import { captureIosCompletion } from "../notification-run-facts.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
@@ -93,7 +94,6 @@ import {
 } from "./chat-send-work-admission.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Reserve the session lifecycle and register the abortable run before attachment work. */
 export async function admitChatSend(
   params: ChatSendAdmissionParams,
   handler?: GatewayRequestHandlerOptions,
@@ -168,7 +168,6 @@ export async function admitChatSend(
     if (!uploadAdmission.ok) {
       return undefined;
     }
-    // Keeps the run abortable; admission rejects it once expired or missing, never revives it.
     reservation.reserve();
     return { retryComparison, uploadAdmission };
   }).catch(clearReservationAndThrow);
@@ -232,7 +231,6 @@ export async function admitChatSend(
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
     lifecycleGeneration,
   });
-  // A message to people never interrupts or steers the active run.
   const runInterruptCapture =
     admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
       ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
@@ -311,7 +309,6 @@ export async function admitChatSend(
         }
         const latestEntry = latestSession.entry;
         const latestSessionId = latestEntry?.sessionId;
-        // A reset between preparation and write admission must leave the replacement untouched.
         if (request.targetPrecondition?.matches(latestEntry) === false) {
           throw new Error(SESSION_INCARNATION_CHANGED);
         }
@@ -337,7 +334,6 @@ export async function admitChatSend(
         if (p.queueMode !== "steer" && expectedLeafEntryId !== undefined) {
           assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
-        // Check the leaf first for typed errors; a reset must never redirect this request.
         if (backingSessionId && latestSessionId !== backingSessionId) {
           throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
         }
@@ -356,7 +352,6 @@ export async function admitChatSend(
         admittedSessionId = latestSessionId ?? backingSessionId ?? clientRunId;
         replyTargets ??= captureChatSendReplyTargets(request, steer.target, admittedRunAbort.entry);
         if (request.goalStart && !latestEntry && !requestedSessionId) {
-          // A goal-mode first message creates the session row with its goal and input.
           const prepared = preparedGoalEntry!;
           const sessionId = prepared.entry.sessionId;
           const { goal } = applySessionGoalOperation(
@@ -378,7 +373,6 @@ export async function admitChatSend(
         }
         const placementChanged = preparedPlacement?.sessionId !== admittedSessionId;
         if (placementService && placementChanged) {
-          // Local input needs placement facts outside this synchronous reader.
           refreshPlacement = true;
           return;
         }
@@ -440,7 +434,6 @@ export async function admitChatSend(
         }
       }).catch((error: unknown) => {
         if (isSessionTranscriptProjectionUnavailableError(error)) {
-          // Cancellation still owns the outcome when worker preparation cannot finish.
           isPendingReservationCurrent();
         }
         throw error;
@@ -453,7 +446,6 @@ export async function admitChatSend(
       if (!pendingPlacementRead) {
         break;
       }
-      // End row consumption before joining the native writer; retain FIFO and recheck authority.
       currentPhase?.mark("detail.admission.placement_refresh");
       await pendingPlacementRead();
     }
@@ -573,8 +565,6 @@ export async function admitChatSend(
     !reservationSuperseded &&
     !readChatSendDedupeResponse(context.dedupe, clientRunId)
   ) {
-    // Transfer immutable input identity before retiring the pending reservation.
-    // It survives transient pre-ACK failures without inventing a successful response.
     context.dedupe.set(`chat:${clientRunId}`, {
       ts: Date.now(),
       ok: true,
@@ -672,9 +662,6 @@ export async function admitChatSend(
       isActive: () => acquiredGatewayWorkAdmission.isActive(),
     },
   });
-  // Abandoned preparation discards media only while no transcript or pending
-  // input retains it. Dispatch disarms this cleanup before taking custody, so
-  // admission cleanup cannot race its persistence or final media disposal.
   const { cleanup: cleanupAdmittedRun, setDiscardPreparedMedia } = createAdmittedChatSendCleanup({
     cleanupAbort: () => {
       sessionPreparationActive = false;
@@ -687,12 +674,17 @@ export async function admitChatSend(
     clearAgentRunContext(clientRunId, lifecycleGeneration);
     respondChatSessionRoutingChanged(respond);
   };
+  const iosCompletion =
+    !progressRefresh && turnKind === "main"
+      ? captureIosCompletion(client, context.nodeRegistry?.agentFinishedPushVersions)
+      : undefined;
   claimAgentRunContext(clientRunId, {
+    ...(iosCompletion ? { iosCompletion } : {}),
     agentId: selectedAgent.agentId ?? agentId,
     sessionKey,
     sessionId: admittedSessionId,
     lifecycleGeneration,
-    ...progressCardRefreshRunProjection(request.systemInputProvenance),
+    ...internalTurnRunProjection(request.systemInputProvenance),
   });
 
   return {
@@ -735,7 +727,6 @@ export async function admitChatSend(
       lifecycleGeneration,
       markInputAccepted: reservation.markInputAccepted,
       interruptedActiveRun,
-      // Only a bound question takes a default Send off its normal dispatch path.
       messageInjectionTarget:
         request.activeSteer || p.queueMode === "steer" || replaceQuestion
           ? replyTargets?.target

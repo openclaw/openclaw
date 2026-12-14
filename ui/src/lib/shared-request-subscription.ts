@@ -1,6 +1,5 @@
 import { listen } from "./reactive/listener.ts";
 
-/** Subscriber identity and producer cancellation remain owned by the caller. */
 export async function subscribeToSharedRequest<T, Subscriber extends object>(
   pending: {
     controller?: AbortController;

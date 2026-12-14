@@ -62,7 +62,6 @@ function resolveEnabledWhatsAppAgentReactions(cfg: OpenClawConfig, accountId?: s
 }
 
 function resolveWhatsAppChatJidDeliveryTarget({ args }: { args: Record<string, unknown> }) {
-  // Use the same spelling and precedence rules as both action handlers.
   const chatJid = readStringParam(args, "chatJid");
   return chatJid ? normalizeWhatsAppMessagingTarget(chatJid) : undefined;
 }
@@ -252,7 +251,6 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           actions.push("upload-file");
           return {
             actions,
-            // All-configured keeps the flag for WhatsApp sends from bound or scheduled turns.
             schema: {
               actions: ["send", "upload-file"],
               visibility: "all-configured",
@@ -387,8 +385,6 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           const auth = await channelRuntime.readWebAuthSnapshot(account.authDir);
           ctx.abortSignal.throwIfAborted();
           const { e164, jid } = auth.selfId;
-          // A fresh QR link on the owner's own phone admits that number. The write is not awaited:
-          // this start must not wait on a config reload, and the allowlist reloads in place.
           void channelRuntime
             .recordQrLinkedOwner({ cfg: ctx.cfg, accountId: account.accountId, e164 })
             .catch((err: unknown) =>

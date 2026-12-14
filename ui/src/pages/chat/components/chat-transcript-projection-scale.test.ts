@@ -109,7 +109,6 @@ function drawThread(props: ReturnType<typeof threadProps>) {
         flush();
         expect(transcript.isPositionSettled).toBe(true);
       });
-      // The measured viewport paints before ordinary overscan resumes.
       frame();
       flush();
       frame();
@@ -158,11 +157,15 @@ describe("transcript projection", () => {
     await refresh();
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
     await refresh(["background-command"]);
-    expect(thread.container.textContent).toContain("Waiting for a background command");
+    const command = thread.query('.chat-group--working [role="status"]');
+    expect(command?.textContent).toBe("Waiting for a background command");
+    expect(command?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(command?.querySelector("button, a, summary")).toBeNull();
     expect(thread.query(".chat-reading-indicator")).toBeNull();
     await refresh(["message"]);
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
     expect(thread.container.textContent).toContain("Waiting for a message");
+    expect(thread.query('[role="status"] svg')).toBeNull();
     expect(thread.query(".chat-reading-indicator")).toBeNull();
     await refresh();
     expect(thread.container.textContent).not.toContain("Waiting for a message");
@@ -230,7 +233,6 @@ describe("transcript projection", () => {
     expect(currentBubble()).toBe(bubble);
     expect(bubble.textContent).toContain("Hidden reply is complete.");
 
-    // A sibling projection update replaces the live resolver's reactive owner.
     updateContext(true);
     flush();
     expect(projectRows).toHaveBeenCalledOnce();
@@ -531,7 +533,6 @@ describe("transcript projection", () => {
     expect(liveLabels()).toEqual([]);
     props.runId = "peer";
     view.draw();
-    // A new run has its own initial presentation hold.
     await vi.advanceTimersByTimeAsync(200);
     expect(liveLabels()).toEqual(["Reading Latest operation.txt"]);
     props.runActive = false;

@@ -1,4 +1,3 @@
-// Plugin families recorded through api.metrics share the exporter's store and series budget.
 import { describe, expect, it, vi } from "vitest";
 import type { PluginMetricFamily } from "../api.js";
 import { MAX_PROMETHEUS_FAMILY_SERIES } from "./prometheus-family-budget.js";

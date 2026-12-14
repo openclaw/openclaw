@@ -1,5 +1,4 @@
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
-// Settles run-bound approvals when a run stops or its tool permissions change.
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.js";
 import {
@@ -22,8 +21,6 @@ function cancelMatchingApprovals<TPayload>(params: {
     .listLocalPendingRecords()
     .filter(params.matches)
     .map((pending) => {
-      // Revoke the issuing execution, not necessarily the outer agent loop.
-      // Keep the shipped cancellation reason; record the specific system resolver.
       const resolverId = params.reason && params.reason !== "run-aborted" ? params.reason : null;
       return params.manager
         .forceDenyDetailed(
@@ -69,7 +66,6 @@ export function cancelAgentRuntimeBoundApprovals<TPayload>(params: {
   });
 }
 
-/** Settles approvals whose authoritative worker turn claim has been fenced. */
 export function cancelWorkerTurnClaimBoundApprovals<TPayload>(params: {
   claim: WorkerSessionTurnClaim;
   manager: ApprovalCancellationManager<TPayload>;
@@ -88,7 +84,6 @@ export function cancelWorkerTurnClaimBoundApprovals<TPayload>(params: {
   });
 }
 
-/** Preserves legacy run-id abort cleanup only for records without delegated authority. */
 export function cancelUnboundRunApprovals<TPayload extends { runId?: string | null }>(params: {
   runId: string;
   manager: ApprovalCancellationManager<TPayload>;

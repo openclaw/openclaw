@@ -78,8 +78,6 @@ function resolveTranscriptMirrorOwner(
   const owners = payloads.map(
     (payload) => getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror,
   );
-  // Older source-reply mirrors have neither field and keep their existing source-session
-  // behavior. Either field opts the batch into binding-owned transcript handling.
   if (
     owners.every(
       (owner) => owner?.expectedSessionId === undefined && !owner?.transcriptWriteBlocked,
@@ -166,7 +164,6 @@ function buildChatSendBtwSideResult(deliveredReplies: readonly DeliveredChatSend
   };
 }
 
-/** Finalize settled reply payloads, retaining the runtime's transcript ownership and outcome. */
 export async function finalizeChatSendDispatchedReplies(
   params: ChatSendReplyFinalizationParams & {
     deliveredReplies: readonly DeliveredChatSendReply[];
@@ -275,9 +272,6 @@ export async function finalizeChatSendDispatchedReplies(
           projection: [],
         })
       : undefined;
-    // Binding-owned payloads already retargeted the user turn. Keep the assistant
-    // beside it only when that durable target still exists. Never fall back to the
-    // source transcript after ownership metadata appears on any final payload.
     const useTranscriptMirrorOwner = Boolean(
       transcriptMirrorResolution.kind === "owner" &&
       transcriptMirrorOwner &&
@@ -540,8 +534,6 @@ export async function finalizeChatSendDispatchedReplies(
     }
     const run = context.chatRunState.runs.get(clientRunId);
     if (!suppressReplies && run?.bufferIsCurrent?.() !== false) {
-      // Only an authorized delivered message receives previews; an absent message
-      // can be a deliberate post-hook suppression, not a tool-only reply.
       message = appendChatCanvasBlocksToMessage(message, run?.canvasBlocks ?? []);
     }
     if (hasVisibleAssistantFinalMessage(message)) {

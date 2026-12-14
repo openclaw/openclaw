@@ -83,7 +83,6 @@ export function inspectDatabaseCandidatePresence(
   }
 }
 
-/** An inspected custom path supplies recovery ownership, never migration admission. */
 export function recordAgentDatabaseRecoveryInspection(
   prepared: PreparedAgentDatabaseMigrationDiscovery | undefined,
   pathname: string,
@@ -112,7 +111,6 @@ export function recordAgentDatabaseRecoveryInspection(
   }
 }
 
-/** Select read-only inspection targets from the captured shared-state ownership facts. */
 export function collectAgentDatabasePreflightTargets(options: {
   env: NodeJS.ProcessEnv;
   registeredDatabases: readonly AgentTarget[];
@@ -140,8 +138,6 @@ export function collectAgentDatabasePreflightTargets(options: {
   const failures: Array<{ path: string; reason: string }> = [];
   let preparedDiscovery: PreparedAgentDatabaseMigrationDiscovery | undefined;
   if (options.configuredAgentDatabaseTargets !== undefined) {
-    // Doctor must resolve configured paths from these read-only facts: the
-    // runtime registry reader rejects the very legacy schema Doctor repairs.
     configuredTargets =
       typeof options.configuredAgentDatabaseTargets === "function"
         ? options.configuredAgentDatabaseTargets(registeredDatabases)
@@ -166,15 +162,12 @@ export function collectAgentDatabasePreflightTargets(options: {
     }
     failures.push(...discovery.failures);
   }
-  // An occupied custom-store candidate can have a newer, unreadable owner.
-  // Check its version without promoting it into an owned migration target.
   const candidates: Array<{
     agentId?: string;
     path: string;
     holdForDeletionRecovery?: true;
     held?: true;
   }> = [
-    // Migration deduplication must not discard configured ownership claims.
     ...configuredTargets,
     ...agentTargets,
     ...(purpose === "runtime"
@@ -184,8 +177,6 @@ export function collectAgentDatabasePreflightTargets(options: {
             ? deletionJournal.known?.held
             : undefined) ?? [])
       : []),
-    // Migration discovery intentionally declines ownership of foreign registry
-    // paths. Preflight remains read-only, so preserve their downgrade guard.
     ...(options.configuredAgentDatabaseTargets !== undefined
       ? registeredDatabases.filter((database) =>
           isPersistentOpenClawAgentDatabasePath(database.path, options.env),
@@ -245,8 +236,6 @@ export function collectAgentDatabasePreflightTargets(options: {
                 deletionJournal.status === "present" &&
                 deletionJournal.held.some((target) => samePath(target.path, row.path))
               ) {
-                // Quarantine's retained tombstone must not hide a required hold
-                // from Doctor's final read-only verification.
                 return (
                   options.inspectHeldAgentDatabaseTargets?.some(
                     (target) => target.agentId === row.agentId && samePath(target.path, row.path),

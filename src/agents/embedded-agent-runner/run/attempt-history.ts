@@ -15,8 +15,6 @@ import type {
 } from "./attempt-llm-boundary.types.js";
 import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
 
-// Mirrors LEADING_TIMESTAMP_PREFIX_RE in strip-inbound-meta.ts so sender
-// projection never displaces or duplicates a cache-stable timestamp envelope.
 const LEADING_TIMESTAMP_ENVELOPE_RE = /^\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]]*\] */;
 const CONVERSATION_INFO_LABEL = markInboundContextLabel("Conversation info:");
 
@@ -61,8 +59,6 @@ export function resolveUserTranscriptMessages(
   const resolved = new Map<number, AgentMessage>();
   const unusedContexts = new Set(contexts);
   const byRuntimeMessage = groupRecords(unusedContexts, (context) => context.runtimeMessage);
-  // Reserve object-identity matches before structural fallback so duplicate
-  // timestamp/text turns cannot consume a later message's exact pairing.
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!;
     if (message.role !== "user" || message.operatorMessage) {
@@ -260,7 +256,6 @@ export function projectPersistedSenderMessage(
   if (message.role !== "user" || message.operatorMessage) {
     return message;
   }
-  // Inter-session provenance must remain the first model-facing safety text.
   if (
     hasInterSessionUserProvenance(message) ||
     hasInterSessionUserProvenance(transcriptMessage) ||
@@ -269,15 +264,11 @@ export function projectPersistedSenderMessage(
   ) {
     return message;
   }
-  // Group/channel persistence opts into sender projection for current and historical turns.
   const sender = readPersistedSender(transcriptMessage);
   return sender ? prependContextToUserMessage(message, sender) : message;
 }
 
 export function findActiveUserMessageIndex(messages: AgentMessage[]): number {
-  // A prompt turn may be followed by assistant tool-call scaffolding during
-  // retry reconstruction. A normal assistant reply means the latest user turn is
-  // historical, not the active prompt boundary.
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message?.role === "user" && !message.operatorMessage) {

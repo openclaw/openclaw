@@ -1,6 +1,3 @@
-// Hands sandbox setup for roles that cannot be granted yet to the owner's own agent, in a
-// conversation docked beside the Access page. The agent decides how; this page only describes
-// what the Gateway reported.
 import type { AccessHost } from "./access-host.ts";
 import { roleName } from "./people-format.ts";
 import type { Role } from "./types.ts";
@@ -23,7 +20,6 @@ function problem(role: Role): string | undefined {
       }`;
 }
 
-/** The request the owner sends their agent; plain facts from the Gateway's readiness check. */
 function sandboxSetupPrompt(roles: readonly Role[]): string {
   return [
     "Please set up sandboxing on this claw so I can invite people with these roles from the Access page.",
@@ -35,10 +31,6 @@ function sandboxSetupPrompt(roles: readonly Role[]): string {
   ].join("\n");
 }
 
-/**
- * Starts a new conversation with the default agent, sends the setup request, and docks it
- * beside the page. Resolves once the request is sent.
- */
 export async function askAgentToSetUpSandbox(host: SetupHost, roles: readonly Role[]) {
   const agentId = host.agents.defaultId ?? host.agents.selectedId;
   if (!agentId) {

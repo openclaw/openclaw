@@ -1,6 +1,3 @@
-/**
- * Gateway startup plugin bootstrap tests.
- */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -262,7 +259,6 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
     async () => {
       const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gateway-launcher-")));
       onTestFinished(() => fs.rmSync(home, { recursive: true, force: true }));
-      // The Gateway resolves its own package root; point it at a fixture installation.
       const root = path.join(home, "global", "openclaw");
       fs.mkdirSync(root, { recursive: true });
       fs.writeFileSync(path.join(root, "openclaw.mjs"), "");
@@ -271,7 +267,6 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
       onTestFinished(() => {
         vi.unstubAllEnvs();
       });
-      // The published shim names a stage beside this installation that no longer exists.
       const stage = path.join(home, "global", ".openclaw-update-native-AbC123");
       const launcher = path.join(home, "openclaw");
       fs.writeFileSync(
@@ -302,7 +297,6 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
         expect(fs.readFileSync(fixture.trial, "utf8")).toBe(trial);
         expect(fs.readlinkSync(fixture.slot)).toBe(selected);
       }
-      // Genuine starts still consume the legacy budget and restore the previous release.
       expect(runLegacyLauncher(fixture.launcher, ["gateway", "run"]).status).toBe(0);
       expect(JSON.parse(fs.readFileSync(fixture.trial, "utf8")).attempts).toBe(2);
       const rollback = runLegacyLauncher(fixture.launcher, ["gateway", "run"]);

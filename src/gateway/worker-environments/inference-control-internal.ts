@@ -27,7 +27,6 @@ export class WorkerInferenceSessionDrainBusyError extends Error {
 
 export type WorkerInferenceCancellation = {
   readonly runIds: readonly string[];
-  /** Physical execution for precisely these captured registrations, not cancellation ACKs. */
   readonly settled: Promise<void>;
   readonly executing: boolean;
   cancel(control?: {
@@ -44,8 +43,6 @@ type WorkerInferenceSessionControl = Pick<
   | "resolveSessionTargetForRunId"
 >;
 
-// Session lifecycle needs a stronger control without widening the inferred public service shape.
-// The weak registration follows the concrete service instance's lifetime.
 const sessionControlByService = new WeakMap<object, WorkerInferenceSessionControl>();
 
 export function registerWorkerInferenceSessionControl(
@@ -114,7 +111,6 @@ export function preserveInferenceAuthorityFailure(
   if (!authorityFailure || error === authorityFailure.error) {
     return error;
   }
-  // Unwrap a host refusal only after its native settlement is known.
   if (
     error instanceof WorkerInferenceAuthorityError &&
     error.cause === authorityFailure.error &&

@@ -15,7 +15,6 @@ export function withoutAgentPostgresPendingInputEndings(schema: string): string 
     .replace('  "origin_source_json" text COLLATE "C",\n', "");
 }
 
-/** The versioned owner preserves accepted bytes and the optional table's first-use timing. */
 export function migrateAgentPendingInputEndingsInTransaction(database: DatabaseSync): void {
   if (!tableExists(database, "session_pending_inputs")) {
     return;

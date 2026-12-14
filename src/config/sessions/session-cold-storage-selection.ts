@@ -1,8 +1,9 @@
-import type { ExpressionBuilder, NotNull } from "kysely";
+import type { Expression, ExpressionBuilder, NotNull } from "kysely";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
+  prepareSqliteQueryIterator,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
@@ -117,18 +118,39 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             const archive = readSessionColdTranscript(database.db, row.session_id);
             return archive ? [archive] : [];
           });
+          const candidateWindows = (
+            excludedIds: readonly string[] = [],
+            busyKeys: readonly string[] = [],
+          ) =>
+            db
+              .selectFrom("session_windows as window")
+              .leftJoin(
+                "session_transcript_cold_archives as cold",
+                "cold.session_id",
+                "window.session_id",
+              )
+              .select("window.session_id")
+              .where("cold.session_id", "is", null)
+              .$if(excludedIds.length > 0, (query) =>
+                query.where("window.session_id", "not in", sqliteStringSet(excludedIds)),
+              )
+              .$if(busyKeys.length > 0, (query) =>
+                query.where("window.session_key", "not in", sqliteStringSet(busyKeys)),
+              )
+              .where("window.updated_at", "<", input.beforeMs)
+              .where("window.transcript_updated_at", "<", input.beforeMs)
+              .where((eb) =>
+                eb.exists(
+                  eb
+                    .selectFrom("transcript_events as event")
+                    .select("event.seq")
+                    .whereRef("event.session_id", "=", "window.session_id"),
+                ),
+              );
           let candidates: { session_id: string }[] = [];
           if (
             externalizations.length < input.maxTranscripts &&
-            executeSqliteQuerySync(
-              database.db,
-              db
-                .selectFrom("session_windows")
-                .select("session_id")
-                .where("updated_at", "<", input.beforeMs)
-                .where("transcript_updated_at", "<", input.beforeMs)
-                .limit(1),
-            ).rows.length > 0
+            executeSqliteQuerySync(database.db, candidateWindows().limit(1)).rows.length > 0
           ) {
             const { protectedIds: excluded, busyKeys } = readSessionColdNodeProtection(
               database,
@@ -142,31 +164,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             }
             candidates = executeSqliteQuerySync(
               database.db,
-              db
-                .selectFrom("session_windows as window")
-                .leftJoin(
-                  "session_transcript_cold_archives as cold",
-                  "cold.session_id",
-                  "window.session_id",
-                )
-                .select("window.session_id")
-                .where("cold.session_id", "is", null)
-                .$if(excluded.size > 0, (query) =>
-                  query.where("window.session_id", "not in", sqliteStringSet([...excluded])),
-                )
-                .$if(busyKeys.size > 0, (query) =>
-                  query.where("window.session_key", "not in", sqliteStringSet([...busyKeys])),
-                )
-                .where("window.updated_at", "<", input.beforeMs)
-                .where("window.transcript_updated_at", "<", input.beforeMs)
-                .where((eb) =>
-                  eb.exists(
-                    eb
-                      .selectFrom("transcript_events as event")
-                      .select("event.seq")
-                      .whereRef("event.session_id", "=", "window.session_id"),
-                  ),
-                )
+              candidateWindows([...excluded], [...busyKeys])
                 .orderBy("window.transcript_updated_at")
                 .orderBy("window.session_id")
                 .limit(input.maxTranscripts - externalizations.length),
@@ -194,12 +192,21 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
               database.db.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0,
             );
           }
-          const cleanup = selectSessionColdCleanupSessions(
-            database,
-            input.maxTranscripts,
-            input.cleanupCursor,
-          );
+          const cleanupFingerprint = readSessionColdCleanupFingerprint(database);
+          const cleanup: {
+            cleanupSessionIds: string[];
+            cleanupCursor?: SessionColdCleanupCursor;
+            cleanupSkipped?: boolean;
+          } =
+            input.cleanupIdleFingerprint === cleanupFingerprint
+              ? { cleanupSessionIds: [], cleanupSkipped: true }
+              : selectSessionColdCleanupSessions(
+                  database,
+                  input.maxTranscripts,
+                  input.cleanupCursor,
+                );
           return {
+            cleanupFingerprint,
             plans,
             externalizations,
             freePages,
@@ -236,7 +243,11 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
       .then(eb.lit(RETAINED_WITH_NAVIGATION))
       .when("event_json", "is", null)
       .then(eb.ref("event_zstd"))
-      .when(eb(eb.fn<number>("octet_length", ["event_json"]), "<=", MAX_COMPRESSED_EVENT_BYTES))
+      .when(eb(eb.fn<number>("octet_length", ["event_json"]), ">", MAX_COMPRESSED_EVENT_BYTES))
+      .then(null)
+      .when("seq", "=", 0)
+      .then(eb.ref("event_json"))
+      .when(eb.fn<number>("glob", [eb.val("*\\u*"), "event_json"]), "=", 0)
       .then(eb.ref("event_json"))
       .end()
       .as("candidate"),
@@ -249,6 +260,20 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
   ];
 }
 
+function readSessionColdCleanupFingerprint(database: Pick<OpenClawAgentDatabase, "db">): string {
+  const row = executeSqliteQuerySync(
+    database.db,
+    getNodeSqliteKysely<DB>(database.db)
+      .selectFrom("session_transcript_cold_archives")
+      .where("storage", "=", "file")
+      .select(({ fn }) => [
+        fn.countAll<number | bigint | string>().as("count"),
+        fn.max<number | bigint | string | null>("archived_at").as("archivedAt"),
+      ]),
+  ).rows[0];
+  return `${row?.count ?? 0}:${row?.archivedAt ?? ""}`;
+}
+
 function selectSessionColdCleanupSessions(
   database: Pick<OpenClawAgentDatabase, "db">,
   limit: number,
@@ -257,6 +282,39 @@ function selectSessionColdCleanupSessions(
   const db = getNodeSqliteKysely<DB>(database.db);
   const filterCleanupPage =
     !isPostgresSqlConnection(database.db) && supportsSqliteSubqueryOrderReuse();
+  const eventPage = (
+    sessionId: string | Expression<string>,
+    afterSeq: number | Expression<number>,
+    rows: number | Expression<number>,
+  ) =>
+    db
+      .selectFrom("transcript_events")
+      .where("session_id", "=", sessionId)
+      .where("seq", ">", afterSeq)
+      .orderBy("seq")
+      .limit(rows)
+      .select("seq");
+  const readCandidates = filterCleanupPage
+    ? prepareSqliteQueryIterator<
+        { sessionId: string; afterSeq: number; remainingRows: number },
+        {
+          seq: number;
+          candidate: string | Uint8Array | typeof RETAINED_WITH_NAVIGATION | null;
+          event_utf8_bytes: number | null;
+        }
+      >(database.db, (parameter) => {
+        const page = eventPage(
+          parameter((p) => p.sessionId),
+          parameter((p) => p.afterSeq),
+          parameter((p) => p.remainingRows),
+        );
+        return db
+          .selectFrom(page.select(projectColdCleanupCandidate).as("page"))
+          .selectAll()
+          .where("candidate", "is not", null)
+          .orderBy("seq");
+      })
+    : undefined;
   const pending: string[] = [];
   let remainingRows = 65_536;
   let cleanupCursor: SessionColdCleanupCursor | undefined;
@@ -300,26 +358,14 @@ function selectSessionColdCleanupSessions(
     cleanupCursor = { sessionId: cold.session_id };
     let needsCleanup = Boolean(cold.hasCleanup);
     if (!needsCleanup) {
-      const events = db
-        .selectFrom("transcript_events")
-        .where("session_id", "=", cold.session_id)
-        .where("seq", ">", cursor?.sessionId === cold.session_id ? (cursor.afterSeq ?? -1) : -1)
-        .orderBy("seq")
-        .limit(remainingRows);
-      const page = events.select("seq");
-      const rows = filterCleanupPage
-        ? iterateSqliteQuerySync(
-            database.db,
-            db
-              .selectFrom(page.select(projectColdCleanupCandidate).as("page"))
-              .selectAll()
-              .where("candidate", "is not", null)
-              .orderBy("seq"),
-          )
+      const sessionId = cold.session_id;
+      const afterSeq = cursor?.sessionId === sessionId ? (cursor.afterSeq ?? -1) : -1;
+      const rows = readCandidates
+        ? readCandidates({ sessionId, afterSeq, remainingRows })
         : iterateSqliteQuerySync(
             database.db,
-            events
-              .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+            eventPage(sessionId, afterSeq, remainingRows)
+              .select(["event_json", "event_zstd", "event_utf8_bytes"])
               .select((eb) => eb("navigation_json", "is not", null).as("hasNavigation")),
           );
       let scannedRows = 0;
@@ -348,11 +394,12 @@ function selectSessionColdCleanupSessions(
           break;
         }
       }
-      if (filterCleanupPage) {
+      if (readCandidates) {
+        const events = eventPage(sessionId, afterSeq, remainingRows);
         const through = needsCleanup ? cleanupCursor.afterSeq : undefined;
-        const scanned = (through === undefined ? events : events.where("seq", "<=", through))
-          .select("seq")
-          .as("scanned");
+        const scanned = (through === undefined ? events : events.where("seq", "<=", through)).as(
+          "scanned",
+        );
         const span = executeSqliteQuerySync(
           database.db,
           db
@@ -393,6 +440,8 @@ export function readSessionAdmissionProtectionKeys(
   if (selected.size === 0) {
     return keys;
   }
+  const selectedIds = [...selected];
+  const postgres = isPostgresSqlConnection(database.db);
   const db = getNodeSqliteKysely<DB>(database.db);
   for (const row of iterateSqliteQuerySync(
     database.db,
@@ -407,7 +456,24 @@ export function readSessionAdmissionProtectionKeys(
           .else(eb.ref("entry_json"))
           .end()
           .as("entry_json"),
-      ),
+      )
+      .where((eb) => {
+        const firstCode = eb.fn<number>(postgres ? "ascii" : "unicode", ["current_session_id"]);
+        const lastCode = eb.fn<number>(postgres ? "ascii" : "unicode", [
+          postgres
+            ? eb.fn<string>("right", ["current_session_id", eb.val(1)])
+            : eb.fn<string>("substr", ["current_session_id", eb.val(-1), eb.val(1)]),
+        ]);
+        return eb.or([
+          eb("entry_valid", "!=", 1),
+          eb("has_optional_references", "!=", 0),
+          eb("current_session_id", "in", sqliteStringSet(selectedIds)),
+          eb(firstCode, "<=", 32),
+          eb(firstCode, ">=", 160),
+          eb(lastCode, "<=", 32),
+          eb(lastCode, ">=", 160),
+        ]);
+      }),
   )) {
     assertCurrent?.();
     const entry =
@@ -427,7 +493,7 @@ export function readSessionAdmissionProtectionKeys(
     db
       .selectFrom("session_windows")
       .select("session_key")
-      .where("session_id", "in", sqliteStringSet(sessionIds)),
+      .where("session_id", "in", sqliteStringSet(selectedIds)),
   )) {
     assertCurrent?.();
     keys.add(normalizeStoreSessionKey(row.session_key));

@@ -93,7 +93,6 @@ function buildPrivateTopicConfig({
   );
 }
 
-// Real authorization proves topic-scoped config lookup, not just handler branching.
 function registerHandler(
   cfg: OpenClawConfig,
   wasSentByBot: () => boolean | Promise<boolean> = () => true,

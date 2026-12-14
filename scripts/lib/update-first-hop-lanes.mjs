@@ -1,5 +1,3 @@
-// Plan-time first-hop lane names come from the recorded compatibility inventory.
-// Kept dependency-free: the targeted lane planner runs before pnpm install.
 import inventory from "./update-compat-inventory.json" with { type: "json" };
 
 export const UPDATE_FIRST_HOP_COMPAT_LANE = "update-first-hop-compat";
@@ -26,7 +24,6 @@ export function isUpdateFirstHopCompatLane(name) {
   );
 }
 
-/** Expands the family token into every source lineage plus the fresh candidate edge case. */
 export function expandUpdateFirstHopCompatLanes(names) {
   return [
     ...new Set(

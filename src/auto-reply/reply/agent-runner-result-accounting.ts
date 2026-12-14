@@ -60,7 +60,6 @@ type AgentTurnAccountingContext = Pick<
   completion?: AgentTurnCompletion;
 };
 
-/** Persists only host-bound facts while the exact logical turn still owns accounting. */
 export async function accountAgentTurnCompaction(params: {
   compaction?: AgentTurnCompaction;
   sessionStore: FinalizeReplyAgentRunInput["activeSessionStore"];
@@ -119,7 +118,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       }
       return completion.current();
     }
-    // Entry-only callers keep their transient projection, without a second durable writer.
     if (entry && !context.storePath) {
       Object.assign(entry, reduceSessionActorEntry(entry, reducers));
       if (activeSessionStore && sessionKey) {
@@ -179,7 +177,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   const providerUsed =
     runResult.meta?.agentMeta?.provider ?? fallbackProvider ?? followupRun.run.provider;
   const runtimeModelSelection = runResult.meta?.agentMeta?.runtimeModelSelection;
-  // A tool-free finalizer owns its response usage, not the session's next model.
   const sessionModel = runtimeModelSelection ?? { provider: providerUsed, model: modelUsed };
 
   const winnerProvider = fallbackExhausted
@@ -299,11 +296,9 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       );
     };
     if (!selectedRunSucceeded) {
-      // A failed primary attempt is not recovery. Keep its prior fallback for the next success.
       fallbackTransition.fallbackCleared = false;
       fallbackTransition.stateChanged = false;
     } else if (!fallbackStateEntry || !selectionUnchanged(fallbackStateEntry)) {
-      // A new user selection can retire stale notice state, but cannot restore the old primary.
       fallbackTransition.fallbackCleared = false;
     } else if (completion && sessionKey && context.storePath && !preserveUserFacingSessionState) {
       const fromModel = fallbackTransition.previousState.activeModel!;
@@ -358,7 +353,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
             modelFallbackLog.warn("Model restoration transcript notice was not persisted.");
           }
         } catch {
-          // Keep the successful reply usable; retain fallback state so a later success can record it.
           modelFallbackLog.warn("Model restoration transcript notice was not persisted.");
         }
       }
@@ -412,7 +406,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
         ? "resolved-v1"
         : undefined);
 
-  // Count first: terminal usage restores billing buckets without guessing context chronology.
   const compactionCount = await accountAgentTurnCompaction({
     compaction: execution.compaction,
     sessionStore: activeSessionStore,
@@ -480,9 +473,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     });
   }
   if (!preserveUserFacingSessionState && !fallbackExhausted) {
-    // A completed run that executed the persisted selection consumes the
-    // pending live-switch flag; CLI harness runs never hit the embedded
-    // attempt-recovery clear, so /status would report the switch forever.
     if (completion && sessionKey && hadPendingLiveModelSwitch) {
       const reducer = prepareLiveModelSwitchAfterRun({
         cfg,
@@ -543,7 +533,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
 
 export type AccountedAgentTurn = Awaited<ReturnType<typeof accountAgentTurn>>;
 
-/** Applies common accounting plus the queue/session projection owned by follow-up turns. */
 export async function accountFollowupTurn(params: {
   turn: AdmittedFollowupTurn;
   defaults: FollowupRunnerParams;
@@ -554,7 +543,6 @@ export async function accountFollowupTurn(params: {
   const settled = execution.execution.outcome;
   const sessionKey = turn.session.kind === "session" ? turn.session.key : undefined;
   if (settled.kind !== "settled") {
-    // Cancellation is not rollback. The captured target permits bookkeeping, never recovery.
     await accountAgentTurnCompaction({
       compaction: settled.compaction,
       sessionStore: turn.sessionStore,
@@ -563,7 +551,6 @@ export async function accountFollowupTurn(params: {
     return undefined;
   }
   if (turn.queued.goalContinuation) {
-    // Queue settlement, not enqueue or native provider subruns, counts one automatic turn.
     completion?.patch({ kind: "goal-continuation", goalId: turn.queued.goalContinuation.goalId });
   }
   const resolvedVerboseLevel =

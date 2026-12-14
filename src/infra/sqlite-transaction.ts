@@ -1,4 +1,3 @@
-// Provides SQLite transaction helpers with nested savepoints.
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -8,8 +7,6 @@ import {
   attributesSqliteStatements,
   startSqliteStatementTiming,
 } from "./database-engine/observation.js";
-// The cache-state module keeps this lifecycle edge off the kysely value graph
-// so cold control-plane paths using transactions do not load kysely.
 import { clearNodeSqliteKyselyCacheForDatabase } from "./kysely-sync-cache-state.js";
 import { runWithMainThreadTask } from "./main-thread-stall.js";
 import {
@@ -57,8 +54,6 @@ export type { SqliteTransactionOptions } from "./sqlite-transaction-types.js";
 
 const DEFAULT_SLOW_TRANSACTION_HOLD_MS = 1_000;
 
-// The same native handle can cross transformed SDK module graphs. Retain the
-// first terminal failure even when an inner caller catches it and continues.
 const abortedTransactionSymbol = Symbol.for("openclaw.sqliteAbortedTransaction");
 type TransactionDatabase = DatabaseSync & {
   [abortedTransactionSymbol]?: { error: unknown };
@@ -85,14 +80,12 @@ function writeAdmissionLocation(database: DatabaseSync): string | null {
   if (cached !== undefined) {
     return cached;
   }
-  // A native handle's filename is stable; normalize namespace aliases once, without filesystem IO.
   const location = database.location();
   const canonical = location === null ? null : normalizeDatabasePath(location);
   writeAdmissionLocations.set(database, canonical);
   return canonical;
 }
 
-/** Keep worker-owned lock holders serviceable across connections and module graphs. */
 export async function withSqliteWriteAdmissionService<T>(
   database: DatabaseSync,
   service: () => void,
@@ -110,7 +103,6 @@ export async function withSqliteWriteAdmissionService<T>(
   }
 }
 
-/** Locations come from the retained native owner; registration grants no write authority. */
 export function retainSqliteWriteAdmissionService(
   nativeLocations: readonly string[],
   service: () => void,
@@ -118,7 +110,6 @@ export function retainSqliteWriteAdmissionService(
   const locations = new Set(nativeLocations.map(normalizeDatabasePath));
   const registrations = [...locations].map((location) => {
     const services = writeAdmissionServices.get(location) ?? new Set<() => void>();
-    // Separate reservations remain valid when the same owner retains two operations.
     const retained = () => service();
     services.add(retained);
     writeAdmissionServices.set(location, services);
@@ -167,8 +158,6 @@ function beginImmediateTransaction(
       if (!isSqliteLockError(error) || performance.now() >= deadline) {
         throw error;
       }
-      // Only admission repeats. Services retain their own authority and settlement
-      // rules; caller mutations and postcommit publication have not started yet.
       for (const service of services) {
         const startedAt = Date.now();
         diagnostics.serviceCalls += 1;
@@ -259,7 +248,6 @@ function discardUnsafeConnection(db: TransactionDatabase, error: unknown): void 
   try {
     discardSqliteTransactionState(db, error);
   } catch (rollbackError) {
-    // Retain this failure's observer aggregate across outer and future admission checks.
     if (db[abortedTransactionSymbol] === aborted) {
       aborted.error = rollbackError;
     }
@@ -268,10 +256,7 @@ function discardUnsafeConnection(db: TransactionDatabase, error: unknown): void 
     clearNodeSqliteKyselyCacheForDatabase(db);
     try {
       db.close();
-    } catch {
-      // Preserve the primary failure. The transaction helper also refuses reuse
-      // if the handle was already closed or a lifecycle close hook failed.
-    }
+    } catch {}
   }
 }
 
@@ -283,9 +268,6 @@ function abortImmediateTransaction(
   if (db[abortedTransactionSymbol]) {
     return;
   }
-  // SQLITE_IOERR/FULL can roll back an operation before commit starts. Once
-  // the commit owner runs, no transaction may instead mean a durable COMMIT
-  // followed by a guard failure or rejected Promise: retain conservative fencing.
   if (!commitStarted && db.isOpen && !db.isTransaction) {
     discardSqliteTransactionState(db, error, "rolled-back");
     return;
@@ -293,7 +275,6 @@ function abortImmediateTransaction(
   try {
     db.exec("ROLLBACK");
   } catch {
-    // An abandoned transaction must not leak into later writes on this handle.
     discardUnsafeConnection(db, error);
   }
 }
@@ -305,8 +286,6 @@ function runSqliteTransactionSync<T>(
   options?: SqliteTransactionOptions,
 ): T {
   if (db.isTransaction) {
-    // SQLite targets the most recent matching savepoint. Reusing its name keeps
-    // nested native/SDK calls correct without module-local depth or counters.
     db.exec("SAVEPOINT openclaw_tx_nested");
     try {
       const result = runSqliteReadOperationSync(db, operation);
@@ -323,8 +302,6 @@ function runSqliteTransactionSync<T>(
         db.exec("ROLLBACK TO SAVEPOINT openclaw_tx_nested");
         db.exec("RELEASE SAVEPOINT openclaw_tx_nested");
       } catch {
-        // SQLITE_FULL and RAISE(ROLLBACK) can remove the entire transaction,
-        // including its savepoints. Never let a caught failure autocommit later.
         discardUnsafeConnection(db, error);
       }
       throw error;
@@ -347,7 +324,6 @@ function runSqliteTransactionSync<T>(
   return settleSqliteTransactionSync(db, operation, mode, beginMs, prepareMs, options, diagnostics);
 }
 
-/** Settle a reservation acquired by the closed, multi-database worker fence. */
 export function runSqliteReservedTransactionSync<T, CommitResult = void>(
   db: DatabaseSync | PostgresSqlConnection,
   operation: SynchronousSqliteCallback<T>,
@@ -407,7 +383,6 @@ function settleSqliteTransactionSync<T>(
       }
       execTimedTransactionStep({ db, diagnostics, options, sql: "COMMIT", step: "commit" });
     } finally {
-      // Schema publication can exchange metadata during COMMIT; count that wait only once.
       commitMs +=
         Date.now() -
         startedAt -
@@ -419,8 +394,6 @@ function settleSqliteTransactionSync<T>(
   const hydration = operationLabel?.startsWith("sessions.transcript-hydration.") === true;
   let statementTiming: ReturnType<ReturnType<typeof startSqliteStatementTiming>> | undefined;
   try {
-    // Share admitted schema inside rollback protection unless the source fence already owns it.
-    // GC sampling stays hydration-only: joining it restarts the native profiler per call.
     const stopStatementTiming =
       operationLabel && attributesSqliteStatements(operationLabel)
         ? startSqliteStatementTiming(hydration)
@@ -445,14 +418,11 @@ function settleSqliteTransactionSync<T>(
     assertTransactionUsable(db);
     throw error;
   } finally {
-    // COMMIT may have admitted a different worker before this finally resumes.
     if (writerSlot) {
       Atomics.compareExchange(writerSlot, 1, threadId + 1, 0);
     }
-    // Include COMMIT and failed holders: both keep other writers waiting too.
     try {
       if (timing?.diskRead) {
-        // Borrow the last transaction's existing identifiers/counts until operation settlement.
         timing.diskRead.context = options?.diagnosticContext;
       }
       const elapsedMs = Date.now() - transactionStartedAt;
@@ -480,15 +450,12 @@ function settleSqliteTransactionSync<T>(
           phases: {
             prepareMs,
             beginMs,
-            // This legacy field includes application work between native statements.
             sqlMs,
             ...(statementTiming
               ? {
                   statementExecutionMs: Math.round(statementTiming.totalMs * 100) / 100,
-                  // Residual includes JS, preparation, GC and scheduling; neither field is CPU time.
                   callbackOtherMs:
                     Math.round(Math.max(0, sqlMs - statementTiming.totalMs) * 100) / 100,
-                  // Overlaps statement/other wall time; never subtract GC from both.
                   callbackGcMs:
                     statementTiming.callbackGcMs === undefined
                       ? undefined
@@ -498,9 +465,6 @@ function settleSqliteTransactionSync<T>(
             hostAdmissionWaitMs,
             databaseAdmissionWaitMs,
             commitMs,
-            // Raw elapsed boundaries, including admission/wrappers and scheduling.
-            // nativeCommitMs is db.exec("COMMIT"), not isolated SQLite/storage time;
-            // unlike legacy commitMs, these do not subtract metadata admission.
             prepareCommitMs: diagnostics.prepareCommitMs,
             nativeCommitMs: diagnostics.nativeCommitMs,
           },
@@ -509,7 +473,6 @@ function settleSqliteTransactionSync<T>(
         });
       }
     } catch {
-      // Diagnostics cannot change an already-settled transaction's outcome.
     } finally {
       if (timing) {
         timing.preparedAtMs = Date.now();
@@ -521,7 +484,6 @@ function settleSqliteTransactionSync<T>(
   }
 }
 
-/** Run synchronous reads against one deferred SQLite snapshot. */
 export function runSqliteDeferredTransactionSync<T>(
   db: DatabaseSync | PostgresSqlConnection,
   operation: () => T,
@@ -536,7 +498,6 @@ export function runSqliteDeferredTransactionSync<T>(
   );
 }
 
-/** Read-only composition reuses the caller's snapshot and rollback owner. */
 export function runSqliteReadSnapshotSync<T>(
   db: DatabaseSync | PostgresSqlConnection,
   operation: () => T,
@@ -584,11 +545,6 @@ export function runSqliteImmediateTransactionSync<T>(
   );
 }
 
-/**
- * Execute one complete statement, then publish its receipts. Prepare inputs before
- * calling; the callback must not do fallible work after the native statement.
- * Existing transactions retain their savepoint and outer publication owner.
- */
 export function runSqliteSingleStatementSync<T>(
   db: DatabaseSync | PostgresSqlConnection,
   statement: () => T,
@@ -599,15 +555,11 @@ export function runSqliteSingleStatementSync<T>(
   statement: () => T,
 ): T {
   if (isPostgresSqlConnection(db)) {
-    // The store mutex also fences other connections' authority reads through
-    // commit (including agent retirement), so single writes must still join it.
     return db.runTransaction(statement);
   }
   assertTransactionUsable(db);
   return withSqlitePostCommitPublications(db, () => {
     const location = writeAdmissionServices.size > 0 ? writeAdmissionLocation(db) : null;
-    // A worker can hold the writer lock while awaiting this host's commit grant.
-    // Reserve through the serviceable BEGIN owner before entering the callback.
     if (db.isTransaction || (location !== null && writeAdmissionServices.has(location))) {
       return runSqliteTransactionSync(db, statement, "immediate");
     }
@@ -617,7 +569,6 @@ export function runSqliteSingleStatementSync<T>(
   });
 }
 
-/** Obtain host admission before taking the writer lock; revalidate before physical commit. */
 export function runSqliteWorkerTransactionSync<T, CommitResult = void>(
   context: Omit<SqliteWorkerDatabaseContext, "database"> & {
     database: DatabaseSync | PostgresSqlConnection;
@@ -646,7 +597,6 @@ export function runSqliteWorkerTransactionSync<T, CommitResult = void>(
   });
 }
 
-/** Prepare outside the transaction; yield for admission without replaying admitted writes. */
 export async function runSqliteImmediateTransaction<T>(
   db: DatabaseSync | PostgresSqlConnection,
   prepare: () => Promise<(() => T) | undefined>,
@@ -696,7 +646,6 @@ export async function runSqliteImmediateTransaction<T>(
     try {
       return await admit(() => {
         assertTransactionUsable(db);
-        // Owner admission may wait; never join a transaction opened during that wait.
         if (db.isTransaction) {
           throw new Error("Asynchronous SQLite preparation cannot join an existing transaction");
         }
@@ -720,7 +669,6 @@ export async function runSqliteImmediateTransaction<T>(
       if (entered || !isSqliteLockError(error) || remainingMs() <= 0) {
         throw error;
       }
-      // The synchronous helper restored connection policy and left no transaction.
       await sleep(Math.min(25, Math.max(0, remainingMs())));
       assertTransactionUsable(db);
       if (remainingMs() <= 0) {

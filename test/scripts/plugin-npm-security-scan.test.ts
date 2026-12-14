@@ -104,7 +104,6 @@ it("classifies reviewed findings by their file layout", () => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("rejects publisher-built packs whose reviewed finding bytes drifted", async () => {
-  // Stand-in publisher packer; the scan uses the real reviewed inventory.
   const tooling = tempDirs.make("publisher-tooling-");
   mkdirSync(join(tooling, "scripts"));
   const packer = `cp "${tooling}/$(basename "$4").tgz" "$OPENCLAW_PLUGIN_NPM_PACK_OUTPUT_DIR/"`;
@@ -118,7 +117,6 @@ it("rejects publisher-built packs whose reviewed finding bytes drifted", async (
     packageName,
     version: "1.0.0",
   }));
-  // brave has no reviewed finding and no pack, so packing it would fail.
   await expect(scanWithPublisherTooling(tooling, plan)).rejects.toThrow(
     new RegExp(
       `of 1 [\\s\\S]*${name}: unreviewed.*${sha256}.*worker-cli-<hash>[\\s\\S]*new hash`,

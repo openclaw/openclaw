@@ -36,7 +36,6 @@ const {
 
 function createCatalogPool(env: NodeJS.ProcessEnv) {
   const preload = path.join(makeTempDir("openclaw-catalog-retention-"), "preload.mjs");
-  // A synchronous TypeScript require starts esbuild's persistent worker inside the catalog scope.
   fs.writeFileSync(
     preload,
     `import { forceFullGc } from ${JSON.stringify(new URL("../test-utils/retention.ts", import.meta.url).href)};
@@ -232,7 +231,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
       },
     },
   });
-  // Both URLs serve the default config across the documented v1 -> v2 catalog upgrade.
   const catalog = (revision: string, version: number, price: number): ActiveRemoteModelCatalog => ({
     sourceUrl: `https://catalog.openclaw.ai/models/v${version}/catalog.json`,
     revision,
@@ -344,7 +342,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
     await run(first);
     const expanded = taskFor(input(catalog("B", 1, 2)));
     expanded.request = { ...expanded.request, providerIds: [PROVIDER_ID, borrowed, extra] };
-    // Reject only after the worker acquires the expanded registry, before it can publish B.
     const failed = await pool.run(expanded, {
       timeoutMs: 30_000,
       onRequest: async () => ({ input: false, timeoutMs: 30_000 }),
@@ -479,7 +476,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
           upstreamPricing: {},
         },
       };
-      // The second request observes the settled predecessor after all worker owners advance.
       for (let request = 0; request < 2; request++) {
         const result = await pool.run(catalogTask(value), { timeoutMs: 30_000 });
         expect(result).toMatchObject({ status: "ok", kind: "catalog" });
@@ -592,7 +588,6 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
       }
       hashes.set(revision, hash);
     }
-    // Reuse the last generation after its predecessor's retirement has completed.
     await pool.run(catalogTask(inputs[(count - 1) % inputs.length]!), { timeoutMs: 30_000 });
     const retained = JSON.parse(fs.readFileSync(fixture.marker, "utf8")) as {
       callbacks: number;
@@ -679,7 +674,6 @@ export function register(api) {
     plugins: {
       ...fixture.config.plugins,
       load: { paths: [entry] },
-      // Keep registration inputs stable instead of applying Vitest's memory defaults per load.
       slots: { memory: "none" },
     },
   };
@@ -756,7 +750,6 @@ it("freezes cloned remote catalog data without inspecting each model property ag
     upstreamPricing: {},
   };
   await using fixture = await createNativeCatalogFixture({
-    // Instrument only the private worker, after its first task installs this plugin.
     setup: `const descriptor = Object.getOwnPropertyDescriptor;
 const freeze = Object.freeze;
 let descriptorReads = 0;
@@ -874,7 +867,6 @@ it.each(["native", "compiled"] as const)(
   async (kind) => {
     await using fixture = await createNativeCatalogFixture({
       setup: kind === "compiled" ? 'import { readLater } from "./helper.ts";' : "",
-      // The import must first execute after the generation that compiled it has retired.
       catalog: `if (catalogs >= 3) {
         modelId = ${kind === "compiled" ? "await readLater()" : '(await import("./later.js")).modelId'};
       }`,
@@ -886,7 +878,6 @@ it.each(["native", "compiled"] as const)(
     });
     const first = await fixture.run(0);
     await fixture.run(1);
-    // A following task runs after the predecessor's asynchronous retirement.
     expect(await fixture.run(1)).toMatchObject({
       modelId: "imported-after-release",
       url: first.url,

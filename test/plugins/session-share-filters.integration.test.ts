@@ -113,7 +113,6 @@ describe("session-share source publication filters", () => {
       fixture.select({ involvingProfileId: person.id });
       expect(await listed()).toEqual([]);
       await expect(fixture.read("agent:main:participant")).rejects.toThrow("not shared");
-      // An exact merge alias names the same canonical person; it is not a display-prefix match.
       fixture.select({ groups: ["Team"], involvingProfileId: alias.id });
       expect(await listed()).toEqual(["creator", "owner", "participant"]);
       fixture.select({ groups: ["Team", "Other"], involvingProfileId: person.id });
@@ -136,7 +135,6 @@ describe("session-share source publication filters", () => {
         await expect(fixture.read(`agent:main:${name}`)).rejects.toThrow("not shared");
       }
       await expect(fixture.list({ involvingProfileId: other.id })).rejects.toThrow("Unknown");
-      // Identity references are exact, even if a shorter prefix happens to be unique today.
       for (const involvingProfileId of [
         "unknown",
         "person@example.test",
@@ -524,8 +522,6 @@ describe("session-share source publication filters", () => {
             throw new Error("Selected-entry read was not held");
           }),
         ]);
-        // Model a supported merge's canonical identity postimage in another process.
-        // Resident facts would omit the newly matching session until every lease ends.
         const committed = JSON.parse(
           execFileSync(
             process.execPath,
@@ -759,7 +755,6 @@ it("intersects request relationships with publication before paging and transcri
     ).toEqual(["agent:main:owned", "agent:main:participating"]);
     fixture.select({ groups: ["Other"] });
     expect((await fixture.listForProfile({ profileRelation: involving })).sessions).toEqual([]);
-    // Unknown targets answer with a typed page: node transports flatten thrown errors to text.
     await expect(
       fixture.listForProfile({
         profileRelation: { ...involving, target: { type: "github-account", id: "999" } },

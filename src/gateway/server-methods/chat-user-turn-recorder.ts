@@ -73,7 +73,6 @@ type GatewayChatUserTurnController = {
 };
 
 export function createGatewayChatUserTurnController(params: {
-  /** The durable projection is separate from the original command execution input. */
   commandTranscriptInput?: { text: string | undefined };
   admission: AdmittedChatSend;
   commitInitialInput?: boolean;
@@ -97,7 +96,6 @@ export function createGatewayChatUserTurnController(params: {
     originProvider && originModel && hasSessionActiveAutoModelFallback(entry)
       ? { provider: originProvider, model: originModel }
       : undefined;
-  // Automatic failover has its own notice; capture the user's underlying selection.
   const selectedModel = fallbackOrigin ?? session.resolvedSessionModel;
   const previousModel = resolveSessionSubmittedModelRef(entry);
   const modelSelection = {
@@ -130,8 +128,6 @@ export function createGatewayChatUserTurnController(params: {
   });
   const mentionInbox = params.mentionInbox;
   const sourceId = buildRunUserTurnIdempotencyKey(session.clientRunId);
-  // Recovery has restored this exact human source and current operator authority.
-  // Its transport is synthetic; only the private admission may reuse human mention policy.
   const mentionClient =
     recoveredInput && params.client
       ? { ...params.client, internal: { ...params.client.internal, syntheticClient: undefined } }
@@ -241,7 +237,6 @@ export function createGatewayChatUserTurnController(params: {
     onOriginalInputCommitted: committedInput?.resolve,
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
-    // Attribution and submitted bytes survive reconnect; generated state does not.
     pendingInputRequestFingerprint:
       recoveredInput?.requestFingerprint ??
       (sender?.id
@@ -264,7 +259,6 @@ export function createGatewayChatUserTurnController(params: {
       return await inputPromise;
     },
     target: () => {
-      // Retain only the current binding; transcript writers recheck it at commit.
       const target = session.sessionTarget;
       const sessionId = getRpcSourceIdentity(admission.sourceRef).sessionId;
       return {
@@ -278,7 +272,6 @@ export function createGatewayChatUserTurnController(params: {
         config: session.cfg,
       };
     },
-    // Commands record activity only; fresh plain input overrides this at its commit boundary.
     ...((admission.localInputAdmission || params.commitInitialInput) && !progressRefresh
       ? { sessionLifecyclePatch: { lastInteractionAt: params.startedAt } }
       : {}),
@@ -432,8 +425,6 @@ export function createGatewayChatUserTurnController(params: {
                 humanInput ? mentionClient : undefined,
               )
               .catch((error: unknown) => {
-                // The original message and invitation already committed. Inbox reports
-                // mentions.failed; notification delivery must not cancel agent dispatch.
                 params.warn(`gateway mention notification delivery failed: ${formatForLog(error)}`);
               });
           },

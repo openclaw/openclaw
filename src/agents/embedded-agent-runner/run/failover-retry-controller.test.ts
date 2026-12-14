@@ -148,7 +148,6 @@ it.each([
     sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
     controller = createRetryController(fallback ? unboundedFallback : {});
     await checkRetry({ reason: "timeout" });
-    // The retried request accepts the connection, then stays silent until its idle timeout.
     advanceTime(134_000);
     await checkRetry({ reason: "timeout" }, retried);
   },
@@ -161,7 +160,6 @@ it("bounds outage-window waits without a fallback after excluding attempts and s
   await checkRetry({ reason: "server_error", maxRetryDelayMs: 900_000 });
   advanceTime(300_000);
   await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
-  // Backoff waits of 4s, 8s, 16s, 30s and 30s bring the unstated waits to 89s.
   for (let retry = 0; retry < 5; retry += 1) {
     advanceTime(120_000);
     await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 });
@@ -347,7 +345,6 @@ it.each([-90_000, 0, 90_000])(
     await expect(rotate()).resolves.toBe(false);
     expect(advance).not.toHaveBeenCalled();
     expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([1_000, 2_000]);
-    // A later attempt that cannot safely switch models retains ordinary recovery.
     await checkRetry({ ...retry, failoverEligible: false });
     expect(sleep).toHaveBeenLastCalledWith(4_000, undefined);
 
@@ -563,12 +560,9 @@ it("honors consecutive provider-stated overload waits up to the retry budget wit
   controller = createRetryController({ fallbackConfigured: false });
   controller.observeAttempt({ providerRetryMaxRetries: 4 });
 
-  // Two consecutive 344s stated waits within maxRetryDelayMs=900s both proceed.
   await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
   await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
-  // A subsequent unstated overload still gets the 90s outage window instead of aborting at once.
   await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 });
-  // A fourth stated wait still honors the cap; a fifth hits the retry count budget.
   await checkRetry({ reason: "overloaded", retryAfterMs: 180_000, maxRetryDelayMs: 900_000 });
   await checkRetry(
     { reason: "overloaded", retryAfterMs: 180_000, maxRetryDelayMs: 900_000 },
@@ -614,7 +608,6 @@ it("does not let retryAfterMs=0 bypass an elapsed outage window even with maxRet
   controller = createRetryController({ fallbackConfigured: false });
   const retry = { reason: "overloaded", retryAfterMs: 0, maxRetryDelayMs: 0 } as const;
 
-  // Backoff waits of 1s through 30s spend 61s; the next 30s wait no longer fits.
   for (let attempt = 0; attempt < 6; attempt += 1) {
     await checkRetry(retry);
   }

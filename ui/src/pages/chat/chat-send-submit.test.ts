@@ -28,7 +28,7 @@ import {
   findChatSendPayload,
   makeChatHost,
 } from "./chat-host.test-support.ts";
-import { createChatPaneRunRecoveryActions } from "./chat-pane-state.ts";
+import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -323,7 +323,6 @@ describe("structured Goal admission", () => {
     expect(host.chatMessage).toBe("Start this exactly once");
     expect(host.chatGoalDraftMode).toBe(goalMode);
 
-    // Restored outboxes retry an already minted request; they must not mint another run.
     reject = false;
     host.chatGoalDraftMode = null;
     host.chatMessage = "A separate conversation draft";
@@ -339,7 +338,6 @@ describe("structured Goal admission", () => {
       sendState: "failed" as const,
       sessionKey: host.sessionKey,
     };
-    // The same browser persistence owner used on reconnect restores this immutable row.
     const { admitQueuedMessageForSession } =
       await import("./chat-outbox-admission.test-support.ts");
     expect(
@@ -503,7 +501,7 @@ describe("failure recovery submission", () => {
           canSend: true,
           isCurrent: () => true,
           latestFailedRunId: () => "failed-run",
-          model: () => ["fixture", "model"],
+          readConfirmedModel: () => ({ modelProvider: "fixture", model: "model" }),
         },
       );
 

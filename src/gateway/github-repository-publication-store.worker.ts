@@ -60,8 +60,6 @@ export function readRepositoryGitHubPublicationBranchInDatabase(
     workspaceId: input.workspaceId,
   }).filter((row) => row.branch === input.branch && row.push_repository === input.pushRepository);
   const pushed = rows.filter((row) => row.pushed_head_commit !== null);
-  // Retried ancestors may have newer timestamps; follow recorded parent links instead. A repeat
-  // that pushed nothing new records its parent as its head and does not advance the branch.
   const ancestors = new Set(
     pushed
       .filter((row) => row.previous_head_commit !== row.pushed_head_commit)
@@ -259,7 +257,6 @@ export function writeRepositoryGitHubPublicationInDatabase(
   values: Partial<RepositoryGitHubPublicationRow>,
 ) {
   const { db } = database;
-  // The execution CAS retains result custody after workspace admission ends.
   const updated = executeSqliteQueryTakeFirstSync(
     db,
     query(db)
@@ -396,8 +393,6 @@ export function failStaleRepositoryGitHubPublicationInDatabase(
   ) {
     return undefined;
   }
-  // Retention preserves the original effects, not authority to publish after
-  // archive/reset. Clearing the execution also fences awaited response writers.
   const updated = executeSqliteQueryTakeFirstSync(
     db,
     query(db)

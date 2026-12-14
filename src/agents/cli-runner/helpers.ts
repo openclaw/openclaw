@@ -22,6 +22,7 @@ import { isMeaningfulMediaFact, type MediaFact } from "../../media/media-facts.j
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
@@ -179,6 +180,7 @@ export async function buildCliAgentSystemPrompt(params: {
     sourcePath: params.sourcePath,
     acpEnabled: isAcpRuntimeSpawnAvailable({ config: params.config }),
     promptSurface: "cli_backend",
+    promptMode: isSubagentSessionKey(params.sessionKey) ? "minimal" : undefined,
     nativeCommandGuidanceLines: listRegisteredPluginAgentPromptGuidance({
       surface: "cli_backend",
     }),
@@ -295,8 +297,6 @@ async function writeCliImages(params: {
     await store.writeText(fileName, buffer, { durable: false });
     paths.push(store.path(fileName));
   }
-  // Keep content-addressed image paths stable across Claude CLI runs so prompt
-  // text and argv don't churn on every turn with fresh temp-dir suffixes.
   return paths;
 }
 
@@ -330,13 +330,11 @@ type CliPromptImageInput = {
   imagePrompt?: string;
   workspaceDir: string;
   agentId?: string;
-  /** Owning run config: its filesystem policy and image limits apply to hydration. */
   config?: OpenClawConfig;
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];
   mediaImageLayout?: MediaImageLayout;
   media?: MediaFact[];
-  /** Steered input: its recorded media facts own image hydration. */
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
 };
 
@@ -395,7 +393,6 @@ export async function loadCliPromptImagesOrDegrade(params: CliPromptImageInput) 
   return { images: loaded.images, failedMediaCount: loaded.failedMediaCount };
 }
 
-/** Reserve the task and its own images before fitting requester images in Claude's replay receipt. */
 export function selectCliForkImages(
   prompt: string,
   current: ImageContent[],
@@ -419,7 +416,6 @@ export async function prepareCliPromptImagePayload(
   params: CliPromptImageInput & {
     backend: CliBackendConfig;
     imageTurnKey?: string;
-    /** Run-owned snapshot already inspected by the input gate; never reload its source paths. */
     preparedImages?: ImageContent[];
     structuredImages?: boolean;
   },
@@ -439,8 +435,6 @@ ${buildPromptImageFailureNotice(hydrated.failedMediaCount)}`;
   }
   const inlinePaths =
     !params.backend.imageArg || params.backend.input === "stdin" || params.backend.imageArg === "@";
-  // Documents expand into model-facing text without an @image path. Correlate
-  // that native prompt with its persisted attachment turn just as for images.
   if (
     params.imageTurnKey &&
     (params.media?.some(isMeaningfulMediaFact) || (resolvedImages.length && inlinePaths))

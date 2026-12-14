@@ -86,10 +86,8 @@ export function handleChatDraftChange(
 }
 
 function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall["items"] {
-  // Snapshot once per navigation round so incoming chat events don't shift arrow-key traversal order.
   const messages = state.chatMessages;
   const localEntries = state.chatLocalInputHistoryBySession[state.sessionKey] ?? [];
-  // Assistant/tool activity must not evict the user inputs it answered.
   const candidates: Array<{ input: ChatInputRecall["items"][number]; ts: number }> =
     localEntries.map(({ text, ts }) => ({ input: text, ts }));
   let transcriptInputs = 0;
@@ -117,7 +115,6 @@ function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall[
   }
 
   candidates.sort((a, b) => b.ts - a.ts);
-  // Recalled drafts use textarea line endings, so reading the field back is not an edit.
   return [
     ...new Set(
       candidates.map(({ input }) =>
@@ -135,8 +132,6 @@ export function handleChatInputHistoryKey(
     onError: () => void;
   },
 ): boolean | Promise<boolean> {
-  // Programmatic draft updates can bypass handleChatDraftChange(); if the current
-  // draft no longer matches the active recalled item, drop back to editing mode.
   const recall = activeChatInputRecall(state);
   state.chatInputRecall = recall;
   if (

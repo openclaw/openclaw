@@ -182,7 +182,6 @@ describe("persisted subagent requester wakes", () => {
           const selectedPreparations = sql.calls[0]!.mock.calls.filter(
             ([query]) => typeof query === "string" && isSelectedRead(query),
           ).length;
-          // Count actual executions beyond prepares of these same SELECTs, including cached reads.
           expect(sql.queries.filter(isSelectedRead).length).toBeGreaterThan(selectedPreparations);
           expect(
             sql.queries.filter((query) => /^\s*(?:insert|update|delete)\b/i.test(query)),

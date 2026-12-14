@@ -448,7 +448,6 @@ describe("Tool Search", () => {
         ...fakeTool("computer", "Control a desktop"),
         catalogMode: "direct-only",
       }),
-      // Caller-specific selection may narrow eligibility, never widen it.
       fixtureParams: { shouldCatalogTool: () => true },
     },
     {
@@ -601,7 +600,6 @@ describe("Tool Search", () => {
       { name: "read", input: { value: "file.txt" } },
     );
 
-    // Same tools, different native surface: a cached deferred row must disappear.
     const direct = apply({ ...ctx, tools, directToolNames: ["session_status"] });
     expect(direct.tools).toContain(status);
     expect(buildToolSchemaDirectoryPrompt(ctx)).toBe("Deferred tools: none.");
@@ -840,7 +838,6 @@ describe("Tool Search", () => {
     });
     expect(resultDetails(result).result).toEqual(targetResult);
     expect(result.terminate).toBe(true);
-    // The model sees the target's own blocks, as a direct call would.
     expect(result.content).toEqual(targetResult.content);
   });
 
@@ -1434,7 +1431,6 @@ describe("Tool Search", () => {
 
   it("does not traverse remote schemas but detects a replacement schema object", () => {
     const tool = mcpPluginTool("remote_schema_swap", "Stable remote description");
-    // Selectors keep the size-based direct MCP choice, which reads schemas, out of this check.
     const config = { tools: { toolSearch: { include: [{ source: "mcp" }] } } } as never;
     const { ctx } = catalogFixture([tool], { config });
     tool.parameters = unreadableSchema(

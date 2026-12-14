@@ -99,7 +99,6 @@ function commandFor(...names: string[]) {
 }
 
 function seedAcp(db: PostgresSqlConnection, name: string, value: string) {
-  // Seed durable rows without the writer's optional metadata postimage publication.
   const row = bindAcpSessionMeta({
     sessionKey: buildAcpDatabaseSessionKey(`agent:main:acp:${name}`, "main"),
     lifecycleRevision: "generation",
