@@ -14,6 +14,7 @@ import {
 import type { createStandaloneRuntimeProcessEntrypoints } from "../../src/infra/runtime-process-manifest.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeJsonFile } from "../helpers/temp-repo.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -60,11 +61,7 @@ console.log(JSON.stringify(["catalog-page", "session-history"].map((name) => {
 
   it("loads original JavaScript workers through the public manifest projection", () => {
     const { root } = fixture();
-    const write = (name: string, contents: string) => {
-      const filename = path.join(root, name);
-      fs.mkdirSync(path.dirname(filename), { recursive: true });
-      fs.writeFileSync(filename, contents);
-    };
+    const { write } = fixtureFiles(root);
     write("tsdown.config.ts", "export default [];\n");
     write("tsdown.ai.config.ts", "export default { entry: {} };\n");
     write(

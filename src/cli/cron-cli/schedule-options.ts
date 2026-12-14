@@ -34,19 +34,6 @@ type ScheduleOptionInput = {
 
 type NormalizedScheduleOptions = ReturnType<typeof normalizeScheduleOptions>;
 
-type CronEditScheduleRequest =
-  | { kind: "direct"; schedule: CronSchedule }
-  | { kind: "patch-existing-cron"; staggerMs: number | undefined; tz: string | undefined }
-  | {
-      kind: "patch-existing-stream";
-      cwd: string | null | undefined;
-      mode: "line" | "match" | undefined;
-      match: string | null | undefined;
-      batchMs: number | undefined;
-      maxBatchBytes: number | undefined;
-    }
-  | { kind: "none" };
-
 export function resolveCronCreateScheduleFromArgs(
   options: ScheduleOptionInput & { positionalSchedule?: unknown },
 ): CronSchedule {
@@ -77,75 +64,84 @@ export function resolveCronCreateScheduleFromArgs(
   return expectDefined(resolveDirectSchedule(normalized), "created cron schedule");
 }
 
-export function resolveCronEditScheduleRequest(
+export async function resolveCronEditSchedule(
   options: ScheduleOptionInput,
-): CronEditScheduleRequest {
+  loadExistingJob: () => Promise<{ schedule: CronSchedule }>,
+): Promise<CronSchedule | undefined> {
   const normalized = normalizeScheduleOptions(options);
   const chosen = countChosenSchedules(normalized);
-  const streamPatchRequested = hasStreamSchedulePatch(normalized);
-  if (streamPatchRequested && !normalized.streamCommand) {
+  const streamPatch = hasStreamSchedulePatch(normalized);
+  if (streamPatch && !normalized.streamCommand) {
     if (normalized.tz !== undefined || normalized.requestedStaggerMs !== undefined) {
       throw new CronCliError("--tz/--stagger/--exact are not valid with stream schedule edits");
     }
     if (chosen > 0) {
       throw new CronCliError("Choose at most one schedule change");
     }
-    return {
-      kind: "patch-existing-stream",
-      cwd: normalized.streamCwdSupplied ? (normalized.streamCwd ?? null) : undefined,
-      mode: normalized.streamModeSupplied ? normalized.streamMode : undefined,
-      match: normalized.streamMatchSupplied ? (normalized.streamMatch ?? null) : undefined,
-      batchMs: normalized.streamBatchMs,
-      maxBatchBytes: normalized.streamMaxBatchBytes,
-    };
+    return applyExistingStreamSchedulePatch((await loadExistingJob()).schedule, normalized);
   }
   if (chosen > 1) {
     throw new CronCliError("Choose at most one schedule change");
   }
   const schedule = resolveDirectSchedule(normalized, { deferStreamMetadataValidation: true });
-  if (schedule) {
-    return { kind: "direct", schedule };
-  }
-  if (normalized.requestedStaggerMs !== undefined || normalized.tz !== undefined) {
+  if (schedule?.kind === "stream") {
+    const { schedule: existing } = await loadExistingJob();
+    if (existing.kind === "stream") {
+      const merged = streamPatch
+        ? applyExistingStreamSchedulePatch(existing, normalized)
+        : existing;
+      return { ...merged, command: schedule.command };
+    }
+    validateStreamScheduleMetadata(schedule);
+  } else if (schedule?.kind === "cron" && schedule.tz === undefined) {
+    const { schedule: existing } = await loadExistingJob();
+    if (existing.kind === "cron" && existing.tz !== undefined) {
+      return { ...schedule, tz: existing.tz };
+    }
+  } else if (
+    !schedule &&
+    (normalized.requestedStaggerMs !== undefined || normalized.tz !== undefined)
+  ) {
+    const tz = parseCronTimezoneOption(normalized.tz);
+    const { schedule: existing } = await loadExistingJob();
+    if (existing.kind !== "cron") {
+      throw new CronCliError("Current job is not a cron schedule; use --cron to convert first");
+    }
     return {
-      kind: "patch-existing-cron",
-      tz: parseCronTimezoneOption(normalized.tz),
-      staggerMs: normalized.requestedStaggerMs,
+      kind: "cron",
+      expr: existing.expr,
+      tz: tz ?? existing.tz,
+      staggerMs: normalized.requestedStaggerMs ?? existing.staggerMs,
     };
   }
-  return { kind: "none" };
+  return schedule;
 }
 
-export function applyExistingStreamSchedulePatch(
-  existingSchedule: CronSchedule,
-  request: Extract<CronEditScheduleRequest, { kind: "patch-existing-stream" }>,
-): CronSchedule {
-  if (existingSchedule.kind !== "stream") {
+function applyExistingStreamSchedulePatch(
+  existing: CronSchedule,
+  options: NormalizedScheduleOptions,
+) {
+  if (existing.kind !== "stream") {
     throw new CronCliError(
       "Current job is not a stream schedule; use --stream-command to convert first",
     );
   }
-  const mode = request.mode ?? existingSchedule.mode ?? "line";
-  const requestedMatch =
-    request.match === undefined ? existingSchedule.match : (request.match ?? undefined);
-  if (mode === "match" && !requestedMatch) {
-    throw new CronCliError("--stream-match is required when --stream-mode=match");
-  }
-  if (mode === "line" && request.match) {
-    throw new CronCliError("--stream-match requires --stream-mode=match");
-  }
+  const mode = options.streamModeSupplied ? options.streamMode : (existing.mode ?? "line");
+  const match =
+    options.streamMatchSupplied || mode === "line" ? options.streamMatch : existing.match;
+  validateStreamScheduleMetadata({ mode, match });
   return {
-    ...existingSchedule,
-    cwd: request.cwd === undefined ? existingSchedule.cwd : (request.cwd ?? undefined),
+    ...existing,
+    cwd: options.streamCwdSupplied ? options.streamCwd : existing.cwd,
     mode,
-    match: mode === "match" ? requestedMatch : undefined,
-    batchMs: request.batchMs ?? existingSchedule.batchMs,
-    maxBatchBytes: request.maxBatchBytes ?? existingSchedule.maxBatchBytes,
+    match,
+    batchMs: options.streamBatchMs ?? existing.batchMs,
+    maxBatchBytes: options.streamMaxBatchBytes ?? existing.maxBatchBytes,
   };
 }
 
-export function validateStreamScheduleMetadata(
-  schedule: Extract<CronSchedule, { kind: "stream" }>,
+function validateStreamScheduleMetadata(
+  schedule: Pick<Extract<CronSchedule, { kind: "stream" }>, "mode" | "match">,
 ): void {
   const mode = schedule.mode ?? "line";
   if (mode === "match" && !schedule.match) {
@@ -154,21 +150,6 @@ export function validateStreamScheduleMetadata(
   if (mode === "line" && schedule.match) {
     throw new CronCliError("--stream-match requires --stream-mode=match");
   }
-}
-
-export function applyExistingCronSchedulePatch(
-  existingSchedule: CronSchedule,
-  request: Extract<CronEditScheduleRequest, { kind: "patch-existing-cron" }>,
-): CronSchedule {
-  if (existingSchedule.kind !== "cron") {
-    throw new CronCliError("Current job is not a cron schedule; use --cron to convert first");
-  }
-  return {
-    kind: "cron",
-    expr: existingSchedule.expr,
-    tz: request.tz ?? existingSchedule.tz,
-    staggerMs: request.staggerMs !== undefined ? request.staggerMs : existingSchedule.staggerMs,
-  };
 }
 
 function normalizeScheduleOptions(options: ScheduleOptionInput) {
