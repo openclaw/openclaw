@@ -1017,11 +1017,10 @@ suite.define(() => {
     page: Page,
     gateway: Awaited<ReturnType<typeof openProfile>>,
     key: string,
-    deferList: boolean,
   ) {
-    if (deferList) {
-      await gateway.deferNext("artifacts.list", { sessionKey: key });
-    }
+    const match = { sessionKey: key };
+    const after = (await gateway.getRequests("artifacts.list", match)).length;
+    await gateway.deferNext("artifacts.list", match);
     await gateway.deferNext("artifacts.download", { artifactId: `${key}:sky` });
     const sessions = fixture(Date.now()).sessions.map((entry) =>
       entry.key === key ? Object.assign({}, entry, { sessionId: "inventory-2" }) : entry,
@@ -1032,6 +1031,7 @@ suite.define(() => {
       reason: "reset",
       sessionKey: key,
     });
+    await gateway.waitForRequest("artifacts.list", { match, after });
     const rows = page.locator(".activity-feed__session-row");
     const row = rows.filter({ has: page.locator(`[data-activity-session="${key}"]`) });
     const nextIndex = await rows.evaluateAll(
@@ -1059,7 +1059,7 @@ suite.define(() => {
               .count(),
           )
           .toBe(2);
-        const { rows, row, next } = await resetWithPendingThumbnails(page, gateway, key, true);
+        const { rows, row, next } = await resetWithPendingThumbnails(page, gateway, key);
         await expect.poll(() => row.locator(".activity-feed__thumb").count()).toBe(0);
         const beforeList = (await next.boundingBox())?.y;
         await gateway.resolveDeferred("artifacts.list");
@@ -1103,7 +1103,7 @@ suite.define(() => {
             },
           ],
         });
-        const { row, next } = await resetWithPendingThumbnails(page, gateway, key, true);
+        const { row, next } = await resetWithPendingThumbnails(page, gateway, key);
         await expect.poll(() => row.locator(".activity-feed__thumb").count()).toBe(0);
         const beforeList = (await next.boundingBox())?.y;
         await gateway.resolveDeferred("artifacts.list");
