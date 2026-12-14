@@ -41,7 +41,6 @@ it.each([
         general: { tools: allowExec, toolsBySender: { "id:111": { allow: ["write"] } } },
       },
     };
-    // Admission sees resolved entries; tool policy is read from the authored config.
     const guildEntries = {
       "145": {
         requireMention: false,

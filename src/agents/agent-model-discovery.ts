@@ -1,4 +1,3 @@
-/** Discovers agent models and auth storage with provider/plugin normalization hooks. */
 import path from "node:path";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -112,7 +111,6 @@ function normalizeOpenClawModelRegistry(
   return registry;
 }
 
-/** Captures the effective profile store and its AuthStorage projection as one generation. */
 export async function discoverAuthStorageFacts(
   agentDir: string,
   options?: DiscoverAuthStorageOptions,
@@ -128,7 +126,6 @@ export async function discoverAuthStorageFacts(
   return { ...facts, authStorage: AuthStorage.inMemory(facts.credentials) };
 }
 
-/** Discover persisted catalogs off the Gateway thread before publishing normalized models. */
 export async function discoverModelsAsync(
   authStorage: AuthStorage,
   agentDir: string,
@@ -142,10 +139,6 @@ export async function discoverModelsAsync(
   return normalizeOpenClawModelRegistry(registry, agentDir, options);
 }
 
-/**
- * Parses complete lifecycle-captured sources without retaining an agent-directory dependency.
- * Callers may share the resulting immutable catalog snapshot across exact source generations.
- */
 export function discoverModelsFromCapturedSources(
   authStorage: AuthStorage,
   options: DiscoverCapturedModelsOptions,

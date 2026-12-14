@@ -14,7 +14,6 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const driver = `
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import path from "node:path";
 const { resolveRuntimeProcessEntrypointUrl } = await import(${JSON.stringify(new URL("../../src/infra/runtime-process-url.ts", import.meta.url).href)});
 // This process must not inherit Vitest's compiled declaration or sealed binding.
 assert.ok(resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor").pathname.endsWith(".ts"));
@@ -23,11 +22,8 @@ if (process.argv[2] === "matrix" || process.argv[2] === "ownership") {
   const {prepareGatewayMatrixProcessOwner, createGatewayMatrixProcessSupervisor} = await import(${JSON.stringify(new URL("../../scripts/lib/code-mode-matrix-process-owner.ts", import.meta.url).href)});
   const bootstrap = await prepareGatewayMatrixProcessOwner(process.argv[1], process.argv[3]);
   supervisor = await createGatewayMatrixProcessSupervisor(bootstrap);
-  const retiredCell = path.join(process.argv[3], "retired-cell");
-  await fs.mkdir(retiredCell);
   const otherCell = await createGatewayMatrixProcessSupervisor(bootstrap);
   await otherCell.shutdown();
-  await fs.rm(retiredCell, {recursive: true});
 } else {
   supervisor = (await import(${JSON.stringify(new URL("../../src/process/supervisor/supervisor.ts", import.meta.url).href)})).createProcessSupervisor();
 }
@@ -99,8 +95,6 @@ describe.skipIf(process.platform !== "linux")("matrix prepared process owner", (
   it.each(["prepared", "overlay"] as const)(
     "runs and joins the built owner from the %s runtime after another cell retires",
     async (layout) => {
-      // Reuse the invocation's real compiled native owner, not a mocked registry
-      // or a source-loader substitute. A new host gets no Vitest process bindings.
       const builtOwner = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.serviceChildGroupAnchor);
       expect(builtOwner.pathname).toMatch(/\.js$/u);
       const builtRoot = path.resolve(path.dirname(fileURLToPath(builtOwner)), "../../..");

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { create } from "tar/raw";
+import { createSync } from "tar/raw";
 import { writeCombinedBuildFixture } from "./prepublish-plugin-registry-build.fixture.js";
 
 export const SOURCE_SHA = "a".repeat(40);
@@ -32,7 +32,7 @@ export function writeTarball(
   writeJson(join(staging, "package/package.json"), { ...extra, name, version });
   // Native tar adds Darwin AppleDouble files, changing package entry counts.
   // Keep cached fixture bytes limited to the package contents on every host.
-  create({ cwd: staging, file: tarball, gzip: true, sync: true }, ["package"]);
+  createSync({ cwd: staging, file: tarball, gzip: true }, ["package"]);
   // Cache original bytes only; every caller receives its own mutable file.
   archives.set(key, readFileSync(tarball));
   return tarball;

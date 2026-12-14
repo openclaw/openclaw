@@ -166,7 +166,6 @@ describe("exec GitHub identity", () => {
   });
 
   it("fetches missing partial-clone blobs without launching automatic maintenance", async () => {
-    // This fixture tests repository author inheritance, not the invoking session's override.
     for (const key of authorEnv) {
       deleteTestEnvValue(key);
     }
@@ -221,7 +220,6 @@ describe("exec GitHub identity", () => {
       });
       const tracePath = path.join(root, `trace-${managed}.jsonl`);
       const { env: childEnv, requestedEnv } = prepare("gateway", prepared, false);
-      // Real Git consumes the composed exec environment, including inherited parameters.
       const overlay = { ...childEnv, ...env, GIT_TRACE2_EVENT: tracePath };
       await git(worktree, ["fetch", "origin", blob], overlay);
       expect((await git(worktree, ["cat-file", "blob", blob], overlay)).stdout).toBe(
@@ -297,6 +295,22 @@ describe("exec GitHub identity", () => {
     setTestEnvValue("GITHUB_TOKEN", "ambient-fallback");
     const result = prepare("gateway", previewEnvironment("env", "GH_TOKEN"), false);
     expect(result.env).toMatchObject({ GH_TOKEN: "", GITHUB_TOKEN: "ambient-fallback" });
+  });
+
+  it("keeps caller, plugin and store overrides reviewable even when the host scrubs the same names", () => {
+    const scrub = { GH_TOKEN: "", CALLER_KEY: "", PLUGIN_KEY: "", STORE_KEY: "" };
+    const prepared = resolvePreparedExecEnvironment({
+      host: "gateway",
+      execParams: { command: "git status", env: { CALLER_KEY: "fixture" } },
+      pluginEnv: { PLUGIN_KEY: "fixture" },
+      storeSecretEnv: { STORE_KEY: "fixture" },
+      credentialScrubEnv: scrub,
+      defaultPathPrepend: [],
+      warnings: [],
+    });
+    expect(prepared.hostAddedEnvKeys).toEqual(["GH_TOKEN"]);
+    expect(prepared.requestedEnv).toMatchObject(scrub);
+    expect(prepared.env).toMatchObject(scrub);
   });
 
   it("blanks a custom preview env ref for native local and sandbox exec", () => {

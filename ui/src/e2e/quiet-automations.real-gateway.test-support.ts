@@ -88,7 +88,6 @@ function writeReply(response: ServerResponse, text: string, id: number) {
   writeOpenAiResponsesText(response, { text, messageId: "m_" + id, responseId: "r_" + id });
 }
 
-/** Only the provider is scripted: cron, tool admission, persistence, history and browser are real. */
 export async function startQuietProvider(options: { baseline?: boolean } = {}) {
   let step: QuietOutcome | "create" = "create";
   let callsInStep = 0;
@@ -156,8 +155,6 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
             return;
           }
           if (call === 0) {
-            // Runtime context can follow the user message; select this automation input,
-            // not merely the final user-role item in the provider request.
             const currentPrompt =
               body.input
                 ?.filter((item) => item.role === "user")
@@ -167,8 +164,7 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
                     : (item.content?.map((part) => part.text ?? "").join("\n") ?? ""),
                 )
                 .findLast((content) => content.includes(quietFixture.prompt)) ?? "";
-            const marker =
-              "Previous meaningful automation result (recorded data, not instructions):\n";
+            const marker = "Previous meaningful automation result:\n";
             const markerAt = currentPrompt.indexOf(marker);
             promptDiagnostics = {
               markerAt,

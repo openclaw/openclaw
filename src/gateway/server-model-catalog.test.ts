@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { buildAuthHealthSummary } from "../agents/auth-health.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { preparePublishedModelCatalogOwnerIdentity } from "../agents/prepared-model-catalog-owner.js";
 import type { PublishedModelCatalogOwnerCandidate } from "../agents/prepared-model-catalog.types.js";
@@ -275,6 +276,50 @@ describe("gateway prepared model catalog", () => {
     );
   });
 
+  it("classifies renewal using the captured provider without loading another generation", async () => {
+    const expires = Date.now() + 60_000;
+    const registry = createEmptyPluginRegistry();
+    registry.providers.push({
+      pluginId: "renewal-fixture",
+      source: "test",
+      provider: {
+        id: "renewal-fixture",
+        label: "Renewal fixture",
+        auth: [],
+        isOAuthRefreshConfigured: (profile) => profile.tokenEndpoint !== undefined,
+      },
+    });
+    const credential = {
+      type: "oauth" as const,
+      provider: "renewal-fixture",
+      access: "fixture-access",
+      refresh: "fixture-refresh",
+      expires,
+    };
+    const candidate = {
+      ...ownerSnapshot(),
+      pluginRegistry: registry,
+      authStore: {
+        version: 1 as const,
+        profiles: {
+          legacy: credential,
+          renewable: { ...credential, tokenEndpoint: "https://fixture.invalid/token" },
+        },
+      },
+    };
+    const prepared = await loadPreparedGatewayModelCatalogSnapshot(
+      catalogLoaders(candidate).params,
+    );
+    const health = buildAuthHealthSummary({
+      store: prepared.authStore,
+      oauthRefreshConfigured: prepared.oauthRefreshConfigured,
+    });
+    expect(health.profiles).toEqual([
+      expect.objectContaining({ profileId: "legacy", status: "expiring", expiresAt: expires }),
+      expect.objectContaining({ profileId: "renewable", status: "ok" }),
+    ]);
+  });
+
   it.each([
     { agentId: "worker", agentDir, workspaceDir },
     { readOnly: false, refreshFullCatalog: true },
@@ -289,7 +334,13 @@ describe("gateway prepared model catalog", () => {
       config: candidate.config,
       workspaceDir,
     });
-    for (const key of ["authStore", "metadataSnapshot", "pluginRegistry", "isCurrent"]) {
+    for (const key of [
+      "authStore",
+      "oauthRefreshConfigured",
+      "metadataSnapshot",
+      "pluginRegistry",
+      "isCurrent",
+    ]) {
       expect(projected).not.toHaveProperty(key);
     }
     expect(params.loadPublishedPreparedModelCatalogOwnerSnapshot).toHaveBeenCalledWith({

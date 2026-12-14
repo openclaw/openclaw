@@ -38,7 +38,6 @@ export function channelIngressHealthCache(context: OpenClawStateWorkerContext): 
   return cache;
 }
 
-/** A settling queue mutation retires even a snapshot whose read is still in flight. */
 export function invalidateChannelIngressHealth(context: OpenClawStateWorkerContext): void {
   caches.delete(context.admission.coordinationKey);
 }

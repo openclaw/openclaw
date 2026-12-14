@@ -319,7 +319,6 @@ describe("sessionsCleanupCommand", () => {
   });
 
   it("finishes a large distinct-label preview with the normal CLI process stack", () => {
-    // A worker's larger stack can hide the argument limit in label-width spreads.
     const result = spawnSync(
       process.execPath,
       [

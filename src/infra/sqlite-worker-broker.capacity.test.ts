@@ -173,14 +173,13 @@ it.for(["ELOOP", "EACCES"])(
   "releases cold open custody after discovery fails with %s",
   async (code, { signal, skip }) => {
     if (code === "ELOOP" && process.platform === "win32") {
-      skip(); // File symlinks require privileges on Windows.
+      skip();
     }
     const admission = inputAdmission();
     const file = databasePath();
     if (code === "ELOOP") {
       symlinkSync(file, file);
     } else {
-      // A permission error must be deterministic even when tests run as root.
       vi.spyOn(workerIdentity, "inspectDatabasePathIdentity").mockRejectedValueOnce(
         Object.assign(new Error("permission denied"), { code }),
       );
@@ -369,7 +368,7 @@ it.for(["before submission", "after descriptor accounting"] as const)(
         return open(...args);
       }
       const [file, flags, mode, callback] = args;
-      if (String(file) === pathname && flags === "wx") {
+      if (String(file) === pathname && flags === "wx+") {
         submitted = true;
       }
       return open(file, flags, mode, callback);
@@ -529,7 +528,6 @@ it.for([false, true])(
       requests.mockRestore();
       await outcome;
       await (drainage ?? broker.close());
-      // The failed-fstat fixture alone knows this fd; all native owners have now stopped.
       if (failAccounting && creation.descriptor !== undefined) {
         fs.closeSync(creation.descriptor);
       }

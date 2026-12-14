@@ -89,7 +89,6 @@ function fixture(
     configuredCatalogEntries: [],
     ...(pluginRegistry ? { pluginRegistry } : {}),
   };
-  // Publication custody keeps the generation alive without holding work on its plugins.
   resources.defer(ownPreparedPluginGeneration(pluginGeneration).retain());
   resources.defer(() => retirement.abort());
   const credentials: Record<string, { type: "api_key"; key: string }> = {
@@ -183,7 +182,6 @@ it("publishes a login whose check outlives the triggering read's plugin scope", 
   const probed = createDeferredCore();
   native.probe.mockImplementation(async () => {
     await probed.promise;
-    // Plugin work resolves its instance through whichever invocation scope it inherited.
     pluginInvocationContext.getStore()?.lookup({} as never);
     return nativeLogin;
   });
@@ -242,17 +240,14 @@ it("lets an unrelated plugin reload while a native login probe is hung (#199521)
     registry.plugins.push(record);
     return createTestInstance(id, { record, registry });
   });
-  // The probe belongs to its plugin; the recheck joins it until it settles.
   const hung = createDeferredCore<undefined>();
   const probe = cliPlugin!.wrap(() => hung.promise);
   native.probe.mockImplementation(() => probe());
   const { recheck, publish } = fixture(resources, false, registry);
-  // Disposal runs in reverse: settle the call before the generation's cleanup waits for it.
   resources.defer(() => hung.resolve(undefined));
   const pending = recheck({ force: true });
   await vi.advanceTimersByTimeAsync(0);
   expect(native.probe).toHaveBeenCalledOnce();
-  // The probe holds its own plugin through its running call, attributed to discovery.
   expect(cliPlugin!.retainedWorkCount).toBe(0);
   expect(cliPlugin!.ordinaryCallCount).toBe(1);
   expect(cliPlugin!.retentionSnapshot().references).toContainEqual(

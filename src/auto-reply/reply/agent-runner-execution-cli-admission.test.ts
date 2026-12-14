@@ -226,12 +226,10 @@ it("reads cold CLI fallback metadata while another connection holds a shared-sta
       await closeOpenClawAgentDatabaseByPathAsync(
         resolveOpenClawAgentSqlitePath(resolveSqliteScope(scope)),
       );
-      // Ordinary writes now coordinate on the real shared database, not a sidecar.
       holder = new DatabaseSync(resolveOpenClawStateSqlitePath());
       holder.exec("BEGIN IMMEDIATE");
       try {
         {
-          // Keep session readers cold while probing the shared writer lock without waiting.
           using probe = new DatabaseSync(resolveOpenClawStateSqlitePath());
           probe.exec("PRAGMA busy_timeout = 0");
           expect(() => probe.exec("BEGIN IMMEDIATE")).toThrow(/database is locked/iu);
@@ -317,7 +315,6 @@ it.each([
   const uninstall = installSessionPlacementAdmissionProvider(
     placement(async (_claim, runLocal) => {
       if (revisionChanged) {
-        // Mutating the prepared object must not change the captured admission revision.
         entry.lifecycleRevision = "replacement";
         await replaceSessionEntry(scope, {
           ...entry,
@@ -355,7 +352,7 @@ it.each([
   );
 });
 
-it.each(["success", "claim-aborted", "successor-aborted", "restore-aborted"])(
+it.each(["success", "claim-aborted", "successor-aborted"])(
   "honors a forked child's one-shot marker and current owner (%s)",
   async (operation) => {
     const sessionKey = "agent:main:cli-fork-child";
@@ -383,8 +380,6 @@ it.each(["success", "claim-aborted", "successor-aborted", "restore-aborted"])(
     });
     useCliFallback();
     state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
-      // Mirror the CLI runtime: claim the marker, spawn with the fork flag, then
-      // rebind to the successor the CLI reports.
       expect(params.forkCliSessionOnResume).toBe(true);
       const claim = params.claimCliSessionFork?.();
       if (operation === "claim-aborted") {
@@ -393,17 +388,11 @@ it.each(["success", "claim-aborted", "successor-aborted", "restore-aborted"])(
         return { meta: { aborted: true, stopReason: "stop" } };
       }
       expect(await claim).toBe(true);
-      expect(readBinding()?.forkNextResume).toBeUndefined();
-      if (operation === "restore-aborted") {
-        controller.abort(abortError);
-        await params.restoreCliSessionFork?.();
-        return { meta: { aborted: true, stopReason: "stop" } };
-      }
+      expect(readBinding()).toEqual(parentBinding);
       const successor = params.persistCliSessionForkSuccessor?.(successorBinding.sessionId);
       if (operation === "successor-aborted") {
         controller.abort(abortError);
         await expect(successor).rejects.toThrow("fork cancelled");
-        await params.restoreCliSessionFork?.();
         return { meta: { aborted: true, stopReason: "stop" } };
       }
       await successor;

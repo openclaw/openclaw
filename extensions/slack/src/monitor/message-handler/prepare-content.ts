@@ -2,12 +2,17 @@ import type { WebClient as SlackWebClient } from "@slack/web-api";
 import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-inbound";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  formatChannelMediaLimitExceeded,
+  type ChannelMediaLimit,
+} from "openclaw/plugin-sdk/media-store";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatSlackFileReference } from "../../file-reference.js";
 import type { SlackFile, SlackMessageEvent } from "../../types.js";
 import { resolveSlackMessageText } from "../block-text.js";
+import { resolveSlackCommandSource } from "../commands.js";
 import type { SlackMediaResult } from "../media-types.js";
 import type { SlackThreadStarter } from "../thread.js";
 
@@ -59,18 +64,7 @@ function collectUniqueSlackMentionIds(texts: Array<string | undefined>): string[
   return [...seen];
 }
 
-function renderSlackUserMentions(
-  text: string | undefined,
-  renderedMentions: ReadonlyMap<string, string | null>,
-): string | undefined {
-  if (!text || renderedMentions.size === 0) {
-    return text;
-  }
-  return text.replace(SLACK_USER_MENTION_RE, (full, userId: string) => {
-    const rendered = renderedMentions.get(userId);
-    return rendered ?? full;
-  });
-}
+type ResolveUserName = (userId: string) => Promise<{ name?: string }>;
 
 export async function resolveSlackMessageContent(params: {
   message: SlackMessageEvent;
@@ -79,8 +73,8 @@ export async function resolveSlackMessageContent(params: {
   isBotMessage: boolean;
   botToken: string;
   client?: SlackWebClient;
-  mediaMaxBytes: number;
-  resolveUserName?: (userId: string) => Promise<{ name?: string }>;
+  mediaLimit: ChannelMediaLimit;
+  resolveUserName?: ResolveUserName;
   preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>;
 }) {
   let ownFiles = params.message.files;
@@ -99,7 +93,8 @@ export async function resolveSlackMessageContent(params: {
             attachments: params.message.attachments,
             client: params.client,
             token: params.botToken,
-            maxBytes: params.mediaMaxBytes,
+            maxBytes: params.mediaLimit.maxBytes,
+            overLimitReason: formatChannelMediaLimitExceeded(params.mediaLimit),
             preloadedMedia: params.preloadedMedia,
           }),
         )
@@ -109,9 +104,10 @@ export async function resolveSlackMessageContent(params: {
   const mediaPlaceholder = effectiveDirectMedia?.map((item) => item.placeholder).join(" ");
 
   let botAttachmentText: string | undefined;
-  if (params.isBotMessage && !attachmentContent?.text) {
+  if (params.isBotMessage) {
     botAttachmentText =
       (params.message.attachments ?? [])
+        .filter((attachment) => attachment.is_share !== true)
         .map(
           (attachment) =>
             normalizeOptionalString(attachment.text) ??
@@ -123,8 +119,35 @@ export async function resolveSlackMessageContent(params: {
 
   const primaryText = resolveSlackMessageText(params.message);
   const textParts = [primaryText, attachmentContent?.text, botAttachmentText];
+  const { renderedMentions, render } = await resolveSlackUserMentions(
+    textParts,
+    params.resolveUserName,
+  );
+  const commandSource = resolveSlackCommandSource(
+    normalizeOptionalString(params.message.text) ?? "",
+    renderedMentions,
+  );
+  const commandSourceText = commandSource.text;
+
+  const body = [...textParts.map(render), mediaPlaceholder].filter(Boolean).join("\n");
+  const rawBody = formatSlackUnavailableMedia({
+    body,
+    files: attachmentContent?.files,
+    unavailableMediaCount: attachmentContent?.unavailableMediaCount ?? 0,
+  });
+  const mentionStripPatterns = [...renderedMentions.values()].flatMap((rendered) =>
+    rendered ? [rendered] : [],
+  );
+  return rawBody
+    ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }
+    : null;
+}
+
+export async function resolveSlackUserMentions(
+  textParts: Array<string | undefined>,
+  resolveUserName?: ResolveUserName,
+) {
   const renderedMentions = new Map<string, string | null>();
-  const resolveUserName = params.resolveUserName;
   if (resolveUserName) {
     const mentionIds = collectUniqueSlackMentionIds(textParts);
     const lookupIds = mentionIds.slice(0, SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE);
@@ -150,24 +173,9 @@ export async function resolveSlackMessageContent(params: {
     }
   }
 
-  const commandSourceText =
-    renderSlackUserMentions(normalizeOptionalString(params.message.text), renderedMentions) ?? "";
-
-  const body = [
-    ...textParts.map((text) => renderSlackUserMentions(text, renderedMentions)),
-    mediaPlaceholder,
-  ]
-    .filter(Boolean)
-    .join("\n");
-  const rawBody = formatSlackUnavailableMedia({
-    body,
-    files: attachmentContent?.files,
-    unavailableMediaCount: attachmentContent?.unavailableMediaCount ?? 0,
-  });
-  const mentionStripPatterns = [...renderedMentions.values()].flatMap((rendered) =>
-    rendered ? [rendered] : [],
-  );
-  return rawBody
-    ? { rawBody, effectiveDirectMedia, commandSourceText, mentionStripPatterns }
-    : null;
+  return {
+    renderedMentions,
+    render: (text = "") =>
+      renderedMentions.size ? resolveSlackCommandSource(text, renderedMentions).text : text,
+  };
 }

@@ -10,14 +10,13 @@ import { showToast } from "../../lib/toast.ts";
 
 const store = () => import("../../lib/chat/composer-draft-store.runtime.ts");
 
-/** Persists private, unsent comment metadata through the existing draft owner. */
 export class ChatSessionCompanionComments {
   private revision = 0;
   private writeId: string | undefined;
   private saved = "[]";
   private intentRevision = 0;
   private retiredIntentRevision = 0;
-  private loaded = false;
+  private readStatus: "pending" | "ready" | "unavailable" = "pending";
   private failed = false;
   private invalidated = false;
   private write = Promise.resolve();
@@ -32,7 +31,9 @@ export class ChatSessionCompanionComments {
     private readonly onError: () => void,
     private readonly onChange: () => void,
   ) {
-    this.restoration = this.read().catch(() => this.reportError());
+    this.restoration = this.read().catch(() => {
+      this.readStatus = "unavailable";
+    });
   }
 
   dispose() {
@@ -56,9 +57,7 @@ export class ChatSessionCompanionComments {
   }
 
   get ready(): boolean {
-    // A reported read failure leaves the pane usable in memory. Writes still
-    // require a loaded durable revision, and owner replacement always fences input.
-    return (this.loaded || this.failed) && this.current();
+    return this.readStatus !== "pending" && this.current();
   }
 
   private current() {
@@ -78,16 +77,14 @@ export class ChatSessionCompanionComments {
       return;
     }
     if (result.status === "storage-failed") {
-      this.reportError();
+      this.readStatus = "unavailable";
       return;
     }
     this.revision = result.status === "found" ? result.draft.revision : (result.revision ?? 0);
     this.writeId = result.status === "found" ? result.draft.writeId : result.writeId;
     const comments = result.status === "found" ? (result.draft.selectionAnnotations ?? []) : [];
     this.saved = JSON.stringify(comments);
-    this.loaded = true;
-    // Edits made while IndexedDB opens win over an older saved snapshot. A
-    // deletion/Incognito tombstone still fences intent predating retirement.
+    this.readStatus = "ready";
     if (
       result.status === "not-found" &&
       this.revision >= this.intentRevision &&
@@ -104,8 +101,6 @@ export class ChatSessionCompanionComments {
     if (!this.current()) {
       return;
     }
-    // An accepted edit is visible before its async IDB write commits. Protect
-    // that interval, including queued writes and a still-opening draft store.
     if (!this.stopReloadGuard) {
       this.stopReloadGuard = registerControlUiReloadGuard(
         () => !this.current(),
@@ -127,11 +122,14 @@ export class ChatSessionCompanionComments {
       .then(async () => {
         await this.restoration;
         if (
-          !this.loaded ||
           !this.current() ||
           intentRevision <= this.retiredIntentRevision ||
           signature === this.saved
         ) {
+          return;
+        }
+        if (this.readStatus !== "ready") {
+          this.reportError();
           return;
         }
         const owner = await store();
@@ -150,14 +148,11 @@ export class ChatSessionCompanionComments {
           this.writeId = writeId;
           this.saved = signature;
         } else {
-          // A competing pane's edit remains authoritative; keep this draft in
-          // memory and surface the conflict instead of silently overwriting it.
           this.reportError();
         }
       })
       .catch(() => this.reportError());
     const settled: Promise<void> = operation.finally(() => {
-      // An earlier save must not unlock a later edit still in the queue.
       if (this.write === settled) {
         this.releaseSaveGuard();
         if (this.current()) {

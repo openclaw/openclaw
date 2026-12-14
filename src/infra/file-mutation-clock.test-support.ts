@@ -2,7 +2,6 @@ import fsSync, { type BigIntStats, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import { vi } from "vitest";
 
-/** Control libuv timestamps; bytes, identities and other metadata stay on the real filesystem. */
 export function createFileMutationClock(
   hooks: {
     beforeLstat?: (file: fsSync.PathLike) => void;

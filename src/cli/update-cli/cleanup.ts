@@ -1,4 +1,3 @@
-/** Local recovery retirement. This handler never invokes update or Doctor repair. */
 import { confirm } from "@clack/prompts";
 import {
   collectUpdateCleanupInventoryAsync,
@@ -153,7 +152,6 @@ export async function updateCleanupCommand(options: {
       defaultRuntime.exit(1);
     }
   } catch (error) {
-    // Refusal and blocked outcomes were already rendered above.
     if (error instanceof ExitError) {
       throw error;
     }

@@ -137,8 +137,6 @@ const skippedUnit: SystemdServiceAccountMismatch = {
   serviceUser: "openclaw",
   programArguments: ["/usr/bin/node", "/usr/lib/node_modules/openclaw/dist/index.js", "gateway"],
   workingDirectory: "",
-  selectors: { HOME: "/var/lib/openclaw" },
-  selectorsIncomplete: false,
 };
 it.each([
   [new SystemdServiceAccountRefusalError(skippedUnit), [skippedUnit]],
@@ -149,7 +147,6 @@ it.each([
     readCommand.refusal = refusal;
     marker("company-gateway");
     const reported: SystemdServiceAccountMismatch[] = [];
-    // Custom names are considered only for the default installation of this account.
     const env = { HOME: os.userInfo().homedir };
 
     await expect(

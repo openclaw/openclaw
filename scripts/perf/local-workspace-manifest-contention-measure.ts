@@ -1,22 +1,3 @@
-/**
- * Shared-reader contention from real local-workspace reconciliation, synthetic state only.
- * Prepare each revision separately (10k rows, two 1k-file projections + canonical Git tree):
- * node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-contention-measure.ts prepare .local/manifest-base
- * node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-contention-measure.ts run .local/manifest-base base timing 500
- * Repeat with candidate, alternating AB/BA. Final argument is cohorts (2 scans/cohort);
- * use 2 for smoke, 500 for >=1,000 scan and >=2,000 samples per fast read class.
- * OPENCLAW_BENCH_FILES=50 OPENCLAW_BENCH_WORKSPACES=100 reduces fixture setup for smoke;
- * use the same values for prepare/run. Default measurements retain the full shape.
- * Like reconciliation, scans accept owner observations, including warmup fingerprints;
- * repeated unchanged scans must not discard those facts and rehash every file.
- * Run allocation and cpu separately in place of timing; neither is a timing gate.
- * OPENCLAW_BENCH_BASELINE_DIR selects a sparse original-source overlay, including during prepare.
- * Accept only identical expected manifest roots/content, no filesystem scan calls on shared
- * readers, and lower fast-class queue wait. Report scan latency, total CPU/allocation across
- * host and every instrumented worker, GC, RSS/heap and host load; relocation alone is no win.
- * Gate adverse results only after matched A/A controls; never reject noisy p99 alone.
- * This is owner/pool proof, not the separate canonical Team-shaped Gateway stress harness.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

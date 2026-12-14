@@ -333,7 +333,6 @@ process.once("message", ({ pathname }) => {
           tickPort.postMessage({ type: "tick" }, []);
           await withinTest(nativeTicks.ticked.promise, signal);
           expect(scan.killed).toBe(false);
-          // A normal admitted session write drains the native tick; no explicit WAL command or host publish.
           await native.runExisting(source, (nativeScope) =>
             nativeScope.execute({
               type: "session.transcript.initialize",
@@ -345,7 +344,6 @@ process.once("message", ({ pathname }) => {
           expect(observed.walBytes).toBeGreaterThan(
             Math.max(2 * observed.databaseBytes, 64 * 1024 * 1024),
           );
-          // Without the ordinary-reply relay, the real native snapshot is still alive here.
           expect(scan.killed).toBe(true);
           await withinTest(Promise.resolve(admission.pendingPreparation), signal);
           await withinTest(closed.promise, signal);

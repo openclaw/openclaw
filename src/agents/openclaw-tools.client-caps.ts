@@ -1,13 +1,13 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { resolveSessionCapabilityEntry } from "./subagents/spawn/subagent-capabilities.js";
-import type {
-  PreparedSessionCapabilityEntry,
-  SessionCapabilityStore,
+import {
+  withPreparedSessionCapabilityRead,
+  type PreparedSessionCapabilityEntry,
+  type SessionCapabilityStore,
 } from "./subagents/spawn/subagent-session-store.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
-/** Read the same session-owned fact for coding and standalone tool assembly. */
 export function resolveSessionToolListingClientCaps(params: {
   config?: OpenClawConfig;
   sessionKey?: string;
@@ -16,7 +16,7 @@ export function resolveSessionToolListingClientCaps(params: {
   clientCaps?: string[];
   preparedSessionEntry?: PreparedSessionCapabilityEntry;
   preparedSessionCapabilityStore?: SessionCapabilityStore;
-}): string[] {
+}): string[] | undefined {
   const sessionKey = params.runSessionKey ?? params.sessionKey ?? params.agentSessionKey;
   const entry = sessionKey
     ? params.preparedSessionEntry?.sessionKey === sessionKey
@@ -27,28 +27,38 @@ export function resolveSessionToolListingClientCaps(params: {
           store: params.preparedSessionCapabilityStore,
         })
     : undefined;
-  return entry?.clientCapabilities ?? params.clientCaps ?? [];
+  return entry?.clientCapabilities ?? (params.clientCaps?.length ? params.clientCaps : undefined);
 }
 
-/**
- * List tools from the session's recorded operator capabilities, so internal
- * wakes retain the same catalog. Current-turn capabilities gate execution;
- * attached-client tools also check their live recipient at the point of effect.
- */
-export function filterToolsByClientCaps(
+export async function prepareSessionToolListingClientCaps(
+  params: Parameters<typeof resolveSessionToolListingClientCaps>[0] & {
+    listingClientCaps?: string[];
+  },
+) {
+  return (
+    params.listingClientCaps ??
+    (await withPreparedSessionCapabilityRead(() => resolveSessionToolListingClientCaps(params)))
+  );
+}
+
+export function formatClientCapabilityRefusal(toolName: string, caps: readonly string[]): string {
+  return `${toolName} requires a connected requesting client with ${caps.join(", ")}; ask again from the open Control UI.`;
+}
+
+export function gateToolsByClientCaps(
   tools: AnyAgentTool[],
-  listingClientCaps: string[] | undefined,
   executionClientCaps: string[] | undefined,
+  narrowListingClientCaps?: string[],
 ): AnyAgentTool[] {
-  const listed = new Set(listingClientCaps ?? []);
+  const listed = narrowListingClientCaps && new Set(narrowListingClientCaps);
   const current = new Set(executionClientCaps ?? []);
   return tools
-    .filter((tool) => !tool.requiredClientCaps?.some((cap) => !listed.has(cap)))
+    .filter((tool) => !listed || !tool.requiredClientCaps?.some((cap) => !listed.has(cap)))
     .map((tool) =>
       tool.requiredClientCaps?.some((cap) => !current.has(cap))
         ? gateAgentToolExecution(
             tool,
-            `${tool.name} requires a connected requesting client with ${tool.requiredClientCaps.join(", ")}; ask again from the open Control UI.`,
+            formatClientCapabilityRefusal(tool.name, tool.requiredClientCaps),
           )
         : tool,
     );

@@ -40,7 +40,6 @@ describe("WhatsApp debounce reply quoting boundary", () => {
         mockLoadConfig.mockReturnValue(cfg);
         getSock().user.id = `${self.slice(1)}@s.whatsapp.net`;
         const replyResolver = vi.fn<ReplyResolver>(async (ctx) => {
-          // Replace model output only; the production payload owner resolves quote policy.
           const { replyPayloads } = await buildReplyPayloads({
             config: cfg,
             payloads: [{ text: "plain model answer" }],
@@ -61,7 +60,6 @@ describe("WhatsApp debounce reply quoting boundary", () => {
         let scheduled = Promise.withResolvers<void>();
         const { listener, sock } = await startInboxMonitor(
           async (msg) => {
-            // Advance debounce time without freezing the real database and delivery workers.
             await dispatchGate.promise;
             await boundary.process(msg, replyResolver);
           },
@@ -111,7 +109,6 @@ describe("WhatsApp debounce reply quoting boundary", () => {
         useDebounceClock();
         try {
           await enqueue(firstMessageId, "first batch input");
-          // The failed live scenario's observed arrival gap exceeded its original window.
           await vi.advanceTimersByTimeAsync(858);
           if (scenario.debounceMs < 858) {
             await completeFlush();

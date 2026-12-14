@@ -276,7 +276,6 @@ function createGatewaySessionsTestHarness(startServer: boolean, setup?: GatewayS
     Object.values(acpManagerMocks).forEach((mock) => mock.mockClear());
     browserSessionTabMocks.closeTrackedBrowserTabsForSessions.mockClear();
     browserSessionTabMocks.closeTrackedBrowserTabsForSessions.mockResolvedValue(0);
-    // Unconsumed one-shot callbacks can retain the previous case's database admission.
     bundleMcpRuntimeMocks.disposeSessionMcpRuntime.mockReset().mockResolvedValue(undefined);
     bundleMcpRuntimeMocks.retireSessionMcpRuntime
       .mockReset()
@@ -470,6 +469,7 @@ export function expectActiveRunCleanup(
   expect(sessionCleanupMocks.clearSessionQueues).toHaveBeenCalledTimes(1);
   expect(sessionCleanupMocks.clearSessionQueues).toHaveBeenCalledWith(
     expect.arrayContaining(expectedQueueKeys),
+    "reset",
     expect.objectContaining({
       agentId: requesterAgentId,
       aliases: expect.arrayContaining(expectedQueueKeys),
@@ -521,7 +521,6 @@ export async function directSessionReq<TPayload = unknown>(
   const contextKey = opts?.context ?? defaultDirectContext;
   const context = directContexts.get(contextKey) ?? createDirectChatContext();
   const contextFields: GatewayRequestContext = createDirectChatContext({
-    // Later requests must not orphan active reply buffers and their release callbacks.
     chatRunState: context.chatRunState,
     readPreparedGatewayModelCatalog: async () => {
       const catalog = await contextFields.loadGatewayModelCatalogSnapshot();

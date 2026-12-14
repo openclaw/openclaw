@@ -53,7 +53,6 @@ function expectBlocked(output: string, name: string): void {
   expect(output).toContain("[pre-commit] FAILED (exit 1)\n");
 }
 
-// Emit the working-tree input; stdin-mode additionally echoes the staged blob.
 function diagnosticFormatter(r: Repo, stream: number, exitCode: number, echoStdin = false) {
   r.formatter(`#!/usr/bin/env node
 const fs = require("node:fs");
@@ -140,7 +139,6 @@ describe("pre-commit Git path identity", () => {
     for (const name of names) {
       r.partial(name, "keep staged\n", "unstaged only\n");
     }
-    // Direct invocation: no guard process pins GIT_LITERAL_PATHSPECS for the script.
     hooks.run(r.dir, "bash", ["scripts/pre-commit/format-staged.sh"]);
     r.git(["commit", "-qm", "literal proof"]);
     for (const name of names) {
@@ -170,7 +168,6 @@ describe("pre-commit Git path identity", () => {
     r.git(["--literal-pathspecs", "add", "--", name], env);
     r.write(name, "selected unstaged\n");
     r.git(args, env);
-    // --only commits working-tree bytes; an ordinary commit must keep staged bytes.
     expect(r.show(name)).toBe(index === "only" ? "selected unstaged" : "selected staged");
     expect(r.read(name)).toBe("selected unstaged\n");
     expect(r.show("excluded.txt")).toBe("original excluded");
@@ -207,7 +204,6 @@ describe("pre-commit formatter capture", () => {
     expect(failed.status).toBe(23);
     expect(failed.stdout + failed.stderr).not.toMatch(/ACTIONABLE_TAIL|\[REDACTED\]/);
     expect(r.show("payload.ts", "")).toBe("clean");
-    // On success stdout becomes staged content, owned by the post-format scan.
     diagnosticFormatter(r, 1, 0);
     expectBlocked(r.fail().stderr, "payload.ts");
   });
@@ -232,7 +228,6 @@ kill -TERM "$PPID"
     const [git, originalPath] = [hooks.run(r.dir, "which", ["git"]), process.env.PATH ?? ""].map(
       (value) => `'${value.replaceAll("'", "'\\''")}'`,
     );
-    // Git may itself be a wrapper; only the formatter child must lack Bash.
     hooks.writeExecutable(bin, "git", `#!/bin/sh\nPATH=${originalPath} exec ${git} "$@"\n`);
     expect(r.git(["rev-parse", "--show-toplevel"], { PATH: bin })).toBe(r.dir);
     const result = hooks.runFailure(r.dir, "/bin/bash", ["git-hooks/pre-commit"], { PATH: bin });
@@ -318,7 +313,6 @@ describe.each([false, true])("Git operation state (linked=%s)", (linked) => {
       }
       if (state === "sequencer/todo") {
         r.stage("changed.ts", "export const value = 3;\n");
-        // Resolution clears the per-step ref while later steps remain queued.
         r.git(commitArgs);
         r.assertNoMetadata(["CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"]);
       }
@@ -345,7 +339,6 @@ describe.each([false, true])("Git operation state (linked=%s)", (linked) => {
   it("formats and restages with an orphan REBASE_HEAD", () => {
     const { r, primary } = operationFixture(linked);
     if (linked) {
-      // Another worktree's rebase must not suppress this worktree's ordinary commit.
       expect(primary.fail(["rebase", "--merge", "side"]).status).toBe(1);
     }
     const head = r.git(["rev-parse", "HEAD"]);

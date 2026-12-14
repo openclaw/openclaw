@@ -78,7 +78,6 @@ function createWalFixture(root: string) {
   return { options, writer, read, artifacts };
 }
 
-// Vitest can enter teardown while a timed-out body is still closing its native owners.
 const fixture = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -221,7 +220,6 @@ it("waits for a transient database lock before a fresh read-only schema inspecti
         signal,
       );
       expect(ready).toEqual({ locked: true });
-      // The child releases independently while the synchronous reader waits inside SQLite.
       child.send({ release: true });
       const rows = withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
         expect(() => db.exec("INSERT INTO held VALUES ('unexpected')")).toThrow(/readonly/);

@@ -46,7 +46,6 @@ export function shouldRetryReplyDispatch(outcome: ReplyDispatchDeliveryOutcome):
   );
 }
 
-/** Identityless completion proves ambiguity, not queue custody or an intentional no-send. */
 export function isReplyDispatchDeliveryPending(result: unknown): boolean {
   return (
     isRecord(result) &&
@@ -81,8 +80,6 @@ export function createReplyDispatchSettledCounts(): ReplyDispatchSettledCounts {
 }
 
 export function resolveReplyDispatchErrorOutcome(error: unknown): ReplyDispatchDeliveryOutcome {
-  // Retained custody does not prove no-send. Keep ambiguity in the counts;
-  // pending-delivery evidence separately prevents competing retries.
   return isRetryableDeliveryNotSentError(error)
     ? isDeliveryRecoveryOwnedRetry(error)
       ? "recovery-owned"

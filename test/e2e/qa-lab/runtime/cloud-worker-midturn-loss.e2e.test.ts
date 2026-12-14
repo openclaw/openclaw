@@ -22,6 +22,7 @@ import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../../../
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
 import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
+import { pollHistory } from "./gateway-recovery.test-support.js";
 import {
   createNativeProvider,
   nativeModel,
@@ -40,8 +41,6 @@ const RUN_ID = "midtool-node-loss-original";
 const COMPLETED = "NODE-LOSS-VERIFIED-ONCE";
 const [providerId, modelId] = MODEL_REF.split("/");
 
-// This composition proves actual process death across the wire. Owner tests cover
-// recovery policy; a disconnect mock cannot prove persisted partial tool calls.
 it.skipIf(process.platform === "win32")(
   "continues once after the node host dies mid-tool without replaying its effects",
   async (context) => {
@@ -362,8 +361,6 @@ try {
           signal,
         );
         expect(await fs.readFile(counterFile, "utf8")).toBe("effect-once\n");
-        // Kill only the node host, leaving the interrupted worker/tool to real recovery.
-        // The custody owner is retained below to collect every orphan at teardown.
         advance("killing original node host");
         process.kill(original.process.pid!, "SIGKILL");
         await withinTest(receipts.waitForExit("original"), signal);
@@ -371,9 +368,18 @@ try {
         advance("waiting for automatic continuation completion");
         await withinTest(completed.promise, signal);
         advance("verifying completed transcript and execution count");
-        const history = await operator.request<{
-          messages: Array<{ role?: string; toolCallId?: string }>;
-        }>("chat.history", { sessionKey: SESSION_KEY, limit: 100 });
+        const client = operator;
+        const history = await pollHistory(
+          () =>
+            client.request<{ messages: Array<{ role?: string; toolCallId?: string }> }>(
+              "chat.history",
+              { sessionKey: SESSION_KEY, limit: 100 },
+            ),
+          () => true,
+          10_000,
+          0,
+          () => "chat.history stayed unavailable after the continuation ended",
+        );
         const unknown = history.messages.filter(
           (message) =>
             message.role === "toolResult" &&

@@ -55,53 +55,13 @@ import { buildAgentInternalEventContext } from "../internal-events.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../internal-runtime-context.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
+import { STEERING_CLI as CLI } from "./execute-plugin.steering.test-support.js";
 import { closePluginTestAdmissions, createExecution } from "./execute-plugin.test-support.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
 
 const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
   buildAnthropicCliBackend: () => CliBackendPlugin;
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
-
-// One external process proves stdin delivery through the real public provider adapter.
-// Native scheduling variants belong to the Anthropic transport's protocol matrix.
-const CLI = String.raw`
-import { appendFileSync } from "node:fs";
-import { createInterface } from "node:readline";
-const send = value => process.stdout.write(JSON.stringify(value) + "\n");
-const inputs = new Map();
-let initial = true;
-for await (const line of createInterface({ input: process.stdin })) {
-  const message = JSON.parse(line);
-  if (message.type === "control_request") {
-    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: {} } });
-  } else if (message.type === "user") {
-    const text = message.message.content;
-    appendFileSync("received.ndjson", JSON.stringify(text) + "\n");
-    appendFileSync("received-origins.ndjson", JSON.stringify(message.isSynthetic === true) + "\n");
-    inputs.set(message.uuid, { text, initial });
-    if (initial) send({ type: "system", subtype: "init", session_id: "native-child-session", capabilities: ["msg_lifecycle_v1"] });
-    if (text === "refuse-before-start") {
-      send({ type: "command_lifecycle", state: "refused", command_uuid: message.uuid });
-      continue;
-    }
-    if (text === "explicit steer") appendFileSync("document-uuid", message.uuid);
-    send({ type: "command_lifecycle", state: "started", command_uuid: message.uuid });
-    send({ type: "control_request", request_id: message.uuid, request: {
-      subtype: "hook_callback", callback_id: "UserPromptSubmit",
-      input: { hook_event_name: "UserPromptSubmit", prompt: text },
-    } });
-    initial = false;
-  } else if (message.type === "control_response") {
-    const input = inputs.get(message.response.request_id);
-    if (!input) continue;
-    appendFileSync("received-contexts.ndjson", JSON.stringify(message.response.response) + "\n");
-    if (input.text === "started-exit") process.exit(1);
-    if (!input.initial) send({ type: "command_lifecycle", state: input.text === "started-cancelled" ? "cancelled" : "completed", command_uuid: message.response.request_id });
-    send({ type: "system", subtype: "fixture_input", text: input.text });
-    if (input.text === "finish") send({ type: "result", subtype: "success", is_error: false, result: "finished" });
-  }
-}
-`;
 
 afterEach(() => {
   closePluginTestAdmissions();
@@ -119,7 +79,6 @@ it("steers configured, session and explicit inputs through current authority int
       agents: { defaults: { sandbox: { mode: "all" } }, entries: { main: {} } },
       tools: { sandbox: { tools: { deny: ["exec"] } }, exec: { security: "full", ask: "off" } },
     };
-    // Storage consumes the runtime-prepared config, including in a fresh Bun worker.
     setRuntimeConfigSnapshot(config);
     const policyScope = { agentId: "main", sessionKey: policyKey };
     await upsertSessionEntryCore(policyScope, {
@@ -299,7 +258,6 @@ it("steers configured, session and explicit inputs through current authority int
       expect(followup).not.toHaveBeenCalled();
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
 
-      // A forwarded completion steered into the running turn keeps its own origin and context.
       const completion = recordInput(RUNTIME_EVENT_USER_PROMPT, {
         kind: "inter_session",
         sourceTool: "subagent_announce",
@@ -321,7 +279,13 @@ it("steers configured, session and explicit inputs through current authority int
       const queuedCompletion = await beginReplyMessageInjectionTarget(
         target,
         RUNTIME_EVENT_USER_PROMPT,
-        { userTurnTranscriptRecorder: completion, currentInboundContext: { text, fragments } },
+        {
+          userTurnTranscriptRecorder: completion,
+          currentInboundContext: {
+            text: "draft",
+            consumeForSubmission: () => ({ text, fragments }),
+          },
+        },
       );
       await expect(queuedCompletion.outcome).resolves.toMatchObject({ status: "accepted" });
       await completionObserved.promise;
@@ -336,14 +300,12 @@ it("steers configured, session and explicit inputs through current authority int
         "The fixture count is 42.",
       );
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
-      // Initial host turn, human steers, then the forwarded completion.
       expect(await readLines("received-origins.ndjson")).toEqual([
         true,
         ...routes.map(() => false),
         true,
       ]);
 
-      // A recorder failure before native acceptance rejects the input instead of losing it.
       const unresolvedRecorder = recordInput("unresolved input");
       vi.spyOn(unresolvedRecorder, "resolveMessage").mockRejectedValueOnce(new Error("preflight"));
       const unresolved = await beginReplyMessageInjectionTarget(target, "unresolved input", {
@@ -353,7 +315,6 @@ it("steers configured, session and explicit inputs through current authority int
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
       expect(unresolvedRecorder.hasPersisted()).toBe(false);
 
-      // Revoke stored policy after selection but before the ordered final worker read.
       const read = sessionReads.withSessionEntriesFromStoresInWorker;
       let revoked = false;
       vi.spyOn(sessionReads, "withSessionEntriesFromStoresInWorker").mockImplementation(
@@ -394,7 +355,6 @@ it("steers configured, session and explicit inputs through current authority int
       await expect(refused.acceptance).resolves.toBe(false);
       const refusal = await refused.outcome;
       expect(revoked, JSON.stringify(refusal)).toBe(true);
-      // Changed execution policy leaves unconsumed input eligible for a fresh followup.
       expect(refusal).toMatchObject({ status: "rejected", reason: "tool_authority_mismatch" });
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
       vi.restoreAllMocks();
@@ -440,7 +400,7 @@ it("steers configured, session and explicit inputs through current authority int
       operation.abortByUser();
       await settled;
       operation.complete();
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
       await prepared?.cleanup?.();
     }
   });
@@ -455,7 +415,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
     const { context } = await createExecution({ config, timeoutMs: 30_000 });
     const { params } = context;
     const { sessionId } = params;
-    // Spawn admits the child with the requester's operator source and origin.
     const operatorAuthority = createTestOperatorAuthority({
       profileId: "owner",
       scopes: ["operator.read", "operator.write"],
@@ -494,7 +453,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
     });
     context.workspaceDir = root;
     context.cwd = root;
-    // Same binding CLI preparation gives a direct child turn.
     using callerAuthority = captureCliRunToolAuthority(params, {
       agentId: "main",
       workspaceDir: root,
@@ -506,7 +464,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
     );
     params.toolAuthorityFingerprint = fingerprint;
     operation.setPhase("running");
-    // Session lanes hand the turn to the CLI through a placeholder native owner.
     const lifecycle = createDeferredEmbeddedRunLifecycleManager({
       runId: params.runId,
       sessionId,
@@ -546,7 +503,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-    // The sessions_send steering request, as its delivery owner builds it.
     const steer = (
       text: string,
       origin: typeof requesterOrigin = requesterOrigin,

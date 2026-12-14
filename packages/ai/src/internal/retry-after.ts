@@ -26,7 +26,6 @@ type HttpDateComponents = {
 
 type HttpDateInstant = {
   timestampMs: number;
-  // Date cannot represent :60; its following timestamp is an exclusive upper bound.
   leapSecond: boolean;
 };
 
@@ -36,7 +35,6 @@ function ownDataValue(value: unknown, key: string): unknown {
     : undefined;
 }
 
-// OpenAI and Anthropic publish each bucket's remaining capacity and full-refill time.
 const QUOTA_RESET_HEADERS = [
   ...["tokens", "requests", "project-tokens"].map((dimension) => ({
     remaining: `x-ratelimit-remaining-${dimension}`,
@@ -55,10 +53,6 @@ const TIMING_HEADER_NAMES = new Set([
   ...QUOTA_RESET_HEADERS.flatMap(({ remaining, reset }) => [remaining, reset]),
 ]);
 
-/**
- * Provider retry timing split by authority: an explicit instruction for this request
- * (Retry-After, retry-after-ms) versus an exhausted bucket's full-refill time.
- */
 export type RetryAfterTiming = { explicitSeconds?: number; resetSeconds?: number };
 
 function maxDefined(...values: Array<number | undefined>): number | undefined {
@@ -71,7 +65,6 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
   return floor;
 }
 
-/** Reads only retry timing metadata, without invoking provider getters or serialization hooks. */
 export function parseRetryAfterHeadersSeconds(
   headers: unknown,
   nowMs = Date.now(),
@@ -81,7 +74,6 @@ export function parseRetryAfterHeadersSeconds(
   return timing?.explicitSeconds ?? timing?.resetSeconds;
 }
 
-/** Header timing with explicit retry instructions kept apart from bucket refills. */
 export function parseRetryAfterHeadersTiming(
   headers: unknown,
   nowMs = Date.now(),
@@ -129,8 +121,6 @@ export function parseRetryAfterHeadersTiming(
         floor = Math.max(floor ?? 0, seconds);
       }
     }
-    // Reset headers describe a full quota refill. Callers apply them only without an
-    // explicit instruction, and only for a rejected request whose bucket is exhausted.
     let resetFloor: number | undefined;
     if (status === 429) {
       const values = new Map(entries);
@@ -165,7 +155,6 @@ export function parseRetryAfterHeadersTiming(
   }
 }
 
-/** Anthropic reports bucket resets as RFC 3339 instants. */
 function parseRfc3339ResetSeconds(value: string, nowMs: number): number | undefined {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) {
     return undefined;
@@ -190,7 +179,6 @@ function parseQuotaResetSeconds(value: string): number | undefined {
   return Number.isFinite(seconds) && seconds <= Number.MAX_SAFE_INTEGER ? seconds : Infinity;
 }
 
-/** SDK errors carry native response headers separately from their error body. */
 export function parseRetryAfterErrorSeconds(
   error: unknown,
   nowMs = Date.now(),
@@ -199,7 +187,6 @@ export function parseRetryAfterErrorSeconds(
   return timing?.explicitSeconds ?? timing?.resetSeconds;
 }
 
-/** Header timing from an SDK error and its response, merged per authority. */
 export function parseRetryAfterErrorTiming(
   error: unknown,
   nowMs = Date.now(),
@@ -235,7 +222,6 @@ export function parseRetryAfterErrorTiming(
   }
 }
 
-/** Provider prose such as "Please try again in 6s", "retry in 32s" or "Retry-After: 7". */
 export const RETRY_AFTER_TEXT_RE =
   /\b(?:retry[- ]after\b\s*:?\s*(?:in\b\s*)?|(?:please\s+)?(?:try again|retry) in\s+)([^\r\n;]+)/i;
 
@@ -255,7 +241,6 @@ const RETRY_TEXT_UNIT_MS = new Map<string, number>(
   ),
 );
 
-/** Seconds named by a captured retry-text value: a number with an optional time unit, or an HTTP-date. */
 export function parseRetryAfterTextSeconds(
   valueText: string,
   nowMs = Date.now(),
@@ -278,7 +263,6 @@ export function parseRetryAfterTextSeconds(
   return retryAtMs === undefined ? undefined : Math.max(0, (retryAtMs - nowMs) / MS_PER_SECOND);
 }
 
-/** Whether text carries an explicit retry instruction that parseRetryAfterTextSeconds accepts. */
 export function hasExplicitRetryText(text: unknown, nowMs = Date.now()): boolean {
   if (typeof text !== "string" || !text) {
     return false;
@@ -291,7 +275,6 @@ export function hasExplicitRetryText(text: unknown, nowMs = Date.now()): boolean
   return false;
 }
 
-// Only google.rpc.RetryInfo defines retryDelay; protobuf Duration JSON is decimal seconds.
 const GOOGLE_RETRY_DELAY_TEXT_RE = /"retryDelay"\s*:\s*"(\d+(?:\.\d{1,9})?)s"/g;
 const GOOGLE_RETRY_DELAY_VALUE_RE = /^(\d+(?:\.\d{1,9})?)s$/;
 const GOOGLE_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo";
@@ -326,11 +309,6 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   return floor;
 }
 
-/**
- * Reads google.rpc.RetryInfo delays from raw error text or a google.rpc.Status-shaped body
- * in any key order, with a fixed number of descriptor reads and no getters. Pass the
- * untruncated body: Gemini puts RetryInfo after its QuotaFailure details.
- */
 export function parseGoogleRetryDelaySeconds(value: unknown): number | undefined {
   try {
     if (typeof value === "string") {
@@ -349,23 +327,16 @@ export function parseGoogleRetryDelaySeconds(value: unknown): number | undefined
     return maxDefined(
       ...candidates.flatMap((candidate) => [
         googleStatusRetryDelaySeconds(candidate),
-        // google.rpc.Status is usually wrapped as { error: Status }.
         typeof candidate === "string"
           ? undefined
           : googleStatusRetryDelaySeconds(ownDataValue(candidate, "error")),
       ]),
     );
   } catch {
-    // Hostile proxies and exotic objects carry no trusted timing.
     return undefined;
   }
 }
 
-/**
- * Retry time for one thrown provider error, before any lossy projection.
- * Explicit instructions (Retry-After headers, Google RetryInfo) win; prose timing is left
- * for text consumers; an exhausted-bucket refill applies only when neither is present.
- */
 export function resolveProviderErrorRetrySeconds(
   error: unknown,
   nowMs = Date.now(),
@@ -396,12 +367,10 @@ export function resolveProviderErrorRetrySeconds(
   }
 }
 
-/** Round leap seconds forward for Retry-After so an unrepresentable instant cannot retry early. */
 export function parseRetryAfterHttpDateMs(value: string, nowMs = Date.now()): number | undefined {
   return parseHttpDateInstant(value, nowMs)?.timestampMs;
 }
 
-/** Parse all three HTTP-date forms while retaining leap-second ordering. */
 export function parseHttpDateInstant(
   value: string,
   nowMs = Date.now(),
@@ -437,8 +406,6 @@ export function parseHttpDateInstant(
     if (candidate === undefined) {
       return undefined;
     }
-    // RFC 9110 resolves two-digit years against the current century, then rolls
-    // dates more than 50 years ahead back by 100 years.
     const fiftyYearsFromNow = Date.UTC(
       now.getUTCFullYear() + 50,
       now.getUTCMonth(),
@@ -472,14 +439,11 @@ function parseHttpDateCalendarMs(
   components: Omit<HttpDateComponents, "weekday">,
 ): number | undefined {
   const { year, month, day, hours, minutes, seconds } = components;
-  // Grammar supplies decimal integers; the UTC round trip rejects calendar overflow.
   if (month === undefined || year < 1900 || seconds > 60) {
     return undefined;
   }
 
   const calendarSecond = Math.min(seconds, 59);
-  // JavaScript Date has no :60 representation. Validate the stated calendar
-  // second against :59, then advance to the leap-second instant.
   const timestamp = Date.UTC(year, month, day, hours, minutes, calendarSecond);
   const parsedDate = new Date(timestamp);
   if (

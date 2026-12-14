@@ -28,7 +28,6 @@ type WebKitHostWindow = Window & {
     messageHandlers?: {
       [Name in keyof WebKitHostMessages]?: WebKitMessageHandler<WebKitHostMessages[Name]>;
     } & {
-      /** Presents the Gateway-issued login and returns its callback to this app document. */
       openclawIdSignIn?: {
         postMessage(message: { authorizationUrl: string }): Promise<{
           state: string;

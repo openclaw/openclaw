@@ -1,4 +1,3 @@
-// Admission hooks need the runtime's physical lazy-import boundaries.
 export const workerImportRuntimeEntrypoints = {
   runtime: {
     currentModuleUrl: import.meta.url,

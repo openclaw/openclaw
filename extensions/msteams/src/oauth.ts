@@ -48,7 +48,6 @@ export async function loginMSTeamsDelegated(
   ctx.progress.update("OAuth URL ready");
   ctx.log(`\nOpen this URL in your LOCAL browser:\n\n${authUrl}\n`);
   ctx.progress.update("Waiting for you to paste the callback URL...");
-  // A paste that does not answer this sign-in keeps the prompt open.
   const callbackInput = await ctx.prompt({
     message: "Paste the redirect URL here: ",
     validate: (value) => {

@@ -11,7 +11,6 @@ export const proofRegions = {
   dashboard: "openclaw-board-view",
 };
 
-/** Summarize the existing pane-chrome sampler after its first populated Details frame. */
 export function summarizeDetailsGeometry(
   frames: ReturnType<ReturnType<typeof installPaneChromeProbe>["read"]>["detailsFrames"],
 ) {
@@ -78,7 +77,6 @@ export function summarizeDetailsGeometry(
   };
 }
 
-/** Serialized into the top document before its application modules execute. */
 export function installWarmReloadBrowserProbe(
   route: string,
   transcriptLatePaint = false,

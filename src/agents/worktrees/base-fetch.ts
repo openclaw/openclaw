@@ -1,15 +1,20 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { quoteGitConfig, requireGitCommandOutput } from "../../infra/git-exec.js";
 import { appendGitConfig } from "../../infra/git-maintenance-env.js";
 import { withGitObjectStoreTransport } from "../../infra/git-object-store-transport.js";
 import { redactSensitiveText } from "../../logging/redact.js";
-import { CommandProcessCleanupError } from "../../process/exec-result.js";
+import {
+  CommandProcessCleanupError,
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../../process/exec-result.js";
+import { isPidAlive } from "../../shared/pid-alive.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { commandError, requireGit, runGit } from "./git.js";
 
-// `ls-remote --symref` names HEAD's branch, then the object id it advertises for that tip.
 const ADVERTISED_HEAD = /^ref: refs\/heads\/(.+)\tHEAD\r?$(?:\n([a-f0-9]{40,64})\tHEAD\r?$)?/mu;
 
 export async function fetchRemoteDefault(
@@ -58,15 +63,12 @@ export async function fetchRemoteDefault(
     );
   }
   let remoteRef = `refs/remotes/origin/${branch}`;
-  const cachedObject =
-    advertisedCommit &&
-    (await requireGit(
-      repoRoot,
-      ["-c", "core.commitGraph=false", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-      { ...options, input: `${remoteRef}\n` },
-    ));
-  const cachedCommit = cachedObject && /^([a-f0-9]{40,64}) commit$/u.exec(cachedObject)?.[1];
-  // A matching advertised tip skips fetch; hydration still checks the captured commit.
+  const cachedObject = await requireGit(
+    repoRoot,
+    ["-c", "core.commitGraph=false", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    { ...options, input: `${remoteRef}\n` },
+  );
+  const cachedCommit = /^([a-f0-9]{40,64}) commit$/u.exec(cachedObject)?.[1];
   let fetchSucceeded = advertisedCommit !== undefined && advertisedCommit === cachedCommit;
   if (!fetchSucceeded) {
     const args = [
@@ -133,7 +135,6 @@ export async function fetchRemoteDefault(
   };
 }
 
-/** Keep the selected transport policy, publishing through the source ref owner. */
 async function fetchDefaultWithIsolatedRefs(
   repoRoot: string,
   remoteRef: string,
@@ -142,30 +143,34 @@ async function fetchDefaultWithIsolatedRefs(
   options: NonNullable<Parameters<typeof runGit>[2]>,
   transportRoot: string,
 ) {
-  return await withIsolatedWorktreeGitTransport(
+  const fetched = await withIsolatedWorktreeGitTransport(
     transportRoot,
     repoRoot,
     options,
     async (transport) => {
-      const fetched = await runGit(repoRoot, args, transport);
-      if (fetched.cleanup === "uncertain") {
+      const result = await runGit(repoRoot, args, transport);
+      if (result.cleanup === "uncertain") {
         throw new CommandProcessCleanupError();
       }
-      if (fetched.termination !== "exit" || fetched.code !== 0) {
-        return fetched;
+      if (result.termination !== "exit" || result.code !== 0) {
+        return { result };
       }
-      const commit = await requireGit(repoRoot, ["rev-parse", "--verify", remoteRef], transport);
-      // Fetch may observe a newer tip than ls-remote. Retain CAS when a cached tip was known.
-      return await runGit(
-        repoRoot,
-        ["update-ref", remoteRef, commit, ...(previous ? [previous] : [])],
-        options,
-      );
+      return {
+        result,
+        commit: await requireGit(repoRoot, ["rev-parse", "--verify", remoteRef], transport),
+      };
     },
+  );
+  if (fetched.commit === undefined) {
+    return fetched.result;
+  }
+  return await runGit(
+    repoRoot,
+    ["update-ref", remoteRef, fetched.commit, ...(previous ? [previous] : [])],
+    options,
   );
 }
 
-/** Preserve the selected remote's configuration without scanning unrelated session refs. */
 export async function withIsolatedWorktreeGitTransport<T>(
   transportRoot: string,
   repoRoot: string,
@@ -173,7 +178,6 @@ export async function withIsolatedWorktreeGitTransport<T>(
   run: (transport: NonNullable<Parameters<typeof runGit>[2]>) => Promise<T>,
   remote = "origin",
 ): Promise<T> {
-  // Resolve conditional includes against the transport before changing Git metadata.
   const config = await requireGit(
     transportRoot,
     [
@@ -195,7 +199,6 @@ export async function withIsolatedWorktreeGitTransport<T>(
     entries.push([key, separator < 0 ? "true" : field.slice(separator + 1)]);
   }
   if (!entries.some(([key]) => key === `remote.${remote}.url`)) {
-    // Legacy remote files belong to the selected transport's original metadata.
     entries.push([
       `remote.${remote}.url`,
       await requireGit(transportRoot, ["ls-remote", "--get-url", remote], options),
@@ -205,40 +208,94 @@ export async function withIsolatedWorktreeGitTransport<T>(
     transportRoot,
     (cwd, command) => requireGit(cwd, command, options),
     async (staging, objects) => {
-      // Keep resolved transport policy in protected config scope, never proportional-size env.
-      const configPath = path.join(staging, "transport.config");
-      await fs.writeFile(
-        configPath,
-        entries
-          .map(([key, value]) => {
-            const [, section, subsection, name] = /^([^.]+)\.(?:(.*)\.)?([^.]+)$/u.exec(key)!;
-            return `[${section}${subsection === undefined ? "" : ` ${quoteGitConfig(subsection)}`}]\n${name}=${quoteGitConfig(value)}\n`;
-          })
-          .join(""),
-        { mode: 0o600 },
+      for (const name of await fs.readdir(objects)) {
+        const dead = /^tmp_objdir-openclaw-fetch-(\d+)-/u.exec(name);
+        if (dead && !isPidAlive(Number(dead[1]))) {
+          const claimed = path.join(
+            objects,
+            `tmp_objdir-openclaw-fetch-${process.pid}-${name.slice(dead[0].length)}`,
+          );
+          if (
+            await fs.rename(path.join(objects, name), claimed).then(() => true, ignoreMissingPath)
+          ) {
+            await publishFetchedObjects(claimed, objects);
+            await fs.rm(claimed, { recursive: true, force: true });
+          }
+        }
+      }
+      const quarantine = await fs.mkdtemp(
+        path.join(objects, `tmp_objdir-openclaw-fetch-${process.pid}-`),
       );
-      const transport = {
-        ...options,
-        refMutationDirectory: staging,
-        env: appendGitConfig(
-          {
-            ...options.env,
-            GIT_DIR: staging,
-            GIT_COMMON_DIR: staging,
-            GIT_WORK_TREE: repoRoot,
-            GIT_OBJECT_DIRECTORY: objects,
-            GIT_CONFIG_GLOBAL: configPath,
-            GIT_CONFIG_NOSYSTEM: "1",
-            GIT_CONFIG_PARAMETERS: undefined,
-            GIT_CONFIG_COUNT: "0",
-          },
-          [
-            ["core.bare", "true"],
-            ["core.alternateRefsCommand", "true"],
-          ],
-        ),
-      };
-      return await run(transport);
+      let retainQuarantine = false;
+      try {
+        const configPath = path.join(staging, "transport.config");
+        await fs.writeFile(
+          configPath,
+          entries
+            .map(([key, value]) => {
+              const [, section, subsection, name] = /^([^.]+)\.(?:(.*)\.)?([^.]+)$/u.exec(key)!;
+              return `[${section}${subsection === undefined ? "" : ` ${quoteGitConfig(subsection)}`}]\n${name}=${quoteGitConfig(value)}\n`;
+            })
+            .join(""),
+          { mode: 0o600 },
+        );
+        const transport = {
+          ...options,
+          refMutationDirectory: staging,
+          env: appendGitConfig(
+            {
+              ...options.env,
+              GIT_DIR: staging,
+              GIT_COMMON_DIR: staging,
+              GIT_WORK_TREE: repoRoot,
+              GIT_OBJECT_DIRECTORY: quarantine,
+              GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects),
+              GIT_CONFIG_GLOBAL: configPath,
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_CONFIG_PARAMETERS: undefined,
+              GIT_CONFIG_COUNT: "0",
+            },
+            [
+              ["core.bare", "true"],
+              ["core.alternateRefsCommand", "true"],
+            ],
+          ),
+        };
+        const result = await run(transport);
+        await publishFetchedObjects(quarantine, objects);
+        return result;
+      } catch (error) {
+        retainQuarantine =
+          hasCommandProcessCleanupError(error) ||
+          readCommandProcessFailure(error)?.cleanup === "uncertain";
+        throw error;
+      } finally {
+        if (!retainQuarantine) {
+          await fs.rm(quarantine, { recursive: true, force: true });
+        }
+      }
     },
   );
+}
+
+async function publishFetchedObjects(quarantine: string, objects: string) {
+  for (const directory of await fs.readdir(quarantine)) {
+    const pack = directory === "pack";
+    if (!pack && !/^[0-9a-f]{2}$/u.test(directory)) {
+      continue;
+    }
+    const entries = await fs.readdir(path.join(quarantine, directory));
+    const names = entries
+      .filter((name) =>
+        pack
+          ? /^pack-[0-9a-f]+\.(?!keep$)\w+$/u.test(name) &&
+            entries.includes(name.replace(/\.\w+$/u, ".idx"))
+          : /^[0-9a-f]+$/u.test(name),
+      )
+      .toSorted((left, right) => Number(left.endsWith(".idx")) - Number(right.endsWith(".idx")));
+    await fs.mkdir(path.join(objects, directory), { recursive: true });
+    for (const name of names) {
+      await fs.rename(path.join(quarantine, directory, name), path.join(objects, directory, name));
+    }
+  }
 }

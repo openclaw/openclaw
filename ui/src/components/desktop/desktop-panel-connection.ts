@@ -20,11 +20,9 @@ export function releaseDesktopObservation(
   client: Pick<GatewayBrowserClient, "request">,
   wsPath: string,
 ): void {
-  // Ticket expiry still bounds server resources if this cleanup cannot reach the Gateway.
   void client.request("desktop.release", { wsPath }).catch(() => undefined);
 }
 
-/** Owns viewer handoff and bounded retention while the Desktop presenter is hidden. */
 export class DesktopConnectionHandoff {
   private current: DesktopConnectionHandle | null = null;
   private retained: DesktopConnectionHandle | null = null;
@@ -56,7 +54,6 @@ export class DesktopConnectionHandoff {
     retained?.disableInput();
   }
 
-  /** Returns whether presentation needs a fresh source lookup. */
   setPresented(presented: boolean, retire: () => void): boolean {
     const retained = this.hiddenTimer !== null;
     this.clearHiddenTimer();
@@ -90,13 +87,10 @@ export class DesktopConnectionHandoff {
   }
 
   setSizingMode(mode: DesktopSizingMode): void {
-    // Preparation hides the input handle, but sizing still belongs to the
-    // current viewer. Never update the retained, retired controller.
     this.current?.setSizingMode(mode);
   }
 
   markConnected(): void {
-    // A returned handle or observe result is not the RFB authentication boundary.
     this.abandonObservation = undefined;
     this.connected = true;
     const retained = this.retained;

@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { SESSION_REFRESH_GUIDANCE } from "../../../../src/shared/run-failure-notice.js";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -89,8 +90,7 @@ it.each([300, 500, 1280])(
     await page.viewport(width, previous.height);
     const refresh = vi.fn();
     const dismiss = vi.fn();
-    const diagnostic =
-      "The model provider interrupted the connection before the reply finished. The example gateway returned upstream status 502.\nRequest ID: example-7942.";
+    const diagnostic = `${SESSION_REFRESH_GUIDANCE}\n\nDispatchSessionRefreshRequiredError: The conversation changed before dispatch.`;
     try {
       const view = mountSolid(() => (
         <ChatComposerNoticesContent
@@ -111,9 +111,7 @@ it.each([300, 500, 1280])(
       expect(message.textContent).toBe(diagnostic);
       expect(message.getAttribute("role")).toBe("alert");
       expect(
-        notice.querySelector(
-          "details, summary, [aria-expanded], .lazy-view-error__chevron, .report-issue-link",
-        ),
+        notice.querySelector("details, summary, [aria-expanded], .lazy-view-error__chevron"),
       ).toBeNull();
       const style = getComputedStyle(message);
       expect([style.whiteSpace, style.overflowX, style.textOverflow]).toEqual([

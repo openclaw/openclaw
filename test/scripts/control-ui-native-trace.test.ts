@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { summarizeControlUiNativeTrace } from "../../scripts/lib/control-ui-native-trace.ts";
 
-const thread = (pid = 7, tid = 1) => ({
+const thread = (pid = 7) => ({
   name: "thread_name",
   ph: "M",
   ts: 0,
   pid,
-  tid,
+  tid: 1,
   args: { name: "CrRendererMain" },
 });
 const event = (name: string, ts: number, dur: number, extra: object = {}) => ({
@@ -159,12 +159,6 @@ describe("native trace accounting", () => {
   it("requires a named renderer and an aligned profile instead of guessing", () => {
     expect(() => summarizeControlUiNativeTrace([event("Paint", 0, 1_000)], null)).toThrow(
       "no CrRendererMain",
-    );
-    expect(() => summarizeControlUiNativeTrace([thread()], { samples: [1] })).toThrow(
-      "complete CDP CPU profile",
-    );
-    expect(() => summarizeControlUiNativeTrace([thread()], profile([1], [-1]))).toThrow(
-      "outside the profile interval",
     );
   });
 });

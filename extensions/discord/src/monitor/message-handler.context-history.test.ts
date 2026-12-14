@@ -1,6 +1,7 @@
 import path from "node:path";
 import { ChannelType, type APIMessage } from "discord-api-types/v10";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
@@ -156,7 +157,7 @@ describe("Discord native recent history through process context", () => {
     expect(get).not.toHaveBeenCalled();
     const accepted = await preflightDiscordMessage({
       ...preflight,
-      precedingMessages: [first],
+      batch: [{ message: first }, { message: current }],
       data: event(current),
     });
     expect(accepted).not.toBeNull();
@@ -264,6 +265,45 @@ describe("Discord native recent history through process context", () => {
       }
     },
   );
+
+  it("consumes original cached rows while preserving fresh attachment context", async () => {
+    const selected = cachedEntry("900", "selected");
+    const fresh = cachedEntry("901", "fresh image");
+    fresh.mediaIds = ["attachment:fresh"];
+    fresh.media = [{ path: "/tmp/fresh.png", kind: "image", messageId: "901" }];
+    const ctx = await recentContext({ cached: [selected] });
+    const get = vi.fn(async () => {
+      ctx.guildHistories.get("c1")!.push(fresh);
+      return [nativeMessage(900)];
+    });
+    Object.assign(ctx.client, { rest: { get } });
+    const turn = await buildProcessContext({ ctx, text: "current", mediaList: [] });
+    expect(turn?.ctxPayload.InboundHistory?.[0]).not.toBe(selected);
+    createChannelHistoryWindow({ historyMap: ctx.guildHistories }).clear({
+      historyKey: "c1",
+      limit: 20,
+      capturedEntries: turn!.capturedHistory,
+    });
+    get.mockImplementation(async () => [
+      nativeMessage(901, "fresh image", {
+        attachments: [
+          {
+            id: "fresh",
+            filename: "fresh.png",
+            size: 40,
+            url: "https://cdn.discordapp.com/fresh.png",
+            proxy_url: "https://media.discordapp.net/fresh.png",
+            content_type: "image/png",
+          },
+        ],
+      }),
+    ]);
+    const next = await buildContext(ctx);
+    expect(next?.InboundHistory).toEqual([
+      expect.objectContaining({ messageId: "901", media: fresh.media }),
+    ]);
+    expect(ctx.guildHistories.get("c1")).toEqual([fresh]);
+  });
 
   it.each(["transport failure", "disabled history", "reset tombstone"])(
     "keeps the current turn without stale history on %s",

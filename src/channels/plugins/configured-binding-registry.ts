@@ -24,14 +24,10 @@ function resolveAccountMatchPriority(match: string | undefined, actual: string):
   return normalizeAccountId(match) === actual ? 2 : 0;
 }
 
-/** Compile plugin binding rules before publishing a config or plugin generation. */
 export function validateConfiguredBindings(cfg: OpenClawConfig): void {
   resolveCompiledBindingRegistry(cfg);
 }
 
-/**
- * Resolves a configured binding record from explicit channel/account/conversation ids.
- */
 export function resolveConfiguredBindingRecord(params: {
   cfg: OpenClawConfig;
   channel: string;
@@ -46,9 +42,6 @@ export function resolveConfiguredBindingRecord(params: {
   return resolved ? { record: resolved.record, statefulTarget: resolved.statefulTarget } : null;
 }
 
-/**
- * Resolves the full configured binding match, including compiled rule and match diagnostics.
- */
 export function resolveConfiguredBinding(params: {
   cfg: OpenClawConfig;
   conversation: ConversationRef;
@@ -87,7 +80,6 @@ export function resolveConfiguredBinding(params: {
       continue;
     }
     const matchPriority = match.matchPriority ?? 0;
-    // Exact accounts outrank wildcards, then the channel's conversation priority decides.
     if (
       !bestMatch ||
       accountMatchPriority > bestAccountPriority ||
@@ -112,9 +104,6 @@ export function resolveConfiguredBinding(params: {
   };
 }
 
-/**
- * Resolves a configured binding record by the stateful target session key.
- */
 export function resolveConfiguredBindingRecordBySessionKey(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -138,14 +127,12 @@ export function resolveConfiguredBindingRecordBySessionKey(params: {
     if (accountMatchPriority === 0) {
       continue;
     }
-    // Wildcard rules derive their target session key from the parsed account.
     const materializedTarget = rule.targetFactory.materialize({
       accountId: parsed.accountId,
       conversation: rule.target,
     });
     if (materializedTarget.record.targetSessionKey === sessionKey) {
       if (accountMatchPriority === 2) {
-        // Exact account matches outrank wildcard account bindings for the same session key.
         return materializedTarget;
       }
       wildcardMatch = materializedTarget;

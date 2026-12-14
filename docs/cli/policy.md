@@ -26,9 +26,14 @@ not be enabled" or "governed tools must declare risk and owner metadata." If
 you only need local behavior with no attestation or drift detection, plain
 config is enough.
 
-Separately, [`openclaw agent exec`](/cli/agent#agent-exec) applies an isolated
-implicit policy config for each run: the agent sandbox is off, Gateway-host
-execution is fully allowed, and filesystem tools are restricted to `--cwd`.
+Separately, [`openclaw agent exec`](/cli/agent#agent-exec) composes its run
+config from the inherited config or `--config`, and a sandbox mode set there
+overrides its default sandbox mode, `off`. Exec calls that resolve through the
+default `auto` target use the sandbox active for the run or, when the run is
+allowed without a sandbox, the Gateway host, where the exec defaults allow full
+execution. OpenClaw filesystem tools are restricted to `--cwd` by default.
+`--isolated` and `--auth-env-only` skip config inheritance and start from those
+defaults; `--isolated` still accepts `--config-override`.
 
 ## Detailed topics
 
