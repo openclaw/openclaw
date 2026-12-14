@@ -404,7 +404,6 @@ function runProtectedShell(
       merge_base_commit: { sha: nonAncestralPublisher ? baseSha : workflowSha },
       status: nonAncestralPublisher ? "diverged" : "ahead",
     },
-    // Exercise pipe backpressure during trailer parsing without changing authorization.
     mergePreview: "Reviewed fixture body".repeat(longPreview ? 16_384 : 1),
   };
   evidence.membership.role = role;
@@ -558,8 +557,6 @@ else if (endpoint === "graphql" && args.some(arg => arg.includes("repository(own
   writeFileSync(selected, protectedGh);
   chmodSync(gh, 0o755);
   chmodSync(selected, 0o755);
-  // Keep all network-capable executables task-local, including explicit gh selection.
-  // Node only substitutes the unrelated CI wait; both authorization verifiers run unchanged.
   for (const [name, body] of Object.entries({
     node: `case "$1" in */watch-pr-ci.mjs) exit 0;; esac\nexec '${process.execPath}' "$@"`,
     git: `if [ "$1" = -C ]; then shift 2; fi
@@ -749,8 +746,6 @@ describe("Crabbox protected gh request producers", () => {
   });
 });
 
-// Replace local preparation and Git persistence only. merge_run, merge_verify,
-// live identity/membership reads, bypass validation and the merge request remain real.
 const mergeAuthorizationCommand = `
 enter_worktree() { PR_MAIN_SHA=${mainSha}; }
 refresh_main_snapshot() { PR_MAIN_SHA=${mainSha}; }
@@ -855,7 +850,6 @@ finalize_remote_crabbox_aws_gate 131091 ${headSha}`,
           result.calls.indexOf(memberships[1]!),
         );
         expect(result.intent).toMatchObject({ route: "admin", head: headSha, accepted: true });
-        // The fake accepts the request without claiming a real merge receipt.
         expect(output).toContain("prior dispatch unresolved");
       } else {
         expect(output).toContain("maintainer is not an active openclaw organization admin");

@@ -47,11 +47,9 @@ it("fingerprints dependency install inputs without ordinary script churn", () =>
   expect(() => fingerprint(false)).toThrow(/unaudited install lifecycle scripts/);
   writeOther();
   for (const [lock, included] of [
-    // pnpm 12 separates the package-manager environment from workspace importers.
     ["---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n---\n" + frozenLock, false],
     [lockWith("\n        version: link:other"), true],
     [lockWith(" {specifier: file:other, version: file:other}"), true],
-    // Shapes outside the dependency-free reader retain conservative coverage.
     ["importers: {'.': {}}\n", true],
     ["importers:\n  '.': {}\n", true],
   ] as const) {
@@ -129,7 +127,6 @@ it("preserves sparse-index install inputs without materializing them", () => {
   expect(fingerprint()).not.toBe(staged);
   remove("packages/worker/package.json");
   expect(fingerprint()).toBe(staged);
-  // Cone mode retains root files; omit them explicitly.
   for (const file of [".npmrc", "pnpm-workspace.yaml", ".pnpmfile.cjs", "pnpm-lock.yaml"]) {
     git(["update-index", "--skip-worktree", file]);
     remove(file);
