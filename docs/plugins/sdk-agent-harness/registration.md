@@ -158,6 +158,11 @@ agent capabilities.
 Host-authorized calls must use the supplied model and credential without substitution.
 Harnesses using the shared host-prepared completion helper
 preserve the exact route, deadline, sampling options, and empty tool surface.
+Callers can mark internal sampling defaults with `streamParamsMode: "preferred"`.
+On the Codex ChatGPT token-sharing route, this lets Codex omit unsupported token
+and temperature limits. Without that opt-in, Codex rejects explicit limits on
+that route before inference. Codex API-key calls keep their sampling limits.
+The mode does not change the selected route or credential.
 Harness-authorized calls may resolve only the supplied prepared
 route and scoped profiles, or the harness's native account when the plan leaves
 auth to the harness. The harness must not switch routes, reuse a native thread,
