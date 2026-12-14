@@ -684,6 +684,8 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var swarmPhaseRank: Int?
     public var swarmLog: String?
     public var worktree: OpenClawChatSessionWorktree?
+    /// `ready`, or why the conversation's workspace is gone: `removed-snapshot`, `removed-fresh` or `unavailable`.
+    public var worktreeState: String?
     public var startedAt: Double?
     public var endedAt: Double?
     public var runtimeMs: Double?

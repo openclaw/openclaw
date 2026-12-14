@@ -114,6 +114,9 @@ public enum OpenClawChatStatusPriority {
     public static let unreachable = 100
     public static let notConnected = 90
     public static let reconnecting = 70
+    /// A line that stands in the composer's place, such as a removed workspace: it gives way only to the
+    /// connection.
+    public static let composerReplacement = 65
     /// The cloud session is getting the update it needs before the next reply.
     public static let preparingSession = 20
     /// The cloud session's disk is critically full.

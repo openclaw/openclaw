@@ -96,6 +96,7 @@ struct ChatActivityDock: View {
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap)
             .chatColumn(self.column)
+            .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
             .modifier(ChatPlacementStrip(viewModel: self.viewModel))
             .onChange(of: self.viewModel.sessionKey) { _, _ in
                 self.viewModel.statusStrip.chatDidChange()
