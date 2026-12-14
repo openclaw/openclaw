@@ -415,6 +415,13 @@ try {
         $script:SavedPath = "$script:NpmPrefix;$gitBin"
         $script:RefreshReached = $script:DoctorRan = $script:VersionFails = $script:SavedNodeFails = $false
         if ($layout -eq 'nested') {
+            $existing = $GitDir
+            $parent = Join-Path $script:PackageRoot 'new'
+            $GitDir = Join-Path $parent 'checkout'
+            $output = Main 6>&1 | Out-String
+            if ($script:InstallExitCode -ne 1 -or (Test-Path $parent) -or $output -notmatch 'outside the npm package') { throw 'Nested destination was not refused before checkout' }
+            $script:InstallExitCode = 0
+            $GitDir = $existing
             $null = Main
             if ($script:InstallExitCode -ne 1 -or $script:RefreshReached -or !(Test-Path $npmEntry) -or !(Test-Path $script:GitEntry)) { throw 'Nested checkout reached service refresh or removal' }
             $script:InstallExitCode = 0

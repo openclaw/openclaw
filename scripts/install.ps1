@@ -2441,13 +2441,18 @@ function Find-IncompleteNpmPrefix {
     return $prefix
 }
 
-function Resolve-PreviousNpmShim {
-    param([string]$NpmCommand, [string]$PackageRoot)
+function Assert-GitCheckoutOutsideNpm {
+    param([string]$PackageRoot, [string]$Directory)
     $separator = [IO.Path]::DirectorySeparatorChar
-    $checkout = Resolve-PhysicalDirectoryPath -Path $GitDir
+    $checkout = Resolve-PhysicalDirectoryPath -Path $Directory
     if ("$checkout$separator".StartsWith("$PackageRoot$separator", [StringComparison]::OrdinalIgnoreCase)) {
         throw "Choose a Git directory outside the npm package at $PackageRoot and retry."
     }
+}
+
+function Resolve-PreviousNpmShim {
+    param([string]$NpmCommand, [string]$PackageRoot)
+    Assert-GitCheckoutOutsideNpm -PackageRoot $PackageRoot -Directory $GitDir
     $packageJson = Join-Path $packageRoot "package.json"
     $package = Get-Content -LiteralPath $packageJson -Raw | ConvertFrom-Json
     if ($package.name -ne "openclaw") { throw "Refusing to retire a package whose identity is not openclaw." }
@@ -2600,6 +2605,20 @@ function Switch-OpenClawToGit {
             }
         } catch {
             Write-Host "[!] Could not verify an npm-to-Git switch; leaving any previous npm install untouched. $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+        if ($previousNpmRoot) {
+            try {
+                $existing = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($GitDir)
+                while (-not (Test-Path -LiteralPath $existing -PathType Container)) {
+                    $existing = Split-Path -Parent $existing
+                    if (-not $existing) { throw "Cannot resolve the Git directory $GitDir." }
+                }
+                Assert-GitCheckoutOutsideNpm -PackageRoot $previousNpmRoot -Directory $existing
+            } catch {
+                Write-Host "[!] $($_.Exception.Message) Keeping the previous npm install." -ForegroundColor Red
+                Fail-Install
+                return
+            }
         }
         if ($previousNpmRoot -and $shared -and $npmSelected) {
             $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher (Join-Path $previousNpmRoot "openclaw.mjs") -KeepOriginal
