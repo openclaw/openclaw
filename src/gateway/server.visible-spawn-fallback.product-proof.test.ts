@@ -578,7 +578,16 @@ describe("sessions_spawn model fallback through the Gateway", () => {
               openclawRunError: {
                 runId: settledRunId,
                 summary: expect.stringMatching(/\S/),
-                cause: { provider: "proof-primary", failoverReason: "rate_limit" },
+                cause: {
+                  provider: "proof-primary",
+                  model: failedModel,
+                  failoverReason: "rate_limit",
+                },
+                presentation: {
+                  title: "Rate limit reached",
+                  description: "The model provider is limiting requests to the selected model.",
+                  recoveries: ["choose_model"],
+                },
               },
             }),
           ]);
