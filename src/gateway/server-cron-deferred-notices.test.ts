@@ -474,6 +474,7 @@ it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
     const deliveries: string[][] = [];
     let pendingCutoff: unknown;
     let admission: Awaited<ReturnType<typeof send>> | undefined;
+    let duplicate: typeof admission;
     const cron: CronService = new CronService(
       cronTestDeps({
         storePath: resolveDefaultCronStorePath(process.env),
@@ -490,6 +491,7 @@ it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
             pendingCutoff = (await noticeStore(job.id).entries())[0]?.value.notBeforeRunAtMs;
             if (scenario === "force") {
               now += 3_600_000;
+              duplicate = await send();
             }
           }
           return {
@@ -550,6 +552,7 @@ it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
       }
       now += 60_000;
       if (scenario === "force") {
+        expect(duplicate).toEqual({ ok: true, eventOutcome: "coalesced" });
         await cron.run(job.id, "force");
         expect(deliveries.at(-1)).toEqual([]);
       } else {

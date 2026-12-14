@@ -559,7 +559,7 @@ describe("deferred wakes during scheduled and manual runs", () => {
         async () => {
           clock.setTime(started + 60_000);
           expect(await cron.wake(notice)).toMatchObject({ ok: !unreachable });
-          expect(cutoffs()).toEqual(unreachable ? [] : [at(next)]);
+          expect(cutoffs()).toEqual(unreachable ? [] : [at(recovery ? next : "11T20:59")]);
         },
       );
       expect(current().state.nextRunAtMs).toBe(at(next));
