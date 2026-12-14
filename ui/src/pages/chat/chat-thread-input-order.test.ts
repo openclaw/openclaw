@@ -299,23 +299,21 @@ describe("transcript input order", () => {
         { ...acceptedInput("Change", 1), steerNow: { status: "blocked", tools: [] } },
       ],
     });
-    expect(visibleRows(input, buildCachedChatItems)).toEqual(["Change"]);
-    input.messages = [nativeMessage("user", "Draft", 2, { idempotencyKey: "run:user", seq: 2 })];
-    expect(visibleRows(input, buildCachedChatItems)).toEqual(["Draft", "Change"]);
+    const older = nativeMessage("user", "Older", 1, { idempotencyKey: "older:user", seq: 1 });
+    const draft = nativeMessage("user", "Draft", 2, { idempotencyKey: "run:user", seq: 2 });
+    const next = nativeMessage("user", "Next", 3, { idempotencyKey: "next:user", seq: 3 });
+    const rows = (messages: unknown[]) => visibleRows({ ...input, messages }, buildCachedChatItems);
+    expect(rows([])).toEqual(["Change"]);
+    expect(rows([draft])).toEqual(["Draft", "Change"]);
     resetChatThreadState(input.paneId);
-    expect(visibleRows({ ...input, messages: [] }, buildCachedChatItems)).toEqual(["Change"]);
-    input.messages = [
-      ...input.messages,
-      nativeMessage("user", "Next", 3, { seq: 3, idempotencyKey: "next:user" }),
-    ];
-    expect(visibleRows(input, buildCachedChatItems)).toEqual(["Draft", "Change", "Next"]);
+    expect(rows([])).toEqual(["Change"]);
+    expect(rows([draft, next])).toEqual(["Draft", "Change", "Next"]);
     resetChatThreadState(input.paneId);
-    expect(visibleRows({ ...input, messages: [] }, buildCachedChatItems)).toEqual(["Change"]);
-    input.messages = [
-      nativeMessage("user", "Older", 1, { idempotencyKey: "older:user", seq: 1 }),
-      ...input.messages,
-    ];
-    expect(visibleRows(input, buildCachedChatItems)).toEqual(["Older", "Draft", "Change", "Next"]);
+    expect(rows([])).toEqual(["Change"]);
+    expect(rows([older, draft, next])).toEqual(["Older", "Draft", "Change", "Next"]);
+    resetChatThreadState(input.paneId);
+    expect(rows([older])).toEqual(["Older", "Change"]);
+    expect(rows([draft, next])).toEqual(["Draft", "Change", "Next"]);
   });
 
   it.each([true, false])(

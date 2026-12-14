@@ -161,29 +161,41 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
   },
 );
 
-it("keeps a correction before a turn saved while its acknowledgment is delayed", async () => {
-  const prompt = nativeMessage("user", "Prompt", 1, { idempotencyKey: "run:user", seq: 1 });
-  const next = nativeMessage("user", "Next", 3, { idempotencyKey: "next:user", seq: 3 });
-  const runId = "edit";
-  const host = makeChatHost({
-    chatMessages: [prompt],
-    chatRunId: "run",
-    chatMessage: "/steer Change",
-    requestHandlers: {
-      "chat.send": () => {
-        reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [prompt, next] });
-        return { runId, status: "started" };
+it.each(["overlap", "replace before ack", "replace after ack"])(
+  "keeps the correction between its prompt and a later turn on refresh (%s)",
+  async (timing) => {
+    const older = nativeMessage("user", "Older", 1, { idempotencyKey: "old:user", seq: 1 });
+    const prompt = nativeMessage("user", "Prompt", 2, { idempotencyKey: "run:user", seq: 2 });
+    const next = nativeMessage("user", "Next", 4, { idempotencyKey: "next:user", seq: 4 });
+    const runId = "edit";
+    const refresh = () => {
+      reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [prompt, next] });
+    };
+    const host = makeChatHost({
+      chatMessages: [timing === "overlap" ? prompt : older],
+      chatRunId: "run",
+      chatMessage: "/steer Change",
+      requestHandlers: {
+        "chat.send": () => {
+          if (timing !== "replace after ack") {
+            refresh();
+          }
+          return { runId, status: "started" };
+        },
       },
-    },
-  });
-  await handleSendChat(host);
-  const expected = [prompt, { content: [{ text: "Change" }] }, next];
-  expect(host.chatMessages).toMatchObject(expected);
-  reconcileChatInputCustody(host, undefined, [
-    { runId, state: "consumed", consumedByEventId: "saved" },
-  ]);
-  expect(host.chatMessages).toMatchObject(expected);
-});
+    });
+    await handleSendChat(host);
+    if (timing === "replace after ack") {
+      refresh();
+    }
+    const expected = [prompt, { content: [{ text: "Change" }] }, next];
+    expect(host.chatMessages).toMatchObject(expected);
+    reconcileChatInputCustody(host, undefined, [
+      { runId, state: "consumed", consumedByEventId: "saved" },
+    ]);
+    expect(host.chatMessages).toMatchObject(expected);
+  },
+);
 
 it("keeps submission order when the second correction is acknowledged first", async () => {
   const first = createDeferred<{ runId: string; status: "started" }>();

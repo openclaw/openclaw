@@ -181,7 +181,7 @@ export function chatInputSuccessors<T>(
   const observed = new Set(order);
   const inputPositions = new Map<string, number>();
   const runPositions = new Map<string, number>();
-  const added: string[] = [];
+  const added: { key: string; saved: boolean }[] = [];
   const onlyPending = order.every(isPending);
   let followsHistory = false;
   for (const [key, item] of current) {
@@ -199,8 +199,8 @@ export function chatInputSuccessors<T>(
       runPositions.set(identity.runId, index);
     }
     const saved = identity.id !== null || identity.sequence !== null;
-    if (!observed.has(key) && (saved ? onlyPending || followsHistory : identity.sendId)) {
-      added.push(key);
+    if (!observed.has(key) && (saved || identity.sendId)) {
+      added.push({ key, saved });
     }
   }
   return (key: string, targetRunId?: string) => {
@@ -210,8 +210,15 @@ export function chatInputSuccessors<T>(
     }
     const target = targetRunId ? (runPositions.get(targetRunId) ?? -1) : -1;
     const follows = (candidate: string) => (inputPositions.get(candidate) ?? -1) > target;
-    const anchored = followsHistory || target >= 0 || !current.has(key);
-    return order.slice(position + 1).find(follows) ?? (anchored ? added.find(follows) : undefined);
+    const anchored = followsHistory || target >= 0;
+    const handoff = !current.has(key);
+    return (
+      order.slice(position + 1).find(follows) ??
+      added.find(
+        (candidate) =>
+          follows(candidate.key) && (anchored || (handoff && (onlyPending || !candidate.saved))),
+      )?.key
+    );
   };
 }
 
@@ -243,8 +250,10 @@ function retainChatInputOrder(
     if (order.includes(key)) {
       return projection;
     }
-    const after = position.afterKey ?? (position.targetRunId && `send:${position.targetRunId}`);
-    const boundary = after ? order.indexOf(after) : -1;
+    const boundary = Math.max(
+      position.afterKey ? order.indexOf(position.afterKey) : -1,
+      position.targetRunId ? order.indexOf(`send:${position.targetRunId}`) : -1,
+    );
     const successor = order.findIndex((candidate, index) => {
       const identity = inputs.get(candidate)?.identity;
       if (identity?.role !== "user" || identity.isImported) {
