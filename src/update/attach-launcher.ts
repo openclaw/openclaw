@@ -4,6 +4,7 @@ import { resolveServiceEntrypoint } from "../daemon/service-layout.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { gitReleaseSlot } from "../infra/git-release-paths.js";
+import { isPathStrictlyInside } from "../infra/path-guards.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import type { ServingRelease } from "./serving-release.js";
@@ -73,6 +74,10 @@ export async function markServiceCheckoutForwarding(
 
 export async function markForwarding(runningRoot: string, launcher: string, prefix: string) {
   if (runningRoot.startsWith(path.join(prefix, "releases") + path.sep)) {
+    return;
+  }
+  const releaseStore = await fs.realpath(path.join(prefix, "releases")).catch(ignoreMissingPath);
+  if (releaseStore && isPathStrictlyInside(releaseStore, await fs.realpath(runningRoot))) {
     return;
   }
   const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(() => null);

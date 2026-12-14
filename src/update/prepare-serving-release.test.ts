@@ -807,7 +807,13 @@ describe("preparing the selected Git release", () => {
     expect(await readTrial()).toBeNull();
   });
 
-  it.each(["cancel", "cancel equivalent path", "blocked marker", "failed publication"])(
+  it.each([
+    "cancel",
+    "cancel equivalent path",
+    "cancel state alias",
+    "blocked marker",
+    "failed publication",
+  ])(
     "keeps the historical canonical trial usable until replacement succeeds (%s)",
     async (scenario) => {
       const { prefix, git, updater, serving, servingSha, slot, checkout } = await selectedRelease();
@@ -816,6 +822,12 @@ describe("preparing the selected Git release", () => {
       await git("worktree", "move", updater, releaseRoot);
       await publishGitRelease({ prefix, releaseRoot, trial: true, pending: true });
       const launcher = path.join(prefix, "openclaw-launcher.mjs");
+      if (scenario === "cancel state alias") {
+        const alias = path.join(root, "state-alias");
+        await fs.symlink(path.dirname(prefix), alias, "junction");
+        vi.stubEnv("OPENCLAW_STATE_DIR", alias);
+        await fs.mkdir(path.join(serving, ".openclaw-launcher"));
+      }
       const original = await fs.readFile(launcher, "utf8");
       if (scenario === "cancel equivalent path") {
         const file = path.join(prefix, "releases/.trial");
