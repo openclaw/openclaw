@@ -9,6 +9,7 @@ const PREAMBLE_HEADLINE_MAX_CHARS = 120;
 const PREAMBLE_PUBLISH_INTERVAL_MS = 2_000;
 
 type PreambleEntry = {
+  itemId?: string;
   complete: boolean;
   headline: string;
   lastPublishedAt: number;
@@ -41,8 +42,9 @@ export function createSessionObserverPreamblePublisher(params: {
       return;
     }
     const saveCompleted = (digest: SessionObserverDigest) => {
-      if (entry.complete && state.lastPreambleHeadline !== entry.headline) {
-        state.lastPreambleHeadline = entry.headline;
+      if (entry.complete) {
+        entry.complete = false;
+        state.lastCompletedPreamble = { itemId: entry.itemId, headline: entry.headline };
         params.persist(state, digest);
       }
     };
@@ -105,15 +107,19 @@ export function createSessionObserverPreamblePublisher(params: {
       }
       const existing = entries.get(state);
       const ending = event.data.phase === "end";
-      const previousHeadline =
-        state.lastPreambleHeadline ??
-        (!ending && state.previousDigest?.runId === state.runId
-          ? state.previousDigest.headline
-          : "");
-      if (!existing && previousHeadline === headline) {
-        if (event.data.phase === undefined) {
-          state.lastPreambleHeadline = headline;
-        }
+      const itemId = typeof event.data.itemId === "string" ? event.data.itemId : undefined;
+      const last = state.lastCompletedPreamble;
+      if (last?.headline === headline && last.itemId === itemId) {
+        return true;
+      }
+      if (
+        !existing &&
+        !last &&
+        event.data.phase === undefined &&
+        state.previousDigest?.runId === state.runId &&
+        state.previousDigest.headline === headline
+      ) {
+        state.lastCompletedPreamble = { itemId, headline };
         return true;
       }
       const entry = existing ?? {
@@ -123,6 +129,7 @@ export function createSessionObserverPreamblePublisher(params: {
         published: false,
         updatedAt: event.ts,
       };
+      entry.itemId = itemId;
       entry.complete = ending || event.data.phase === undefined;
       entry.headline = headline;
       entry.updatedAt = event.ts;

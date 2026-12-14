@@ -111,7 +111,7 @@ it.each(["restored", "richer", "revived"] as const)(
     );
     await send("Checking files");
     const target = mode === "revived" ? state("Reviewing the implementation") : session;
-    target.lastPreambleHeadline = session.lastPreambleHeadline;
+    target.lastCompletedPreamble = session.lastCompletedPreamble;
     if (mode === "richer") {
       publisher.clear(session);
     }
@@ -123,7 +123,7 @@ it.each(["restored", "richer", "revived"] as const)(
       });
     }
     await send("Checking files", target, mode === "revived" ? 2_000 : 2_001);
-    expect(target.lastPreambleHeadline).toBe("Checking files");
+    expect(target.lastCompletedPreamble?.headline).toBe("Checking files");
     expect(publish).toHaveBeenCalledTimes(mode === "restored" ? 0 : 1);
   },
 );
@@ -136,9 +136,9 @@ it("replays a queued preamble after dormant-state revival", async () => {
   const dormant = createDormantSessionObserverRun(original);
   publisher.clear(original);
 
-  expect(dormant.lastPreambleHeadline).toBe("Published headline");
+  expect(dormant.lastCompletedPreamble?.headline).toBe("Published headline");
   const revived = state("Published headline");
-  revived.lastPreambleHeadline = dormant.lastPreambleHeadline;
+  revived.lastCompletedPreamble = dormant.lastCompletedPreamble;
   await send("Queued headline", revived);
 
   expect(publish).toHaveBeenCalledTimes(2);
@@ -147,13 +147,13 @@ it("replays a queued preamble after dormant-state revival", async () => {
 
 it("saves an unfinished live headline once when a model digest intervenes", async () => {
   const { session, publisher, persist } = fixture("Previous work");
-  const send = (phase: string) =>
+  const send = (phase: string, itemId = "first", progressText = "Checking files") =>
     publisher.handle(session, {
       runId: session.runId,
       seq: 1,
       stream: "item",
       ts: Date.now(),
-      data: { kind: "preamble", phase, progressText: "Checking files" },
+      data: { kind: "preamble", phase, itemId, progressText },
     });
   await send("update");
   publisher.clear(session);
@@ -165,4 +165,12 @@ it("saves an unfinished live headline once when a model digest intervenes", asyn
     session,
     expect.objectContaining({ headline: "Checking files" }),
   );
+  publisher.clear(session);
+  session.previousDigest = state("Checking another task").previousDigest;
+  await send("end");
+  expect(persist).toHaveBeenCalledTimes(1);
+  await send("update", "second", "Checking");
+  await send("end", "second");
+  expect(persist).toHaveBeenCalledTimes(2);
+  expect(session.previousDigest?.headline).toBe("Checking files");
 });
