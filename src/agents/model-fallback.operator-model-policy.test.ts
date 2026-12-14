@@ -82,7 +82,6 @@ it("lets the next turn retry a cooled-down model after its dispatch policy check
         ...candidate,
         operatorAuthority,
         resolveAgentHarnessRuntimeOverride: () => {
-          // Deny this candidate at dispatch after it passes initial selection.
           modelAllowed = false;
           return undefined;
         },

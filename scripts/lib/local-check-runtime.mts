@@ -300,7 +300,7 @@ export function applyLocalTsgoPolicy(
   args: string[],
   env: Env,
   hostResources: Resources,
-  coreProject = false,
+  boundedProject?: "core" | "extensions" | "test",
 ) {
   const nextEnv = { ...env };
   const nextArgs = [...args];
@@ -323,21 +323,27 @@ export function applyLocalTsgoPolicy(
   if (localCheckEnabled && nextEnv.OPENCLAW_TSGO_PPROF_DIR && !hasFlag(nextArgs, "--pprofDir")) {
     insertBeforeSeparator(nextArgs, "--pprofDir", nextEnv.OPENCLAW_TSGO_PPROF_DIR);
   }
-  const coreTsrs =
-    coreProject &&
+  const boundedTsrs =
+    boundedProject !== undefined &&
     resolveTypeCheckTool(process.platform, process.arch, nextEnv, nextArgs) === "tsrs";
+  // The extension and test capacity probes only qualify the Rust checker.
+  // Keep the existing host-based limits for their Go and profiling paths.
+  const checkResources =
+    boundedProject !== undefined && boundedProject !== "core" && !boundedTsrs
+      ? { ...hostResources, memoryCapacityBytes: undefined }
+      : hostResources;
   if (
     shouldThrottleLocalChecks(
       nextEnv,
-      hostResources,
+      checkResources,
       "auto",
-      coreTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+      boundedTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
     ) ||
-    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(hostResources))
+    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(checkResources))
   ) {
     insertBeforeSeparator(nextArgs, "--singleThreaded");
     insertBeforeSeparator(nextArgs, "--checkers", "1");
-    applyThrottledGoRuntimeEnv(nextEnv, hostResources);
+    applyThrottledGoRuntimeEnv(nextEnv, checkResources);
   }
 
   return { env: nextEnv, args: nextArgs };
@@ -365,11 +371,13 @@ export function applyLocalOxlintPolicy(args: string[], env: Env, hostResources: 
     return index < 0 ? undefined : (options[index]!.split("=")[1] ?? options[index + 1]);
   };
   const threads = option("--threads");
-  const extensionShard = option("--tsconfig") === "extensions/tsconfig.json";
+  const tsconfig = option("--tsconfig");
+  const extensionShard = tsconfig === "extensions/tsconfig.json";
+  const ci = isCiLikeEnv(nextEnv);
+  const constrainedCiHost = ci && isConstrainedCiCheckHost(hostResources);
   const balancedCiShard =
-    isCiLikeEnv(nextEnv) &&
+    constrainedCiHost &&
     !isLocalCheckEnabled(nextEnv) &&
-    isConstrainedCiCheckHost(hostResources) &&
     nextEnv.OPENCLAW_OXLINT_BATCH_CONCURRENCY === "1" &&
     nextEnv.OPENCLAW_OXLINT_BOUNDED_SHARD_ARGS === JSON.stringify(args) &&
     hostResources.platform === "linux" &&
@@ -377,23 +385,27 @@ export function applyLocalOxlintPolicy(args: string[], env: Env, hostResources: 
     hostResources.memoryCapacityBytes != null &&
     resolveCheckMemoryCapacityBytes(hostResources) >= 15 * GIB &&
     (hostResources.memoryLimitBytes ?? 0) >= (extensionShard ? 10 : 14) * GIB &&
-    ["config/tsconfig/oxlint.core.json", "extensions/tsconfig.json"].includes(
-      option("--tsconfig") ?? "",
-    ) &&
+    (tsconfig === "config/tsconfig/oxlint.core.json" || extensionShard) &&
     ((!hasFlag(nextArgs, "--threads") && threads === undefined) ||
       threads === "1" ||
       threads === "2");
-  if (balancedCiShard) {
+  const roomyNpmCoreShard =
+    ci &&
+    !constrainedCiHost &&
+    !isLocalCheckEnabled(nextEnv) &&
+    nextEnv.OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE === "1" &&
+    nextEnv.OPENCLAW_OXLINT_BATCH_CONCURRENCY === "1" &&
+    tsconfig === "config/tsconfig/oxlint.core.json";
+  if (balancedCiShard || roomyNpmCoreShard) {
     if (!hasFlag(nextArgs, "--threads")) {
       insertBeforeSeparator(nextArgs, "--threads=2");
     }
     nextEnv.GOMAXPROCS ||= "4";
-    nextEnv.GOGC ||= "100";
+    if (balancedCiShard) {
+      nextEnv.GOGC ||= "100";
+    }
     nextEnv.GOMEMLIMIT ||= "8GiB";
-  } else if (
-    shouldThrottleLocalChecks(nextEnv, hostResources) ||
-    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(hostResources))
-  ) {
+  } else if (shouldThrottleLocalChecks(nextEnv, hostResources) || constrainedCiHost) {
     if (!hasFlag(nextArgs, "--threads")) {
       insertBeforeSeparator(nextArgs, "--threads=1");
     }

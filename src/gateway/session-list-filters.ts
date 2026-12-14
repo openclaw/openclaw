@@ -71,6 +71,7 @@ export type SessionListFilteredEntries = {
   ownerSessionCounts?: SessionOwnerSessionCount[];
   ownerSessionProfiles?: ReadonlyMap<string, string>;
   people?: SessionsListResult["people"];
+  peopleCandidates?: ReadonlyMap<string, NonNullable<SessionsListResult["people"]>[number]>;
   peopleIncomplete?: boolean;
   peopleSessionCount?: number;
   activityExpiresAt?: number;
@@ -120,7 +121,75 @@ export type SessionListFilterParams = {
     includeDisplayDeadline?: boolean,
   ) => { view: NonNullable<SessionsListParams["subagentView"]>; expiresAt: number } | undefined;
   involvementKeys: (profileId: string, personal: boolean) => ReadonlySet<string>;
+  profileIndex?: {
+    activityFacetRevision: object;
+    references: (reference: string) => Iterable<SessionEntryPair>;
+    entries: (profileId: string) => Iterable<SessionEntryPair>;
+  };
+  profilePass?: { kind: "facets" } | { kind: "rows"; id: string | undefined };
 };
+
+export function resolveIndexedSessionListProfile(
+  params: SessionListFilterParams,
+  reference: string,
+  index: NonNullable<SessionListFilterParams["profileIndex"]>,
+) {
+  const context = params.getRowContext();
+  const identities = params.userProfileIdentityById ?? context.userProfileIdentityById;
+  const projectOwner = context.identityProjection?.owner ?? projectSessionOwner;
+  const projectPeople = context.identityProjection?.people ?? projectSessionPeople;
+  const visible = ([key, entry]: SessionEntryPair) =>
+    params.entryFilter?.(key, entry, expectDefined(params.getTarget(key), "selection row owner")) ??
+    true;
+  const viewerId =
+    params.viewerProfileId && resolveSessionProfileId(params.viewerProfileId, identities);
+  const checked = new Map<string, boolean>();
+  const allowedProfileIds = params.restrictProfileReferences
+    ? {
+        has(id: string) {
+          if (id === viewerId) {
+            return true;
+          }
+          let allowed = checked.get(id);
+          if (allowed === undefined) {
+            allowed = false;
+            for (const pair of index.entries(id)) {
+              if (!visible(pair)) {
+                continue;
+              }
+              const entry = pair[1];
+              const owner = projectOwner(entry, identities, params.cfg, params.configuredAgentIds);
+              if (
+                projectPeople(entry, identities, owner?.actor).some((p) => p.identity.id === id)
+              ) {
+                allowed = true;
+                break;
+              }
+            }
+            checked.set(id, allowed);
+          }
+          return allowed;
+        },
+      }
+    : undefined;
+  function* visibleReferences() {
+    for (const pair of index.references(reference)) {
+      if (visible(pair)) {
+        yield pair;
+      }
+    }
+  }
+  const result = resolveSessionListProfileReference(
+    reference,
+    visibleReferences(),
+    identities,
+    allowedProfileIds,
+  );
+  if (!result.ok) {
+    throw new Error("Person link is ambiguous. Use a longer profile ID in the Activity URL.");
+  }
+  return result.value;
+}
 
 function matchesSessionListSearch(fields: Array<string | undefined>, search: string): boolean {
   return fields.some(
@@ -160,6 +229,8 @@ export function filterSessionEntries(
   window?: { offset: number; limit?: number; ownerLimit: number },
 ): SessionListFilteredEntries {
   const { cfg, opts, now, configuredAgentIds } = params;
+  const profileRows = params.profilePass?.kind === "rows" ? params.profilePass : undefined;
+  const facetsOnly = params.profilePass?.kind === "facets";
   let rowContext: SessionListRowContext | undefined;
   const getRowContext = () => (rowContext ??= params.getRowContext());
   const search = normalizeSessionSearchLiteral(opts.search);
@@ -199,7 +270,7 @@ export function filterSessionEntries(
   const involvingActorId = normalizeOptionalString(params.involvingActorId);
 
   const visibleEntries: SessionEntryPair[] = [];
-  if (opts.involvingProfileId) {
+  if (opts.involvingProfileId && !profileRows) {
     for (const pair of params.entries("all")) {
       if (
         params.entryFilter?.(
@@ -214,7 +285,9 @@ export function filterSessionEntries(
     }
   }
   const allowedProfileIds =
-    opts.involvingProfileId && params.restrictProfileReferences ? new Set<string>() : undefined;
+    opts.involvingProfileId && !profileRows && params.restrictProfileReferences
+      ? new Set<string>()
+      : undefined;
   if (allowedProfileIds) {
     if (params.viewerProfileId) {
       allowedProfileIds.add(resolveSessionProfileId(params.viewerProfileId, identities));
@@ -226,22 +299,24 @@ export function filterSessionEntries(
       }
     }
   }
-  const profileReference = opts.involvingProfileId
-    ? resolveSessionListProfileReference(
-        opts.involvingProfileId,
-        visibleEntries,
-        identities,
-        allowedProfileIds,
-      )
-    : undefined;
+  const profileReference =
+    opts.involvingProfileId && !profileRows
+      ? resolveSessionListProfileReference(
+          opts.involvingProfileId,
+          visibleEntries,
+          identities,
+          allowedProfileIds,
+        )
+      : undefined;
   if (profileReference && !profileReference.ok) {
     throw new Error("Person link is ambiguous. Use a longer profile ID in the Activity URL.");
   }
-  const selectedProfileId = profileReference?.value;
+  const selectedProfileId = profileRows?.id ?? profileReference?.value;
 
-  const candidateEntries = opts.involvingProfileId
-    ? visibleEntries.filter(([, entry]) => matchesSessionArchiveFilter(entry, opts.archived))
-    : params.entries(opts.archived);
+  const candidateEntries =
+    opts.involvingProfileId && !profileRows
+      ? visibleEntries.filter(([, entry]) => matchesSessionArchiveFilter(entry, opts.archived))
+      : params.entries(opts.archived);
   const includeGlobal = opts.includeGlobal === true;
   const includeUnknown = opts.includeUnknown === true;
   const spawnedBy = typeof opts.spawnedBy === "string" ? opts.spawnedBy : "";
@@ -445,6 +520,7 @@ export function filterSessionEntries(
   const searchBeforeDisclosure =
     params.entryFilter !== undefined &&
     !opts.involvingProfileId &&
+    !facetsOnly &&
     !searchRunState &&
     !opts.subagentView &&
     opts.snoozedOnly !== true &&
@@ -454,6 +530,14 @@ export function filterSessionEntries(
   for (const pair of candidateEntries) {
     const key = pair[0];
     const entry = pair[1];
+    if (
+      profileRows &&
+      activeCutoff !== undefined &&
+      (opts.sortBy === "activity" ? sessionActivityTimestamp(entry) : (entry.updatedAt ?? 0)) <
+        activeCutoff
+    ) {
+      continue;
+    }
     if (
       opts.requireLastInteraction === true &&
       (!isFinitePositiveTimestamp(entry.lastInteractionAt) ||
@@ -496,7 +580,10 @@ export function filterSessionEntries(
     if (earlySearch && !searchBeforeDisclosure(key, entry, target)) {
       continue;
     }
-    if (!opts.involvingProfileId && params.entryFilter?.(key, entry, target) === false) {
+    if (
+      (!opts.involvingProfileId || profileRows) &&
+      params.entryFilter?.(key, entry, target) === false
+    ) {
       continue;
     }
     if (spawnedBy) {
@@ -538,7 +625,7 @@ export function filterSessionEntries(
     if (!earlySearch && matchesSearch && !matchesSearch(key, entry, target)) {
       continue;
     }
-    if (activeMinutes !== undefined) {
+    if (activeMinutes !== undefined && !profileRows) {
       const activity =
         opts.sortBy === "activity" ? sessionActivityTimestamp(entry) : (entry.updatedAt ?? 0);
       const expiresAt = activity + activeMinutes * 60_000;
@@ -573,7 +660,7 @@ export function filterSessionEntries(
     ) {
       continue;
     }
-    if (!params.pageOnly && effectiveOwner) {
+    if (!params.pageOnly && !profileRows && effectiveOwner) {
       addSessionOwnerFacetIdentity(ownerFacet, effectiveOwner);
     }
     if (creatorId && resolveSessionCreatorActor(entry.createdActor)?.id !== creatorId) {
@@ -587,19 +674,22 @@ export function filterSessionEntries(
     }
     if (opts.includePeople || opts.involvingProfileId) {
       const associated = projectPeople(entry, identities, effectiveOwner);
-      peopleSessionCount += 1;
-      peopleIncomplete ||=
-        (entry.participantCount ?? entry.participants?.length ?? 0) >= MAX_SESSION_PARTICIPANTS ||
-        entry.participants?.some((participant) => participant.identity.type === "legacy") === true;
-      for (const person of associated) {
-        const existing = people.get(person.identity.id);
-        if (existing) {
-          existing.identity = person.identity;
-          existing.label = person.label;
-          existing.avatarUrl = person.avatarUrl;
-          existing.sessionCount += 1;
-        } else {
-          people.set(person.identity.id, { ...person, sessionCount: 1 });
+      if (!profileRows) {
+        peopleSessionCount += 1;
+        peopleIncomplete ||=
+          (entry.participantCount ?? entry.participants?.length ?? 0) >= MAX_SESSION_PARTICIPANTS ||
+          entry.participants?.some((participant) => participant.identity.type === "legacy") ===
+            true;
+        for (const person of associated) {
+          const existing = people.get(person.identity.id);
+          if (existing) {
+            existing.identity = person.identity;
+            existing.label = person.label;
+            existing.avatarUrl = person.avatarUrl;
+            existing.sessionCount += 1;
+          } else {
+            people.set(person.identity.id, { ...person, sessionCount: 1 });
+          }
         }
       }
       if (opts.involvingProfileId) {
@@ -612,6 +702,9 @@ export function filterSessionEntries(
           pulsePeople.add(person.identity.id);
         }
       }
+    }
+    if (facetsOnly) {
+      continue;
     }
     if (
       ownerSessionCounts &&
@@ -667,7 +760,10 @@ export function filterSessionEntries(
     }
   }
 
-  const { people: visiblePeople, overflow } = projectSessionPeopleFacet(people, selectedProfileId);
+  const facet =
+    opts.includePeople && !facetsOnly && !profileRows
+      ? projectSessionPeopleFacet(people, selectedProfileId)
+      : undefined;
   if (activityPulse && pulsePeople) {
     activityPulse.people = pulsePeople.size;
   }
@@ -687,10 +783,10 @@ export function filterSessionEntries(
     involvingProfileId: selectedProfileId,
     ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
     ...(activityPulse ? { activityPulse } : {}),
-    ...(opts.includePeople
+    ...(opts.includePeople && !profileRows
       ? {
-          people: visiblePeople,
-          peopleIncomplete: peopleIncomplete || overflow,
+          ...(facet ? { people: facet.people } : { peopleCandidates: people }),
+          peopleIncomplete: peopleIncomplete || facet?.overflow === true,
           peopleSessionCount,
         }
       : {}),

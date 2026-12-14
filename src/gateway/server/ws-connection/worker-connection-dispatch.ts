@@ -52,6 +52,11 @@ import {
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
   validateWorkerTurnAdmissionParams,
 } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import {
+  WORKER_TURN_STEER_RECEIPT_METHOD,
+  WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
+  validateWorkerTurnSteerReceiptParams,
+} from "../../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { WorkerConnectionIdentity } from "../../worker-environments/connection-identity.js";
 import type { createWorkerTurnRpc } from "../../worker-environments/worker-turn-rpc.js";
@@ -87,6 +92,7 @@ export type WorkerConnectionService = Pick<
       | "cancelInference"
       | "admitTurn"
       | "observeModel"
+      | "receiveTurnSteerReceipt"
       | "refreshGitHubBinding"
       | "execApproval"
       | "admitTool"
@@ -235,6 +241,16 @@ export async function dispatchWorkerRequest(params: {
     return execute(
       WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
       validateWorkerModelObservation,
+      operation && ((request) => operation.call(service, params.identity, request)),
+      workerProtocolError("invalid-frame"),
+      () => workerProtocolError("gateway-unavailable"),
+    );
+  }
+  if (params.request.method === WORKER_TURN_STEER_RECEIPT_METHOD) {
+    const operation = service.receiveTurnSteerReceipt;
+    return execute(
+      WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
+      validateWorkerTurnSteerReceiptParams,
       operation && ((request) => operation.call(service, params.identity, request)),
       workerProtocolError("invalid-frame"),
       () => workerProtocolError("gateway-unavailable"),
