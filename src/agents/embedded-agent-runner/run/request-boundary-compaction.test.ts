@@ -49,6 +49,7 @@ import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
+import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import {
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
@@ -681,6 +682,24 @@ describe("warm text compaction at the request boundary", () => {
       ).toMatchObject({ summary: expect.stringContaining("Keep the codeword copper") });
     },
   );
+
+  it("retries an invalid warm checkpoint without rewriting the conversation", async () => {
+    replies = ["done", "summary"];
+    const f = await fixture();
+    const observer = createPromptCacheRequestObserver(
+      { sessionId: f.session.sessionId, streamStrategy: "test" },
+      () => {},
+    );
+    f.onModelRequest.mockImplementation(async (requestModel, context, signal) => {
+      await observer.onModelRequest(requestModel, context, signal);
+      return undefined;
+    });
+    await f.submit();
+    expect(JSON.stringify(requests[1]?.messages.at(-1))).toContain(
+      "Your previous reply was not accepted",
+    );
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
 
   it("continues without compacting when warm and cold both fail", async () => {
     replies = ["length", "done", "done"];
