@@ -47,10 +47,21 @@ describe("native protocol build artifacts", () => {
         "ProgressCardChangedEvent.revision: Double?",
         "SessionsTitlePrepareResult.title: String?",
         "UpdateRunRecord.confirmedatms: Int64?",
+        "UpdateRunResult.runid: String?",
       ]),
     );
     expect(nullableScalars.some((field) => field.endsWith(": Int?"))).toBe(false);
     console.info("Generated required nullable Swift scalars:", JSON.stringify(nullableScalars));
+    const updateRunResult = swift
+      .split("public struct UpdateRunResult: Codable, Sendable {")[1]
+      ?.split("\npublic ")[0];
+    expect(updateRunResult).toBeDefined();
+    expect(updateRunResult).toContain("public let runid: String?");
+    expect(updateRunResult).toContain("        runid: String?,\n");
+    expect(updateRunResult).toContain(
+      "self.runid = try container.decode(String?.self, forKey: .runid)",
+    );
+    expect(updateRunResult).toContain("try container.encode(runid, forKey: .runid)");
   });
 
   it("generates through a symlink, skips unchanged outputs, recovers deletion, and invalidates schema changes", () => {
