@@ -176,6 +176,7 @@ export async function renameStagedNpmPackageRoot(
   source: string,
   destination: string,
   platform: NodeJS.Platform = process.platform,
+  deadlineAtMs?: number,
 ): Promise<void> {
   if (platform !== "win32") {
     await fs.rename(source, destination);
@@ -183,6 +184,7 @@ export async function renameStagedNpmPackageRoot(
   }
   await renamePackageRootWithWindowsRetries(source, destination, () => {}, {
     operation: "staging",
+    deadlineAtMs,
   });
 }
 
@@ -190,8 +192,9 @@ async function renamePackageRootWithWindowsRetries(
   source: string,
   destination: string,
   assertCurrent: () => void,
-  options: { operation: string; warn?: (message: string) => void },
+  options: { operation: string; warn?: (message: string) => void; deadlineAtMs?: number },
 ): Promise<BigIntStats> {
+  const deadlineAtMs = options.deadlineAtMs;
   const sourceIdentity = fsSync.lstatSync(source, { bigint: true });
   const parents = [...new Set([path.dirname(source), path.dirname(destination)])].map(
     (directory) => ({ directory, identity: fsSync.lstatSync(directory, { bigint: true }) }),
@@ -201,6 +204,13 @@ async function renamePackageRootWithWindowsRetries(
   try {
     await retryAsync(
       async () => {
+        if (
+          renameFailure !== undefined &&
+          deadlineAtMs !== undefined &&
+          Date.now() >= deadlineAtMs
+        ) {
+          throw renameFailure;
+        }
         renameFailure = undefined;
         assertCurrent();
         for (const { directory, identity } of parents) {
@@ -220,9 +230,16 @@ async function renamePackageRootWithWindowsRetries(
         attempts: 16,
         minDelayMs: 250,
         maxDelayMs: 5_000,
+        delayMs: ({ attempt }) => {
+          const backoffMs = Math.min(5_000, 250 * 2 ** (attempt - 1));
+          return deadlineAtMs === undefined
+            ? backoffMs
+            : Math.min(backoffMs, Math.max(deadlineAtMs - Date.now(), 0));
+        },
         shouldRetry: (error) =>
           error === renameFailure &&
-          ["EPERM", "EBUSY", "EACCES"].some((code) => hasErrnoCode(error, code)),
+          ["EPERM", "EBUSY", "EACCES"].some((code) => hasErrnoCode(error, code)) &&
+          (deadlineAtMs === undefined || Date.now() < deadlineAtMs),
         onRetry: ({ err, attempt, maxAttempts, delayMs }) => {
           if (options.warn) {
             options.warn(
