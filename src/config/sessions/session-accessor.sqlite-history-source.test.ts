@@ -44,14 +44,14 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
         readTranscriptEvents(append) {
           append({ ...header, id: scope.sessionId });
           let parentId: string | null = null;
-          for (let index = 0; index < 80; index++) {
+          for (let index = 0; index < 140; index++) {
             const id = `msg-${index}`;
             append(messageEvent(id, parentId, `active message ${index}`));
             parentId = id;
           }
-          // Off-path branch sibling off msg-10, followed by active continuation off msg-79.
+          // Off-path branch sibling off msg-10, followed by active continuation off msg-139.
           append(messageEvent("off-path-msg", "msg-10", "off-path branch message"));
-          append(messageEvent("msg-80", parentId, "active tip message"));
+          append(messageEvent("msg-140", parentId, "active tip message"));
         },
       },
     ]);
@@ -109,9 +109,20 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
 
     const missing = readPage(["absent-id"]);
     expect(missing.ids).toEqual([]);
+    expect(missing.nextCursor).toBeUndefined();
     expect(missing.counts.coverageProbe).toBe(1);
     expect(missing.counts.fallbackScan).toBe(0);
     expect(missing.counts.activeLookup).toBe(0);
+
+    // Exhausting a full 128-ID batch before trailing active + off-path events ends pagination
+    // immediately without emitting a continuation cursor into the fallback scanner.
+    const fullBatchIds = Array.from({ length: 128 }, (_, index) => `msg-${index}`);
+    const fullBatch = readPage(fullBatchIds);
+    expect(fullBatch.ids).toEqual(fullBatchIds);
+    expect(fullBatch.nextCursor).toBeUndefined();
+    expect(fullBatch.counts.coverageProbe).toBe(1);
+    expect(fullBatch.counts.fallbackScan).toBe(0);
+    expect(fullBatch.counts.activeLookup).toBe(1);
 
     // Removing one identity row forces the fallback path so unindexed events remain visible,
     // and continuation pages do not repeat the whole-transcript coverage count.

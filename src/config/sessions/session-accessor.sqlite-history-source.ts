@@ -77,6 +77,7 @@ export function readSessionTranscriptSourcePageFromProjection(
   const kept = window?.keptMessagePositions ?? [];
   const selectedIds = options.messageIds?.map((id) => id.trim());
   let matchedSeqs: number[] | undefined;
+  let remainingMatchedSeqs: Set<number> | undefined;
   if (
     !options.cursor &&
     selectedIds &&
@@ -111,6 +112,7 @@ export function readSessionTranscriptSourcePageFromProjection(
           .where("event_id", "in", selectedIds)
           .where("seq", "<=", snapshot.indexedSeq),
       ).rows.map((row) => row.seq);
+      remainingMatchedSeqs = new Set(matchedSeqs);
     }
   }
   const selectedSequences =
@@ -248,6 +250,7 @@ export function readSessionTranscriptSourcePageFromProjection(
     );
     let messageSeq: number = cursor.messageSeq;
     for (const row of selected) {
+      remainingMatchedSeqs?.delete(row.seq);
       const event = payloads.get(row.seq);
       if (
         kind === "off-path" ||
@@ -274,6 +277,10 @@ export function readSessionTranscriptSourcePageFromProjection(
           ? last.position + (kind === "off-path" ? 0 : 1)
           : cursor.position;
     cursor = { kind, position, messageSeq, snapshot };
+    if (remainingMatchedSeqs?.size === 0) {
+      cursor = undefined;
+      break;
+    }
     if (admitted < rows.length) {
       break;
     }
