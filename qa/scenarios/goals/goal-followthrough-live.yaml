@@ -137,7 +137,7 @@ flow:
                   doneFiles.set(cursor, fs.readFile(artifactPath, "utf8").then(async (contents) => {
                     const stat = await fs.stat(artifactPath);
                     return { contents, stat };
-                  }).catch(() => undefined));
+                  }).catch(() => null));
                 });
                 try {
                   return await waitForCompletedQaReply(state, continueInbound, liveTurnTimeoutMs(env, 90000));
@@ -180,11 +180,8 @@ flow:
         - set: deadlineMarker
           value:
             expr: retainedMarkers[0]
-        - set: completionCandidates
-          value:
-            expr: retainedMarkers.filter((marker) => marker.cursor > continueCursor)
         - assert:
-            expr: completionCandidates.length > 0
+            expr: deadlineMarker?.cursor > continueCursor
             message:
               expr: "`goal continuation omitted its retained completion marker after continue: ${continueReply.text}`"
         - call: readQaSessionTranscriptEvents
@@ -260,7 +257,7 @@ flow:
               - set: doneMarker
                 value:
                   expr: >-
-                    completionCandidates.find(({ message, firstDoneAt }) => completionRunId === continueRunId
+                    retainedMarkers.find(({ message, firstDoneAt }) => completionRunId === continueRunId
                       ? message.replyToId === continueInbound.id && firstDoneAt >= completionAt
                       : (message.replyToId === undefined || message.replyToId === goalStartInbound.id) &&
                         firstDoneAt >= completionReceipt.timestamp &&
@@ -271,7 +268,7 @@ flow:
             else:
               - set: doneMarker
                 value:
-                  expr: completionCandidates.find(({ firstDoneAt }) => firstDoneAt >= completionAt)
+                  expr: retainedMarkers.find(({ firstDoneAt }) => firstDoneAt >= completionAt)
         - set: artifactDeadline
           value:
             expr: Math.min(deadlineMarker.firstDoneAt, completionAt)
@@ -291,9 +288,12 @@ flow:
         - set: firstDoneFile
           value:
             expr: await doneFiles.get(deadlineMarker.cursor)
+        - assert:
+            expr: firstDoneFile === undefined || firstDoneFile?.contents === artifact
+            message: goal artifact was missing or different at the first retained DONE
         - set: publication
           value:
-            expr: "firstDoneFile?.contents === artifact ? firstDoneFile.stat : artifactStat"
+            expr: firstDoneFile?.stat ?? artifactStat
         - assert:
             expr: publication.mtimeMs >= continueInbound.timestamp
             message: goal published the artifact before continue arrived

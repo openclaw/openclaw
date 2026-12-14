@@ -472,7 +472,7 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
       ) => {
         const continued = inbound.text === "continue";
         for (const delivery of order.deliveries ?? []) {
-          if (delivery.at >= 1000 !== continued) {
+          if (delivery.at > 1000 !== continued) {
             continue;
           }
           const marker = state.addOutboundMessage({
@@ -744,24 +744,33 @@ describe("scenario-flow-runner", () => {
     );
   });
 
+  it("rejects a correction in the same millisecond as the first DONE", async () => {
+    const { result } = runGoalFlow({
+      deliveries: [{ at: 1030, text: goalDone }],
+      beforeRewrite: "unfinished",
+      artifactChangedAt: 1030,
+      receipt: { at: 1070, runId: "continue-run" },
+    });
+    await expect(result).rejects.toThrow("different at the first retained DONE");
+  });
+
+  it("rejects DONE before continue even when their timestamps tie", async () => {
+    const { result } = runGoalFlow({
+      deliveries: [{ at: 1000, text: goalDone }],
+      artifactAt: 1000,
+      receipt: { at: 1020, runId: "continue-run" },
+    });
+    await expect(result).rejects.toThrow(
+      "goal continuation omitted its retained completion marker",
+    );
+  });
+
   it.each([
     {
       name: "identical rewrite after recorded completion",
       ...automaticGoalOrder,
       beforeRewrite: goalArtifactText,
       artifactChangedAt: 1060,
-    },
-    {
-      name: "wrong content at first DONE corrected before completion",
-      deliveries: [{ at: 1030, text: goalDone }],
-      beforeRewrite: "unfinished",
-      artifactChangedAt: 1060,
-      receipt: { at: 1070, runId: "continue-run" },
-    },
-    {
-      name: "DONE before continue -> write -> second DONE",
-      deliveries: [{ at: 950, text: goalDone }],
-      receipt: { at: 1020, runId: "continue-run" },
     },
     { name: "session completion 1005 -> write 1010 without a receipt", sessionCompletedAt: 1005 },
     {
