@@ -8,7 +8,6 @@ const executionCloseSchema = z.strictObject({
 });
 export type ComputerHostExecutionClose = z.infer<typeof executionCloseSchema>;
 
-/** The helper and its owned processes are gone, but provider finalization failed. */
 export class ComputerHostFinalizationError extends Error {
   constructor(cause: Error) {
     super(cause.message, { cause });

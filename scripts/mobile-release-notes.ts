@@ -1,4 +1,3 @@
-// Preview/generation and rendering use the same owner as local and CI releases.
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -64,7 +63,6 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  // Provider errors can contain request diagnostics. Never echo credentials or raw responses.
   console.error(
     error instanceof Error
       ? error.message.replace(/sk-[A-Za-z0-9_-]+/gu, "[redacted]")

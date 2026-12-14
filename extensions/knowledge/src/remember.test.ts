@@ -17,6 +17,7 @@ import {
   storeFixture,
   toolContext,
   useTestTempDirs,
+  withUserMessage,
 } from "./test-support.js";
 import { digest } from "./vault.js";
 
@@ -39,17 +40,21 @@ async function fixture() {
       { requestId: randomUUID(), title, type: "project", body: "Project page.\n", ...extra },
       owner,
     );
-  const remember = (items: any, extra = {}) =>
-    service.remember(
+  const remember = (items: any, extra: Partial<RememberInput> = {}) => {
+    const excerpt =
+      extra.excerpt ??
+      "User: we picked option B because it ships sooner.\nUser: I prefer short replies.";
+    return service.remember(
       {
         requestId: randomUUID(),
         attribution: "user in test session, 2026-10-19",
-        excerpt: "User: we picked option B because it ships sooner.\nUser: I prefer short replies.",
+        excerpt,
         items,
         ...extra,
       },
-      owner,
+      withUserMessage(owner, excerpt),
     );
+  };
   const record = (id: string) =>
     service.record_detail({ id, includeMetadata: true, includeEvidence: true }, owner);
   const withdraw = (saved: SavedRevision, reason: string) =>
@@ -77,16 +82,17 @@ async function fixture() {
 
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
+  const first = "We chose glass because it is legible underwater.";
+  const excerpts = [first, "The dive team chose glass for legibility.", "\uFEFF" + first];
   const input = {
     sessionKey: "agent:main:readable",
     through: 1_800_000_000_000,
-    lessons: [
-      {
-        excerpt: "We chose glass because it is legible underwater.",
-        text: "The team chose glass for underwater legibility.",
-        kind: "decision" as const,
-      },
-    ],
+    lessons: excerpts.map((excerpt) => ({
+      excerpt,
+      text: "The team chose glass for underwater legibility.",
+      kind: "decision" as const,
+      occurred_at: "2025-01",
+    })),
   };
   const legacy = { sessionKey: "agent:main:legacy", updatedAt: input.through - 100 };
   await f.service.save_page(
@@ -100,36 +106,32 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   );
   const updatedAt = input.through + 46;
   const sources = [{ sessionKey: input.sessionKey, updatedAt }];
+  const newerListing = { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] };
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
   expect(await f.service.plan_conversations({ sources: [...sources, legacy] }, f.owner)).toEqual({
     pending: [input.sessionKey],
     covered: [{ ...legacy, through: legacy.updatedAt }],
   });
   const result = await f.service.finish_conversation(input, f.owner);
+  const coveredWindow = {
+    sessionKey: input.sessionKey,
+    through: input.through,
+    requestId: result.requestId,
+  };
   expect(await f.service.plan_conversations({ sources }, f.owner)).toEqual({
     pending: [],
-    covered: [
-      {
-        sessionKey: input.sessionKey,
-        through: input.through,
-        updatedAt,
-        requestId: result.requestId,
-      },
-    ],
+    covered: [{ ...coveredWindow, updatedAt }],
   });
   expect(result.state).toBe("published");
-  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
-  expect(
-    await f.service.plan_conversations(
-      { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] },
-      f.owner,
-    ),
-  ).toEqual({
+  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0", "lesson1"]);
+  for (const [n, item] of result.items!.slice(1).entries()) {
+    expect((await f.record(item.id)).evidence?.[0]?.excerpt).toBe(excerpts[n]);
+  }
+  expect(await f.service.plan_conversations(newerListing, f.owner)).toEqual({
     pending: [input.sessionKey],
     covered: [],
     previousCursors: [{ sessionKey: input.sessionKey, through: input.through }],
   });
-  // A fresh interpretation of the same window can find nothing new. Recovery returns only the original publication.
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);
   const again = await reopened.finish_conversation({ ...input, lessons: [] }, f.owner);
@@ -137,21 +139,9 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   await expect(
     f.remember([{ kind: "fact", text: "A different claim." }], { requestId: result.requestId }),
   ).rejects.toThrow("different payload");
-  expect(
-    await reopened.plan_conversations(
-      { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] },
-      f.owner,
-    ),
-  ).toEqual({
+  expect(await reopened.plan_conversations(newerListing, f.owner)).toEqual({
     pending: [],
-    covered: [
-      {
-        sessionKey: input.sessionKey,
-        through: input.through,
-        updatedAt: updatedAt + 1,
-        requestId: result.requestId,
-      },
-    ],
+    covered: [{ ...coveredWindow, updatedAt: updatedAt + 1 }],
   });
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => "covered" };
   expect(await reopened.finish_conversation(input, f.owner)).toEqual(again);
@@ -159,7 +149,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     reopened.finish_conversation({ ...input, through: input.through + 1 }, f.owner),
   ).rejects.toThrow("No published receipt");
   f.owner.tool.toolBindings = {};
-  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(1);
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
   const checkpointId = result.items![0]!.id;
   expect((await f.record(checkpointId)).record?.body).toContain(input.sessionKey);
   const next = await f.service.finish_conversation(
@@ -288,6 +278,11 @@ it("remember preserves different assertion dates and origins within calls and ag
   }
   expect(saved.items.at(-1)!.status).toBe("duplicate");
   expect(saved.items.at(-1)!.id).toBe(saved.items.at(-2)!.id);
+  const month = { kind: "event", text: "The workshop opened.", occurred_at: "2025-01" };
+  const same = await f.remember([month, month], { excerpt: "Workshop\0minutes" });
+  expect(same.items.map((i) => i.status)).toEqual(["inserted", "duplicate"]);
+  expect(same.items[1]!.id).toBe(same.items[0]!.id);
+
   const repeated = await f.remember(items);
   expect(repeated.receipt).toBe(null);
   expect(repeated.items.map((i) => i.status)).toStrictEqual(items.map(() => "duplicate"));
@@ -315,6 +310,8 @@ it("remember rejects agent inference and oversized excerpts and replays a host f
   await expect(readOnly.remember(input, f.owner)).rejects.toThrow(
     "Knowledge writes are disabled. This call used request ID",
   );
+  flush.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
   const saved = await f.service.remember(input, flush),
     retried = await f.service.remember(input, flush);
   expect(saved.items[0]!.status).toBe("inserted");
@@ -381,13 +378,18 @@ it("requires explicit receipt recovery when a legacy batch omitted an assertion"
     ],
     deriveMemoryFlushRequestId(flushId, "Ships Friday.\nShips Friday."),
   );
-  // The original writer collapsed equal text/kind/subjects before attach + batch.
   const receipt = await retainedRememberBatch(f, input);
   const changedDates = [input.items[0]!, { ...input.items[1]!, occurred_at: "2026-11-03" }];
   await expect(f.retry({ ...input, requestId: undefined }, flushId)).rejects.toThrow(
     receipt.requestId,
   );
-  const fresh = await f.retry({ ...input, requestId: randomUUID(), items: changedDates });
+  f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
+  const fresh = await f.retry({
+    ...input,
+    requestId: randomUUID(),
+    items: changedDates,
+  });
   expect(fresh.items.map((item) => item.status)).toEqual(["duplicate", "inserted"]);
   expect((await f.record(fresh.items[1]!.id)).record?.metadata?.occurred_at).toBe("2026-11-03");
   await f.withdraw(receipt, "Original withdrawn.");
@@ -427,7 +429,7 @@ it("does not substitute a replacement for an unrecorded external duplicate in a 
 const rememberIntent = (input: RememberInput) =>
   digest(canonical({ operation: "remember", input }));
 
-function archiveUpload(input: RememberInput & { requestId: string }) {
+function archiveUpload(input: ReturnType<typeof archiveRequest>) {
   return {
     requestId: input.requestId,
     filename: "excerpt.txt",
@@ -464,6 +466,8 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
       "interrupted",
     );
     const before = duplicate ? f.files() : undefined;
+    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+      [input.excerpt, "Other bytes."].includes(excerpt) ? excerpt : undefined;
     const retry = (changes = {}) => f.retry({ ...input, ...changes });
     await expect(retry({ attribution: "Another speaker" })).rejects.toThrow(/different metadata/);
     await expect(retry({ excerpt: "Other bytes." })).rejects.toThrow(/differs/);
@@ -484,7 +488,7 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
 
 async function retainedRememberBatch(
   f: Awaited<ReturnType<typeof fixture>>,
-  input: RememberInput & { requestId: string },
+  input: ReturnType<typeof archiveRequest>,
   intent?: string,
   subjectId?: string,
   storage = new KnowledgeStorage(f.config),
@@ -665,6 +669,8 @@ it("returns the winning duplicate when another writer accepts a planned insert",
   let originalFiles: string[] = [];
   writer.run = async (access, operation) => {
     const planned = await scan(access, operation);
+    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+      excerpt === text ? excerpt : undefined;
     await f.service.remember({ ...input, requestId: randomUUID() }, f.owner);
     winner = await f.retry(input);
     originalFiles = f.files();

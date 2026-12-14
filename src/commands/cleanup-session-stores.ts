@@ -1,11 +1,13 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { shortenHomePath } from "../utils.js";
 
 export async function removeAgentSessionStores(
   cfg: OpenClawConfig,
   runtime: RuntimeEnv,
   dryRun: boolean,
+  skippedPaths: readonly string[] = [],
 ): Promise<void> {
   const { previewSessionStoreReset, resetSessionStore } =
     await import("../config/sessions/session-accessor.sqlite-reset.js");
@@ -15,7 +17,6 @@ export async function removeAgentSessionStores(
     await import("../config/sessions/session-store-target-runtime.js");
   const { listConfiguredSessionStoreAgentIds } =
     await import("../config/sessions/targets-configured-agents.js");
-  // Recovery discovery pairs each selected store with the physical owner resolved by the worker.
   const request = prepareSessionStoreTargetInventory(
     cfg,
     listConfiguredSessionStoreAgentIds(cfg),
@@ -36,7 +37,6 @@ export async function removeAgentSessionStores(
           : [],
       ),
   );
-  // Discovery skips stores held for recovery. Reset must report their pending history.
   const held = request.recoveryExclusions;
   const failures = (held?.agentIds ?? []).map(
     (id) => `Session store for ${id} is unavailable for reset`,
@@ -47,6 +47,9 @@ export async function removeAgentSessionStores(
   ];
   const previouslyReset: string[] = [];
   for (const target of targets) {
+    if (skippedPaths.some((db) => isSameOpenClawAgentDatabasePath(db, target.database.path))) {
+      continue;
+    }
     try {
       const preview = previewSessionStoreReset(target, { configured, previouslyReset });
       const label = shortenHomePath(preview.databasePath);
@@ -63,7 +66,6 @@ export async function removeAgentSessionStores(
         if (preview.unverifiedSibling) {
           throw new Error(preview.unverifiedSibling);
         }
-        // In a batch, the last selected owner releases a file shared by multiple stores.
         previouslyReset.push(preview.databasePath);
       } else {
         await resetSessionStore(target, { configured });

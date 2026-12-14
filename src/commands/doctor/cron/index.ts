@@ -1,4 +1,3 @@
-// Doctor cron repair orchestration for legacy stores, run logs, payloads, and warnings.
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../../../packages/terminal-core/src/note.js";
@@ -25,9 +24,8 @@ import {
 } from "./legacy-repair.js";
 import {
   formatLegacyIssuePreview,
-  formatLegacyGatewayExecAdvisory,
-  formatScheduledToolPolicyAdvisory,
   formatUnresolvedPromptAdvisory,
+  legacyCronAuthorityAdvisories,
 } from "./repair-plan.js";
 import { rethrowSqliteSchemaVersionError } from "./schema-safety.js";
 import { normalizeStoredCronJobs } from "./store-migration.js";
@@ -38,7 +36,6 @@ export {
   noteLegacyWhatsAppCrontabHealthCheck,
 } from "./warnings.js";
 
-// The advisory threshold is independent of the scheduler's transient-retry budget.
 const CHRONIC_FAILURE_MIN_CONSECUTIVE_ERRORS = 3;
 
 function inspectCronJobHealth(jobs: Array<Record<string, unknown>>) {
@@ -55,11 +52,9 @@ function inspectCronJobHealth(jobs: Array<Record<string, unknown>>) {
     if (typeof state !== "object" || state === null) {
       continue;
     }
-    // Scheduler startup owns interruption recovery; Doctor only reports retained markers.
     if ("runningAtMs" in state && typeof state.runningAtMs === "number") {
       inFlightCount += 1;
     }
-    // Match the scheduler: only an explicit false disables a job.
     if (
       job.enabled !== false &&
       "consecutiveErrors" in state &&
@@ -117,7 +112,6 @@ function dockerStreamInventory(state: LegacyCronRepairState): HealthFinding[] {
     }
   }
   if (state.ownerRows.length > state.loadedJobs.length) {
-    // Read the definition and its ID from the same row. The loader can omit retired rows.
     for (const row of state.ownerRows) {
       if (!inventory.has(row.job_id)) {
         inspect(
@@ -166,7 +160,6 @@ async function dockerStreamCleanupFindings(selectedStoreKey?: string): Promise<H
       if (!ownerKey.startsWith("cron:")) {
         continue;
       }
-      // Other partitions may no longer have a job or even an entry in the cron store inventory.
       const target =
         selectedPrefix && ownerKey.startsWith(selectedPrefix)
           ? ownerKey.slice(selectedPrefix.length)
@@ -199,6 +192,7 @@ function legacyCronStoreFinding(params: {
   readonly path: string;
   readonly requirement: string;
   readonly fixHint?: string;
+  readonly details?: HealthFinding["details"];
 }): HealthFinding {
   return {
     checkId: LEGACY_CRON_STORE_CHECK_ID,
@@ -206,6 +200,7 @@ function legacyCronStoreFinding(params: {
     message: params.message,
     path: params.path,
     requirement: params.requirement,
+    ...(params.details && { details: params.details }),
     fixHint:
       params.fixHint ??
       `Run ${formatCliCommand("openclaw doctor --fix")} to normalize legacy cron storage.`,
@@ -314,34 +309,8 @@ export async function collectLegacyCronStoreHealthFindings(params: {
         "Inspect the automation and update its trigger script manually to use direct tool calls.",
     });
   }
-  for (const [names, requirement, description] of [
-    [
-      normalized.legacyScheduledToolPolicyJobs,
-      "cron-scheduled-authority-reauthorization",
-      "require explicit scheduled authority reauthorization",
-    ],
-    [
-      normalized.invalidScheduledToolPolicyJobs,
-      "cron-scheduled-authority-valid",
-      "have invalid scheduled authority provenance",
-    ],
-  ] as const) {
-    if (names.length > 0) {
-      recordFinding({
-        message: `${pluralize(names.length, "tool-bearing automation")} ${description}.`,
-        requirement,
-        fixHint: `Review with ${formatCliCommand("openclaw automations list --all")} and reauthorize with ${formatCliCommand("openclaw automations edit <id> --tools <tool,...>")}.`,
-      });
-    }
-  }
-
-  if (normalized.legacyGatewayExecJobs.length > 0) {
-    recordFinding({
-      message: `${pluralize(normalized.legacyGatewayExecJobs.length, "automation")} require recreation because they grant the retired \`gateway_exec\` alias.`,
-      requirement: "legacy-gateway-exec-recreation",
-      fixHint:
-        "Review the affected jobs with `openclaw automations list --all`, then recreate each one from a fresh authenticated creator turn or explicitly reauthorize its complete tool cap from a trusted operator shell.",
-    });
+  for (const finding of legacyCronAuthorityAdvisories(normalized)) {
+    recordFinding(finding);
   }
 
   const notifyCount = rawJobs.filter((job) => job.notify === true).length;
@@ -515,16 +484,12 @@ export async function maybeRepairLegacyCronStore(params: {
     );
   }
   const notifyCount = rawJobs.filter((job) => job.notify === true).length;
-  // Unresolved agentTurn command prompts are not auto-fixable; keep them out of the
-  // --fix preview so the repair note does not promise a fix that never lands (#94655).
   for (const advisory of [
     formatUnresolvedPromptAdvisory(normalized.unresolvedAgentTurnCommandPromptJobs, "command"),
     formatUnresolvedPromptAdvisory(normalized.unresolvedAgentTurnShellToolPromptJobs, "shell"),
-    formatScheduledToolPolicyAdvisory({
-      legacyJobs: normalized.legacyScheduledToolPolicyJobs,
-      invalidJobs: normalized.invalidScheduledToolPolicyJobs,
-    }),
-    formatLegacyGatewayExecAdvisory(normalized.legacyGatewayExecJobs),
+    ...legacyCronAuthorityAdvisories(normalized).map(
+      ({ message, fixHint }) => `${message}\n- ${fixHint}`,
+    ),
   ]) {
     if (advisory) {
       note(advisory, "Cron");

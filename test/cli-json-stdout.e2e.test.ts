@@ -48,7 +48,6 @@ describe("cli json stdout contract", () => {
                 : []),
             ].join("\n"),
           ).toString("base64");
-          // CI and the endpoint are named inputs, independent of the test runner's environment.
           const result = runBuiltCli(
             tempHome,
             ["telemetry", "show", ...(format === "JSON" ? ["--json"] : [])],
@@ -87,7 +86,6 @@ describe("cli json stdout contract", () => {
             });
             expect(result.stdout).toBe(`${JSON.stringify(payload)}\n`);
           } else {
-            // Human TTY output includes the startup banner before the inspection report.
             const report = result.stdout.slice(result.stdout.indexOf("Feature stats:"));
             const lines = report.trimEnd().split("\n");
             expect(lines).toEqual([
@@ -109,7 +107,7 @@ describe("cli json stdout contract", () => {
           }
           if (tty && format === "text") {
             expect(result.stdout).toContain("OpenClaw");
-            expect(result.stderr).toContain("\u001B[?25h");
+            expect(result.stderr).toBe("\r\u001B[2K");
             expect(result.stderr).not.toContain("TELEMETRY_NETWORK_FORBIDDEN");
           } else {
             expect(result.stderr).toBe("");

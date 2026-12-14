@@ -60,7 +60,6 @@ export function parseGeneratedAsyncAnswer(
     const next = question.questions[index + 1];
     const separator = next ? `\n\n${quoteQuestion(next.title)}\n\n` : undefined;
     const answerEnd = separator ? message.indexOf(separator, offset) : message.length;
-    // Free text can contain quoted headings. Do not guess a section boundary.
     if (
       answerEnd < offset ||
       (separator && message.includes(separator, answerEnd + separator.length))

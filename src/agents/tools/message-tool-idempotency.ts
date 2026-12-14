@@ -1,14 +1,13 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { sha256Base64UrlPrefix } from "../../infra/crypto-digest.js";
-import type { GatewayCallOptions } from "./gateway.js";
 
 const MESSAGE_TOOL_IDEMPOTENCY_ENVELOPE_PARAM_KEYS = new Set<string>([
   "gatewayToken",
   "gatewayUrl",
   "idempotencyKey",
   "timeoutMs",
-] satisfies Array<keyof GatewayCallOptions | "idempotencyKey">);
+]);
 
 function canonicalizeMessageToolIdempotencyValue(value: unknown): unknown {
   if (Array.isArray(value)) {

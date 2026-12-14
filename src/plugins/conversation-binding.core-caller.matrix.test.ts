@@ -41,7 +41,6 @@ const matrixAuth = {
   userId: "@bot:example.org",
   accessToken: "placeholder-token",
 };
-// The observer store uses this no-op authority; Matrix's runtime store runs production checks.
 const storeAuthority = {
   assertCurrent() {},
 };
@@ -125,12 +124,10 @@ async function createMatrixSpawnFixture() {
     maxAgeMs: 0,
     enableSweeper: false,
   };
-  // The manager starts inside Matrix's instance, as channel startup does.
   const manager = await matrix.run(async () => {
     setMatrixRuntime(observedRuntime);
     return await createMatrixThreadBindingManager(managerParams);
   });
-  // stop() rethrows a failed queued write; each case asserts that failure through the spawn result.
   onTestFinished(() => manager.stop().catch(() => {}));
   const observer = createPluginStateKeyedStoreV2ForTests<StoredMatrixBinding>(
     "matrix",
@@ -149,8 +146,6 @@ async function createMatrixSpawnFixture() {
     },
     readStoredTargets: async () =>
       (await observer.entries()).map((entry) => entry.value.targetSessionKey),
-    // A Gateway chat.send turn into a Matrix room session runs sessions_spawn from core,
-    // so no plugin instance is current when the binding is written.
     spawnOutsidePluginInstance: (childSessionKey: string) => {
       expect(pluginInstanceInvocation.getStore()).toBeUndefined();
       return bindThreadForSubagentSpawn({

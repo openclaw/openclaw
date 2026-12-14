@@ -79,8 +79,6 @@ async function collectWorkspaceStatusPluginVersionReadiness(params: {
     }
     return status.pluginVersionRestartReadiness;
   } catch {
-    // The core Gateway health check owns general collection failures. Without status we
-    // cannot establish that a managed service and version-bound plugin make this check apply.
     return undefined;
   }
 }
@@ -102,7 +100,6 @@ async function runHeartbeatRetirementHealth(ctx: DoctorHealthFlowContext): Promi
   await maybeMigrateHeartbeatCadenceToCron(heartbeatRetirementInputs(ctx));
 }
 
-/** Both heartbeat contributions run the same retirement; the second finds the first's result. */
 async function checkHeartbeatRetirementContributionPending(ctx: DoctorHealthFlowContext) {
   const { checkHeartbeatRetirementPending } =
     await import("../commands/doctor-heartbeat-retirement.js");
@@ -123,6 +120,7 @@ export function resolveFinalDoctorHealthContributions(params: {
       run: runGatewayServicesHealth,
     }),
     createDoctorHealthContribution("doctor:host-desktop", "Host desktop", {
+      updateWork: { kind: "standalone" },
       healthChecks: {
         description: "Gateway-host desktop enablement, reachability, and RFB security state.",
         defaultEnabled: false,
@@ -568,6 +566,7 @@ export function resolveFinalDoctorHealthContributions(params: {
       },
     ),
     createDoctorHealthContribution("doctor:shell-completion", "Shell completion", {
+      updateWork: { kind: "standalone" },
       healthCheckIds: ["core/doctor/shell-completion"],
       async pending(ctx) {
         const { checkShellCompletionRepairPending } =
@@ -577,7 +576,6 @@ export function resolveFinalDoctorHealthContributions(params: {
       run: params.runShellCompletionHealth,
     }),
     createDoctorHealthContribution("doctor:gateway-health", "Gateway health", {
-      // Stays inside the stop: memory search and the Gateway daemon repair read its probe.
       pending: "diagnostic-only",
       healthCheckIds: ["core/doctor/gateway-health"],
       run: params.runGatewayHealthChecks,
@@ -650,6 +648,7 @@ export function resolveFinalDoctorHealthContributions(params: {
       run: runDevicePairingHealth,
     }),
     createDoctorHealthContribution("doctor:gateway-daemon", "Gateway daemon", {
+      updateWork: { kind: "standalone" },
       healthCheckIds: ["core/doctor/gateway-daemon"],
       pending: (ctx) => (repairsGatewayDaemon(ctx) ? "work" : "none"),
       run: runGatewayDaemonHealth,

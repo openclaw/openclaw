@@ -1,4 +1,3 @@
-// Verifies session thinking levels reach OpenAI and Codex Responses transports.
 import { createLlmRuntime } from "@openclaw/ai";
 import { Agent, type StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
@@ -160,7 +159,6 @@ describe("OpenAI thinking contract", () => {
     },
   );
 
-  // Qwen 3.8 templates accept low, medium, and xhigh; the map keeps high at the deepest tier.
   const qwen38ChatTemplateEfforts = {
     supportedReasoningEfforts: ["low", "medium", "xhigh"],
     reasoningEffortMap: { high: "xhigh" },
@@ -261,7 +259,6 @@ describe("OpenAI thinking contract", () => {
     },
   );
 
-  // GPT-family ids infer scalar effort lists; only an explicit declaration enables tiers.
   it.each(
     (["managed", "direct"] as const).flatMap((transport) =>
       ["qwen3.6-27b", "gpt-5.5"].map((modelId) => ({ transport, modelId })),

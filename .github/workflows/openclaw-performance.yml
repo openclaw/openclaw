@@ -797,7 +797,7 @@ jobs:
           fi
 
       # npm writes its own stack for "Exit handler never called!" only to its debug log,
-      # which stays on the runner (#204375). Keep it with the lane report.
+      # which stays on the runner. Keep it with the lane report.
       - name: Keep npm debug logs with the Kova report
         if: ${{ always() && steps.lane.outputs.run == 'true' }}
         shell: bash

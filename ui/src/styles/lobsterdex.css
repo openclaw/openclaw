@@ -76,7 +76,6 @@
   width: 90px;
   height: auto;
   aspect-ratio: 120 / 105;
-  /* Center the sprite in its 94px artwork slot without an extra grid item. */
   margin-block: calc((94px - 90px * 105 / 120) / 2);
   align-self: center;
   transform: none;
@@ -112,7 +111,6 @@
   filter: drop-shadow(0 0 4px rgba(244, 184, 64, 0.4));
 }
 
-/* The phone toolbar owns the title. Keep the visited count beside its description. */
 @media (max-width: 640px) {
   openclaw-lobsterdex-page > .content-header--intro {
     display: grid;

@@ -158,9 +158,7 @@ export function createUpdateRunProcessIdentityWarning(
           },
           { env },
         ),
-      ).catch(() => {
-        /* Identity warnings must not abort an update. */
-      });
+      ).catch(() => {});
     }
   };
 }

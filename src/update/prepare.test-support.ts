@@ -47,7 +47,6 @@ beforeEach(async () => {
   for (const key of ["container", "DOCKER_CONTAINER", "OPENCLAW_CONTAINER", "IN_NIX_SHELL"]) {
     vi.stubEnv(key, "");
   }
-  // Lease coordination stays inside this fixture, away from other local updates.
   const tmp = path.join(root, "tmp");
   await fs.mkdir(tmp);
   for (const key of ["TMPDIR", "TMP", "TEMP"]) {
@@ -100,7 +99,7 @@ export async function repository(
     path.join(source, "openclaw.mjs"),
     `import { spawnSync } from 'node:child_process';
     import fs from 'node:fs';
-    if (process.argv[3] === 'check-release') {
+    if (process.argv.includes('check-release')) {
       ${releaseAware ? `console.log(JSON.stringify(${JSON.stringify(check)})); process.exitCode = ${check.ok ? 0 : 1};` : "throw new Error('unsupported command');"}
     } else { ${pluginCommand} }`,
   );
@@ -161,6 +160,7 @@ export function registerGitBuildContextTests() {
       vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", inheritedUpdateContext);
       vi.stubEnv("sourceRuntimePrepared", undefined);
       vi.stubEnv("OPENCLAW_UPDATE_RESTART_CMD", inheritedRestartCommand);
+      vi.stubEnv("OPENCLAW_RUN_NODE_SKIP_DTS_BUILD", undefined);
       const target = await repository();
       const foreign = path.join(root, "foreign-checkout");
       const ownership = path.join(foreign, ".artifacts", "dist-artifacts.lock");
@@ -223,7 +223,7 @@ if (!preloadArgs.every((arg) => process.execArgv.includes(arg))) {
 require('node:fs').appendFileSync(${JSON.stringify(commandContext)}, JSON.stringify({
   command: process.argv[2], updateContext: process.env.OPENCLAW_UPDATE_IN_PROGRESS,
   sourceRuntimePrepared: process.env.sourceRuntimePrepared, restartCommand: process.env.OPENCLAW_UPDATE_RESTART_CMD,
-  cacheRoot: process.env.BUILD_ALL_CACHE_ROOT
+  cacheRoot: process.env.BUILD_ALL_CACHE_ROOT, skipDeclarations: process.env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD
 }) + '\\n');
 if (process.argv[2] === 'build') {
   require('node:module').registerHooks({ resolve(specifier, context, next) {
@@ -286,6 +286,7 @@ ${pnpmSource}
             sourceRuntimePrepared: "false",
             restartCommand: "",
             cacheRoot,
+            skipDeclarations: "1",
           })),
         ),
       );
@@ -310,7 +311,6 @@ ${pnpmSource}
       } else {
         await expect(fs.access(ownership)).rejects.toMatchObject({ code: "ENOENT" });
       }
-      // Published drivers without an explicit decision must still inspect the installed checkout.
       await expect(
         exec(
           node,

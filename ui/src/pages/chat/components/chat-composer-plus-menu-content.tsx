@@ -1,5 +1,7 @@
 import { createMemo, createSignal, lazy, Loading, Show } from "solid-js";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { uploadsEnabled } from "../../../lib/uploads.ts";
+import { ComposerLibrarySession } from "../composer-library-session.ts";
 import { ChatComposerPlusMenuBody } from "./chat-composer-plus-menu-body.tsx";
 import type {
   ChatComposerPlusMenuBodyProps,
@@ -15,15 +17,22 @@ export function ChatComposerPlusMenuContent(props: ChatComposerPlusMenuBodyProps
   const [capabilityRevision, refreshCapability] = createSignal(0);
   const resolved = createMemo<ChatComposerPlusMenuContentProps | undefined>((previous) => {
     const current = props.menu;
-    // Keep the native menu's retained rows dormant while it is closed.
     if (!current.open && (previous || !props.readMenu().overlay.open)) {
       return previous;
     }
     capabilityRevision();
     const capabilityMenu = current.capabilityMenu?.read();
+    const catalog = current.resourceCatalog;
     return {
       ...current,
       ...capabilityMenu,
+      resourceCatalog:
+        !current.attachments.imagesOnly &&
+        uploadsEnabled(current.attachments.uploadConfig) &&
+        catalog?.available() &&
+        catalog.snapshot().servers.some((server) => server.mentionTool)
+          ? catalog
+          : undefined,
       showCapabilities: capabilityMenu !== undefined,
       basePath: capabilityMenu?.basePath ?? "",
       skills: capabilityMenu?.skills ?? null,
@@ -51,7 +60,14 @@ export function ChatComposerPlusMenuContent(props: ChatComposerPlusMenuBodyProps
           { id: "plus-menu-loading", label: t("common.loading"), disabled: true },
         ])}
       >
-        {(menu) => <ChatComposerPlusMenuBody {...props} menu={menu()} open={props.menu.open} />}
+        {(menu) => (
+          <ChatComposerPlusMenuBody
+            {...props}
+            menu={menu()}
+            open={props.menu.open}
+            view={props.view === "resources" && !menu().resourceCatalog ? "root" : props.view}
+          />
+        )}
       </Show>
       <Show
         when={
@@ -61,8 +77,8 @@ export function ChatComposerPlusMenuContent(props: ChatComposerPlusMenuBodyProps
         {(initialize) => (
           <Loading>
             <ChatComposerCapabilityInitializer
-              initialize={(create) => {
-                initialize()(create);
+              initialize={(Host) => {
+                initialize()(() => new Host(ComposerLibrarySession));
                 refreshCapability((revision) => revision + 1);
                 if (props.readMenu().overlay.open) {
                   props.menu.capabilityMenu?.read()?.onLoadSkills();

@@ -1,15 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs --expose-gc scripts/perf/plugin-fresh-arrays-measure.mjs BASE_REF [CALLS=1000] [PAIRS=5] [WORKLOAD=all] [CANDIDATE_REF=WORKTREE]
- * Exact complete owner modules from BASE_REF versus CANDIDATE_REF, with shared
- * unchanged dependencies and in-memory API responses. Adjacent temporary modules
- * preserve normal import resolution and are removed on exit. No Gateway claim.
- * Workloads: ~1.5 KiB Discord Markdown, 100 Slack history messages, 50 X posts.
- * Counterbalanced CPU passes are untraced; allocation passes separately sample
- * owner stacks including collected objects. JSONL records source hashes, host load,
- * GC count/time/max/kind, RSS/heap, CPU/op, and sampled allocation/op.
- * WORKLOAD: all, discord, channel, dm, or x. Use one workload per short local run.
- * Set CANDIDATE_REF to BASE_REF for an A/A control; WORKTREE reads current files.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

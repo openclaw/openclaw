@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import OpenClawKit
-import OpenClawProtocol
 
 /// One word for where a plugin or skill stands, with the tone its list row draws it in.
 struct NativeToolStatus: Equatable {
@@ -42,6 +41,23 @@ struct NativeToolStatus: Equatable {
             return NativeToolStatus(tone: .warning, label: String(localized: "Unavailable"))
         }
         return NativeToolStatus(tone: .ready, label: String(localized: "Available"))
+    }
+}
+
+struct NativeToolSearch {
+    private let query: String
+
+    init(query: String) {
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isEmpty: Bool {
+        self.query.isEmpty
+    }
+
+    func filter<Item>(_ items: [Item], name: (Item) -> String) -> [Item] {
+        guard !self.isEmpty else { return items }
+        return items.filter { name($0).localizedStandardContains(self.query) }
     }
 }
 
@@ -103,6 +119,7 @@ final class NativeToolSettingsInventory {
     var pendingID: String?
     var failure: String?
     var notice: String?
+    var isOffline = false
 }
 
 struct NativeInstalledPluginsReport: Decodable {

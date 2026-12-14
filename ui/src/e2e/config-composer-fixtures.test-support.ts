@@ -87,8 +87,6 @@ export function computedStyles(control: Locator, names: readonly string[]) {
   }, names);
 }
 
-// Callers name the closed sections holding a nested control: opening every section in
-// document order until it rendered made the complete-schema form outlast its test timeout.
 export async function revealControl(control: Locator, sections: readonly string[] = []) {
   const page = control.page();
   for (const title of sections) {

@@ -12,8 +12,6 @@ import { CODEX_APP_SERVER_VERSION } from "./src/app-server/version.js";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-// Compile the source-only lazy adapter before timing the real request; built
-// production modules do not pay Vitest transformation costs inside its deadline.
 beforeAll(async () => {
   await Promise.all([
     import("./src/app-server/isolated-completion.js"),

@@ -136,6 +136,12 @@ Decision rules:
   delivery, including replies routed back to the originating channel.
   Handlers run sequentially and each handler sees the latest payload produced
   by higher-priority handlers.
+- In native webchat, changing the text of the final failure reply changes the
+  notice in live chat, reloaded history, and the session list. The run still
+  fails immediately. An unchanged, canceled, or empty reply keeps the original
+  failure notice, as does a hook that fails or times out without a rewrite.
+  If the Gateway stops before the hook settles, the original notice is still
+  available after restart. Provider policy notices retain their required wording.
 - `reply_payload_sending` payloads do not expose runtime trust markers such as
   `trustedLocalMedia`; plugins can edit payload shape but cannot grant local
   media trust.

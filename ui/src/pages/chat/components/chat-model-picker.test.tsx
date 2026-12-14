@@ -11,7 +11,6 @@ import {
   waitForModelMenu as waitForMenu,
 } from "./chat-model-picker.test-support.tsx";
 
-// Cold code loading is covered in Chromium; these cases exercise the loaded panel.
 beforeAll(async () => {
   await import("./chat-model-picker-panel.tsx");
 });
@@ -189,7 +188,6 @@ it.each([false, true])(
     flush();
     expect(more.isConnected).toBe(false);
     expect(rest()?.hidden).toBe(false);
-    // Keyboard focus lands on the first selectable revealed model, else back on search.
     expect(document.activeElement).toBe(restDisabled ? control(container, "search") : rest());
 
     control(container, "provider-toggle", "other")!.click();
@@ -246,7 +244,6 @@ it("keeps Anthropic runtime choices under one provider tab", async () => {
     "anthropic",
     "anthropic",
   ]);
-  // The shared provider tab keeps the selected runtime's account identity.
   expect(
     container.querySelector(
       '[data-chat-model-provider-group="anthropic"] .chat-controls__auth-meta-label',
@@ -255,6 +252,34 @@ it("keeps Anthropic runtime choices under one provider tab", async () => {
   expect(container.querySelectorAll("[data-chat-model-provider-toggle]")).toHaveLength(0);
   flush();
   expect(provider("anthropic/claude-sonnet-5-5")).toBe("anthropic");
+});
+
+it("keeps Default beside pinned runtime choices and clears both pins", async () => {
+  const onModelSelect = vi.fn(async () => {});
+  const runtimes = (id: string, isDefault = false) => [
+    option("openai", id, {
+      isDefault,
+      commitValue: isDefault ? "" : `openai/${id}`,
+      agentRuntime: "openclaw",
+    }),
+    option("openai", id, { label: `${id} codex`, agentRuntime: "codex", runtimeOverride: "codex" }),
+  ];
+  const { container } = mountPicker({
+    open: true,
+    modelOptions: [...runtimes("gpt-5.4", true), ...runtimes("gpt-5.4-mini")],
+    selectedModelValue: "openai/gpt-5.4-mini",
+    selectedAgentRuntime: "codex",
+    onModelSelect,
+  });
+  await waitForMenu(container);
+  const rows = [...container.querySelectorAll<HTMLElement>(modelControlSelector("option"))];
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "gpt-5.4Default",
+    "gpt-5.4-mini codex",
+    "gpt-5.4 codex",
+  ]);
+  rows[0]!.click();
+  expect(onModelSelect).toHaveBeenCalledWith("", "main", null);
 });
 
 it("keeps search live while targets load, then ranks model, target, and account choices", async () => {
@@ -324,7 +349,6 @@ it("keeps search live while targets load, then ranks model, target, and account 
   const details = container.querySelector<HTMLDetailsElement>("details")!;
   expect(findMenuShortcut(details, "1")).toBe(model);
   expect(findMenuShortcut(details, "2")).toBe(ranked()[2]);
-  // Account and selected rows consume positions without advertising a global shortcut.
   expect(findMenuShortcut(details, "3")).toBeUndefined();
   expect(findMenuShortcut(details, "4")).toBeUndefined();
   expect(model.hasAttribute("data-chat-model-highlighted")).toBe(true);
@@ -534,7 +558,7 @@ it.each(["missing-auth", "auth-failed"] as const)(
   },
 );
 
-it("renders the Claude login command as code and omits the redundant empty restriction note", async () => {
+it("omits a Claude login command and the redundant empty restriction note", async () => {
   const view = mountPicker({
     open: true,
     modelOptions: [
@@ -547,9 +571,10 @@ it("renders the Claude login command as code and omits the redundant empty restr
     modelCatalogState: { hasSnapshot: true, status: "ready" },
   });
   await waitForMenu(view.container);
-  expect(view.container.querySelector("[data-chat-model-auth-state] code")?.textContent).toBe(
-    "claude auth login",
-  );
+  const status = view.container.querySelector("[data-chat-model-auth-state]");
+  expect(status).not.toBeNull();
+  expect(status?.textContent).not.toContain("claude auth login");
+  expect(status?.querySelector("code")).toBeNull();
   view.update(
     pickerProps({
       open: true,

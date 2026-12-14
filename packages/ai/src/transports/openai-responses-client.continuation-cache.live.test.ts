@@ -6,30 +6,11 @@ import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import { captureOpenAIResponses } from "./openai-responses-live-capture.test-support.js";
 
-// Live coverage for the idle-TTL default bump and the ready-entry
-// count/byte-budget cache (this PR's own changes) against the *real* native
-// api.openai.com endpoint -- the existing continuation unit/mocked tests can
-// only prove this module's own selection and eviction logic; they cannot
-// prove the real API still honors previous_response_id, or that the new
-// capacity/byte-bookkeeping wired around a commit doesn't silently break the
-// wire request, for a genuine native connection with no compat opt-in
-// (ClawSweeper P1 on #134550: "no redacted after-fix real transport trace
-// shows the 90-minute reuse behavior").
-//
 const LIVE = process.env.OPENCLAW_LIVE_TEST === "1";
 const OPENAI_KEY = process.env.OPENAI_API_KEY ?? "";
 const describeLive = LIVE && OPENAI_KEY ? describe : describe.skip;
 const LIVE_MODEL_ID = process.env.OPENCLAW_LIVE_RESPONSES_MODEL || "gpt-5.6-luna";
 const LIVE_TIMEOUT_MS = 120_000;
-// Real wall-clock gap the second test waits between turns, comfortably past
-// the *former* 5-minute idle TTL this PR replaces -- a live run that only
-// sends turn 2 immediately (like the first test above) can't tell "the cache
-// survived because the new 90-minute TTL actually matters" apart from "the
-// cache would have survived under the old 5-minute TTL too" (ClawSweeper P2
-// on #134550: "does not show the proposed post-five-minute... improvement").
-// Real setTimeout, not fake timers: this exercises the real in-memory idle
-// eviction timer against real elapsed time, which fake timers can't stand in
-// for over a genuine network round trip.
 const PAST_FORMER_TTL_DELAY_MS = 6 * 60 * 1000;
 const DELAYED_TIMEOUT_MS = PAST_FORMER_TTL_DELAY_MS + LIVE_TIMEOUT_MS;
 
@@ -39,9 +20,6 @@ function userMessage(text: string, timestamp: number) {
 
 function model(): Model<"openai-responses"> {
   return makeProviderModel("openai-responses", "openai", LIVE_MODEL_ID, {
-    // No compat opt-in and no forward proxy: this is the plain native
-    // api.openai.com connection every real OpenClaw user gets by default --
-    // the exact path the idle-TTL default and cache-bound code changed.
     baseUrl: "https://api.openai.com/v1",
     contextWindow: 200_000,
   }) satisfies Model<"openai-responses">;
@@ -55,19 +33,11 @@ async function run(context: Context, sessionId: string): Promise<AssistantMessag
     transport: "sse",
     reasoningEffort: "low",
     maxTokens: 256,
-    // Native transport defaults are stateless; this fixture opts into stored replies.
     onPayload: (payload: Record<string, unknown>) => ({ ...payload, store: true }),
   } as never);
   return stream.result();
 }
 
-/** Runs the shared secret-recall two-turn proof, waiting `gapMs` of real
- * wall-clock time between the turns. A correct answer on turn 2 is only
- * possible if the real API resolved server-side state through
- * previous_response_id, not because the model got lucky on a self-contained
- * prompt -- and a captured trimmed input with no second copy of the secret
- * confirms the request genuinely omitted the full history, not just some
- * other, less telling field. */
 async function runSecretRecallProof(
   sessionId: string,
   secretCode: string,
@@ -108,9 +78,6 @@ async function runSecretRecallProof(
   });
   const requests = captured.requests;
 
-  // Exactly two requests reached the real API -- a rejected
-  // previous_response_id (the recovery path is a silent full-history
-  // resend) would show up as a third.
   expect(requests).toHaveLength(2);
   expect(requests[0]).not.toHaveProperty("previous_response_id");
   expect(requests[1]).toHaveProperty("previous_response_id");

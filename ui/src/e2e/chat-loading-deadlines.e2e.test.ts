@@ -265,7 +265,6 @@ suite.define(() => {
         await composer.fill(draft);
         await pauseVirtualClock(page);
         if (method === "chat.startup") {
-          // Preserve the first timeout and automatic retry before the shared deadline.
           await page.clock.fastForward(30_001);
           await page.clock.runFor(501);
           await gateway.waitForRequest(method, { after: 1 });
@@ -279,7 +278,7 @@ suite.define(() => {
         expect(await composer.inputValue()).toBe(draft);
         if (method === "chat.startup") {
           const errorText = await page.locator(".chat-history-error").textContent();
-          expect(errorText).toContain("Couldn’t load the conversation in time. Try again.");
+          expect(errorText).toContain("The request didn’t finish in time. Try again.");
           expect(await retry.isEnabled()).toBe(true);
           expect(
             await page.getByRole("button", { name: "Loading conversation…", exact: true }).count(),
@@ -291,7 +290,6 @@ suite.define(() => {
           expect(await queued.count()).toBe(1);
         } else {
           expect(await modelSelect.textContent()).toContain("Models unavailable");
-          // A saved explicit choice needs a receipt; empty automatic drafts remain Gateway-owned.
           expect(await start.getAttribute("aria-disabled")).toBe("true");
           await composer.press("Enter");
           expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
@@ -317,8 +315,6 @@ suite.define(() => {
         await expect
           .poll(async () => (await gateway.getRequests(method)).length)
           .toBe(attemptsBeforeRetry + 1);
-        // The native details toggle may send the retry after the click resolves.
-        // Advance its mock response timer only after that request is observed.
         await page.clock.runFor(100);
         if (method === "chat.startup") {
           await page.getByText(readyText, { exact: true }).waitFor();
@@ -351,7 +347,6 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           subscriptionInitialHistory: false,
           sessionKey,
-          // Account recovery can replace startup with a scoped history request.
           heldMethods: ["chat.startup", "chat.history", "chat.send"],
           sessions: [
             {
@@ -380,7 +375,6 @@ suite.define(() => {
         }
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-        // Fault injection controls only WebSocket delivery, never application state.
         await gateway.resolveDeferred("chat.startup");
         await expect
           .poll(

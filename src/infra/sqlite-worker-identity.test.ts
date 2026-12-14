@@ -78,7 +78,6 @@ it.each(["linux", "android"] as const)(
     const stat = fs.statSync;
     let ctimeAdvanceNs = 0n;
     mockProcessPlatform(platform);
-    // libuv fills birthtime from ctime when statx is unavailable, as on Termux.
     vi.spyOn(fs, "statSync").mockImplementation((...args) => {
       const result = stat(...args);
       const file = args[0];
@@ -89,7 +88,6 @@ it.each(["linux", "android"] as const)(
       return result;
     });
     syncBuiltinESMExports();
-    // The birthtime policy is fixed when the module loads.
     vi.resetModules();
     const identity = await import("./sqlite-worker-identity.js");
     const existing = identity.readDatabasePathIdentitySync(pathname);

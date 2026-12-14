@@ -27,7 +27,6 @@ export function runWithMetadataMessageAdmission<T>(
   let freshInvitationChecked = false;
   const readAuthority = () => {
     const source = controls?.pendingInput?.facts;
-    // Foreign custody keeps its original host owner's live assertion.
     if (source?.preparedAuthority && source.databasePath !== context.databasePath) {
       return null;
     }

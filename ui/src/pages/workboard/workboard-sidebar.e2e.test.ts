@@ -71,7 +71,7 @@ suite.define(() => {
         await button(page.locator(".workboard-filter-display"), "Compact").click();
         await page.keyboard.press("Escape");
         await button(sidebar, "Talk to your Home agent").click();
-        await button(page, "Open Home full page").click();
+        await page.getByRole("link", { name: /^Open .+ chat$/ }).click();
         await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/chat(?:\/|$)/u);
         await workboard.hover();
         const newConversation = sidebar.getByRole("link", {

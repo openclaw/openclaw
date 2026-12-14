@@ -2,11 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
+import { checkUpdateStatus } from "../../infra/update-check.js";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
-import { markForwarding } from "../../update/run.js";
+import { markForwarding } from "../../update/attach-launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
@@ -122,6 +123,13 @@ describe("update command admission with fresh state", () => {
     const bytes = fs.readFileSync(manifest);
     const slot = path.join(prefix, "openclaw");
     fs.symlinkSync(selected, slot, "junction");
+    const status = () => checkUpdateStatus({ root: slot, includeRegistry: false });
+    await expect(status()).resolves.toMatchObject({
+      root: slot,
+      installKind: "package",
+      packageManager: "npm",
+      deps: { manager: "npm" },
+    });
 
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
 
@@ -144,6 +152,8 @@ describe("update command admission with fresh state", () => {
       ],
     });
 
+    await markForwarding(frontend, manifest, prefix);
+    await expect(status()).resolves.toMatchObject({ packageManager: "unknown" });
     fs.unlinkSync(path.join(frontend, ".openclaw-launcher"));
     await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });
     expectJson({ status: "skipped", mode: "unknown" });

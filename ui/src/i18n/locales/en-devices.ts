@@ -2,8 +2,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerRouteSubtitlesEnglish } from "./en-route-subtitles.ts";
 import { en } from "./en.ts";
 
-// Devices-page and pairing-dialog copy follows those lazy consumers, rather
-// than making every Control UI startup pay for controls it may never open.
 const enDevices = {
   devices: {
     readOnly: {
@@ -80,6 +78,15 @@ const enDevices = {
         "Device {nodeVersion}; Gateway {gatewayVersion}. Update the older version to match.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
+      backgroundStopUnavailable: "Can’t confirm command stops",
+      backgroundStopUnavailableTitle:
+        "If someone loses access, this device can’t confirm that their background commands have stopped.",
+      backgroundStopUpdateCli:
+        "Run openclaw update on this device. For an installed service, run openclaw node restart. If you started it in a terminal, stop and rerun your openclaw node run command.",
+      backgroundStopUpdateMac:
+        "In the OpenClaw Mac app, go to Dashboard → Settings → Updates → This Mac and choose Check for Updates. Reopen the app if it doesn’t relaunch.",
+      backgroundStopUpdateOther: "Update OpenClaw on this device, then reconnect it.",
+      backgroundStopUpdateGuide: "Update instructions",
       workerMissingTitle:
         "Required device software is missing. Start a new session on this device to reinstall it.",
       manualWake: "Manual wake required",
@@ -96,6 +103,7 @@ const enDevices = {
       deviceToken: "Device token",
       capabilities: "Capabilities",
       commands: "Commands",
+      permissions: "Permissions",
       offline: "Disconnected",
       approve: "Approve",
       approveName: "Approve {name}",

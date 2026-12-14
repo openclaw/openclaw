@@ -1,4 +1,3 @@
-/** Regular-agent client for the OpenClaw system agent. */
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -10,6 +9,7 @@ import {
   hashRuntimeConfigValue,
   selectLiveRuntimeConfig,
 } from "../../config/runtime-snapshot.js";
+import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
@@ -58,6 +58,7 @@ function stableDelegationSessionId(sessionKey: string | undefined, agentId: stri
 type DelegateToolOptions = Pick<
   OpenClawToolsOptions,
   | "sandboxed"
+  | "sessionId"
   | "runSessionKey"
   | "agentSessionKey"
   | "agentChannel"
@@ -91,7 +92,6 @@ function execDefaultsParams(options: DelegateToolOptions) {
   };
 }
 
-/** Consume the policy inside its captured store and classification lifetime. */
 export async function createOpenClawDelegateToolsForRunAsync(
   options: DelegateToolOptions,
   preparation: PreparedToolConstruction,
@@ -104,26 +104,18 @@ export async function createOpenClawDelegateToolsForRunAsync(
     execDefaultsParams(options),
     preparation,
     async (defaults, prepareCurrentRead) => {
-      let readCurrent: () => ResolvedExecDefaults;
-      try {
-        readCurrent = await prepareCurrentRead();
-      } catch {
-        // Optional automatic authority must not disable exact human approval.
-        readCurrent = () => {
-          throw new Error("Current execution authority is unavailable; approval is required");
-        };
-      }
       preparation.assertCurrent();
-      return createOpenClawDelegateToolsForRun(options, defaults, readCurrent);
+      return createOpenClawDelegateToolsForRun(options, defaults, async () =>
+        (await prepareCurrentRead())(),
+      );
     },
   );
 }
 
-/** Synchronous construction is retained for the deprecated harness SDK factory. */
 export function createOpenClawDelegateToolsForRun(
   options: DelegateToolOptions,
   preparedExecDefaults?: ResolvedExecDefaults,
-  readExecDefaults?: () => ResolvedExecDefaults,
+  readExecDefaults?: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>,
 ): AnyAgentTool[] {
   if (options.sandboxed || options.sessionAgentId === SYSTEM_AGENT_ID) {
     return [];
@@ -131,12 +123,22 @@ export function createOpenClawDelegateToolsForRun(
   const sessionKey = options.runSessionKey ?? options.agentSessionKey;
   const defaultSessionId = stableDelegationSessionId(sessionKey, options.sessionAgentId);
   const execPolicy = preparedExecDefaults ?? resolveExecDefaultsLegacy(execDefaultsParams(options));
+  const sessionFullAccessConsent =
+    resolveSessionFullAccessConsent({
+      sessionId: options.sessionId,
+      permissionMode: options.sessionPermissionPolicy?.mode,
+      fullAccessConsentSessionId: options.sessionPermissionPolicy?.fullAccessConsentSessionId,
+    }) !== undefined &&
+    execPolicy.security === "full" &&
+    execPolicy.ask === "off";
+
   const readConfig =
     options.readDelegationConfig ??
     (options.config ? createRuntimeConfigReader(options.config) : () => selectLiveRuntimeConfig());
-  // Containment is compared with admission, not a newer live config.
   const capturedConfig = options.config ?? readConfig();
-  const assertAutoApproveChangesCurrent = () => {
+  const assertAutoApproveChanges = (
+    readPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>,
+  ) => {
     options.abortSignal?.throwIfAborted();
     options.assertInvocationCurrent?.();
     const config = readConfig();
@@ -177,6 +179,9 @@ export function createOpenClawDelegateToolsForRun(
         `Automatic OpenClaw changes are unavailable. ${restriction} Setting tools.openclaw.autoApproveChanges to true cannot override containment or inherited limits. Request exact approval for an otherwise permitted change. After an operator changes the source restrictions, start a new run. See https://docs.openclaw.ai/gateway/permission-modes#delegated-setup-and-repair.`,
       );
     }
+    if (sessionFullAccessConsent) {
+      return;
+    }
     const setting =
       agent?.tools?.openclaw?.autoApproveChanges ?? config?.tools?.openclaw?.autoApproveChanges;
     if (setting === false) {
@@ -187,33 +192,38 @@ export function createOpenClawDelegateToolsForRun(
     if (setting === true) {
       return;
     }
-    // Explicit admin-authorized Full Access is an independent delegation grant.
-    // Per-turn tightening still retires that grant; exec settings alone are not one.
     if (permissionMode === "full" && execPolicy.security === "full" && execPolicy.ask === "off") {
       return;
     }
-    // Exec retains this admitted turn's configured surface and model ceilings.
-    // Recheck its live host floors without retiring a write on its own config publication.
-    if (
-      !hasUnrestrictedGatewayExecution({
-        execAuthority: options.delegationExecAuthority?.(),
-        execPolicy: readExecDefaults?.() ?? resolveExecDefaultsLegacy(execDefaultsParams(options)),
-        workspaceOnly: options.fsPolicy?.workspaceOnly,
-        sandboxed: options.sandboxed,
-      })
-    ) {
-      throw new DelegatedChangeApprovalRequiredError(
-        "Automatic OpenClaw changes require current unrestricted Gateway execution or an explicit delegation grant. This Default run's effective authority is restricted or has not been established. Allow once authorizes this change only. For automatic delegated changes, choose OpenClaw Full Access or set tools.openclaw.autoApproveChanges (or this agent's override) to true through operator settings.",
-      );
-    }
+    const assertUnrestricted = (currentExecPolicy: ResolvedExecDefaults) => {
+      if (
+        !hasUnrestrictedGatewayExecution({
+          execAuthority: options.delegationExecAuthority?.(),
+          execPolicy: currentExecPolicy,
+          workspaceOnly: options.fsPolicy?.workspaceOnly,
+          sandboxed: options.sandboxed,
+        })
+      ) {
+        throw new DelegatedChangeApprovalRequiredError(
+          "Automatic OpenClaw changes require current unrestricted Gateway execution or an explicit delegation grant. This Default run's effective authority is restricted or has not been established. Allow once authorizes this change only. For automatic delegated changes, choose OpenClaw Full Access or set tools.openclaw.autoApproveChanges (or this agent's override) to true through operator settings.",
+        );
+      }
+    };
+    const current = readPolicy();
+    return current instanceof Promise
+      ? current.then(assertUnrestricted)
+      : assertUnrestricted(current);
   };
+  const assertAutoApproveChangesCurrent = () =>
+    assertAutoApproveChanges(
+      () => readExecDefaults?.() ?? resolveExecDefaultsLegacy(execDefaultsParams(options)),
+    );
   const turnSourceTo =
     options.currentMessagingTarget ?? options.currentChannelId ?? options.agentTo;
   const turnSourceThreadId = options.currentThreadTs ?? options.agentThreadId;
   const tool: AnyAgentTool = {
     name: "openclaw",
     label: "OpenClaw",
-    // Keep human approval in one model tool call; a yielded cell can outlive its turn.
     catalogMode: "direct-only",
     description:
       "Run system setup or repair. Natural-language requests use a separate model turn; exact config commands do not need helper inference. " +
@@ -234,23 +244,19 @@ export function createOpenClawDelegateToolsForRun(
       const connectMcpServer = readToolStringParam(params, "connectMcpServer");
       let fullPermission = false;
       try {
-        assertAutoApproveChangesCurrent();
+        await assertAutoApproveChanges(() => execPolicy);
         fullPermission = true;
-      } catch {
-        // Missing automatic authority leaves the exact human-approval path available.
-      }
-      // Bind permissions and this call's cancellation privately: a stopped tool
-      // must retire its proposal even while the requesting run remains live.
+      } catch {}
       const caller = sessionKey
         ? {
             agentId: options.sessionAgentId,
             sessionKey,
             fullPermission,
+            sessionFullAccessConsent,
             assertAutoApproveChangesCurrent,
             approvalSignals: signal ? [signal] : [],
           }
         : undefined;
-      // The helper admits its own runtime; caller authority remains in its separate scope.
       const result = await withGatewayToolCallerIdentity(caller, () =>
         runOutsidePreparedModelRuntimePluginGenerationScope(() =>
           runOutsidePluginRuntimeGenerationScope(() =>
@@ -286,8 +292,6 @@ export function createOpenClawDelegateToolsForRun(
           try {
             signal?.throwIfAborted();
             options.assertInvocationCurrent?.();
-            // The delegated write commits before hot reload applies it; sign in against
-            // the applied runtime so the link uses the same server identity agents load.
             const deadline = Date.now() + 15_000;
             for (;;) {
               const snapshot = await readConfigFileSnapshot();
@@ -334,7 +338,6 @@ export function createOpenClawDelegateToolsForRun(
         reply,
         ...(result.action && result.action !== "none" ? { action: result.action } : {}),
       });
-      // The sign-in address stays in details for the reply's Connect button, out of model text.
       return mcpConnect ? { ...output, details: { ...output.details, mcpConnect } } : output;
     },
   };

@@ -9,7 +9,6 @@ import { ensureKyselyTypes } from "../generate-kysely-types.mts";
 import { runManagedCommand } from "./managed-child-process.mts";
 import { resolveRepoRoot } from "./repo-root.mjs";
 
-// A private-QA build also satisfies ordinary runtime readers.
 const VITEST_PRETEST_BUILD_MODES = ["private-qa", "runtime"] as const;
 const CONTROL_UI_E2E_CONFIG = "test/vitest/vitest.ui-e2e.config.ts";
 const aiPackageConsumer = {
@@ -17,12 +16,11 @@ const aiPackageConsumer = {
   configs: ["test/vitest/vitest.e2e.config.ts"],
   dir: "",
 };
-// These real CLI repairs can build Control UI assets even when the fixture's
-// Gateway UI is disabled. Finish that shared write before admitting readers.
 const doctorUiConsumers = [
   "extensions/qa-lab/src/gateway-child-initializer.e2e.test.ts",
   "src/commands/doctor.auth-profile-consumers.e2e.test.ts",
   "test/doctor-guest-session-upgrade.e2e.test.ts",
+  "test/doctor-legacy-whatsapp-ack-migration.e2e.test.ts",
   "test/e2e/line-doctor-group-allowlist.built-cli.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-auth-doctor-migration-product-proof.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts",
@@ -43,9 +41,6 @@ export type VitestRuntimeTestSelection = {
   ) => boolean;
 };
 
-// These tests consume built runtime artifacts. Prepare their strongest
-// prerequisite before admitting any workers: a child build invalidates dist
-// while unrelated workers may still be importing its public plugin facades.
 const runtimeConsumers: readonly {
   file: string;
   configs: readonly string[];
@@ -99,6 +94,12 @@ const runtimeConsumers: readonly {
     dir: "extensions",
   })),
   {
+    file: "src/entry.release-launcher.test.ts",
+    configs: ["test/vitest/vitest.unit.config.ts", "test/vitest/vitest.unit-src.config.ts"],
+    mode: "runtime",
+    dir: "",
+  },
+  {
     file: "src/node-host/linux-node-plugin.integration.test.ts",
     configs: ["test/vitest/vitest.unit.config.ts", "test/vitest/vitest.unit-src.config.ts"],
     mode: "runtime",
@@ -143,18 +144,15 @@ const runtimeConsumers: readonly {
     mode: "runtime",
     dir: "src",
   },
+  {
+    file: "src/agents/tool-surface-plan.provider-catalog.integration.test.ts",
+    configs: ["test/vitest/vitest.agents-core.config.ts", "test/vitest/vitest.agents.config.ts"],
+    mode: "runtime",
+    dir: "src/agents",
+  },
   ...[
     "src/agents/runtime-plugins.context-engine.integration.test.ts",
-    "src/agents/tool-surface-plan.provider-catalog.integration.test.ts",
-  ].map((file) => ({
-    file,
-    configs: ["test/vitest/vitest.agents-core.config.ts", "test/vitest/vitest.agents.config.ts"],
-    mode: "runtime" as const,
-    dir: "src/agents",
-  })),
-  ...[
     "src/agents/simple-completion-runtime.plugin-scope.test.ts",
-    // Compiled catalog workers load the fixture's public SDK through built host artifacts.
     "src/agents/prepared-model-catalog-worker.custody.integration.test.ts",
     "src/agents/prepared-model-catalog-worker.integration.test.ts",
     "src/agents/prepared-model-catalog-worker.oauth-peers.integration.test.ts",
@@ -165,7 +163,6 @@ const runtimeConsumers: readonly {
     dir: "src/agents",
   })),
   {
-    // Its cold catalog worker imports the bundled provider's built public SDK.
     file: "src/agents/clawrouter-catalog-discovery.e2e.test.ts",
     configs: ["test/vitest/vitest.e2e.config.ts"],
     mode: "runtime",
@@ -237,7 +234,6 @@ const runtimeConsumers: readonly {
     mode: "private-qa" as const,
     dir: "extensions",
   })),
-  // Native Codex transcript evidence runs in the packaged history Worker.
   ...[
     "extensions/codex/src/app-server/event-projector.verbose-hooks.test.ts",
     "extensions/codex/src/app-server/session-history.test.ts",
@@ -250,8 +246,6 @@ const runtimeConsumers: readonly {
     mode: "runtime" as const,
     dir: "extensions",
   })),
-  // These Telegram tests consume real built runtime sidecars. Sticker selection
-  // loads provider registrations; polling launches the production ingress Worker.
   ...[
     "extensions/telegram/src/polling-session.test.ts",
     "extensions/telegram/src/sticker-cache.selection.test.ts",
@@ -289,7 +283,6 @@ const runtimeConsumers: readonly {
     configs: ["test/vitest/vitest.cli-process.config.ts"],
     mode: "runtime" as const,
     dir: "",
-    // Watch keeps source declarations; normal runs stage these candidates from compiled workers.
     compiledWorkerAlternative: true,
   })),
   ...[
@@ -418,23 +411,15 @@ export function resolveVitestRuntimeConfigScopes(config: string) {
   if (aiPackageConsumer.configs.includes(config)) {
     return [aiPackageConsumer, ...doctorUiConsumers];
   }
-  // UI E2E is not part of the root unit-test inventory.
   if (config === CONTROL_UI_E2E_CONFIG) {
     return uiE2eRealGatewayTestFiles.map((file) => ({ file, configs: [config], dir: "" }));
   }
   return runtimeConsumers.flatMap(({ file, configs, dir }) => {
-    // Preserve the matched project scope; broad roots must not apply another
-    // consumer's directory to scoped exclusions.
     const selected = configs.filter((candidate) => includesRuntimeConfig([config], candidate));
     return selected.length ? [{ file, configs: selected, dir }] : [];
   });
 }
 
-/**
- * Test files under `configs` that need a built runtime. Callers use this to keep
- * those files in one shard: the pretest build is charged per job, so spreading
- * them across stripes makes every stripe pay for it.
- */
 export function listVitestRuntimeConsumerFiles(configs: readonly string[]): string[] {
   return runtimeConsumers
     .filter(
@@ -445,7 +430,6 @@ export function listVitestRuntimeConsumerFiles(configs: readonly string[]): stri
     .map((consumer) => consumer.file);
 }
 
-/** Merge prepared prerequisites without repeating test-file ownership discovery. */
 export function mergeVitestPretestBuildModes(
   modes: readonly (VitestPretestBuildMode | undefined)[],
 ): VitestPretestBuildMode | undefined {
@@ -477,8 +461,6 @@ export function resolveVitestPretestBuildMode(
             const included = includePatterns
               ? includedFiles.has(file)
               : consumerConfigs.some((config) => includesRuntimeConfig(configs, config));
-            // Only project the canonical consumers; config loading and test discovery
-            // stay with Vitest. Include-file overrides still intersect emitted filters.
             return matchesFile ? matchesFile(file, included, includePatterns) : included;
           },
         ),
@@ -517,8 +499,6 @@ export async function preparePrebuiltAiPackage(
     manifest.types,
     ...Object.values(manifest.exports).map((entry) => entry.types),
   ]);
-  // CI's qaRuntime supplies JavaScript only. Its shard owner repairs types
-  // before reader admission; generic prebuilt readers must never rebuild them.
   if ([...declarations].some((entry) => !fs.existsSync(path.resolve(packageRoot, entry)))) {
     console.error(
       "[test] preparing missing prebuilt AI package declarations before Vitest workers",
@@ -604,8 +584,6 @@ export async function prepareVitestControlUi(
   ) {
     return 0;
   }
-  // Runtime preparation can replace build-info while retaining canonical UI
-  // assets. Reconcile that pair before any Gateway reader captures its identity.
   const cwd = path.resolve(import.meta.dirname, "../..");
   const { registerToolingTsx } = await import("./tsx-cli-shim.mjs");
   signal?.throwIfAborted();
@@ -616,8 +594,6 @@ export async function prepareVitestControlUi(
     import("../../ui/src/build-info-normalizers.ts"),
   ]);
   signal?.throwIfAborted();
-  // qaRuntime intentionally has no build-info, so its runtime identity is null.
-  // Check asset completeness without inventing a runtime stamp in that case.
   const buildInfoPath = path.join(cwd, "dist/build-info.json");
   const buildId = fs.existsSync(buildInfoPath)
     ? normalizeControlUiBuildInfo(JSON.parse(fs.readFileSync(buildInfoPath, "utf8"))).buildId
@@ -658,7 +634,6 @@ export async function prepareE2eVitestRuntime(env: NodeJS.ProcessEnv) {
       runManagedCommand({ bin: process.execPath, args, cwd: process.cwd(), env: commandEnv }),
     env,
   );
-  // Only successful preparation may tell readers to reuse this shared generation.
   return { OPENCLAW_E2E_USE_PREBUILT_DIST: "1" };
 }
 
@@ -688,8 +663,6 @@ export async function runE2eGlobalSetup(
   runCommand: SetupCommandRunner = runE2eSetupCommand,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-  // Focused suites may own their fixtures; prebuilt consumers already have the
-  // complete surface. Neither may start another shared artifact writer.
   if (isE2eBuildSkipped(env)) {
     return;
   }
@@ -715,9 +688,6 @@ function isMissingVitestResolveError(error: unknown): error is NodeJS.ErrnoExcep
   );
 }
 
-/**
- * Builds the actionable dependency-install message when Vitest is unavailable.
- */
 function resolveMissingVitestDependencyMessage(
   baseDir = resolveRepoRoot(import.meta.url),
   fsImpl: Pick<VitestFs, "existsSync"> = fs,
@@ -829,9 +799,6 @@ function resolveHydratedVitestCliEntry({
   return path.join(nodeModulesPath, "vitest", "vitest.mjs");
 }
 
-/**
- * Resolves the Vitest CLI entry from normal or hydrated node_modules layouts.
- */
 export function resolveVitestCliEntry({
   baseDir = resolveRepoRoot(import.meta.url),
   env = process.env,

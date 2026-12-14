@@ -23,6 +23,7 @@ import type { EngineConnection } from "./sql-connection.js";
 import * as sqliteReadOnlyWorker from "./sqlite-readonly-worker.js";
 import {
   initializeFreshDaemonRuntimePinMigration,
+  copyDaemonRuntimePins,
   migrateDaemonRuntimePins,
 } from "./state-migrations.daemon-runtime-pins.js";
 import { readUpdateDatabaseGenerations } from "./update-database-generations.js";
@@ -70,14 +71,21 @@ function seedSource(rows: DaemonRuntimePinRow[]): void {
     }
   });
 }
-function seedTarget(row: DaemonRuntimePinRow, source = resolveOpenClawStateSqlitePath(env)) {
+function seedTarget(
+  row: DaemonRuntimePinRow,
+  source: string | null = resolveOpenClawStateSqlitePath(env),
+) {
   withDaemonRuntimePinStore(env, true, (db) => {
     db.prepare("INSERT INTO daemon_runtime_pins VALUES (?, ?, ?)").run(
       row.state_key,
       row.value_json,
       row.updated_at_ms,
     );
-    db.prepare("INSERT INTO daemon_runtime_pin_migration VALUES (1, ?, 'copied', 123)").run(source);
+    if (source) {
+      db.prepare("INSERT INTO daemon_runtime_pin_migration VALUES (1, ?, 'copied', 123)").run(
+        source,
+      );
+    }
   });
 }
 function expectCustody(
@@ -352,7 +360,7 @@ describe("daemon runtime pin owner migration", () => {
       };
       const preceding = { ...pin, state_key: "daemon-runtime-pin:0" };
       seedSource([preceding, pin]);
-      seedTarget(conflicting);
+      seedTarget(conflicting, null);
       const originalReceipt = receipt();
       const result = await migrateDaemonRuntimePins(env);
       expect(result.changes).toEqual([]);
@@ -362,6 +370,21 @@ describe("daemon runtime pin owner migration", () => {
       expect(receipt()).toEqual(originalReceipt);
     },
   );
+
+  it("keeps pins copied without custody authoritative and retires their source rows", async () => {
+    seedSource([pin]);
+    copyDaemonRuntimePins(env);
+    expectCustody([pin], [pin], "copied");
+    const rewritten = { ...pin, value_json: "rewritten", updated_at_ms: 9999 };
+    withDaemonRuntimePinStore(env, true, (db) =>
+      db
+        .prepare("UPDATE daemon_runtime_pins SET value_json = ?, updated_at_ms = ?")
+        .run(rewritten.value_json, rewritten.updated_at_ms),
+    );
+
+    expect((await migrateDaemonRuntimePins(env)).warnings).toEqual([]);
+    expectCustody([], [rewritten], "complete");
+  });
 
   it.each([false, true])(
     "resumes after target commit when source retirement fails (captured=%s)",
@@ -381,7 +404,6 @@ describe("daemon runtime pin owner migration", () => {
       expect(interrupted.changes).toEqual([]);
       expect(interrupted.warnings.join("\n")).toContain("interrupted pin retirement");
       expectCustody([pin], [pin], "copied");
-      // Reopening drops the interrupted connection's TEMP trigger, as a restart would.
       closeOpenClawStateDatabaseForTest();
       expect((await migrateDaemonRuntimePins(env)).warnings).toEqual([]);
       expectCustody([], [pin], "complete");

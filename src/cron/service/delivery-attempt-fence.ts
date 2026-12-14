@@ -24,7 +24,6 @@ export function createCronCompletionDeliveryFence(params: {
   handle: CronRunReceiptHandle;
   activeJobMarker?: CronActiveJobMarker;
   signal: AbortSignal;
-  /** Keep the interrupted run's terminal notice within its retained shutdown owner. */
   settlingRestart?: true;
 }): CronCompletionDeliveryFence {
   const { state, handle, activeJobMarker, signal } = params;
@@ -47,7 +46,6 @@ export function createCronCompletionDeliveryFence(params: {
       );
     }
     if (
-      // A reload handover retires scheduling only; its runs still deliver.
       (state.lifecycleGeneration !== generation &&
         !state.handedOver &&
         !(params.settlingRestart && state.stopped)) ||
@@ -77,8 +75,6 @@ export function createCronCompletionDeliveryFence(params: {
     },
     assertCurrent,
     async recordWithheld({ runId, sessionKey, error }) {
-      // A continuation may outlive its completed occurrence. Keep that result and
-      // record the refused continuation separately, without changing the job or receipt.
       await finishCronRun(state, {
         taskRunId: `${handle.receiptId}:followup:${runId}`,
         historySource: { context, storeKey: handle.storeKey, defaultAgentId: handle.agentId },
@@ -113,7 +109,6 @@ export function createCronCompletionDeliveryFence(params: {
           },
         });
       } catch (error) {
-        // A lost reply does not authorize delivery; the caller may inspect the recorded outcome.
         if (!committed) {
           throw error;
         }

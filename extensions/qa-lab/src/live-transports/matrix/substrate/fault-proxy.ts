@@ -165,7 +165,6 @@ async function readRequestBody(req: IncomingMessage, maxBytes: number) {
   const chunks: Buffer[] = [];
   let total = 0;
   try {
-    // Keep the socket open so an oversized upload can receive its 413 response.
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buffer.byteLength;
@@ -381,9 +380,7 @@ export async function startMatrixQaFaultProxy(
         if (observedRequest && !observerNotified) {
           try {
             await observeExchange(observedRequest, response);
-          } catch {
-            // Capture is diagnostic; its failure must not strand the original HTTP response.
-          }
+          } catch {}
         }
         if (!res.destroyed) {
           writeForwardedResponse(res, response, { preserveConnectionClose });

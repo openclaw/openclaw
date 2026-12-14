@@ -26,7 +26,14 @@ struct GatewayProcessManagerTests {
         #expect(!GatewayProcessManager.profileAllowsExistingGatewayAttachment(
             profile: second,
             listenerPID: 1402,
-            managedServicePID: 2380))
+            managedServicePID: 2380,
+            parentPID: { _ in 1 }))
+        // The release launcher is the service process; its Gateway child listens.
+        #expect(GatewayProcessManager.profileAllowsExistingGatewayAttachment(
+            profile: second,
+            listenerPID: 2381,
+            managedServicePID: 2380,
+            parentPID: { $0 == 2381 ? 2380 : nil }))
         #expect(!GatewayProcessManager.profileAllowsExistingGatewayAttachment(
             profile: second,
             listenerPID: 1402,
@@ -1378,28 +1385,30 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func `stale service replacement keeps the custody captured at detection`(operatorReplaced: Bool) async throws {
+    @Test func `stale service replacement keeps the custody captured at detection`() async throws {
         try await self.withLaunchAgentEnvironment {
             try self.writeManagedLaunchAgent()
             let previous = try #require(GatewayLaunchAgentManager.installedServiceCLI())
             let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current-build"))
-            let replacement = try #require(StaleGatewayServiceReplacement.replacing(
-                previous, with: runtime, allowUnconfigured: false))
-            if operatorReplaced {
-                // The operator reassigns the service while this build seeds its runtime.
-                let plist = try #require(previous.serviceAuthority?.plist)
-                try Data("operator-owned replacement".utf8).write(to: plist)
+            let replacement = try #require(StaleGatewayServiceReplacement.replacing(previous, with: runtime))
+            // The operator reassigns the service while this build seeds its runtime.
+            let plist = try #require(previous.serviceAuthority?.plist)
+            try Data("operator-owned replacement".utf8).write(to: plist)
+            let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) {
+                try await replacement.run()
             }
-            let error = await replacement.stop()
-            if operatorReplaced {
-                #expect(error == "The Gateway service changed before dispatch; retry.")
-                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
-            } else {
-                #expect(error == nil)
-                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [["stop", "--force"]])
-            }
+            #expect(error?.message == "The Gateway service changed before dispatch; retry.")
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
         }
+    }
+
+    @Test func `a launcher service names its selected release through the slot`() {
+        let state = AppProfile.current.stateDirectoryURL()
+        let launcher = state.appendingPathComponent("git-install/openclaw-launcher.mjs").path
+        #expect(GatewayLaunchAgentManager.launcherSelectedPrefix(["/fixture/bun", "--no-install", launcher]) ==
+            ["/fixture/bun", "--no-install", state.appendingPathComponent("git-install/openclaw/openclaw.mjs").path])
+        let direct = ["/fixture/bun", "/fixture/runtime/build/lib/node_modules/openclaw/dist/index.js"]
+        #expect(GatewayLaunchAgentManager.launcherSelectedPrefix(direct) == direct)
     }
 
     @Test(arguments: ["healthy", "operator-replacement", "install-failure"])

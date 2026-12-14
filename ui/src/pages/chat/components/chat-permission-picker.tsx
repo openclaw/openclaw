@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createUniqueId, Errored, lazy, Loading, onSettled } from "solid-js";
+import { createUniqueId, Errored, lazy, Loading, onSettled, Show } from "solid-js";
 import type { SessionPermissionMode } from "../../../../../packages/gateway-protocol/src/index.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
@@ -35,6 +35,7 @@ export type ChatPermissionPickerProps = {
   defaultMode?: SessionPermissionMode;
   onSelect: (mode: PermissionSelection) => unknown;
   pending?: boolean;
+  appliesNextTurn?: boolean;
 };
 
 export function modeLabel(
@@ -73,7 +74,6 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
   const id = createUniqueId();
   let menu: MenuHandle | undefined;
   let stopTrigger: (() => void) | undefined;
-  // Menu publishes its handle during settlement; release its listeners with this view.
   onSettled(() => () => {
     stopTrigger?.();
   });
@@ -151,6 +151,20 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
         </Errored>
       ),
     },
+    {
+      kind: "content",
+      id: "permission-next-turn",
+      content: (
+        <Show when={props.appliesNextTurn}>
+          <div
+            class="oc-menu-heading chat-controls__permission-option-description"
+            data-chat-permission-next-turn="true"
+          >
+            {t("chat.permissionControls.appliesNextTurn")}
+          </div>
+        </Show>
+      ),
+    },
   ];
   return (
     <Menu
@@ -209,7 +223,7 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
           <span class="chat-controls__permission-icon" aria-hidden="true">
             <Icon name={permissionIcon(props.mode ?? props.defaultMode)} />
           </span>
-          {/* "Default (...)" belongs to the menu row; the trigger names the effective mode. */}
+          {}
           <span class="chat-controls__inline-select-label chat-controls__permission-label">
             {modeLabel(props.mode ?? props.defaultMode)}
           </span>

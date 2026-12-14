@@ -1,5 +1,4 @@
 import { t } from "./i18n/index.js";
-/** The Scribes tab: the list of scribes grouped by state, and one scribe's detail and controls. */
 import type { Page } from "./page-context.js";
 import { button, chip, el } from "./page-dom.js";
 import {
@@ -52,35 +51,25 @@ import { replacementButton, update, updateNotice, upgradeNotice } from "./scribe
 import { storeLabel, storeOf } from "./stores-view.js";
 import { icon } from "./ui-icons.js";
 
-/** Why automation controls are off: scribe automations are written with administrator access. */
 const needsAdmin = () => t("knowledge.scribes.needsAdmin");
-// The installed scribe’s session and automation keep their existing names.
 const scribeTitle = (scribe: ScribeDefinition) =>
   scribe.id === "conversations"
     ? t("knowledge.scribes.catalog.conversations.dialogTitle")
     : scribe.title;
 
-/**
- * Whether this connection can start `scribe`: a once run is a message in its conversation and
- * needs write access; an ongoing scribe is an automation and needs an administrator.
- */
 const canStart = (ui: Page, scribe: ScribeDefinition) => {
   const { canWrite, canAdmin } = ui.s.context.host.connection;
   return canWrite && (canAdmin || scribe.modes.includes("once"));
 };
 
-/** Scribes the list shows under "On": everything set up that is not finished or startable. */
 const isOn = (status: ScribeStatus) => status !== "available" && status !== "done";
 
-// "a, b and c".
 const listText = (items: string[]) =>
   items.length > 1
     ? t("knowledge.common.andList", { items: items.slice(0, -1).join(", "), last: items.at(-1)! })
     : (items[0] ?? "");
-/** Human schedule for a scribe automation; daily cron expressions read as a time of day. */
 function scheduleText(schedule: ScribeJob["schedule"]) {
   if (schedule.kind === "cron" && schedule.expr) {
-    // Daily ("M H * * *") and weekly ("M H * * D", one day 0-7) read as a time of day.
     const fields = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7])$/.exec(schedule.expr.trim());
     const tz = schedule.tz ? ` · ${schedule.tz}` : "";
     if (fields) {
@@ -89,13 +78,11 @@ function scheduleText(schedule: ScribeJob["schedule"]) {
       if (fields[3] === "*") {
         return t("knowledge.scribes.schedule.daily", { time: clockText }) + tz;
       }
-      // 2000-01-02 was a Sunday, so day N of the week is January 2 + N.
       const day = new Date(2000, 0, 2 + (Number(fields[3]) % 7)).toLocaleDateString(undefined, {
         weekday: "long",
       });
       return t("knowledge.scribes.schedule.weekly", { day, time: clockText }) + tz;
     }
-    // Weekdays at one or more hours ("M H1,H2 * * 1-5") read as their times of day.
     const weekdays = /^(\d{1,2}) (\d{1,2}(?:,\d{1,2})*) \* \* 1-5$/.exec(schedule.expr.trim());
     if (weekdays) {
       const times = weekdays[2]!.split(",").map((hour) =>
@@ -120,7 +107,6 @@ function scheduleText(schedule: ScribeJob["schedule"]) {
   return schedule.kind === "event" ? t("knowledge.scribes.schedule.event") : schedule.kind;
 }
 
-// One-line state for an "On" row.
 function activeMeta(snapshot: ScribeSnapshot) {
   const { status, job, result } = snapshot;
   const meta = el("span", undefined, "scribe-meta");
@@ -165,7 +151,6 @@ function activeMeta(snapshot: ScribeSnapshot) {
   return meta;
 }
 
-// Detection facts for an Available row, or nothing when they could not be read.
 function detectionMeta(snapshot: ScribeSnapshot, detection: ScribeDetection, agent: string) {
   const { scribe } = snapshot;
   const meta = el("span", undefined, "scribe-meta");
@@ -208,7 +193,6 @@ function detectionMeta(snapshot: ScribeSnapshot, detection: ScribeDetection, age
   return meta;
 }
 
-/** Load the Scribes tab for the viewed agent: the list, or one scribe's detail. */
 export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const { s, live } = ui;
   const host = s.context.host;
@@ -216,13 +200,11 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
     loadScribes(host, agentId, ui.feature),
-    // A detail only needs detection for its plugin; the list shows every scribe's facts.
     selected && !selected.plugin
       ? Promise.resolve({})
       : detectSources(host, agentId).catch(() => ({})),
   ]);
   let snapshots = loaded;
-  // An administrator's load brings earlier automations up to date, then reads the result.
   if (host.connection.canAdmin) {
     const wrote = await Promise.all(snapshots.map((snapshot) => update(ui, snapshot, agentId)));
     if (wrote.some(Boolean)) {
@@ -251,12 +233,10 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   );
 }
 
-/** Number of the agent's scribes that are on, for the Scribes tab count. */
 export async function countScribesOn(host: Parameters<typeof loadScribes>[0], agentId: string) {
   return (await loadScribes(host, agentId)).filter((entry) => isOn(entry.status)).length;
 }
 
-/** Tab label with the count of scribes that are on. */
 export function renderScribesTab(tab: HTMLButtonElement, on: number) {
   tab.replaceChildren(document.createTextNode(t("knowledge.page.tabs.scribes")));
   if (on) {
@@ -266,7 +246,6 @@ export function renderScribesTab(tab: HTMLButtonElement, on: number) {
   }
 }
 
-// Shared page facts: agent display name and the viewed store's label.
 function pageNames(ui: Page) {
   const agentId = ui.viewedAgent();
   const entry = ui.s.storesSnapshot && storeOf(ui.s.storesSnapshot, agentId);
@@ -277,7 +256,6 @@ function pageNames(ui: Page) {
   };
 }
 
-// Open the start dialog; a successful start shows the scribe's detail.
 function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
   const { agentId, agentName } = pageNames(ui);
   const host = ui.s.context.host;
@@ -290,6 +268,17 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
     canAdmin: host.connection.canAdmin,
     basePath: host.basePath,
     start: async (setup, text) => {
+      if (snapshot.scribe.requiredTools) {
+        const { missing } = await ui.base.invoke("scribe_preflight", {
+          agent: agentId,
+          scribe: snapshot.scribe.id,
+        });
+        if (missing.length) {
+          throw new ScribeActionError(
+            t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
+          );
+        }
+      }
       await startScribe(host, snapshot, agentId, setup, text, attempt);
       ui.announce(t("knowledge.scribes.started", { scribe: scribeLabel(snapshot.scribe) }));
       openScribe(ui, snapshot.scribe.id);
@@ -297,7 +286,6 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
   });
 }
 
-/** Show one scribe's detail, or the list for an empty id. */
 function openScribe(ui: Page, id: string) {
   ui.s.scribe = id;
   void ui.load();
@@ -395,7 +383,6 @@ function availableRow(
       ),
     );
   }
-  // A needed plugin that is not ready comes first: the scribe can't start until it is.
   const readiness = neededPluginState(scribe, detection);
   const blocked = readiness && readiness !== "ready" ? readiness : undefined;
   if (scribe.plugin && blocked) {
@@ -431,7 +418,6 @@ function detail(
   const { scribe, job, session, status } = snapshot;
   const host = ui.s.context.host;
   const { agentId, agentName, storeName } = pageNames(ui);
-  // Every automation control is an administrator's write.
   const canAdmin = host.connection.canAdmin;
   const root = el("div", undefined, "scribe-detail");
   const crumb = button("", () => openScribe(ui, ""), "knowledge-quiet knowledge-crumb");
@@ -447,7 +433,6 @@ function detail(
   feedback.setAttribute("aria-live", "polite");
   const actions = el("span", undefined, "scribe-actions");
   const controls: HTMLButtonElement[] = [];
-  // Run one control at a time, then reload the detail to show the Gateway's state.
   const control = (
     text: string,
     run: () => Promise<unknown>,
@@ -504,8 +489,6 @@ function detail(
       ),
     );
   }
-  // A scribe with an automation repairs it; one without starts over from the start dialog.
-  // Repairing an automation an agent turn created replaces it, so it asks first, as Upgrade does.
   if (job && (status === "missing" || status === "failing")) {
     const repair = () => repairScribe(host, snapshot, job, agentId);
     actions.append(
@@ -585,7 +568,6 @@ function detail(
   const facts: [string, string | Node][] = [[t("knowledge.scribes.facts.status"), statusValue]];
   if (job) {
     const scheduleValue = el("span", scheduleText(job.schedule), "scribe-status");
-    // A schedule change replaces an automation an agent turn created; Upgrade does that first.
     if (status !== "missing" && !needsUpgrade(snapshot)) {
       const change = button(
         "Change…",

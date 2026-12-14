@@ -38,13 +38,11 @@ type PackageUpdateLifecycleResult =
   | { status: "complete" }
   | { status: "failed"; step: UpdateStepResult; preserveStage: boolean };
 
-/** Adapt lifecycle ownership refusal without flattening it into removable stage failure. */
 export async function runPackageUpdateLifecycle(params: {
   packageRoot: string;
   nodeRunner?: string;
   manager: ResolvedGlobalInstallTarget["manager"];
   timeoutMs: number;
-  /** Null leaves script work unbounded; omission retains the caller's timeout. */
   workTimeoutMs?: number | null;
   env?: NodeJS.ProcessEnv;
   runStep: PackageUpdateStepRunner;
@@ -85,7 +83,6 @@ export async function runPackageUpdateLifecycle(params: {
         }
       },
     });
-    // Another owner may have completed the work after the caller first verified it.
     await params.verifyCompleted();
     return { status: "complete" };
   } catch (error) {
@@ -146,24 +143,20 @@ export async function prepareStagedPackageInstall(
         );
       }
       await fs.mkdir(targetLayout.globalRoot, { recursive: true });
-      // A release is installed where it will stay; the link switch moves nothing.
       const releaseStage = release
         ? await createPackageReleaseStage(release, targetLayout.globalRoot)
         : undefined;
       if (releaseStage && "unavailable" in releaseStage) {
         releaseUnavailable = releaseStage.unavailable;
       }
-      // Active stages must stay outside cleanupGlobalRenameDirs' disposable ".openclaw-" namespace.
       prefix =
         releaseStage && "prefix" in releaseStage
           ? releaseStage.prefix
           : await fs.mkdtemp(path.join(targetLayout.globalRoot, ".openclaw.update-stage-"));
       layout = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
     }
-    // Isolated pnpm resolves its newly created owner after installation.
     const packageRoot = path.join(layout.globalRoot, packageName);
     const releaseStaged = release !== undefined && !releaseUnavailable;
-    // Release collection owns an unselected release; orphan stage cleanup does not.
     if (!native && !releaseStaged) {
       await recordManagedUpdatePackageStage({ prefix, packageRoot }, env).catch(
         (error: unknown) => {
@@ -218,7 +211,6 @@ export async function prepareStagedPackageInstall(
   }
 }
 
-/** A retained or discarded stage cannot establish the prior runtime's safety. */
 export async function verifyUnchangedPackageUpdateRecovery(
   packageRoot: string | null,
   initialRecovery: UpdateRecovery,
