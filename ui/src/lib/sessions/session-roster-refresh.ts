@@ -393,7 +393,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         matches,
         observations.observedRow,
         scope?.epoch ?? null,
-        host.snapshot().selfUser?.id,
+        host.snapshot(),
       );
       return {
         revision,
