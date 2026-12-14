@@ -160,7 +160,7 @@ it.each([
     { payloadModel: "", payloadThinking: "", timeoutSeconds: "" },
     { model: null, thinking: null, timeoutSeconds: null },
   ],
-  [hiddenPolicy, {}, { lightContext: false }],
+  [hiddenPolicy, { description: "Metadata changed" }, { lightContext: false }],
 ] as const)(
   "edits payload overrides without copying authority: %j",
   async (stored, form, expected) => {
@@ -219,6 +219,7 @@ it.each([
 ] as const)("round trips %s ms and clears cloned cooldown", async (cooldownMs, seconds) => {
   const { state, submit } = editFields({ failureAlert: { cooldownMs } });
   expect(state.cronForm.failureAlertCooldownSeconds).toBe(seconds);
+  state.cronForm.description = "Metadata changed";
   expect(patchOf(await submit()).failureAlert).toMatchObject({ cooldownMs });
   const clone = cloneJob(makeJob({ failureAlert: { cooldownMs, threadId: 41 } }));
   clone.state.cronForm.failureAlertCooldownSeconds = "";
@@ -593,10 +594,9 @@ it("omits an unchanged minute but sends a genuinely changed minute", async () =>
 
   const unchanged = editJob(original);
   unchanged.state.cronForm.description = "metadata only";
-  expect(patchOf(await unchanged.submit())).toEqual({ description: "metadata only" });
+  expect(patchOf(await unchanged.submit())).not.toHaveProperty("schedule");
 
   const changed = editJob(original);
-  changed.state.cronForm.description = "Timing changed";
   changed.state.cronForm.scheduleAt = "2030-01-02T03:05";
   expect(patchOf(await changed.submit()).schedule).toEqual({
     kind: "at",
@@ -604,53 +604,11 @@ it("omits an unchanged minute but sends a genuinely changed minute", async () =>
   });
 });
 
-it.each([
-  agentPayload(hiddenPolicy),
-  { kind: "command", argv: ["node", "report.mjs"] },
-  { kind: "script", script: "return {};", toolsAllow: [] },
-] satisfies CronJob["payload"][])("only sends a cleared description for $kind", async (payload) => {
-  const job = makeJob({ enabled: false, description: "Old notes", payload });
-  const { state, submit } = editJob(job);
-  state.cronForm.description = " ";
-  expect(await submit()).toEqual({
-    id: job.id,
-    expectedConfigRevision: job.configRevision,
-    patch: { description: "" },
-  });
-});
-
-it.each([{ payloadText: "run " }, { everyAmount: "60", everyUnit: "seconds" }] as const)(
-  "keeps equivalent edits out of the description patch: %j",
-  async (fields) => {
-    const { submit } = editFields(
-      { schedule: { kind: "every", everyMs: 60_000 } },
-      { description: "Notes", ...fields },
-    );
-    expect(patchOf(await submit())).toEqual({ description: "Notes" });
-  },
-);
-
-it("keeps an equivalent stagger window out of the description patch", async () => {
-  const { submit } = editFields(
-    { schedule: { kind: "cron", expr: "0 9 * * *", staggerMs: 60_000 } },
-    { description: "Notes", staggerAmount: "60", staggerUnit: "seconds" },
-  );
-  expect(patchOf(await submit())).toEqual({ description: "Notes" });
-});
-
-it("submits a changed prompt alongside description edits", async () => {
-  const { submit } = editFields({}, { description: "Notes", payloadText: "Check the garden" });
-  expect(patchOf(await submit())).toMatchObject({
-    description: "Notes",
-    payload: { kind: "agentTurn", message: "Check the garden" },
-  });
-});
-
 it("preserves inherited alert fields while editing a command with hidden alert controls", async () => {
-  const { submit } = editFields({
-    payload: { kind: "command", argv: ["node", "report.mjs"] },
-    failureAlert: {},
-  });
+  const { submit } = editFields(
+    { payload: { kind: "command", argv: ["node", "report.mjs"] }, failureAlert: {} },
+    { description: "Only metadata changed" },
+  );
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("payload");
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- hidden controls must not materialize defaults on the wire

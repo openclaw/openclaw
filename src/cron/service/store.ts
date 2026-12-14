@@ -32,7 +32,6 @@ import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { CronStreamExecApprovalRequiredError } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronJob, CronStoreFile } from "../types.js";
 import { prepareCronStreamMutationAdmission } from "./config-mutation.js";
-import { isCronDisableOnlyPatch } from "./jobs-mutation.js";
 import { assertTimeScheduleSatisfiable } from "./jobs-validation.js";
 import { dispatchCronNotification } from "./notification-dispatch.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
@@ -408,7 +407,10 @@ export async function prepareCronJobMutation(
       }
     }
   }
-  const disablesOnly = mutation.kind === "update" && isCronDisableOnlyPatch(mutation.patch);
+  const disablesOnly =
+    mutation.kind === "update" &&
+    mutation.patch.enabled === false &&
+    Object.keys(mutation.patch).length === 1;
   if (plan.job && !disablesOnly) {
     assertCronHostExecutionAllowed(state, plan.job);
   }

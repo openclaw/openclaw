@@ -23,7 +23,7 @@ const SENTENCES = {
   "sandbox-required":
     "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
   "automation-host-sandbox-required":
-    "I did not start this request. This automation runs on the computer running OpenClaw, but its saved permissions require a sandbox. Create an agent-turn automation in a sandboxed session.",
+    "I did not start this request. This automation runs on the computer running OpenClaw, but your role requires a sandbox. Create an agent-turn automation in a sandboxed session.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
   "channel-access-ended":
@@ -36,8 +36,6 @@ const SENTENCES = {
     "I did not start this request. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
   "invitation-ended":
     "I did not start this request. The invitation you joined this session with has ended. Ask the session owner to invite you again.",
-  "session-send-required":
-    "I did not start this request. You can read this session but can’t post there. Ask the session owner to let you send messages again.",
   "github-not-linked":
     "I did not start this request. Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   "automation-script-source-required":
@@ -58,14 +56,10 @@ const SENTENCES = {
     "I did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   "automation-owner-unrecorded":
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  "automation-review-required":
+    "I did not start this request. The saved authorization is no longer valid. The original owner can open Automations on an approved OpenClaw ID device, choose Edit, review the instructions, then choose Save changes and Resume.",
   "automation-requester-source-required":
     "I did not start this request. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
-  "automation-agent-mismatch":
-    "I did not start this request. This automation was set up for another agent. Choose the original agent in Edit, or ask an administrator for help.",
-  "automation-owner-enable-required":
-    "I did not start this request. It belongs to someone else. Ask the automation’s owner to enable it.",
-  "automation-edit-sign-in":
-    "I did not start this request. I can’t confirm the sign-in used to run this automation. Use the original device connection and authorizing account, then choose Edit on the Automations page. On a replacement or reapproved device, review and change what runs before saving to authorize it again. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-edit-chat-unrecorded":
     "I did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-owner-catalog-unavailable":

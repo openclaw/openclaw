@@ -10,7 +10,6 @@ import {
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
   reconcileToolsAllowAuthority,
-  resolveCronOperatorExecutionRevision,
 } from "./jobs-tool-policy.js";
 
 function toolJob(toolsAllow: readonly string[] | undefined): CronStoredJob {
@@ -146,7 +145,6 @@ it.each([false, true])(
       }).recoverySnapshot!;
     }
     const previousJob = { ...toolJob(["read"]), operatorSource: source };
-    source.executionRevision = resolveCronOperatorExecutionRevision(previousJob);
     const job: CronStoredJob = {
       ...previousJob,
       payload: { kind: "systemEvent", text: "changed execution" },

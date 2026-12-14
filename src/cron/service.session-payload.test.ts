@@ -17,7 +17,6 @@ import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { MIN_REFIRE_GAP_MS } from "./service/timer-constants.js";
 import { onTimer } from "./service/timer.test-support.js";
@@ -88,30 +87,6 @@ const schedule = (kind: "at" | "every" | "cron", at: number): CronJobCreate["sch
       : { kind, expr: "* * * * *", tz: "UTC", staggerMs: 0 };
 
 describe("ordinary session agent turns", () => {
-  it("keeps deferred events when an exact resume loses mutation authority", async () => {
-    const discardDeferredSessionEvents = vi.fn(async () => {});
-    const { cron, storePath } = await service({ discardDeferredSessionEvents });
-    const source = createTestCronOperatorSource("agent:main:main").source;
-    const job = await cron.add(jobInput({ enabled: false, sessionTarget: "isolated" }), {
-      operatorSource: { ...source, kind: "gateway" },
-    });
-    const before = await loadCronStore(storePath);
-    discardDeferredSessionEvents.mockClear();
-    await expect(
-      cron.update(
-        job.id,
-        { enabled: true },
-        {
-          commitGuard() {
-            throw new Error("mutation authority ended");
-          },
-        },
-      ),
-    ).rejects.toThrow("mutation authority ended");
-    expect(discardDeferredSessionEvents).not.toHaveBeenCalled();
-    expect(await loadCronStore(storePath)).toEqual(before);
-  });
-
   it("keeps the original due time without an offer when the receiver already authorized this job", async () => {
     const profiles = await createOpenClawTestState({
       scenario: "minimal",
@@ -187,11 +162,7 @@ describe("ordinary session agent turns", () => {
       expect(
         (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
       ).toMatchObject({ ownerTransferPending: true });
-      const originalSource = createTestCronOperatorSource("agent:main:main").source;
-      const source = {
-        ...originalSource,
-        snapshot: { ...originalSource.snapshot, profileId: alice.id },
-      };
+      const { source } = createTestCronOperatorSource("agent:main:main");
       await cron.update(job.id, { description: "Timing-only edit" }, { operatorSource: source });
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
@@ -200,28 +171,8 @@ describe("ordinary session agent turns", () => {
       ).toMatchObject({ ownerTransferPending: true });
       await cron.update(
         job.id,
-        { enabled: false },
-        {
-          sourceConversation: { sessionKey: "agent:main:replacement", sessionId: "reset" },
-          operatorSource: source,
-          operatorSourceCaptured: true,
-          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(
-            cron.getJob(job.id)!,
-          ),
-        },
-      );
-      expect(cron.getJob(job.id)).toMatchObject({ ownerTransferPending: true });
-      expect(cron.getJob(job.id)?.sourceConversation).toBeUndefined();
-      await cron.update(
-        job.id,
         { enabled: true },
-        {
-          operatorSource: source,
-          operatorSourceCaptured: true,
-          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(
-            cron.getJob(job.id)!,
-          ),
-        },
+        { operatorSource: source, operatorSourceCaptured: true },
       );
       await cron.run(job.id, "force");
       expect(run).toHaveBeenCalledOnce();

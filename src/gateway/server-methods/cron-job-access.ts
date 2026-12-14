@@ -6,7 +6,6 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobPatch } from "../../cron/types.js";
-import { extractErrorCode, formatErrorMessage } from "../../infra/errors.js";
 import {
   createAgentDatabaseAdmissionErrorShape,
   readAgentDatabaseAdmissionRefusal,
@@ -131,30 +130,11 @@ export function resolveCronJobId(params: CronJobIdParams): string | undefined {
   return normalizeOptionalString(params.id ?? params.jobId);
 }
 
-export function respondInvalidCronParams(
-  respond: RespondFn,
-  method: string,
-  reason: unknown,
-): void {
-  const code = extractErrorCode(reason);
+export function respondInvalidCronParams(respond: RespondFn, method: string, reason: string): void {
   respond(
     false,
     undefined,
-    errorShape(
-      ErrorCodes.INVALID_REQUEST,
-      `invalid ${method} params: ${formatErrorMessage(reason)}`,
-      {
-        details:
-          code === "automation-edit-sign-in" ||
-          code === "invitation-ended" ||
-          code === "session-send-required" ||
-          code === "automation-host-sandbox-required" ||
-          code === "automation-agent-mismatch" ||
-          code === "automation-owner-enable-required"
-            ? { code }
-            : undefined,
-      },
-    ),
+    errorShape(ErrorCodes.INVALID_REQUEST, `invalid ${method} params: ${reason}`),
   );
 }
 

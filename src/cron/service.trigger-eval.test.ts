@@ -565,7 +565,6 @@ describe("cron trigger evaluation", () => {
           sourceRunId: "browser-save",
           snapshot: { ...operatorSource.snapshot, modelPolicy: undefined },
         },
-        operatorSourceCaptured: true,
         operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
           ...current,
           schedule,

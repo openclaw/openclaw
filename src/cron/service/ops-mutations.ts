@@ -25,7 +25,6 @@ import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
-import { cronToggleRetainsExecutionAuthority } from "./jobs-mutation.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
 import {
   consumeRuntimeAuthorityMutationOptions,
@@ -382,11 +381,7 @@ async function updateLoadedJob(params: {
   if (!nextJob || !previousJob) {
     throw new Error(`unknown cron job id: ${id}`);
   }
-  const captured = consumeRuntimeAuthorityMutationOptions(
-    cronToggleRetainsExecutionAuthority(previousJob, patch)
-      ? { ...opts, captureRuntimeAuthority: undefined }
-      : opts,
-  );
+  const captured = consumeRuntimeAuthorityMutationOptions(opts);
   Object.assign(mutation.options, captured);
   if (!previousJob.pluginCommand) {
     reconcileRuntimeAuthority({

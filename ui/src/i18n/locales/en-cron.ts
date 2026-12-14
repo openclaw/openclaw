@@ -14,19 +14,6 @@ const enCron = {
     linkUnavailable: "Couldn’t open this automation. Reload this page to try again.",
     missingConfigRevision:
       "This automation is missing its configuration revision. Refresh and try again.",
-    resumeSignInRequired:
-      "The automation remains paused because its sign-in cannot be confirmed; choose Edit with the account and device that authorized it, or follow the recovery steps for another device.",
-    editSignInRequired:
-      "The automation was not changed because its sign-in cannot be confirmed; choose Edit with the account and device that authorized it, or follow the recovery steps for another device.",
-    agentMismatch:
-      "This automation was set up for another agent. Choose the original agent in Edit, or ask an administrator for help.",
-    ownerEnableRequired: "Ask the automation’s owner to enable it.",
-    invitationEnded:
-      "You no longer have access to the session this automation uses. Ask the session owner to invite you again.",
-    sessionSendRequired:
-      "You can read the session this automation uses but can’t post there. Ask the session owner to let you send messages again.",
-    hostSandboxRequired:
-      "This command runs on the computer running OpenClaw, but this automation’s saved permissions require a sandbox. Create an automation that asks an agent to work in a sandboxed session instead.",
     changedOnGateway:
       "This automation changed before you could pause or resume it. Review the latest settings before trying again.",
     changedOnGatewayLoadFailed:

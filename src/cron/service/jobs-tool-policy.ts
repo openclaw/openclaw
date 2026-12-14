@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
-import { operatorRefusalText, operatorRefusalTypeError } from "../../gateway/operator-refusal.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -22,13 +22,11 @@ import {
 } from "../tools-allow-provenance.js";
 import { cronJobUsesToolRuntime, resolveCronRunToolsAllow } from "../tools-allow.js";
 import type {
-  CronJobPatch,
   CronStoredJob,
   CronToolsAllowExecTarget,
   CronToolsAllowExecTargetRequirement,
   CronToolsAllowProvenance,
 } from "../types.js";
-import { isCronMetadataOnlyPatch } from "./jobs-mutation.js";
 import { isTimeScheduledJob } from "./jobs-scheduling.js";
 import type { CronAddOptions, CronUpdateOptions } from "./state.js";
 
@@ -105,14 +103,9 @@ export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string
   return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
 }
 
-export function canRetainCronRecipientSource(
-  job: CronStoredJob,
-  recipient: string | undefined,
-  next = job,
-): boolean {
+function cronRecipientSource(job: CronStoredJob, recipient: string | undefined) {
   const sealed = job.operatorSource;
-  return Boolean(
-    recipient &&
+  return recipient &&
     !job.ownerTransferPending &&
     !job.requiresOperatorSource &&
     !job.runtimeAuthority &&
@@ -130,10 +123,38 @@ export function canRetainCronRecipientSource(
     (job.useTransferredOwnerAccount ||
       (job.sessionTarget === "isolated" && !job.sourceConversation)) &&
     sealed?.source.kind === "gateway" &&
-    sealed.source.snapshot.profileId === recipient &&
+    sealed.source.snapshot.profileId === recipient
+    ? sealed
+    : undefined;
+}
+
+export function canRetainCronRecipientSource(
+  job: CronStoredJob,
+  recipient: string | undefined,
+  next = job,
+): boolean {
+  const sealed = cronRecipientSource(job, recipient);
+  return Boolean(
+    sealed &&
     sealed.executionRevision === resolveCronOperatorExecutionRevision(job) &&
-    sealed.executionRevision === resolveCronOperatorExecutionRevision(next),
+    (next === job || sealed.executionRevision === resolveCronOperatorExecutionRevision(next)),
   );
+}
+
+export function cronOwnerDeviceSource(job: CronStoredJob) {
+  const snapshot = job.operatorSource?.source.snapshot;
+  return snapshot?.openclawIdPrincipal?.authority &&
+    snapshot.sourceIngress === "control-ui" &&
+    !snapshot.participationCeiling &&
+    !job.useTransferredOwnerAccount &&
+    !job.owner &&
+    !job.trigger &&
+    isTimeScheduledJob(job) &&
+    job.createdActor?.type === "human" &&
+    job.createdActor.source === "profile" &&
+    job.createdActor.id === job.ownerProfileId
+    ? cronRecipientSource(job, job.ownerProfileId)
+    : undefined;
 }
 
 export function resolveCronScriptCopyEditRevision(
@@ -155,22 +176,9 @@ export function resolveCronScriptCopyEditRevision(
   });
 }
 
-export function cronJobControlInputsEqual(
-  previous: CronStoredJob,
-  next: CronStoredJob,
-  previousExecutionRevision?: string,
-): boolean {
-  return (
-    (previous.requiresOperatorSource || previous.name === next.name) &&
-    resolveCronScriptCopyEditRevision(previous, next) ===
-      (previousExecutionRevision ?? resolveCronOperatorExecutionRevision(previous))
-  );
-}
-
 export function reconcileCronOperatorSource(params: {
   job: CronStoredJob;
   previousJob?: CronStoredJob;
-  updatePatch?: CronJobPatch;
   captured?: NonNullable<CronStoredJob["operatorSource"]>["source"];
   capturedExecutionRevision?: string;
   requestedExecutionRevision?: string;
@@ -186,11 +194,6 @@ export function reconcileCronOperatorSource(params: {
     params.capturedExecutionRevision === (params.requestedExecutionRevision ?? executionRevision)
       ? params.captured
       : undefined;
-  if (params.captured && !captured) {
-    throw new TypeError(
-      "This automation was updated while you were editing. Review its latest settings before trying again.",
-    );
-  }
   const previous = previousJob?.operatorSource;
   if (
     job.requiresOperatorSource &&
@@ -215,37 +218,38 @@ export function reconcileCronOperatorSource(params: {
       operatorRefusalText("automation-script-source-required", "authorize this script"),
     );
   }
-  let authorized = captured !== undefined;
-  const payload = params.updatePatch?.payload;
-  const copySettings = job.requiresOperatorSource && !(payload && "script" in payload);
-  if (previous && previousJob && (!authorized || copySettings)) {
-    const previousExecutionRevision = resolveCronOperatorExecutionRevision(previousJob);
-    const stale = previous.executionRevision !== previousExecutionRevision;
-    const metadataOnly = params.updatePatch && isCronMetadataOnlyPatch(params.updatePatch);
-    const unchanged = executionRevision === previousExecutionRevision;
-    if (!authorized && (metadataOnly || (stale && !job.enabled)) && unchanged) {
-      job.operatorSource = previous;
-      return;
-    }
-    const controlOnly = cronJobControlInputsEqual(previousJob, job, previousExecutionRevision);
-    if (stale && (!authorized || (!unchanged && controlOnly))) {
-      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
-    }
-    authorized ||= controlOnly;
-  }
   if (source?.kind === "gateway") {
-    if (!authorized) {
-      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+    if (
+      !captured &&
+      previous?.executionRevision !== executionRevision &&
+      (!previousJob?.requiresOperatorSource ||
+        previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
+    ) {
+      throw new TypeError(
+        "This automation needs current authenticated source authority for an executable edit.",
+      );
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
+    }
+    if (
+      !job.enabled &&
+      previousJob &&
+      previous &&
+      previous.executionRevision !== executionRevision &&
+      cronOwnerDeviceSource(previousJob) &&
+      isDeepStrictEqual(source, previous.source) &&
+      executionRevision === resolveCronOperatorExecutionRevision(previousJob)
+    ) {
+      job.operatorSource = previous;
+      return;
     }
     job.operatorSource = { source, executionRevision };
     return;
   }
   if (
     source &&
-    authorized &&
+    (captured || previous?.executionRevision === executionRevision) &&
     (job.payload.kind === "agentTurn" ||
       (source.snapshot.openclawIdPrincipal !== undefined &&
         (job.payload.kind === "script" || job.schedule.kind === "stream"))) &&

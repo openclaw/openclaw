@@ -49,40 +49,19 @@ export function isCronMutationBlocked(state: CronState, jobId: string | null): b
 
 type CronFeedbackField = "cronError" | "cronNotice";
 type CronFeedbackTarget = CronFeedbackField | ((message: string) => void);
-type ReportCronFeedback = (
-  message: string,
-  destination?: CronFeedbackTarget,
-  learnMoreUrl?: string,
-) => void;
-
-export function getCronFeedbackItems(
-  state: CronState,
-  field: CronFeedbackField,
-  fallback: string | null = null,
-) {
-  const items: { id: string | null; message: string; learnMoreUrl?: string }[] = [];
-  for (const [id, feedback] of state.cronActionFeedback) {
-    if (feedback.field === field) {
-      items.push({
-        id,
-        message:
-          state.cronEditingJob?.id === id
-            ? feedback.message
-            : `${feedback.name}: ${feedback.message}`,
-        learnMoreUrl: feedback.learnMoreUrl,
-      });
-    }
-  }
-  const message = state[field] ?? fallback;
-  if (!items.length && message !== null) {
-    items.push({ id: null, message });
-  }
-  return items;
-}
 
 export function getCronFeedback(state: CronState, field: CronFeedbackField): string | null {
-  const items = getCronFeedbackItems(state, field);
-  return items.length ? items.map((item) => item.message).join("\n") : null;
+  const messages: string[] = [];
+  for (const [id, feedback] of state.cronActionFeedback) {
+    if (feedback.field === field) {
+      messages.push(
+        state.cronEditingJob?.id === id
+          ? feedback.message
+          : `${feedback.name}: ${feedback.message}`,
+      );
+    }
+  }
+  return messages.length ? messages.join("\n") : state[field];
 }
 
 async function withCronBusy(
@@ -90,7 +69,7 @@ async function withCronBusy(
   job: Pick<CronJob, "id" | "name" | "displayName"> | undefined,
   run: (
     client: GatewayBrowserClient,
-    reportFeedback: ReportCronFeedback,
+    reportFeedback: (message: string, destination?: CronFeedbackTarget) => void,
     isCurrent: () => boolean,
   ) => Promise<void>,
   kind: "command" | "toggle" = "command",
@@ -110,11 +89,7 @@ async function withCronBusy(
   const pendingKey = kind === "toggle" ? jobId : null;
   pending.set(pendingKey, kind);
   const isCurrent = () => state.cronMutations === pending;
-  const reportFeedback = (
-    message: string,
-    destination: CronFeedbackTarget = "cronError",
-    learnMoreUrl?: string,
-  ) => {
+  const reportFeedback = (message: string, destination: CronFeedbackTarget = "cronError") => {
     if (!isCurrent()) {
       return undefined;
     }
@@ -130,7 +105,7 @@ async function withCronBusy(
       return message;
     }
     const name = target.displayName ?? target.name;
-    state.cronActionFeedback.set(target.id, { name, field: destination, message, learnMoreUrl });
+    state.cronActionFeedback.set(target.id, { name, field: destination, message });
     return state.cronEditingJob?.id === target.id ? message : `${name}: ${message}`;
   };
   retireCronStatusFeedback(state);
@@ -248,7 +223,18 @@ export async function acceptCronHandoff(state: CronState, job: CronJob, receiver
 }
 
 export async function addCronJob(state: CronState): Promise<CronSaveResult> {
-  function buildJob(form: CronFormState) {
+  let result: CronSaveResult = { saved: false };
+  await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
+    const form = normalizeCronFormState(state.cronForm);
+    if (form !== state.cronForm) {
+      state.cronForm = form;
+    }
+    const fieldErrors = validateCronForm(form, state.cronEditingJob);
+    state.cronFieldErrors = fieldErrors;
+    if (hasCronFormErrors(fieldErrors)) {
+      return;
+    }
+
     const editingJob = state.cronEditingJob;
     const sourceJob = editingJob ?? state.cronCloningJob;
     const sourcePayload = sourceJob?.payload ?? null;
@@ -388,38 +374,13 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     if (payload) {
       job.payload = payload;
     }
-    return { job, agentId };
-  }
-
-  let result: CronSaveResult = { saved: false };
-  await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
-    const form = normalizeCronFormState(state.cronForm);
-    if (form !== state.cronForm) {
-      state.cronForm = form;
-    }
-    const fieldErrors = validateCronForm(form, state.cronEditingJob);
-    state.cronFieldErrors = fieldErrors;
-    if (hasCronFormErrors(fieldErrors)) {
-      return;
-    }
-
-    const editingJob = state.cronEditingJob;
-    const { job, agentId } = buildJob(form);
     if (editingJob) {
-      let patch = job;
-      if (job.description !== (editingJob.description ?? "")) {
-        const original = buildJob(jobToForm(editingJob, form)).job;
-        original.description = job.description;
-        if (JSON.stringify(original) === JSON.stringify(job)) {
-          patch = { description: job.description };
-        }
-      }
       if (
         !(await updateCronJobDefinition(
           state,
           client,
           editingJob,
-          patch,
+          job,
           "save",
           isCurrent,
           reportFeedback,
@@ -468,7 +429,7 @@ async function updateCronJobDefinition(
   patch: Record<string, unknown>,
   operation: "save" | "toggle",
   isCurrent: () => boolean,
-  reportFeedback: ReportCronFeedback,
+  reportFeedback: (message: string, destination?: CronFeedbackTarget) => void,
 ): Promise<boolean> {
   const form = state.cronForm;
   const selectedJob = state.cronEditingJob;
@@ -502,41 +463,6 @@ async function updateCronJobDefinition(
       return false;
     }
     const details = isRecord(error) && isRecord(error.details) ? error.details : null;
-    const canReport = operation === "toggle" || ownsEditor();
-    if (canReport) {
-      switch (details?.code) {
-        case "invitation-ended":
-          reportFeedback(t("cron.invitationEnded"));
-          return false;
-        case "session-send-required":
-          reportFeedback(t("cron.sessionSendRequired"));
-          return false;
-        case "automation-agent-mismatch":
-          reportFeedback(t("cron.agentMismatch"));
-          return false;
-        case "automation-owner-enable-required":
-          reportFeedback(t("cron.ownerEnableRequired"));
-          return false;
-        case "automation-host-sandbox-required":
-          reportFeedback(
-            t("cron.hostSandboxRequired"),
-            "cronError",
-            "https://docs.openclaw.ai/automation/cron-jobs/payloads#command-payloads",
-          );
-          return false;
-        case "automation-edit-sign-in":
-          reportFeedback(
-            t(
-              operation === "toggle" && patch.enabled === true
-                ? "cron.resumeSignInRequired"
-                : "cron.editSignInRequired",
-            ),
-            "cronError",
-            "https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat",
-          );
-          return false;
-      }
-    }
     if (
       details?.code === "CRON_JOB_CHANGED" &&
       operation === "toggle" &&
@@ -546,7 +472,7 @@ async function updateCronJobDefinition(
       return false;
     }
     if (details?.code !== "CRON_JOB_CHANGED" || selectedJob !== job) {
-      if (canReport) {
+      if (operation === "toggle" || ownsEditor()) {
         throw error;
       }
       return false;

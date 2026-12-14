@@ -328,7 +328,7 @@ export async function captureCronCreatorSession(
     retainExecutionSource?: true;
     scriptExecutionUnchanged?: true;
     onOperatorAuthority?: (authority: AdmittedRunOperatorAuthority) => void;
-    executionParent?: Pick<CronStoredJob, "agentId" | "sessionKey" | "sourceConversation">;
+    executionParent?: CronStoredJob["owner"];
   },
   cfg: OpenClawConfig,
 ) {
@@ -342,7 +342,6 @@ export async function captureCronCreatorSession(
       job.payload.kind === "script" ||
       job.payload.kind === "command");
   const sessionKey =
-    caller.executionParent?.sourceConversation?.sessionKey ??
     caller.executionParent?.sessionKey ??
     callerScope?.sessionKey ??
     (hasConversationResult ? job.sessionKey : undefined);

@@ -21,28 +21,6 @@ import {
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
 
-export function isCronDisableOnlyPatch(patch: CronJobPatch): boolean {
-  return patch.enabled === false && Object.keys(patch).length === 1;
-}
-
-export function isCronMetadataOnlyPatch(patch: CronJobPatch): boolean {
-  const keys = Object.keys(patch);
-  return keys.length > 0 && keys.every((key) => key === "description" || key === "displayName");
-}
-
-export function cronToggleRetainsExecutionAuthority(
-  job: Pick<CronStoredJob, "operatorSource" | "ownerTransferPending">,
-  patch: CronJobPatch,
-): boolean {
-  return (
-    isCronDisableOnlyPatch(patch) ||
-    (job.operatorSource !== undefined &&
-      !job.ownerTransferPending &&
-      patch.enabled === true &&
-      Object.keys(patch).length === 1)
-  );
-}
-
 export function cloneCronJobForMutation(job: CronStoredJob): CronStoredJob {
   const { runtimeAuthority, ...mutableJob } = job;
   return { ...structuredClone(mutableJob), ...(runtimeAuthority ? { runtimeAuthority } : {}) };
@@ -84,9 +62,17 @@ export function finalizeUpdatedJob(params: {
   if (params.scheduleChanged && nextJob.schedule.kind === "every") {
     const anchor = nextJob.schedule.anchorMs;
     if (typeof anchor !== "number" || !Number.isFinite(anchor)) {
+      const previousAnchorMs =
+        job.schedule.kind === "every" &&
+        job.schedule.everyMs === nextJob.schedule.everyMs &&
+        typeof job.schedule.anchorMs === "number" &&
+        Number.isFinite(job.schedule.anchorMs)
+          ? job.schedule.anchorMs
+          : undefined;
+      const fallbackAnchorMs = previousAnchorMs ?? now;
       nextJob.schedule = {
         ...nextJob.schedule,
-        anchorMs: Math.max(0, Math.floor(now)),
+        anchorMs: Math.max(0, Math.floor(fallbackAnchorMs)),
       };
     }
   }

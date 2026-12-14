@@ -106,14 +106,13 @@ export function hasUnchangedCronSchedule(form: CronFormState, job: CronJob): boo
     return parseCronDurationMs(form.everyAmount, form.everyUnit) === schedule.everyMs;
   }
   if (schedule.kind === "cron") {
-    const { staggerMs } = schedule;
+    const stagger = parseStaggerSchedule(schedule.staggerMs);
     return (
       form.cronExpr.trim() === schedule.expr &&
       form.cronTz.trim() === (schedule.tz ?? "") &&
-      form.scheduleExact === (staggerMs === 0) &&
-      (staggerMs
-        ? parseCronDurationMs(form.staggerAmount, form.staggerUnit, true) === staggerMs
-        : !form.staggerAmount.trim())
+      form.scheduleExact === stagger.scheduleExact &&
+      form.staggerAmount.trim() === stagger.staggerAmount &&
+      form.staggerUnit === stagger.staggerUnit
     );
   }
   return true;

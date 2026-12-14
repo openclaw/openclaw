@@ -28,8 +28,8 @@ export function CronView(props: CronProps) {
       {mode() === "overview" && props.unresolvedJob && props.connected && !props.listError ? (
         <SettingsPage>
           <BackRow {...props} />
-          <ErrorBanner errors={props.errors} statusError={props.statusError} />
-          <Show when={!props.errors.length}>
+          <ErrorBanner error={props.error} statusError={props.statusError} />
+          <Show when={!props.error}>
             <p role="status">{t("common.loading")}</p>
           </Show>
         </SettingsPage>
@@ -112,7 +112,7 @@ function OverviewNotices(props: CronProps) {
           {t("cron.runNotStarted.stopped")}
         </InlineAlert>
       </Show>
-      <ErrorBanner errors={props.errors} statusError={props.statusError} />
+      <ErrorBanner error={props.error} statusError={props.statusError} />
       <NoticeBanner notice={props.notice} />
     </>
   );

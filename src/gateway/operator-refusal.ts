@@ -49,7 +49,7 @@ const refusalCauses = {
     nextStep: "Create a new sandboxed session, then start the task there.",
   },
   "automation-host-sandbox-required": {
-    why: "This automation runs on the computer running OpenClaw, but its saved permissions require a sandbox.",
+    why: "This automation runs on the computer running OpenClaw, but your role requires a sandbox.",
     nextStep: "Create an agent-turn automation in a sandboxed session.",
   },
   "tool-policy-denies": {
@@ -76,10 +76,6 @@ const refusalCauses = {
   "invitation-ended": {
     why: "The invitation you joined this session with has ended.",
     nextStep: "Ask the session owner to invite you again.",
-  },
-  "session-send-required": {
-    why: "You can read this session but can’t post there.",
-    nextStep: "Ask the session owner to let you send messages again.",
   },
   "github-not-linked": {
     why: "Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours.",
@@ -125,22 +121,14 @@ const refusalCauses = {
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   },
+  "automation-review-required": {
+    why: "The saved authorization is no longer valid.",
+    nextStep:
+      "The original owner can open Automations on an approved OpenClaw ID device, choose Edit, review the instructions, then choose Save changes and Resume.",
+  },
   "automation-requester-source-required": {
     why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
     nextStep: "Open it on the Automations page and enable it again while signed in.",
-  },
-  "automation-agent-mismatch": {
-    why: "This automation was set up for another agent.",
-    nextStep: "Choose the original agent in Edit, or ask an administrator for help.",
-  },
-  "automation-owner-enable-required": {
-    why: "It belongs to someone else.",
-    nextStep: "Ask the automation’s owner to enable it.",
-  },
-  "automation-edit-sign-in": {
-    why: "I can’t confirm the sign-in used to run this automation.",
-    nextStep:
-      "Use the original device connection and authorizing account, then choose Edit on the Automations page. On a replacement or reapproved device, review and change what runs before saving to authorize it again. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",
@@ -170,15 +158,7 @@ export type OperatorRefusalCause = keyof typeof refusalCauses;
 
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
-  const reason =
-    cause === "automation-host-sandbox-required" && action === "create this automation"
-      ? "This automation runs on the computer running OpenClaw, but your role requires a sandbox."
-      : why;
-  return `I did not ${action}. ${reason} ${nextStep}`;
-}
-
-export function operatorRefusalTypeError(cause: OperatorRefusalCause, action: string): TypeError {
-  return Object.assign(new TypeError(operatorRefusalText(cause, action)), { code: cause });
+  return `I did not ${action}. ${why} ${nextStep}`;
 }
 
 export function accessLossStopText(runs: number, name: string): string {

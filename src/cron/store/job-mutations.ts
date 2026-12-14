@@ -20,7 +20,6 @@ import {
   applyCronStreamSandboxTarget,
   cloneCronJobForMutation,
   finalizeUpdatedJob,
-  isCronDisableOnlyPatch,
 } from "../service/jobs-mutation.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import {
@@ -88,16 +87,7 @@ export function planCronJobMutation(
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
   } else {
-    const pauseOnly = mutation.kind === "update" && isCronDisableOnlyPatch(mutation.patch);
-    const options: typeof mutation.options = pauseOnly
-      ? {
-          captured: false,
-          watchedCommandExited: mutation.options.watchedCommandExited,
-          offerOwnerProfileId: mutation.options.offerOwnerProfileId,
-          expectedOfferedOwner: mutation.options.expectedOfferedOwner,
-          requireOwnerReauthorization: mutation.options.requireOwnerReauthorization,
-        }
-      : mutation.options;
+    const options = mutation.options;
     const validation = { ...options, defaultAgentId, cronConfig, configuredChannels };
     let previousJob: CronStoredJob | undefined;
     let nextJob: CronStoredJob;
@@ -328,7 +318,7 @@ export function planCronJobMutation(
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
       prepareDelivery?.(previousJob, nextJob);
-      if (options.operatorSourceCaptured) {
+      if (options.operatorSource) {
         requestedExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       }
       applyCronStreamOperatorSource({
@@ -358,11 +348,7 @@ export function planCronJobMutation(
         nextJob.state.oneShotEnded = true;
       }
     }
-    if (
-      previousJob?.pluginCommand !== undefined ||
-      (!options.requireOwnerReauthorization &&
-        (pauseOnly || (previousJob?.ownerTransferPending && options.bindSourceConversation)))
-    ) {
+    if (previousJob?.pluginCommand !== undefined) {
       plan.job = nextJob;
       plan.created = false;
       plan.updated = true;
@@ -390,10 +376,7 @@ export function planCronJobMutation(
     });
     if (
       mutation.kind === "update" &&
-      !options.bindSourceConversation &&
-      (options.runtimeAuthority ||
-        (options.operatorSourceCaptured &&
-          options.operatorSource?.snapshot.profileId === nextJob.ownerProfileId))
+      (options.runtimeAuthority || (options.operatorSource && options.operatorSourceCaptured))
     ) {
       delete nextJob.ownerTransferPending;
     }
@@ -432,11 +415,7 @@ export function planCronJobMutation(
       reconcileCronOperatorSource({
         job: nextJob,
         previousJob,
-        updatePatch: mutation.kind === "update" ? mutation.patch : undefined,
-        captured:
-          mutation.kind === "add" || options.operatorSourceCaptured
-            ? options.operatorSource
-            : undefined,
+        captured: options.operatorSource,
         requestedExecutionRevision,
         capturedExecutionRevision:
           mutation.kind === "add"

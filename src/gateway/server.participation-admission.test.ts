@@ -14,7 +14,6 @@ import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-
 import { loadCronJobsStore } from "../cron/store.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
-import * as cronEventDispatch from "./server-cron-event-dispatch.js";
 import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import {
   chatEvents,
@@ -361,21 +360,6 @@ it("readmits pending native child and scheduled work under current invitation bo
       const childEntered = createDeferred<{ sessionKey: string; runId: string }>();
       const releaseChild = createDeferred();
       const childFinished = createDeferred<unknown>();
-      const occurrenceEntered = createDeferred();
-      const releaseOccurrence = createDeferred();
-      const admitOccurrence = cronEventDispatch.admitGatewayCronOccurrence;
-      let holdOccurrence = true;
-      using heldOccurrence = vi
-        .spyOn(cronEventDispatch, "admitGatewayCronOccurrence")
-        .mockImplementation(async (...args) => {
-          if (args[0].id === job.id && holdOccurrence) {
-            holdOccurrence = false;
-            occurrenceEntered.resolve();
-            await withinTest(releaseOccurrence.promise, signal);
-          }
-          return admitOccurrence(...args);
-        });
-      void heldOccurrence;
       const dispatch = spawnRuntime.dispatchGatewayMethodInProcess;
       using heldChild = vi
         .spyOn(spawnRuntime, "dispatchGatewayMethodInProcess")
@@ -438,14 +422,6 @@ it("readmits pending native child and scheduled work under current invitation bo
         });
         expect(childCalls).toBe(0);
         await sender.request(
-          "cron.update",
-          {
-            id: job.id,
-            patch: { schedule: { kind: "at", at: new Date(Date.now() + 1_000).toISOString() } },
-          },
-          { signal },
-        );
-        await sender.request(
           "session.members.remove",
           { ...target, identityId: carol.id },
           { signal },
@@ -469,22 +445,14 @@ it("readmits pending native child and scheduled work under current invitation bo
             }
             return receipt;
           });
-        await withinTest(occurrenceEntered.promise, signal);
-        const beforeRefusedEdit = (await loadCronJobsStore()).jobs.find(({ id }) => id === job.id);
-        await expect(
-          sender.request(
-            "cron.update",
-            {
-              id: job.id,
-              patch: { schedule: { kind: "at", at: new Date(Date.now() + 2_000).toISOString() } },
-            },
-            { signal },
-          ),
-        ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
-        expect((await loadCronJobsStore()).jobs.find(({ id }) => id === job.id)).toEqual(
-          beforeRefusedEdit,
+        await sender.request(
+          "cron.update",
+          {
+            id: job.id,
+            patch: { schedule: { kind: "at", at: new Date(Date.now() + 1_000).toISOString() } },
+          },
+          { signal },
         );
-        releaseOccurrence.resolve();
         let dueReceipt: unknown;
         await vi.waitFor(
           () => {
@@ -651,7 +619,6 @@ it("readmits pending native child and scheduled work under current invitation bo
         await sender.request("cron.remove", { id: job.id }, { signal });
       } finally {
         releaseChild.resolve();
-        releaseOccurrence.resolve();
       }
     },
     {

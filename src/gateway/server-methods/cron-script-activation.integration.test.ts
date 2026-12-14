@@ -1,5 +1,4 @@
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -8,12 +7,9 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
-import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -92,9 +88,8 @@ it("runs a script copy only with the cloner’s authority across another operato
       }),
     });
     const scheduler = createTestGatewayScheduler();
-    const storePath = path.join(stateDir, "cron", "jobs.json");
     const cron = new CronService({
-      storePath,
+      storePath: path.join(stateDir, "cron", "jobs.json"),
       scheduler,
       cronEnabled: false,
       defaultAgentId: "main",
@@ -159,9 +154,9 @@ it("runs a script copy only with the cloner’s authority across another operato
         payloadSource: { kind: "scriptCopy", runAsProfileId: clonerId },
         ownerProfileId: clonerId,
       });
-      let saved = await cron.readJob(id);
+      const saved = await cron.readJob(id);
       expect(saved?.createdActor).toMatchObject({ type: "human", source: "profile", id: clonerId });
-      let source = saved?.operatorSource;
+      const source = saved?.operatorSource;
       expect(source?.source).toMatchObject({ kind: "gateway", snapshot: { profileId: clonerId } });
       for (const key of [
         "scheduledToolPolicy",
@@ -173,69 +168,6 @@ it("runs a script copy only with the cloner’s authority across another operato
       }
       const toggle = (enabled: boolean) => rpc(manager, "cron.update", { id, patch: { enabled } });
       const force = () => rpc(manager, "cron.run", { id, mode: "force" });
-      const stored = await loadCronStore(storePath);
-      const stale = expectDefined(
-        stored.jobs.find((job) => job.id === id),
-        "script copy",
-      );
-      const staleSource = expectDefined(stale.operatorSource, "copy source");
-      stale.payload = {
-        ...payload,
-        kind: "script",
-        script: "await probe({}); return { checked: true };",
-      };
-      await saveCronStore(storePath, stored);
-      await expect(toggle(true)).rejects.toThrow(/sign-in.*Automations/i);
-      for (const patch of [
-        { enabled: true },
-        { schedule: { kind: "every", everyMs: 7_200_000 } },
-      ] as const) {
-        await expect(rpc(cloner, "cron.update", { id, patch })).rejects.toThrow(
-          /sign-in.*Automations/i,
-        );
-        expect((await loadCronStore(storePath)).jobs).toEqual(stored.jobs);
-      }
-      for (const caller of [
-        manager,
-        cloner,
-        { ...cloner, internal: { ...cloner.internal, authenticatedControlUi: undefined } },
-      ]) {
-        await rpc(caller, "cron.update", { id, patch: { description: "Metadata only" } });
-        expect((await cron.readJob(id))?.operatorSource).toEqual(staleSource);
-      }
-      const unchangedSave = { ...settings, name: "Script copy", schedule: definition.schedule };
-      const beforeDeniedSave = (await loadCronStore(storePath)).jobs;
-      const save = {
-        id,
-        expectedConfigRevision: resolveCronJobConfigRevision(
-          expectDefined(await cron.readJob(id), "locked script"),
-        ),
-        patch: unchangedSave,
-      };
-      await expect(
-        rpc(cloner, "cron.update", {
-          ...save,
-          patch: { ...unchangedSave, schedule: { kind: "every", everyMs: 7_200_000 } },
-        }),
-      ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
-      expect((await loadCronStore(storePath)).jobs).toEqual(beforeDeniedSave);
-      await expect(rpc(manager, "cron.update", save)).rejects.toThrow(
-        /original requester|person who made it/,
-      );
-      expect((await loadCronStore(storePath)).jobs).toEqual(beforeDeniedSave);
-      await expect(
-        rpc(ui(editor, "operator.cron"), "cron.update", {
-          ...save,
-          patch: { ...settings, name: "Script copy", payload },
-        }),
-      ).rejects.toThrow(/role on this Gateway does not allow/i);
-      await rpc(cloner, "cron.update", save);
-      saved = await cron.readJob(id);
-      source = saved?.operatorSource;
-      expect(source?.executionRevision).toBe(
-        resolveCronOperatorExecutionRevision(expectDefined(saved, "reauthorized script copy")),
-      );
-      expect(source?.source.snapshot.profileId).toBe(clonerId);
       await expect(force()).resolves.toMatchObject({ ran: false, reason: "disabled" });
       for (const [patch, refusal] of [
         [
@@ -261,20 +193,6 @@ it("runs a script copy only with the cloner’s authority across another operato
           expectedSource = (await cron.readJob(id))?.operatorSource;
           const resavedScopes = expectedSource?.source.snapshot.scopes;
           expect(resavedScopes).toEqual(["operator.write"]);
-          const staleStore = await loadCronStore(storePath);
-          const staleCopy = expectDefined(
-            staleStore.jobs.find((job) => job.id === id),
-            "script copy",
-          );
-          expectDefined(staleCopy.operatorSource, "narrow copy source").executionRevision = "stale";
-          await saveCronStore(storePath, staleStore);
-          await rpc(cloner, "cron.update", {
-            id,
-            expectedConfigRevision: resolveCronJobConfigRevision(staleCopy),
-            patch: { ...settings, name: staleCopy.name, payload: staleCopy.payload },
-          });
-          expectedSource = (await cron.readJob(id))?.operatorSource;
-          expect(expectedSource?.source.snapshot.scopes).toEqual(resavedScopes);
           for (const [caller, everyMs] of [
             [manager, 90_000],
             [cloner, 120_000],
@@ -306,7 +224,6 @@ it("runs a script copy only with the cloner’s authority across another operato
         await toggle(false);
         await expect(force()).resolves.toMatchObject({ ran: false, reason: "disabled" });
       }
-      await toggle(true);
       config = {
         ...config,
         gateway: {
@@ -315,11 +232,7 @@ it("runs a script copy only with the cloner’s authority across another operato
         },
       };
       setRuntimeConfigSnapshot(config);
-      const beforeRevokedResume = await cron.readJob(id);
-      await expect(toggle(true)).rejects.toMatchObject({
-        details: { code: "automation-edit-sign-in" },
-      });
-      expect(await cron.readJob(id)).toEqual(beforeRevokedResume);
+      await toggle(true);
       await expect(
         rpc(manager, "cron.update", {
           id,
