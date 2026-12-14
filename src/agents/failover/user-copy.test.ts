@@ -258,4 +258,25 @@ describe("failover user copy", () => {
     );
     expect(copy).not.toContain("in a moment");
   });
+
+  it("unwraps provider-prefixed JSON rate-limit copy without admitting unrelated diagnostics", () => {
+    const allowance =
+      'Google Interactions API error HTTP 429: {"error":{"message":"You\'ve reached your monthly Google AI Ultra allowance in third-party apps."}}';
+    expect(renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw: allowance })).toBe(
+      "⚠️ You've reached your monthly Google AI Ultra allowance in third-party apps.",
+    );
+    expect(
+      renderRateLimitOrOverloadedCopy({
+        reason: "rate_limit",
+        raw: `${allowance}; Retry-After: 30 seconds`,
+      }),
+    ).toBe(
+      "⚠️ You've reached your monthly Google AI Ultra allowance in third-party apps.; Retry-After: 30 seconds",
+    );
+    const unrelated =
+      '429: {"error":{"message":"Invalid API key: synthetic_secret_value"}}; Retry-After: 30 seconds';
+    expect(renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw: unrelated })).not.toContain(
+      "synthetic_secret_value",
+    );
+  });
 });

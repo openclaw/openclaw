@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   extractErrorHttpStatus,
+  extractProviderWrappedHttpStatus,
   formatProviderRefusalText as formatRefusal,
   formatRawAssistantErrorForUi as formatError,
   formatTransportErrorCopy as transportError,
@@ -127,4 +128,24 @@ it("does not attach invalid status prefixes to API payloads", () => {
     expect(parseError(`${code} ${payload}`)).toBeNull();
     expect(formatError(`${code} ${payload}`)).toBe(`${code} ${payload}`);
   }
+});
+
+it.each([
+  [
+    'Google Interactions API error HTTP 429: {"error":{"message":"Quota exceeded."}}',
+    "HTTP 429: Quota exceeded.",
+  ],
+  [
+    '429: {"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}; Retry-After: 30 seconds',
+    "HTTP 429 rate_limit_error: Rate limit exceeded; Retry-After: 30 seconds",
+  ],
+])("unwraps provider-prefixed JSON and preserves Retry-After tails: %s", (raw, expected) => {
+  expect(formatError(raw)).toBe(expected);
+});
+
+it("keeps display-only provider HTTP wrappers out of failover status extraction", () => {
+  const raw = 'Google Interactions API error HTTP 503: {"error":{"message":"Request failed."}}';
+  expect(extractProviderWrappedHttpStatus(raw)).toBeNull();
+  expect(extractErrorHttpStatus(raw)).toBeNull();
+  expect(formatError(raw)).toBe("HTTP 503: Request failed.");
 });

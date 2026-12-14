@@ -17,6 +17,9 @@ const HTTP_STATUS_CODE_PREFIX_RE = new RegExp(
 );
 const PROVIDER_WRAPPED_HTTP_STATUS_RE =
   /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*\((\d{3})\)(?:\s*:\s*([\s\S]*))?$/i;
+const DISPLAY_PROVIDER_HTTP_WRAPPER_RE =
+  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s+http\s+(\d{3})(?:\s*:\s*([\s\S]*))?$/i;
+const RETRY_AFTER_SUFFIX_RE = /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i;
 const LABELED_HTTP_STATUS_RE =
   /^(?:status code|unexpected status|http status)\s*[:=]?\s*(\d{3})\b(?:\s*[:,]?\s*(?:message\s*:\s*)?([\s\S]*))?$/i;
 const ERROR_STATUS_ENVELOPE_RE = /^error\s*[:,]\s*/i;
@@ -238,10 +241,7 @@ export function readPrimaryApiErrorCode(raw?: string): string | undefined {
     return undefined;
   }
   const candidate = response?.rest ?? raw.trim();
-  const body = candidate.replace(
-    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
-    "",
-  );
+  const body = candidate.replace(RETRY_AFTER_SUFFIX_RE, "");
   if (!body.startsWith("{") || !body.endsWith("}")) {
     return undefined;
   }
@@ -305,6 +305,41 @@ export function parseApiErrorInfo(raw?: string) {
   };
 }
 
+export function parseDisplayApiErrorInfo(raw?: string) {
+  const trimmed = normalizeOptionalString(raw);
+  if (!trimmed) {
+    return null;
+  }
+  const retryAfter = trimmed.match(RETRY_AFTER_SUFFIX_RE)?.[0] ?? "";
+  const withoutRetryAfter = retryAfter ? trimmed.slice(0, -retryAfter.length).trim() : trimmed;
+  const direct = parseApiErrorInfo(withoutRetryAfter);
+  if (direct?.message) {
+    return { ...direct, retryAfter };
+  }
+  let httpCode: string | undefined;
+  let candidate = withoutRetryAfter.replace(ERROR_STATUS_ENVELOPE_RE, "");
+  const leading = extractLeadingHttpStatus(candidate);
+  if (leading) {
+    httpCode = String(leading.code);
+    candidate = leading.rest.replace(ERROR_STATUS_ENVELOPE_RE, "");
+  }
+  const wrapped =
+    extractProviderWrappedHttpStatus(candidate) ??
+    extractHttpStatusMatch(candidate.match(DISPLAY_PROVIDER_HTTP_WRAPPER_RE));
+  if (!wrapped) {
+    return null;
+  }
+  const inner = parseApiErrorInfo(wrapped.rest);
+  if (!inner?.message) {
+    return null;
+  }
+  return {
+    ...inner,
+    httpCode: httpCode ?? String(wrapped.code),
+    retryAfter,
+  };
+}
+
 export function formatRawAssistantErrorForUi(raw?: string): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) {
@@ -323,18 +358,16 @@ export function formatRawAssistantErrorForUi(raw?: string): string {
     return "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
   }
 
-  const httpMatch = extractHttpStatusMatch(trimmed.match(HTTP_STATUS_PREFIX_RE));
-  if (httpMatch) {
-    if (!httpMatch.rest.startsWith("{")) {
-      return `HTTP ${httpMatch.code}: ${httpMatch.rest}`;
-    }
-  }
-
-  const info = parseApiErrorInfo(trimmed);
+  const info = parseDisplayApiErrorInfo(trimmed);
   if (info?.message) {
     const prefix = info.httpCode ? `HTTP ${info.httpCode}` : "LLM error";
     const type = info.type ? ` ${info.type}` : "";
-    return `${prefix}${type}: ${info.message}`;
+    return `${prefix}${type}: ${info.message}${info.retryAfter}`;
+  }
+
+  const httpMatch = extractHttpStatusMatch(trimmed.match(HTTP_STATUS_PREFIX_RE));
+  if (httpMatch && !httpMatch.rest.startsWith("{")) {
+    return `HTTP ${httpMatch.code}: ${httpMatch.rest}`;
   }
 
   return trimmed.length > 600 ? `${truncateUtf16Safe(trimmed, 600)}…` : trimmed;

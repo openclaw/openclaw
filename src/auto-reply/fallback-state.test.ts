@@ -98,6 +98,13 @@ it.each([
     "ThrottlingException: Too many concurrent requests",
     [expect.stringContaining("ThrottlingException"), expect.not.stringMatching(/^rate limit$/)],
   ],
+  [
+    '429: Google Interactions API error HTTP 429: {"error":{"message":"You\'ve reached your monthly Google AI Ultra allowance in third-party apps."}}; Retry-After: 3600 seconds',
+    [
+      expect.stringContaining("HTTP 429: You've reached your monthly Google AI Ultra allowance"),
+      expect.not.stringContaining('{"error"'),
+    ],
+  ],
   ["Unauthorized: invalid API key", ["rate limit"]],
   [`429 ${"x".repeat(68)}😀tail`, [`HTTP 429: ${"x".repeat(68)}…`]],
 ] as const)("formats transient details without exposing auth errors: %s", (error, expected) => {
