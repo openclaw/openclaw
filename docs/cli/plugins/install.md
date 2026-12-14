@@ -140,8 +140,14 @@ pin becomes the exact replacement version on the same registry.
 
 ### Sources and locators
 
-If a local file or directory has the same name as a bare plugin ID, `plugins install`
-chooses the local path. Use `openclaw plugins install --bundled <id>` to select
+A scoped name such as `@scope/plugin` selects the ClawHub package even if a
+matching local directory exists. The same rule applies with a version or tag,
+such as `@scope/plugin@1.2.3` or `@scope/plugin@beta`. To install the local
+directory instead, use `openclaw plugins install ./@scope/plugin` or
+`openclaw plugins install file:./@scope/plugin`.
+
+For an unscoped bare name such as `discord`, an existing local file or directory
+still takes precedence. Use `openclaw plugins install --bundled <id>` to select
 the copy included with OpenClaw from any directory.
 
 ClawHub is the default for package specs, including scoped names and optional

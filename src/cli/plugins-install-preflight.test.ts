@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { parseGitPluginSpec } from "../plugins/git-source-spec.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import * as fixture from "./plugins-cli-test-helpers.js";
@@ -53,6 +54,24 @@ describe("plugin install mutation-free preflight", () => {
           await run({ assertOwned: vi.fn(), assertCurrent: vi.fn() }),
       );
   });
+
+  it.each([undefined, "1.2.4", "latest"])(
+    "prefers the scoped registry spec with selector %s over a matching path",
+    (version) => {
+      const packageName = "@scope/demo";
+      const raw = version ? `${packageName}@${version}` : packageName;
+      const root = tempDirs.make("plugin-scoped-install-");
+      fs.mkdirSync(path.join(root, raw), { recursive: true });
+      withUserPathBaseDirectory(root, () => {
+        expect(resolvePluginInstallSourcePlan({ raw, mode: "install" })).toMatchObject({
+          request: { source: "clawhub", packageName, version },
+        });
+        expect(resolvePluginInstallSourcePlan({ raw: `./${raw}`, mode: "install" })).toMatchObject({
+          request: { source: "local", path: path.join(root, raw) },
+        });
+      });
+    },
+  );
 
   it.each([false, true])("resolves a local archive file URL (localhost=%s)", async (localhost) => {
     const archive = path.join(tempDirs.make("plugin-file-url-"), "demo ü #%.tgz");

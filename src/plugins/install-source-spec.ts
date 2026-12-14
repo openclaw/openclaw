@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { shortenHomePath } from "../utils.js";
 import type { BundledPluginSource } from "./bundled-sources.js";
 
@@ -46,8 +47,12 @@ export function parseNpmPackPrefixPath(raw: string): string | null {
   return trimmed.slice("npm-pack:".length).trim();
 }
 
-export function hasExplicitInstallSourcePrefix(raw: string): boolean {
-  return /^(?:npm|npm-pack|git|clawhub):/i.test(raw.trim());
+export function shouldCheckLocalPluginInstallPath(raw: string): boolean {
+  const spec = raw.trim();
+  return (
+    !/^(?:npm|npm-pack|git|clawhub):/i.test(spec) &&
+    !(spec.startsWith("@") && parseRegistryNpmSpec(spec))
+  );
 }
 
 export type BundledLookup = (params: {

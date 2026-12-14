@@ -19,7 +19,7 @@ import {
   type NonClawHubInstallSourceClass,
 } from "./install-provenance.js";
 import {
-  hasExplicitInstallSourcePrefix,
+  shouldCheckLocalPluginInstallPath,
   isBareNpmPackageName,
   resolveBundledInstallPlanBeforeNpm,
   type BundledLookup,
@@ -103,7 +103,7 @@ export function resolvePluginInstallSourcePlan(params: {
   const normalized = fileSpec?.path ?? params.raw;
   let resolved: string | undefined;
   let untraversable: unknown;
-  if (!hasExplicitInstallSourcePrefix(params.raw)) {
+  if (shouldCheckLocalPluginInstallPath(params.raw)) {
     try {
       resolved = resolveUserFilesystemPath(normalized);
     } catch (error) {
