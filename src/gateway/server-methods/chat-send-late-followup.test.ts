@@ -74,6 +74,28 @@ describe("chat.send late queued follow-up disposition", () => {
     expect(disposition.deliver.ownsCompletion("webchat")).toBe(false);
   });
 
+  it("keeps tool summaries out of the WebChat answer and keeps their media", async () => {
+    const { deliver, disposition } = createFixture();
+    disposition.recordQueued();
+    const media = { text: "screenshot (completed)", mediaUrl: "https://example.test/shot.png" };
+    await disposition.deliver({
+      ...batch("followup-run"),
+      payloads: [{ text: "run_command (completed): ok" }],
+      completion: { kind: "progress", toolResult: true },
+    });
+    expect(deliver).not.toHaveBeenCalled();
+    await disposition.deliver({
+      ...batch("followup-run"),
+      payloads: [media],
+      completion: { kind: "progress", toolResult: true },
+    });
+    await disposition.deliver(batch("followup-run"));
+    expect(deliver.mock.calls.map(([call]) => call.payloads)).toEqual([
+      [{ mediaUrl: media.mediaUrl }],
+      [{ mediaUrl: media.mediaUrl }, { text: "followup-run" }],
+    ]);
+  });
+
   it.each([
     ["discord", "discord", "non-webchat-origin"],
     ["webchat", "discord", "origin-mismatch"],

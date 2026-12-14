@@ -103,7 +103,7 @@ export type QueuedFollowupReplyBatch = {
   originatingChannel: string | undefined;
   payloads: ReplyPayload[];
   completion:
-    | { kind: "progress" }
+    | { kind: "progress"; toolResult?: true }
     | { kind: "completed"; stopReason?: string; allowCanvasOnly?: true }
     | {
         kind: "failed";
