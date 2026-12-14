@@ -304,16 +304,10 @@ type JitterMode = "symmetric" | "positive";
 
 function applyJitter(
   delayMs: number,
-  jitter: number | "full",
+  jitter: number,
   mode: JitterMode,
   random: () => number,
 ): number {
-  if (jitter === "full") {
-    if (mode === "symmetric") {
-      return Math.max(0, Math.round(delayMs * (0.5 + random() * 0.5)));
-    }
-    return Math.max(0, Math.ceil(delayMs * (1 + random())));
-  }
   if (jitter <= 0) {
     return mode === "positive" ? Math.ceil(delayMs) : delayMs;
   }
@@ -405,16 +399,26 @@ export function createRetryRunner(runtime: RetryRuntime = {}) {
             ? minDelayMs * 2 ** (attempt - 1)
             : Math.max(resolvedConfiguredDelay, minDelayMs);
         const delayCap = hasRetryAfter ? retryAfterMaxDelayMs : maxDelayMs;
-        let delay = Math.min(baseDelay, delayCap);
-
-        const wantsPositiveDraw = resolved.jitter === "full" || hasRetryAfter;
-        delay = applyJitter(
-          delay,
-          resolved.jitter,
-          wantsPositiveDraw ? "positive" : "symmetric",
-          random,
-        );
-        delay = Math.min(Math.max(delay, minDelayMs), delayCap);
+        const cappedBase = Math.min(baseDelay, delayCap);
+        let delay: number;
+        if (resolved.jitter === "full") {
+          const fraction = clampNumber(random(), 0, 0, 1);
+          if (hasRetryAfter || resolvedConfiguredDelay !== undefined) {
+            const upper = Math.min(2 * cappedBase, delayCap, Number.MAX_VALUE);
+            delay = Math.ceil(cappedBase + (upper - cappedBase) * fraction);
+          } else {
+            delay =
+              minDelayMs === 0 ? 0 : Math.round(minDelayMs + (cappedBase - minDelayMs) * fraction);
+          }
+        } else {
+          const jittered = applyJitter(
+            cappedBase,
+            resolved.jitter,
+            hasRetryAfter ? "positive" : "symmetric",
+            random,
+          );
+          delay = Math.min(Math.max(jittered, minDelayMs), delayCap);
+        }
 
         await options.onRetry?.({ ...context, delayMs: delay });
         if (delay > 0) {

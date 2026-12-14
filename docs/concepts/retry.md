@@ -46,8 +46,15 @@ minimum to fit its effective allowed wait. The allowance comes from normalized
 An explicit allowance is at least the resolved minimum delay; a zero
 `maxDelayMs` without a separate allowance leaves the wait uncapped. If the server
 minimum exceeds that effective allowance, the runner stops retrying and returns
-the failure through its existing error path. Equality remains eligible. Legal
-waits retain their existing jitter behavior.
+the failure through its existing error path. Equality remains eligible.
+
+With `jitter: "full"`, exponential backoff samples between the resolved minimum
+and the capped exponential delay, then rounds to the nearest millisecond. The
+first retry waits exactly the minimum. An explicit `delayMs` or an eligible
+server hint instead spreads the wait upward from its bounded base, up to twice
+that base or the applicable cap, whichever is lower. The runner samples within
+that range and rounds up so it never undercuts a fractional server minimum.
+A server hint takes precedence over an explicit delay.
 
 This is the shared runner's contract, not a new configuration setting or a change
 to native harness retry policies. Callers must pass the original minimum rather

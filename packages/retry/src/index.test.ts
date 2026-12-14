@@ -290,20 +290,39 @@ it.each<{
     options: { minDelayMs: 500, jitter: 0 },
     delays: [500, 1_000],
   },
-  { name: "full jitter midpoint", draw: 0.5, delays: [150, 300] },
-  { name: "full jitter floor", draw: 0, delays: [100, 200] },
-  { name: "full jitter ceiling", draw: 0.999, delays: [200, 400] },
+  { name: "full jitter midpoint", draw: 0.5, delays: [100, 150] },
+  { name: "full jitter floor", draw: 0, delays: [100, 100] },
+  { name: "full jitter ceiling", draw: 0.999, delays: [100, 200] },
+  { name: "full jitter rounds to the nearest millisecond", draw: 0.124, delays: [100, 112] },
   {
-    name: "cap after the full-jitter draw",
+    name: "upper-quartile draw from a capped exponential window",
     draw: 0.75,
     options: { minDelayMs: 1_000, maxDelayMs: 2_500 },
-    delays: [1_750, 2_500, 2_500],
+    delays: [1_000, 1_750, 2_125],
+  },
+  {
+    name: "lower-quartile draw from a capped exponential window",
+    draw: 0.25,
+    options: { minDelayMs: 1_000, maxDelayMs: 2_500 },
+    delays: [1_000, 1_250, 1_375],
   },
   {
     name: "full jitter above the Retry-After minimum",
     draw: 0.5,
     options: { minDelayMs: 250, maxDelayMs: 1_000, retryAfterMs: () => 50 },
     delays: [375],
+  },
+  {
+    name: "full jitter rounds a fractional Retry-After draw up",
+    draw: 0.5,
+    options: { maxDelayMs: 1_000, retryAfterMs: () => 800.25 },
+    delays: [901],
+  },
+  {
+    name: "full jitter above an explicit delay within the cap",
+    draw: 0.5,
+    options: { maxDelayMs: 1_000, delayMs: ({ attempt }) => [300, 800][attempt - 1] ?? 0 },
+    delays: [450, 900],
   },
 ])("preserves $name", async ({ draw, options, delays }) => {
   const operation = createRetryOperation(delays.length);
@@ -324,6 +343,19 @@ it.each<{
   expect(notified).toEqual(delays);
   expect(slept).toEqual(delays);
   expect(operation).toHaveBeenCalledTimes(delays.length + 1);
+});
+
+it("keeps a zero full-jitter backoff at zero when the exponent overflows", async () => {
+  const delays = new Set<number>();
+  await expect(
+    retry.retryAsync(createRetryOperation(1_025), {
+      attempts: 1_026,
+      minDelayMs: 0,
+      jitter: "full",
+      onRetry: ({ delayMs }) => delays.add(delayMs),
+    }),
+  ).resolves.toBe("ok");
+  expect([...delays]).toEqual([0]);
 });
 
 it.each<retry.RetryOptions["jitter"]>([0, 0.1, "full"])(
