@@ -49,7 +49,7 @@ const refusalCauses = {
     nextStep: "Create a new sandboxed session, then start the task there.",
   },
   "automation-host-sandbox-required": {
-    why: "This automation would run directly on the computer running OpenClaw, but the role it uses requires a sandbox.",
+    why: "This command can’t run here because the automation’s role requires a sandbox.",
     nextStep: "Create an automation that asks an agent to work in a sandboxed session instead.",
   },
   "tool-policy-denies": {
@@ -153,6 +153,9 @@ export type OperatorRefusalCause = keyof typeof refusalCauses;
 
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
+  if (cause === "automation-host-sandbox-required") {
+    return `${why} ${nextStep}`;
+  }
   return `I did not ${action}. ${why} ${nextStep}`;
 }
 

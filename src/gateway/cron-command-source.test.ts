@@ -126,7 +126,7 @@ it("refuses the next saved command when its requester now requires a sandbox", a
         expect(cron.getJob(saved.id)?.state).toMatchObject({
           lastRunStatus: "error",
           lastError: expect.stringMatching(
-            /the role it uses requires a sandbox.*Create an automation that asks an agent to work in a sandboxed session/,
+            /^This command can’t run here because the automation’s role requires a sandbox.*asks an agent to work in a sandboxed session/,
           ),
         });
 
