@@ -286,26 +286,22 @@ function sameImportPassage(
     return false;
   }
   const claim = text.trim();
-  const previous = passage.excerpt.split(/\r?\n/u);
-  const linesForClaim = (lines: readonly string[]) =>
-    lines.filter((line) => {
-      const entry = line.replace(/^- /u, "");
-      return entry === claim || (date && entry === date + " — " + claim);
-    });
-  const cited = linesForClaim(previous);
-  const current = linesForClaim(source.lines);
-  if (cited.length || current.length) {
-    return cited.length === 1 && current.length === 1 && cited[0] === current[0];
+  const anchor = normalize(claim.replace(/[.!?]$/u, ""));
+  if (!anchor) {
+    return false;
   }
-  const first = previous[0];
-  return Boolean(
-    date &&
-    first &&
-    first === source.lines[0] &&
-    first.replace(/[.!?]$/u, "").endsWith(" " + date) &&
-    first.includes(claim.replace(/[.!?]$/u, "")) &&
-    previous.lastIndexOf(first) === 0 &&
-    source.lines.lastIndexOf(first) === 0,
+  const candidates = (lines: readonly string[]) =>
+    lines.filter((line) => normalize(line).includes(anchor));
+  const previous = candidates(passage.excerpt.split(/\r?\n/u));
+  const current = candidates(source.lines);
+  if (previous.length !== 1 || current.length !== 1 || previous[0] !== current[0]) {
+    return false;
+  }
+  const entry = previous[0]!.replace(/^- /u, "");
+  return (
+    entry === claim ||
+    (date !== undefined &&
+      (entry === date + " — " + claim || entry.replace(/[.!?]$/u, "").endsWith(" " + date)))
   );
 }
 
