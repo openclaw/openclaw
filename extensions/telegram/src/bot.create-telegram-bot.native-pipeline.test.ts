@@ -232,36 +232,39 @@ it("enforces sender identity for ordinary senderless messages", async () => {
   ]);
 });
 
-it.each(["NEW", "/new"])("reads the latest matching durable edit %s before adopting a Telegram DM", async (latest) => {
-  const bot = await configuredBot(openUnstreamed, { messages: { inbound: { debounceMs: 300 } } });
-  const admitted = createDeferred<void>();
-  const source = { ...messageBase, message_id: nextTelegramTestMessageId(), text: "OLD" };
-  harness.replySpy.mockImplementation(async (_ctx, options) => {
-    await admitted.promise;
-    const reader = options?.turnAdoptionLifecycle?.queuedMessage;
-    const text = await reader?.read(new AbortController().signal);
-    await options?.turnAdoptionLifecycle?.onAdopted();
-    return { text: text ?? "OLD" };
-  });
-  await admitSpooledUpdates(
-    bot,
-    [
-      { update_id: nextTelegramTestMessageId(), message: source },
-      ...[
-        { text: "EARLIER" },
-        { text: latest },
-        { text: "WRONG SENDER", from: { ...from, id: from.id + 1 } },
-        { text: "WRONG MESSAGE", message_id: source.message_id + 1 },
-      ].map((edit) => ({
-        update_id: nextTelegramTestMessageId(),
-        edited_message: { ...source, edit_date: source.date + 1, ...edit },
-      })),
-    ],
-    () => admitted.resolve(),
-  );
-  expect(harness.replySpy).toHaveBeenCalledOnce();
-  expect(apiPayloads("sendMessage")).toContainEqual(expect.objectContaining({ text: latest }));
-});
+it.each(["NEW", "/model"])(
+  "reads the latest matching durable edit %s before adopting a Telegram DM",
+  async (latest) => {
+    const bot = await configuredBot(openUnstreamed, { messages: { inbound: { debounceMs: 300 } } });
+    const admitted = createDeferred<void>();
+    const source = { ...messageBase, message_id: nextTelegramTestMessageId(), text: "OLD" };
+    harness.replySpy.mockImplementation(async (_ctx, options) => {
+      await admitted.promise;
+      const reader = options?.turnAdoptionLifecycle?.queuedMessage;
+      const text = await reader?.read(new AbortController().signal);
+      await options?.turnAdoptionLifecycle?.onAdopted();
+      return { text: text ?? "OLD" };
+    });
+    await admitSpooledUpdates(
+      bot,
+      [
+        { update_id: nextTelegramTestMessageId(), message: source },
+        ...[
+          { text: "EARLIER" },
+          { text: latest },
+          { text: "WRONG SENDER", from: { ...from, id: from.id + 1 } },
+          { text: "WRONG MESSAGE", message_id: source.message_id + 1 },
+        ].map((edit) => ({
+          update_id: nextTelegramTestMessageId(),
+          edited_message: { ...source, edit_date: source.date + 1, ...edit },
+        })),
+      ],
+      () => admitted.resolve(),
+    );
+    expect(harness.replySpy).toHaveBeenCalledOnce();
+    expect(apiPayloads("sendMessage")).toContainEqual(expect.objectContaining({ text: latest }));
+  },
+);
 
 it("attributes only directly authored Telegram forum requests without changing requester policy", async () => {
   const bot = await configuredBot(
