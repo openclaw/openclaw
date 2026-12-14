@@ -24,7 +24,6 @@ import {
 import { setChatError } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
-import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
@@ -134,7 +133,7 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
-  const steering = name === "steer" && hasDirectSessionRun(host);
+  const steerTargetRunId = host.chatRunId ?? undefined;
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
     const { executeSlashCommand } = await retryControlUiImport(
@@ -190,13 +189,14 @@ export async function dispatchCapturedChatSlashCommand(
         text: args,
         attachments,
         runId: pendingRunId,
+        steerTargetRunId,
         pending: pending?.steerNow ? undefined : { state: "sending" },
         createdAt: Date.now(),
       },
       "available",
     );
     if (message && host.chatSubmissions) {
-      if (steering || pending?.steerNow) {
+      if (!steerTargetRunId) {
         message.__openclaw.pendingSteer = true;
       }
       const submission = host.chatSubmissions.retain({

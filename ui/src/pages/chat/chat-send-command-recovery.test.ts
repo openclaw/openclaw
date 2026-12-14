@@ -6,11 +6,9 @@ import {
   captureChatOutboxAdmission,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store.ts";
-import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
-import { row } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
@@ -21,17 +19,13 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
-it.each(["local", "history first", "session only"])(
+it.each(["local", "history first", "unknown target"])(
   "keeps a %s correction until the saved copy arrives",
   async (mode) => {
     const runId = "steer-input";
     const host = makeChatHost({
       chatMessage: "/steer correction",
-      chatRunId: mode === "session only" ? null : "original",
-      sessionsResult: {
-        ...sessionsResult([row("agent:main", { hasActiveRun: true, status: "running" })], 0),
-        path: "",
-      },
+      chatRunId: mode === "unknown target" ? null : "original",
       requestHandlers: {
         "chat.send": () => {
           if (mode === "history first") {
@@ -59,6 +53,15 @@ it.each(["local", "history first", "session only"])(
       type: "snapshotLoaded",
       messages: host.chatMessages,
     });
+    if (mode === "local") {
+      const original = {
+        role: "user",
+        content: "original",
+        __openclaw: { id: "first", seq: 1, idempotencyKey: "original:user" },
+      };
+      reduceChatSessionProjection(host, { type: "messagePersisted", message: original });
+      expect(host.chatMessages).toEqual([original, ...reopened.chatMessages]);
+    }
     expect(readPendingSendStatus(reopened.chatMessages[0])?.state).toBe(
       mode === "history first" ? undefined : "sending",
     );
