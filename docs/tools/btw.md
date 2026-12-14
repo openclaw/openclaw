@@ -35,7 +35,8 @@ connection.
 3. Runs read-only tools (for example `read`, `ls`, `sessions_history`, and web
    reads) when the chat's tool policy allows them. Tools that change files or
    state stay defined so the prompt prefix does not change, but calls to them
-   are refused.
+   are refused. Codex harness sessions are the exception: their side thread
+   keeps the parent thread's native tools (see below).
 4. Delivers the answer as a live side result, not a normal assistant message.
 5. Never writes the question, answer, or tool calls to session history or
    `chat.history`.
