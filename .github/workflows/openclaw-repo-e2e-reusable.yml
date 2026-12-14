@@ -171,6 +171,19 @@ jobs:
       - name: Install Playwright WebKit for Control UI E2E
         if: startsWith(matrix.command, 'pnpm test:ui:e2e')
         uses: ./.release-harness/.github/actions/setup-playwright-webkit
+      - name: Install media tools for Control UI E2E
+        if: startsWith(matrix.command, 'pnpm test:ui:e2e')
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f ui/src/e2e/chat-video-original.real-gateway.e2e.test.ts ]]; then
+            if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends ffmpeg
+            fi
+            command -v ffmpeg ffprobe
+          fi
       - name: Build sandbox image
         if: inputs.requires_sandbox_image
         run: scripts/sandbox-setup.sh
