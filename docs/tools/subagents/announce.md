@@ -391,7 +391,8 @@ after `sessions_yield`. It comes from OpenClaw's process records, not the child'
 - Commands still running when the task ended: the command label
   `process list` shows, how long each ran, and whether the stop has finished
   (`stopped`), is still in progress (`stopping`), or could not be confirmed
-  (`stop not confirmed`).
+  (`stop not confirmed`). If the command exited naturally before the notice
+  was built, it shows the exit result instead of claiming a stop.
 - Commands that exited before the task ended but whose result the child never
   received (never polled or logged, and its exit notice never reached a turn):
   the label and exit code.
