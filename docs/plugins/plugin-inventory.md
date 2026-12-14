@@ -216,7 +216,7 @@ Each entry lists the package, distribution route, and description.
 
 ## Official external packages
 
-104 plugins
+105 plugins
 
 - **[abliteration](/plugins/reference/abliteration)** (`@openclaw/abliteration-provider`) - npm or ClawHub: `@openclaw/abliteration-provider`. OpenClaw Abliteration provider plugin.
 
