@@ -227,6 +227,43 @@ function normalizeSql(engine: DatabaseEngineId, sql: string): string {
   return normalized.replace(/\s+/g, " ").trim();
 }
 
+function completeStatementObservation(params: {
+  engine: DatabaseEngineId;
+  sql: string;
+  durationMs: number;
+  outcome: "ok" | "error";
+  rows?: number;
+  changes?: number;
+  timing?: typeof statementTiming;
+}): void {
+  params.timing?.(params.sql, params.durationMs, params.rows, params.changes);
+  const isSlow = params.durationMs >= DEFAULT_SLOW_DATABASE_STATEMENT_MS;
+  const hasSubscribers = channels.statement.hasSubscribers;
+  if (!isSlow && !hasSubscribers) {
+    return;
+  }
+  const normalizedSql = normalizeSql(params.engine, params.sql);
+  if (isSlow) {
+    reportSlowDatabaseStatement({
+      engine: params.engine,
+      normalizedSql,
+      durationMs: params.durationMs,
+      outcome: params.outcome,
+      rows: params.rows,
+      changes: params.changes,
+    });
+  }
+  if (hasSubscribers) {
+    channels.statement.publish({
+      engine: params.engine,
+      sql: normalizedSql,
+      threadId,
+      outcome: params.outcome,
+      durationMs: params.durationMs,
+    });
+  }
+}
+
 export function observeDatabaseOperation<T>(
   engine: DatabaseEngineId,
   kind: Kind,
@@ -260,28 +297,20 @@ export function observeDatabaseOperation<T>(
     return result;
   } finally {
     const durationMs = performance.now() - started;
-    if (sql !== undefined) {
-      timing?.(sql, durationMs, rows, changes);
-    }
-    const isSlow = trackSlowStatement && durationMs >= DEFAULT_SLOW_DATABASE_STATEMENT_MS;
-    const normalizedSql =
-      sql !== undefined && (target.hasSubscribers || isSlow)
-        ? normalizeSql(engine, sql)
-        : undefined;
-    if (isSlow && normalizedSql !== undefined) {
-      reportSlowDatabaseStatement({
+    if (trackSlowStatement) {
+      completeStatementObservation({
         engine,
-        normalizedSql,
+        sql,
         durationMs,
         outcome,
         rows,
         changes,
+        timing,
       });
-    }
-    if (target.hasSubscribers) {
+    } else if (target.hasSubscribers) {
       target.publish({
         engine,
-        sql: normalizedSql,
+        sql: undefined,
         threadId,
         outcome,
         durationMs,
@@ -344,28 +373,14 @@ export function observeConnection<T extends SqlConnection>(db: T): T {
         }
         finished = true;
         if (executed) {
-          timing?.(sql, durationMs, rows);
-          const isSlow = durationMs >= DEFAULT_SLOW_DATABASE_STATEMENT_MS;
-          const normalizedSql =
-            channels.statement.hasSubscribers || isSlow ? normalizeSql("sqlite", sql) : undefined;
-          if (isSlow && normalizedSql !== undefined) {
-            reportSlowDatabaseStatement({
-              engine: "sqlite",
-              normalizedSql,
-              durationMs,
-              outcome,
-              rows,
-            });
-          }
-          if (channels.statement.hasSubscribers) {
-            channels.statement.publish({
-              engine: "sqlite",
-              sql: normalizedSql,
-              threadId,
-              outcome,
-              durationMs,
-            });
-          }
+          completeStatementObservation({
+            engine: "sqlite",
+            sql,
+            durationMs,
+            outcome,
+            rows,
+            timing,
+          });
         }
       };
       const step = (operation: () => ReturnType<typeof iterator.next>) => {

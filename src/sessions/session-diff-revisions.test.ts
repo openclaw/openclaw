@@ -465,19 +465,41 @@ it("overlaps base resolution with tracked and untracked collection for uncommitt
     await write("new.txt", "alpha\nbeta\n");
 
     const originalRun = execRunner.runCommandBuffersWithTimeout;
-    let inFlight = 0;
-    let maxInFlight = 0;
-    vi.spyOn(execRunner, "runCommandBuffersWithTimeout").mockImplementation(async (...args) => {
-      inFlight++;
-      maxInFlight = Math.max(maxInFlight, inFlight);
+    let activeBase = 0;
+    let activeInventory = 0;
+    let overlappedBaseAndInventory = false;
+    const classify = (argv: readonly string[]): "base" | "inventory" | undefined => {
+      if (argv.includes("symbolic-ref") || argv.includes("merge-base")) {
+        return "base";
+      }
+      if (argv.includes("diff") || argv.includes("ls-files")) {
+        return "inventory";
+      }
+      return undefined;
+    };
+    vi.spyOn(execRunner, "runCommandBuffersWithTimeout").mockImplementation(async (argv, opts) => {
+      const kind = classify(argv);
+      if (kind === "base") {
+        activeBase++;
+      } else if (kind === "inventory") {
+        activeInventory++;
+      }
+      if (activeBase > 0 && activeInventory > 0) {
+        overlappedBaseAndInventory = true;
+      }
       try {
-        return await originalRun(...args);
+        return await originalRun(argv, opts);
       } finally {
-        inFlight--;
+        if (kind === "base") {
+          activeBase--;
+        } else if (kind === "inventory") {
+          activeInventory--;
+        }
       }
     });
     const diff = await loadCheckoutDiff({
       cwd: root,
+      sessionKey: "fixture",
       scope: "uncommitted",
       summaryOnly: true,
     });
@@ -486,5 +508,5 @@ it("overlaps base resolution with tracked and untracked collection for uncommitt
       { path: "new.txt", status: "added", additions: 2, deletions: 0, untracked: true },
       { path: "tracked.txt", status: "modified", additions: 1, deletions: 0 },
     ]);
-    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+    expect(overlappedBaseAndInventory).toBe(true);
   }));
