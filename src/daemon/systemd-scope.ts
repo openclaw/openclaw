@@ -651,7 +651,9 @@ async function findMarkerOwnedSystemSystemdUnit(
       );
     }
     const command = await readSystemdGatewayCommand(env, target, {
-      ...options,
+      requireLoaded: options?.requireLoaded,
+      loadForInspection: options?.loadForInspection,
+      onAccountMismatch: options?.onAccountMismatch,
       timeoutMs: remaining ?? options?.timeoutMs,
     });
     if (
