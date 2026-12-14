@@ -403,7 +403,19 @@ test("resolves a relative database path from the plugin root", async () => {
     createMemoryLanceDbStateMigrations(pluginRoot)[0],
     "memory-lancedb state migration",
   );
+  const storageOptions = { aws_region: "${LANCEDB_TEST_REGION}" };
+  params.config.plugins = {
+    entries: { "memory-lancedb": { config: { dbPath: relativeDbPath, storageOptions } } },
+  };
+  params.env.LANCEDB_TEST_REGION = "us-west-2";
   await migrateAtPath(params, absoluteDbPath, migration);
+  vi.stubEnv("LANCEDB_TEST_REGION", "us-west-2");
+  try {
+    const page = await readMemoryImportPage({ ...params, pluginRoot, agentId: "owner-agent" });
+    expect(page).toMatchObject({ entries: [{ text: "legacy shared memory" }] });
+  } finally {
+    vi.unstubAllEnvs();
+  }
   await withTable(async (table) => {
     await expect(table.countRows("agentId = 'owner-agent'")).resolves.toBe(1);
     await expect(table.countRows("agentId = 'other'")).resolves.toBe(0);

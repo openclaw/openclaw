@@ -6,9 +6,8 @@ import { resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
+import { resolveConfiguredDbPath, resolveStorageOptions } from "./config.js";
 import { acquireMemoryTableUsage, resolveLocalTablePath } from "./lancedb-custody.js";
 import {
   hasAgentScopeColumn,
@@ -90,49 +89,6 @@ export function resolveMemoryLanceDbPluginRoot(moduleUrl: string): string {
 
 const DEFAULT_PLUGIN_ROOT = resolveMemoryLanceDbPluginRoot(import.meta.url);
 
-function resolveHome(env: NodeJS.ProcessEnv): string {
-  return env.HOME?.trim() || os.homedir();
-}
-
-function resolveConfiguredDbPath(
-  config: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-  pluginRoot: string,
-  stateDir: string,
-): string {
-  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
-  const configured = typeof pluginConfig?.dbPath === "string" ? pluginConfig.dbPath.trim() : "";
-  if (!configured) {
-    return resolveDefaultDbPath(stateDir);
-  }
-  if (configured.includes("://")) {
-    return configured;
-  }
-  if (configured.startsWith("~")) {
-    return path.resolve(configured.replace(/^~(?=$|[\\/])/, () => resolveHome(env)));
-  }
-  return path.resolve(pluginRoot, configured);
-}
-
-function resolveStorageOptions(
-  config: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-): Record<string, string> | undefined {
-  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
-  const rawOptions = asOptionalRecord(pluginConfig?.storageOptions);
-  if (!rawOptions) {
-    return undefined;
-  }
-  return Object.fromEntries(
-    Object.entries(rawOptions).map(([key, value]) => {
-      if (typeof value !== "string") {
-        throw new Error(`memory-lancedb storageOptions.${key} must be a string`);
-      }
-      return [key, resolveEnvVars(value, env)];
-    }),
-  );
-}
-
 async function openMemoryTable(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -145,12 +101,7 @@ async function openMemoryTable(params: {
   dbPath: string;
   usage?: Awaited<ReturnType<typeof acquireMemoryTableUsage>>;
 }> {
-  const dbPath = resolveConfiguredDbPath(
-    params.config,
-    params.env,
-    params.pluginRoot,
-    params.stateDir,
-  );
+  const dbPath = resolveConfiguredDbPath(params, () => params.env.HOME?.trim() || os.homedir());
   const localPath = resolveLocalTablePath(dbPath);
   if (localPath !== null && !fs.existsSync(localPath)) {
     return { connection: null, table: null, dbPath };

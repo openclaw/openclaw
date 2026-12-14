@@ -4,38 +4,9 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
+import { resolveConfiguredDbPath, resolveStorageOptions } from "./config.js";
 import { isRecallableMemoryText } from "./memory-policy.js";
 import { readMemoryTable } from "./memory-stats.js";
-
-function resolveMemoryImportSource(params: {
-  config: OpenClawConfig;
-  pluginRoot: string;
-  stateDir: string;
-}) {
-  const entry = asOptionalRecord(params.config.plugins?.entries?.["memory-lancedb"]?.config);
-  const configured = typeof entry?.dbPath === "string" ? entry.dbPath.trim() : "";
-  let dbPath = configured;
-  if (!configured) {
-    dbPath = resolveDefaultDbPath(params.stateDir);
-  } else if (!configured.includes("://")) {
-    dbPath = configured.startsWith("~")
-      ? resolveUserPath(configured)
-      : path.resolve(params.pluginRoot, configured);
-  }
-  const options = asOptionalRecord(entry?.storageOptions);
-  const storageOptions = options
-    ? Object.fromEntries(
-        Object.entries(options).map(([key, value]) => {
-          if (typeof value !== "string") {
-            throw new Error(`memory-lancedb storageOptions.${key} must be a string`);
-          }
-          return [key, resolveEnvVars(value)];
-        }),
-      )
-    : undefined;
-  return { dbPath, storageOptions };
-}
 
 export async function readMemoryImportPage(params: {
   config: OpenClawConfig;
@@ -50,7 +21,10 @@ export async function readMemoryImportPage(params: {
   );
   try {
     const result = await readMemoryTable(
-      resolveMemoryImportSource(params),
+      {
+        dbPath: resolveConfiguredDbPath(params, () => resolveUserPath("~")),
+        storageOptions: resolveStorageOptions(params.config),
+      },
       params.agentId,
       { directory, cursor: params.cursor },
       params.signal,

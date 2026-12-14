@@ -1,10 +1,11 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   parseFiniteNumber,
   resolveOptionalIntegerOption,
 } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { DEFAULT_CAPTURE_MAX_CHARS, DEFAULT_RECALL_MAX_CHARS } from "./memory-policy-data.js";
 
 type ProducedMemoryConfig = ReturnType<typeof memoryConfigSchema.parse>;
@@ -52,6 +53,47 @@ export function resolveEnvVars(value: string, env: NodeJS.ProcessEnv = process.e
     }
     return envValue;
   });
+}
+
+export function resolveConfiguredDbPath(
+  {
+    config,
+    pluginRoot,
+    stateDir,
+  }: { config: OpenClawConfig; pluginRoot: string; stateDir: string },
+  home: () => string,
+): string {
+  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
+  const configured = typeof pluginConfig?.dbPath === "string" ? pluginConfig.dbPath.trim() : "";
+  if (!configured) {
+    return resolveDefaultDbPath(stateDir);
+  }
+  if (configured.includes("://")) {
+    return configured;
+  }
+  if (configured.startsWith("~")) {
+    return resolve(configured.replace(/^~(?=$|[\\/])/, home));
+  }
+  return resolve(pluginRoot, configured);
+}
+
+export function resolveStorageOptions(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> | undefined {
+  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
+  const rawOptions = asOptionalRecord(pluginConfig?.storageOptions);
+  if (!rawOptions) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(rawOptions).map(([key, value]) => {
+      if (typeof value !== "string") {
+        throw new Error(`memory-lancedb storageOptions.${key} must be a string`);
+      }
+      return [key, resolveEnvVars(value, env)];
+    }),
+  );
 }
 
 function resolveEmbeddingModel(
