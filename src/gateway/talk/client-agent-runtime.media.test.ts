@@ -406,7 +406,7 @@ it("keeps a captioned Talk reply when the managed media record cannot be written
     expect(managedImages).toEqual([]);
   }));
 
-it("speaks the caption of an incognito Talk reply and leaves its image out of the chat", () =>
+it("speaks the caption of a Talk reply on an incognito session key and leaves its image out of the chat", () =>
   withOpenClawTestState({ label: "talk-consult-media-incognito" }, async (state) => {
     const imagePath = path.join(state.workspaceDir, "chart.png");
     await fs.mkdir(state.workspaceDir, { recursive: true });
@@ -471,7 +471,6 @@ it("speaks the caption of an incognito Talk reply and leaves its image out of th
         async () => {
           const runtime = createTalkClientAgentRuntime({
             config: cfg,
-            getPreparedSessionEntry: () => sessionEntry,
             onChatMediaDelivered: (deliveredRunId, delivery) =>
               deliveries.set(deliveredRunId, delivery),
           });
