@@ -21,6 +21,7 @@ describe("OpenAI Codex provider auth helpers", () => {
         "https://api.openai.com/auth": {
           chatgpt_account_id: "acct_123",
           chatgpt_plan_type: "plus",
+          chatgpt_user_id: "member_123",
         },
         "https://api.openai.com/profile": {
           email: "codex@example.com",
@@ -31,6 +32,7 @@ describe("OpenAI Codex provider auth helpers", () => {
 
     expect(identity).toEqual({
       accountId: "acct_123",
+      userId: "member_123",
       chatgptPlanType: "plus",
       email: "codex@example.com",
       profileName: "codex@example.com",
@@ -41,6 +43,16 @@ describe("OpenAI Codex provider auth helpers", () => {
       chatgptPlanType: "plus",
       idToken: "id-token",
     });
+  });
+
+  it("only accepts unambiguous ChatGPT member claims for the account/read user ID", () => {
+    const member = (auth: Record<string, unknown>) =>
+      resolveOpenAICodexAuthIdentity({
+        access: jwt({ sub: "oidc-subject", "https://api.openai.com/auth": auth }),
+      }).userId;
+    expect(member({ user_id: "member_123" })).toBe("member_123");
+    expect(member({ chatgpt_user_id: "member_123", user_id: "other" })).toBeUndefined();
+    expect(member({ chatgpt_account_user_id: "workspace-member" })).toBeUndefined();
   });
 
   it("falls back to credential email before synthetic ids", () => {

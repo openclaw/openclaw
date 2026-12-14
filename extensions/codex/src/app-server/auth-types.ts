@@ -6,6 +6,7 @@ export type CodexAppServerPreparedAuthProfileSnapshot = {
   loginParams: CodexLoginAccountParams;
   secretFreeCacheKey: string;
   chatgptAccountId?: string;
+  chatgptUserId?: string;
 };
 
 export type CodexAppServerPreparedAuth =

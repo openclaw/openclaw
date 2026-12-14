@@ -385,7 +385,8 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       );
       revision = receipt.revision;
       assertRouteCurrent();
-      const login = prepared.kind === "profile" ? prepared.snapshot?.loginParams : undefined;
+      const snapshot = prepared.kind === "profile" ? prepared.snapshot : undefined;
+      const login = snapshot?.loginParams;
       if (forwarded || login?.type === "chatgptAuthTokens") {
         if (
           prepared.kind !== "profile" ||
@@ -394,6 +395,8 @@ async function runBoundedCodexAppServerTurnInWorkspace(
           !hasCodexAppServerAccountHandoff(client, login.chatgptAccountId) ||
           account?.account?.type !== "chatgpt" ||
           !Object.is(account.requiresOpenaiAuth, true) ||
+          (!workspace.codexHome &&
+            (!snapshot?.chatgptUserId || account.userId !== snapshot.chatgptUserId)) ||
           (account.workspaceRouting
             ? account.workspaceRouting.chatgptAccountId !== login.chatgptAccountId
             : !workspace.codexHome)
@@ -515,6 +518,8 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       checkNativeRetry &&
       account?.account?.type === "chatgpt" &&
       Object.is(account.requiresOpenaiAuth, true) &&
+      typeof account.userId === "string" &&
+      account.userId.trim() &&
       routing?.backendOrigin === "https://chatgpt.com" &&
       typeof routing.chatgptAccountId === "string" &&
       routing.chatgptAccountId.trim()
@@ -627,7 +632,9 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     if (
       params.inferenceRoute &&
       params.outputSchema &&
-      (forwarded || prepared?.kind === "api-key" || nativeHome) &&
+      (forwarded ||
+        nativeHome ||
+        (prepared && params.authRequirement === "api-key" && inference)) &&
       thread.model === modelSelection.model &&
       thread.modelProvider === (modelProvider ?? "openai")
     ) {

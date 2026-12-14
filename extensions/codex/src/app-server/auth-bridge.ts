@@ -170,6 +170,7 @@ export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
       "ChatGPT subscription sharing was not granted; sign in again and enable sharing.",
     );
   }
+  const selectedAccess = credential.type === "oauth" ? credential.access : undefined;
   const loginParams = await resolveCodexAppServerAuthProfileLoginParamsInternal({
     agentDir,
     authProfileId: profileId,
@@ -193,9 +194,14 @@ export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
         : accountId;
   const chatgptAccountId =
     loginParams.type === "chatgptAuthTokens" ? loginParams.chatgptAccountId : undefined;
+  const chatgptUserId =
+    loginParams.type === "chatgptAuthTokens"
+      ? resolveOpenAICodexAuthIdentity({ access: selectedAccess ?? loginParams.accessToken }).userId
+      : undefined;
   return {
     loginParams,
     secretFreeCacheKey,
+    ...(chatgptUserId ? { chatgptUserId } : {}),
     ...(chatgptAccountId ? { chatgptAccountId } : {}),
   };
 }

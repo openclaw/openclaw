@@ -2,7 +2,6 @@ import { hash } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
-import type { AuthProfileStore } from "openclaw/plugin-sdk/agent-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexModel, threadStartResult } from "./bounded-turn.test-harness.js";
@@ -18,23 +17,34 @@ import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 const nativeAccount = "native-account-a";
 const profileAccount = "stored-account-b";
-const storedProfile: AuthProfileStore = {
+const profileMember = "stored-member-b";
+function fixtureToken(claims: Record<string, unknown>) {
+  return `fixture.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.fixture`;
+}
+const profileAccess = fixtureToken({
+  "https://api.openai.com/auth": { chatgpt_user_id: profileMember },
+});
+const storedProfile = (access = profileAccess) => ({
   version: 1,
   profiles: {
     "openai:stored-b": {
-      type: "oauth",
+      type: "oauth" as const,
       provider: "openai",
-      access: "synthetic-stored-b-access",
+      access,
       refresh: "synthetic-stored-b-refresh",
       expires: 4_102_444_800_000,
       accountId: profileAccount,
     },
   },
-};
+});
 
-const createParams = (agentDir: string, forwardProfile = false): IsolatedParams => ({
+const createParams = (
+  agentDir: string,
+  forwardProfile = false,
+  access = profileAccess,
+): IsolatedParams => ({
   ...isolatedParams(
-    storedProfile,
+    storedProfile(access),
     forwardProfile ? "openai:stored-b" : undefined,
     agentDir,
     agentDir,
@@ -53,11 +63,15 @@ function createNativeBoundary(
     | "other origin",
   scenario?: {
     reportedHome?: string;
+    reportedMember?: (attempt: number) => string | null | undefined;
+    onSchemaRejection?: () => void;
     retry?:
       | "stable"
       | "stable direct"
       | "unknown account"
       | "blank account id"
+      | "unknown member"
+      | "changed member"
       | "unverified origin"
       | "changed home"
       | "changed wire model"
@@ -87,15 +101,20 @@ function createNativeBoundary(
       const notifyAccountUpdate = () =>
         send({
           method: "account/updated",
-          params: { authMode: "chatgptAuthTokens", planType: "plus" },
+          params: {
+            authMode: accountType === "apiKey" ? "apiKey" : "chatgptAuthTokens",
+            planType: accountType === "apiKey" ? null : "plus",
+          },
         });
       if (loginUpdatePending) {
         loginUpdatePending = false;
         notifyAccountUpdate();
       }
       if (request.method === "account/login/start") {
-        account = String(request.params?.chatgptAccountId);
-        respond({ type: "chatgptAuthTokens" });
+        if (request.params?.type === "chatgptAuthTokens") {
+          account = String(request.params.chatgptAccountId);
+        }
+        respond({ type: request.params?.type });
         if (
           change === "replace at login" ||
           (attempt > 1 && scenario?.retry === "changed account")
@@ -110,6 +129,7 @@ function createNativeBoundary(
         notifyAccountUpdate();
       }
       if (scenario?.retry && request.method === "turn/start" && request.params?.outputSchema) {
+        scenario.onSchemaRejection?.();
         send({
           id: request.id,
           error: {
@@ -156,6 +176,13 @@ function createNativeBoundary(
         },
         "account/read": {
           account: { type: accountType, email: null, planType: "plus" },
+          userId: scenario?.reportedMember
+            ? scenario.reportedMember(attempt)
+            : startedOptions?.args?.includes("proxy")
+              ? profileMember
+              : startedOptions?.homeScope === "user"
+                ? "native-member"
+                : null,
           requiresOpenaiAuth: true,
           ...(startedOptions?.args?.includes("proxy") ||
           change === "other origin" ||
@@ -202,7 +229,11 @@ function createNativeBoundary(
         "configRequirements/read": { requirements: null },
         "thread/start": threadStartResult(
           change === "unrelated thread model" ? "other" : scenario?.retry ? wireModel : "gpt-5.4",
-          attempt > 1 && scenario?.retry === "changed provider" ? "other-provider" : "openai",
+          attempt > 1 && scenario?.retry === "changed provider"
+            ? "other-provider"
+            : typeof request.params?.modelProvider === "string"
+              ? request.params.modelProvider
+              : "openai",
         ),
         "mcpServerStatus/list": { data: [], nextCursor: null },
       };
@@ -281,10 +312,7 @@ describe("isolated completion account and daemon ownership", () => {
         const pluginConfig = createPluginConfig(root, "user");
         const params = createParams(root);
         if (mode === "identity-only-profile" && params.authorization.owner === "harness") {
-          const credential = storedProfile.profiles["openai:stored-b"];
-          if (credential?.type !== "oauth") {
-            throw new Error("fixture");
-          }
+          const credential = storedProfile().profiles["openai:stored-b"];
           params.authorization.authProfileStore = {
             version: 1,
             profiles: {
@@ -303,7 +331,7 @@ describe("isolated completion account and daemon ownership", () => {
             { type: "text", text: `Garden Planning (${nativeAccount})` },
           ]);
           expect(boundary.calls.some((call) => call.method === "account/read")).toBe(true);
-          expect(JSON.stringify(boundary.calls)).not.toContain("synthetic-stored-b-access");
+          expect(JSON.stringify(boundary.calls)).not.toContain(profileAccess);
           expect(readStart(boundary)).toMatchObject(pluginConfig.appServer);
         }
         expect(boundary.calls.filter((call) => call.method === "account/login/start")).toEqual([]);
@@ -572,6 +600,8 @@ describe("isolated completion account and daemon ownership", () => {
     ["agent", "lost relay"],
     ["user", "unknown account"],
     ["user", "blank account id"],
+    ["user", "unknown member"],
+    ["user", "changed member"],
     ["user", "unverified origin"],
     ["user", "stable"],
     ["user", "stable direct"],
@@ -582,9 +612,17 @@ describe("isolated completion account and daemon ownership", () => {
     await withTempDir("codex-schema-source-", async (root) => {
       selectManagedBinary(root);
       vi.stubEnv("CODEX_HOME", path.join(root, "user-home"));
-      const boundary = createNativeBoundary("chatgpt", retry === "stable direct", undefined, {
+      const direct =
+        retry === "stable direct" || retry === "unknown member" || retry === "changed member";
+      const boundary = createNativeBoundary("chatgpt", direct, undefined, {
         retry,
         reportedHome: scope === "user" ? path.join(root, "user-home") : undefined,
+        reportedMember:
+          retry === "unknown member"
+            ? () => null
+            : retry === "changed member"
+              ? (attempt) => (attempt === 1 ? "native-member" : "other-member")
+              : undefined,
       });
       const pending = runCodexIsolatedCompletion(
         { ...createParams(root, scope === "agent"), outputSchema: { type: "object" } },
@@ -594,6 +632,7 @@ describe("isolated completion account and daemon ownership", () => {
       const stable = retry === "stable" || retry === "stable direct";
       const unknown =
         retry === "unknown account" ||
+        retry === "unknown member" ||
         retry === "blank account id" ||
         retry === "unverified origin";
       if (stable) {
@@ -620,6 +659,80 @@ describe("isolated completion account and daemon ownership", () => {
     });
   });
 
+  it.each(["stable", "replaced", "withdrawn"] as const)(
+    "rechecks the %s token-sharing profile on the owned schema retry",
+    async (owner) => {
+      await withTempDir("codex-sharing-retry-", async (root) => {
+        selectManagedBinary(root);
+        const profileId = "openai:stored-b";
+        const credential = {
+          ...storedProfile().profiles[profileId],
+          authFlow: "chatgpt-token-sharing",
+          issuer: "https://auth.openai.com",
+          clientId: "fixture-client",
+          idToken: fixtureToken({ sub: "selected-member" }),
+        };
+        const store = { version: 1, profiles: { [profileId]: credential } };
+        const params = isolatedParams(store, profileId, root, root);
+        if (params.authorization.owner !== "harness") {
+          throw new Error("fixture");
+        }
+        const route = params.authorization.plan.modelRoute!;
+        route.authRequirement = "api-key";
+        route.api = "openai-responses";
+        route.baseUrl = "https://api.openai.com/v1";
+        params.outputSchema = { type: "object" };
+        const boundary = createNativeBoundary("apiKey", false, undefined, {
+          retry: "stable",
+          onSchemaRejection() {
+            if (owner === "replaced") {
+              store.profiles[profileId] = {
+                ...credential,
+                idToken: fixtureToken({ sub: "replacement-member" }),
+              };
+            } else if (owner === "withdrawn") {
+              store.profiles[profileId] = { ...credential, authFlow: "chatgpt-identity" };
+            }
+          },
+        });
+        const pending = runCodexIsolatedCompletion(params, {});
+        if (owner === "stable") {
+          await expect(pending).resolves.toMatchObject({ assistant: { model: "gpt-5.4" } });
+        } else {
+          await expect(pending).rejects.toThrow(
+            owner === "replaced"
+              ? "subscription sharing identity changed"
+              : "subscription sharing is unavailable",
+          );
+        }
+        const threads = boundary.calls.filter(({ method }) => method === "thread/start");
+        expect(threads).toHaveLength(owner === "stable" ? 2 : 1);
+        for (const thread of threads) {
+          expect(thread.params).toMatchObject({
+            modelProvider: "openclaw_token_sharing",
+            config: {
+              model_providers: {
+                openclaw_token_sharing: {
+                  base_url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/u),
+                },
+              },
+            },
+          });
+        }
+        const turns = boundary.calls.filter(({ method }) => method === "turn/start");
+        expect(turns).toHaveLength(owner === "stable" ? 2 : 1);
+        expect(turns[0]?.params?.outputSchema).toEqual(params.outputSchema);
+        if (owner === "stable") {
+          expect(turns[1]?.params).not.toHaveProperty("outputSchema");
+          expect(turns[1]?.params?.input).toEqual([
+            expect.objectContaining({ text: params.prompt }),
+            expect.objectContaining({ text: expect.stringContaining('{"type":"object"}') }),
+          ]);
+        }
+      });
+    },
+  );
+
   it("refuses an explicit subscription limit before thread/start without an owner", async () => {
     await withTempDir("codex-strict-sampling-", async (root) => {
       const boundary = createNativeBoundary();
@@ -631,21 +744,40 @@ describe("isolated completion account and daemon ownership", () => {
     });
   });
 
-  it.each(["user", "agent", "agent with changed login"] as const)(
+  it.each([
+    "user",
+    "agent",
+    "agent with changed login",
+    "agent with different member",
+    "agent with unknown member",
+    "agent with unidentified credential",
+  ] as const)(
     "retains the configured stdio proxy and its %s authentication contract",
     async (selection) => {
       await withTempDir("codex-isolated-proxy-", async (root) => {
         const homeScope = selection === "user" ? "user" : "agent";
-        const changed = selection === "agent with changed login";
+        const changed = selection !== "user" && selection !== "agent";
         const boundary = createNativeBoundary(
           "chatgpt",
           false,
-          changed ? "replace at login" : undefined,
+          selection === "agent with changed login" ? "replace at login" : undefined,
+          {
+            reportedMember:
+              selection === "agent with different member"
+                ? () => "other-member"
+                : selection === "agent with unknown member" ||
+                    selection === "agent with unidentified credential"
+                  ? () => undefined
+                  : undefined,
+          },
         );
         const pluginConfig = createPluginConfig(root, homeScope, true);
-        const pending = runCodexIsolatedCompletion(createParams(root, homeScope === "agent"), {
-          pluginConfig,
-        });
+        const params = createParams(
+          root,
+          homeScope === "agent",
+          selection === "agent with unidentified credential" ? "opaque-fixture" : profileAccess,
+        );
+        const pending = runCodexIsolatedCompletion(params, { pluginConfig });
         if (changed) {
           await expect(pending).rejects.toThrow("did not apply the forwarded profile");
           expect(boundary.calls.some(({ method }) => method === "thread/start")).toBe(false);
@@ -658,7 +790,7 @@ describe("isolated completion account and daemon ownership", () => {
             { type: "text", text: `Garden Planning (${nativeAccount})` },
           ]);
           expect(boundary.calls.some((call) => call.method === "account/read")).toBe(true);
-          expect(JSON.stringify(boundary.calls)).not.toContain("synthetic-stored-b-access");
+          expect(JSON.stringify(boundary.calls)).not.toContain(profileAccess);
         }
 
         const start = readStart(boundary);

@@ -448,6 +448,7 @@ export type CodexModel = {
 export type CodexModelListResponse = CodexCursorPage<CodexModel>;
 
 export type CodexGetAccountResponse = {
+  userId?: string | null;
   workspaceRouting?: {
     chatgptAccountId: string;
     backendOrigin: string;
