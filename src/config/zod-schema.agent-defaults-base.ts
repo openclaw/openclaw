@@ -3,6 +3,7 @@ import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { isValidNonNegativeByteSizeString } from "./byte-size.js";
 import {
   AgentModelMapSchema,
+  AgentModelProfileSchema,
   AgentModelPolicySchema,
   WorkspaceFileModeSchema,
 } from "./zod-schema.agent-entry-base.js";
@@ -45,6 +46,7 @@ const AgentOwnerTargetSchema = z
 export const AgentDefaultsBaseSchema = z.strictObject({
   params: z.record(z.string(), z.unknown()).optional(),
   model: AgentModelSchema.optional(),
+  modelProfile: AgentModelProfileSchema.optional(),
   modelSelectionScope: z.enum(["session", "agent", "global"]).optional(),
   utilityModel: AgentModelSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),

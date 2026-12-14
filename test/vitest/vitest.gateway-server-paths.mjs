@@ -690,6 +690,7 @@ export const gatewayMethodsTestInclude = [
   ...gatewayPluginTestFiles,
 ];
 export const gatewayServerIsolatedTestFiles = [
+  "src/gateway/control-ui-session-pr-prepared-read.retention.test.ts",
   "src/gateway/operator-admission.table.test.ts",
   "src/gateway/cli-context-usage.gateway.integration.test.ts",
   "src/gateway/gateway.prompt-cache.test.ts",
