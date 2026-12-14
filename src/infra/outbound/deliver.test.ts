@@ -387,6 +387,44 @@ function setMatrixMessageAdapter(
 type MatrixMessageAdapter = NonNullable<ChannelPlugin["message"]>;
 type MatrixMessageTextSender = NonNullable<NonNullable<MatrixMessageAdapter["send"]>["text"]>;
 
+// Matrix's advertised durable capabilities: grouped payloads are not durable.
+const matrixDurableFinalCapabilities = {
+  text: true,
+  media: true,
+  replyTo: true,
+  thread: true,
+  messageSendingHooks: true,
+  afterCommit: true,
+  reconcileUnknownSend: true,
+} as const;
+
+function setMatrixGroupedMediaAdapter(params: {
+  sendPayload: OutboundPayloadSender;
+  sendMedia: OutboundMediaSender;
+}) {
+  setMatrixMessageAdapter(
+    {
+      id: "matrix",
+      durableFinal: {
+        automaticUnknownSendReconciliation: true,
+        capabilities: matrixDurableFinalCapabilities,
+        reconcileUnknownSendKinds: { text: true, media: true },
+        reconcileUnknownSend: async () => ({ status: "not_sent" as const }),
+      },
+      send: {
+        text: vi.fn(),
+        payload: async (ctx) => await params.sendPayload(ctx),
+      },
+    },
+    {
+      sendPayload: params.sendPayload,
+      sendMedia: params.sendMedia,
+      sendPayloadGroupsMedia: true,
+      deliveryCapabilities: { durableFinal: matrixDurableFinalCapabilities },
+    },
+  );
+}
+
 function createMatrixMessageSendResult(
   messageId: string,
   kind: "media" | "text" = "text",
@@ -1073,28 +1111,12 @@ describe("deliverOutboundPayloads", () => {
       channel: "matrix",
       messageId: "single",
     }));
-    const capabilities = { text: true, media: true, payload: true };
-    const outbound = {
-      sendPayload,
-      sendMedia,
-      sendPayloadGroupsMedia: true,
-      deliveryCapabilities: { durableFinal: capabilities },
-    };
-    setMatrixMessageAdapter(
-      {
-        id: "matrix",
-        durableFinal: { capabilities },
-        send: {
-          text: vi.fn(),
-          payload: async (ctx) => ({ ...(await sendPayload(ctx)), receipt }),
-        },
-      },
-      outbound,
-    );
+    setMatrixGroupedMediaAdapter({ sendPayload, sendMedia });
     const onPayloadDeliveryOutcome = vi.fn();
 
     const results = await deliverMatrix({
       payloads: [{ text: "caption", mediaUrls }],
+      skipQueue: true,
       onPayloadDeliveryOutcome,
     });
 
@@ -1114,7 +1136,10 @@ describe("deliverOutboundPayloads", () => {
       }),
     );
 
-    await deliverMatrix({ payloads: [{ text: "single caption", mediaUrl: mediaUrls[0] }] });
+    await deliverMatrix({
+      payloads: [{ text: "single caption", mediaUrl: mediaUrls[0] }],
+      skipQueue: true,
+    });
     expect(sendPayload).toHaveBeenCalledOnce();
     expect(sendMedia).toHaveBeenCalledOnce();
   });
@@ -1145,25 +1170,16 @@ describe("deliverOutboundPayloads", () => {
         visibleReplySent: true,
       });
     });
-    const capabilities = { text: true, media: true, payload: true };
-    setMatrixMessageAdapter(
-      {
-        id: "matrix",
-        durableFinal: { capabilities },
-        send: { text: vi.fn(), payload: async (ctx) => await sendPayload(ctx) },
-      },
-      {
-        sendPayload,
-        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
-        sendPayloadGroupsMedia: true,
-        deliveryCapabilities: { durableFinal: capabilities },
-      },
-    );
+    setMatrixGroupedMediaAdapter({
+      sendPayload,
+      sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+    });
     const onPayloadDeliveryOutcome = vi.fn();
     const onDeliveryResult = vi.fn();
 
     const results = await deliverMatrix({
       payloads: [{ text: "caption", mediaUrls }],
+      skipQueue: true,
       bestEffort: true,
       onPayloadDeliveryOutcome,
       onDeliveryResult,
@@ -1191,6 +1207,75 @@ describe("deliverOutboundPayloads", () => {
           }),
         ],
       }),
+    );
+  });
+
+  it("groups mixed Matrix attachments only for non-durable delivery", async () => {
+    const mediaUrls = ["https://example.com/missing.png", "https://example.com/good.png"];
+    const missing = Object.assign(new Error("missing attachment"), { status: 404 });
+    const install = () => {
+      const attemptedMedia: string[] = [];
+      const sendMedia = vi.fn<OutboundMediaSender>(async ({ mediaUrl }) => {
+        attemptedMedia.push(mediaUrl!);
+        if (mediaUrl === mediaUrls[0]) {
+          throw missing;
+        }
+        return { channel: "matrix", messageId: "good" };
+      });
+      const sendPayload = vi.fn<OutboundPayloadSender>(async (ctx) => {
+        const accepted: Array<{ channel: "matrix"; messageId: string }> = [];
+        for (const mediaUrl of ctx.payload.mediaUrls ?? []) {
+          const result =
+            mediaUrl === mediaUrls[0]
+              ? { channel: "matrix" as const, messageId: "missing-notice" }
+              : { channel: "matrix" as const, messageId: "good" };
+          accepted.push(result);
+          await ctx.onDeliveryResult?.({
+            ...result,
+            receipt: createMessageReceiptFromOutboundResults({
+              results: [result],
+              kind: "media",
+            }),
+          });
+        }
+        const receipt = createMessageReceiptFromOutboundResults({
+          results: accepted,
+          kind: "media",
+        });
+        receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
+        return { channel: "matrix", messageId: "good", receipt };
+      });
+      setMatrixGroupedMediaAdapter({ sendPayload, sendMedia });
+      return { attemptedMedia, sendMedia, sendPayload };
+    };
+
+    const nonDurable = install();
+    const results = await deliverMatrix({
+      payloads: [{ text: "caption", mediaUrls }],
+      skipQueue: true,
+    });
+    expect(nonDurable.sendPayload).toHaveBeenCalledOnce();
+    expect(nonDurable.sendPayload).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deliveryQueueId: undefined,
+        payload: expect.objectContaining({ mediaUrls }),
+      }),
+    );
+    expect(nonDurable.sendMedia).not.toHaveBeenCalled();
+    expect(results[0]?.receipt?.platformMessageIds).toEqual(["missing-notice", "good"]);
+
+    const queued = install();
+    await expect(
+      deliverMatrix({
+        payloads: [{ text: "caption", mediaUrls }],
+        queuePolicy: "required",
+      }),
+    ).rejects.toThrow("missing attachment");
+    expect(queueMocks.enqueueDelivery).toHaveBeenCalled();
+    expect(queued.sendPayload).not.toHaveBeenCalled();
+    expect(queued.attemptedMedia).toEqual([mediaUrls[0]]);
+    expect(queued.sendMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ deliveryQueueId: "mock-queue-id" }),
     );
   });
 

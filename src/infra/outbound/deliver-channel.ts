@@ -330,6 +330,16 @@ function createPluginHandler(
     ...resolveCtx(overrides),
     onDeliveryResult: onMessageDeliveryResult,
   });
+  const queuedDelivery =
+    params.queuedDelivery === true ||
+    params.deliveryQueueId !== undefined ||
+    params.requiredUnknownSendReconciliation === true;
+  const supportsMediaPayload =
+    outbound?.sendPayloadGroupsMedia === true &&
+    (!queuedDelivery ||
+      ((durableFinal?.capabilities ?? outbound?.deliveryCapabilities?.durableFinal)?.payload ===
+        true &&
+        supportsUnknownSendKind("payload")));
   return {
     chunker,
     chunkerMode,
@@ -342,11 +352,7 @@ function createPluginHandler(
         accountId: params.accountId,
       }) === true,
     supportsMedia: Boolean(messageMedia ?? sendMedia ?? outbound?.sendFormattedMedia),
-    supportsMediaPayload:
-      outbound?.sendPayloadGroupsMedia === true &&
-      (durableFinal?.capabilities ?? outbound?.deliveryCapabilities?.durableFinal)?.payload ===
-        true &&
-      supportsUnknownSendKind("payload"),
+    supportsMediaPayload,
     sanitizeText: outbound?.sanitizeText
       ? (payload) =>
           outbound.sanitizeText!({
