@@ -396,6 +396,8 @@ describe("runMessageAction core send routing", () => {
     params: Record<string, unknown>;
     turn?: "top-level" | "managed-root" | "headers";
     denied?: boolean;
+    /** The placement a denial must name. */
+    deniedAt?: string;
   }>([
     { name: "the channel inheriting the current thread", params: {} },
     { name: "the current thread id", params: { threadId: "1712345678.123456" } },
@@ -423,6 +425,22 @@ describe("runMessageAction core send routing", () => {
       name: "a reply into another thread with the current thread id",
       params: { replyTo: "1712349999.000100", threadId: "1712345678.123456" },
       denied: true,
+    },
+    // Slack drops a replyTo that isn't a message timestamp and posts into the thread id, or the
+    // inherited thread, instead.
+    {
+      name: "an unusable reply anchor with the current thread id",
+      params: { replyTo: "not-a-ts", threadId: "1712345678.123456" },
+    },
+    {
+      name: "an unusable reply anchor with another thread id",
+      params: { replyTo: "not-a-ts", threadId: "1712349999.000100" },
+      denied: true,
+      deniedAt: 'thread="1712349999.000100"',
+    },
+    {
+      name: "an unusable reply anchor inheriting the current thread",
+      params: { replyTo: "not-a-ts" },
     },
     // Slack uploads into the thread it selects too, threadId ahead of replyTo.
     {
@@ -595,7 +613,10 @@ describe("runMessageAction core send routing", () => {
         await run.then(
           () => "allowed",
           (error: unknown) =>
-            error instanceof MessageActionDeniedError ? error.reasonCode : String(error),
+            error instanceof MessageActionDeniedError &&
+            (!scenario.deniedAt || error.message.includes(scenario.deniedAt))
+              ? error.reasonCode
+              : String(error),
         ),
       );
     }

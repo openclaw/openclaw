@@ -126,21 +126,27 @@ const MESSAGE_WRITE_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "poll-vote",
 ]);
 
-/** Returns the explicit or inherited thread delivery will apply, read from a copy of the params. */
-function resolveDeliveryThreadId(
+/**
+ * Returns the explicit or inherited thread delivery will apply, and the reply anchor delivery keeps
+ * once the channel's reply transport has canonicalized it against that thread, read from a copy of
+ * the params. Slack swaps an anchor that isn't a message timestamp for the thread it posts into.
+ */
+function resolveDeliveryThread(
   params: Parameters<typeof enforceCrossContextPolicy>[0],
   to: string,
-): string | undefined {
-  return resolveAndApplyOutboundThreadId(
-    { ...params.args },
-    {
-      cfg: params.cfg,
-      to,
-      accountId: readToolStringParam(params.args, "accountId"),
-      toolContext: params.toolContext,
-      resolveAutoThreadId: getChannelPlugin(params.channel)?.threading?.resolveAutoThreadId,
-    },
-  );
+): { threadId?: string; replyTo?: string } {
+  const args = { ...params.args };
+  const threading = getChannelPlugin(params.channel)?.threading;
+  const threadId = resolveAndApplyOutboundThreadId(args, {
+    cfg: params.cfg,
+    to,
+    accountId: readToolStringParam(params.args, "accountId"),
+    toolContext: params.toolContext,
+    resolveAutoThreadId: threading?.resolveAutoThreadId,
+    resolveReplyTransport: threading?.resolveReplyTransport,
+    replyToIsExplicit: readToolStringParam(params.args, "replyTo") !== undefined,
+  });
+  return { threadId, replyTo: readToolStringParam(args, "replyTo") };
 }
 
 /**
@@ -229,13 +235,14 @@ function resolveDeniedThreadPlacement(
     return undefined;
   }
   // A message-addressed transport posts a reply into the replied message's thread. Slack's send
-  // takes replyTo ahead of threadId and its upload an explicit threadId ahead of replyTo.
-  const replyTo = messageAddressed ? readToolStringParam(params.args, "replyTo") : undefined;
+  // takes a usable replyTo ahead of threadId and its upload an explicit threadId ahead of replyTo.
+  const delivery = resolveDeliveryThread(params, to);
+  const replyTo = messageAddressed ? delivery.replyTo : undefined;
   const explicitThread = readToolStringParam(params.args, "threadId");
   const thread =
     params.action === "upload-file" && explicitThread
       ? explicitThread
-      : (replyTo ?? resolveDeliveryThreadId(params, to));
+      : (replyTo ?? delivery.threadId);
   if (thread === undefined) {
     // Those are all of a message-addressed send's thread selectors, and a channel that names the
     // thread a bare send inherits reports none only for a send it posts at the top level (a Teams
@@ -284,7 +291,7 @@ function resolveJudgedTargets(
   const resolveCurrentChannelId = getChannelPlugin(params.channel)?.threading
     ?.resolveCurrentChannelId;
   const to = requestedTarget ?? currentTarget;
-  const threadId = resolveCurrentChannelId ? resolveDeliveryThreadId(params, to) : undefined;
+  const threadId = resolveCurrentChannelId ? resolveDeliveryThread(params, to).threadId : undefined;
   const threadedTarget = threadId
     ? (resolveCurrentChannelId?.({ to, threadId }) ?? requestedTarget)
     : requestedTarget;
