@@ -78,6 +78,7 @@ export async function runSubagentAnnounceWithAuthoritativeTranscript<T>(
     childAgentId,
     childSessionIdentity: params.childSessionIdentity ?? { sessionId },
     requesterSessionKey: params.requesterSessionKey,
+    requesterDisplayKey: params.requesterSessionKey,
     requesterAgentId,
     task: params.task ?? "",
     cleanup: params.cleanup,
