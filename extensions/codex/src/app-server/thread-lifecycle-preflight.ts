@@ -18,6 +18,7 @@ import { readCodexThreadToolResultMaxBytes } from "./client-fork-settings.js";
 import {
   assertCodexManagedConfigDoesNotPinDeniedSettings,
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
+  readCodexConfigValue,
   readCodexEffectiveConfig,
 } from "./config-layer-policy.js";
 import { assertCodexModelBackedReviewerEffectiveConfig } from "./config-reviewer.js";
@@ -55,7 +56,7 @@ import {
 } from "./protocol.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import { readScheduledCodexAppManagedRequirementsFingerprint } from "./scheduled-app-authority.js";
-import { resolveCodexUltrafastServiceTier } from "./service-tier.js";
+import { limitCodexServiceTier, resolveCodexUltrafastServiceTier } from "./service-tier.js";
 import {
   hashCodexAppServerBindingFingerprint,
   type CodexAppServerBindingIdentity,
@@ -175,7 +176,7 @@ export async function prepareCodexThreadRequestContext(
           options.assertCurrent,
         )
       : undefined;
-  const serviceTier = options.serviceTierAdmission
+  const requestedTier = options.serviceTierAdmission
     ? options.serviceTierAdmission.tier
     : await resolveCodexUltrafastServiceTier({
         enabled: fastMode === "ultrafast" && params.appServer.enableUltrafast !== false,
@@ -199,6 +200,7 @@ export async function prepareCodexThreadRequestContext(
         assertCurrent: options.assertCurrent,
         config: params.params.config,
       });
+  const serviceTier = limitCodexServiceTier(requestedTier, params.fastModeDisabled);
   params.appServer = { ...params.appServer, serviceTier };
   const source = params.params.hostCapabilities.retainSourceAuthority?.();
   const modelPolicyEnforced =
@@ -396,6 +398,7 @@ export async function publishCodexThreadInferenceBinding(
     return {
       ...binding,
       preparedServiceTier: params.appServer.serviceTier,
+      fastModeDisabled: params.fastModeDisabled,
       preparedToolResultMaxBytes: readCodexThreadToolResultMaxBytes(
         params.client,
         binding.threadId,
@@ -626,13 +629,15 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
         readCodexInheritedMcpServerNames(params.client, params.cwd, params.signal, effectiveConfig),
       )
     : [];
+  params.fastModeDisabled =
+    readCodexConfigValue(effectiveConfig.config, "features.fast_mode") === false;
   if (
     restrictedToolSurface ||
     additionalDeniedFeatures.length > 0 ||
     webSearchDenied ||
     params.nativeCodeModeEnabled !== false
   ) {
-    await lifecycleTiming.measure("tool-policy-config-requirements-read", () =>
+    const managed = await lifecycleTiming.measure("tool-policy-config-requirements-read", () =>
       assertCodexManagedRequirementsDoNotOverrideToolPolicy(
         params.client,
         {
@@ -653,6 +658,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
         params.signal,
       ),
     );
+    params.fastModeDisabled ||= managed.fastModeDisabled === true;
   }
   const features = effectiveConfig?.config.features;
   if (
