@@ -214,6 +214,7 @@ it("keeps an unselected plugin's discovered models during scoped offline refresh
     api: "openai-responses",
     baseUrl: "https://other.example/v1",
   });
+  const routed = { ...pinned, id: "discovered-route" };
   const models = [...native.models, modelDefinition("discovered")];
   const modelApi = models.map((model) => ({ ...model, api: native.api }));
   await replacePersistedPluginModelCatalogs({
@@ -222,7 +223,7 @@ it("keeps an unselected plugin's discovered models during scoped offline refresh
       "plugins/catalog-owner/catalog.json": JSON.stringify({
         generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
         providers: {
-          fixture: { ...native, models: [...models, pinned] },
+          fixture: { ...native, models: [...models, pinned, routed] },
           "cached-fixture": { baseUrl: native.baseUrl, models: modelApi },
         },
       }),
@@ -240,7 +241,8 @@ it("keeps an unselected plugin's discovered models during scoped offline refresh
   const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
   assert(saved);
   const providers = JSON.parse(saved.contents).providers;
-  expect(ids(providers.fixture)).toEqual(["native-model", "discovered", "pinned"]);
+  expect(ids(providers.fixture)).toEqual(["native-model", "discovered", "pinned", routed.id]);
+  expect(providers.fixture.models.at(-1)).toMatchObject(routed);
   expect(ids(providers["cached-fixture"])).toEqual(["native-model", "discovered"]);
 });
 
@@ -249,14 +251,17 @@ it("applies config edits without losing unrelated discovery on scoped refresh", 
   const removed = modelDefinition("removed");
   const added = modelDefinition("added");
   const publish = async (models: ModelProviderConfig["models"], selected: string) => {
-    const config = configForProviders({ fixture: { ...native, models }, custom: manualProvider });
+    const fixture = models.length ? { ...native, models } : providerEntry(native.baseUrl);
+    const config = configForProviders({ fixture, custom: manualProvider });
     await captureProviderCatalogExpiries(() => ensureModels(config, agentDir, context()), {
       refresh: true,
       providerIds: [selected],
     });
     const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
     assert(saved);
-    return ids(JSON.parse(saved.contents).providers.fixture).toSorted();
+    const stored = JSON.parse(saved.contents).providers.fixture;
+    expect(stored.api).toBe(native.api);
+    return ids(stored).toSorted();
   };
   discoverProviders.mockResolvedValue([discovery({ ...native, models: [discovered] })]);
   expect(await publish([removed], "fixture")).toEqual(["discovered", "removed"]);

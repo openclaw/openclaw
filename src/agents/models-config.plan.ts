@@ -328,19 +328,18 @@ function reconcilePluginModels(
   id: string,
   saved: ProviderConfig,
   current: ProviderConfig,
-  previousOnly: Set<string>,
   configuredOnly: Set<string> | undefined,
 ) {
   const configured = new Map(current.models?.map((model) => [model.id, model]));
   const retained = saved.models.filter((row) => {
-    if (!isRecord(row) || typeof row.id !== "string" || previousOnly.has(row.id)) {
+    if (!isRecord(row) || typeof row.id !== "string") {
       return false;
     }
-    const model = configured.get(row.id);
+    const model = configured.get(row.id) ?? row;
     if (
       !modelTransportRoutesPhysicallyMatch(
         { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl },
-        { api: model?.api ?? current.api, baseUrl: model?.baseUrl ?? current.baseUrl },
+        { api: model.api ?? current.api, baseUrl: model.baseUrl ?? current.baseUrl },
       )
     ) {
       return false;
@@ -410,7 +409,6 @@ export async function planOpenClawModelsJson(params: {
       ? withPluginMetadataSnapshotScope(context.pluginMetadataSnapshot, normalize)
       : normalize())) ?? providers;
   const selected = mode === "merge" ? getProviderCatalogRefresh()?.providerIds : undefined;
-  const updates = selected ? { ...normalizedProviders } : normalizedProviders;
   const generatedCatalogProviders: Record<string, ExistingProviderConfig> = {};
   for (const { pluginId, contents } of params.pluginCatalogs ?? []) {
     const catalog = safeParseJsonRecord(contents);
@@ -425,41 +423,40 @@ export async function planOpenClawModelsJson(params: {
       providers: readExistingProviders(catalog),
     });
     for (const [id, saved] of Object.entries(normalizeProviderMapKeys(accepted))) {
-      generatedCatalogProviders[id] = saved;
-      if (!Array.isArray(saved?.models)) {
-        continue;
-      }
-      const current = updates[id];
       const prior = isRecord(catalog.configuredOnlyModelIds) && catalog.configuredOnlyModelIds[id];
-      const previousOnly = new Set<string>(Array.isArray(prior) ? prior : []);
-      if (!current && previousOnly.size) {
-        const models = saved.models.filter((row) => !previousOnly.has(row?.id));
+      if (Array.isArray(prior) && prior.length && Array.isArray(saved?.models)) {
+        const configuredOnly = new Set(prior);
+        const models = saved.models.filter((row) => !configuredOnly.has(row?.id));
         generatedCatalogProviders[id] = { ...saved, models };
-      } else if (
-        current &&
-        selected &&
-        !selected.includes(id) &&
-        !discoveredProviderPluginIds.has(id)
-      ) {
-        const models = reconcilePluginModels(
-          id,
-          saved,
-          current,
-          previousOnly,
-          configuredOnlyModelIds.get(id),
-        );
-        updates[id] = { ...current, models };
+      } else {
+        generatedCatalogProviders[id] = saved;
       }
     }
   }
   const mergedProviders =
     mode === "merge"
       ? mergeWithExistingProviderSecrets({
-          nextProviders: updates,
+          nextProviders: normalizedProviders,
           existingProviders: generatedCatalogProviders,
           secretRefManagedProviders,
         })
-      : updates;
+      : normalizedProviders;
+  if (selected) {
+    for (const [id, saved] of Object.entries(generatedCatalogProviders)) {
+      const current = mergedProviders[id];
+      if (
+        !current ||
+        !normalizedProviders[id] ||
+        !Array.isArray(saved?.models) ||
+        selected.includes(id) ||
+        discoveredProviderPluginIds.has(id)
+      ) {
+        continue;
+      }
+      const models = reconcilePluginModels(id, saved, current, configuredOnlyModelIds.get(id));
+      mergedProviders[id] = { ...current, api: current.api ?? saved.api, models };
+    }
+  }
   const finalizeProviders = (candidateProviders: Record<string, ProviderConfig>) => {
     const normalized =
       normalizeProviderCatalogModelsForConfig(candidateProviders) ?? candidateProviders;
