@@ -86,8 +86,8 @@ struct ChatTypingIndicatorBubble: View {
                 .modifier(ChatTextShimmer(
                     active: !self.reduceMotion && self.hold.shown != nil,
                     base: Color(uiColor: .secondaryLabel),
-                    highlight: self.reduceMotion || self.hold.shown == nil
-                        ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme.assistantText))
+                    highlight: self.hold.shown == nil ? OpenClawChatTheme.muted
+                        : self.reduceMotion ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme.assistantText))
                 .opacity(self.opacity)
                 #else
                 ChatWorkingClawView().frame(width: self.column.width)
