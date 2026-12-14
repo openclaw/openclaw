@@ -19,7 +19,11 @@ export type NodeEventContext = Pick<
 > & {
   broadcast: (event: string, payload: unknown, opts?: { dropIfSlow?: boolean }) => void;
   nodeSendToSession: (sessionKey: string, event: string, payload: unknown) => void;
-  nodeSubscribe: (nodeId: string, sessionKey: string, connId?: string) => void | Promise<void>;
+  nodeSubscribe: (
+    nodeId: string,
+    sessionKey: string,
+    connId?: string,
+  ) => boolean | Promise<boolean>;
   nodeUnsubscribe: (nodeId: string, sessionKey: string, connId?: string) => void | Promise<void>;
   loadGatewayModelCatalogSnapshot?: GatewayRequestContext["loadGatewayModelCatalogSnapshot"];
   authorizeNodeSystemRunEvent: (
