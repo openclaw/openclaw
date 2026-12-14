@@ -150,11 +150,14 @@ final class ChatInterruptedReplyTests: XCTestCase {
         model.handleTransportEvent(.chat(delta))
         let abort = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
         {"sessionKey":"main","runId":"r","state":"aborted",
-         "message":{"role":"assistant","content":"Saved.\n\nTail."}}
+         "message":{"role":"assistant","content":[{"type":"text","text":"Saved.\n\nTail."},
+          {"type":"canvas","id":"w1"}]}}
         """#.utf8))
         await model.handleTransportEvent(.chat(abort))?.value
         XCTAssertEqual(model.transcriptMessages.filter { $0.rawText.contains("Saved.") }.count, 1)
-        XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).map(\.rawText), ["Tail."])
+        let interrupted = model.transcriptMessages.filter(\.isInterruptedReply)
+        XCTAssertEqual(interrupted.map(\.rawText), ["Tail."])
+        XCTAssertEqual(interrupted.first?.content.map(\.type), ["text", "canvas"])
     }
 
     func testLegacySessionStreamKeepsTheStopNotice() async throws {

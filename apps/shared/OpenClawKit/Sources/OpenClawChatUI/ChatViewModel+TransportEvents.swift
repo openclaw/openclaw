@@ -784,8 +784,8 @@ extension OpenClawChatViewModel {
             ? (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
             : tail
         let receivedContent = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
-        let content = (tail == eventWords ? receivedContent : nil) ??
-            words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
+            .map { tail == eventWords ? $0 : Self.replacingText(in: $0, with: tail) }
+        let content = receivedContent ?? words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
         var message = OpenClawChatMessage(
             role: "assistant",
             content: content,
@@ -816,6 +816,18 @@ extension OpenClawChatViewModel {
             return
         }
         self.appendTerminalReply(message, runId: run)
+    }
+
+    private static func replacingText(
+        in content: [OpenClawChatMessageContent],
+        with text: String?) -> [OpenClawChatMessageContent]
+    {
+        var placed = false
+        return content.compactMap { block in
+            guard ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant") else { return block }
+            defer { placed = true }
+            return placed ? nil : text.map { OpenClawChatMessageContent(type: "text", text: $0) }
+        }
     }
 
     private func unrecordedText(_ text: String, run: String) -> String? {
