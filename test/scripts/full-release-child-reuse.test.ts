@@ -15,6 +15,7 @@ import {
   validateReusableReleaseChild,
 } from "../../scripts/lib/full-release-child-reuse.mjs";
 import { createReleaseEvidenceReplay } from "../../scripts/lib/release-evidence-replay.mjs";
+import { GOOGLE_ULTRA_RELEASE_JOB } from "../../scripts/release-qualification-coverage.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -256,6 +257,32 @@ async function fixture(
 }
 
 describe("independent release child reuse", () => {
+  it("needs actual Ultra success to reuse unfiltered stable release checks", async () => {
+    const data = await fixture("releaseChecksIndependent", {
+      ref: TARGET,
+      phase: "independent",
+      release_profile: "stable",
+      rerun_group: "all",
+    });
+    expect(await discoverReusableReleaseChild(data.request, data.deps)).toBeNull();
+    const probe = data.receipt.jobs.find((job) => job.name === "resolve target")!;
+    const job = data.jobs[1]!;
+    probe.name = job.name = GOOGLE_ULTRA_RELEASE_JOB;
+    probe.conclusion = job.conclusion = "skipped";
+    data.receipt.jobs.sort(compareReleaseJobsByName);
+    for (const conclusion of ["skipped", "success"]) {
+      probe.conclusion = job.conclusion = conclusion;
+      data.receipt.compositeJobsSha256 = jsonDigest({
+        effectiveRunAttempt: 1,
+        plannedRunAttempt: 1,
+        jobs: data.receipt.jobs,
+      });
+      await data.seal();
+      const reusable = await discoverReusableReleaseChild(data.request, data.deps);
+      expect(Boolean(reusable)).toBe(conclusion === "success");
+    }
+  });
+
   it("does not reuse a successful stable client workflow without its required gate", async () => {
     const data = await fixture("stableClientCompatibility", { target_sha: TARGET });
     expect(await discoverReusableReleaseChild(data.request, data.deps)).toBeNull();

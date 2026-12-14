@@ -199,6 +199,7 @@ jobs:
       cross_os_scheduled: ${{ steps.inputs.outputs.cross_os_scheduled }}
       windows_node_scheduled: ${{ steps.inputs.outputs.windows_node_scheduled }}
       live_e2e_scheduled: ${{ steps.inputs.outputs.live_e2e_scheduled }}
+      google_ultra_scheduled: ${{ steps.inputs.outputs.google_ultra_scheduled }}
       package_acceptance_scheduled: ${{ steps.inputs.outputs.package_acceptance_scheduled }}
       qa_parity_scheduled: ${{ steps.inputs.outputs.qa_parity_scheduled }}
     steps:
@@ -636,6 +637,11 @@ jobs:
           )
           # Process substitution does not propagate the selector's failure to the loop.
           wait "$!"
+          google_ultra_scheduled=false
+          if [[ "${GITHUB_REPOSITORY:-}" == openclaw/openclaw && "$live_e2e_scheduled" == true &&
+                -z "$live_suite_filter" && "$release_profile" != beta ]]; then
+            google_ultra_scheduled=true
+          fi
           if [[ "$phase" == "candidate" ]]; then run_maturity_scorecard=false; fi
           if [[ "$phase" == "candidate" && -z "$candidate_artifact_json" ]]; then
             candidate_artifact_required=false
@@ -691,6 +697,7 @@ jobs:
             printf 'cross_os_scheduled=%s\n' "$cross_os_scheduled"
             printf 'windows_node_scheduled=%s\n' "$windows_node_scheduled"
             printf 'live_e2e_scheduled=%s\n' "$live_e2e_scheduled"
+            printf 'google_ultra_scheduled=%s\n' "$google_ultra_scheduled"
             printf 'package_acceptance_scheduled=%s\n' "$package_acceptance_scheduled"
             printf 'package_acceptance_lanes=%s\n' "$package_acceptance_lanes"
             printf 'qa_parity_scheduled=%s\n' "$qa_parity_scheduled"
@@ -1691,6 +1698,19 @@ jobs:
       windows_node_source_sha: ${{ needs.resolve_windows_node_main_source.outputs.main_source_sha }}
       windows_node_workflow_sha: 3ca6ac4b313cc4f8bf600f8f5466ccb11ce431d2
       allow_protocol_mismatch: false
+
+  google_ultra_release_check:
+    name: Verify Google AI Ultra plan OAuth
+    needs: [resolve_target]
+    if: >-
+      needs.resolve_target.outputs.google_ultra_scheduled == 'true' &&
+      vars.OPENCLAW_GOOGLE_ULTRA_RELEASE_RUNNER_GROUP != ''
+    permissions:
+      contents: read
+    uses: openclaw/openclaw/.github/workflows/google-ultra-release-reusable.yml@main
+    with:
+      target_sha: ${{ needs.resolve_target.outputs.revision }}
+      target_context_ref: ${{ inputs.target_context_ref }}
 
   live_repo_e2e_release_checks:
     name: Run repo/live E2E validation
@@ -3158,6 +3178,7 @@ jobs:
       - windows_node_prerelease_e2e
       - windows_node_stable_e2e
       - windows_node_main_e2e
+      - google_ultra_release_check
       - live_repo_e2e_release_checks
       - docker_e2e_release_checks
       - package_acceptance_release_checks
@@ -3288,6 +3309,9 @@ jobs:
           WINDOWS_NODE_STABLE_E2E_RESULT: ${{ needs.windows_node_stable_e2e.result }}
           WINDOWS_NODE_MAIN_E2E_RESULT: ${{ needs.windows_node_main_e2e.result }}
           WINDOWS_NODE_SELECTED: ${{ needs.resolve_target.outputs.windows_node_scheduled == 'true' }}
+          GOOGLE_ULTRA_SELECTED: ${{ needs.resolve_target.outputs.google_ultra_scheduled == 'true' }}
+          GOOGLE_ULTRA_RESULT: ${{ needs.google_ultra_release_check.result }}
+          GOOGLE_ULTRA_RUNNER_CONFIGURED: ${{ vars.OPENCLAW_GOOGLE_ULTRA_RELEASE_RUNNER_GROUP != '' }}
           LIVE_REPO_E2E_RELEASE_CHECKS_RESULT: ${{ needs.live_repo_e2e_release_checks.result }}
           DOCKER_E2E_RELEASE_CHECKS_RESULT: ${{ needs.docker_e2e_release_checks.result }}
           PACKAGE_ACCEPTANCE_RELEASE_CHECKS_RESULT: ${{ needs.package_acceptance_release_checks.result }}
@@ -3311,6 +3335,17 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
+          if [[ "$GOOGLE_ULTRA_SELECTED" == true ]]; then
+            echo "- Google AI Ultra plan OAuth: $GOOGLE_ULTRA_RESULT" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$GOOGLE_ULTRA_RESULT" != success ]]; then
+              if [[ "$GOOGLE_ULTRA_RUNNER_CONFIGURED" != true ]]; then
+                echo "::error::Provision the protected Google AI Ultra release runner and set OPENCLAW_GOOGLE_ULTRA_RELEASE_RUNNER_GROUP."
+              else
+                echo "::error::Selected Google AI Ultra OAuth validation ended with $GOOGLE_ULTRA_RESULT."
+              fi
+              failed=1
+            fi
+          fi
           release_check_items=("resolve_target=${RESOLVE_TARGET_RESULT}")
           if [[ "$RELEASE_PHASE" != "candidate" ]]; then
             release_check_items+=(

@@ -1,0 +1,128 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const releaseChecks = parse(
+  readFileSync(".github/workflows/openclaw-release-checks.yml", "utf8"),
+) as {
+  jobs: Record<
+    string,
+    { needs?: string[]; uses?: string; steps?: { name: string; run?: string }[] }
+  >;
+};
+
+function between(script: string | undefined, start: string, end: string) {
+  const begin = script?.indexOf(start) ?? -1;
+  const finish = script?.indexOf(end, begin + start.length) ?? -1;
+  if (!script || begin < 0 || finish < 0) {
+    throw new Error("Release workflow shell block not found");
+  }
+  return script.slice(begin, finish);
+}
+
+const select = between(
+  releaseChecks.jobs.resolve_target?.steps?.find((step) => step.name === "Capture selected inputs")
+    ?.run,
+  "google_ultra_scheduled=false",
+  'if [[ "$phase" == "candidate" ]]',
+);
+const verify = between(
+  releaseChecks.jobs.summary?.steps?.find((step) => step.name === "Verify release check results")
+    ?.run,
+  'if [[ "$GOOGLE_ULTRA_SELECTED" == true ]]',
+  "release_check_items=(",
+);
+
+describe("Google AI Ultra stable release validation", () => {
+  it.each([
+    ["stable", "true", "", "openclaw/openclaw", "true"],
+    ["full", "true", "", "openclaw/openclaw", "true"],
+    ["beta", "true", "", "openclaw/openclaw", "false"],
+    ["stable", "false", "", "openclaw/openclaw", "false"],
+    ["stable", "true", "repo:other", "openclaw/openclaw", "false"],
+    ["stable", "true", "", "fork/openclaw", "false"],
+  ])("selects for %s, live=%s, filter=%s, repo=%s: %s", (profile, live, filter, repo, expected) => {
+    const result = spawnSync(
+      "bash",
+      ["-eu", "-c", select + '\nprintf "%s" "$google_ultra_scheduled"'],
+      {
+        encoding: "utf8",
+        env: {
+          release_profile: profile,
+          live_e2e_scheduled: live,
+          live_suite_filter: filter,
+          GITHUB_REPOSITORY: repo,
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe(expected);
+  });
+
+  it.each([
+    ["true", "false", "skipped", 1],
+    ["true", "true", "skipped", 1],
+    ["true", "true", "failure", 1],
+    ["true", "true", "cancelled", 1],
+    ["true", "true", "success", 0],
+    ["false", "false", "skipped", 0],
+  ])(
+    "verifies selected=%s, configured=%s, result=%s: %s",
+    (selected, configured, result, expected) => {
+      const summary = join(tempDirs.make("ultra-summary-"), "summary");
+      const verification = spawnSync(
+        "bash",
+        ["-eu", "-c", "failed=0\n" + verify + '\nexit "$failed"'],
+        {
+          encoding: "utf8",
+          env: {
+            GOOGLE_ULTRA_SELECTED: selected,
+            GOOGLE_ULTRA_RUNNER_CONFIGURED: configured,
+            GOOGLE_ULTRA_RESULT: result,
+            GITHUB_STEP_SUMMARY: summary,
+          },
+        },
+      );
+      expect(verification.status, verification.stderr).toBe(expected);
+    },
+  );
+
+  it("uses the protected reusable job as a release summary dependency", () => {
+    expect(releaseChecks.jobs.summary?.needs).toContain("google_ultra_release_check");
+    expect(releaseChecks.jobs.google_ultra_release_check?.uses).toBe(
+      "openclaw/openclaw/.github/workflows/google-ultra-release-reusable.yml@main",
+    );
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "rejects missing OAuth despite ambient keys",
+    () => {
+      const home = tempDirs.make("ultra-home-");
+      const state = join(home, ".openclaw-release-google-ultra");
+      mkdirSync(state, { mode: 0o700 });
+      const result = spawnSync("bash", ["scripts/release-google-ultra.sh"], {
+        encoding: "utf8",
+        timeout: 25_000,
+        env: {
+          PATH: dirname(resolveTestNodeExecPath()) + ":/usr/bin:/bin",
+          RUNNER_ENVIRONMENT: "self-hosted",
+          RUNNER_TEMP: tempDirs.make("ultra-runner-temp-"),
+          HOME: home,
+          GEMINI_API_KEY: "synthetic-not-a-live-key",
+          GOOGLE_API_KEY: "synthetic-not-a-live-key",
+        },
+      });
+      expect(result.status, result.error?.message ?? result.stderr).toBe(1);
+      expect(result.stdout, result.stderr).toContain(
+        "Missing a single usable, device-bound Google AI Ultra OAuth profile",
+      );
+      expect(result.stdout + result.stderr).not.toContain("synthetic-not-a-live-key");
+    },
+    30_000,
+  );
+});

@@ -1,0 +1,93 @@
+name: Google AI Ultra release validation
+
+on:
+  workflow_call:
+    inputs:
+      target_sha:
+        type: string
+        required: true
+      target_context_ref:
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  admit:
+    name: Verify the controller and exact release source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify protected source lineage before runner admission
+        shell: bash
+        env:
+          CALLER_WORKFLOW: ${{ github.workflow_ref }}
+          TOOLING_SHA: ${{ github.workflow_sha }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          CONTEXT_REF: ${{ inputs.target_context_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+             "$CALLER_WORKFLOW" == openclaw/openclaw/.github/workflows/openclaw-release-checks.yml@refs/heads/* &&
+             "$TOOLING_SHA" =~ ^[0-9a-f]{40}$ && "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo '::error::Expected the upstream Release Checks controller and exact source SHAs.' >&2
+            exit 1
+          }
+          git init --bare --quiet "$RUNNER_TEMP/google-ultra-lineage.git"
+          cd "$RUNNER_TEMP/google-ultra-lineage.git"
+          upstream=https://github.com/openclaw/openclaw.git
+          git fetch --quiet --no-tags --filter=blob:none "$upstream" refs/heads/main
+          main_sha="$(git rev-parse FETCH_HEAD)"
+          git merge-base --is-ancestor "$TOOLING_SHA" "$main_sha" || {
+            echo '::error::Google AI Ultra requires release tooling from protected main.' >&2
+            exit 1
+          }
+          if [[ -z "$CONTEXT_REF" ]]; then
+            git merge-base --is-ancestor "$TARGET_SHA" "$main_sha"
+          elif [[ "$CONTEXT_REF" =~ ^(refs/heads/)?(release/[0-9]{4}\.([1-9]|1[0-2])\.[1-9][0-9]*(-[1-9][0-9]*)?|extended-stable/[0-9]{4}\.([1-9]|1[0-2])\.33)$ ]]; then
+            git fetch --quiet --no-tags --filter=blob:none "$upstream" "refs/heads/${CONTEXT_REF#refs/heads/}"
+            git merge-base --is-ancestor "$TARGET_SHA" FETCH_HEAD
+          elif [[ "$CONTEXT_REF" =~ ^(refs/tags/)?v[0-9]{4}\.([1-9]|1[0-2])\.[1-9][0-9]*((-(alpha|beta)\.[1-9][0-9]*)|(-[1-9][0-9]*))?$ ]]; then
+            git fetch --quiet --no-tags --filter=blob:none "$upstream" "refs/tags/${CONTEXT_REF#refs/tags/}"
+            [[ "$TARGET_SHA" == "$(git rev-parse 'FETCH_HEAD^{commit}')" ]]
+          else
+            echo '::error::Google AI Ultra requires a protected release context ref.' >&2
+            exit 1
+          fi
+
+  probe:
+    name: Refresh OAuth and run one Gemini text turn
+    needs: [admit]
+    runs-on:
+      group: ${{ vars.OPENCLAW_GOOGLE_ULTRA_RELEASE_RUNNER_GROUP }}
+      labels: openclaw-google-ultra-release
+    environment: google-ultra-release
+    timeout-minutes: 25
+    steps:
+      - name: Checkout exact trusted probe tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-harness
+          persist-credentials: false
+      - name: Checkout exact selected source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.target_sha }}
+          path: source
+          persist-credentials: false
+      - name: Setup Node without shared caches
+        uses: ./.release-harness/.github/actions/setup-node-env
+        with:
+          cache-mode: off
+          install-deps: "false"
+          install-bun: "false"
+      - name: Install locked selected-source dependencies
+        working-directory: source
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Run the plan-only probe
+        working-directory: source
+        shell: bash
+        run: bash ../.release-harness/scripts/release-google-ultra.sh

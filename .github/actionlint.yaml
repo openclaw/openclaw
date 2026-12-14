@@ -10,6 +10,7 @@ self-hosted-runner:
     - boat
     - boat-large
     - boat-xlarge
+    - openclaw-google-ultra-release
     # Blacksmith CI runners
     - blacksmith-2vcpu-ubuntu-2404
     - blacksmith-4vcpu-ubuntu-2404

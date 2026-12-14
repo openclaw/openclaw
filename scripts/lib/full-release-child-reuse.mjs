@@ -12,6 +12,7 @@ import {
   terminalPolicyPass,
   validateReleaseChildRunProvenance,
 } from "../full-release-validation-policy.mjs";
+import { GOOGLE_ULTRA_RELEASE_JOB } from "../release-qualification-coverage.mjs";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZip,
@@ -442,6 +443,18 @@ async function validateEvidence(selection, request, deps) {
   const currentJobs = await readAttemptJobs(deps, run, run.run_attempt);
   validatePublisher(currentJobs, receipt);
   const compositeJobs = receipt.jobs.slice();
+  if (
+    request.role === "releaseChecksIndependent" &&
+    ["stable", "full"].includes(request.inputs.release_profile) &&
+    ["all", "live-e2e"].includes(request.inputs.rerun_group) &&
+    !request.inputs.live_suite_filter
+  ) {
+    const ultra = compositeJobs.filter((job) => job.name === GOOGLE_ULTRA_RELEASE_JOB);
+    requireEvidence(
+      ultra.length === 1 && ultra[0].status === "completed" && ultra[0].conclusion === "success",
+      "stable child reuse requires successful Google AI Ultra validation",
+    );
+  }
   if (request.policyTargetVersion || request.role === "stableClientCompatibility") {
     const attempts = new Map([[run.run_attempt, currentJobs]]);
     for (const [index, job] of receipt.jobs.entries()) {

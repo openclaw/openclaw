@@ -5,6 +5,8 @@ import { isRecord } from "./lib/record-shared.mjs";
 
 export const QUALIFICATION_COVERAGE_PATH = "scripts/lib/release-qualification-coverage.json";
 const SCHEMA = "openclaw.release-qualification-coverage/v1";
+export const GOOGLE_ULTRA_RELEASE_JOB =
+  "Verify Google AI Ultra plan OAuth / Refresh OAuth and run one Gemini text turn";
 
 function object(value, keys, label) {
   if (
@@ -175,6 +177,9 @@ export function resolveQualificationCoverage(policy, inputs) {
     const child = inventory.children.find((entry) => entry.key === key);
     if (!child) {
       throw new Error("Qualification profile names an unknown child: " + key);
+    }
+    if (profile !== "beta" && child.key === "releaseChecksIndependent") {
+      return { ...child, requiredJobs: [...child.requiredJobs, GOOGLE_ULTRA_RELEASE_JOB] };
     }
     return child;
   });
