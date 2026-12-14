@@ -171,7 +171,13 @@ export function showMentionInviteDialog(params: {
         }
       };
       onSettled(() => {
-        observer = observePeople(host, read, connected, () => setPeopleState("refreshing"));
+        observer = observePeople(
+          host,
+          read,
+          connected,
+          () => setPeopleState("refreshing"),
+          "ignore",
+        );
         return () => observer.dispose();
       });
       const existingMember = () => {

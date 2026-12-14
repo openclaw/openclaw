@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { IDBFactory } from "fake-indexeddb";
-import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { formatEd25519PublicKey } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -387,16 +386,27 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
   publish(connected);
   await vi.waitFor(() => expect(button("Update list")).toBeDefined());
   expect(document.body.textContent).not.toContain("can't be mentioned");
+  const peopleChanged = (payload: Record<string, unknown>) =>
+    publishEvent({ type: "event", event: "openclawId.people.changed", payload });
+  const expectActivityToKeepCopy = async () => {
+    const focusedCopy = copy()!;
+    focusedCopy.focus();
+    resumed.mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      peopleChanged({ activityOnly: true });
+      await vi.runOnlyPendingTimersAsync();
+      expect(document.activeElement).toBe(focusedCopy);
+      expect(resumed).not.toHaveBeenCalledWith("openclawId.people", expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  await expectActivityToKeepCopy();
   button("Update list")!.click();
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
   expect(authority).toHaveLength(3);
-  const focusedCopy = copy()!;
-  focusedCopy.focus();
-  const peopleChanged = (payload: Record<string, unknown>) =>
-    publishEvent({ type: "event", event: "openclawId.people.changed", payload });
-  peopleChanged({ activityOnly: true });
-  flush();
-  expect(document.activeElement).toBe(focusedCopy);
+  await expectActivityToKeepCopy();
   peopleChanged({});
   peopleChanged({ activityOnly: true });
   await vi.waitFor(() => expect(copy()).toBeNull());
