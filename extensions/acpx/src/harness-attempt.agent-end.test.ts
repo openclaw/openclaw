@@ -2298,6 +2298,29 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     expect(injection?.isAvailable()).toBe(false);
   });
 
+  it("reads group context sent during startup only when the steer is submitted", async () => {
+    const { runtime, capabilities, result, send } = await startSteeringDuringStartup();
+    let history = "Meet on Thursday";
+    const consumeForSubmission = vi.fn(() => ({ text: history }));
+    const early = send("Confirm the day", {
+      currentInboundContext: { text: "stale", consumeForSubmission },
+    });
+    await Promise.resolve();
+    history = "Meet on Friday";
+    streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
+      params.onPromptStarted();
+      expect(await early.outcome).toBe("accepted");
+      return { sawOutput: true, terminalStatus: "completed" };
+    });
+    expect(consumeForSubmission).not.toHaveBeenCalled();
+    capabilities.resolve({ controls: [], steer: true });
+    expect((await result).terminal).toEqual({ kind: "ok" });
+    expect(consumeForSubmission).toHaveBeenCalledOnce();
+    expect(runtime.steerTurn.mock.calls.map(([request]) => request.text)).toEqual([
+      "Meet on Friday\n\nConfirm the day",
+    ]);
+  });
+
   it.each(["unsupported", "cancelled", "timed out", "turn ended"] as const)(
     "returns input held during startup to the host exactly once when %s",
     async (exit) => {
@@ -3063,6 +3086,64 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(streamMock.consume).toHaveBeenCalledTimes(1);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
+
+  it("steers input into the running retry request", async () => {
+    let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+    vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "setActiveEmbeddedRun",
+    ).mockImplementation((_sessionId, registered) => {
+      handle = registered;
+      return undefined as never;
+    });
+    const runtime = Object.assign(makeRuntime(), {
+      getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+      steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
+        request.assertActive?.();
+      }),
+    });
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const requestIds: string[] = [];
+    let outcome: unknown;
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        requestIds.push(params.turn.requestId);
+        await params.onPromptStarted?.({ authoritative: true });
+        if (requestIds.length === 1) {
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
+          });
+        } else {
+          outcome = await handle?.messageInjectionV2
+            ?.queueMessageAsync?.(
+              "Also check the tests",
+              {},
+              {
+                assertCurrent: () => {},
+                prepareCurrent: async () => {},
+                compatAssertCurrent: () => {},
+              },
+              "source-bound",
+            )
+            .then(
+              () => "accepted",
+              (error: unknown) => (error instanceof Error ? error.message : String(error)),
+            );
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: "Done." });
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput(), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(outcome).toBe("accepted");
+    expect(runtime.steerTurn.mock.calls).toEqual([
+      [expect.objectContaining({ requestId: requestIds[1], text: "Also check the tests" })],
+    ]);
+    expect(handle?.messageInjectionV2?.isAvailable()).toBe(false);
+  }, 10_000);
 });
 
 it("shows native tool calls live and records each call and result before the reply", async () => {

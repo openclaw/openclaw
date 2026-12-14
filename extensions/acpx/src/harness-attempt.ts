@@ -684,7 +684,9 @@ export async function runAcpHarnessAttempt(params: {
         handle: steerTurn.handle,
         requestId: steerTurn.requestId,
         text: buildCurrentInboundPrompt({
-          context: options?.currentInboundContext,
+          context:
+            options?.currentInboundContext?.consumeForSubmission?.() ??
+            options?.currentInboundContext,
           prompt: steerText,
         }),
         signal,
@@ -744,6 +746,7 @@ export async function runAcpHarnessAttempt(params: {
   };
   const messageInjectionV2 = {
     version: 2 as const,
+    supportsDeferredContext: true as const,
     isAvailable: () => (steerGate === "pending" ? !settled && !signal.aborted : canSteer()),
     queueMessage: (steerText, options, assertCurrent) => steer(steerText, options, assertCurrent),
     queueMessageAsync: (steerText, options, preparation) =>
@@ -1698,7 +1701,6 @@ export async function runAcpHarnessAttempt(params: {
       turn.handle = refreshed.handle;
       antigravity = refreshed.advertisesAntigravity;
     });
-    decideSteerGate("closed");
     assertActive();
     finishSegment();
     let backendError = takeBackendError(true);
@@ -1720,6 +1722,7 @@ export async function runAcpHarnessAttempt(params: {
       finishSegment();
       backendError = takeBackendError(false);
     }
+    decideSteerGate("closed");
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
     if (backendError) {
       backendFailed = true;
