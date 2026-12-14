@@ -1,16 +1,3 @@
-/**
- * Owner probe: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/worker-request-diagnostics-measure.ts --output .local/l1755/base.json
- * Run unchanged on both revisions, alternating order. Defaults: five warm 10k-task
- * timing passes and a separate 50k-task sampled-allocation pass. This exercises
- * the real worker-request owner, exporter capability, and HTTP scrape; it does
- * not execute Git or replace the canonical ten-minute built-Gateway stress run.
- * Compare CPU/task and allocation/task; retain GC, loop tails, and host load as
- * context, requiring matched A/A controls before declaring an adverse result.
- * Add --git --tasks 100 --repeats 5 for 1,021 real worker reads of a temporary
- * synthetic Git repository (four concurrent clients; fixture removed on exit).
- * The .metrics file uses a fixed clock so worker metric bytes must match exactly.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";

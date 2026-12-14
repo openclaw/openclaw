@@ -316,7 +316,6 @@ describe("browser sign-in recovery", () => {
           gateways: [],
         });
       }
-      // Opening Gateway settings must not replace website-session recovery copy.
       registerSettingsEnglish();
       let authenticated = false;
       const fetchMock = mockFailedRead(() =>
@@ -432,7 +431,6 @@ describe("browser sign-in recovery", () => {
         reload,
       });
 
-    // An installed, healthy auth owner must not block a legitimate stale-build reload.
     await expect(attemptReload()).resolves.toBe(true);
     expect(reload).toHaveBeenCalledOnce();
     reload.mockClear();

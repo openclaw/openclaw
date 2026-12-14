@@ -49,6 +49,8 @@ type AgentRuntimeCronSelfManagementContext = {
   expiresAtMs: number;
 };
 
+type AgentRuntimeMessageActionBearer = AgentRuntimeMessageActionContext & { expiresAtMs: number };
+
 export type AgentRuntimeIdentity = {
   kind: "agentRuntime";
   agentId: string;
@@ -69,7 +71,7 @@ export type AgentRuntimeIdentity = {
   turnSourceAccountId?: string;
   turnSourceThreadId?: string | number;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
-  messageActionContext?: AgentRuntimeMessageActionContext;
+  messageActionContext?: AgentRuntimeMessageActionBearer;
   cronSelfManagementContext?: AgentRuntimeCronSelfManagementContext;
   cronToolsAllowCapture?: "final-executable-surface";
   cronExecToolTarget?: { host: "gateway"; ask?: "always" };
@@ -332,7 +334,7 @@ function encodePayload(payload: AgentRuntimeIdentityTokenPayload): string {
 function decodeMessageActionContext(
   value: z.infer<typeof messageActionContextSchema>,
   nowMs: number,
-): AgentRuntimeMessageActionContext | undefined {
+): AgentRuntimeMessageActionBearer | undefined {
   if (nowMs >= value.expiresAtMs) {
     return undefined;
   }
@@ -482,7 +484,9 @@ export type AgentRuntimeIdentityTokenParams = Omit<
   | "approvalRequesterProfileId"
   | "fullPermission"
   | "sessionFullAccessConsent"
+  | "messageActionContext"
 > & {
+  messageActionContext?: AgentRuntimeMessageActionContext;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   cronSelfManagementJobId?: string;
   executionLineageHandoffId?: string;
@@ -561,10 +565,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
   const messageActionContext = params.messageActionContext
     ? {
         ...params.messageActionContext,
-        expiresAtMs: Math.min(
-          params.messageActionContext.expiresAtMs,
-          Date.now() + MESSAGE_ACTION_TOKEN_TTL_MS,
-        ),
+        expiresAtMs: Date.now() + MESSAGE_ACTION_TOKEN_TTL_MS,
       }
     : undefined;
   const turnSourceAccountId = normalizeOptionalAccountId(params.turnSourceAccountId);

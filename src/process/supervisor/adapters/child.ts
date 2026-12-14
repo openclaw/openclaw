@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Writable } from "node:stream";
 import {
   spawnWindowsJobChild,
@@ -14,6 +14,7 @@ import {
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { joinProcessCompletionAndOutput, onDecodedOutput } from "../../decoded-output.js";
 import { signalProcessTree } from "../../kill-tree.js";
+import type { OomSpawnOptions } from "../../linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "../../linux-oom-score.js";
 import { pipeProcessOutput } from "../../pipe-output.js";
 import { scheduleAdoptedChildZombieReapAfterExit } from "../../scoped-child-reaper.js";
@@ -183,6 +184,7 @@ export async function createChildAdapter(
       command: preparedSpawn.command,
       args: preparedSpawn.args,
       argv0: preparedSpawn.argv0,
+      sandboxTransport: params.sandboxTransport,
       cwd: params.cwd,
       env: preparedSpawn.env,
       stdinMode: stdinMode === "overlapped" ? "pipe-open" : stdinMode,
@@ -207,13 +209,27 @@ export async function createChildAdapter(
     "pipe",
     "pipe",
   ];
-  using secretOwner = new DisposableStack();
-  const secretDelivery = secretOwner.use(prepareSecretInputStdio(stdio, params.secretInput));
+  using constructionOwner = new DisposableStack();
+  const secretDelivery = constructionOwner.use(prepareSecretInputStdio(stdio, params.secretInput));
+  const parentSignal = params.abortSignal;
+  const startupAbort =
+    process.platform === "win32" && parentSignal ? new AbortController() : undefined;
+  if (parentSignal && startupAbort) {
+    // Node retains its spawn signal until exit. Stop forwarding at readiness so
+    // completing the constructing turn does not kill a retained process.
+    const abort = () => startupAbort.abort(parentSignal.reason);
+    parentSignal.addEventListener("abort", abort, { once: true });
+    constructionOwner.defer(() => parentSignal.removeEventListener("abort", abort));
+    if (parentSignal.aborted) {
+      abort();
+    }
+  }
   if (params.ownedWorker !== undefined) {
     stdio.push("ipc");
   }
 
-  const options: SpawnOptions = {
+  const options: OomSpawnOptions = {
+    sandboxTransport: params.sandboxTransport,
     cwd: params.cwd,
     env: preparedSpawn.env,
     argv0: preparedSpawn.argv0,
@@ -250,7 +266,7 @@ export async function createChildAdapter(
               const owned = spawnWindowsJobChild(
                 command,
                 args,
-                { ...spawnOptions, signal: params.abortSignal },
+                { ...spawnOptions, signal: startupAbort?.signal },
                 async (launch) => {
                   await launchGate.promise;
                   if (params.prepareTargetSpawn) {
@@ -672,7 +688,7 @@ export async function createChildAdapter(
     params.onSpawnCleanup?.(adapter.waitForExtinction?.() ?? cleanup.promise);
   }
   launchGate.resolve();
-  const readyOwner = secretOwner.move();
+  const readyOwner = constructionOwner.move();
   const ready = (async () => {
     try {
       if (windowsJob) {

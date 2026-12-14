@@ -59,9 +59,27 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Reserve Git owner directory
+      shell: bash
+      run: mkdir -- "${GITHUB_WORKSPACE:?}/.publisher-owner"
+
+    - name: Checkout pinned Git owner
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: openclaw/openclaw
+        ref: 8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7
+        path: .publisher-owner
+        fetch-depth: 1
+        filter: blob:none
+        sparse-checkout: |
+          /.github/actions/git-owner/action.yml
+          /.github/actions/git-owner/owner.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+
     - name: Prepare Git owner
-      # policy.py requires this owner's lifetime_fds contract for child processes.
-      uses: openclaw/openclaw/.github/actions/git-owner@8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7
+      uses: ./.publisher-owner/.github/actions/git-owner
 
     - name: Create generated PR tokens
       id: tokens

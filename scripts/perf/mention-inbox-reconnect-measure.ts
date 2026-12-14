@@ -1,8 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/mention-inbox-reconnect-measure.ts
-// Real mentions.list handler, SQLite worker, profiles, sharing and projection; no WebSocket.
-// Compare --owner <saved mention-inbox.ts> and --targets <saved mention-inbox-targets.ts>.
-// --profile <absolute prefix> captures cold main/worker CPU; --allocation also samples heap.
-// Run five serial A/A/B cold processes; profiling/allocation runs are separate from timing.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -76,7 +71,6 @@ registerHooks({
       )
         ? ""
         : "  ";
-      // Strip types first, then instrument the named owner body at its closing indentation.
       const pattern = new RegExp(`(function ${name}\\([^]*?\\)\\s*\\{)([^]*?)(\\n${indent}\\})`);
       assert(pattern.test(text), `missing stage ${name}`);
       text = text.replace(
@@ -115,7 +109,6 @@ await withOpenClawTestState({ scenario: "minimal" }, async () => {
   const catalog = await prepareUserProfileCatalog();
   const now = Date.now();
   const keys = Array.from({ length: 3000 }, (_, i) => `agent:main:reconnect-${i}`);
-  // Offline fixture construction, before the inbox acquires any session readers.
   runOpenClawAgentWriteTransaction(
     (database) => {
       keys.forEach((sessionKey, i) =>

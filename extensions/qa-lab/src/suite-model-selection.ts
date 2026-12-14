@@ -1,4 +1,3 @@
-// QA Lab suite model selection follows an explicitly selected scenario lane.
 import {
   isQaFastModeEnabled,
   normalizeQaProviderMode,
@@ -21,7 +20,6 @@ export function resolveRequestedQaSuiteModels(params: {
   scenarioIds?: readonly string[];
   scenarios: readonly QaSeedScenarioWithSource[];
 }) {
-  // A scenario supplies a single-run default; an explicit provider always owns the selected lane.
   const selectedScenario =
     params.providerMode === undefined && params.scenarioIds?.length === 1
       ? params.scenarios.find((scenario) => scenario.id === params.scenarioIds?.[0])
@@ -63,7 +61,6 @@ export async function resolveQaEfficiencyBenchmarkModels(
   });
   for (const { ref, provider, model } of entries) {
     const id = provider.toLowerCase();
-    // Native-command auth is Codex-only. Both cells must be able to run this model.
     let comparable =
       (id === "openai" || id === "codex") && providers[provider]?.auth !== "native-command";
     if (comparable) {

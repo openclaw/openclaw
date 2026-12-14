@@ -118,7 +118,6 @@ function createHandler(debounceMs: number, config?: OpenClawConfig) {
           pendingTasks.push(task());
         },
       },
-      // Command classification reads the real context builder's fields.
       createPluginRuntimeMock({
         channel: { inbound: { buildContext: buildChannelInboundEventContext } },
       }),
@@ -205,9 +204,7 @@ describe("Signal active-run control lane", () => {
       for (const release of activeGates.splice(0)) {
         release();
       }
-      // Shared runtime timers can recur; advance only this fixture's debounce window.
       await vi.advanceTimersByTimeAsync(pendingDebounceMs);
-      // Debounce admission can finish before dispatch; drain the tracked completion.
       await Promise.all(pendingTasks.splice(0));
     } finally {
       pendingDebounceMs = 0;
@@ -337,7 +334,6 @@ describe("Signal active-run control lane", () => {
     await handler(signalText("queued work", 1, group ? "+15550001111" : undefined));
     await handler(signalText("/stop", 2, group ? "+15550002222" : undefined));
     expectDispatch(0, "/stop");
-    // The Stop reply counts the message the channel dropped from its batch.
     expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBe(1);
 
     await vi.advanceTimersByTimeAsync(75);
@@ -431,7 +427,6 @@ describe("signal drain claim ownership", () => {
   });
 
   it("settles the claim for a turn that finishes without adoption", async () => {
-    // A gated/no-reply dispatch must settle rather than dead-letter via the watchdog.
     dispatchMock.mockResolvedValue({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
     const handler = createSignalEventHandler(createBaseSignalEventHandlerDeps());
     const lifecycle = createTrackedLifecycle();

@@ -493,8 +493,10 @@ export async function prepareModelsListResult({
         const projectedAvailability = evaluation.availability;
         const runtimeId = preparedEntry.agentRuntime.id;
         const speedPolicy = fastMode(entry, evaluation, runtimeId);
-        const supportsFastMode = speedPolicy.supportsFastMode;
-        const serviceTiers = projectModelServiceTiers({
+        const nativeTiers = preparedCatalog
+          .variantsOf(entry)
+          ?.find((variant) => variant.nativeRuntime === runtimeId)?.compat?.supportedServiceTiers;
+        const projectedTiers = projectModelServiceTiers({
           config: cfg,
           agentId,
           pluginRegistry: preparedPluginRegistry,
@@ -505,6 +507,13 @@ export async function prepareModelsListResult({
           modelServiceTiers: speedPolicy.serviceTiers,
           isCurrent: projectionIsCurrent,
         });
+        const serviceTiers = nativeTiers
+          ? projectedTiers?.filter((tier) => nativeTiers.includes(tier))
+          : projectedTiers;
+        const supportsFastMode =
+          nativeTiers && !nativeTiers.includes("priority") && !serviceTiers?.includes("ultrafast")
+            ? false
+            : speedPolicy.supportsFastMode;
         const credential = evaluation.selectedCredential;
         const route = evaluation.selectedRoute;
         const serviceTierObservations =

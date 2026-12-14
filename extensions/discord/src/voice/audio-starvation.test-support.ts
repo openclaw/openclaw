@@ -28,7 +28,6 @@ export function startDiscordPacingReceiver(
     const read = next.resource.read.bind(next.resource);
     next.resource.read = () => {
       const packet = read();
-      // Only consumed source packets, not SDK filler silence, grant source credit.
       if (packet && !packet.equals(Buffer.from([0xf8, 0xff, 0xfe]))) {
         onPacket(pacingFact(shared));
         port.postMessage({ type: "consumed" }, []);

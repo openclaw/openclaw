@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -30,6 +31,7 @@ import {
 } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import type {
+  ActivityUsageResult,
   SessionUsageEntry,
   SessionUsageCreator,
   SessionsUsageAggregates,
@@ -44,6 +46,7 @@ import {
 } from "../../utils/delivery-context.read.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
+import { SessionAccessPreparationPendingError } from "../session-access-authority.js";
 import type { projectSessionActor } from "../session-identity-projection.js";
 import { readSessionMemberProfile } from "../session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -61,10 +64,11 @@ import {
   resolveSessionListBoundary,
 } from "../session-sharing-read.js";
 import { createSessionListEntryFilter } from "../session-sharing.js";
+import { captureSessionStoreRouting } from "../session-utils-store-sources.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { loadUsageStatusStaleWhileRevalidate } from "./models-auth-status-usage-cache.js";
 import { respondError } from "./response.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { formatDateLabel, resolveDayBucket } from "./usage-date-range.js";
 import {
   createUsageOverviewReporter,
@@ -78,11 +82,13 @@ import {
   usageCostHandler,
 } from "./usage-request.js";
 import { loadSessionsUsageSnapshotCached } from "./usage-result-cache.js";
+import { withUsageRowAttribution } from "./usage-row-attribution.js";
 import {
   loadUsageOverviewSummaries,
   loadUsageSessionSummaries,
   runUsageAgentTasks,
   withUsageRequestBudget,
+  type UsageRequestBudget,
 } from "./usage-session-loading.js";
 import {
   loadUsageSessionContext,
@@ -102,6 +108,22 @@ let latencyReads: {
   reads: Map<string, ReturnType<typeof loadUsageLatencyFromCache>>;
 } = { revision: "", reads: new Map() };
 
+function withUsageAccessRetry(
+  read: (
+    request: GatewayRequestHandlerOptions,
+    budget: UsageRequestBudget,
+  ) => Promise<"settled" | "stale">,
+) {
+  return withUsageRequestBudget(async (request, budget) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if ((await read(request, budget)) !== "stale") {
+        return;
+      }
+    }
+    request.respond(false, undefined, new SessionAccessPreparationPendingError().error);
+  });
+}
+
 export const usageHandlers: GatewayRequestHandlers = {
   "usage.status": async ({ respond, context, client }) => {
     const coldRead = hasGatewayClientCap(
@@ -117,19 +139,53 @@ export const usageHandlers: GatewayRequestHandlers = {
     respond(true, summary, undefined);
   },
   "usage.cost": usageCostHandler,
-  "sessions.usage": withUsageRequestBudget(async ({ respond, params, context, client }, budget) => {
+  "sessions.usage": withUsageAccessRetry(async ({ respond, params, context, client }, budget) => {
     if (!assertValidParams(params, validateSessionsUsageParams, "sessions.usage", respond)) {
-      return;
+      return "settled";
     }
 
-    const p = params;
+    const activity = params.projection === "activity";
+    const activityKey = activity ? normalizeOptionalString(params.creatorKey) : undefined;
+    if (activity && !activityKey) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "Activity requires a creatorKey");
+      return "settled";
+    }
+    const p: typeof params = activity
+      ? {
+          projection: "overview" as const,
+          agentId: params.agentId,
+          agentScope: params.agentScope,
+          startDate: params.startDate,
+          endDate: params.endDate,
+          range: params.range,
+          mode: params.mode,
+          timeZone: params.timeZone,
+          utcOffset: params.utcOffset,
+          groupBy: params.groupBy,
+        }
+      : params;
+    if (activity) {
+      const unsupported = Object.keys(params).find(
+        (key) => key !== "creatorKey" && !Object.hasOwn(p, key),
+      );
+      if (unsupported) {
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          `Activity does not support ${unsupported}`,
+        );
+        return "settled";
+      }
+    }
     const dateRange = resolveUsageDateRangeOrRespond(p, respond);
     if (!dateRange) {
-      return;
+      return "settled";
     }
     const { interpretation: dateInterpretation, range } = dateRange;
     const config = context.getRuntimeConfig();
     const sessionCap = operatorSessionCap(client ?? null, config);
+    const readDisclosureRevision = () => getSessionRowProjection(context)?.disclosureRevision;
+    const disclosureRevision = readDisclosureRevision();
     const visibilityFilter: Parameters<typeof selectUsageSessions>[0]["visibilityFilter"] =
       sessionCap !== undefined
         ? (key, entry, target) =>
@@ -160,7 +216,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     const visibilityIdentity = sessionCap && profileId ? `${profileId}:${sessionCap}` : undefined;
     const { startMs, endMs, includeUntimestamped } = range;
     const dayBucket = resolveDayBucket(dateInterpretation, range.civilDays);
-    const limit = p.projection === "overview" ? 50 : (p.limit ?? 50);
+    const limit = activity ? 0 : p.projection === "overview" ? 50 : (p.limit ?? 50);
     const hasOverviewOptions =
       p.projection === "overview" ||
       p.query !== undefined ||
@@ -198,14 +254,14 @@ export const usageHandlers: GatewayRequestHandlers = {
         ErrorCodes.INVALID_REQUEST,
         "agentScope=all cannot be combined with key or agentId",
       );
-      return;
+      return "settled";
     }
     const specificSessionOwner = specificKey
       ? resolveRequestedSessionAgentId(config, specificKey, requestedAgentId)
       : undefined;
     if (specificSessionOwner && !specificSessionOwner.ok) {
       respond(false, undefined, specificSessionOwner.error);
-      return;
+      return "settled";
     }
     const implicitAgent =
       !requestedAllAgents && !specificSessionOwner?.agentId && !requestedAgentId
@@ -213,7 +269,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         : undefined;
     if (implicitAgent && !implicitAgent.ok) {
       respond(false, undefined, implicitAgent.error);
-      return;
+      return "settled";
     }
     const effectiveAgentId = requestedAllAgents
       ? undefined
@@ -229,6 +285,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       !p.selectedHours?.length &&
       p.recentKeys === undefined
         ? {
+            ...(activity ? { creatorsOnly: true } : {}),
             size: Math.max(0, p.offset ?? 0) + limit,
             sort: p.sort ?? "recent",
             ascending: p.sortDirection === "asc",
@@ -237,10 +294,13 @@ export const usageHandlers: GatewayRequestHandlers = {
           }
         : undefined;
 
+    const membershipScoped = sessionCap === "invited";
     let result: Awaited<ReturnType<typeof loadSessionsUsageSnapshotCached>>;
     try {
       result = await loadSessionsUsageSnapshotCached({
         configRef: config,
+        visibilityRevision: disclosureRevision,
+        membershipScoped,
         ...(effectiveAgentId ? { agentId: effectiveAgentId } : { agentScope: "all" }),
         startMs,
         endMs,
@@ -506,16 +566,18 @@ export const usageHandlers: GatewayRequestHandlers = {
             ...(summed ? { summed } : {}),
             accessRevision: loadedAccessRevision,
             sessionRevision: loadedSessionRevision,
+            visibilityRevision: disclosureRevision,
           };
         },
       });
     } catch (err) {
       if (err instanceof UsageSessionInvalidRequestError) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, err.message);
-        return;
+        return "settled";
       }
       throw err;
     }
+    const snapshotUsesVisibility = result.summed !== undefined || membershipScoped;
     const sourcesByAgent = new Map<string, Map<string, UsageSessionSelection>>();
     for (const source of result.sources) {
       const sources =
@@ -541,6 +603,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     const snapshotIsCurrent = () =>
       result.sessionRevision === readSessionRowChangeRevision() &&
       result.accessRevision === readGatewayAccessRevision() &&
+      disclosureRevision === readDisclosureRevision() &&
       config === context.getRuntimeConfig();
     try {
       const profiles = await prepareSessionSharingProfiles(client ?? null);
@@ -577,8 +640,16 @@ export const usageHandlers: GatewayRequestHandlers = {
           }
         }
       };
+      let rowsAccessRevision = result.accessRevision;
+      let rowsDisclosureRevision = disclosureRevision;
+      let rowsSessionRevision = result.sessionRevision;
+      let rowsConfig = config;
       const readVisibleRows = () => {
         const currentConfig = context.getRuntimeConfig();
+        rowsConfig = currentConfig;
+        rowsAccessRevision = readGatewayAccessRevision();
+        rowsDisclosureRevision = readDisclosureRevision();
+        rowsSessionRevision = readSessionRowChangeRevision();
         const { entryFilter: currentFilter, sessionCap: currentSessionCap } =
           prepareProjectedSessionSharing({
             cfg: currentConfig,
@@ -711,8 +782,15 @@ export const usageHandlers: GatewayRequestHandlers = {
         | Pick<UsageOverviewSlice, "sessions" | "totals" | "aggregates">;
       if (reportFor) {
         const report = settledReport ?? (await reportFor.run(selected));
-        visible = readVisibleRows();
-        selected = selectRows(visible);
+        if (
+          rowsAccessRevision !== readGatewayAccessRevision() ||
+          rowsDisclosureRevision !== readDisclosureRevision() ||
+          rowsSessionRevision !== readSessionRowChangeRevision() ||
+          rowsConfig !== context.getRuntimeConfig()
+        ) {
+          visible = readVisibleRows();
+          selected = selectRows(visible);
+        }
         slice = withVisibleUsageOverviewRows(
           reportFor.covers(selected) ? report : reportFor.local(selected),
           visible,
@@ -866,10 +944,31 @@ export const usageHandlers: GatewayRequestHandlers = {
       if (partial && "overview" in slice) {
         slice.overview.queryWarnings.push(partial.message);
       }
+      if ("overview" in slice) {
+        slice.overview.selectedRows = slice.overview.selectedRows.map(withUsageRowAttribution);
+      }
       getAsyncWorkSignal()?.throwIfAborted();
-      respond(true, {
+      const currentConfig = context.getRuntimeConfig();
+      const currentAccessRevision = readGatewayAccessRevision();
+      if (
+        (snapshotUsesVisibility ? result.accessRevision : rowsAccessRevision) !==
+          currentAccessRevision ||
+        (snapshotUsesVisibility ? result.visibilityRevision : rowsDisclosureRevision) !==
+          readDisclosureRevision() ||
+        ((config !== currentConfig || result.accessRevision !== currentAccessRevision) &&
+          sessionCap !== operatorSessionCap(client ?? null, currentConfig)) ||
+        (config !== currentConfig &&
+          !isDeepStrictEqual(
+            captureSessionStoreRouting(config),
+            captureSessionStoreRouting(currentConfig),
+          ))
+      ) {
+        return "stale";
+      }
+      const report = {
         ...slice,
-        sessions: slice.sessions.map((row) => {
+        sessions: slice.sessions.map((session) => {
+          const row = withUsageRowAttribution(session);
           const source = sourceFor(row);
           return source && hydratedSources.has(source)
             ? row
@@ -885,14 +984,32 @@ export const usageHandlers: GatewayRequestHandlers = {
               pendingFiles: 0,
               staleFiles: 0,
               ...result.cacheStatus,
-              status: "partial",
+              status: "partial" as const,
             }
           : result.cacheStatus,
         ...(partial ? { partial } : {}),
-      });
+      };
+      respond(
+        true,
+        activityKey
+          ? ({
+              updatedAt: report.updatedAt,
+              startDate: report.startDate,
+              endDate: report.endDate,
+              aggregates: {
+                byCreator: report.aggregates.byCreator?.filter(
+                  (creator) => creator.key === activityKey,
+                ),
+              },
+              cacheStatus: report.cacheStatus,
+              partial: report.partial,
+            } satisfies ActivityUsageResult)
+          : report,
+      );
     } finally {
       contextReads.forEach((read) => read?.release());
     }
+    return "settled";
   }),
   "sessions.usage.timeseries": async ({ respond, params, context }) => {
     const resolved = await resolveSessionUsageFileOrRespond(

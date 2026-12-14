@@ -40,6 +40,7 @@ import {
 import {
   createServiceChildRelayRetirement,
   retainServiceChildNativeCustody,
+  retireAnchor,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
@@ -295,10 +296,12 @@ export async function createServiceChildRelayAdapter(
       child.stderr?.destroy();
     }
   };
+  const skipRetire = Boolean(custody || commandOptions);
   const cleanupDeadline = createServiceChildCleanupDeadline({
     enabled: () => !useWindowsJobAnchor && !completionSettled,
     expire: expireCleanup,
-    force: () => kill("SIGKILL"),
+    force: (hard) =>
+      hard ? retireAnchor(child, anchorPid, state, skipRetire, control, loseIdentity) : kill(),
   });
   const recordControlError = (error: unknown) => {
     controlError ??= toErrorObject(error, "service child control delivery failed");

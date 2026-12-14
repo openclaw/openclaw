@@ -149,7 +149,6 @@ suite.define(() => {
       expect(await gateway.getRequests("cron.list")).toHaveLength(listsBeforeSave);
       await errorBanner.scrollIntoViewIfNeeded();
 
-      // A rejected save must release the fieldset's inherited disabled state.
       await expect
         .poll(() =>
           page
@@ -162,7 +161,6 @@ suite.define(() => {
       expect(await field(page, "payload-text").inputValue()).toBe("Run when the condition matches");
       expect(await gateway.getRequests("cron.add")).toHaveLength(1);
 
-      // Leaving the rejected draft keeps the sidebar's inventory without reading it again.
       await openAutomationActivity(page);
       await existingRow.waitFor();
       expect(await gateway.getRequests("cron.list")).toHaveLength(listsBeforeSave);

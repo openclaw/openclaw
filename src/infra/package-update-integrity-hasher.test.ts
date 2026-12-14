@@ -91,7 +91,6 @@ function digest(bytes: string | Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-// Both race tests pause a real file read, and count only package-file descriptors.
 function probeReads(
   source: string | URL,
   options: WorkerOptions,
@@ -248,7 +247,6 @@ describe("package file hashing workers", () => {
         const settled = await results;
         await Promise.all(runtime.exits);
         expect(settled[0]).toEqual({ status: "fulfilled", value: digest("package bytes") });
-        // The active file finishes its in-flight read, then starts no further I/O.
         expect(Atomics.load(gate, 3)).toBe(1);
         for (const result of settled.slice(1)) {
           expect(result).toMatchObject({
@@ -348,7 +346,6 @@ describe("package file hashing workers", () => {
         expect(await laterHash).toBe(digest("package bytes"));
         expect(peak).toBe(4);
         expect(activeFiles()).toBe(0);
-        // A peer failure cancels healthy workers too; every job reruns in-process.
         expect(fallback).toHaveBeenCalledTimes(jobs + 1);
         expect(runtime.construct).toHaveBeenCalledTimes(healthy + 1);
       } finally {

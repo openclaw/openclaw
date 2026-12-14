@@ -63,7 +63,6 @@ it.each([
     ),
     { container },
   ));
-  // The lightweight pending preview already names the file; wait for its interactive card.
   await expect.element(page.getByText("notes.md", { exact: true })).toBeVisible();
   await vi.dynamicImportSettled();
   await expect

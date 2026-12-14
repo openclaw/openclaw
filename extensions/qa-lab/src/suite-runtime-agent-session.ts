@@ -36,7 +36,6 @@ type QaSessionTranscriptSeedMessage =
       role: "assistant" | "user";
       text: string;
       timestamp: number;
-      // Assistant tool calls let seeds carry paired tool results for compaction flows.
       toolCalls?: readonly { id: string; name: string }[];
     }
   | { role: "toolResult"; toolCallId: string; toolName: string; text: string; timestamp: number };
@@ -356,7 +355,6 @@ async function seedQaSessionTranscript(
     agentId: "qa",
     env: runtimeEnv,
   });
-  // Gateway-created conversations already have their own entry and access metadata.
   if (params.mode !== "append") {
     const label = params.label?.trim();
     await upsertSessionEntry({
@@ -396,7 +394,6 @@ async function readRawQaSessionStore(
 ): Promise<Record<string, SessionEntry>> {
   const runtimeEnv = qaSessionRuntimeEnv(env.gateway.tempRoot);
   const agentId = readNonEmptyString(options.agentId) ?? "qa";
-  // The harness reads a separate Gateway process and does not receive its write receipts.
   const entries = await listSessionEntriesAsync({
     agentId,
     env: runtimeEnv,
@@ -500,7 +497,6 @@ function describeNativeCheckpointWait(
     return "unconfirmed";
   }
   const terminalMeta = readOpenClawMeta(terminal);
-  // A missing mirror row is not proof that the native handler never ran.
   return terminal?.role === "assistant" &&
     terminal.stopReason === "stop" &&
     terminalMeta?.runTerminal === true &&
@@ -536,7 +532,6 @@ async function waitForRestartCheckpoint(
     const trace = await readQaSessionTranscriptEvents(env, sessionKey)
       .then(({ events }) => describeNativeCheckpointWait(events, needle, checkpoint, resumeCursor))
       .catch(() => "unknown");
-    // Transport failures may carry outbound message text; only this fixed diagnostic is public.
     throw new Error(
       `Pending restart checkpoint not observed; checkpoint=${checkpoint} nativeWait=${trace}`,
     );

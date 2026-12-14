@@ -216,7 +216,7 @@ private func makeDurableAttachmentViewModel(
         outbox: outbox)
 }
 
-private func makeChatAttachmentJPEG(width: Int, height: Int) throws -> Data {
+func makeChatAttachmentJPEG(width: Int, height: Int) throws -> Data {
     guard
         let context = CGContext(
             data: nil,

@@ -34,8 +34,6 @@ export function captureToolFactories() {
 
 export function createToolResultsFixture() {
   const dirs = useTestTempDirs();
-  // Drive the registered agent tools and session actions: the real feature entry,
-  // its schema validation and the model-visible JSON text.
   return async function registered(memoryFlush?: { flushId: string }) {
     const { factories, registerTool } = captureToolFactories();
     const actions = new Map<string, any>();

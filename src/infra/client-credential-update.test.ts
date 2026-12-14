@@ -117,7 +117,6 @@ async function fixture(
   const pathname = path.join(stateDir, "state", "openclaw.sqlite");
   fs.mkdirSync(path.dirname(pathname), { recursive: true });
   if (initialState === "legacy-statistics") {
-    // Empty SQLite database produced by ANALYZE sqlite_schema with ENABLE_STAT4.
     fs.writeFileSync(
       pathname,
       inflateSync(
@@ -255,9 +254,7 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 async function capture(f: Fixture, fresh = false, reservePlugins = false) {
   const run = createUpdateRun({ trigger: "cli" }, { env: f.env });
   expect(run.phase).toBe("requested");
-  // An installed driver's ledger admission must not run the candidate migration.
   if (fresh) {
-    // Public ledger admission initializes a fresh installation before capture.
     expect(fs.existsSync(f.pathname)).toBe(true);
   } else {
     expect((await f.readShared()).version).toBe(f.native ? 0 : f.sourceVersion);
@@ -485,7 +482,6 @@ describe("client credential public update custody", () => {
       fs.writeFileSync(legacyPath, legacyBytes);
       const sourceIdentity = (() => {
         using source = openNodeSqliteDatabase(f.pathname);
-        // This predecessor already completed the independent shared-auth relocation.
         source
           .prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)")
           .run(SHARED_AUTH_STORE_STATE_KEY, JSON.stringify({ location: "state-db" }), 1);
@@ -639,7 +635,6 @@ describe("client credential public update custody", () => {
       );
     }
     expect(fs.existsSync(localPath)).toBe(false);
-    // Released drivers leave this file behind when they restore shared state.
     fs.mkdirSync(path.dirname(localPath), { recursive: true });
     fs.writeFileSync(localPath, orphan, { mode: 0o600 });
     {

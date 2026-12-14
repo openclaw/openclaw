@@ -27,7 +27,6 @@ extensions/browser/src/browser/chrome-mcp-tabs.ts	1
 extensions/browser/src/browser/engines/lightpanda-cdp.ts	4
 extensions/browser/src/browser/extension-install-registration.ts	1
 extensions/browser/src/browser/extension-relay/owner-auth-client.ts	2
-extensions/browser/src/browser/extension-relay/relay-auth.ts	1
 extensions/browser/src/browser/extension-relay/relay-bridge.ts	8
 extensions/browser/src/browser/extension-relay/relay-session-owner.ts	4
 extensions/browser/src/browser/extension-setup.ts	1
@@ -174,7 +173,6 @@ extensions/memory-wiki/src/compiled-cache.ts	1
 extensions/memory-wiki/src/import-runs-state.ts	6
 extensions/msteams/src/approval-card-submit.ts	1
 extensions/msteams/src/token.ts	1
-extensions/muse/src/runtime.ts	1
 extensions/nostr/src/gateway.ts	1
 extensions/onepassword/src/broker.ts	1
 extensions/openai/realtime-quicksilver-delegation-controller.ts	2
@@ -364,7 +362,7 @@ src/agents/harness/node-execution-authority.ts	8
 src/agents/harness/selection.ts	1
 src/agents/harness/session-runtime-ownership.ts	6
 src/agents/harness/structured-input-execution.ts	1
-src/agents/harness/tool-authority.runtime.ts	13
+src/agents/harness/tool-authority.runtime.ts	12
 src/agents/internal-session-effects.ts	10
 src/agents/mcp-app-model-context.ts	1
 src/agents/mcp-http-transport.ts	2
@@ -470,7 +468,6 @@ src/agents/subagents/registry/subagent-registry-sweep-cleanup.ts	2
 src/agents/subagents/registry/subagent-registry-sweep-kill.ts	6
 src/agents/subagents/registry/subagent-registry-sweep-settle.ts	2
 src/agents/subagents/registry/subagent-registry-sweeper-retire.ts	7
-src/agents/subagents/registry/subagent-registry-typing.ts	1
 src/agents/subagents/registry/subagent-registry.mocks.shared.ts	1
 src/agents/subagents/registry/subagent-registry.ts	1
 src/agents/subagents/registry/subagent-requester-settle-identity.ts	6
@@ -579,7 +576,6 @@ src/auto-reply/reply/dispatch-from-config.prepare-delivery.ts	3
 src/auto-reply/reply/dispatch-from-config.prepare-operation.ts	2
 src/auto-reply/reply/dispatch-from-config.transcript.ts	7
 src/auto-reply/reply/dispatch-native-subagent.ts	3
-src/auto-reply/reply/dispatch-session-refresh-error.ts	1
 src/auto-reply/reply/get-reply-run-admission.ts	2
 src/auto-reply/reply/get-reply-run-execute.ts	1
 src/auto-reply/reply/get-reply-run-helpers.ts	3
@@ -621,7 +617,6 @@ src/cli/daemon-cli/lifecycle-unmanaged.ts	3
 src/cli/daemon-cli/restart-health-diagnostics.ts	3
 src/cli/devices-cli.runtime.ts	1
 src/cli/gateway-cli/run-loop-request.ts	1
-src/cli/gateway-cli/run-loop-startup-failure.ts	1
 src/cli/gateway-cli/systemd-activation.ts	2
 src/cli/local-state-owner.ts	1
 src/cli/update-cli/shared.ts	1
@@ -638,7 +633,7 @@ src/cli/update-cli/update-command-migrate.ts	1
 src/cli/update-cli/update-command-migrated.ts	6
 src/cli/update-cli/update-command-resume.ts	2
 src/cli/update-cli/update-command-run.ts	2
-src/cli/update-cli/update-command-service-drain.ts	3
+src/cli/update-cli/update-command-service-drain.ts	2
 src/cli/update-cli/update-command-terminal-record.ts	4
 src/cli/update-cli/update-repair-command.ts	2
 src/cli/update-cli/update-repair-service.ts	2
@@ -747,7 +742,6 @@ src/gateway/config-reload.ts	1
 src/gateway/control-ui-assistant-media-http.ts	2
 src/gateway/control-ui-plugin-assets.ts	3
 src/gateway/control-ui-plugin-auth-cookie.ts	2
-src/gateway/control-ui-public-session-admission.ts	1
 src/gateway/control-ui-public-session-read.ts	2
 src/gateway/control-ui-session-path-resolve.ts	2
 src/gateway/control-ui-session-pr-read.ts	8
@@ -764,7 +758,6 @@ src/gateway/desktop/computer-service.ts	2
 src/gateway/event-web-push.ts	2
 src/gateway/exec-approval-manager.ts	2
 src/gateway/exec-approval-participation.ts	1
-src/gateway/gateway-codex-harness.command-evidence.live-helpers.ts	1
 src/gateway/github-oauth-lifecycle.ts	1
 src/gateway/github-personal-publication-status.ts	4
 src/gateway/github-personal-publication.ts	8
@@ -813,7 +806,7 @@ src/gateway/operator-approval-session-events.ts	4
 src/gateway/operator-approval-store.receipts.ts	1
 src/gateway/operator-approval-store.rows.ts	3
 src/gateway/operator-run-cancellation.ts	1
-src/gateway/plugin-command-scheduled-run.ts	9
+src/gateway/plugin-command-scheduled-run.ts	8
 src/gateway/question-manager.ts	3
 src/gateway/question-session-access.ts	4
 src/gateway/queued-chat-input-admission.ts	2
@@ -991,7 +984,7 @@ src/gateway/session-facts-read.ts	6
 src/gateway/session-file-workspace.ts	8
 src/gateway/session-group-catalog.kernel.ts	1
 src/gateway/session-history-delta-visibility.ts	2
-src/gateway/session-incognito-lifetime.ts	6
+src/gateway/session-incognito-lifetime.ts	5
 src/gateway/session-lifecycle-preparation.ts	8
 src/gateway/session-lifecycle-state.ts	7
 src/gateway/session-list-read-result.ts	6
@@ -1189,7 +1182,6 @@ src/infra/device-pairing-token-policy.ts	2
 src/infra/directory-durability.ts	1
 src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2
-src/infra/exec-approval-text-sanitize.ts	1
 src/infra/exec-approvals-authorization.kernel.ts	10
 src/infra/exec-approvals-cron-policy.ts	1
 src/infra/exec-request-context.ts	24
@@ -1341,7 +1333,7 @@ src/plugin-sdk/session-store-runtime.ts	4
 src/plugin-sdk/session-transcript-hit.ts	2
 src/plugin-sdk/session-transcript-memory-hit.ts	3
 src/plugin-sdk/session-transcript-mirror-correlation.ts	1
-src/plugin-sdk/session-transcript-runtime.ts	7
+src/plugin-sdk/session-transcript-runtime.ts	6
 src/plugin-sdk/session-visibility-internal.ts	1
 src/plugin-sdk/session-visibility.ts	12
 src/plugin-sdk/test-helpers/agents/session-manager-file-fixture.ts	1
@@ -1411,7 +1403,7 @@ src/sessions/session-controller.queries.ts	2
 src/sessions/session-controller.rpc-sources.ts	8
 src/sessions/session-controller.session-reader.ts	4
 src/sessions/session-controller.stop-runtime.ts	1
-src/sessions/session-controller.tool-authority.ts	4
+src/sessions/session-controller.tool-authority.ts	3
 src/sessions/session-diff-baseline.ts	9
 src/sessions/session-diff.runtime.ts	2
 src/sessions/session-initialization.ts	4
@@ -1510,8 +1502,8 @@ src/transcripts/store.ts	1
 src/tui/components/chat-log.ts	4
 src/tui/embedded-session-reader.ts	4
 src/tui/gateway-chat-requests.ts	2
-src/tui/tui-command-handlers.ts	16
-src/tui/tui-event-handlers.ts	36
+src/tui/tui-command-handlers.ts	8
+src/tui/tui-event-handlers.ts	29
 src/tui/tui-run-lifecycle.ts	22
 src/tui/tui-session-actions.ts	14
 src/tui/tui-session-events.ts	3

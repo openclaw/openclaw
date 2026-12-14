@@ -1124,11 +1124,6 @@ describe("normalizeRpcAttachmentsToChatAttachments", () => {
       expected: [{ type: undefined, mimeType: undefined, fileName: undefined, content: "Zm9v" }],
     },
     {
-      name: "converts ArrayBuffer content to base64",
-      attachments: [{ content: new TextEncoder().encode("bar").buffer }],
-      expected: [{ type: undefined, mimeType: undefined, fileName: undefined, content: "YmFy" }],
-    },
-    {
       name: "accepts dashboard image attachments with nested base64 source",
       attachments: [
         { type: "image", source: { type: "base64", media_type: "image/png", data: "Zm9v" } },

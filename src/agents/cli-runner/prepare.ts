@@ -103,6 +103,7 @@ import {
 } from "../runtime-capabilities.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
+import { withSubagentStandingInstructions } from "../subagents/spawn/subagent-session-instructions.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { boundToolOperations, toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
@@ -494,7 +495,16 @@ async function prepareCliRunContextWithinReadFence(
   }
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
   const extraPrompt = splitExtraSystemPrompt(params);
-  const persistentExtraSystemPrompt = extraPrompt.persistent?.trim() ?? "";
+  const persistentExtraSystemPrompt =
+    (
+      await withSubagentStandingInstructions({
+        sessionKey: params.sessionKey,
+        agentId: sessionAgentId,
+        config: runConfig,
+        spawnDepth: params.sessionEntry?.spawnDepth,
+        persistent: extraPrompt.persistent,
+      })
+    )?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
   const baseExtraSystemPromptHash = hashCliSessionText(
     bindingFacts?.extraSystemPromptStatic ??
@@ -610,6 +620,18 @@ async function prepareCliRunContextWithinReadFence(
   const projectMemoryBudget = projectMemoryBudgetForRun(getAgentRunContext(params.runId));
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
   if (!skipsTurnPreparation) {
+    let handingOff = false;
+    const beforePromptHooks = async () => {
+      if (
+        params.beforePrompt &&
+        (promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
+          promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext))
+      ) {
+        handingOff = true;
+        await params.beforePrompt();
+        handingOff = false;
+      }
+    };
     try {
       promptBuildHookResult = await resolvePromptBuildHookResult({
         config: runConfig,
@@ -617,9 +639,13 @@ async function prepareCliRunContextWithinReadFence(
         messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
         hookCtx: promptBuildHookContext,
         hookRunner: promptBuildHookRunner,
+        beforePromptHooks: params.beforePrompt ? beforePromptHooks : undefined,
         projectMemoryBudget,
       });
     } catch (error) {
+      if (handingOff) {
+        throw error;
+      }
       cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
     }
   }
@@ -1241,6 +1267,7 @@ async function prepareCliRunContextWithinReadFence(
           ? processPerTurnBackend
           : preparedBackend.backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
+      backendPreparedEnv: preparedExecution?.env,
       claimLiveSessionResources: nativeSkills.claim,
       secretInput: preparedExecution?.secretInput,
       mcpClientGrantCapture,

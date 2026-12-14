@@ -42,7 +42,6 @@ export function uploadSkillLibraryInDatabase(
       db,
       kysely.deleteFrom("skill_library_uploads").where("expires_at", "<=", Date.now()),
     );
-    // Completed receipts remain replayable without occupying an active upload slot.
     const activeUploads = executeSqliteQuerySync(
       db,
       kysely
@@ -51,7 +50,6 @@ export function uploadSkillLibraryInDatabase(
         .where("published_skill_id", "is", null)
         .limit(MAX_ACTIVE_UPLOADS),
     ).rows;
-    // One canonical profile may fill only half the pool, including uploads begun before a merge.
     if (
       activeUploads.length >= MAX_ACTIVE_UPLOADS ||
       activeUploads.filter(

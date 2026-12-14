@@ -25,7 +25,6 @@ type SyncMemoryWikiImportedSourcesParams = {
   config: ResolvedMemoryWikiConfig;
   appConfig?: OpenClawConfig;
   signal?: AbortSignal;
-  /** Set when the caller compiles next (compile, lint), so the import does not compile too. */
   deferIndexRefresh?: boolean;
 };
 
@@ -50,7 +49,6 @@ async function syncMemoryWikiImportedSourcesOnce(
       ? await syncMemoryWikiUnsafeLocalSources(params.config, { signal: params.signal })
       : await syncMemoryWikiUnsafeLocalSources(params.config);
   } else {
-    // Local mode has no importer to activate the cache before readiness is checked.
     await initializeMemoryWikiVault(
       params.config,
       params.signal ? { signal: params.signal } : undefined,
@@ -99,8 +97,6 @@ export async function syncMemoryWikiImportedSources(
     return await matching.promise;
   }
 
-  // Equivalent polls share the whole source-and-index flight. Different
-  // snapshots still queue on the common vault transaction boundary.
   const promise = withMemoryWikiVaultMutation(params.config.vault.path, () =>
     syncMemoryWikiImportedSourcesOnce(params),
   );
@@ -131,12 +127,10 @@ export async function waitForMemoryWikiImportedSourceSyncs(): Promise<void> {
   );
 }
 
-/** Service-owned refresh. The caller answers from the current index. */
 export function refreshMemoryWikiImportedSources(
   params: { config: ResolvedMemoryWikiConfig; appConfig?: OpenClawConfig; signal: AbortSignal },
   onError: (error: unknown) => void,
 ): void {
-  // Detach from the request's async scope, which closes once the response is sent.
   void runInDetachedAsyncContext(() => syncMemoryWikiImportedSources(params)).catch(
     (error: unknown) => {
       if (params.signal.aborted) {

@@ -10,7 +10,7 @@ import {
   expectSinglePayloadText,
   expectSingleToolErrorPayload,
 } from "./payloads.test-helpers.js";
-import { buildFailureWarning } from "./tool-error-warning.js";
+import { createToolFailureWarningPayload } from "./tool-error-warning.js";
 
 describe("embedded run tool warnings", () => {
   const makeStoppedAssistant = (text = "") =>
@@ -21,16 +21,18 @@ describe("embedded run tool warnings", () => {
     });
 
   function warning(
-    lastToolError: Parameters<typeof buildFailureWarning>[0]["lastToolError"],
-    options: Partial<Omit<Parameters<typeof buildFailureWarning>[0], "lastToolError">> = {},
+    lastToolError: Parameters<typeof createToolFailureWarningPayload>[0]["lastToolError"],
+    options: Partial<
+      Omit<Parameters<typeof createToolFailureWarningPayload>[0], "lastToolError">
+    > = {},
   ) {
-    return buildFailureWarning({
+    return createToolFailureWarningPayload({
       lastToolError,
       hasUserFacingReply: false,
       useMarkdown: true,
       verboseLevel: "full",
       ...options,
-    });
+    })?.text;
   }
   const execWarning = (meta: string, useMarkdown = true, error = "Command exited with code 1") =>
     warning({ toolName: "exec", meta, error, mutatingAction: true }, { useMarkdown });

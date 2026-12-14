@@ -68,8 +68,6 @@ afterEach(async () => {
   }
 });
 const repoRoot = process.cwd();
-// Fixtures source helpers directly, bypassing scripts/pr's macOS re-exec.
-// Match its system Bash so large heredocs cannot deadlock under Bash 5.3.
 const fixtureBash = process.platform === "darwin" ? "/bin/bash" : "bash";
 const commonScript = join(repoRoot, "scripts/pr-lib/common.sh");
 const lockScript = join(repoRoot, "scripts/pr-lib/operation-lock.sh");
@@ -109,8 +107,6 @@ function fixtureReceiptCommand(repoDir: string, record: string) {
   return `${shellQuote(process.execPath)} ${shellQuote(script)} ${shellQuote(record)}`;
 }
 
-// Receipts and process completion travel independently. The fixture writes its
-// record before reporting, so a late receipt must not make a completed event fail.
 function fixtureEventBeforeSettlement(record: string, operation: PromiseLike<unknown>) {
   const settled = Promise.resolve(operation).then(
     () => {
@@ -131,8 +127,6 @@ function waitForFixtureEvent(record: string, child: ChildProcess, signal: AbortS
   return withinTest(fixtureEventBeforeSettlement(record, childCompletion(child)), signal);
 }
 
-// Foreign groups have no ChildProcess owner after the launcher exits. Keep this
-// one observation loop under the test signal, never a competing wall-clock budget.
 async function waitForProcessGroupExit(pgid: number, signal: AbortSignal) {
   try {
     while (processGroupExists(pgid)) {
@@ -192,13 +186,11 @@ function createPrFixtureEnv(homeDir: string, path: string): NodeJS.ProcessEnv {
 
 function createTemplateRepo() {
   const dir = mkdtempSync(join(tmpdir(), "openclaw-pr-operation-lock-template-"));
-  // This shared template must not inherit the operator's Git hooks or identity.
   const options = { cwd: dir, env: createPrFixtureEnv(dir, process.env.PATH ?? "") };
   execFileSync("git", ["init", "-q", "-b", "main"], options);
   writeFileSync(join(dir, ".git/info/exclude"), ".local/\n");
   execFileSync("git", ["config", "user.name", "OpenClaw Test"], options);
   execFileSync("git", ["config", "user.email", "test@openclaw.invalid"], options);
-  // Copies retain these settings for later commands, not just template creation.
   for (const [key, value] of [
     ["core.hooksPath", "/dev/null"],
     ["commit.gpgSign", "false"],
@@ -228,7 +220,6 @@ function createRepo(nestedName?: string, tempRoot = tempDirs.make("openclaw-pr-o
   if (nestedName) {
     mkdirSync(dir);
   }
-  // Preserve per-test Git isolation without paying five setup processes per fixture.
   cpSync(templateRepo, dir, { recursive: true });
   return dir;
 }
@@ -252,12 +243,9 @@ function setSparseCheckout(repoDir: string) {
 function enterPrWorktree(repoDir: string, pr: number) {
   const result = runLockShell(repoDir, [
     "ensure_gh_api_auth() { return 0; }",
-    // The provisioner suite owns allocation/config/template proof. Keep these
-    // shell registration, branch-reset, and sparse checks on a real Git checkout.
     "provision_pr_worktree() {",
     '  command git -C "$1" worktree add -- "$1/.worktrees/pr-$2" "temp/pr-$2"',
     "}",
-    // Entry and cleanup still run under the real per-PR lock.
     `acquire_pr_operation_lock ${pr}`,
     "trap release_pr_operation_lock EXIT",
     `enter_worktree ${pr}`,
@@ -352,8 +340,6 @@ function writeEscapedPipeHolderLauncher(repoDir: string, pidFile: string) {
 
 function fixtureGit(env: NodeJS.ProcessEnv = process.env) {
   const selected = execFileSync("which", ["git"], { encoding: "utf8", env }).trim();
-  // Capture backend discovery before isolated bins shadow Git. The adapter must
-  // survive bin/git replacement and deletion of the fixture's linked worktree.
   return bindGitInvocation(tempDirs.make("openclaw-pr-git-"), selected, env).executable;
 }
 
@@ -422,7 +408,6 @@ async function runSupervisedFixture(
   fixture: string,
   options: SupervisedFixtureOptions,
 ) {
-  // Entry bookkeeping is fixture-owned, not an untracked checkout transition input.
   const entryDir = tempDirs.make("openclaw-pr-supervised-entry-");
   const anchorDir = options.materializedAnchor
     ? realpathSync(tempDirs.make("openclaw-pr-anchor-v3."))
@@ -501,7 +486,6 @@ async function runSupervisedFixture(
     await withinTest(childCompletion(controller, "close"), options.signal);
   } catch (error) {
     const failures: unknown[] = [error];
-    // The runner forwards termination even when its child has not acquired a lock.
     controller.kill("SIGTERM");
     try {
       const pgid = readProcessIdFile(groupFile);
@@ -611,8 +595,6 @@ function spawnHolder(repoDir: string, statusFile: string, pr = 42, trapTerm = tr
   return child;
 }
 
-// Cleanup may run after test abort; these orphan groups have no retained reaper.
-// Keep the existing bound until an independent owner can join their exact exits.
 async function waitForCleanup(predicate: () => boolean, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -784,8 +766,6 @@ function processGroupExists(pgid: number) {
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    // Fixtures never change identity. EPERM therefore means the original
-    // group exited and its numeric PGID now belongs to another user.
     if (code === "ESRCH" || code === "EPERM") {
       goneProcessGroups.add(pgid);
       return false;
@@ -1337,7 +1317,6 @@ exec ${shellQuote(mktemp)} "$@"
         }
         return { pr, path, admin: git("-C", path, "rev-parse", "--absolute-git-dir") };
       });
-      // The linked wrapper must remain selected after its own source directory is removed.
       const fixtureWorktreeScript = join(repoDir, "scripts/pr-lib/worktree.sh");
       writeFileSync(
         fixtureWorktreeScript,
@@ -1737,7 +1716,6 @@ exec ${shellQuote(mktemp)} "$@"
           "acquire_pr_operation_lock 42",
           "begin_pr_operation_validation_phase",
           "mark_pr_operation_side_effects_started",
-          // A forged phase notification cannot reopen the validation release window.
           "notify_pr_operation_phase validation-started",
           `node '${launcherScript}'`,
           "exit 1",
@@ -1942,7 +1920,6 @@ exec ${shellQuote(mktemp)} "$@"
         .split("\n")
         .filter((line) => line === currentHeader || line === historicalHeader);
       expect(headers).toHaveLength(1);
-      // Drain completion does not promise that the OS has reaped its zombie row.
       expect(result.stderr.includes("process group appears empty at report time")).toBe(
         headers[0] === historicalHeader,
       );
@@ -2111,7 +2088,6 @@ exec ${shellQuote(mktemp)} "$@"
         /operation lifetime did not drain|after drain deadline|process-group state became indeterminate|Unable to signal scripts\/pr process group/u,
       );
       assertFixtureProcessGroupStopped(pgid!);
-      // The joined fixture is stopped; retire its PGID before cleanup can signal a reused ID.
       goneProcessGroups.add(pgid!);
       expect(refOid(repoDir)).toBe(ownerOid);
       recoverOperationLock(repoDir, ownerOid);
@@ -2153,8 +2129,6 @@ exec ${shellQuote(mktemp)} "$@"
       const controller = observeChild(
         spawn(process.execPath, [processGroupRunner, repoDir, fixture], {
           cwd: repoDir,
-          // The test deliberately kills the relay before its managed claim can release.
-          // Only this fixture's independent group census may dispose its retained inputs.
           env: { ...createIndependentPrFixtureEnv(), TMPDIR: repoDir, TMP: repoDir, TEMP: repoDir },
           stdio: "ignore",
         }),
@@ -2186,8 +2160,6 @@ exec ${shellQuote(mktemp)} "$@"
           try {
             await cleanupController(repoDir, controller);
           } finally {
-            // Fence the PID producer before rereading after a failed observation.
-            // A pending claim without a recorded child remains unverified.
             const recordedPgid = nestedPgid ?? readProcessIdFile(nestedPidFile);
             if (recordedPgid) {
               await cleanupProcessGroup(recordedPgid);
@@ -2240,8 +2212,6 @@ exec ${shellQuote(mktemp)} "$@"
     const worktreeDir = join(repoDir, ".worktrees", "pr-42");
     mkdirSync(dirname(worktreeDir), { recursive: true });
     gitOutput(repoDir, ["worktree", "add", "-q", "-b", "pr-42", worktreeDir]);
-    // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun newline-path fix ships.
-    // TODO(bun): realpathSync reports ENOENT for an existing path containing a newline.
     const canonicalWorktreeDir = process.versions.bun
       ? realpathSpecialFixtureWithNode(worktreeDir)
       : realpathSync(worktreeDir);
@@ -2254,8 +2224,6 @@ exec ${shellQuote(mktemp)} "$@"
     ]);
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("removed .worktrees/pr-42");
-    // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun newline-path fix ships.
-    // TODO(bun): existsSync can throw ENOENT for a missing path containing a newline.
     let worktreeExists = false;
     try {
       worktreeExists = existsSync(worktreeDir);
@@ -2349,7 +2317,6 @@ exec ${shellQuote(mktemp)} "$@"
         '  if [ "${1:-} ${2:-}" = "worktree list" ]; then',
         '    case " ${FUNCNAME[*]} " in',
         '      *" worktree_path_for_branch "*)',
-        // A successful but stale listing must still face Git's checked-out guard.
         ...(code === 0
           ? ["        printf 'worktree %s\\0branch refs/heads/main\\0\\0' \"$PWD\""]
           : []),

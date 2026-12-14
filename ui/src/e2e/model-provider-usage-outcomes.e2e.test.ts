@@ -85,7 +85,6 @@ suite.define(() => {
         return;
       }
       await line.waitFor();
-      // An undefined stroke token computes to `none`: the path exists but draws nothing.
       expect(await line.evaluate((path) => getComputedStyle(path).stroke)).not.toBe("none");
     }, width);
   });
@@ -184,8 +183,6 @@ suite.define(() => {
       await page.locator('[data-models-catalog-provider="google"] button').click();
       const addSection = page.locator("[data-models-key-dialog]");
       await addSection.getByLabel("API key").fill("synthetic-writer-provider-key");
-      // The modal makes the picker inert. Use its selection owner without
-      // closing the dialog so this still proves open-draft scope retirement.
       await evaluateControlUiContext(page, (context) => {
         context.settingsAgentSelection.set("main");
       });

@@ -42,11 +42,6 @@ const OPENCLAW_OAUTH_ANTHROPIC_BETAS = [
 
 type DynamicFastMode = boolean | (() => boolean | undefined);
 
-/**
- * Publish the newest known Claude Code version (installed CLI or the version
- * Anthropic last required) and collect new requirements; the transport owns
- * the floor, the retry, and the billing snapshot.
- */
 export function createAnthropicClaudeCodeIdentityWrapper(
   baseStreamFn: StreamFn | undefined,
   identity: {
@@ -145,8 +140,6 @@ export function resolveAnthropicBetas(
     typeof configured === "string" ? [configured] : Array.isArray(configured) ? configured : [];
   const betas = new Set(values.flatMap(parseHeaderList));
 
-  // Newer Claude 4.x 1M context is GA. Keep context1m as a context-sizing
-  // opt-in, but do not send the retired beta even if it remains in older config.
   betas.delete(ANTHROPIC_CONTEXT_1M_BETA_LEGACY);
 
   return betas.size > 0 ? [...betas] : undefined;

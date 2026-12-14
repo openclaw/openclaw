@@ -40,7 +40,6 @@ type CrabboxProfile = ReturnType<typeof parseCrabboxProfile>;
 type LeaseContext = CheckpointContext & { id: string; provider: string };
 type WarmImageStore = ReturnType<typeof openCrabboxWarmImageStore>;
 
-/** A successful foreground fork may consume its selected image without publishing another. */
 export function skipsCrabboxForkCapture(params: {
   owner: WarmAllocationRecord;
   image: WarmImageRecord;
@@ -173,8 +172,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
             existing.image.runtimeIdentity,
             owner.runtimeIdentity,
           );
-          // A different publication won after this allocation chose its source. An opaque
-          // digest is not a newer-version claim; only that source's borrowers may refresh it.
           if (
             (!runtimeMatches ||
               context.projectCaptureRequired ||
@@ -182,8 +179,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
               existing.image.cacheKey !== owner.cacheKey) &&
             (owner.choice.kind !== "checkpoint" ||
               owner.choice.checkpointId !== existing.image.checkpointId) &&
-            // A pinned incompatible base remains owned, but does not prevent a newly
-            // admitted cold preparation from publishing a compatible successor.
             !(
               owner.choice.kind === "cold" &&
               sameCrabboxWarmImageGeneration(owner.publicationBase, existing.image)
@@ -191,14 +186,10 @@ export function createCrabboxWarmImageCapture(dependencies: {
           ) {
             return;
           }
-          // The successful fork already attested this image. A concurrently replaced
-          // image still needs its own verification before capture or retirement.
           const state =
             context.forkedCheckpointId === existing.image.checkpointId
               ? "available"
               : await verifyImage(context, existing.image.checkpointId);
-          // Foreground forks top up runtime and checkout without a fresh capture.
-          // Age refresh and interrupted preparation retain their capture boundary.
           if (
             state === "available" &&
             skipsCrabboxForkCapture({
@@ -292,8 +283,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
         if (prepared?.operation?.type !== "capture" || prepared.operation.id !== captureId) {
           return;
         }
-        // Runtime preparation belongs only to a claimed capture. Scrub its forwarded
-        // credential artifacts afterward, before any native image can include them.
         assertCurrent(context);
         if (source) {
           preparing = true;
@@ -308,7 +297,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
             SCRUB_WORKER_STATE,
           );
         }
-        // A stopped allocation or manual recovery must not start another paid operation.
         assertCurrent(context);
         creating = await openStore().update(key, (current) => {
           assertCurrent(context);
@@ -344,8 +332,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
                 ? ["--wait=false"]
                 : ["--wait", "--wait-timeout", `${WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS}ms`]),
               "--json",
-              // Daytona and direct Azure snapshots require explicit permission to stop the
-              // scrubbed source for capture. Both owners restore or retire it afterward.
               ...(["azure", "daytona"].includes(context.provider) ? ["--no-reboot=false"] : []),
               ...(context.provider === "machine0" ? ["--strategy", "image"] : []),
             ],
@@ -355,8 +341,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
         );
         const sourceRunning = nonBlocking && captureEstablished;
         if (!sourceRunning && created.state === "pending") {
-          // Without a capture-point attestation, keep enrollment credentials out of
-          // the source until this exact checkpoint is available, as for a waited create.
           const deadline = performance.now() + WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS;
           while (created.state === "pending") {
             assertCurrent(context);
@@ -382,8 +366,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
           }
           const next = withoutCrabboxWarmImageOperation(current);
           delete next.captureUnsupported;
-          // Pin mutations cannot race capture. Retain at most one previous image;
-          // the displaced unpinned generation becomes durable deletion debt.
           const predecessor = current.image;
           let retiredCheckpointId: string | undefined;
           if (predecessor && predecessor.checkpointId !== created.checkpointId) {
@@ -397,7 +379,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
             }
           }
           const allocation = current.allocations[context.id];
-          // A late capture still owns its image; it must not recreate a released lease.
           if (
             allocation &&
             allocation.phase === owner.phase &&
@@ -491,12 +472,8 @@ export function createCrabboxWarmImageCapture(dependencies: {
               await clearCrabboxWarmImageCapture(openStore(), key, captureId);
               recoveryRequired = false;
             }
-          } catch {
-            // Keep persisted ownership recoverable; physical lease cleanup still belongs to stop.
-          }
+          } catch {}
         }
-        // Required project captures must fail before enrollment. Optional teardown
-        // captures can warn and let source deletion complete.
         if (preparingLifetime) {
           if (context.projectCaptureRequired || (!context.teardown && owner?.projectKey)) {
             throw new Error(`Crabbox project image preparation failed: ${captureError}`, {
@@ -520,9 +497,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
       !context.teardown && key && owner?.projectKey
         ? (await openStore().lookup(key))?.operation
         : undefined;
-    // A native create may still be running after a lost response. Enrollment must
-    // never introduce node credentials into that source until capture has settled.
-    // Teardown only stops the source; the retained claim already pauses capture retries.
     if (operation?.type === "capture" && operation.leaseId === context.id) {
       throw new Error(
         `${captureError ? `${captureError}. ` : ""}Crabbox project image capture is unresolved. ${crabboxWarmImageRecoveryHint(operation.id)}`,

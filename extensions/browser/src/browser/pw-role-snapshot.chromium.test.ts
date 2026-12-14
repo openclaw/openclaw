@@ -350,8 +350,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             timeoutMs: 1_000,
           });
           expect(await page.locator("output").textContent()).toBe("raw-empty");
-          // Real AX names with unavailable DOM ids exercise the existing role fallback.
-          // Restore onto the launcher's distinct Page wrapper to cross the target cache.
           await storeSnapshotRefsViaPlaywright({
             ...target,
             cdpPolicy: {},
@@ -376,7 +374,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <input aria-label="Card" autocomplete="billing cc-number" value="SECRET-CARD-4242">
         </form>`,
         async ({ page, target }) => {
-          // Script fill leaves the same DOM state as browser autofill.
           await page.getByLabel("Password").fill("SECRET-PASSWORD-xyz");
           const targets = (await fetch(`${target.cdpUrl}/json/list`).then((res) =>
             res.json(),
@@ -426,16 +423,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
       };
       const internal = served("<h1>INTERNAL-SECRET</h1>");
       const internalPort = await listen(internal);
-      // 127.0.0.1 is another site, so Chromium hosts it out of process: only Playwright's
-      // page-wide capture reads it. b.example.localhost shares a.example.localhost's site and process, which is
-      // where the raw CDP capture reads it.
       const embedder = served(
         `<p>host</p><iframe src="http://127.0.0.1:${internalPort}/"></iframe><iframe src="http://b.example.localhost:${internalPort}/"></iframe>`,
       );
       const embedderPort = await listen(embedder);
       try {
         await withSnapshotPage("<p>blank</p>", async ({ page, target }) => {
-          // The tab was loaded outside OpenClaw's navigation fence, as a popup or pre-opened tab is.
           await page.goto(`http://a.example.localhost:${embedderPort}/`);
           await expect.poll(() => page.frames().length).toBe(3);
           const strict = { dangerouslyAllowPrivateNetwork: false };
@@ -452,7 +445,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, ssrfPolicy, refsMode: "aria" }),
           );
           await expectPolicyDenied(snapshotRoleViaCdp({ wsUrl, assertFramesAllowed }));
-          // Without a policy the capture is unchanged, which is what the guard above withholds.
           const unguarded = await snapshotRoleViaPlaywright({
             ...target,
             cdpPolicy: {},
@@ -460,7 +452,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           });
           expect(unguarded.snapshot).toContain("INTERNAL-SECRET");
           expect((await snapshotRoleViaCdp({ wsUrl })).snapshot).toContain("INTERNAL-SECRET");
-          // Allowing every frame host restores the capture.
           const allowAll = {
             ...strict,
             allowedHostnames: ["a.example.localhost", "127.0.0.1", "b.example.localhost"],

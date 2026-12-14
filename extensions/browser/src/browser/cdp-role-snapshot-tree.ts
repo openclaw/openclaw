@@ -34,7 +34,6 @@ export type RoleTreeNode = {
   transparent?: boolean;
 };
 
-/** Ignored nodes and unnamed generic wrappers carry no role structure of their own. */
 function isWrapperNode(raw: RawAXNode, role: string, name: string): boolean {
   const normalizedRole = role.toLowerCase();
   return (
@@ -173,14 +172,12 @@ export function renderRoleTree(
     const value = node.value ? ` value=${JSON.stringify(node.value)}` : "";
     const url = node.url ? ` [url=${node.url}]` : "";
     if (state.recordIframePositions && node.ref && node.frameId) {
-      // A repeated AX child still expands after its first rendered occurrence.
       node.iframeLineIndex ??= output.length;
     }
     output.push(
       `${indent}- ${node.role}${name}${ref}${nth}${roleStateSuffix(node.raw)}${value}${url}${cursorSuffix(node.cursorInfo)}`,
     );
   }
-  // Wrappers never count toward maxDepth; unscoped trees still render and indent them.
   const childDepth = depth + (isWrapperNode(node.raw, node.role, node.name) ? 0 : 1);
   const childLevel = level + (node.transparent ? 0 : 1);
   for (const child of node.children) {

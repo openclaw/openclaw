@@ -11,7 +11,6 @@ type PairingCommandOwnerBootstrapResult =
   | { status: "already-configured"; hint: string }
   | { status: "unavailable" };
 
-/** Adds the approved sender as command owner only when no owner exists yet. */
 export async function bootstrapCommandOwnerFromPairing(params: {
   channel: PairingChannel;
   accountId?: string;

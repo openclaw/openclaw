@@ -32,7 +32,6 @@ export function prepareHistoryStream(
       : source != null && extractText(messages?.[source]);
     const bufferedText = (persisted || "") + (run.text ?? "");
     const liveSeq = live?.eventSeq;
-    // Source sequences restart on owner replacement. The socket orders both executions' frames.
     const usesSnapshotText =
       preferSnapshot ||
       (liveSeq !== undefined &&

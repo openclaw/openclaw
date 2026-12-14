@@ -2,7 +2,6 @@
 import SwiftUI
 
 /// Reader-driven older history for the iOS transcript List (web `ui/src/pages/chat/chat-pane-history.ts:292-381`).
-/// It only loads; `ChatReadingPosition` keeps the rows on screen still while the page is prepended.
 @MainActor
 final class ChatOlderHistoryReader {
     /// Web `CHAT_HISTORY_PREFETCH_EDGE_PX` (`chat-pane-shared.ts:128`).
@@ -16,18 +15,6 @@ final class ChatOlderHistoryReader {
         defer { self.lastTopDistance = topDistance }
         guard readerScrolling, let last = self.lastTopDistance else { return false }
         return topDistance < last && topDistance <= Self.prefetchEdge
-    }
-
-    func load(_ viewModel: OpenClawChatViewModel, readingPosition: ChatReadingPosition) {
-        guard viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory else { return }
-        viewModel.olderHistoryCanPublish = { [weak readingPosition] in
-            readingPosition?.canPublishOlderHistory ?? true
-        }
-        viewModel.olderHistoryWillPrepend = { [weak readingPosition] in readingPosition?.olderPageWillPrepend() }
-        viewModel.olderHistoryWillFinishCachedPage = { [weak readingPosition] in
-            readingPosition?.olderPageWillPrepend(finishesCachedPage: true)
-        }
-        Task { @MainActor in await viewModel.loadOlderHistory() }
     }
 
     func reset() {
@@ -51,6 +38,16 @@ extension View {
                   viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory,
                   !viewModel.olderHistoryLoadFailed else { return }
             load()
+        }
+        .onChange(of: ObjectIdentifier(viewModel), initial: true) { _, _ in
+            let readingPosition = scroll.readingPosition
+            viewModel.olderHistoryCanPublish = { [weak readingPosition] in
+                readingPosition?.canPublishOlderHistory ?? true
+            }
+            viewModel.olderHistoryWillPrepend = { [weak readingPosition] in readingPosition?.olderPageWillPrepend() }
+            viewModel.olderHistoryWillFinishCachedPage = { [weak readingPosition] in
+                readingPosition?.olderPageWillPrepend(finishesCachedPage: true)
+            }
         }
     }
 }

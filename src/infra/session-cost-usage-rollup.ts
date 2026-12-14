@@ -72,9 +72,7 @@ export type SessionUsageRollupContribution = {
   toolNames: string[];
   toolResultCounts: { total: number; errors: number };
   usageTotals?: CostUsageTotals;
-  /** True when this row already carries its timing, even without a user turn. */
   navigated?: boolean;
-  /** This row's own user turn, resolved by navigation or the file-order cursor. */
   userTimestamp?: number;
 };
 
@@ -205,7 +203,6 @@ export function appendSessionUsageRollupContribution(
     rollup.lastUserTimestamp = timestamp;
   }
   if (sink) {
-    // Resolve file-order timing before a sink filters or sorts the contributions.
     contribution.navigated = true;
     contribution.userTimestamp = userTimestamp;
     sink(contribution);
@@ -270,7 +267,6 @@ export function appendSessionUsageRollupContribution(
   }
 }
 
-/** Fold already parsed contributions without retaining their event timestamps. */
 export function mergeSessionUsageRollupBucket(
   target: SessionUsageRollupBucket,
   source: SessionUsageRollupBucket,
@@ -451,7 +447,6 @@ function mergeMessageCountSummaries(
 
 type LatencyFields = Omit<SessionLatencyStats, "p95Ms"> & { p95Ms?: number };
 
-// Daily rows carry no p95, so their merge has none either.
 function mergeLatencyStats(
   left: SessionLatencyStats | undefined,
   right: SessionLatencyStats | undefined,
@@ -549,7 +544,6 @@ export function createSessionCostSummaryAccumulator(
       dailyModels.add(source.dailyModelUsage);
       target.messageCounts = mergeMessageCountSummaries(target.messageCounts, source.messageCounts);
 
-      // Later count ties inherit the preceding ranking, so tools still fold after each instance.
       const tools = new Map<string, number>();
       mergeTools(tools, target.toolUsage?.tools ?? []);
       mergeTools(tools, source.toolUsage?.tools ?? []);

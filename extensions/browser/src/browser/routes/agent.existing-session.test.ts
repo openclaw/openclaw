@@ -28,7 +28,6 @@ vi.mock("node:timers/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:timers/promises")>();
   return {
     ...actual,
-    // Drive both route sleeps and synthetic MCP work with the test's global clock.
     setTimeout: <T = void>(
       delay?: number,
       value?: T,

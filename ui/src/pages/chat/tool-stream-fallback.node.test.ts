@@ -238,7 +238,6 @@ describe("app-tool-stream fallback lifecycle handling", () => {
       expect(request).toHaveBeenCalledWith("sessions.list", expect.objectContaining({ agentId }));
       expect(sessions.state.modelOverrides).toEqual({});
 
-      // Replaying an old tool result reads today's row, without replacing a newer UI intent.
       result.sessions = [{ ...row, model: "gpt-5-mini" }];
       const patch = sessions.patch(key, { model: "openai/gpt-5.6-luna" });
       handleAgentEvent(sessionHost(), event);
