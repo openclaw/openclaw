@@ -6,7 +6,7 @@ const host = vi.hoisted(() => ({
   range: "32768\t60999\n",
   reads: vi.fn((): string => host.range),
   rejectPort: vi.fn<(...args: [number]) => string | undefined>(() => undefined),
-  boundPorts: new Set<number>(),
+  probes: new Map<number, { closed: boolean }>(),
 }));
 
 vi.mock("node:net", async (importOriginal) => {
@@ -24,7 +24,13 @@ vi.mock("node:net", async (importOriginal) => {
           return server;
         }
         if (typeof port === "number") {
-          server.once("listening", () => host.boundPorts.add(port));
+          server.once("listening", () => {
+            const probe = { closed: false };
+            host.probes.set(port, probe);
+            server.once("close", () => {
+              probe.closed = true;
+            });
+          });
         }
         return listen(...listenArgs);
       });
@@ -105,7 +111,7 @@ it.each([
     return denial >= 0 && port === first + denial ? "EACCES" : undefined;
   });
   for (let worker = 0; worker < (os === "linux" ? 64 : 2); worker++) {
-    host.boundPorts.clear();
+    host.probes.clear();
     const port = await withEnvAsync({ VITEST_WORKER_ID: String(worker) }, () =>
       allocate(defaultOffsets, fallback),
     );
@@ -116,7 +122,9 @@ it.each([
       os === "linux" ? [1024, 65535] : [30000, 64999],
     );
     for (const offset of defaultOffsets) {
-      expect(host.boundPorts.has(port + offset)).toBe(true);
+      expect(host.probes.get(port + offset), `probe for port ${port + offset}`).toEqual({
+        closed: true,
+      });
     }
   }
 });
