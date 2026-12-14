@@ -2,7 +2,7 @@ import { defineFeatureContract } from "openclaw/plugin-sdk/feature-contract";
 import { Type } from "typebox";
 import {
   AttachInput,
-  ReadAttachmentInput,
+  SourceAttachmentInput,
   AttachFileInput,
   AttachOutput,
   AttachmentInput,
@@ -286,7 +286,14 @@ export const contract = defineFeatureContract({
       kind: "query",
       description:
         "Check a provider/source key plus exact retained-byte SHA-256 before repeat ingestion. Returns missing, unchanged or changed and the latest scoped batch receipt, even if publication needs recovery. Does not search legacy individual publications, infer semantic equivalence, or prove outputs remain current. Verify returned IDs; never resurrect inactive records. Changed bytes require explicit reconciliation against the prior requestId.",
-      input: SourceCheckInput,
+      input: Type.Object(
+        {
+          ...SourceCheckInput.properties,
+          readRef: Type.Optional(SourceAttachmentInput.properties.readRef),
+          edited: Type.Optional(text(64)),
+        },
+        { additionalProperties: false },
+      ),
       output: Type.Union([LeanSourceCheckOutput, SourceCheckOutput]),
       tool: { name: "knowledge_source_check", label: "Check ingested source" },
     },
@@ -326,7 +333,7 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Programmatic byte upload: prefer knowledge_attach_file for host-workspace originals. Otherwise chain authorized file-reading/encoding results directly into knowledge_attach; never regenerate, print or copy base64 through a model or child agent. This is upload, not knowledge_attachment (read). Retain an original source file in the authorized vault scope. Generate a distinct lowercase UUID requestId per file, never a filename/source ID and never shared by different files. Send base64 chunks of up to 48 KiB decoded, sequential byte offsets, the same requestId/filename/attribution for all chunks, and final=true on the last chunk. Retry identical chunks after interruption. No total file-size or evidence-count cap. A complete receipt returns evidence to append via save_page.attachments. Uploading alone does not create a page. No local filesystem path is accepted.",
-      input: Type.Union([ReadAttachmentInput, AttachInput]),
+      input: Type.Union([SourceAttachmentInput, AttachInput]),
       output: AttachOutput,
       tool: { name: "knowledge_attach", label: "Attach knowledge source file" },
     },

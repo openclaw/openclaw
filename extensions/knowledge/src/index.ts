@@ -5,8 +5,14 @@ import {
   type OpenClawPluginToolFactory,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
-import { AttachInput, isScribeAttachment, ReadAttachmentInput } from "./attachment-contract.js";
+import {
+  AttachInput,
+  isScribeAttachment,
+  ReadAttachmentInput,
+  SourceAttachmentInput,
+} from "./attachment-contract.js";
 import { contract } from "./contract.js";
+import { SourceCheckInput } from "./ingestion-contract.js";
 import { hasMemorySourceSelection } from "./memory-import-sources.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
@@ -71,16 +77,25 @@ const entry = definePluginEntry({
         }
         const create: OpenClawPluginToolFactory = (context) => {
           const registered = factory(context);
+          const scribe = context.toolBindings?.knowledge_scribe;
+          const sourceScribe = scribe === "source";
+          if (
+            registered &&
+            !Array.isArray(registered) &&
+            registered.name === "knowledge_source_check" &&
+            !sourceScribe
+          ) {
+            registered.parameters = SourceCheckInput;
+          }
           if (registered && !Array.isArray(registered) && registered.name === "knowledge_attach") {
             if (isScribeAttachment(context.toolBindings)) {
-              registered.parameters = ReadAttachmentInput;
+              registered.parameters = sourceScribe ? SourceAttachmentInput : ReadAttachmentInput;
               registered.description =
                 "Retain the original from a completed read in this run. Pass its readRef and attribution. Use the returned evidence in knowledge_create_claim.";
             } else {
               registered.parameters = AttachInput;
             }
           }
-          const scribe = context.toolBindings?.knowledge_scribe;
           if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
               tool.catalogMode = "direct-only";

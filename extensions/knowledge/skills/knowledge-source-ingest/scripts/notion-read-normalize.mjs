@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { manifestLines, snapshotHeader } from "./source-manifest-format.mjs";
 
 const USAGE =
   "Usage: node notion-read-normalize.mjs candidates --coverage edited|created --from YYYY-MM-DD --through YYYY-MM-DD\n" +
@@ -710,13 +711,37 @@ async function page(argv) {
   };
 }
 
-export function prepareNotionDocument(text) {
+export function prepareNotionDocument(text, edited) {
   const file = "notion-fetch";
   const prepared = preparePage(parseResult(text, file), file);
   if (prepared.skip) {
     return undefined;
   }
-  return { filename: prepared.id + ".md", content: prepared.document };
+  const time = prepared.edited ?? (edited ? parseTime(edited) : null);
+  return {
+    filename: prepared.id + ".md",
+    content: prepared.document,
+    row:
+      time === null
+        ? undefined
+        : {
+            id: prepared.key,
+            sha256: prepared.sha256,
+            occurred_at: new Date(time).toISOString(),
+          },
+  };
+}
+
+export function prepareNotionSnapshot({ sourceKey, start, end }, items) {
+  if (!items.length) {
+    throw new Error("Check the Notion pages before saving a snapshot.");
+  }
+  const header = {
+    ...snapshotHeader("notion", sourceKey, start, end, end, "partial"),
+    item_count: items.length,
+  };
+  const sorted = items.toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { filename: "manifest.jsonl", content: [...manifestLines(header, sorted)].join("") };
 }
 
 function preparePage(saved, file) {

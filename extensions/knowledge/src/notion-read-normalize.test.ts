@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { chmod, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -777,6 +777,74 @@ it("retains the normalized Notion document from a sandboxed Scribe fetch", async
   expect(await tool("knowledge_attach", input)).toEqual(receipt);
   await expect(attach("wrong", page.url)).rejects.toThrow(/readRef/);
   await expect(tool("knowledge_attach", { ...input, readRef: "stale" })).rejects.toThrow(/again/);
+});
+
+it("rebuilds the sandbox snapshot from checked and attached pages of this run and connection", async () => {
+  const { context, f, tool } = await registered();
+  const dir = tempDirs.make("notion-manifest-");
+  const rows = path.join(dir, "rows.jsonl");
+  const file = path.join(dir, "manifest.jsonl");
+  const snapshot = {
+    sourceKey: "notion:" + uuid(10),
+    start: "2026-03-14T00:00:00Z",
+    end: "2026-03-15T00:00:00Z",
+  };
+  const first = await readPage(dir, "page", pageResult(), ["--rows", rows]);
+  await readPage(dir, "row", rowResult(), ["--rows", rows]);
+  execFileSync(process.execPath, [
+    path.join(scripts, "source-manifest.mjs"),
+    "snapshot",
+    "--input",
+    rows,
+    "--output",
+    file,
+    "--provider",
+    "notion",
+    "--source-key",
+    snapshot.sourceKey,
+    "--coverage-start",
+    snapshot.start,
+    "--coverage-end",
+    snapshot.end,
+    "--observed-at",
+    snapshot.end,
+    "--completeness",
+    "partial",
+  ]);
+  context.sandboxed = true;
+  const fetch = (ref: string) => ({
+    mcpTool: "notion-fetch",
+    mcpServer: ref === "other" ? "other" : "work",
+    content: JSON.stringify(ref === "page" ? pageResult() : rowResult()),
+    filename: "result",
+  });
+  context.toolBindings = { knowledge_scribe: "source", knowledge_attach: fetch };
+  const check = {
+    provider: "notion",
+    key: first.json.key,
+    sha256: first.json.sha256,
+    readRef: "page",
+  };
+  await expect(tool("knowledge_source_check", { ...check, readRef: "row" })).rejects.toThrow(
+    /match/,
+  );
+  await tool("knowledge_source_check", check);
+  const input = { readRef: "row", attribution: "Notion" };
+  await tool("knowledge_attach", input);
+  const save = { ...input, notionSnapshot: snapshot };
+  const receipt = await tool("knowledge_attach", save);
+  expect(await readFile(path.join(f.root, "private", receipt.evidence.path))).toEqual(
+    await readFile(file),
+  );
+  expect(await tool("knowledge_attach", save)).toEqual(receipt);
+  await expect(tool("knowledge_attach", { ...save, readRef: "other" })).rejects.toThrow(
+    /Check the Notion pages/,
+  );
+  context.toolBindings = {
+    knowledge_scribe: "source",
+    knowledge_attach: (ref: string) => fetch(ref),
+  };
+  await expect(tool("knowledge_attach", save)).rejects.toThrow(/Check the Notion pages/);
 });
 
 it("10: removes signed links, the fetch header, ?pvs=, the cover and every trace of the icon", async () => {

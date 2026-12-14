@@ -80,19 +80,21 @@ export function createScribeReads(
   assertCurrent?: () => void,
   bindings?: Readonly<Record<string, unknown>>,
 ) {
-  const files = new LruCache<{ filename: string; content: string; mcpTool?: string }>(
-    MAX_SCRIBE_READS,
-    {
-      maxBytes: MAX_SCRIBE_READS * MAX_SKILL_INSTRUCTION_BYTES,
-      sizeOf: (read) => Buffer.byteLength(read.content),
-    },
-  );
+  const files = new LruCache<{
+    filename: string;
+    content: string;
+    mcpTool?: string;
+    mcpServer?: string;
+  }>(MAX_SCRIBE_READS, {
+    maxBytes: MAX_SCRIBE_READS * MAX_SKILL_INSTRUCTION_BYTES,
+    sizeOf: (read) => Buffer.byteLength(read.content),
+  });
   return {
     source: bindings?.knowledge_scribe === "source" && bindings.scribeReaders === undefined,
-    remember(relativePath: string, content: string, mcpTool?: string) {
+    remember(relativePath: string, content: string, mcpTool?: string, mcpServer?: string) {
       assertCurrent?.();
       const ref = randomBytes(12).toString("hex");
-      files.set(ref, { filename: path.basename(relativePath), content, mcpTool });
+      files.set(ref, { filename: path.basename(relativePath), content, mcpTool, mcpServer });
       return ref;
     },
     resolve(this: void, ref: string) {
@@ -130,7 +132,7 @@ export function bindScribeConnectionRead(
             return undefined;
           }
           remaining--;
-          return reads.remember(tool.name + ".txt", text, mcp?.toolName);
+          return reads.remember(tool.name + ".txt", text, mcp?.toolName, mcp?.serverName);
         },
         reads.source,
       );

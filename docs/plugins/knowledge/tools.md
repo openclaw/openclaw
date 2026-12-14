@@ -485,6 +485,14 @@ For a sandboxed **Learn from Notion** run, the fetch reference retains the
 sanitized Markdown that the Notion reader prepares. Knowledge uses the
 completed fetch directly. It does not open a file in the sandbox.
 
+For each page, pass its `readRef` to `knowledge_source_check` with the source
+key and hash. This includes unchanged pages without saving another copy. Use
+`knowledge_attach` with a current fetch reference, attribution, and
+`notionSnapshot: { sourceKey, start, end }` to retain a partial snapshot.
+Knowledge generates the manifest from verified page IDs, hashes and edit
+times for the same connection and run. Compare its hash with the CLI output
+before publishing.
+
 Outside Scribes, `knowledge_attach` accepts original source bytes. Send sequential base64 chunks
 of at most 48 KiB decoded, with a stable request UUID, filename, media type,
 attribution, byte offset, and `final` flag. The chunk size bounds each call, not

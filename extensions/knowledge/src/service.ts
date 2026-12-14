@@ -10,6 +10,7 @@ import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
+import type { NotionRow } from "../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs";
 import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { ATTACHMENT_CHUNK_BYTES, isScribeAttachment } from "./attachment-contract.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
@@ -96,6 +97,29 @@ const operatorOnly = () =>
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
 
+function resolveScribeRead(context: FeatureInvocationContext, ref: string) {
+  if (context.source !== "tool") {
+    throw chatOnly();
+  }
+  const lookup = context.tool.toolBindings?.knowledge_attach;
+  if (typeof lookup !== "function") {
+    throw new Error("Read the source again and pass only readRef and attribution.");
+  }
+  const read: unknown = lookup(ref);
+  if (!isRecord(read) || typeof read.filename !== "string" || typeof read.content !== "string") {
+    throw new Error("This read is unavailable. Read the source again.");
+  }
+  return {
+    lookup,
+    read: {
+      filename: read.filename,
+      content: read.content,
+      mcpTool: read.mcpTool,
+      mcpServer: read.mcpServer,
+    },
+  };
+}
+
 export function createKnowledgeService(
   api: OpenClawPluginApi,
   events?: FeatureEventEmitter<typeof contract>,
@@ -104,6 +128,14 @@ export function createKnowledgeService(
     locatePluginFiles(api.runtimeSource);
   }
   const attachedReads = new WeakMap<object, Map<string, string>>();
+  const notionRows = new WeakMap<object, Map<string, Map<string, NotionRow>>>();
+  function notionPages(lookup: object, server: string) {
+    const servers = notionRows.get(lookup) ?? new Map<string, Map<string, NotionRow>>();
+    const pages = servers.get(server) ?? new Map<string, NotionRow>();
+    servers.set(server, pages);
+    notionRows.set(lookup, servers);
+    return pages;
+  }
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
   const policy = parsePolicy(api.pluginConfig);
@@ -268,7 +300,29 @@ export function createKnowledgeService(
               context,
             ),
       verify: call("verify"),
-      source_check: call("sourceCheck"),
+      source_check: async ({ readRef, edited, ...identity }, context) => {
+        const result = await call("sourceCheck")(identity, context);
+        if (readRef === undefined) {
+          return result;
+        }
+        const { lookup, read } = resolveScribeRead(context, readRef);
+        if (read.mcpTool !== "notion-fetch" || typeof read.mcpServer !== "string") {
+          throw new Error("Fetch the Notion page again before checking it.");
+        }
+        const { prepareNotionDocument } =
+          await import("../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs");
+        const row = prepareNotionDocument(read.content, edited)?.row;
+        if (
+          !row ||
+          identity.provider !== "notion" ||
+          row.id !== identity.key ||
+          row.sha256 !== identity.sha256
+        ) {
+          throw new Error("The Notion page does not match this check. Fetch it again.");
+        }
+        notionPages(lookup, read.mcpServer).set(row.id, row);
+        return result;
+      },
       publish_batch: agentChange("batch"),
       annotate: agentChange("annotate"),
       reconcile_evidence: agentChange("reconcileEvidence"),
@@ -286,24 +340,21 @@ export function createKnowledgeService(
           }
           return call("attach", true)(input, context);
         }
-        if (context.source !== "tool") {
-          throw chatOnly();
-        }
-        const lookup = context.tool.toolBindings?.knowledge_attach;
-        if (typeof lookup !== "function") {
-          throw new Error("Read the source again and pass only readRef and attribution.");
-        }
-        const read: unknown = lookup(input.readRef);
-        if (
-          !isRecord(read) ||
-          typeof read.filename !== "string" ||
-          typeof read.content !== "string"
-        ) {
-          throw new Error("This read is unavailable. Read the source again.");
-        }
+        const { lookup, read } = resolveScribeRead(context, input.readRef);
         let filename = read.filename;
         let content = read.content;
-        if (read.mcpTool === "notion-fetch") {
+        let pageRow: NotionRow | undefined;
+        if (input.notionSnapshot) {
+          if (read.mcpTool !== "notion-fetch" || typeof read.mcpServer !== "string") {
+            throw new Error("Use a Notion fetch for this snapshot.");
+          }
+          const { prepareNotionSnapshot } =
+            await import("../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs");
+          const pages = notionPages(lookup, read.mcpServer);
+          const manifest = prepareNotionSnapshot(input.notionSnapshot, [...pages.values()]);
+          filename = manifest.filename;
+          content = manifest.content;
+        } else if (read.mcpTool === "notion-fetch") {
           const { prepareNotionDocument } =
             await import("../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs");
           const document = prepareNotionDocument(content);
@@ -312,10 +363,13 @@ export function createKnowledgeService(
           }
           filename = document.filename;
           content = document.content;
+          pageRow = document.row;
         }
         const metadata = {
           requestId: publicationRequestId(
-            JSON.stringify(["read", input.readRef, input.attribution]),
+            input.notionSnapshot
+              ? JSON.stringify(["snapshot", input.readRef, input.attribution, content])
+              : JSON.stringify(["read", input.readRef, input.attribution]),
           ),
           filename,
           attribution: input.attribution,
@@ -324,7 +378,7 @@ export function createKnowledgeService(
         return use(context, "write", async (runtime, access) => {
           for (let offset = 0; ; offset += ATTACHMENT_CHUNK_BYTES) {
             access.assertCurrent();
-            context.signal?.throwIfAborted();
+            access.signal?.throwIfAborted();
             const chunk = bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES);
             const receipt = await runtime.client.call("attach", access, {
               ...metadata,
@@ -337,6 +391,9 @@ export function createKnowledgeService(
                 const files = attachedReads.get(lookup) ?? new Map<string, string>();
                 files.set(receipt.evidence.path, receipt.evidence.sha256);
                 attachedReads.set(lookup, files);
+                if (pageRow && typeof read.mcpServer === "string") {
+                  notionPages(lookup, read.mcpServer).set(pageRow.id, pageRow);
+                }
               }
               return receipt;
             }
