@@ -501,15 +501,20 @@ export async function resolveCommandAuthorizationAsync(
   return retainCommandAuthorization(params, prepared, readConfig);
 }
 
+export async function resolveResetCommandAccessForContext(
+  params: CommandAuthorizationParams,
+): Promise<CommandSenderAccess> {
+  const prepared = await prepareCommandAuthorization(params);
+  return isResetAllowedForGatewayScopes(params.ctx)
+    ? resolveCommandAuthorizationState(params, prepared).access
+    : "denied";
+}
+
 /** Resolves reset admission without granting other command or owner authority. */
 export async function isResetAuthorizedForContext(
   params: CommandAuthorizationParams,
 ): Promise<boolean> {
-  const prepared = await prepareCommandAuthorization(params);
-  return (
-    resolveCommandAuthorizationState(params, prepared).access !== "denied" &&
-    isResetAllowedForGatewayScopes(params.ctx)
-  );
+  return (await resolveResetCommandAccessForContext(params)) !== "denied";
 }
 
 function isResetAllowedForGatewayScopes(ctx: MsgContext): boolean {

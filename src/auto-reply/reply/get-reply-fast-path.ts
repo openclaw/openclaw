@@ -122,6 +122,7 @@ export async function initFastReplySessionState(params: {
     agentId,
     isGroup,
     resetAuthorized: commandAuthorized,
+    commandsAuthorized: commandAuthorized,
   });
   const triggerBodyNormalized = isFormattedGoalContinuationPrompt(commandSource)
     ? commandSource.trim()

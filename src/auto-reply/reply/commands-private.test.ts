@@ -158,9 +158,28 @@ function params(body: string, cfg: OpenClawConfig, ctx: Partial<MsgContext> = {}
   return value;
 }
 
-function resetCommand(body: string, cfg: OpenClawConfig, isGroup = false, sessionKey?: string) {
+function resetCommand(
+  body: string,
+  cfg: OpenClawConfig,
+  isGroup = false,
+  sessionKey?: string,
+  ctx: Partial<MsgContext> = {},
+  commandsAuthorized = true,
+) {
   return resolveSessionResetCommand({
-    ctx: { Body: body, CommandBody: body, SessionKey: sessionKey } as MsgContext,
+    ctx: {
+      Body: body,
+      CommandBody: body,
+      SessionKey: sessionKey,
+      Provider: channel,
+      Surface: channel,
+      ChatType: "direct",
+      OriginatingChannel: channel,
+      OriginatingTo: "user-1",
+      From: "user-1",
+      To: "user-1",
+      ...ctx,
+    } as MsgContext,
     cfg,
     agentId: "main",
     isGroup,
@@ -168,6 +187,7 @@ function resetCommand(body: string, cfg: OpenClawConfig, isGroup = false, sessio
     rawText: body,
     resetTriggers: ["/new", "/reset"],
     resetAuthorized: true,
+    commandsAuthorized,
   });
 }
 
@@ -191,7 +211,15 @@ it("does not roll the session over for a text /private where text commands are o
   const textOff = { ...isolatedDms, commands: { text: false } } as OpenClawConfig;
   const resolve = (CommandSource?: "native") =>
     resolveSessionResetCommand({
-      ctx: { Body: "/private on", Surface: channel, CommandSource } as MsgContext,
+      ctx: {
+        Body: "/private on",
+        Provider: channel,
+        Surface: channel,
+        ChatType: "direct",
+        OriginatingTo: "user-1",
+        To: "user-1",
+        CommandSource,
+      } as MsgContext,
       cfg: textOff,
       agentId: "main",
       isGroup: false,
@@ -199,6 +227,7 @@ it("does not roll the session over for a text /private where text commands are o
       rawText: "/private on",
       resetTriggers: ["/new", "/reset"],
       resetAuthorized: true,
+      commandsAuthorized: true,
     }).matchedResetTriggerLower;
   expect(resolve()).toBeUndefined();
   expect(resolve("native")).toBe("/private on");
@@ -209,6 +238,25 @@ it("refuses /private off without ending a session that is not private", async ()
   expect(result?.reply?.text).toBe(
     "This session is not private. Send /private on to start a private session.",
   );
+});
+
+it("does not roll the session over for /private from a sender with only reset permission", () => {
+  expect(
+    resetCommand("/private on", isolatedDms, false, undefined, {}, false).matchedResetTriggerLower,
+  ).toBeUndefined();
+});
+
+it("does not roll the session over where the DM cannot be bound to a private session", async () => {
+  expect(
+    resetCommand("/private on", isolatedDms, false, undefined, { AccountId: "work" })
+      .matchedResetTriggerLower,
+  ).toBeUndefined();
+  const result = await handlePrivateCommand(
+    params("/private on", isolatedDms, { AccountId: "work" }),
+    true,
+  );
+  expect(result?.reply?.text).toBe("/private is unavailable in this conversation.");
+  expect(records).toHaveLength(0);
 });
 
 it("decides the shared-main refusal from the session the DM routed to", () => {

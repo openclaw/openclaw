@@ -1,13 +1,18 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { DEFAULT_RESET_TRIGGERS, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isResetAuthorizedForContext } from "../command-auth.js";
+import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
+import { resolveResetCommandAccessForContext } from "../command-auth.js";
 import { projectChannelCommandText, readChannelCommandSource } from "../command-source.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import type { MsgContext } from "../templating.js";
 import { parseSoftResetCommand } from "./commands-reset-mode.js";
+import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
 import {
   CURRENT_MESSAGE_MARKER,
   HISTORY_CONTEXT_MARKER,
@@ -22,6 +27,18 @@ export function isInapplicablePrivateToggle(
   entry: Pick<SessionEntry, "privateSession"> | undefined,
 ): boolean {
   return matchedResetTriggerLower === "/private off" && entry?.privateSession !== true;
+}
+
+export function resolvePrivateSessionConversation(cfg: OpenClawConfig, ctx: MsgContext) {
+  const conversation = resolveConversationBindingContextFromMessage({
+    cfg,
+    ctx,
+    commandTo: normalizeOptionalString(ctx.To) ?? normalizeOptionalString(ctx.OriginatingTo),
+  });
+  return conversation &&
+    getSessionBindingService().getCapabilities(conversation).placements.includes("current")
+    ? conversation
+    : null;
 }
 
 type ResolvedSessionResetCommand = {
@@ -216,6 +233,7 @@ export function resolveSessionResetCommand(
     rawText: string;
     resetTriggers: readonly string[];
     resetAuthorized: boolean;
+    commandsAuthorized?: boolean;
   },
 ): ResolvedSessionResetCommand {
   const triggerBodyNormalized = resolveCommandTextForSession(params);
@@ -244,6 +262,8 @@ export function resolveSessionResetCommand(
   if (privateToggle) {
     if (
       params.isGroup ||
+      params.commandsAuthorized !== true ||
+      !resolvePrivateSessionConversation(params.cfg, params.ctx) ||
       !shouldHandleTextCommands({
         cfg: params.cfg,
         surface: normalizeLowercaseStringOrEmpty(params.ctx.Surface ?? params.ctx.Provider),
@@ -305,7 +325,8 @@ export function resolveSessionResetCommand(
 export async function resolveAuthorizedSessionResetCommand(
   params: SessionResetCommandContext & { commandAuthorized: boolean },
 ): Promise<{ resetAuthorized: boolean; resetCommand: ResolvedSessionResetCommand }> {
-  const resetAuthorized = await isResetAuthorizedForContext(params);
+  const access = await resolveResetCommandAccessForContext(params);
+  const resetAuthorized = access !== "denied";
   return {
     resetAuthorized,
     resetCommand: resolveSessionResetCommand({
@@ -316,6 +337,7 @@ export async function resolveAuthorizedSessionResetCommand(
         ? params.cfg.session.resetTriggers
         : DEFAULT_RESET_TRIGGERS,
       resetAuthorized,
+      commandsAuthorized: access === "commands",
     }),
   };
 }

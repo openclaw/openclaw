@@ -68,6 +68,7 @@ async function sendDirect(
   cfg: ReturnType<typeof makeCfg>,
   body: string,
   sessionKey: string,
+  overrides: { AccountId?: string } = {},
 ): Promise<ReplyPayload[]> {
   const replies: ReplyPayload[] = [];
   const dispatcher = createReplyDispatcher({
@@ -88,6 +89,7 @@ async function sendDirect(
       SenderId: "111",
       SessionKey: sessionKey,
       CommandAuthorized: true,
+      ...overrides,
     },
     cfg,
     dispatcher,
@@ -147,6 +149,29 @@ describe("/private", () => {
       const entry = loadSessionEntry({ storePath, sessionKey: dmKey });
       expect(entry?.sessionId).toBe("dm");
       expect(entry?.lifecycleRevision).toBe("before");
+    });
+  });
+
+  it.each([
+    ["a sender with only reset permission", { ownerAllowFrom: ["999"] }, {}],
+    ["a DM whose channel account cannot bind", {}, { AccountId: "work" }],
+  ])("leaves the DM session intact for /private on from %s", async (_, commands, overrides) => {
+    await withTempHome(async (home) => {
+      const cfg = fullRuntimeCfg(home);
+      cfg.commands = { ...cfg.commands, ...commands };
+      const storePath = requireSessionStorePath(cfg);
+      const dmKey = "agent:main:telegram:direct:111";
+      await replaceSessionEntry(
+        { storePath, sessionKey: dmKey },
+        { sessionId: "dm", lifecycleRevision: "before", updatedAt: Date.now() },
+      );
+
+      await sendDirect(cfg, "/private on", dmKey, overrides);
+
+      const entry = loadSessionEntry({ storePath, sessionKey: dmKey });
+      expect(entry?.sessionId).toBe("dm");
+      expect(entry?.lifecycleRevision).toBe("before");
+      expect(records).toHaveLength(0);
     });
   });
 

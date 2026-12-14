@@ -10,7 +10,7 @@ import { getSessionBindingService } from "../../infra/outbound/session-binding-s
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import { emitResetCommandHooks } from "./commands-reset-hooks.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
-import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
+import { resolvePrivateSessionConversation } from "./session-reset-command.js";
 
 const PRIVATE_ON_REPLY =
   "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/session#private-dm-sessions";
@@ -55,11 +55,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
           : NOT_PRIVATE_REPLY,
       );
     }
-    const conversation = resolveConversationBindingContextFromMessage({
-      cfg: params.cfg,
-      ctx: params.ctx,
-      commandTo: params.command.to,
-    });
+    const conversation = resolvePrivateSessionConversation(params.cfg, params.ctx);
     if (!conversation) {
       return commandReply("/private is unavailable in this conversation.");
     }
