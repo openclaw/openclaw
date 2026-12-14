@@ -277,7 +277,8 @@ to turn it on.
 With or without noise suppression, a realtime Telnyx call that is answered but
 never gets its media ends instead of leaving the caller on a silent line: Voice
 Call hangs up when Telnyx reports `streaming.failed`, and when the stream
-socket closes before any call media attaches.
+socket closes before any call media attaches. If Telnyx rejects that hangup,
+the call stays active, so `maxDurationSeconds` still ends it.
 
 ### Tool policy
 

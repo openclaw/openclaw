@@ -158,23 +158,18 @@ async function playDetectedCallMessage(
   }
 }
 
-function hangUpAfterCarrierError(
+async function hangUpAfterCarrierError(
   ctx: CallManagerContext,
-  call: CallRecord,
-  event: NormalizedEvent & { type: "call.error" },
-): void {
-  const providerCallId = event.providerCallId ?? call.providerCallId;
-  if (!ctx.provider || !providerCallId) {
-    return;
+  callId: string,
+  error: string,
+): Promise<void> {
+  log.warn(`Hanging up call ${callId} after a carrier error: ${error}`);
+  const result = await endCall(ctx, callId, { reason: "error" });
+  if (!result.success) {
+    log.warn(
+      `Failed to hang up call ${callId} after a carrier error; the call stays active: ${result.error ?? "unknown error"}`,
+    );
   }
-  log.warn(`Hanging up call ${call.callId} after a carrier error: ${event.error}`);
-  ctx.trackCallWork(
-    ctx.provider
-      .hangupCall({ callId: call.callId, providerCallId, reason: "error" })
-      .catch((err: unknown) => {
-        log.warn(`Failed to hang up call ${call.callId}: ${formatErrorMessage(err)}`);
-      }),
-  );
 }
 
 export async function processEvent(
@@ -573,6 +568,13 @@ async function processEventInQueue(
           ...(event.type === "call.error" ? { [errorKey]: event.error } : {}),
         };
       }
+      if (event.type === "call.error" && event.hangup) {
+        const carrierError = event.error;
+        effects.push(() =>
+          ctx.trackCallWork(hangUpAfterCarrierError(ctx, activeCall.callId, carrierError)),
+        );
+        break;
+      }
       await finalizeCall({
         ctx,
         call,
@@ -587,9 +589,6 @@ async function processEventInQueue(
         transcriptRejectReason:
           event.type === "call.error" ? `Call error: ${event.error}` : undefined,
       });
-      if (event.type === "call.error" && event.hangup) {
-        hangUpAfterCarrierError(ctx, activeCall, event);
-      }
       publishProviderCallId(true);
       rememberManagerReplayKey(ctx.processedEventIds, dedupeKey);
       return { kind: "processed" };

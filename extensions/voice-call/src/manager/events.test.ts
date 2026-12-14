@@ -25,7 +25,7 @@ import {
   registerCall,
   eventBase,
 } from "./events.test-support.js";
-import { speakInitialMessage } from "./outbound.js";
+import { endCall, speakInitialMessage } from "./outbound.js";
 import { MAX_CALL_REPLAY_KEYS } from "./replay-keys.js";
 import { persistCallRecord } from "./store.js";
 import * as callStore from "./store.js";
@@ -465,12 +465,12 @@ describe("processEvent (functional)", () => {
     });
   });
 
-  it.each([
-    ["hangs up a call the carrier still holds", true],
-    ["leaves a carrier-ended call alone", false],
-  ] as const)("on a call error, %s", async (_name, hangup) => {
-    const hangupCall = vi.fn(async (_input: HangupCallInput) => {});
+  it("hangs up a call the carrier still holds before closing its record", async () => {
     const work: Promise<unknown>[] = [];
+    const activeAtHangup: boolean[] = [];
+    const hangupCall = vi.fn(async (input: HangupCallInput) => {
+      activeAtHangup.push(ctx.activeCalls.has(input.callId));
+    });
     const { ctx, call, send } = fixture(
       { direction: "inbound" },
       {
@@ -486,22 +486,79 @@ describe("processEvent (functional)", () => {
         type: "call.error",
         providerCallId: "provider-1",
         error: "Telnyx media stream failed: connection_failed",
-        ...(hangup ? { hangup: true } : {}),
+        hangup: true,
       }),
     ).resolves.toEqual({ kind: "processed" });
     await Promise.all(work);
 
+    expect(hangupCall).toHaveBeenCalledExactlyOnceWith({
+      callId: call.callId,
+      providerCallId: "provider-1",
+      reason: "error",
+    });
+    expect(activeAtHangup).toEqual([true]);
     expect(call.endReason).toBe("error");
     expect(ctx.activeCalls.size).toBe(0);
-    if (hangup) {
-      expect(hangupCall).toHaveBeenCalledExactlyOnceWith({
-        callId: call.callId,
+  });
+
+  it("keeps the call when the hangup after a carrier error fails, so a later hangup ends it", async () => {
+    const work: Promise<unknown>[] = [];
+    const hangupCall = vi
+      .fn<(input: HangupCallInput) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("Telnyx API error: 503"))
+      .mockResolvedValue(undefined);
+    const { ctx, call, event } = fixture(
+      { direction: "inbound" },
+      {
+        provider: createProvider({ name: "telnyx", hangupCall }),
+        trackCallWork: (promise) => {
+          work.push(promise);
+        },
+      },
+    );
+    const failed = event({
+      type: "call.error",
+      providerCallId: "provider-1",
+      error: "Telnyx media stream failed: connection_failed",
+      hangup: true,
+    });
+
+    await expect(processEvent(ctx, failed)).resolves.toEqual({ kind: "processed" });
+    await Promise.all(work);
+
+    expect(hangupCall).toHaveBeenCalledOnce();
+    expect(ctx.activeCalls.get(call.callId)).toBe(call);
+    expect(call.state).toBe("active");
+    expect(call.endReason).toBeUndefined();
+    await expect(processEvent(ctx, failed)).resolves.toEqual({ kind: "ignored" });
+    expect(hangupCall).toHaveBeenCalledOnce();
+
+    await expect(endCall(ctx, call.callId, { reason: "timeout" })).resolves.toEqual({
+      success: true,
+    });
+    expect(hangupCall).toHaveBeenCalledTimes(2);
+    expect(call.endReason).toBe("timeout");
+    expect(ctx.activeCalls.size).toBe(0);
+  });
+
+  it("closes the record of a carrier-ended call without a hangup", async () => {
+    const hangupCall = vi.fn(async (_input: HangupCallInput) => {});
+    const { ctx, call, send } = fixture(
+      { direction: "inbound" },
+      { provider: createProvider({ name: "telnyx", hangupCall }) },
+    );
+
+    await expect(
+      send({
+        type: "call.error",
         providerCallId: "provider-1",
-        reason: "error",
-      });
-    } else {
-      expect(hangupCall).not.toHaveBeenCalled();
-    }
+        error: "carrier failure",
+      }),
+    ).resolves.toEqual({ kind: "processed" });
+
+    expect(call.endReason).toBe("error");
+    expect(ctx.activeCalls.size).toBe(0);
+    expect(hangupCall).not.toHaveBeenCalled();
   });
 
   it("keeps retryable provider errors replayable", async () => {
