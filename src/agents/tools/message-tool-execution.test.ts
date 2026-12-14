@@ -67,6 +67,7 @@ import {
   registerMessageChannel,
   stubMessageSecrets,
 } from "./message-tool-execution.test-support.js";
+import { SessionAccessTargetChangedError } from "./scoped-session-access.js";
 
 type MessageSendingHookResult = HookResult<"message_sending">;
 
@@ -721,6 +722,27 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           notice: expect.stringContaining("Do not resend"),
         });
         expect(sessionsSend).toHaveBeenCalledOnce();
+        sessionsSend.mockRejectedValueOnce(
+          new SessionAccessTargetChangedError("private stale session key"),
+        );
+        const replaced = await tool.execute("replaced", {
+          ...args,
+          run: true,
+          message: "Check the latest agenda.",
+        });
+        expect(replaced.details).toMatchObject({
+          post: "confirmed",
+          session: "not_started",
+          notice: expect.stringContaining("destination session changed"),
+        });
+        expect(JSON.stringify(replaced.details)).not.toContain("private stale session key");
+        sessionsSend.mockRejectedValueOnce(new Error("unclassified after dispatch"));
+        const uncertain = await tool.execute("uncertain", {
+          ...args,
+          run: true,
+          message: "Check remaining work.",
+        });
+        expect(uncertain.details).toMatchObject({ post: "confirmed", session: "unknown" });
       },
     );
   });

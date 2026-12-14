@@ -72,6 +72,12 @@ export function buildMessagingSection(params: {
   const messageToolTargetInstruction = `- ${buildMessageToolTargetGuidance(params.requireExplicitMessageTarget === true)}`;
   const routingGuidance =
     "- Use OpenClaw messaging tools for channel messages to keep sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.";
+  const groupHandoff =
+    messageToolAvailable && params.availableTools.has("sessions_send")
+      ? [
+          '- Plain send only posts. To ask another supported bound group to answer there, use `message(action="send", channel, target, message, run=true)` once. Use short plain text. Don’t repeat a delivered or uncertain post.',
+        ]
+      : [];
   if (params.isMinimal) {
     if (
       !messageToolOnly &&
@@ -86,6 +92,7 @@ export function buildMessagingSection(params: {
       ...(messageToolOnly
         ? [visibleReplyInstruction, ...(messageToolAvailable ? [messageToolTargetInstruction] : [])]
         : []),
+      ...groupHandoff,
       routingGuidance,
       "",
     ];
@@ -101,8 +108,9 @@ export function buildMessagingSection(params: {
     "## Messaging",
     visibleReplyInstruction,
     ...(params.availableTools.has("sessions_send")
-      ? ["- Message another session with `sessions_send(sessionKey, message)`."]
+      ? ["- `sessions_send(sessionKey, message)` sends internal input, not a channel post."]
       : []),
+    ...groupHandoff,
     completionEventGuidance,
     routingGuidance,
     messageToolAvailable

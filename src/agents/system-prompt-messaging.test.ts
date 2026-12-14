@@ -2,6 +2,24 @@ import { describe, expect, it } from "vitest";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 describe("system prompt messaging routing", () => {
+  it.each(["full", "minimal"] as const)(
+    "explains group handoff only with both tools in %s mode",
+    (promptMode) => {
+      const render = (toolNames: string[]) =>
+        buildAgentSystemPrompt({
+          workspaceDir: "/tmp/openclaw",
+          promptMode,
+          toolNames,
+          sourceReplyDeliveryMode: "message_tool_only",
+        });
+      const prompt = render(["message", "sessions_send"]);
+      expect(prompt).toContain('message(action="send", channel, target, message, run=true)');
+      expect(prompt).toContain("answer there");
+      expect(prompt).toContain("delivered or uncertain");
+      expect(render(["message"])).not.toContain("run=true");
+      expect(render(["sessions_send"])).not.toContain("run=true");
+    },
+  );
   it("routes local HTML publication through the available current-conversation message tool", () => {
     const prompt = (channel: string, toolNames: string[]) =>
       buildAgentSystemPrompt({

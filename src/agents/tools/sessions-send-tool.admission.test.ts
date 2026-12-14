@@ -58,6 +58,7 @@ import {
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
+import { SessionAccessTargetChangedError } from "./scoped-session-access.js";
 import * as sessionsSendExecutor from "./sessions-send-executor.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import * as sessionsSendDelivery from "./sessions-send-tool.delivery.js";
@@ -342,7 +343,7 @@ describe("sessions_send dispatch admission", () => {
         }
         const gate = prepared.execute();
         if (sessionId === "superseded") {
-          await expect(gate).rejects.toThrow("changed after access was granted");
+          await expect(gate).rejects.toBeInstanceOf(SessionAccessTargetChangedError);
           expect(requestParams(callGateway, "agent")).toHaveLength(0);
           return;
         }

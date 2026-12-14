@@ -129,6 +129,7 @@ import {
   resolvePollVoteEchoRoute,
   suppressPollVoteEcho,
 } from "./poll-vote-echo.js";
+import { SessionAccessTargetChangedError } from "./scoped-session-access.js";
 import { readSessionsSendContent } from "./sessions-send-tool.input.js";
 import { SESSIONS_SEND_DESCRIPTION_MAX_LENGTH } from "./sessions-send-tool.schema.js";
 import { PostedSessionReply } from "./sessions-send-tool.types.js";
@@ -1010,6 +1011,7 @@ function* createMessageToolSteps(
               messageDelivery ??
               embeddedMessageDelivery.projectPluginMessageDeliveryFact(result.payload);
             let session = "not_started";
+            let targetChanged = false;
             const id = fact?.primaryPlatformMessageId?.trim();
             const outcome = resolveMessageActionOutcome(result);
             const suppressed = result.sendResult?.deliveryStatus === "suppressed";
@@ -1072,8 +1074,9 @@ function* createMessageToolSteps(
                   prepared.dispose();
                 }
               } catch (error) {
+                targetChanged = error instanceof SessionAccessTargetChangedError;
                 session =
-                  getBeforeToolCallFailureDisposition(error) === "blocked"
+                  targetChanged || getBeforeToolCallFailureDisposition(error) === "blocked"
                     ? "not_started"
                     : "unknown";
               }
@@ -1088,6 +1091,9 @@ function* createMessageToolSteps(
             } else if (!message) {
               runNotice =
                 "The destination or final text could not be verified. Inspect the post; do not resend it.";
+            } else if (targetChanged) {
+              runNotice =
+                "The destination session changed before admission. No turn started. Do not repeat the post.";
             } else if (session !== "accepted") {
               runNotice =
                 session === "not_started"

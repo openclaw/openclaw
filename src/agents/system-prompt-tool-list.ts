@@ -40,7 +40,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     canvas: "Present/hide/navigate Canvas",
     nodes: "Paired node status/control/media",
     [AUTOMATIONS_TOOL_NAME]: "Schedule/wake automations (call it automations, never cron)",
-    message: "Message/channel actions",
+    message: "Post and manage channel messages",
     conversations_list: "List exact external conversation addresses",
     conversations_send: "Send directly to an external conversation",
     conversations_turn: "Send and wait for one correlated external reply",

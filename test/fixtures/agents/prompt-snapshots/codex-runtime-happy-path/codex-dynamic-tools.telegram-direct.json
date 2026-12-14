@@ -11,7 +11,7 @@
     "type": "function"
   },
   {
-    "description": "Send/manage channel messages. Supports actions: react, send.",
+    "description": "Send/manage channel messages. Plain send only posts. To ask another supported bound group to answer there, use run=true with channel, target and short text; requires sessions_send. Supports actions: react, send.",
     "inputSchema": {
       "properties": {
         "accountId": {
