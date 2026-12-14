@@ -215,7 +215,6 @@ describe("browser proxy upload transport", () => {
       pending.push(stage({ ...request, signal: third.signal }));
       const settled = Promise.allSettled(pending);
       await thirdQueued;
-      // Drain ready promise continuations without advancing time or polling the filesystem.
       await new Promise<void>((resolve) => {
         process.nextTick(resolve);
       });
@@ -264,7 +263,6 @@ describe("browser proxy upload transport", () => {
   it("evicts the oldest retained directory during restart recovery when over quota", async () => {
     const oldestDirectory = await retainedDirectory("oldest", "old");
     const newestDirectory = await retainedDirectory("newest", "new");
-    // Recovery counts logical bytes without reading these sparse payloads.
     for (const directory of [oldestDirectory, newestDirectory]) {
       await addSparsePadding(directory, 128 * 1024 * 1024);
     }

@@ -72,7 +72,6 @@ describe("Workshop discovery contract", () => {
             expect(snapshot.prompt).not.toContain(`tier-${loser}-winner-${winner}`);
           }
         }
-        // P4: Absolute and home-compacted locations must resolve to the agent's Workshop skill.
         const location = snapshot.prompt.match(
           /<name>precedence-2<\/name>\s*<description>[^<]*<\/description>\s*<location>([^<]+)<\/location>/,
         )?.[1];

@@ -207,10 +207,6 @@ function createAuditRecoveryScrubPattern(): Buffer {
 }
 
 function buildScrubbedAuditRecoveryContent(rawBytes: Buffer, scrubPattern: Buffer): Buffer {
-  // The readable sanitized sibling owns migrated history. This same-inode file
-  // is only an append landing pad for predecessor writers, so blank the complete
-  // fixed-size prefix and checkpoint it with zero records. Leading whitespace is
-  // valid before any late JSONL row and preserves an open O_APPEND offset.
   return Buffer.alloc(rawBytes.length, scrubPattern);
 }
 
@@ -271,8 +267,6 @@ async function advanceAuditRecoveryWrite(params: {
       progress.committedBytes + AUDIT_RECOVERY_WRITE_CHUNK_BYTES,
       progress.extentBytes,
     );
-    // Commit intent before target bytes. A crash can leave any prefix of this
-    // range changed; pendingEnd lets recovery finish it without guessing.
     progress.pendingEnd = end;
     await writeAuditRecoveryProgress({ ...params, progress });
     progress = await reconcileAuditRecoveryPendingWrite({ ...params, progress });
@@ -386,8 +380,6 @@ export async function restoreInterruptedAuditRecoveryArchive(params: {
       completedCheckpoint.size === journal.sourceRaw.length &&
       auditRecoveryCheckpointPrefixMatches(currentSnapshot, completedCheckpoint)
     ) {
-      // Checkpoint commit won the crash race; the restore journal is stale and
-      // must not roll the already-checkpointed sanitized inode backward.
       await finalizeLegacyAuditRecoveryArchive(params);
       return true;
     }

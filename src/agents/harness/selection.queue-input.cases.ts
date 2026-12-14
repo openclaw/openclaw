@@ -12,7 +12,6 @@ import {
 import { runAgentHarnessAttempt } from "./selection.js";
 import { createAttemptResult } from "./selection.test-support.js";
 
-/** Registers under the caller's existing registry/generation lifecycle hooks. */
 export function registerSelectionQueueInputCases({
   createAttemptParams,
 }: {
@@ -56,7 +55,6 @@ export function registerSelectionQueueInputCases({
               preparation.assertCurrent();
               asyncQueue();
               received(text, options);
-              // The shipped external sink does not know the may-answer field.
               if (origin === "config" && options?.isInboundUserMessage === true) {
                 legacyQuestionClaim();
               }

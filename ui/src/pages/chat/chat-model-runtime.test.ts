@@ -205,7 +205,6 @@ describe("chat model runtime choices", () => {
       result.sessions[0]!.agentRuntime = { id: "codex", source: "session-key" };
       customModel.runtimeChoices = undefined;
       await draw();
-      // Beside the OpenAI mark the trigger drops "GPT"; the picker row keeps the full name.
       expect(triggerLabel(container)).toBe("5.6 Sol");
       expect(container.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
       expect(optionName(row(solSelector))).toBe("GPT-5.6 Sol");

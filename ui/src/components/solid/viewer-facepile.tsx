@@ -104,7 +104,6 @@ export type ViewerFacepileProps = {
   staticParticipants?: readonly SessionParticipant[];
   staticUsers?: readonly PresenceViewer[];
   maxVisible?: number;
-  /** The "+N" face takes the last of maxVisible slots instead of adding one. */
   overflowInSlots?: boolean;
   totalCount?: number;
   personActivity?: PersonActivityRouting;

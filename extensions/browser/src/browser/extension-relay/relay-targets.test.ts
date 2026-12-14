@@ -361,7 +361,6 @@ describe("logical Target interests", () => {
         params: { request: { url: control } },
       });
       expect(f.commands("detach")).toEqual([]);
-      // At depth one the inner encoding fits, but the final socket frame does not.
       request("\\".repeat(700_000));
       await vi.waitFor(() => expect(f.commands("detach")).toHaveLength(1));
       expect(await error("Runtime.evaluate", root)).toBeDefined();

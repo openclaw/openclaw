@@ -27,8 +27,6 @@ assert(Number.isSafeInteger(operations) && operations > 0);
 const ownerUrl = pathToFileURL(resolve(values.owner)).href;
 const source = readFileSync(new URL(ownerUrl));
 const sourceSha256 = createHash("sha256").update(source).digest("hex");
-// The capsule measures only factory setup. Unused collaborators must never run.
-// Without --capsule, use the repository's normal source loader and dependencies.
 if (values.capsule) {
   const unused =
     'const unused = () => { throw new Error("Setup capsule invoked an unrelated collaborator"); }; export { unused as err, unused as ok, unused as decodeSessionTranscriptWorkerReadError, unused as captureSessionTranscriptStorageEnvironment };';
@@ -65,7 +63,6 @@ if (values["runtime-owner"]) {
     /const owner: SessionHistoryWorkerDatabase = ([\s\S]+?)\n {4}return \{ owner, release \};/,
   );
   assert(match, "Expected retained reader owner construction in runtime source");
-  // The owner path is trusted executable input, just like the imported reader module.
   // oxlint-disable-next-line typescript/no-implied-eval
   const construct = new Function(
     "createSessionHistoryWorkerReaders",

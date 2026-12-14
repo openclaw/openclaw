@@ -48,8 +48,6 @@ export async function resolveFirstGithubToken(params: {
     !requestedProfileId &&
     (params.authProfileMode || preferConfiguredToken || githubToken || !hasProfile)
   ) {
-    // Prepared direct-auth attempts must not borrow a stored profile: model
-    // limits and the later runtime exchange must use the same source token.
     if (githubToken && !preferConfiguredToken) {
       return { githubToken };
     }
@@ -77,8 +75,6 @@ export async function resolveFirstGithubToken(params: {
   const explicitProfileOrder =
     findNormalizedProviderValue(authStore.order, PROVIDER_ID) ??
     findNormalizedProviderValue(params.config?.auth?.order, PROVIDER_ID);
-  // Preserve discovery's existing first-profile default; authored order alone
-  // delegates eligibility and cooldown handling to the canonical auth owner.
   const profileId = requestedProfileId
     ? profileIds.find((candidate) => candidate === requestedProfileId)
     : explicitProfileOrder === undefined

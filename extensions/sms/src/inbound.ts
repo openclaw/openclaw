@@ -141,8 +141,6 @@ export async function dispatchSmsInboundEvent(params: {
               return deferred;
             },
             onAbandoned: () => {
-              // Queue abandonment can be fire-and-forget. Start cleanup before
-              // releasing the durable claim and contain asynchronous failures.
               void releaseMedia(() => params.turnAdoptionLifecycle?.onAbandoned?.()).catch(
                 (error: unknown) => {
                   params.log?.warn?.(

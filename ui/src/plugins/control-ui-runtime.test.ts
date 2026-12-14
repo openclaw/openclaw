@@ -288,6 +288,39 @@ it.each([false, true])(
   },
 );
 
+it("bounds descriptor reads on a warm refresh and reports duplicates in catalog order", async () => {
+  const ids = Array.from({ length: 32 }, (_, index) => `plugin-${index}`);
+  let reads = 0;
+  const descriptors = ids.map((id) => ({
+    ...pluginDescriptor(),
+    get pluginId() {
+      reads += 1;
+      return id;
+    },
+  }));
+  const request = vi.fn(async (method: string, _params: unknown) =>
+    method === "plugins.controlUi.list" ? catalog(descriptors) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation());
+  });
+  const runtime = runtimeForRequest(request);
+  runtime.start();
+  await runtime.refresh();
+  expect(runtime.registrations("navigation")).toHaveLength(ids.length);
+
+  descriptors.reverse();
+  descriptors.push(descriptors[0]!);
+  reads = 0;
+  await runtime.refresh();
+  expect(reads).toBeLessThanOrEqual(6 * descriptors.length);
+  expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(ids.length);
+  expect(request.mock.calls.at(-1)).toEqual([
+    "plugins.controlUi.report",
+    { reports: [...ids.toReversed(), ids.at(-1)!].map((id) => activationReport(id)) },
+  ]);
+});
+
 it.each(["cross-origin", "authenticated HTTP", "pending import"])(
   "loads only the matching distribution and retires same-revision eligibility loss: %s",
   async (scenario) => {
@@ -301,10 +334,11 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       imports: [],
     };
     packaged.push(distribution);
-    let descriptor: PluginsControlUiCatalog["plugins"][number] = {
+    const descriptor = {
       ...distribution,
       entryUrl: "/untrusted-gateway-path.js",
     };
+    let descriptors: PluginsControlUiCatalog["plugins"] = [descriptor];
     const pending = createDeferred();
     const started = createDeferred();
     const owners: Parameters<typeof controlUiLoader.initializeControlUiPlugin>[2][] = [];
@@ -314,7 +348,7 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       gatewayUrl: scenario === "authenticated HTTP" ? localGateway() : "ws://gateway.example",
       request: async (method: string, params: unknown) => {
         if (method === "plugins.controlUi.list") {
-          return catalog([descriptor]);
+          return catalog(descriptors);
         }
         reports.push(params);
         return { ok: true };
@@ -345,8 +379,16 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       if (scenario !== "pending import") {
         await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
       }
-      // Same revision, package fields and code; only the loaded owner lost eligibility.
-      descriptor = { ...descriptor, bundledDistribution: undefined };
+      const gateway = { ...descriptor, bundledDistribution: undefined };
+      if (scenario === "cross-origin") {
+        descriptors = [descriptor, gateway];
+        await runtime.refresh();
+        expect(owners[0]?.abort.signal.aborted).toBe(false);
+        expect(reports.at(-1)).toEqual({
+          reports: [expect.objectContaining({ status: "failed", pluginId: "workboard" })],
+        });
+      }
+      descriptors = scenario === "cross-origin" ? [gateway, descriptor] : [gateway];
       await runtime.refresh();
       pending.resolve();
       expect(owners[0]?.abort.signal.aborted).toBe(true);

@@ -33,7 +33,6 @@ import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 import { isolatedGatewayEnv } from "./gateway-recovery.test-support.js";
 import { resetGatewayState } from "./gateway-startup-routing.test-support.js";
 
-// Real WebChat admission, plugin replacement and resumed tool execution; only model HTTP is synthetic.
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const FINAL_REPLY = "Owner-only read and Gateway inspection succeeded after actual plugin reload.";
 beforeEach(resetGatewayState);

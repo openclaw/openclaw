@@ -23,13 +23,11 @@ type CompactionInvocation<Persist = CompactionAppendPersistence> = {
   active: boolean;
 };
 
-// Native core and separately loaded SDK graphs must observe the same invocation.
 const invocation = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionCompactionPersistence"),
   () => new AsyncLocalStorage<CompactionInvocation>(),
 );
 
-/** Bind host accounting only to this exact manager's synchronous compaction invocation. */
 export function withSessionCompactionPersistence(
   manager: object,
   persist: CompactionAppendPersistence | undefined,
@@ -58,7 +56,6 @@ const asyncInvocation = resolveGlobalSingleton(
   () => new AsyncLocalStorage<CompactionInvocation<CompactionAppendPersistenceAsync>>(),
 );
 
-/** Retain accounting authority until this exact manager's awaited append settles. */
 export async function withSessionCompactionPersistenceAsync(
   manager: object,
   persist: CompactionAppendPersistenceAsync | undefined,
@@ -91,7 +88,6 @@ const usageInvocation = resolveGlobalSingleton(
   () => new AsyncLocalStorage<CompactionUsageInvocation>(),
 );
 
-/** The first same-manager compaction created while `append` is pending claims the usage. */
 export async function withSessionCompactionEntryUsage<T>(
   manager: object,
   summaryUsage: CompactionEntryUsage | undefined,
@@ -145,7 +141,6 @@ export function readSessionCompactionEntryUsage(manager: object): CompactionEntr
   return summaryUsage;
 }
 
-/** Both public manager append and transcript-view commit use this canonical envelope. */
 export function createSessionCompactionEntry(
   parentId: string | null,
   summary: string,

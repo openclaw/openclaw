@@ -232,7 +232,6 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
   });
 
   it("silently acknowledges streaming.started and streaming.stopped webhooks", () => {
-    // The WebSocket owns stream lifecycle; carrier callbacks must not duplicate it.
     for (const eventType of ["streaming.started", "streaming.stopped"]) {
       const result = parseEvent(eventType, { call_control_id: "call-control-1" }, "key-1");
       expect(result).toMatchObject({ events: [], statusCode: 200 });

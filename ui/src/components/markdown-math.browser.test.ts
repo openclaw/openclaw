@@ -132,7 +132,6 @@ describe("Control UI lazy LaTeX rendering", () => {
     const readingSurface = scroller!;
     readingSurface.focus();
     expect(document.activeElement).toBe(readingSurface);
-    // WebKit can coalesce keyup with a pending keyboard-scroll start.
     await userEvent.keyboard("{ArrowRight>}");
     try {
       await expect.poll(() => readingSurface.scrollLeft).toBeGreaterThan(0);

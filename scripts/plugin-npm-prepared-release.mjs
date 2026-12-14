@@ -165,15 +165,10 @@ export function validatePreparedNpmArtifactDescriptor(value, expected) {
   );
 }
 
-// P consumes Q's bytes as data. Neither a caller-supplied Q SHA nor a matching
-// artifact name grants authority: the original successful FRV attempt owns it.
 export async function authenticatePreparedNpmArtifact(params) {
   return authenticatePreparedNpmArtifactEvidence(params, true);
 }
 
-// Only the CLI owns the deferred boundary: every successful load, consume or
-// authorize below revalidates after its last acquisition and before its output.
-// Public callers retain the return-time authority check.
 async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnReturn) {
   const { repository, sourceSha, workflowSha, artifact } = params;
   if (!params.fullReleaseValidationRunId && !params.fullReleaseValidationRunAttempt) {
@@ -196,8 +191,6 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
   const client =
     params.evidenceClient ??
     createReleaseEvidenceClient(repository, { immutableReads: params.immutableReads });
-  // Only the private CLI path may consume the carrier-authenticated projection.
-  // Exported helpers must not accept a caller-forged transport property as proof.
   const prepared = !revalidateOnReturn && params.immutableReads?.authenticatedPreparedEvidence;
   if (prepared) {
     const descriptor = validatePreparedNpmArtifactDescriptor(prepared.artifact, {
@@ -222,8 +215,6 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
   const runAttempt = Number(params.fullReleaseValidationRunAttempt);
   const { manifest } = await client.loadManifest(runId, runAttempt);
   const selected = manifest.sourceAdmission?.publicationSelection;
-  // Derive the operation only after the validator authenticates the whole
-  // admission. Its owner decides whether this is a covered plugin-only subset.
   let operation;
   const publicationOperation = () => {
     requireValue(
@@ -273,7 +264,6 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
     retainedPublicationArtifactSource(current.manifest)?.workflow.sha ??
     current.manifest.workflowSha;
   if (producerSha !== workflowSha) {
-    // A selected retained producer is bound by the Q that admitted this validation.
     requireValue(
       authenticated.qualification.candidateSha === sourceSha &&
         authenticated.qualification.qualificationSha ===
@@ -311,7 +301,6 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
       "Prepared npm publisher policy differs from immutable source",
     );
   }
-  // Replay validation is asynchronous; live qualification authority is synchronous.
   /** @type {(() => void | Promise<void>) | undefined} */
   const revalidateAuthority = params.immutableReads
     ? async () => {
@@ -510,9 +499,6 @@ export function createPreparedNpmRelease(params) {
   );
 }
 
-// First/last existing metadata responses, not extra quota probes. gh-backed
-// evidence/authority reads are outside this boundary; these partial counts
-// cannot establish a dispatch budget.
 export function createPreparedNpmCapacityObserver(fetchImpl = fetch) {
   let before;
   let after;
@@ -520,7 +506,6 @@ export function createPreparedNpmCapacityObserver(fetchImpl = fetch) {
   const observe = (phase) => async (url, options) => {
     const response = await fetchImpl(url, options);
     const endpoint = new URL(url);
-    // ZIP fetches follow storage redirects, whose headers are not GitHub quota.
     if (endpoint.hostname !== "api.github.com" || endpoint.pathname.endsWith("/zip")) {
       return response;
     }
@@ -564,8 +549,6 @@ export function createPreparedNpmCapacityObserver(fetchImpl = fetch) {
 }
 
 export async function downloadPreparedNpmRelease(params) {
-  // Load verifies the full source roster; package consumers authenticate this
-  // same sealed manifest and check their source package without a full checkout.
   const producer = normalizeProducer(params.artifact);
   requireValue(
     producer.repository === params.repository &&
@@ -580,8 +563,6 @@ export async function downloadPreparedNpmRelease(params) {
     archivePath: params.archivePath,
     maxArchiveBytes: MAX_MANIFEST_BYTES,
   };
-  // Authenticated FRV consumers reuse only archive bytes; metadata and final
-  // qualification authority stay live in every command.
   const downloaded = params.evidenceClient
     ? await params.evidenceClient.downloadArtifactArchive({
         ...download,
@@ -665,8 +646,6 @@ export async function consumePreparedNpmPackage(params) {
   });
 }
 
-// Prune only after verifying the original qualified package, registry bytes, and
-// selectors. Auth deferrals stay qualified, not published.
 export async function selectUnpublishedPreparedNpmPackages(params) {
   const pending = [];
   const awaitingVisibility = [];
@@ -710,8 +689,6 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
     const deferred =
       checkpoint !== undefined ||
       deferrals.some((deferral) => deferral.packageName === entry.packageName);
-    // The final roster runs after the plugin child completes. A missing version
-    // here is pending readback, not discovery of unpublished work.
     if (params.requirePublished && !deferred) {
       awaitingVisibility.push({ entry, tarballPath: qualified.tarballPath });
       continue;
@@ -740,11 +717,6 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
   return pending;
 }
 
-// npm has never dropped a publish it accepted, but its readback can lag for
-// over an hour. Once every package was accepted, core may start when 90% are
-// readable; the parent's postpublish verifier still requires every package
-// before the release completes. Authenticated ENEEDAUTH checkpoints and explicit
-// deferrals never reach this quorum, so every package here was accepted.
 export async function awaitCoreStartVisibility(packages, params) {
   const minimumVisible = Math.ceil((packages.length * 9) / 10);
   const deadlineMs = npmRegistryReadbackDeadline();
@@ -764,7 +736,6 @@ export async function awaitCoreStartVisibility(packages, params) {
           pollOnce: true,
           fetchImpl: params.fetchImpl,
         }).catch((/** @type {unknown} */ error) => {
-          // A lagging selector is pending; conflicting bytes or selectors still fail.
           if (error instanceof NpmRegistryUnavailableError) {
             return { alreadyPublished: false };
           }
@@ -814,8 +785,6 @@ export async function verifyPreparedNpmRegistry(params) {
   return { alreadyPublished: distTags !== null };
 }
 
-// A version this run never published may already be superseded: a later
-// release owns the primary selector, so no tag is verified or repaired for it.
 export async function verifyPublishedNpmRegistry(params) {
   const { distTags } = await verifyNpmRegistryPublication({
     ...params,
@@ -890,7 +859,6 @@ async function verifyNpmRegistryPublication(params, tarball) {
     if (version) {
       break;
     }
-    // The caller owns polling; a packument 404 is still propagation after an accepted publish.
     if (params.pollOnce === true) {
       return { distTags: null };
     }
@@ -965,12 +933,7 @@ function outputValues(file, values) {
   );
 }
 
-// Each package can run consume and authorize independently. These are enforced
-// transport ceilings, including retries, not the happy-path fixture counts.
 const PACKAGE_COMMAND_REQUEST_LIMIT = 256;
-// Carrier-backed commands replay immutable reads. A 54-request transport cap
-// keeps the 101-package release below 12,000 requests, including 1,024 headroom:
-// 101 * 2 * 54 + 1,024 = 11,932. Admission uses this same enforced cap.
 const CARRIER_COMMAND_REQUEST_LIMIT = 54;
 const PREVIEW_REQUEST_LIMIT = 1024;
 const PUBLICATION_REQUEST_HEADROOM = 1024;
@@ -1086,8 +1049,6 @@ async function runPreparedNpmCommand(argv) {
       fullReleaseValidationRunId: process.env.PREPARED_NPM_FRV_RUN_ID,
       fullReleaseValidationRunAttempt: process.env.PREPARED_NPM_FRV_RUN_ATTEMPT,
     };
-    // The CLI owns handoff eligibility for both direct and parent-backed preview.
-    // Non-FRV preparation keeps its existing independent validation path.
     const evidenceOutput =
       options["--evidence-output"] &&
       (adoptionParams.fullReleaseValidationRunId || adoptionParams.fullReleaseValidationRunAttempt);
@@ -1106,8 +1067,6 @@ async function runPreparedNpmCommand(argv) {
             shareAcquisitionReads: true,
           });
     } else if (command === "authorize" || command === "consume") {
-      // Parent dispatch and reruns without a current preview lack a carrier. Share raw reads only
-      // within this command; the final sweep still refreshes live authority.
       adoptionParams.immutableReads = createReleaseEvidenceReplay({}, undefined, {
         shareAcquisitionReads: true,
       });
@@ -1139,8 +1098,6 @@ async function runPreparedNpmCommand(argv) {
         ...common,
         selectionMode: adoption.publicationSelection?.pluginPublishScope ?? common.selectionMode,
         plugins: adoption.publicationSelection?.plugins.join(",") ?? common.plugins,
-        // Preview checks the complete frozen source. Sparse publisher jobs instead
-        // authenticate that sealed manifest and verify their exact source package.
         sourceRoot: options["--source-root"] ?? (command === "load" ? process.cwd() : undefined),
         artifact: adoption.artifact,
         evidenceClient: adoption.evidenceClient,
@@ -1202,7 +1159,6 @@ async function runPreparedNpmCommand(argv) {
     const parentRunId =
       process.env.PREPARED_NPM_PARENT_RUN_ID ||
       (options["--core-deferral-parent"] === "true" ? process.env.GITHUB_RUN_ID : "");
-    // Only beta roster selection can apply deferrals; plain evidence loads cannot.
     if (
       parentRunId &&
       adoption.publicationSelection?.npmDistTag === "beta" &&
@@ -1304,8 +1260,6 @@ async function runPreparedNpmCommand(argv) {
         allowMissing: options["--allow-missing"] === "true",
       });
     } catch (error) {
-      // Only an accepted publish with a parent verifier may defer unavailable
-      // reads. Conflicting bytes/identity and unsafe selectors remain hard failures.
       if (
         options["--defer-visibility"] !== "true" ||
         options["--allow-missing"] !== "false" ||
@@ -1335,7 +1289,6 @@ async function runPreparedNpmCommand(argv) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  // Let this module finish evaluating before a lazy import cycles back to it.
   void main(process.argv.slice(2)).catch((/** @type {unknown} */ error) => {
     console.error(error instanceof Error ? error.message : String(error));
     console.error("[plugin-npm-prepared-release] FAILED (exit 1)");

@@ -38,7 +38,6 @@ export type SessionCostUsageWorkerScope = {
     input: UsageCostWorkerInput,
     options: SessionCostUsageWorkerOptions,
   ) => Promise<UsageCostWorkerResult>;
-  /** Register before acquisition can wait; a failed cleanup stays owned for close retry. */
   retainCleanup: (close: () => Promise<void>) => () => void;
 };
 
@@ -62,7 +61,6 @@ export type UsageCostWorkerSession = {
   sessionFile: string;
 };
 
-/** A SQLite transcript as `[stores index, session id]`, so worker inputs name each store once. */
 export type UsageCostOverviewInstance = UsageCostWorkerSession | [store: number, sessionId: string];
 
 export type UsageDetailOperation = {
@@ -97,7 +95,6 @@ export type UsageCostWorkerOperation =
   | ({
       kind: "overview";
       pricingFingerprint: string;
-      /** Each family folds its instances into one row, in this order. */
       families: Array<UsageCostOverviewInstance[]>;
       stores: Array<{ agentId: string; storePath: string }>;
       includeUntimestamped?: boolean;
@@ -108,22 +105,20 @@ export type UsageCostWorkerOperation =
   | {
       kind: "refresh";
       pricingFingerprint: string;
-      /** The publication queue, never a direct caller awaiting a refresh. */
       background?: true;
       maxFiles?: number;
       sessionsDir?: string;
       sessionFiles?: string[];
       startMs?: number;
       rebuildRows?: SessionCostUsageRollupRow[];
+      forkRecount?: string[];
     };
 
 export type UsageCostWorkerInput = {
   kind: "usage-cost";
   location: UsageCostWorkerLocation;
   databases: UsageCostWorkerDatabase[];
-  /** Logical selectors and their physical owners captured before acquiring custody. */
   stores: Array<{ agentId: string; storePath: string; database: UsageCostWorkerDatabase }>;
-  /** Archive metadata discovery shares the roster captured before database custody. */
   archiveStorePaths: string[];
   operation: UsageCostWorkerOperation;
 };
@@ -142,7 +137,6 @@ export type UsageCostWorkerResult =
   | {
       kind: "summary";
       summary: CostUsageSummary;
-      /** Sessions to refresh before the summary is current; private sessions report none. */
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
     }
@@ -156,11 +150,8 @@ export type UsageCostWorkerResult =
     }
   | {
       kind: "overview";
-      /** One packed row per requested family, in order. */
       batch: UsageOverviewBatch;
-      /** Families with an instance whose usage is not summarized yet. */
       computing: boolean[];
-      /** Instances whose quarter rows are not written yet (refresh or upgrade backfill). */
       summarizing: number;
       cacheStatus: UsageCacheStatus;
       staleSessionFiles: string[];
@@ -171,7 +162,7 @@ export type UsageCostWorkerResult =
       changed: boolean;
       remainingFiles?: UsageCostPendingFile[];
       missingTranscripts?: true;
-      /** Archives that cannot be decoded; their last rollup is kept and the batch completes. */
+      forkRecount?: string[];
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };
 
@@ -180,7 +171,6 @@ export type UsageCostWorkerFailure = {
   error?: OpenClawStateWorkerErrorPayload;
 };
 
-/** Retain the domain failure while the pool proves native retirement. */
 export class UsageCostWorkerReplyError extends Error {
   constructor(readonly failure: UsageCostWorkerFailure) {
     super(failure.message);
@@ -201,6 +191,7 @@ type UsageCostPreparedRollup = {
   removedDates?: string[];
   replacePartitions?: boolean;
   usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
+  recount?: true;
 };
 
 type UsageCostPruneRow = {
@@ -221,6 +212,7 @@ export type UsageCostWorkerHostEffects = {
     input: {
       quarters: UsageCostQuarterBackfillRow[];
       usage: SessionUsageRowsWrite[];
+      forkRecountCompletedAt?: number;
     };
     output: boolean;
   };

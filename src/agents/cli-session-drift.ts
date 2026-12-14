@@ -11,13 +11,10 @@ export function buildCliSessionDriftNote(reasons: readonly CliSessionContentDrif
 
 const CLI_SESSION_DRIFT_NOTES = [
   buildCliSessionDriftNote(["system-prompt"]),
-  // Older native transcripts still contain tool-drift notes; strip them on display.
   buildCliSessionDriftNote(["prompt-tools"]),
   buildCliSessionDriftNote(["system-prompt", "prompt-tools"]),
 ];
 
-// Match only complete notes the producer emits; similar native user text is not context.
-// Inter-session prompts move their envelope above the note, joined by single newlines.
 export function stripCliSessionDriftNote(text: string): string {
   const envelopeLength = readInterSessionPromptEnvelope(text)?.length ?? 0;
   const separator = envelopeLength > 0 ? "\n" : "\n\n";

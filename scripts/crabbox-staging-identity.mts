@@ -17,9 +17,6 @@ export const directoryIdentitySchema = z.strictObject({
 });
 export type DirectoryIdentity = z.infer<typeof directoryIdentitySchema>;
 
-// Coalesce volume lookups only within synchronous work. An awaited operation
-// invalidates the mapping before revalidation, including device reuse on remount.
-// Directory identity is never cached.
 const volumes = new Map<string, string>();
 function volumeIdentity(path: string, dev: string) {
   if (process.platform !== "darwin") {
@@ -41,8 +38,6 @@ function volumeIdentity(path: string, dev: string) {
   const info = spawnSync("/usr/sbin/diskutil", ["info", "-plist", device.stdout.trim()], options);
   const uuid = /<key>VolumeUUID<\/key>\s*<string>([a-f0-9-]+)<\/string>/iu.exec(info.stdout)?.[1];
   if (info.error || info.status !== 0 || !uuid || !z.uuid().safeParse(uuid.toLowerCase()).success) {
-    // Non-local filesystems and unavailable disk services must not disable
-    // ordinary staging. They retain strict device matching across boots.
     volumes.set(dev, "device:" + dev);
     return "device:" + dev;
   }
@@ -60,7 +55,6 @@ export function captureDirectoryIdentity(
   }
   const dev = String(stat.dev);
   const ino = String(stat.ino);
-  // Filesystems without birthtime retain the original strict device/inode rule.
   if (stat.birthtimeNs <= 0n) {
     return { dev, ino };
   }
@@ -100,9 +94,6 @@ export function sameDirectoryIdentity(
   if (actual.dev === expected.dev) {
     return true;
   }
-  // Legacy receipts cannot prove their old volume UUID. Only macOS's dev-only
-  // remount case is admitted at the receipt-bound path. Inode reuse after deletion
-  // is guarded by birthtime preceding the receipt, then persisted as exact evidence.
   return Boolean(
     process.platform === "darwin" &&
     actual.stable?.volume.startsWith("uuid:") &&

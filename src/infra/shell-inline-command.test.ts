@@ -1,4 +1,3 @@
-// Covers shell inline command flag parsing.
 import { describe, expect, it } from "vitest";
 import {
   advancePosixInlineOptionScan,

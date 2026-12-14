@@ -275,7 +275,6 @@ export function buildCronMocks(
     ...extraFailedJobs,
     ...backlogFailedJobs,
   ];
-  // A native delivery/wake lane also binds these jobs to the session's automation panel.
   if (options.sessionKey) {
     for (const job of jobs) {
       job.sessionKey = options.sessionKey;
@@ -395,9 +394,6 @@ export function buildCronMocks(
       ],
     },
     "cron.list": cronListResponseFixture([
-      // Cases mirror the concrete queries today's Cron UI issues. Unknown combinations fall back
-      // to the full fixture list; dynamic evaluation is intentionally out of scope because the
-      // scenario is JSON-serialized into the page rather than installed as a live responder.
       {
         match: { enabled: "enabled", lastRunStatus: "error" },
         response: listResult(failedJobs, { limit: failedJobs.length }),
@@ -456,7 +452,6 @@ export function buildCronMocks(
         },
       })),
     },
-    // Writes acknowledge the UI action but intentionally keep the fixture snapshot immutable.
     "cron.add": { id: "mock-cron-created" },
     "cron.update": { ok: true },
     "cron.remove": { ok: true },

@@ -13,7 +13,6 @@ import {
 } from "../media-understanding/shared.js";
 import type { GeneratedMusicAsset } from "./types.js";
 
-/** Candidate audio file returned by a provider before download. */
 type GeneratedMusicFileCandidate = {
   url: string;
   mimeType?: string;
@@ -28,14 +27,12 @@ type GeneratedMusicResponseHandle = {
 
 function normalizeSpecificAudioMimeType(value: unknown): string | undefined {
   const mimeType = normalizeOptionalString(value)?.split(";")[0]?.trim().toLowerCase();
-  // Generic binary types are less useful than known audio fallbacks for saved track names.
   if (!mimeType || mimeType === "application/octet-stream" || mimeType === "binary/octet-stream") {
     return undefined;
   }
   return mimeType;
 }
 
-/** Extract URL/file candidates from common provider response keys. */
 export function extractGeneratedMusicFileCandidates(
   payload: unknown,
   keys: readonly string[] = ["audio", "audio_file"],
@@ -71,7 +68,6 @@ export function extractGeneratedMusicFileCandidates(
   return candidates;
 }
 
-/** Convert a base64 provider payload into a generated music asset. */
 export function generatedMusicAssetFromBase64(params: {
   base64: string;
   mimeType: string;
@@ -90,7 +86,6 @@ export function generatedMusicAssetFromBase64(params: {
   };
 }
 
-/** Download a generated music URL with size limits and inferred audio metadata. */
 export async function downloadGeneratedMusicAsset(params: {
   candidate: GeneratedMusicFileCandidate;
   timeoutMs: number;
@@ -100,7 +95,6 @@ export async function downloadGeneratedMusicAsset(params: {
   index?: number;
   maxBytes?: number;
   validateBinaryResponse?: boolean;
-  /** Zero disables the binary reader's idle timeout without changing the total deadline. */
   chunkTimeoutMs?: number;
   includeSourceUrl?: boolean;
   fetchResponse?: (params: {
