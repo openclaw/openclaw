@@ -353,7 +353,7 @@ export function prepareColdSweepNavigation(
   if (plan.afterSeq === undefined) {
     return undefined;
   }
-  const scope = sqliteSessionIdWriteScope(plan.sessionId);
+  const scope = [sqliteSessionIdWriteScope(plan.sessionId)];
   let token: string | undefined;
   const opened = withOpenClawAgentDatabaseReadOnly((database) => {
     token = readSqliteDatabaseScopedWriteTokenForPath(database.path, scope);

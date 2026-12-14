@@ -353,7 +353,9 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
       expect(sweep(large.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
       expect(read().every((row) => row.event_json === null && row.event_zstd === null)).toBe(true);
       const updatesBeforeRepeat = work.counts.update;
-      expect(sweep(-1, 256)).toEqual({ rows: 8, afterSeq: before[7]!.seq });
+      const repeatFirst = sweep(-1, 256);
+      expect(repeatFirst).toEqual({ rows: 4, afterSeq: before[3]!.seq });
+      expect(sweep(repeatFirst.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
       expect(work.counts.update).toBe(updatesBeforeRepeat);
     } finally {
       work.restore();

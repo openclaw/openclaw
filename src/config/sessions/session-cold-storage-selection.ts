@@ -444,6 +444,7 @@ export function readSessionAdmissionProtectionKeys(
     return keys;
   }
   const selectedIds = [...selected];
+  const postgres = isPostgresSqlConnection(database.db);
   const db = getNodeSqliteKysely<DB>(database.db);
   for (const row of iterateSqliteQuerySync(
     database.db,
@@ -459,14 +460,23 @@ export function readSessionAdmissionProtectionKeys(
           .end()
           .as("entry_json"),
       )
-      .where((eb) =>
-        eb.or([
+      .where((eb) => {
+        const firstCode = eb.fn<number>(postgres ? "ascii" : "unicode", ["current_session_id"]);
+        const lastCode = eb.fn<number>(postgres ? "ascii" : "unicode", [
+          postgres
+            ? eb.fn<string>("right", ["current_session_id", eb.val(1)])
+            : eb.fn<string>("substr", ["current_session_id", eb.val(-1), eb.val(1)]),
+        ]);
+        return eb.or([
           eb("entry_valid", "!=", 1),
           eb("has_optional_references", "!=", 0),
           eb("current_session_id", "in", sqliteStringSet(selectedIds)),
-          eb(eb.fn<string>("trim", ["current_session_id"]), "in", sqliteStringSet(selectedIds)),
-        ]),
-      ),
+          eb(firstCode, "<=", 32),
+          eb(firstCode, ">=", 160),
+          eb(lastCode, "<=", 32),
+          eb(lastCode, ">=", 160),
+        ]);
+      }),
   )) {
     assertCurrent?.();
     const entry =

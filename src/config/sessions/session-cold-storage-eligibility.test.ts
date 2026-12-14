@@ -201,6 +201,7 @@ it("checks selected windows against their owners and all cross-generation refere
 it("uses admitted reference facts while retaining invalid and trimmed current IDs", () => {
   addNode("current");
   addNode(" padded ");
+  addNode("\ttabbed\t");
   for (let i = 0; i < 100; i++) {
     addNode(`unrelated-${i}`);
   }
@@ -218,6 +219,7 @@ it("uses admitted reference facts while retaining invalid and trimmed current ID
       readSessionAdmissionProtectionKeys({ db: database }, [
         "current",
         "padded",
+        "tabbed",
         "historical",
         "invalid",
       ]),
@@ -225,11 +227,12 @@ it("uses admitted reference facts while retaining invalid and trimmed current ID
       new Set([
         "agent:main:current",
         "agent:main: padded",
+        "agent:main:\ttabbed",
         "agent:main:reference-owner",
         "agent:main:invalid",
       ]),
     );
-    expect(work.rowCounts.nodes).toBe(4);
+    expect(work.rowCounts.nodes).toBe(5);
     expect(parse).toHaveBeenCalledTimes(2);
   } finally {
     work.restore();
