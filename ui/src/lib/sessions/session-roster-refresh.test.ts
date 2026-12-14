@@ -32,14 +32,48 @@ function resultFor(agentId: string, ts: number) {
   return sessionsResult([{ key: `agent:${agentId}:main`, kind: "direct", updatedAt: ts }], ts);
 }
 describe("session roster refresh", () => {
-  it("omits the worker filter when the Gateway has not advertised it", async () => {
+  it("omits the worker filter on a one-shot read without support", async () => {
     const request = vi.fn().mockResolvedValue(resultFor("main", 1));
-    const { sessions, watch } = rosterFixture(request);
-    const query = { agentId: "main", source: "sidebar" as const, excludeSubagentKeys: true };
+    const { sessions } = rosterFixture(request);
+    await sessions.list({ agentId: "main", excludeSubagentKeys: true });
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
+  });
+  it("refreshes the effective window when an off-page worker moves to the front", async () => {
+    vi.useFakeTimers();
+    const worker = {
+      key: "agent:main:subagent:recent",
+      sessionId: "worker",
+      kind: "direct" as const,
+      updatedAt: 10,
+    };
+    const request = vi
+      .fn()
+      .mockResolvedValue({ ...resultFor("main", 1), hasMore: true, nextOffset: 1 });
+    const { sessions, watch, emitEvent, listRows } = rosterFixture(request);
+    const query = {
+      agentId: "main",
+      source: "sidebar" as const,
+      archivedFilter: "all" as const,
+      excludeSubagentKeys: true,
+      limit: 1,
+    };
     watch(query);
     await sessions.refreshList({ ...query, force: true });
     expect(request).toHaveBeenCalledOnce();
     expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
+    request.mockResolvedValue({ ...sessionsResult([worker], 10), hasMore: true, nextOffset: 1 });
+    emitEvent(
+      changed({
+        agentId: "main",
+        reason: "patch",
+        sessionKey: worker.key,
+        session: worker,
+        ancestorSessions: [],
+      }),
+    );
+    await advance(5000);
+    expect(listRows(query)?.map((row) => row.key)).toEqual([worker.key]);
   });
 
   it("retains the shared cursor depth without counting owner-first bonus rows", async () => {

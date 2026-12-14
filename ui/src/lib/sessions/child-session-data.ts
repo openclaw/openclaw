@@ -56,11 +56,18 @@ export async function fetchChildSessionRows(params: {
     }
     throw new Error(missingResultError);
   }
-  if (
-    pagination?.hasMore === false &&
-    (pagination.totalCount === undefined || pagination.count >= pagination.totalCount)
-  ) {
-    return [...new Map(first.sessions.map((row) => [row.key, row])).values()];
+  const readWindow = (result: SessionsListResult) => {
+    const total = pagination?.totalCount ?? result.totalCount;
+    const count = pagination?.count ?? result.sessions.length;
+    const more = pagination?.hasMore ?? result.hasMore ?? (total !== undefined && count < total);
+    if (!more && (total === undefined || count >= total)) {
+      return { rows: [...new Map(result.sessions.map((row) => [row.key, row])).values()] };
+    }
+    return { nextOffset: more ? (pagination?.nextOffset ?? result.nextOffset ?? count) : 0 };
+  };
+  const initial = readWindow(first);
+  if (initial.rows) {
+    return initial.rows;
   }
   const [{ fetchPagedSessionRows }] = await Promise.all([
     import("./paged-session-rows.ts"),
@@ -72,8 +79,7 @@ export async function fetchChildSessionRows(params: {
   return fetchPagedSessionRows({
     list,
     initialResult: readResult(),
-    resultKind: "window",
-    windowPagination: () => pagination,
+    window: readWindow,
     isCurrent: params.isCurrent,
     missingResultError,
     incompletePaginationError: "The child session list kept changing. Try again.",
