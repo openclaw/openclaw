@@ -434,8 +434,10 @@ export function BrowserPanelChrome(
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
   const loginHere = () =>
-    props.controller.activeTargetId === props.controller.loginTab?.id ||
-    props.controller.activeTargetId === props.controller.login?.tab.targetId;
+    props.controller.login &&
+    !props.controller.login.waitingForRelease &&
+    (props.controller.activeTargetId === props.controller.loginTab?.id ||
+      props.controller.activeTargetId === props.controller.login.tab.targetId);
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -548,7 +550,7 @@ export function BrowserPanelChrome(
               <span>{t("browser.signInAccess")}</span>
             </div>
           )}
-          {props.controller.controlling ? (
+          {loginHere() && props.controller.controlling ? (
             <button class="btn" onClick={() => props.controller.toggleControl()}>
               {t("browser.releaseControl")}
             </button>
@@ -573,7 +575,8 @@ export function BrowserPanelChrome(
             </button>
           )}
         </div>
-      ) : (
+      ) : null}
+      {loginHere() ? null : (
         <BrowserToolbar
           controller={props.controller}
           mobilePresentation={props.mobilePresentation}

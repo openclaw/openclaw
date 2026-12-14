@@ -350,10 +350,7 @@ export async function handleBrowserGatewayRequest({
       await finishBrowserLogin(panelSessionKey, id, methodRaw === "DELETE");
       respond(true, { ok: true });
     } catch {
-      reject(
-        ErrorCodes.UNAVAILABLE,
-        "Couldn’t notify the agent. Try again or send a message in the chat.",
-      );
+      reject(ErrorCodes.UNAVAILABLE, "Couldn’t notify the agent. Try again.");
     }
     return;
   }

@@ -36,7 +36,7 @@ import {
 } from "./browser-panel-state.ts";
 import { BrowserPanelStream } from "./browser-panel-stream.ts";
 import { BrowserPanelViewportOwner } from "./browser-panel-viewport-owner.ts";
-import { browserRouteKey, type BrowserRoute } from "./browser-target.ts";
+import { browserRouteKey, browserTabKey, type BrowserRoute } from "./browser-target.ts";
 import {
   normalizeBrowserUrlDraft,
   normalizeChromePageUrlDraft,
@@ -607,7 +607,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    async showLogin(login?: BrowserLogin, reveal = false): Promise<void> {
+    async showLogin(request?: BrowserLogin, reveal = false): Promise<void> {
+      const login =
+        request && host.fixedTab && browserTabKey(host.fixedTab) !== browserTabKey(request.tab)
+          ? undefined
+          : request;
       const resume =
         !panel.login?.sending && (reveal || (panel.login?.waitingForRelease && !panel.controlling));
       if ((!resume && panel.login?.id === login?.id) || !host.sessionKey || host.dashboardTarget) {
