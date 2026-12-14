@@ -843,20 +843,29 @@ export async function runAcpHarnessAttempt(params: {
     const serializedReplay =
       !handoffContext && previous.length ? serializeReplay(previous) : undefined;
     const newestText = serializedReplay?.turns.at(-1)?.text;
-    const hasNewest = (candidate: string | undefined) =>
-      newestText === undefined || (candidate !== undefined && candidate.endsWith(newestText));
+    const summaryText = serializedReplay?.summary;
+    const replayPriority = (candidate: string | undefined) => {
+      if (newestText && !candidate?.endsWith(newestText)) {
+        return 0;
+      }
+      return summaryText && !candidate?.startsWith(summaryText) ? 1 : 2;
+    };
     const reserveReplay = serializedReplay
       ? boundReplayContext(serializedReplay, historyBytes, replayTokens)
       : undefined;
+    const reservePriority = replayPriority(reserveReplay);
     const fullReplay =
-      serializedReplay && !hasNewest(reserveReplay)
+      serializedReplay && noticeBytes > 0 && reservePriority < 2
         ? boundReplayContext(
             serializedReplay,
             Math.max(0, textAllowanceBytes),
             Math.max(0, textAllowanceTokens),
           )
         : undefined;
-    const replay = fullReplay !== undefined && hasNewest(fullReplay) ? fullReplay : reserveReplay;
+    const replay =
+      fullReplay !== undefined && replayPriority(fullReplay) > reservePriority
+        ? fullReplay
+        : reserveReplay;
     const promptParts = handoffContext?.promptParts ?? [
       ...(instructions ? [instructions] : []),
       ...(replay === undefined ? [] : [`${CONTEXT_HEADER}${replay}`]),
@@ -946,10 +955,10 @@ export async function runAcpHarnessAttempt(params: {
         remainingBytes + reservedWindowBytes >= noticeBytes &&
         textBytes + reservedTextBytes >= noticeBytes &&
         remainingTokens + reservedTokens >= noticeTokens;
-      const replayHasNewest = hasNewest(replay);
+      const priority = replayPriority(replay);
       const noticeWanted = mediaOmitted && noticeFits();
       let noticeIndex = historyIndex;
-      if (serializedReplay && !(replayHasNewest && noticeWanted)) {
+      if (serializedReplay && (priority < 2 || !noticeWanted)) {
         const replaySize = replay === undefined ? 0 : Buffer.byteLength(replay);
         const replayCost = replay === undefined ? 0 : estimateTextTokens(replay);
         const frameBytes =
@@ -965,8 +974,10 @@ export async function runAcpHarnessAttempt(params: {
         );
         if (
           reclaimed !== undefined &&
-          ((!replayHasNewest && hasNewest(reclaimed)) ||
-            (!noticeWanted && Buffer.byteLength(reclaimed) > replaySize))
+          (replayPriority(reclaimed) > priority ||
+            (!noticeWanted &&
+              replayPriority(reclaimed) === priority &&
+              Buffer.byteLength(reclaimed) > replaySize))
         ) {
           promptParts.splice(
             replay === undefined ? historyIndex : historyIndex - 1,

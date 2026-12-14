@@ -2704,6 +2704,24 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       Buffer.byteLength(expected) + 10,
     );
     expect(replayParts(sent(1))).toEqual(replayParts(expected));
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async ({ message }) => ({
+        images:
+          message.timestamp === 3
+            ? [{ type: "image" as const, mimeType: "image/png", data: "x".repeat(700_000) }]
+            : [],
+      }),
+    };
+    const limit =
+      Buffer.byteLength(expected) +
+      Buffer.byteLength("\n[Earlier attachment contents omitted to fit the model context]");
+    await runAttempt(input, runtime, ["fixture"], "fixture", limit);
+    const text = sent(2);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(limit);
+    expect(text).toContain(summary.summary);
+    expect(text).toContain("[User]: Use B");
   });
 
   it("keeps a complete newest correction when the summary cannot fit beside it", async () => {
