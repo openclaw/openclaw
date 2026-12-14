@@ -231,8 +231,9 @@ Allowlists and policies:
 - Quoting one of the bot's own messages counts as addressing it, so a group reply made with LINE's quote gesture reaches the agent without an explicit mention. Set `channels.defaults.implicitMentions.quotedBot: false` to stop it from bypassing the mention requirement. LINE reads that shared default and has no channel-scoped `implicitMentions` block of its own. See [Groups](/channels/groups). The bot recognizes a quote of its own message from the most recent ones it remembers sending (a few hundred per account), so quoting an older message, or one sent before the last Gateway restart, still needs a mention.
 - Editing a skipped group message before asking a question updates the history
   the bot sees. An edit alone does not start a reply.
-- If the question is already queued to steer an active reply, the built-in agent
-  and Codex use edits received before model submission. Claude CLI may still use
+- If a question is waiting to steer an active reply, the built-in agent uses edits
+  received before it records the question in the session. Codex uses edits
+  received before it submits the question to the model. Claude CLI may still use
   the earlier text. An edit does not change a question already submitted.
 - Static sender access groups can be referenced from `allowFrom`, `groupAllowFrom`, and per-group `allowFrom` with `accessGroup:<name>`. See [Access groups](/channels/access-groups).
 - Runtime note: if `channels.line` is completely missing, runtime falls back to `groupPolicy="allowlist"` for group checks (even if `channels.defaults.groupPolicy` is set).
