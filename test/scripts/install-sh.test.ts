@@ -3359,8 +3359,6 @@ JS
       run_pnpm() {
         if [[ "$3" == build ]]; then
           mkdir -p "$2/dist"; touch "$2/dist/entry.js"
-        elif [[ "$3" == install && "$2" != "$repo" ]]; then
-          ln -s "$PWD"/{node_modules,src,packages,tsconfig.json} "$2/"
         fi
       }
       OS=macos
@@ -3377,8 +3375,7 @@ JS
       [[ "$rejected" != 0 && ! -d "$repo/dist" && "$(git -C "$repo" rev-parse HEAD)" != "$OPENCLAW_VERSION" ]] || { echo "Rejected update replaced the CLI"; exit 1; }
       install_openclaw_from_git "$repo"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
-      ln -s "$PWD"/{node_modules,src,packages,tsconfig.json} "$repo/"
-      printf '%s\\n' /dist /node_modules /src /packages /tsconfig.json /openclaw.mjs >> "$repo/.git/info/exclude"
+      printf '%s\\n' /dist /openclaw.mjs >> "$repo/.git/info/exclude"
       printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ -f "$HOME/loaded" ] && { echo "state = running"; exit 0; }\\necho "Could not find service" >&2\\nexit 113\\n' "$UID" > "$HOME/.local/bin/launchctl"
       chmod +x "$HOME/.local/bin/launchctl"
       export PATH="$HOME/.local/bin:$PATH"
@@ -3389,6 +3386,10 @@ JS
         touch "$HOME/loaded"
         (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         rm "$HOME/loaded"
+        mkdir -p "$HOME/Library/LaunchAgents"
+        touch "$HOME/Library/LaunchAgents/ai.openclaw.gateway.plist"
+        (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
+        rm "$HOME/Library/LaunchAgents/ai.openclaw.gateway.plist"
         bounded_probe_output() { echo '{'; }
         (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         exit 0
@@ -3401,7 +3402,7 @@ JS
         "$HOME/.local/bin/openclaw" --version
       )
       (
-        rm "$repo/dist/entry.js" "$repo/node_modules"
+        rm "$repo/dist/entry.js"
         gateway_before_install="" install_openclaw_from_git "$repo"
         test -f "$repo/dist/entry.js"
       )

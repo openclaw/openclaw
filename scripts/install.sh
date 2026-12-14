@@ -3137,7 +3137,7 @@ install_openclaw_from_git() {
             wrapper_node="$(type -P node)" || return 1
         fi
         capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "${wrapper_entry:-$repo_dir/openclaw.mjs}"
-        if ! inspect_macos_git_gateway "$wrapper_node" "$repo_dir" "$gateway_status_before"; then
+        if ! gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")"; then
             ui_error "Could not check the Gateway. Check the saved service and try again."
             return 1
         fi
@@ -4045,33 +4045,45 @@ macos_gateway_runtime_before_install() {
     gateway_service_status_json "$claw" | macos_gateway_runtime_from_status "${2:-node}"
 }
 
-inspect_macos_git_gateway() {
-    local probe_dir="$2"
-    if [[ -s "$3" ]]; then
-        gateway_before_install="$(macos_gateway_runtime_from_status "$1" "$2" git < "$3")"
-        return
-    fi
-    if [[ ! -d "$probe_dir/node_modules/tsx" ]]; then
-        probe_dir="$(mktemp -d)" || return 1
-        TMPFILES+=("$probe_dir")
-        git -C "$2" archive HEAD | tar -x -C "$probe_dir" || return 1
-        ensure_node "$probe_dir" || return 1
-        ensure_pnpm "$probe_dir" || return 1
-        CI=true run_quiet_step "Preparing to check the Gateway" run_pnpm -C "$probe_dir" install --frozen-lockfile --ignore-scripts || return 1
-    fi
-    (cd "$probe_dir" && "$1" --import tsx --input-type=module -e '
-import { hasInstalledLaunchAgentDefinition } from "./src/daemon/launchd-runtime.ts";
-if (await hasInstalledLaunchAgentDefinition({env: process.env, timeoutMs: Number(process.argv[1]) * 1000})) process.exit(1);
-' "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}") || return 1
-    gateway_before_install=absent
-}
-
 macos_gateway_runtime_from_status() {
     "$1" -e '
-const [installRoot, method] = process.argv.slice(1);
+const [installRoot, method, seconds] = process.argv.slice(1);
 function runtime() {
   const fs = require("node:fs");
-  const { service, config } = JSON.parse(fs.readFileSync(0, "utf8"));
+  const status = fs.readFileSync(0, "utf8");
+  if (method === "git" && !status) {
+    const { spawnSync } = require("node:child_process");
+    const profile = process.env.OPENCLAW_PROFILE?.trim();
+    const label = process.env.OPENCLAW_LAUNCHD_LABEL?.trim() ||
+      "ai.openclaw." + (profile && profile.toLowerCase() !== "default" ? profile : "gateway");
+    if (!/^[a-z0-9._-]+$/i.test(label) ||
+        fs.lstatSync(process.env.HOME + "/Library/LaunchAgents/" + label + ".plist", {throwIfNoEntry:false})) process.exit(1);
+    const options = {encoding:"utf8", timeout:Number(seconds) * 1000};
+    for (const domain of ["gui/" + process.getuid(), "system"]) {
+      const probe = spawnSync("launchctl", ["print", domain + "/" + label], options);
+      if (probe.error || probe.status !== 113 || !/could not find service|no such process|not found/i.test(probe.stderr || probe.stdout)) process.exit(1);
+    }
+    const dir = "/Library/LaunchDaemons";
+    if (fs.statSync(dir, {throwIfNoEntry:false})) {
+      for (const file of fs.readdirSync(dir).filter(name => name.endsWith(".plist"))) {
+        const path = dir + "/" + file;
+        let input;
+        try {
+          if (!fs.statSync(path).isFile()) process.exit(1);
+          input = fs.readFileSync(path);
+        } catch (error) {
+          if (["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) continue;
+          throw error;
+        }
+        const plutil = (...args) => spawnSync("/usr/bin/plutil", [...args, "--", "-"], {...options, input});
+        const result = plutil("-extract", "Label", "raw", "-expect", "string", "-n", "-o", "-");
+        if (result.status === 1 && plutil("-lint").status === 0) continue;
+        if (result.status !== 0 || result.stdout === label) process.exit(1);
+      }
+    }
+    return "absent";
+  }
+  const { service, config } = JSON.parse(status);
   if (method === "git" && typeof service?.loaded !== "boolean") process.exit(1);
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
@@ -4108,7 +4120,7 @@ try { console.log(runtime()); } catch {
   if (method === "git") process.exit(1);
   console.log("unknown");
 }
-' "${2:-}" "${3:-}"
+' "${2:-}" "${3:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
 }
 
 supports_macos_bun_gateway_refresh() {
