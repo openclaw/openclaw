@@ -688,7 +688,7 @@ function reviewHistory(runs: unknown[], history?: Record<string, unknown[]>) {
 }
 
 it("keeps an edited automation’s transcript failure in the tally and row after a success", async () => {
-  const runs = [{ ...childRun(), summary: "Scribe status: no_change" }];
+  const runs: unknown[] = [{ ...childRun(), summary: "Scribe status: no_change" }];
   const { job, render, calls, invoke } = reviewHistory(runs, {
     [reviewAt]: [
       { ...userText("Check the source and end with a Scribe status line."), timestamp: reviewAt },
@@ -708,6 +708,8 @@ it("keeps an edited automation’s transcript failure in the tally and row after
   runs.pop();
   job.state = { ...job.state, lastRunStatus: "error" };
   expect(statusText(await render())).toMatch(/^On.*all succeeded/);
+  runs[0] = { ...childRun(nextReview), status: undefined };
+  expect(statusText(await render())).toMatch(/^Failing.*1 of 1 failed/);
 });
 
 const reviewClaim = (offset: number) => ({
@@ -771,7 +773,7 @@ it("counts only the scheduled turn in a shared chat even with a complete summary
   expect(invoke).toHaveBeenCalledTimes(1);
   messages.push(
     scheduledReply(),
-    { ...userText("Check again"), timestamp: reviewAt + 80 },
+    { ...userText("Check again"), timestamp: reviewAt + 40 },
     { ...statusLine("needs attention", "Check settings"), timestamp: reviewAt + 90 },
   );
   expect(statusText(await render())).toContain("Needs attention");

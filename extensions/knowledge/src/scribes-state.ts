@@ -614,13 +614,17 @@ export async function loadScribes(
       const bounds = loaded?.bounds ?? fallback;
       if (settledAt !== undefined) {
         const sentAt = messageTime(messages[sentIndex]);
+        const manualAt =
+          sentAt !== undefined && sentAt > settledAt
+            ? (messageTime(answer.reply) ?? sentAt)
+            : sentAt;
         const outcomeAt = isCronRunSessionKey(latest?.sessionKey)
           ? settledAt
           : (bounds?.until ?? latest?.ts ?? settledAt + (duration ?? 0));
         const superseded =
-          sentAt === undefined
+          manualAt === undefined
             ? Boolean(skipped || latest || fallback?.result)
-            : sentAt <= outcomeAt;
+            : manualAt <= outcomeAt;
         if (!current || superseded) {
           current = result;
         }
@@ -677,6 +681,10 @@ async function loadRuns(
   const runs = result?.entries ?? [];
   const at = job.state.lastRunAtMs;
   const latest = at === undefined ? undefined : runs.find((run) => run.runAtMs === at);
+  if (latest && !latest.status) {
+    latest.status =
+      job.state.lastRunStatus ?? ((job.state.consecutiveErrors ?? 0) > 0 ? "error" : undefined);
+  }
   let bounds: { since?: number; until?: number } | undefined;
   await Promise.all(
     (detail ? runs : latest ? [latest] : []).map(async (run) => {
