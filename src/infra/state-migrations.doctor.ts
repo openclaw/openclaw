@@ -703,6 +703,9 @@ async function detectLegacyStateMigrationsInReadSnapshot(
       sources: legacyAgentSources,
       targetDir: targetAgentDir,
       hasLegacy: agentDirHasLegacy,
+      hasInspectionFailures: legacyAgentInspections.some(
+        ({ inspection }) => inspection.status === "failed",
+      ),
     },
     pluginPlans: {
       hasLegacy: pluginPlans.length > 0,

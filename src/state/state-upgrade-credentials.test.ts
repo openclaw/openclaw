@@ -100,3 +100,44 @@ it.each([
     );
   },
 );
+
+it("does not enter legacy apply for unrelated plugin discovery warnings", async () => {
+  await withOpenClawTestState(
+    {
+      label: "boot-unrelated-warning",
+      prepareProfileCatalog: false,
+      env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+    },
+    async (state) => {
+      await state.writeConfig({ plugins: { enabled: false }, session: { idleMinutes: 45 } });
+      const detect = migrations.detectLegacyStateMigrations;
+      vi.spyOn(migrations, "detectLegacyStateMigrations").mockImplementation(async (...args) => {
+        const result = await detect(...args);
+        return {
+          ...result,
+          warnings: [...result.warnings, "Unrelated plugin discovery unavailable."],
+        };
+      });
+      const apply = vi.spyOn(migrations, "autoMigrateLegacyState");
+      const lock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        expect(
+          await lock!.run(() =>
+            upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
+          ),
+        ).toEqual({ status: "upgraded" });
+        expect(apply).not.toHaveBeenCalled();
+        expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toHaveProperty(
+          "session.reset.idleMinutes",
+          45,
+        );
+      } finally {
+        await lock?.release();
+      }
+    },
+  );
+});

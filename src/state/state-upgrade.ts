@@ -847,7 +847,7 @@ function hasRealLegacyWork(
   inspectSharedAuthLegacySourceFile: typeof import("../agents/auth-profiles/shared-store-bootstrap.js").inspectSharedAuthLegacySourceFile,
   hasPendingSharedAuthCleanup: typeof import("../agents/auth-profiles/shared-store-bootstrap.js").hasPendingSharedAuthCleanup,
 ): boolean {
-  if (detected.warnings.length > 0) {
+  if (detected.agentDir.hasInspectionFailures) {
     return true;
   }
   for (const [kind, source] of Object.entries(detected)) {
