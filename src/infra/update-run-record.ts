@@ -179,6 +179,9 @@ export function isAcknowledgedAbandonedUpdateRun(
   );
 }
 
+// Spans update restart scheduling to the old Gateway's admission fence.
+export const UPDATE_RESTART_WAIT_STEP = "waiting-for-active-work";
+
 export type FinishUpdateRunResult = {
   status: Exclude<UpdateRunRecord["status"], "running">;
   reason?: string;
@@ -222,7 +225,14 @@ export function finishUpdateRunRecord(
   });
   record.finishedAtMs = now;
   record.after = { ...record.after, ...result.after };
-  record.downtimeMs = result.downtimeMs ?? record.downtimeMs;
+  // One source: the old Gateway's restart fence to the end of the restarting phase, when the
+  // new Gateway is ready. Updaters' own measurements cover restarts without a fence.
+  const fenceAtMs = record.steps.find((step) => step.step === UPDATE_RESTART_WAIT_STEP)?.endedAtMs;
+  const readyAtMs = record.steps.find((step) => step.step === "restarting")?.endedAtMs;
+  record.downtimeMs =
+    fenceAtMs !== undefined && readyAtMs !== undefined && readyAtMs >= fenceAtMs
+      ? readyAtMs - fenceAtMs
+      : (result.downtimeMs ?? record.downtimeMs);
 }
 
 export function isUnacknowledgedPackageOwnerRefusal(record: UpdateRunRecord): boolean {

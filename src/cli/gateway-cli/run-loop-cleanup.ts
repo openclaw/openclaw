@@ -15,11 +15,12 @@ import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../process/supervisor/cancellatio
 import { shutdownProcessSupervisor } from "../../process/supervisor/index.js";
 import { settlesWithin } from "../../shared/settle-within.js";
 import { requestSettledExitWatchdog } from "../one-shot-exit.js";
-import { flushGatewayLogsBeforeExit } from "./run-loop-exit.js";
+import { armGatewayShutdownHardExitWatchdog, flushGatewayLogsBeforeExit } from "./run-loop-exit.js";
 import type { GatewayShutdownFailure } from "./run-loop-terminal.js";
 import type { ShutdownHardExitWatchdog } from "./shutdown-hard-exit.js";
 
 const SETTLED_EXIT_WATCHDOG_MS = 1_000;
+const CUSTODY_RELEASED_EXIT_MS = 5_000;
 
 export function createGatewayRunCleanup(
   ownsProcessLifecycle: boolean | undefined,
@@ -34,10 +35,20 @@ export function createGatewayRunCleanup(
   let cleanupFailed = false;
   let processResourcesDrained = false;
   let resourcesRetained = false;
+  // Overrun steps count until they settle; retention errors never do.
+  let unsettled = 0;
+  let custodyWatchdog: ShutdownHardExitWatchdog | undefined;
   const retainedDetails = new Set<string>();
-  const canClearRequestWatchdogs = () => !resourcesRetained;
-  const retainResources = (name: string, detail: string) => {
+  const canClearRequestWatchdogs = () => unsettled === 0;
+  const retainResources = (name: string, detail: string, work?: Promise<void>) => {
     resourcesRetained = true;
+    unsettled += 1;
+    void work?.then(
+      () => {
+        unsettled -= 1;
+      },
+      () => undefined,
+    );
     onRetained();
     if ([...retainedDetails].some((reported) => reported.includes(detail))) {
       return;
@@ -47,8 +58,9 @@ export function createGatewayRunCleanup(
   };
   const settleResource = async (name: string, run: () => void | Promise<void>, graceMs = 5_000) => {
     try {
-      if (!(await settlesWithin(measureGatewayCloseStep(name, run), graceMs))) {
-        retainResources(name, `cleanup exceeded ${graceMs}ms`);
+      const work = measureGatewayCloseStep(name, run);
+      if (!(await settlesWithin(work, graceMs))) {
+        retainResources(name, `cleanup exceeded ${graceMs}ms`, work);
         return false;
       }
       return true;
@@ -221,13 +233,20 @@ export function createGatewayRunCleanup(
       completion: Promise<void> | undefined,
     ) {
       if (!(await waitForPersistence(completion))) {
-        throw new Error("Gateway state custody release did not settle; successor cannot start");
+        logger.warn("state custody release is waiting for restart.close.persistence");
+        await completion;
       }
       await measureGatewayCloseStep(
         "restart.close.state-custody",
         () => lock?.release(),
         () => ({ stateDir: lock?.stateDir }),
       );
+    },
+    // Non-state teardown, a blocked main thread or a hung exit must not outlive state custody.
+    boundTeardownAfterCustodyRelease() {
+      if (ownsProcessLifecycle) {
+        custodyWatchdog ??= armGatewayShutdownHardExitWatchdog(CUSTODY_RELEASED_EXIT_MS, logger);
+      }
     },
     async waitForStop(owner: { getStopCompletion: () => Promise<void> | undefined }) {
       const completion = owner.getStopCompletion();

@@ -289,6 +289,34 @@ export function registerShutdownCompletionTests(f: UpdateRespawnFixtures): void 
     });
   });
 
+  it("keeps the restart deadline when an update upgrades it during close", async () => {
+    process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-gateway.service";
+    setPlatform("linux");
+    f.systemctl.mockResolvedValue(systemdReply());
+    await withShutdownClock(async ({ captureSignal, close }) => {
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+      try {
+        close.mockReturnValue(createDeferredCore().promise);
+        const restartSignal = captureSignal("SIGUSR2");
+        restartSignal();
+        await vi.advanceTimersByTimeAsync(20_000);
+        f.peekGatewayRestartReason.mockReturnValue("update.run");
+        f.consumeGatewayRestartIntent.mockReturnValueOnce({ reason: "update.run", force: true });
+        restartSignal();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.gatewayLog.info).toHaveBeenCalledWith(
+          "received SIGUSR2 during shutdown; upgrading to update.run",
+        );
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(f.gatewayLog.warn).toHaveBeenCalledWith(
+          expect.stringContaining("shutdown deadline reached before restart"),
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
   it("bounds abandoned cleanup after a zero-drain request and managed parking", async () => {
     process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-gateway.service";
     setPlatform("linux");
@@ -356,8 +384,13 @@ export function registerShutdownCompletionTests(f: UpdateRespawnFixtures): void 
       f.flushLogger.mockRejectedValueOnce(new Error("shutdown cleanup failed"));
       captureSignal("SIGUSR2")();
       await vi.advanceTimersByTimeAsync(0);
-      expectCallCount(1, close, f.armShutdownHardExitWatchdog);
+      expect(close).toHaveBeenCalledOnce();
       await expect(loopPromise).resolves.toBe(1);
+      // The request deadline, then the short bound once state custody is released.
+      expect(f.armShutdownHardExitWatchdog).toHaveBeenCalledTimes(2);
+      expect(f.armShutdownHardExitWatchdog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ delayMs: 5_000 }),
+      );
       expect(f.cancelShutdownHardExitWatchdog).toHaveBeenCalledOnce();
       expect(f.requestSettledExitWatchdog).toHaveBeenCalledExactlyOnceWith(
         1_000,

@@ -419,9 +419,15 @@ names and executable strings are bounded to 255 characters and JSON escaped. On 
 which supervisors count as a clean stop. A non-zero status, which can be a
 supervisor restart instruction, and Windows keep the report only. A recorded
 cleanup rejection with status `1` and no retained work uses `SIGUSR2` after one second,
-so supervisors observe failure; logs and any stability bundle preserve the reason. Pending persistence or
-retained resources still keep the hard deadline. A duplicate `SIGTERM` during shutdown is
-logged once and ignored. That signal exit is accepted, and the supervisor starts
+so supervisors observe failure; logs and any stability bundle preserve the reason. A cleanup
+step that overran its grace stops holding the process once it settles. Pending state
+persistence keeps the hard deadline and logs
+`state custody release is waiting for restart.close.persistence`; the Gateway never exits
+while it still holds state custody. Once final cleanup has released state custody, the native
+hard-exit watchdog is rearmed for five seconds: unsettled cleanup, a blocked main thread, or
+a hung exit then ends with `SIGKILL`, naming the pending close steps on stderr. A duplicate `SIGTERM` during shutdown is logged once and
+ignored. An update request that upgrades a restart already shutting down keeps that
+restart's deadline. That signal exit is accepted, and the supervisor starts
 a fresh Gateway.
 
 A previously recorded supervisor cleanup failure is reported as retained resources
