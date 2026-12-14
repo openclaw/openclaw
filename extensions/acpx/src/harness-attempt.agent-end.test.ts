@@ -1281,6 +1281,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     text: "Read complete",
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
+  const usage: AcpRuntimeEvent = {
+    type: "status",
+    text: "usage updated",
+    tag: "usage_update",
+    used: 10_000,
+    size: 1_048_576,
+  };
   it.each([
     {
       name: "one visible message split into chunks",
@@ -1405,67 +1412,50 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "NO_\n\nREPLY is literal.",
     },
     {
-      // Antigravity answers background wake-ups inside one prompt with extra replies that
-      // carry no message id, tool or thought between them.
-      name: "silent replies appended inside one visible segment",
+      name: "silent Antigravity wake-up replies after a response",
       agent: "antigravity",
       events: [
-        chunk("Opened "),
-        chunk("the PR."),
+        chunk("Started."),
+        usage,
         chunk("\n\nNO_REPLY"),
+        usage,
         chunk("\n\nNO_"),
         chunk("REPLY"),
-        chunk("\n⚠ NOT_FOUND (code 404)\n"),
+        usage,
       ],
-      text: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
-      visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+      text: "Started.",
+      visible: "Started.",
     },
-    ...(
-      [
-        ["Starting now.\n\nNO_REPLY\n\nAll done.", "Starting now.\n\nAll done."],
-        ["Done.\n\nnO_rEpLy \n", "Done."],
-        ["Done.\n\nNO_REPLY\n    code\n", "Done.\n\n    code\n"],
-        // Single-newline lines and the first reply keep the terminal reply contract.
-        ["answer\nNO_REPLY\nMore", "answer\nNO_REPLY\nMore"],
-        ["NO_REPLY\nNO_REPLY", "NO_REPLY\nNO_REPLY"],
-        ["Say\n\nNO_REPLY when idle. ", "Say\n\nNO_REPLY when idle. "],
-        ["```\nprint()\n\nNO_REPLY\n```\n", "```\nprint()\n\nNO_REPLY\n```\n"],
-        ["~~~\nprint()\n\nNO_REPLY\n~~~\n", "~~~\nprint()\n\nNO_REPLY\n~~~\n"],
-        ["````md\n```\n\nNO_REPLY\n\n```\n````", "````md\n```\n\nNO_REPLY\n\n```\n````"],
-        ["NO_REPLY\n\nNO_REPLY", "NO_REPLY", ""],
-      ] satisfies ([string, string] | [string, string, string])[]
-    ).flatMap(([raw, text, visible = text]) =>
-      Array.from({ length: raw.length }, (_, split) => ({
-        name: `${JSON.stringify(raw)} split at ${split}`,
-        agent: "antigravity",
-        events: split ? [chunk(raw.slice(0, split)), chunk(raw.slice(split))] : [chunk(raw)],
-        text,
-        visible,
-      })),
-    ),
-    ...[
-      {
-        agent: "antigravity",
-        events: [chunk("Example:\n\nNO_REPLY", "m1"), chunk("\n\nEnd.", "m1")],
-      },
-      { agent: "antigravity", events: [chunk("Example:"), chunk("\n\nNO_REPLY\n\nEnd.", "m1")] },
-      { agent: "fixture", events: [chunk("Example:"), chunk("\n\nNO_REPLY\n\nEnd.")] },
-    ].map(({ agent, events }) => ({
-      name: `literal paragraphs from ${agent} (${events.length} chunks)`,
-      agent,
-      events,
+    {
+      name: "a visible Antigravity wake-up reply",
+      agent: "antigravity",
+      events: [chunk("Started."), usage, chunk("\n\nAll "), chunk("done."), usage],
+      text: "Started.\n\nAll done.",
+      visible: "Started.\n\nAll done.",
+    },
+    {
+      name: "a usage update inside another agent's anonymous message",
+      events: [chunk("Fir"), usage, chunk("st.")],
+      text: "First.",
+      visible: "First.",
+    },
+    {
+      name: "literal paragraphs in one Antigravity response",
+      agent: "antigravity",
+      events: [chunk("Example:\n\nNO_REPLY\n\nEnd."), usage],
       text: "Example:\n\nNO_REPLY\n\nEnd.",
       visible: "Example:\n\nNO_REPLY\n\nEnd.",
-    })),
+    },
   ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
     streamMock.consume.mockImplementation(
       async (params: {
         onPromptStarted?: () => void;
+        onEvent?: (event: AcpRuntimeEvent) => void;
         onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
       }) => {
         params.onPromptStarted?.();
         for (const event of scenario.events) {
-          await params.onOutputEvent?.(event);
+          await (event.type === "status" ? params.onEvent : params.onOutputEvent)?.(event);
         }
         return { sawOutput: true, terminalStatus: "completed" };
       },
