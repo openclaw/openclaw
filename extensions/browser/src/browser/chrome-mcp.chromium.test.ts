@@ -241,14 +241,21 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         expect(value("Security code")).toBe(REDACTED_FIELD_VALUE);
 
         await page.setContent(
-          '<input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN" onclick="document.title=1"></button>',
+          `<input id="bad" value="stale">
+           <input id="pin" type=password value="SECRET-PIN">
+           <input type=password value="SECRET-LATER">
+           <button aria-label="Copy SECRET-PIN" onclick="document.title=1">Copy</button>
+           <input value="visible@example.test">`,
         );
-        await page.locator("input").evaluate((element) => {
-          Object.defineProperty(element, "getAttribute", { value: null, configurable: true });
-          Object.preventExtensions(element);
+        await page.locator("#bad, #pin").evaluateAll((elements) => {
+          for (const element of elements) {
+            Object.defineProperty(element, "getAttribute", { value: null, configurable: true });
+            Object.preventExtensions(element);
+          }
         });
         const failed = await capture();
-        expect(JSON.stringify(failed)).not.toContain("SECRET-PIN");
+        expect(JSON.stringify(failed)).not.toContain("SECRET-");
+        expect(JSON.stringify(failed)).toContain("visible@example.test");
         await clickChromeMcpElement({
           profileName,
           profile,
@@ -256,11 +263,13 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           uid: snapshotRef(failed, "button", REDACTED_FIELD_VALUE),
         });
         expect(await page.title()).toBe("1");
-        await page.locator("input").evaluate((element) => {
-          Reflect.deleteProperty(element, "getAttribute");
-          element.setAttribute("type", "text");
+        await page.locator("input").evaluateAll((elements) => {
+          for (const element of elements) {
+            Reflect.deleteProperty(element, "getAttribute");
+            element.setAttribute("type", "text");
+          }
         });
-        expect(JSON.stringify(await capture())).not.toContain("SECRET-PIN");
+        expect(JSON.stringify(await capture())).not.toContain("SECRET-");
       });
     }, 120_000);
 

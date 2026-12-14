@@ -38,26 +38,37 @@ export function describeSnapshotField(element: Element): FieldDescriptor | null 
   if (!element || element.nodeType !== 1) {
     return null;
   }
-  const tagName = element.tagName;
-  let type = Element.prototype.getAttribute.call(element, "type");
-  let value: string | undefined;
-  if (element instanceof HTMLInputElement) {
-    // Remember identity even on non-extensible inputs, before a value lookup
-    // can fail. The document retains neither field values nor detached nodes.
-    const key = Symbol.for("openclaw.browser.passwordInputs");
-    const owner: Document & { [key]?: WeakSet<HTMLInputElement> } = element.ownerDocument;
-    if (type?.toLowerCase() === "password") {
-      (owner[key] ??= new WeakSet()).add(element);
-    } else if (owner[key]?.has(element)) {
-      type = "password";
+  try {
+    const tagName = element.tagName;
+    let type = Element.prototype.getAttribute.call(element, "type");
+    let value: string | undefined;
+    if (element instanceof HTMLInputElement) {
+      // Remember identity even on non-extensible inputs, before a value lookup
+      // can fail. The document retains neither field values nor detached nodes.
+      const key = Symbol.for("openclaw.browser.passwordInputs");
+      const owner: Document & { [key]?: WeakSet<HTMLInputElement> } = element.ownerDocument;
+      if (type?.toLowerCase() === "password") {
+        (owner[key] ??= new WeakSet()).add(element);
+      } else if (owner[key]?.has(element)) {
+        type = "password";
+      }
+      // Input wrappers can shadow value. AX may report only bullets or omit a
+      // value identical to the accessible name, so read the DOM accessor.
+      value = Reflect.get(HTMLInputElement.prototype, "value", element);
+    } else if (element instanceof HTMLTextAreaElement) {
+      value = Reflect.get(HTMLTextAreaElement.prototype, "value", element);
     }
-    // Input wrappers can shadow value. AX may report only bullets or omit a
-    // value identical to the accessible name, so read the DOM accessor.
-    value = Reflect.get(HTMLInputElement.prototype, "value", element);
-  } else if (element instanceof HTMLTextAreaElement) {
-    value = Reflect.get(HTMLTextAreaElement.prototype, "value", element);
+    return { tagName, type, autocomplete: element.getAttribute("autocomplete"), value };
+  } catch {
+    // Chrome MCP maps this function over a document. A detached or broken
+    // control must not prevent observation of the following password inputs.
+    return null;
   }
-  return { tagName, type, autocomplete: element.getAttribute("autocomplete"), value };
+}
+
+function normalizeSnapshotText(text: string): string {
+  // Playwright drops zero-width spaces and soft hyphens from accessible names.
+  return text.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ");
 }
 
 export class SensitiveSnapshotValues {
@@ -78,9 +89,7 @@ export class SensitiveSnapshotValues {
   }
 
   add(value: SnapshotValueNode["value"]) {
-    const text = String(value ?? "")
-      .replace(/\s+/g, " ")
-      .trim();
+    const text = normalizeSnapshotText(String(value ?? "")).trim();
     if (text) {
       this.values.add(text);
     }
@@ -90,9 +99,13 @@ export class SensitiveSnapshotValues {
     // Collectors keep one extra code unit. Check for a value cut at the boundary
     // without sending unbounded page text across the browser connection.
     if (text.length > limit) {
-      const sample = text.slice(0, limit + 1);
+      const sample = normalizeSnapshotText(text.slice(0, limit + 1));
       for (const value of this.values) {
-        for (let start = Math.max(0, sample.length - value.length + 1); start < limit; start++) {
+        for (
+          let start = Math.max(0, sample.length - value.length + 1);
+          start < sample.length - 1;
+          start++
+        ) {
           if (value.startsWith(sample.slice(start))) {
             return REDACTED_FIELD_VALUE;
           }
@@ -109,7 +122,7 @@ export class SensitiveSnapshotValues {
     if (this.missingPassword) {
       return REDACTED_FIELD_VALUE;
     }
-    const normalized = text.replace(/\s+/g, " ");
+    const normalized = normalizeSnapshotText(text);
     for (const value of this.values) {
       if (!normalized.includes(value)) {
         continue;

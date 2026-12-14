@@ -373,6 +373,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <input aria-label="PIN" type="password" value="SECRET-PIN">
           <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
           <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
+          <input autocomplete="one-time-code" aria-label="765&#8203;4&shy;32" value="765&#8203;4&shy;32">
           <input aria-label="Hint" placeholder="SECRET-PIN">
           <input aria-label="Email" value="visible@example.test">
           <input id="pw" aria-label="Password" type="password" placeholder="Your password">
@@ -430,6 +431,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             for (const [format, snapshot] of Object.entries(snapshots)) {
               const output = JSON.stringify(snapshot);
               expect(output, `${state} ${format}`).not.toContain("SECRET-");
+              expect(output.replace(/[\u200b\u00ad]/g, ""), format).not.toContain("765432");
               expect(output, format).toContain("visible@example.test");
             }
           }
