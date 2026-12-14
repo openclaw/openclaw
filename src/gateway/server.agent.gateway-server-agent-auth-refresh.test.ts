@@ -310,9 +310,8 @@ test("re-admits a worktree run whose runtime was replaced during workspace prepa
     prepared.resolve();
 
     await expectStatus(rpc.final, "ok");
-    expect(agentCommandCallsFor(runId)[0]?.[3]).toMatchObject({
-      pluginGeneration: after?.pluginGeneration,
-    });
+    expect(after?.config.messages?.responsePrefix).toBe("reloaded");
+    expectRuntime(runId, after);
   } finally {
     prepared.resolve();
     await fs.rm(worktreeDir, { recursive: true, force: true });
