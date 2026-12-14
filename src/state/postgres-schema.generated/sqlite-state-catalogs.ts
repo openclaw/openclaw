@@ -384,14 +384,6 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["github_publication_requests", []],
   ["skill_workshop_changes", []],
   ["session_inbox", []],
-  [
-    "subagent_runs",
-    [
-      "idx_subagent_runs_child_session_key",
-      "idx_subagent_runs_controller_session_key",
-      "idx_subagent_runs_requester_session_key",
-    ],
-  ],
   ["state_leases", []],
   ["migration_runs", []],
   [
@@ -1182,13 +1174,13 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-0-0
-  e051ccb48d0fa4f4863af64a39481d4044b80893c49bd777e5d652ca9e7be464: [
+  "40518d22fda84bc8453c45c1b0815af101fc4d4e66d6fbfa7756c84e6d883294": [
     "state-runtime-0-0",
-    "aaff8510da26cb2b413e9946c8d33c532aea0a922055fde4635858a7d444740c",
+    "0cba29062dfdadce5d9066f4a891c56b56308f0a182cf4d666a92f61e8324231",
     [
       0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
       34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
-      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 178, 105, 106, 107, 108, 109, 110, 111, 117,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 104, 105, 106, 107, 108, 109, 110, 111, 117,
       118, 120, 121, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 135,
     ],
     [],
@@ -1290,13 +1282,13 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-0-1
-  d9f0b679564fb1017609d5d8c97e4bae666c5294ee32abca4eccb9bf4e7af7cd: [
+  "8355d1c5e5f08e70bdb0c2f9f7ae47d0b8349e81aba914dea89435b654fb8dd4": [
     "state-runtime-0-1",
-    "6f9656712aee784e8fba573c56c6204426daa356f3f3a4a160b9e34035e1c3ae",
+    "d30890ba4905ce0191bb820f30a42704573c194682aee047ad468a64abec5f52",
     [
       0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
       34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
-      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 178, 105, 106, 107, 108, 109, 110, 111, 117,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 104, 105, 106, 107, 108, 109, 110, 111, 117,
       118, 120, 121, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 135,
     ],
     [],
@@ -1398,14 +1390,14 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-1-0
-  "47d853b227f4649a75f00ab7a30513674d26c19a18520d28015af25a1d599d27": [
+  "97be67e28f4646f3ed2654b591983655bf763fd285415531748e9d66b823fd1d": [
     "state-runtime-1-0",
-    "2ccf770ecc48b545d9bb907d0138ecdfa4e1322fd88821e3f5f7b98014a76894",
+    "033f669d4f5e78dcf0cd1fef4998af4b261aa0a8cbdae9080928f4b30d520243",
     [
       0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
       29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
       71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102, 103,
-      178, 105, 106, 107, 108, 109, 110, 111, 114, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126,
+      104, 105, 106, 107, 108, 109, 110, 111, 114, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126,
       127, 128, 129, 130, 131, 132, 133, 134, 135,
     ],
     [],
@@ -1515,14 +1507,14 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-1-1
-  "372d4ba19b248300ded6ccda5b1016311cae634ab36a8f59dd81edbe980533b7": [
+  "8e63f5c9d09a02002e6bc9c0edd1086b7cc233a816366c1645c18ffc71afceca": [
     "state-runtime-1-1",
-    "e387799871c0741523632f517c192e0346a2a45cb11ad32a026bc56e257a469e",
+    "ca896b2cd0124bb2f06148c2e4b1a11f173a7fbde7c85629d0dc0db01723750f",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
       28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
       63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102,
-      103, 178, 105, 106, 107, 108, 109, 110, 111, 114, 117, 118, 119, 120, 121, 122, 123, 124, 125,
+      103, 104, 105, 106, 107, 108, 109, 110, 111, 114, 117, 118, 119, 120, 121, 122, 123, 124, 125,
       126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
     ],
     [],
@@ -1670,7 +1662,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   cb1f3279e7e3b90290d5ab10856edf532f9c69f278116dd1a8002a4b050f2c1c: [
     "state-table-state_leases",
     "6117e088b6b48fe1007de8ef29868981f820404cc3be99040c2bcd899902b7cc",
-    [179],
+    [178],
     [],
   ],
   // state-table-worker_session_tool_operations
@@ -1705,21 +1697,21 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   d40fd26bedb861443248d33289dc8d89a1750f3631730dfde2ae285f2c7988ca: [
     "state-existing-state_leases",
     "4289076cebb114b14ac96672941b2be0679f1033e23fe059eedce8dc2b1eea57",
-    [85, 179],
+    [85, 178],
     [],
   ],
   // state-existing-agent_database_leases
   "13150d745ef24ab5e6aafe0b365af15d6c5d471a659e5eb2a1c38e359984a47f": [
     "state-existing-agent_database_leases",
     "9fe50268db674b01265b7e77701aedcfffe36567086fc763de8b89f87f4cb67d",
-    [3, 85, 179],
+    [3, 85, 178],
     [],
   ],
   // state-existing-migration_runs
   cc6464642f0f115776287e4d0966e2fc564b8e62db519c2bfad7a25c9e67de51: [
     "state-existing-migration_runs",
     "c8d7a60b14124212b817fab783e7e9e97253d27ae97c14dd6107ba9f1ad727f1",
-    [180, 85],
+    [179, 85],
     [],
   ],
   // state-node-worker-lineage
@@ -1740,14 +1732,14 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "72c354791974ce88794c96c16135a89f07b48b9b03542f968beadf05b76aae1e": [
     "state-retired-commitments",
     "19bef9367d336bb367e75740610741cb67deeef86a7f54065758609d67ae8a38",
-    [181],
+    [180],
     [],
   ],
   // state-retired-commitments-shipped
   "2309aff06f4bac77072697764926a0042e6b6069c9504d5bb8c6a0601e9d1314": [
     "state-retired-commitments-shipped",
     "f4d088664f133eea8b1e83fd342d1effaa86d836f8593e02778531468372a303",
-    [182],
+    [181],
     [],
   ],
 };

@@ -43,6 +43,7 @@ import {
   hasRecordedStateDatabaseDamage,
 } from "./openclaw-state-db-repair-pending.js";
 import { hasAdditiveStateSchemaRepairWork } from "./openclaw-state-db-schema-additive.js";
+import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import {
   assertCanonicalAgentDatabasesPrimaryKey,
@@ -179,6 +180,9 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
           allowedMissingColumns: CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS.map(
             ({ tableName, columnName }) => `${tableName}.${columnName}`,
           ),
+          allowedMissingIndexes: tableHasColumn(db, "subagent_runs", "maintenance_protected")
+            ? []
+            : ["idx_subagent_runs_maintenance_protected"],
         }).length > 0
       );
     },
@@ -188,12 +192,22 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
     work: ({ db, pathname }) => {
       let drifted = false;
       const refused = refuses(() => {
-        drifted =
-          findCanonicalSqliteIndexDrift(
-            OPENCLAW_STATE_SCHEMA_SQL,
-            pathname,
-            createSqliteTableContractReader(db),
-          ).length > 0;
+        const allowMissingSubagentMaintenanceIndex = !tableHasColumn(
+          db,
+          "subagent_runs",
+          "maintenance_protected",
+        );
+        drifted = findCanonicalSqliteIndexDrift(
+          OPENCLAW_STATE_SCHEMA_SQL,
+          pathname,
+          createSqliteTableContractReader(db),
+        ).some(
+          (name) =>
+            !(
+              allowMissingSubagentMaintenanceIndex &&
+              name === "idx_subagent_runs_maintenance_protected"
+            ),
+        );
       });
       return refused || drifted;
     },

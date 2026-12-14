@@ -5,6 +5,7 @@ import { DatabaseSync, constants, type SQLInputValue, type StatementSync } from 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../../infra/node-sqlite.js";
+import { planOpenClawStateDatabaseDoctorRepair } from "../../../state/openclaw-state-db-doctor-repair-plan.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -919,6 +920,10 @@ describe("subagent registry sqlite store", () => {
     expect(firstRepair.warnings).toEqual([]);
     const secondRepair = repairOpenClawStateDatabaseSchema();
     expect(secondRepair).toEqual({ changes: [], warnings: [] });
+    const doctorPlan = await planOpenClawStateDatabaseDoctorRepair({
+      env: { OPENCLAW_STATE_DIR: tempStateDir! },
+    });
+    expect(doctorPlan.decision).toBe("none");
 
     const upgraded = openOpenClawStateDatabase();
     expect([...loadSubagentMaintenanceRunsInDatabase(upgraded).keys()]).toEqual([
