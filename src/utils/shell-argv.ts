@@ -1,12 +1,9 @@
 const DOUBLE_QUOTE_ESCAPES = new Set(["\\", '"', "$", "`", "\n", "\r"]);
 
-// POSIX double quotes only consume the backslash before a small escape set;
-// preserving other backslashes keeps command-risk analysis byte-faithful.
 function isDoubleQuoteEscape(next: string | undefined): next is string {
   return Boolean(next && DOUBLE_QUOTE_ESCAPES.has(next));
 }
 
-/** Returns whether a shell string contains an unquoted command separator or pipeline operator. */
 export function hasTopLevelShellControlOperator(raw: string): boolean {
   let quote: "'" | '"' | undefined;
   let escaped = false;
@@ -57,12 +54,10 @@ type ShellSyntaxOptions = {
   onUnquotedGlob?: (argvIndex: number) => void;
 };
 
-/** Splits shell-like argv; strict callers can inspect globs instead of rejecting them. */
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
   return splitQuotedArgs(raw, "shell", false, options);
 }
 
-/** Groups quoted process arguments, preserving literal backslashes and hash characters. */
 export function splitCommandArgs(raw: string, options: { allowUnclosedQuotes: true }): string[];
 export function splitCommandArgs(
   raw: string,
@@ -100,17 +95,12 @@ function splitQuotedArgs(
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw.charAt(i);
     if (escaped) {
-      // POSIX line continuation: a backslash-newline pair is removed outright and
-      // does not terminate the surrounding word, so `ba\<newline>sh` is one `bash`
-      // token. Keeping the newline would both corrupt the token and disagree with
-      // hasTopLevelShellControlOperator, which already consumes escaped newlines.
       if (ch !== "\n") {
         buf += ch;
       }
       escaped = false;
       continue;
     }
-    // Continuations can hide an interpreter name from approval operand binding.
     if (rejectShellSyntax && quote !== "'" && ch === "\\" && /[\r\n]/u.test(raw[i + 1] ?? "")) {
       return null;
     }
@@ -121,10 +111,7 @@ function splitQuotedArgs(
     }
     if (quote) {
       const next = raw[i + 1];
-      // Inside double quotes, only POSIX-recognized escapes consume the backslash.
       if (quote === '"' && backslashEscapes && ch === "\\" && isDoubleQuoteEscape(next)) {
-        // Backslash-newline stays a line continuation inside double quotes; single
-        // quotes keep both characters literally because no escape applies there.
         if (next !== "\n") {
           buf += next;
         }
@@ -146,8 +133,6 @@ function splitQuotedArgs(
       wordStarted = true;
       continue;
     }
-    // In POSIX shells, "#" starts a comment only when it begins a word; keep
-    // inline hashes inside tokens so URLs/fragments are not truncated.
     if (syntax === "shell" && ch === "#" && (rejectShellSyntax ? !wordStarted : buf.length === 0)) {
       if (rejectShellSyntax) {
         return null;
@@ -164,8 +149,6 @@ function splitQuotedArgs(
       return null;
     }
     if (/\s/.test(ch)) {
-      // Only space and tab separate POSIX shell words; other whitespace must
-      // not create a comment boundary in strict approval parsing.
       if (rejectShellSyntax && ch !== " " && ch !== "\t") {
         return null;
       }

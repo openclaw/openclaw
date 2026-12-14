@@ -77,7 +77,6 @@ describe("startup cancellation with a healthy peer and replacement attempt", () 
     const peer = retained.client.request("turn/start", { threadId: "healthy-peer" });
     void peer.catch(() => undefined);
     const peerStart = await startup.waitForRequest(retained, "turn/start");
-    // Advance the startup clock only after worker admission writes the request.
     vi.useFakeTimers();
     const startOn = (harness: startup.AttemptClientHarness, timeoutMs: number) =>
       startThreadWithHarness(timeoutMs, undefined, {
@@ -124,7 +123,6 @@ describe("startup cancellation with a healthy peer and replacement attempt", () 
     for (const forbidden of ["thread/unsubscribe", "turn/start"]) {
       expect(startup.readHarnessRequestMethods(replacement)).not.toContain(forbidden);
     }
-    // Positive route control: only the authoritative client's tool request runs.
     replacement.send({ id: "current-tool", ...toolRequest });
     await vi.waitFor(() => expect(tool).toHaveBeenCalledTimes(1));
     retained.send({ id: peerStart.id, result: { turn: { id: "healthy-turn" } } });

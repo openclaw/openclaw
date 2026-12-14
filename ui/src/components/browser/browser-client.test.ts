@@ -234,8 +234,6 @@ describe("fetchBrowserScreenshotDataUrl", () => {
         signal.addEventListener(
           "abort",
           () => {
-            // Fetch rejects with the exact abort reason. DOM types define it as an Error,
-            // although jsdom does not preserve that prototype relationship at runtime.
             reject(signal.reason as Error);
           },
           { once: true },
@@ -371,7 +369,6 @@ describe("browser screencast requests", () => {
 });
 
 describe("browser wheel script", () => {
-  // jsdom has no layout, so give each scroller the sizes a browser would report.
   function scroller(id: string, overflow: string, size: { client: number; scroll: number }) {
     const el = document.createElement(id === "body" ? "body" : "div");
     el.id = id;
@@ -390,7 +387,6 @@ describe("browser wheel script", () => {
     target: Element | null,
     params: Omit<Parameters<typeof scrollBrowserBy>[1], "targetId">,
   ) {
-    // jsdom has no hit testing; report the element a browser would find under the pointer.
     Object.defineProperty(document, "elementFromPoint", {
       configurable: true,
       value: vi.fn(() => target),

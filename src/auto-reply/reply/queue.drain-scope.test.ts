@@ -1,5 +1,3 @@
-// Drains outlive their enqueue request. Inheriting its closed AsyncWorkScope
-// would reject tracked work and silently retry the queued turn forever.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
 import {
@@ -87,17 +85,17 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
   try {
     expect(enqueueFollowupRun(key, evicted, settings)).toBe(true);
     const input = evicted.controllerInput!;
-    handoffCompletedSourceReply(operation, evicted); // replaces the source context before eviction
+    handoffCompletedSourceReply(operation, evicted);
     expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
-    handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain
+    handoffCompletedSourceReply(operation, survivor);
     changes.set("quiet", "changed A");
     changes.set("newest", "changed B");
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
-      consumePendingGroupHistory(run);
+      run.currentInboundContext = consumePendingGroupHistory(run);
       calls.push(run);
     });
     operation.complete();
@@ -218,7 +216,6 @@ it("drained followup turn keeps tracked work accepted after the triggering scope
       requestRoot.run(async () => {
         enqueueFollowupRun(key, createRun({ prompt: "queued while request admitted" }), settings);
         scheduleFollowupDrain(key, async () => {
-          // Model the runner's ambient tracker after the enqueue scope closes.
           await scopeClosed.promise;
           const trackOwner = captureAsyncWorkTracker();
           const work = new AsyncWorkScope();
@@ -241,8 +238,6 @@ it("drained followup turn keeps tracked work accepted after the triggering scope
       }),
     );
 
-    // The enqueue request returns and its owner closes the request scope while the
-    // detached drain is still pending behind its debounce.
     requestRoot.release();
     await requestScope.drain();
     scopeClosed.resolve();
@@ -269,7 +264,6 @@ it("admits a queued successor without borrowing the retiring turn that wakes its
     withSessionControllerOwner(previous, () => {
       enqueueFollowupRun(key, queued, { mode: "followup", debounceMs: 0, cap: 10 });
       scheduleFollowupDrain(key, async () => {
-        // Backend admission must acquire new custody, not stale ambient ownership.
         try {
           expect(getCurrentSessionControllerOwner()).toBeUndefined();
           const successor = createReplyOperation({

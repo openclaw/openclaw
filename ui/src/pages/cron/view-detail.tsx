@@ -39,19 +39,14 @@ export function DetailView(
     mode: CronPanelMode;
   },
 ) {
-  // Keep control placement on the same breakpoint as cron.css.
   const phoneLayout = createMediaQuery("(max-width: 640px)");
-  // Status refresh updates the selected job's runtime facts in place.
   const selectedJob = createMemo(
     () => (props.mode === "job" ? (props.editingJob ?? undefined) : undefined),
     { equals: false },
   );
-  // A saved automation opens on its prompt and history; Edit (the settings tab) swaps in the form.
   const editing = () => props.mode !== "job" || props.detailTab !== "history";
   const attentionJob = () => {
     const job = selectedJob();
-    // Show compares its condition by identity. Wrap the retained job so runtime
-    // refreshes reach its child accessor without remounting the open panel.
     return job && resolveCronJobAttention(job) ? { job } : undefined;
   };
   const historyEmptyHint = () => {
@@ -113,8 +108,6 @@ export function DetailView(
                         job={current().job}
                         onReviewRun={(() => {
                           const currentJob = current().job;
-                          // A retained blocker may predate the last quiet run. Only execution
-                          // failures identify that last run; never link an old result to it.
                           if (resolveCronJobAttention(currentJob) !== "error") {
                             return undefined;
                           }
@@ -165,9 +158,6 @@ function DetailHeader(
   const description = () => (reading() ? props.selectedJob?.description?.trim() : undefined);
   const editStatus = () =>
     props.editing ? describeEditedOneShotStatus(props.selectedJob, props.form) : undefined;
-  // Header describes the SAVED job (schedule + next run); the form's live
-  // summary describes unsaved edits, so the two never contradict each other.
-  // The cadence reads as the Automations sidebar does ("Daily"); event triggers keep their source.
   const subtitle = () => {
     const job = props.selectedJob;
     return reading() && job
@@ -263,7 +253,6 @@ function DetailHeader(
     </div>
   );
 }
-/** The saved prompt, read-only, on the composer's sheet; the tray says when and how it runs. */
 function SavedPrompt(props: CronProps & { job: CronJob }) {
   const saved = createMemo(() => jobToForm(props.job, props.form));
   const delivery = () => {

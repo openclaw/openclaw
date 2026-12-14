@@ -49,6 +49,10 @@ import { createWorkerBrowserToolRuntime, type WorkerBrowserRuntime } from "./bro
 import { createWorkerComputerTool } from "./computer-runtime.js";
 import { createWorkerLiveRuntime, type WorkerLiveClient } from "./embedded-agent-live.runtime.js";
 import {
+  runSteerableWorkerPrompt,
+  type WorkerTurnSteeringSource,
+} from "./embedded-agent-steering.js";
+import {
   createWorkerTranscriptRuntime,
   toWorkerInferenceContext,
   type WorkerTranscriptClient,
@@ -106,9 +110,9 @@ type RunWorkerEmbeddedTurnParams = Omit<
     event: Omit<WorkerTurnAdmissionParams, "runEpoch">,
     onWritten: () => void,
   ) => Promise<boolean>;
+  steering?: WorkerTurnSteeringSource;
 };
 
-/** Descriptor-owned inputs can be prepared while Gateway hello is in flight. */
 export async function prepareWorkerEmbeddedTurn(
   params: Pick<
     RunWorkerEmbeddedTurnParams,
@@ -253,7 +257,6 @@ export async function runWorkerEmbeddedTurn(
       onMessagePersisted: transcriptRuntime.onMessagePersisted,
     });
     const appendCustomMessage = sessionManager.appendCustomMessageEntryAsync.bind(sessionManager);
-    // Custom entries bypass the message guard but share its remote commit queue.
     sessionManager.appendCustomMessageEntryAsync = async (
       customType,
       content,
@@ -294,8 +297,6 @@ export async function runWorkerEmbeddedTurn(
       settingsManager,
       resourceLoader,
       withSessionWriteSettlement: transcriptRuntime.withSessionWriteSettlement,
-      // The Gateway resolves tools.loopDetection.enabled into the surface policy, and
-      // tool definitions carry their own `repeatable` exemptions over the wire.
       toolRepeatPolicy: { enabled: toolSurface.policy.toolRepeatGuard !== false },
     });
     logWorkerStartupPhase("agent-session-ready");
@@ -334,8 +335,6 @@ export async function runWorkerEmbeddedTurn(
         },
         releasePreparation,
       );
-      // Flush compression/socket work before occupying the loop with tool setup.
-      // A write failure also releases preparation; authority still awaits the response below.
       void turnAdmission.then(releasePreparation, releasePreparation);
       await written.promise;
     }
@@ -594,10 +593,12 @@ export async function runWorkerEmbeddedTurn(
         liveRuntime.handleSessionEvent({ type: "agent_end", messages: [], willRetry: false });
       } else {
         const prompt = () =>
-          session.agent.prompt([
-            { role: "user", content, timestamp: Date.now() },
-            ...(runtimeContext ? [runtimeContext] : []),
-          ]);
+          runSteerableWorkerPrompt(session, params.steering, () =>
+            session.agent.prompt([
+              { role: "user", content, timestamp: Date.now() },
+              ...(runtimeContext ? [runtimeContext] : []),
+            ]),
+          );
         if (params.nativeInference) {
           await prompt();
         } else {
@@ -676,8 +677,6 @@ export async function runWorkerEmbeddedTurn(
     }
 
     try {
-      // Cleanup and transcript writes have separate owners after the agent is idle.
-      // Both must settle before the terminal ACK fences further desktop RPCs.
       const [cleanupFailure, transcriptFailure] = await Promise.all([
         disposeTools(runFailure),
         transcriptRuntime
@@ -696,8 +695,6 @@ export async function runWorkerEmbeddedTurn(
       }
       await liveRuntime.emitTerminal();
     } finally {
-      // Tools and prepared calls belong to this turn; promoted processes belong
-      // to the enclosing environment and remain reachable through fresh tools.
       turnLifetime.abort();
       params.signal?.removeEventListener("abort", abortTurn);
       unsubscribe();

@@ -380,7 +380,6 @@ describe("backup Doctor migration originals", () => {
       closeOpenClawStateDatabase();
       const statePath = resolveOpenClawStateSqlitePath(state.env);
       const id = "0b6f3c1e-8f2a-4c1d-9e3b-5a7d2c4f6e81";
-      // Retained stores need no configured roster entry to be captured by a full backup.
       const retiredPath = path.join(state.agentDir("retired"), "openclaw-agent.sqlite");
       const registeredPath = state.statePath("registered-retired", "openclaw-agent.sqlite");
       for (const target of [
@@ -392,7 +391,6 @@ describe("backup Doctor migration originals", () => {
       closeOpenClawAgentDatabasesForTest();
       unregisterOpenClawAgentDatabase({ agentId: "retired", path: retiredPath, env: state.env });
       closeOpenClawStateDatabase();
-      // Doctor canonicalizes a file alias before naming its retained original.
       const physicalPath = state.statePath("backing.sqlite");
       const aliasPath = path.join(state.agentDir("aliased"), "openclaw-agent.sqlite");
       openOpenClawAgentDatabase({ agentId: "aliased", path: physicalPath, env: state.env });
@@ -402,7 +400,6 @@ describe("backup Doctor migration originals", () => {
       await fs.symlink(physicalPath, aliasPath);
       registerOpenClawAgentDatabase({ agentId: "aliased", path: aliasPath, env: state.env });
       closeOpenClawStateDatabase();
-      // A PostgreSQL original is a directory: omitted whole and reported once.
       const postgresOriginal = `${statePath}.pre-startup-migration-${id}.postgres.bak`;
       const originals = [
         `${agentPath}.pre-startup-migration-${id}.bak`,
@@ -415,7 +412,6 @@ describe("backup Doctor migration originals", () => {
         `${aliasPath}.pre-startup-migration-${id}.bak`,
         `${physicalPath}.pre-startup-migration-${id}.bak`,
       ];
-      // Similar names Doctor never writes stay ordinary agent files.
       const neighbors = [
         `${agentPath}.pre-startup-migration-notes.bak`,
         `${agentPath}.pre-startup-migration-restart-recovery-notes.bak`,

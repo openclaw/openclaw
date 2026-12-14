@@ -68,9 +68,11 @@ packages/gateway-protocol/src/schema/worker-inference.ts
 packages/gateway-protocol/src/schema/worker-model-observation.ts
 packages/gateway-protocol/src/schema/worker-protocol-constants.ts
 packages/gateway-protocol/src/schema/worker-protocol-primitives.ts
+packages/gateway-protocol/src/schema/worker-runtime-context.ts
 packages/gateway-protocol/src/schema/worker-session-tools.ts
 packages/gateway-protocol/src/schema/worker-tool-admission.ts
 packages/gateway-protocol/src/schema/worker-turn-admission.ts
+packages/gateway-protocol/src/schema/worker-turn-steer.ts
 packages/gateway-protocol/src/schema/worktrees.ts
 packages/gateway-protocol/src/secret-ref-contract.ts
 packages/gateway-protocol/src/session-agent-status.ts
@@ -1477,6 +1479,7 @@ src/infra/thread-disk-io.ts
 src/infra/test-runtime-env.ts
 src/infra/tls-certificate-errors.ts
 src/infra/tmp-openclaw-dir.ts
+src/infra/turn-object-census.ts
 src/infra/update-capture-paths.ts
 src/infra/update-capture-privacy-marker.ts
 src/infra/update-candidate-io.ts
@@ -1654,6 +1657,7 @@ src/logging/state.ts
 src/logging/structured-authorization-code.ts
 src/logging/subsystem.ts
 src/logging/timestamps.ts
+src/llm/model-transport-context.ts
 src/llm/types.ts
 src/media/inbound-media-uri.ts
 src/media/media-facts.ts
@@ -2033,6 +2037,7 @@ src/process/output-drain.ts
 src/process/process-deadline.ts
 src/process/process-execution-witness.ts
 src/process/scoped-child-reaper.ts
+src/process/small-kernel-file.ts
 src/process/spawn-broker/child-completion.ts
 src/process/spawn-broker/child-diagnostics.ts
 src/process/spawn-broker/admission.ts
@@ -2727,6 +2732,7 @@ packages/ai/src/provider-types.ts
 packages/ai/src/providers/anthropic-model-contract.ts
 packages/ai/src/providers/anthropic-progress-update.ts
 packages/ai/src/providers/github-copilot-request-facts.ts
+packages/ai/src/providers/openai-cache-split.ts
 packages/ai/src/providers/openai-reasoning-effort.ts
 packages/ai/src/providers/openai-responses-terminal-usage.ts
 packages/ai/src/providers/simple-options.ts

@@ -52,7 +52,6 @@ export function createCallbackHandler(
       return true;
     }
     try {
-      // Preserve invalid UTF-8: replacement decoding must not change the authenticated bytes.
       const raw = await readRequestBodyWithLimit(req, {
         maxBytes: MAX_EVENT_BYTES,
         timeoutMs: 5_000,
@@ -89,7 +88,6 @@ export function createCallbackHandler(
   };
 }
 
-/** Called only after bounded raw-body admission by the registered HTTP route. */
 async function receiveCallback(
   service: McpEventsService,
   bindingId: string,
@@ -171,7 +169,6 @@ async function receiveCallback(
     if (result.kind === "failed") {
       throw new CallbackError(503, "Event is retained for recovery; inspect ingress diagnostics");
     }
-    // Persist only after durable ingress. Cursors are opaque upstream watermarks, not event sequence IDs.
     if (result.kind === "accepted" || result.kind === "pending" || result.kind === "claimed") {
       const cursor = result.record.payload.payload.event.cursor;
       await service.mutate(binding, (facts) => {
@@ -185,7 +182,6 @@ async function receiveCallback(
   try {
     await service.track(admission);
   } finally {
-    // A cursor write can fail after durable enqueue; committed work must still be woken.
     service.requestDrain();
   }
   return {};

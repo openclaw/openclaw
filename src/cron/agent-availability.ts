@@ -1,10 +1,8 @@
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 
-/** Transaction facts travel from the worker; resident configuration stays with the host. */
 type CronAgentAvailabilityFacts = { deletionBlocked: boolean };
 export type CronAgentAvailability = (agentId: string, facts: CronAgentAvailabilityFacts) => boolean;
 
-/** Deletion owns this refusal. */
 export class CronAgentDeletionBlockedError extends Error {
   constructor(agentId: string) {
     super(describeUnavailableCronAgent(agentId));

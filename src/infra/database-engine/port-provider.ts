@@ -17,7 +17,6 @@ import { teamReportsPortProvider } from "./team-reports-port.js";
 import { workboardPortProvider } from "./workboard-port.js";
 export { assertDatabasePortNamespaceOwner } from "./postgres-store-metadata.js";
 
-/** The only registration point for portable database families. */
 export const databasePortProviders: readonly DatabasePortProvider[] = [
   workboardPortProvider,
   statePortProvider,

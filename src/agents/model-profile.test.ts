@@ -5,6 +5,7 @@ import {
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { describe, expect, it } from "vitest";
+import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
@@ -63,6 +64,15 @@ function prepareFixture(
     fallbackProfileId: baseProfileId,
     packIdentities: { [baseProfileId]: "fixture-base" },
   });
+}
+
+function captureProfileError(resolve: () => unknown): unknown {
+  try {
+    resolve();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected profile selection to fail");
 }
 
 describe("OpenClaw model profiles", () => {
@@ -151,7 +161,6 @@ describe("OpenClaw model profiles", () => {
         baseProfileId,
       );
     }
-    // The host wrapper accepts chat only; the portable resolver owns task applicability.
     const portable = prepareAgentProfileRegistryV2({
       schemaVersion: 2,
       profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), DEEPSEEK_V4_FLASH_MODEL_PROFILE],
@@ -492,9 +501,13 @@ describe("OpenClaw model profiles", () => {
       [leaf],
       [{ profileId: "openclaw/unavailable", selector: { canonicalModelId: "model" } }],
     );
-    expect(() => resolve(selectedContext)).toThrow(
-      "Model profile openclaw/unavailable requires unsupported owner external.example schema version 1.",
-    );
+    const error = captureProfileError(() => resolve(selectedContext));
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      message:
+        "Model profile openclaw/unavailable requires unsupported owner external.example schema version 1.",
+    });
+    expect(isRecordedModelFallbackStop(error)).toBe(true);
   });
 
   it("keeps an ancestor's explicit owner requirement mandatory for native chat", () => {
@@ -525,9 +538,13 @@ describe("OpenClaw model profiles", () => {
       [leaf],
       [{ profileId: "openclaw/needs-capability", selector: { canonicalModelId: "model" } }],
     );
-    expect(() => resolve({ ...selectedContext, runtime })).toThrow(
-      "The selected route does not satisfy model profile openclaw/needs-capability requirements.",
-    );
+    const error = captureProfileError(() => resolve({ ...selectedContext, runtime }));
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      message:
+        "The selected route does not satisfy model profile openclaw/needs-capability requirements.",
+    });
+    expect(isRecordedModelFallbackStop(error)).toBe(true);
     const supportedCapabilities = new Set(["tool-calls"]);
     expect(
       resolve(

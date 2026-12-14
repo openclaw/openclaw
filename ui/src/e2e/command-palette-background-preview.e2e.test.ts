@@ -30,7 +30,6 @@ suite.define(() => {
       expect(key).toMatch(/^agent:main:dashboard:[\da-f-]{36}$/u);
       await input.waitFor({ state: "hidden" });
 
-      // The Gateway commits the untitled row before it answers; open it from the sidebar.
       const row = {
         ...createControlUiSessionRow(key, "", Date.now()),
         displayName: undefined,
@@ -90,7 +89,6 @@ suite.define(() => {
         runStarted: true,
         runId: "preview-run",
       });
-      // The same route mounts the real conversation with the accepted prompt.
       await expect.poll(() => preview.count()).toBe(0);
       const conversation = page.locator(".chat-thread .chat-group.user");
       await expect

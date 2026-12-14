@@ -10,12 +10,15 @@ import { getFinishedSession, getSession, waitForExecScope } from "./bash-process
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { waitForPendingBridgeSettlement } from "./code-mode-state.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
   createCodeModeHarness,
   resetCodeModeTestState,
   resultDetails,
+  testing,
 } from "./code-mode.test-support.js";
+import { SESSIONS_YIELD_ABORT_REASON } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import {
   createAgentRunDirectAbortError,
@@ -193,6 +196,73 @@ test("a new message ends a foreground exec wait and leaves the command running",
     }
     await waitForExecScope(owner.sessionKey);
   }
+});
+
+test.each([
+  ["finish", SESSIONS_YIELD_ABORT_REASON],
+  ["request stop", SESSIONS_YIELD_ABORT_REASON],
+  ["call stop", createAgentRunDirectAbortError("rpc")],
+  ["handoff without process", SESSIONS_YIELD_ABORT_REASON],
+  ["caller copy of handoff", { ...SESSIONS_YIELD_ABORT_REASON }],
+] as const)("a parked pending exec handles %s", async (outcome, reason) => {
+  const owner = identity("parked-exec", "agent:main:parked-exec", "parked-exec-session");
+  const request = new AbortController();
+  const invocation = new AbortController();
+  await withExecRequestTurn({ identity: owner, abortSignal: request.signal }, async () => {
+    const spawned = createDeferredCore();
+    supervisorMockState.onSpawn = () => spawned.resolve();
+    const harness = createCodeModeHarness({ abortSignal: invocation.signal });
+    const tools = [...harness.tools, makeTool(owner, owner.sessionKey)];
+    if (outcome !== "handoff without process") {
+      tools.push(createProcessTool({ scopeKey: owner.sessionKey }));
+    }
+    applyCodeModeCatalog({ ...harness.ctx, tools });
+    const result = harness.tools[0]!.execute(
+      "park-command",
+      {
+        code: `const pending = exec(${JSON.stringify({ ...command, yieldMs: 15_000 })}); await yield_control(); return await pending;`,
+        awaitResults: false,
+      },
+      invocation.signal,
+    );
+    try {
+      await spawned.promise;
+      const parked = resultDetails(await result);
+      expect(parked.status).toBe("waiting");
+      const pending = testing.activeRuns.get(String(parked.runId))?.pending ?? [];
+      expect(pending.some((entry) => entry.method === "callValue" && !entry.settled)).toBe(true);
+      const sessionId = [...supervisorMockState.finish.keys()][0]!;
+      expect(getSession(sessionId)?.backgrounded).toBe(false);
+      invocation.abort(reason);
+      await waitForPendingBridgeSettlement(pending, {
+        kind: "draining",
+        requiredRequestIds: pending.map((entry) => entry.id),
+      });
+      if (outcome !== "finish" && outcome !== "request stop") {
+        expect(supervisorMockState.cancelled).toEqual([sessionId]);
+        await waitForExecScope(owner.sessionKey);
+        expect(getSession(sessionId)).toBeUndefined();
+        return;
+      }
+      expect(supervisorMockState.cancelled).toEqual([]);
+      expect(getSession(sessionId)?.backgrounded).toBe(true);
+      if (outcome === "request stop") {
+        request.abort(createAgentRunDirectAbortError("rpc"));
+      } else {
+        supervisorMockState.finish.get(sessionId)?.();
+      }
+      await waitForExecScope(owner.sessionKey);
+      expect(getFinishedSession(sessionId)?.exitReason).toBe(
+        outcome === "finish" ? "exit" : "manual-cancel",
+      );
+    } finally {
+      for (const finish of supervisorMockState.finish.values()) {
+        finish();
+      }
+      await result;
+      await waitForExecScope(owner.sessionKey);
+    }
+  });
 });
 
 test.each([

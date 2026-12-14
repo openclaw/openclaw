@@ -110,7 +110,6 @@ it("admits a restarted current schema before repeated version and migration prob
   const first = openState({ env });
   first.db.exec(`INSERT INTO config_machine_state VALUES ('restart.fixture', '"retained"', 1)`);
   closeState();
-  // Exercise cold admission rather than restoring this orderly close's seal.
   revokeSqliteDatabaseAdmissionsForPath(first.path);
   const observation = observeSqliteReadSql(StatementSync.prototype);
   const restarted = openState({ env });
@@ -132,7 +131,6 @@ it("admits a restarted current schema before repeated version and migration prob
 });
 
 it("refuses corrupt current-version state on restart without a clean integrity receipt", () => {
-  // Persisted invalid bytes model an earlier process that never published clean-close proof.
   const { env } = replacedState(`PRAGMA foreign_keys = OFF;
       INSERT INTO acp_replay_events
         (session_id, seq, at, session_key, run_id, update_json, estimated_bytes)
@@ -228,7 +226,6 @@ it("readmits startup checkpoint storage after a tracked header change", () => {
   const observation = observeSqliteReadSql(StatementSync.prototype);
   try {
     expect(read()).toBe(0);
-    // Keep the pre-transaction probe, admission read, and final catalog capture.
     expect(observation.queries.filter((sql) => /^PRAGMA user_version\b/iu.test(sql))).toHaveLength(
       3,
     );

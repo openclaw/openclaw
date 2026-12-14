@@ -3,7 +3,6 @@ import type { GetReplyOptions, PreparedAgentRunStart } from "./get-reply-options
 
 type RunStartOptions = Pick<GetReplyOptions, "onAgentRunStart" | "onPreparedAgentRunStart">;
 
-/** Keep completion acknowledgment synchronous after transcript preparation has finished. */
 export function notifyPreparedAgentRunStart(
   options: RunStartOptions | undefined,
   start: PreparedAgentRunStart,
@@ -32,7 +31,6 @@ export function warnLegacyAgentRunStart(): void {
   });
 }
 
-/** Observe either public callback contract without discarding completion ownership. */
 export function observeAgentRunStart(
   options: RunStartOptions | undefined,
   observe: (start: Pick<PreparedAgentRunStart, "runId" | "executionIdentityToken">) => void,

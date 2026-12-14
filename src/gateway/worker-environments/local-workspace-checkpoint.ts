@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -21,6 +21,7 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
   withLocalWorkspaceReconciliation,
+  withLocalWorkspaceStore,
   type LocalWorkspaceStore,
 } from "./local-workspace-store.js";
 import type {
@@ -30,6 +31,7 @@ import type {
   LocalWorkspacePreparedEntry,
   LocalWorkspaceRejectedResult,
 } from "./local-workspace-store.types.js";
+import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
   parseWorkerWorkspaceReconciliationPlan,
@@ -46,29 +48,48 @@ import {
 } from "./workspace-result-staging.js";
 
 export type LocalWorkspaceSyncTarget = "canonical" | "projection";
-/** Unreferenced Git blobs are speculative input; only paused capture can reserve a result. */
 export async function prehashLocalWorkspaceCheckpoint(
   store: LocalWorkspaceStore,
-  canonicalRoot: string,
-): Promise<LocalWorkspacePreparedEntry[] | undefined> {
-  const row = store.get();
-  if (!row?.tree_root_digest || row.pending_ref || row.journal_json || row.paused_runtimes_json) {
+  owner: LocalWorkspaceOwner,
+  row: LocalWorkspaceProjection,
+): Promise<LocalWorkspacePreparedEntry[] | "unchanged" | undefined> {
+  if (
+    !row.baseline_ref ||
+    !row.tree_root_digest ||
+    row.pending_ref ||
+    row.journal_json ||
+    row.paused_runtimes_json
+  ) {
     return undefined;
   }
+  const canonicalRoot = owner.worktree.path;
+  let snapshot;
   try {
-    const snapshot = await store.manifest(row, {
+    snapshot = await store.manifest(row, {
       kind: "scan",
       target: "canonical",
       canonicalRoot,
       prehash: true,
+      omitOversizedFiles: true,
     });
-    if (snapshot.kind !== "scan" || snapshot.previousRoot === snapshot.resultingRoot) {
-      return undefined;
+  } catch {
+    store.signal.throwIfAborted();
+    store.assertCurrent();
+    return undefined;
+  }
+  if (snapshot.kind !== "scan") {
+    return undefined;
+  }
+  if (snapshot.previousRoot === snapshot.resultingRoot) {
+    if (snapshot.observation) {
+      await store.accept(snapshot.observation, owner.workerAuthority);
     }
-    const entries = snapshot.preparedEntries!.toSorted((a, b) =>
-      a.entry.path.localeCompare(b.entry.path),
-    );
-    const output = await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
+    store.omissions = snapshot.oversizedFiles;
+    return "unchanged";
+  }
+  try {
+    const entries = snapshot.preparedEntries!;
+    const objects = await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
       ...snapshot,
       root: canonicalRoot,
       stagingRoot: row.projection_path,
@@ -77,23 +98,63 @@ export async function prehashLocalWorkspaceCheckpoint(
       assertCurrent: store.assertCurrent,
       workerAuthority: store.workerAuthority,
     });
-    const objects = output ? output.split("\n") : [];
-    if (objects.length !== entries.length) {
+    if (objects.size !== entries.length) {
       throw new Error("Workspace checkpoint blob preparation is incomplete");
     }
-    for (const [index, entry] of entries.entries()) {
-      entry.objectId = objects[index]!;
+    for (const entry of entries) {
+      const objectId = objects.get(entry.entry.path);
+      if (!objectId) {
+        throw new Error("Workspace checkpoint blob preparation is incomplete");
+      }
+      entry.objectId = objectId;
     }
     return entries;
   } catch {
-    // A live writer may invalidate preparation. The existing frozen path owns the retry.
     store.signal.throwIfAborted();
     store.assertCurrent();
     return undefined;
   }
 }
 
+export async function withLocalWorkspaceCheckpointStore<T>(
+  owner: LocalWorkspaceOwner,
+  run: (store: LocalWorkspaceStore) => Promise<T>,
+  signal?: AbortSignal,
+) {
+  const { result, omissions } = await withLocalWorkspaceStore(
+    { ...owner, worktreeId: owner.worktree.id, signal },
+    async (store) => ({ result: await run(store), omissions: store.omissions }),
+  );
+  if (omissions?.length && owner.reportNote) {
+    void reportOmissions(owner.env ?? process.env, owner.reportNote, omissions).catch(() => {
+      log.warn("Workspace changes were saved, but the skipped file notice could not be recorded.");
+    });
+  }
+  return result;
+}
+
+async function reportOmissions(
+  env: NodeJS.ProcessEnv,
+  reportNote: NonNullable<LocalWorkspaceOwner["reportNote"]>,
+  omissions: NonNullable<LocalWorkspaceStore["omissions"]>,
+) {
+  await withWorktreeRunEnd(
+    env,
+    () => {
+      const files = omissions.toSorted(([a], [b]) => a.localeCompare(b));
+      return reportNote(
+        `These files exceed the 64 MiB limit and stayed in the sandbox. Other changes were saved. ` +
+          `Earlier copies are unchanged. To save a copy, open Files, select each file, and choose Download.\n\n` +
+          files.map(([entryPath]) => `- ${JSON.stringify(entryPath)}`).join("\n"),
+        createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+      );
+    },
+    { independent: true },
+  );
+}
+
 export type LocalWorkspaceSyncOptions = {
+  preparedEntries?: LocalWorkspacePreparedEntry[];
   captureRejected?: true;
   afterCapture?: () => Promise<void>;
   capture?: (run: (source?: LocalWorkspaceCapture) => Promise<void>) => Promise<void>;
@@ -132,7 +193,6 @@ function captureRemovalOwner(projectionPath: string, env?: NodeJS.ProcessEnv) {
   };
 }
 
-/** The lease transfers this immutable, disposable capture to the existing run-end owner. */
 export async function retireLocalWorkspaceCheckpointCapture(
   projectionPath: string,
   options: CaptureOptions,
@@ -156,8 +216,6 @@ export async function retireLocalWorkspaceCheckpointCapture(
   }
   source.assertCurrent();
   const { context, key } = captureRemovalOwner(projectionPath, options.env);
-  // Unique names prevent a delayed child from deleting a later checkpoint.
-  // Caller cancellation cannot revoke an already transferred artifact.
   const pending = withWorktreeRunEnd(
     context.environment,
     () =>
@@ -178,8 +236,6 @@ export async function retireLocalWorkspaceCheckpointCapture(
 
 async function finishRetiredCheckpointCaptures(projectionPath: string, options: CaptureOptions) {
   const { key } = captureRemovalOwner(projectionPath, options.env);
-  // At most one retired capture per workspace. A failed or interrupted removal
-  // must finish before a later snapshot can create another artifact.
   await pendingCaptureRemovals.get(key)?.catch(() => {});
   const parent = path.dirname(projectionPath);
   for (const name of await fs.readdir(parent)) {
@@ -216,7 +272,6 @@ export async function prepareLocalWorkspaceCheckpointCapture(
   pause: () => Promise<void>,
   diagnostics: LocalWorkspaceCaptureDiagnostics,
 ): Promise<LocalWorkspaceSyncOptions["capture"]> {
-  // The lease owns this sibling artifact, including leftovers from interrupted capture.
   await finishRetiredCheckpointCaptures(projectionPath, options);
   await removeLocalWorkspaceCheckpointCapture(projectionPath, options);
   const source = await fs.lstat(projectionPath, { bigint: true });
@@ -265,8 +320,6 @@ export async function prepareLocalWorkspaceCheckpointCapture(
       if (!hasErrnoCode(error, "WORKSPACE_SNAPSHOT_INCOMPLETE")) {
         throw error;
       }
-      // Btrfs omits nested subvolumes. No receipt was accepted; recapture the
-      // complete live tree under the same lease using the durable Git path.
       diagnostics.reason = "nested-incomplete";
       await pause();
       await run();
@@ -364,8 +417,6 @@ export function createLocalWorkspaceCheckpointRejection(params: {
         await input.settle();
       }
       const capture = async (source?: LocalWorkspaceCapture) => {
-        // Only changed source files can replace rejection. Its Git ref and guest
-        // files remain recoverable; background settlement never retries it.
         const snapshot = await input.scan(input.target, source);
         if (
           replacedRejected &&
@@ -381,7 +432,6 @@ export function createLocalWorkspaceCheckpointRejection(params: {
             pending_target: input.target,
             checkpoint_json: JSON.stringify(snapshot),
           });
-          // Recovery above may import into the guest; only this new capture may resume it.
           await input.settle(false, snapshot, input.afterCapture, source);
         } else if (replacedRejected) {
           await params.update({ pending_ref: null, pending_target: null, checkpoint_json: null });
@@ -434,8 +484,6 @@ export async function stageLocalWorkspaceCheckpoint(
       retained.pending_target === "canonical" &&
       !retained.journal_json
     ) {
-      // The caller proved no result ref exists. Keep its reservation and
-      // accepted baseline; only preparation may reuse these unstaged bytes.
       throw new UnstagedWorkspacePathError(error.message, { cause: error });
     }
     throw error;
@@ -460,7 +508,6 @@ export async function prepareLocalWorkspaceCheckpoint(params: {
   await assertLocalWorkspaceDirectory(params.current().projection_path);
   const selected = params.current();
   if (selected.rejectedResult && selected.pending_target === "projection") {
-    // Preparation can import a corrected host source before exporting guest edits.
     phases.mark(`${phase}.repair`);
     await params.synchronize("projection", { captureRejected: true });
   }
@@ -470,7 +517,6 @@ export async function prepareLocalWorkspaceCheckpoint(params: {
       if (params.operation === "reuse" && selected.pending_ref && !selected.rejectedResult) {
         await params.settle();
         await params.quiescence?.resume();
-        // Settlement knows its delta; probe unrelated edits before another capture.
         const unchanged = await params.probeUnchanged(["canonical", "projection"]);
         if (unchanged) {
           await params.quiescence?.pause();
@@ -487,8 +533,6 @@ export async function prepareLocalWorkspaceCheckpoint(params: {
       ) {
         throw error;
       }
-      // An authorized turn can correct its retained files. Do not import newer
-      // canonical state over them or report the failed checkpoint as accepted.
       params.signal.throwIfAborted();
       return params.current().projection_path;
     }
@@ -528,8 +572,6 @@ export async function recoverLocalWorkspaceCheckpoint(params: {
   if (!selected.journal_pack || !target) {
     throw new Error("Local workspace recovery metadata is incomplete");
   }
-  // A refresh resumes from its pending Git receipt. Restoring an old rollback
-  // pack would discard partial progress and can prevent a long refresh finishing.
   if (!isLocalWorkspaceBaseRefreshRef(selected.pending_ref)) {
     const plan = parseWorkerWorkspaceReconciliationPlan(selected.journal_json);
     await recoverWorkerWorkspaceReconciliation({
@@ -565,8 +607,6 @@ export function applyLocalWorkspaceCheckpoint(params: {
   const acceptance = {
     journal: {
       load: async () => undefined,
-      // Refresh recovery resumes from its pending Git receipt; apply retains the
-      // in-memory rollback pack without a second copy for SQLite publication.
       begin: params.refreshBaseCommit
         ? undefined
         : async (journal, publicationPack) => {
@@ -587,8 +627,6 @@ export function applyLocalWorkspaceCheckpoint(params: {
         if (!conflictPaths) {
           throw new Error("Local workspace acceptance is missing");
         }
-        // A conflicting result remains a durable pending receipt. No guest
-        // bytes are discarded or silently replaced by the canonical side.
         try {
           if (conflictPaths.length) {
             await params.update({ journal_json: null, journal_pack: null });

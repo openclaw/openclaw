@@ -3281,6 +3281,7 @@ console.error = function (...args) {
           changed: { provider: "boat", class: "fast" },
         },
       });
+      expect(config.aws).not.toHaveProperty("rootGB");
       expect(config.jobs).not.toHaveProperty("testbox-changed");
       const result = runWrapper(
         brokerProviderHelp,

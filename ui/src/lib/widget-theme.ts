@@ -54,7 +54,6 @@ function changesStylesheet(record: MutationRecord): boolean {
 export function buildWidgetThemeMessage(): WidgetThemeMessage {
   const root = document.documentElement;
   const state = widgetThemeState(root);
-  // Reads in the same task as a theme change precede MutationObserver delivery.
   const revision = JSON.stringify([
     root.dataset.theme,
     root.dataset.themeMode,
@@ -86,7 +85,6 @@ export function postWidgetTheme(frame: HTMLIFrameElement, targetOrigin = "*"): v
   frame.contentWindow?.postMessage(message, targetOrigin);
 }
 
-/** Explicit registration also reaches widgets inside a chat component's shadow root. */
 export function registerWidgetThemeFrame(frame: HTMLIFrameElement, origin: string): () => void {
   const frames = widgetThemeState(document.documentElement).frames;
   frames.set(frame, origin);
@@ -118,11 +116,8 @@ function widgetThemeState(root: HTMLElement): WidgetThemeState {
   });
   observer.observe(root, {
     attributes: true,
-    // "style" carries the accent override (inline custom properties on <html>);
-    // without it a user accent change would only reach frames incidentally.
     attributeFilter: ["data-theme", "data-theme-mode", "style"],
   });
-  // Custom palettes replace style text; plugin activation changes link media.
   const head = root.ownerDocument.head;
   observer.observe(head, {
     childList: true,
@@ -131,7 +126,6 @@ function widgetThemeState(root: HTMLElement): WidgetThemeState {
     attributes: true,
     attributeFilter: ["href", "rel", "media", "disabled"],
   });
-  // This singleton shares the document root's lifetime with its stylesheet observer.
   listen(
     head,
     "load",

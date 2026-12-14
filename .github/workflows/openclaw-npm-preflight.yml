@@ -212,6 +212,7 @@ jobs:
             --policy .release-harness/.github/actions/git-owner/release-ancestry.py
 
       - name: Setup ripgrep for source checks
+        timeout-minutes: 10
         uses: ./.release-harness/.github/actions/setup-ripgrep
 
       - name: Check source, test types, and architecture
@@ -252,7 +253,7 @@ jobs:
               # Keep preflight and policy in one invocation: policy reuses completed guards.
               guards) pnpm check --include-test-types --include-architecture --stage preflight --stage policy ;;
               types) pnpm check --include-test-types --include-architecture --stage typecheck ;;
-              lint-core) node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
+              lint-core) OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE=1 node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
               lint-extensions) node --import tsx scripts/run-oxlint-shards.mts --only=extensions ;;
               lintformat)
                 # The canonical lint wrapper also owns controller, i18n, and style checks.

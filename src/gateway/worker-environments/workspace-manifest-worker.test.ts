@@ -559,7 +559,6 @@ it("admits a large rebase against its original synchronization manifest", async 
       size: 16 * 1024,
       sha256: hash.repeat(64),
     }));
-  // A rebase can leave Git clean while changing the full dispatched workspace.
   const base = encode(
     [...entries("modified", 18_407, "a"), ...entries("deleted", 3_103, "a")],
     "a".repeat(40),
@@ -577,7 +576,6 @@ it("admits a large rebase against its original synchronization manifest", async 
 });
 
 it("admits a pair of manifests at the exact supported byte limit", async () => {
-  // Keep this legal 128 MiB request outside the shared Vitest heap.
   const result = await runScript(`
       import { createHash } from "node:crypto";
       import { parseWorkspaceManifestPair } from ${JSON.stringify(adapterUrl.href)};

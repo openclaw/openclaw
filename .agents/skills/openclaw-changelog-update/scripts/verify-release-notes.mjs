@@ -134,7 +134,8 @@ Options:
                         Ignore an existing exact-range snapshot and rebuild it.
   --main-ref <ref>      Canonical mainline used to replace backport PRs.
   --release-branch <ref>
-                        Ref whose history must contain the generation target.
+                        Canonical branch whose history must contain the generation target.
+                        Unqualified names accept local or origin/<ref> history.
   --source-ref <ref>    Read initial notes from an immutable Git commit; read-only.
   --seed-ref <ref>      Use an existing release section as editorial input.
   --shipped-ref <tag>   Exclude PRs already recorded by this shipped tag; repeatable.
@@ -1044,8 +1045,13 @@ function appendReferences(references, additions) {
   }
 }
 
+const RELEASE_PROVENANCE_MARKER_PATTERN =
+  /^Release provenance: ([0-9a-f]{40}) -> (#\d+(?:,\s*#\d+)*)\.?\s*$/i;
+const CONSOLIDATED_RELEASE_PROVENANCE_PATTERN =
+  /^Release provenance: [0-9a-f]{40} -> #\d+(?:,\s*#\d+)*(?:;\s*[0-9a-f]{40} -> #\d+(?:,\s*#\d+)*)+\.?\s*$/i;
+
 function releaseProvenanceMarker(line) {
-  const match = line.match(/^Release provenance: ([0-9a-f]{40}) -> (#\d+(?:,\s*#\d+)*)\.?\s*$/i);
+  const match = line.match(RELEASE_PROVENANCE_MARKER_PATTERN);
   if (!match) {
     fail(`invalid release provenance marker: ${line}`);
   }
@@ -1053,13 +1059,6 @@ function releaseProvenanceMarker(line) {
     commit: match[1].toLowerCase(),
     pullRequests: [...match[2].matchAll(/#(\d+)/g)].map((reference) => Number(reference[1])),
   };
-}
-
-export function releaseProvenanceMarkers(message) {
-  return message
-    .split("\n")
-    .filter((line) => /^Release provenance:/i.test(line))
-    .map(releaseProvenanceMarker);
 }
 
 export function collectReleaseProvenanceOverrides(activeCommits, releaseProvenance = []) {
@@ -1075,16 +1074,36 @@ export function collectReleaseProvenanceOverrides(activeCommits, releaseProvenan
     }
     overrides.set(marker.commit, marker.pullRequests);
   };
-  for (const commit of activeCommits) {
-    for (const marker of releaseProvenanceMarkers(commit.body)) {
-      addMarker(marker);
-    }
-  }
   for (const value of releaseProvenance) {
     if (/[\r\n]/u.test(value)) {
       fail(`invalid release provenance marker: Release provenance: ${value}`);
     }
     addMarker(releaseProvenanceMarker(`Release provenance: ${value}`));
+  }
+  const explicitlyMappedCommits = new Set(overrides.keys());
+  for (const commit of activeCommits) {
+    for (const line of commit.body
+      .split("\n")
+      .filter((entry) => /^Release provenance:/i.test(entry))) {
+      // Recover consolidated origin metadata without rewriting pushed history, but
+      // only when the containing commit's explicit mapping preserves every PR.
+      if (
+        explicitlyMappedCommits.has(commit.hash) &&
+        CONSOLIDATED_RELEASE_PROVENANCE_PATTERN.test(line)
+      ) {
+        const recordedPullRequests = new Set(
+          [...line.matchAll(/#(\d+)/g)].map((match) => Number(match[1])),
+        );
+        const mappedPullRequests = new Set(overrides.get(commit.hash));
+        if (
+          recordedPullRequests.size === mappedPullRequests.size &&
+          [...recordedPullRequests].every((number) => mappedPullRequests.has(number))
+        ) {
+          continue;
+        }
+      }
+      addMarker(releaseProvenanceMarker(line));
+    }
   }
   return overrides;
 }
@@ -3265,11 +3284,26 @@ function main() {
     gitMergeBase(options.base, options.target);
   }
   const rootDir = process.cwd();
-  if (options.releaseBranch && !gitIsAncestor(options.target, options.releaseBranch)) {
-    fail(
-      `release notes target ${options.target} is not reachable from canonical release branch ${options.releaseBranch}; generate notes from that branch's frozen tip`,
-    );
+  if (options.releaseBranch) {
+    const releaseBranches = [options.releaseBranch];
+    if (
+      !options.releaseBranch.startsWith("refs/") &&
+      !options.releaseBranch.startsWith("origin/")
+    ) {
+      releaseBranches.push(`refs/remotes/origin/${options.releaseBranch}`);
+    }
+    if (
+      !releaseBranches.some((ref) => {
+        const commit = gitCommit(ref);
+        return commit ? gitIsAncestor(options.target, commit) : false;
+      })
+    ) {
+      fail(
+        `release notes target ${options.target} is not reachable from canonical release branch ${options.releaseBranch}; generate notes from that branch's frozen tip`,
+      );
+    }
   }
+
   if (options.historicalIssueSnapshotPath) {
     const input = realpathSync(options.historicalIssueSnapshotPath);
     const base = git(["rev-parse", options.base + "^{commit}"]);

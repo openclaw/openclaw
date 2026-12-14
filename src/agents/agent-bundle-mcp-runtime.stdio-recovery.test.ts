@@ -32,7 +32,6 @@ const config = (servers: Record<string, { command: string; args?: string[] }>) =
 it.skipIf(process.platform === "win32")(
   "prepares the same session after removing an unavailable process-group server",
   async () => {
-    // Exercise the real two-process owner used by macOS and portable workers.
     vi.spyOn(processLineage, "getInheritedNativeProcessOwner").mockReturnValue(undefined);
     mockProcessPlatform("darwin");
     const workspaceDir = tempDirs.make("bundle-mcp-missing-command-");
@@ -108,7 +107,6 @@ it("reconnects after an MCP child process exits", async ({ signal }) => {
     await expect(call("child")).resolves.toMatchObject({ isError: false });
     const pid = Number.parseInt((await fs.readFile(pidPath, "utf8")).trim(), 10);
     await fs.rm(listToolsReleasePath, { force: true });
-    // SIGTERM can leave the child racing recovery; kill it completely before asserting.
     process.kill(pid, "SIGKILL");
 
     await waitForRuntimeState(
@@ -122,7 +120,6 @@ it("reconnects after an MCP child process exits", async ({ signal }) => {
       "closed transport to schedule a catalog retry",
       signal,
     );
-    // Both closed and retired sessions must reject while the replacement catalog is blocked.
     await expect(call("child")).rejects.toThrow(
       /^bundle-mcp server "child" is (?:not connected|disconnected: mcp transport closed)$/,
     );

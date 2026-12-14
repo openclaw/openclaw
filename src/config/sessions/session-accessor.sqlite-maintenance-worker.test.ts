@@ -136,7 +136,6 @@ it("reclaims expired sessions when writes reach the same database through two di
           await patchSessionEntryCore(second, () => ({ label: "alias write" }), options);
           const beforeImmediate = captures.mock.calls.length;
           await yieldToEventLoop();
-          // Only wait for a second pass if the alias actually started its own executor.
           if (
             captures.mock.calls
               .slice(beforeImmediate)
@@ -224,7 +223,6 @@ it.for(["cold", "warm-cap", "removal"] as const)(
         async afterPrepare() {
           planningPhases.push("prepared");
           if (scenario === "warm-cap" && !foregroundProgressed) {
-            // A foreground writer must finish while automatic preparation remains held.
             await racePromiseWithAbortSignal(
               patchSessionEntryCore(active, () => ({ label: "foreground progressed" }), {
                 skipMaintenance: true,
@@ -314,7 +312,6 @@ it.for(["cold", "warm-cap", "removal"] as const)(
       if (remove) {
         expect(loadSessionEntry(stale)).toBeUndefined();
       }
-      // Attribute the first source owner, not asynchronous ancestor frames or fixture reads.
       const maintenanceFilesystemCalls = filesystem.stacks().filter(({ stack }) => {
         const owner = stack
           .replaceAll("\\", "/")
@@ -483,7 +480,6 @@ it.each([
   async ({ mutation, boundary }) => {
     await withMaintenanceFixture(async ({ seed }) => {
       const policy = maintenancePolicy("1s", { maxEntries: 1, preserveRecent: "1h" });
-      // Recent protection keeps the victim until the boundary probe makes it old.
       seed("agent:main:age-worker-pressure", "pressure");
       const active = seed("agent:main:age-worker-active", "active");
       const victim = seed(
@@ -512,7 +508,6 @@ it.each([
       let changed = false;
       const mutate = () => {
         changed = true;
-        // This real synchronous writer does not increment the automatic kick generation.
         replaceSessionEntrySync(victim, { sessionId: "victim", updatedAt: 1 });
       };
       const workerThreadIds: number[] = [];
@@ -525,7 +520,6 @@ it.each([
         afterExecute(result) {
           workerThreadIds.push(result.workerThreadId);
           if (boundary !== "before-authorization" && result.kind === "not-committed" && !changed) {
-            // Empty planning has finished; parent age-fact adoption has not run yet.
             mutate();
           }
         },
@@ -654,7 +648,6 @@ it("publishes only committed removal keys after Worker finalization", async () =
     const unsubscribe = sessionChanges.subscribe((change) => published.push(change));
     const identities: SessionIdentityMutation[] = [];
     const unsubscribeIdentities = onSessionIdentityMutation((change) => identities.push(change));
-    // Forward the intercepted prototype method with the actual Worker receiver below.
     // oxlint-disable-next-line typescript/unbound-method
     const postMessage = Worker.prototype.postMessage;
     let mutated = false;
@@ -828,8 +821,6 @@ it("invalidates the retained maintenance age when a worker commits a backdate", 
     expect(initialDeadline).toEqual(expect.any(Number));
     expect(initialDeadline).toBeGreaterThan(Date.now());
     vi.restoreAllMocks();
-    // Managed commit receipts must invalidate the retained Worker age fact even
-    // when that caller deliberately delegates scheduling to a later write.
     await patchSessionEntryCore(managedVictim, () => ({ sessionId: "managed", updatedAt: 1 }), {
       replaceEntry: true,
       workerGuard: {},

@@ -427,7 +427,7 @@ A successful authenticated ChatGPT quota check replaces the saved subscription r
     Rate-limit cooldowns can also be model-scoped:
 
     - OpenClaw records `cooldownModel` for rate-limit failures when the failing model id is known.
-    - A sibling model on the same provider can still be tried when the cooldown is scoped to a different model.
+    - If two models hit timed rate limits on the same profile, each keeps its own retry deadline. A third model can still reply without clearing either deadline.
     - Billing/disabled windows still block the whole profile across models.
 
   </Accordion>
@@ -633,7 +633,7 @@ When every auth profile for a provider is already in cooldown, OpenClaw does not
   <Accordion title="Per-candidate decisions">
     - Persistent auth failures skip the whole provider immediately.
     - Billing disables usually skip, but the primary candidate can still be checked on a throttle so recovery is possible without restarting.
-    - The primary candidate may be checked near cooldown expiry, with a per-provider throttle.
+    - The primary candidate may be checked near cooldown expiry, at most once every 30 seconds per provider and agent directory. If local admission stops the check before dispatch, the next turn can check immediately. Once the request may have reached the provider, the 30-second interval applies.
     - Same-provider fallback siblings can be attempted despite cooldown when the failure looks transient (`rate_limit`, `overloaded`, or unknown). This is especially relevant when a rate limit is model-scoped and a sibling model may still recover immediately.
     - Transient cooldown checks are limited to one per provider per fallback run so a single provider does not stall cross-provider fallback.
 

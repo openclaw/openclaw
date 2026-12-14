@@ -49,7 +49,6 @@ suite.define(() => {
           "openclaw-assistant-panel .agent-chat__composer-combobox textarea",
         );
         if (handoff) {
-          // Sessions opens from a group heading, and this ungrouped roster has none.
           await page.evaluate(() => window.openclawControlUi?.navigate("sessions"));
           await page.waitForURL((url) => url.pathname.endsWith("/sessions"));
           await page.locator("openclaw-sessions-page").waitFor();
@@ -68,7 +67,6 @@ suite.define(() => {
           message: "QA synthetic command rejection",
         });
         if (handoff) {
-          // The rail Home action toggles the dock; full-page navigation belongs to its header.
           await page
             .locator("openclaw-assistant-panel")
             .getByRole("link", { name: /^Open .+ chat$/ })

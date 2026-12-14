@@ -52,12 +52,9 @@ export class ChatMessageReveal {
     if (this.reveal(root, command, state, virtualizer)) {
       return;
     }
-    // Expanding folded work can move the target beyond the initially mounted rows.
     const rowKey = rowFor(this.committed, command.message);
     const rowIndex = rowKey ? rowIndexesByKey.get(rowKey) : undefined;
     if (rowIndex !== undefined) {
-      // Native scroll and row mounts continue the reveal. Requesting another
-      // render here can starve the offset notification that changes the range.
       virtualizer.scrollToIndex(rowIndex, { align: "center" });
     }
   }
@@ -77,7 +74,6 @@ export class ChatMessageReveal {
               (candidate.dataset.entryId ?? candidate.dataset.messageId) === message,
           );
     const element = virtualizer.scrollElement;
-    // Parked DOM has no usable descendant geometry until its row becomes active.
     if (
       !bubble ||
       !root?.contains(bubble) ||
@@ -87,7 +83,6 @@ export class ChatMessageReveal {
       return false;
     }
     this.clear();
-    // The layout read in scrolling also resets a repeated target's CSS animation.
     const rect = bubble.getBoundingClientRect();
     const offset =
       element.scrollTop +
@@ -95,7 +90,6 @@ export class ChatMessageReveal {
       element.getBoundingClientRect().top -
       element.clientTop +
       (rect.height - element.clientHeight) / 2;
-    // The final bubble offset can arrive synchronously, including when it is already visible.
     state.scrollCommand = { behavior, target: "message-offset" };
     virtualizer.scrollToOffset(offset, { behavior });
     const duration = behavior === "auto" ? 1_000 : 1_200;

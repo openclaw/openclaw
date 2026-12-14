@@ -226,7 +226,6 @@ export function createRuntimeLlm(
         assertCurrent();
         source.assertModelAllowed(normalizedSelection);
         const resolvedModelRef = modelKey(normalizedSelection.provider, normalizedSelection.model);
-        // Host and operator restrictions intersect, with completion policy checked first.
         assertAllowedCompletionModel({
           resolvedModelRef,
           pluginPolicyId,
@@ -271,8 +270,6 @@ export function createRuntimeLlm(
             "Isolated completion received conflicting auth profiles in model and execution.authProfileId.",
           );
         }
-        // Direct completions preserve the shipped model@profile contract under model
-        // override authority. Isolated credential routing requires separate authority.
         assertAllowedAuthProfileOverride({
           authProfileId: executionProfile ?? requestedModelProfile,
           authorityPolicy,
@@ -284,8 +281,8 @@ export function createRuntimeLlm(
           agentId,
           provider: selection.provider,
           model: selection.modelId,
-          // Request-authorized profiles win, then the host/session binding. Only
-          // an unbound call may fall back to the agent's configured selection.
+          assertFallbackAllowed:
+            requestedModel || useUtilityModel ? undefined : assertCompletionModelAllowed,
           authProfileId:
             executionProfile ??
             requestedModelProfile ??
@@ -325,7 +322,6 @@ export function createRuntimeLlm(
         }
       };
       const trackOwner = captureAsyncWorkTracker();
-      // Admit drainage with the parent before acquisition; the caller only waits for its result.
       void trackOwner(async () => {
         assertCurrent();
         let preparedLogicalModel: ModelRef | undefined;
@@ -450,7 +446,6 @@ export function createRuntimeLlm(
                 cfg,
                 assertCurrent: assertPreparedCurrent,
                 hostPluginId: pluginPolicyId,
-                // Provider failures resolve as messages; only visible successful output owns usage.
                 suppressUsage:
                   !text.trim() || !["stop", "length", "toolUse"].includes(result.stopReason),
                 rawUsage: result.usage,

@@ -37,7 +37,6 @@ export class InvocationFrame implements PluginExecutionFrame {
   }
 }
 
-/** Copy core scopes through the current owner so runtime-only fields survive. */
 export function createPluginExecutionFrame(
   scopes: PluginExecutionScopes,
   current: PluginExecutionFrame | undefined,
@@ -45,8 +44,6 @@ export function createPluginExecutionFrame(
   return current ? current.withScopes(scopes) : new InvocationFrame(scopes);
 }
 
-// SDK source transforms and native chunks share one private frame. The public
-// Gateway scope remains a separate object with its existing copy/identity rules.
 const pluginExecutionContext = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginInstanceInvocation"),
   () => {
@@ -66,7 +63,6 @@ const pluginExecutionContext = resolveGlobalSingleton(
                 run,
               );
         },
-        // Cache-owned retirement drops self-call admission, never the Gateway caller.
         exit<T>(run: () => T): T {
           const current = frames.getStore();
           return current?.invocation
@@ -97,7 +93,6 @@ const expiredInspectionTokens = resolveGlobalSingleton(
   () => new WeakSet<object>(),
 );
 
-/** A late continuation cannot reenter managed plugin work under a timed-out inspection. */
 export function assertPluginInspectionAdmission(
   current = pluginInstanceInvocation.getStore(),
 ): void {
@@ -106,7 +101,6 @@ export function assertPluginInspectionAdmission(
   }
 }
 
-/** The terminal CLI owns the deadline of a read-only inspection, not its raw callback promise. */
 export function runCliPluginInspection<T>(
   instance: {
     readonly hasActiveCall: boolean;
@@ -115,18 +109,14 @@ export function runCliPluginInspection<T>(
   run: (expire: () => void) => Promise<T>,
 ): Promise<T> {
   if (instance.hasActiveCall) {
-    // A nested inspection may observe, but not revoke, an existing admission.
     return run(() => {});
   }
-  // Bound the operation inside the lease so its wrapped method reuses this
-  // token. Independently admitted work and disposers keep their normal owners.
   return instance.runInRegistry(undefined, () => {
     const current = pluginInstanceInvocation.getStore()!;
     return run(() => void expiredInspectionTokens.add(current.token));
   });
 }
 
-/** Background runner of the active plugin call, for work that outlives the request that started it. */
 export function captureCurrentPluginBackgroundRunner(): <T>(run: () => T) => T {
   return (
     pluginInstanceInvocation.getStore()?.instance.lifecycle.runInBackgroundContext ??
@@ -134,7 +124,6 @@ export function captureCurrentPluginBackgroundRunner(): <T>(run: () => T) => T {
   );
 }
 
-/** Retain admission independently; each operation still owns its physical call settlement. */
 export function retainPluginOwnerWork(owner: {
   instance: PluginInvocationInstance;
   lease(options: { joinDisposal: false; ownerLifetime?: true }): PluginInstanceCallLease;

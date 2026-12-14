@@ -123,6 +123,11 @@ describe("ManagedWorktreeService", () => {
     });
   }
 
+  function expectCleanupTime(id: string, startedAt: number) {
+    expect(getRegistryWorktree(env, id)?.runEndCleanup?.at).toBeGreaterThanOrEqual(startedAt);
+    expect(getRegistryWorktree(env, id)?.runEndCleanup?.at).toBeLessThanOrEqual(Date.now());
+  }
+
   beforeEach(async () => {
     root = await fs.realpath(tempDirs.make("openclaw-worktrees-"));
     repo = await initializeRepository(root);
@@ -295,7 +300,6 @@ describe("ManagedWorktreeService", () => {
     await expect(
       service.create({ repoRoot: repo, name: "shared-name", baseRef: "HEAD" }),
     ).rejects.toThrow(/already in use by session/);
-    // The rightful owner still reuses its record.
     const reused = await service.create({
       repoRoot: repo,
       name: "shared-name",
@@ -357,7 +361,6 @@ describe("ManagedWorktreeService", () => {
         "-m",
         "bad remote",
       );
-      // Advance origin independently so preparation must fetch the missing commit.
       await git(remote, "update-ref", "refs/heads/main", remoteCommit);
       const runCommand = commandRunner.runCommandWithTimeout;
       const commandSpy = vi.spyOn(commandRunner, "runCommandWithTimeout");
@@ -551,8 +554,6 @@ describe("ManagedWorktreeService", () => {
     const removed = await service.remove({ id: created.id, reason: "test" });
     const snapshotRef = removed.snapshotRef!;
     const snapshotCommit = await git(clone, "rev-parse", snapshotRef);
-    // A later depth-limited fetch can graft the local snapshot itself. Merely
-    // putting its parent on the boundary does not hide the snapshot's parent.
     await git(clone, "fetch", "--depth=1", pathToFileURL(clone).href, snapshotRef);
     await expect(git(clone, "rev-parse", `${snapshotRef}^`)).rejects.toThrow("unknown revision");
     await expect(service.restore({ id: created.id })).rejects.toThrow(
@@ -673,9 +674,6 @@ describe("ManagedWorktreeService", () => {
       expect(finalized.runEndCleanup?.at).toBeGreaterThanOrEqual(cleanupStarted);
       expect(finalized.runEndCleanup?.at).toBeLessThanOrEqual(Date.now());
 
-      // A stale remover that aborted its claim writes retained/failed outcomes with
-      // the live-row condition (recordOutcome); against a finalized row it must be
-      // a no-op instead of replacing the winner's removed-lossless fact.
       await updateRegistryWorktree(
         env,
         created.id,
@@ -697,16 +695,10 @@ describe("ManagedWorktreeService", () => {
       });
 
       const restored = await service.restore({ id: created.id });
-      // A future stored stamp still requires a strictly newer activity stamp after restore.
       expect(restored.lastActiveAt).toBe(staleActiveAt + 1);
-      // Restore starts a new lifecycle: the stale removal outcome must not show
-      // on the now-live row.
       expect(restored.runEndCleanup).toBeUndefined();
       expect(getRegistryWorktree(env, created.id)?.runEndCleanup).toBeUndefined();
 
-      // A stale remover from the pre-restore lifecycle writes with the activity
-      // stamp it observed (recordOutcome's condition); against the revived row it
-      // must be a no-op instead of stamping a prior-lifecycle outcome.
       await updateRegistryWorktree(
         env,
         created.id,
@@ -723,12 +715,7 @@ describe("ManagedWorktreeService", () => {
       expect(getRegistryWorktree(env, created.id)).toMatchObject({
         runEndCleanup: { outcome: "retained-dirty", at: expect.any(Number) },
       });
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeGreaterThanOrEqual(
-        cleanupStarted,
-      );
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeLessThanOrEqual(
-        Date.now(),
-      );
+      expectCleanupTime(created.id, cleanupStarted);
       expect(await fs.readFile(path.join(restored.path, "untracked.txt"), "utf8")).toBe(
         "retain me\n",
       );
@@ -756,12 +743,7 @@ describe("ManagedWorktreeService", () => {
       expect(getRegistryWorktree(env, created.id)).toMatchObject({
         runEndCleanup: { outcome: "retained-dirty", at: expect.any(Number) },
       });
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeGreaterThanOrEqual(
-        cleanupStarted,
-      );
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeLessThanOrEqual(
-        Date.now(),
-      );
+      expectCleanupTime(created.id, cleanupStarted);
       expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
       expect(await fs.readFile(localState, "utf8")).toBe("keep nested checkout state\n");
       expect(await git(repo, "worktree", "list", "--porcelain")).toContain(nested);
@@ -781,12 +763,7 @@ describe("ManagedWorktreeService", () => {
       expect(retained).toMatchObject({
         runEndCleanup: { outcome: "retained-unpushed", at: expect.any(Number) },
       });
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeGreaterThanOrEqual(
-        cleanupStarted,
-      );
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeLessThanOrEqual(
-        Date.now(),
-      );
+      expectCleanupTime(created.id, cleanupStarted);
       expect(retained?.removedAt).toBeUndefined();
       await fs.access(created.path);
     });
@@ -802,12 +779,7 @@ describe("ManagedWorktreeService", () => {
       expect(retained).toMatchObject({
         runEndCleanup: { outcome: "retained-busy", at: expect.any(Number) },
       });
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeGreaterThanOrEqual(
-        cleanupStarted,
-      );
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeLessThanOrEqual(
-        Date.now(),
-      );
+      expectCleanupTime(created.id, cleanupStarted);
       expect(retained?.removedAt).toBeUndefined();
       await fs.access(created.path);
       await lease.release();
@@ -833,12 +805,7 @@ describe("ManagedWorktreeService", () => {
           reason: "synthetic removal claim failure",
         },
       });
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeGreaterThanOrEqual(
-        cleanupStarted,
-      );
-      expect(getRegistryWorktree(env, created.id)?.runEndCleanup?.at).toBeLessThanOrEqual(
-        Date.now(),
-      );
+      expectCleanupTime(created.id, cleanupStarted);
       await fs.access(created.path);
       removalClaim.mockRestore();
       await lease.release();
