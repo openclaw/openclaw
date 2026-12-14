@@ -65,11 +65,11 @@ type UsageCostRefreshState = {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
-  completion?: Promise<void>;
-  error?: unknown;
+  completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
   lossReaders: Set<(files: string[]) => void>;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
+  pendingForkRecount?: string[];
   storePath: string;
   dirtySessionFiles: Set<string>;
   readingSessionFiles: Map<string, Deferred>;
@@ -200,8 +200,8 @@ async function flushPendingUsageCostRefresh(
   }
 }
 
-async function waitForUsageCostPublication(
-  publication: Promise<unknown>,
+async function waitForUsageCostPublication<T>(
+  publication: Promise<T>,
   maxWaitMs: number,
   signal: AbortSignal | undefined,
 ) {
@@ -210,8 +210,12 @@ async function waitForUsageCostPublication(
   const stopWaiting = () => waiting.abort();
   signal?.addEventListener("abort", stopWaiting, { once: true });
   try {
-    await Promise.race([publication, waitForUsageCostRefresh(waiting.signal, maxWaitMs)]);
+    const result = await Promise.race([
+      publication,
+      waitForUsageCostRefresh(waiting.signal, maxWaitMs),
+    ]);
     signal?.throwIfAborted();
+    return result;
   } finally {
     signal?.removeEventListener("abort", stopWaiting);
     stopWaiting();
@@ -283,14 +287,19 @@ async function loadAggregateCostUsageSummary(
   if (refreshFirst || params.requestRefresh === false) {
     await flushPendingUsageCostRefresh(prepared, losses.record);
     if (refreshFirst) {
-      const refresh = await refreshCostUsageCacheForAgent({
+      const target = {
         config: params.config,
         agentId: params.agentId,
-        agentDir: prepared.agentDir,
         databasePath,
         storePath,
         sessionActor: prepared.sessionActor,
+      };
+      const refresh = await refreshCostUsageCacheForAgent({
+        ...target,
+        agentDir: prepared.agentDir,
         onMissingTranscripts: losses.record,
+        onBusyContinuation: (sessionFiles) =>
+          requestCostUsageCacheRefresh({ ...target, sessionFiles }),
       }).catch(losses.handleMissing);
       busy = refresh === "busy";
     }
@@ -371,9 +380,9 @@ export async function runUsageReportAfterRefresh<
   if (first.staleSessionFiles.length) {
     await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
   } else if (params.publicationDeadline !== undefined && refresh.completion) {
-    await waitForUsageCostPublication(refresh.completion, remaining(), signal);
-    if (refresh.error !== undefined) {
-      handleMissing(refresh.error);
+    const failure = await waitForUsageCostPublication(refresh.completion, remaining(), signal);
+    if (failure) {
+      handleMissing(failure.error);
     }
   } else {
     return first;
@@ -779,10 +788,11 @@ async function runQueuedUsageCostRefresh(
   state: UsageCostRefreshState,
   refreshes: Map<string, UsageCostRefreshState>,
   signal: AbortSignal | undefined,
-): Promise<void> {
+): Promise<{ error: unknown } | void> {
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
   let recoveredPartialFailure = false;
+  let refreshError: unknown;
   const hasWork = () =>
     state.fullRefreshRequested ||
     state.pendingSessionFiles.size > 0 ||
@@ -870,6 +880,10 @@ async function runQueuedUsageCostRefresh(
               }
             },
             rebuildRows,
+            ...(state.pendingForkRecount ? { forkRecount: state.pendingForkRecount } : {}),
+            onForkRecount: (forks) => {
+              state.pendingForkRecount = forks;
+            },
             env: state.env,
             sessionActor: state.sessionActor,
           }).catch((error: unknown) => {
@@ -976,8 +990,8 @@ async function runQueuedUsageCostRefresh(
           continue;
         }
         if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
-          state.error = error;
-          return;
+          refreshError = error;
+          return { error };
         }
         recoveredPartialFailure = true;
         state.fullRefreshRequested = true;
@@ -994,7 +1008,7 @@ async function runQueuedUsageCostRefresh(
         continue;
       }
       completion.reject(
-        state.error ?? new Error("Usage refresh ended before the requested session was refreshed"),
+        refreshError ?? new Error("Usage refresh ended before the requested session was refreshed"),
       );
     }
     refreshes.delete(state.queueKey);

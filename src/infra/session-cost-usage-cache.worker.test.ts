@@ -700,7 +700,7 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
             : readSelected()
           : queued
             ? loadCostUsageSummaryFromCache(options)
-            : loadCostUsageSummary(options);
+            : scope.run(() => loadCostUsageSummary(options));
         try {
           if (queued) {
             await vi.waitFor(() =>
@@ -742,7 +742,8 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
           expect(published).toHaveBeenLastCalledWith(
             expect.objectContaining({ usageRefreshFailed: true }),
           );
-          return;
+          await held!.release();
+          held = undefined;
         }
         if (aggregate) {
           await expect(aggregate).resolves.toMatchObject({
@@ -752,6 +753,9 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
         }
         releaseSlow.resolve();
         await scope.runWhenIdle(() => undefined);
+        if (mode === "busy") {
+          expect(readSessionCostUsageRollupRows(agentId)).toHaveLength(1 + extra);
+        }
         await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
           totals: { totalCost: mode === "timeout" ? 2 : 1 + extra },
           cacheStatus: { status: "fresh" },
@@ -1014,10 +1018,19 @@ it("retires prior archive rollup warnings on retry and readable replacement", as
       state.path("prior", "session-archive-read-cache"),
     );
     const prior = { agentId, sessionFile, failedAt: 1, reason: "write failed" };
-    const seed = () => failures.register(JSON.stringify([databasePath, sessionFile]), prior);
-    await seed();
     const otherKey = JSON.stringify([state.path("other.sqlite"), sessionFile]);
     await failures.register(otherKey, prior);
+    for (let i = 0; i < 254; i++) {
+      const unrelated =
+        i === 0 ? sessionFile + "-unrelated.jsonl" : state.path(`unrelated-${i}.jsonl`);
+      await failures.register(JSON.stringify([databasePath, unrelated]), {
+        ...prior,
+        sessionFile: unrelated,
+      });
+    }
+    const original = await failures.entries();
+    const priorKey = JSON.stringify([databasePath, sessionFile]);
+    await failures.register(priorKey, prior);
     {
       const failure = new Error("retry failed");
       const held = holdRefreshWrites([agentId], { failure });
@@ -1025,15 +1038,11 @@ it("retires prior archive rollup warnings on retry and readable replacement", as
       held.gate(agentId).release.resolve();
       await expect(publish()).rejects.toBe(failure);
     }
-    expect(
-      (await failures.entries())
-        .filter(({ key }) => key !== otherKey)
-        .map(({ value }) => value.sessionFile),
-    ).toEqual([file]);
-    await seed();
+    expect(await failures.lookup(priorKey)).toMatchObject({ agentId, sessionFile: file });
+    expect(await failures.entries()).toHaveLength(256);
     await fs.writeFile(file, zstdCompressSync(usageLine("new") + usageLine("second")));
     await publish();
-    expect(await failures.entries()).toMatchObject([{ key: otherKey, value: prior }]);
+    expect(await failures.entries()).toEqual(original);
   });
   await closeStateDatabaseForTest();
 });

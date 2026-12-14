@@ -29,7 +29,10 @@ export async function refreshCostUsageCacheForAgent(params: {
   background?: true;
   maxFiles?: number;
   onMissingTranscripts?: (files: string[]) => void;
+  onBusyContinuation?: (sessionFiles: string[] | undefined) => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
+  forkRecount?: string[];
+  onForkRecount?: (forks: string[] | undefined) => void;
   storePath?: string;
   sessionFiles?: string[];
   startMs?: number;
@@ -43,6 +46,7 @@ export async function refreshCostUsageCacheForAgent(params: {
     const missing: string[] = [];
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
+    let forkRecount = params.forkRecount;
     do {
       const operation = {
         kind: "refresh",
@@ -54,9 +58,15 @@ export async function refreshCostUsageCacheForAgent(params: {
             : sessionFiles,
         startMs: params.startMs,
         rebuildRows: params.rebuildRows,
+        ...(forkRecount?.length ? { forkRecount } : {}),
       } satisfies Parameters<typeof runUsageCostWorker>[1];
       const result = await runUsageCostWorker(prepared, operation, params.waitForRefresh);
       if (result.kind === "busy") {
+        if (params.maxFiles === undefined && operation.sessionFiles?.length) {
+          params.onBusyContinuation?.(
+            forkRecount?.length ? undefined : [...operation.sessionFiles, ...(sessionFiles ?? [])],
+          );
+        }
         if (missing.length > 0) {
           break;
         }
@@ -79,13 +89,15 @@ export async function refreshCostUsageCacheForAgent(params: {
           });
         }
       }
-      if (params.maxFiles !== undefined && result.remainingFiles?.length) {
-        params.onRemaining?.(result.remainingFiles);
-      }
       if (result.disappearedDuringScan?.length) {
         missing.push(...result.disappearedDuringScan);
       }
+      forkRecount = result.forkRecount;
       if (params.maxFiles !== undefined) {
+        params.onForkRecount?.(forkRecount);
+        if (result.remainingFiles?.length) {
+          params.onRemaining?.(result.remainingFiles);
+        }
         break;
       }
       sessionFiles ??= [];

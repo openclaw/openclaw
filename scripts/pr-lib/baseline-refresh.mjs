@@ -319,9 +319,10 @@ async function materialize(source, baseline, resolutions, manifestPath) {
   const directory = fs.mkdtempSync(join(tmpdir(), "openclaw-pr-baseline-"));
   const env = { ...process.env, GIT_INDEX_FILE: join(directory, "index") };
   const indexGit = (args, options = {}) => git(args, { env, ...options });
-  const setEntry = async (path, value) => {
+  const indexUpdates = [];
+  const setEntry = (path, value) => {
     const line = value ? `${value.mode} ${value.oid}\t${path}\0` : `0 ${"0".repeat(40)}\t${path}\0`;
-    await gitWithInput(["update-index", "-z", "--index-info"], line, { env });
+    indexUpdates.push(line);
   };
   try {
     indexGit(["read-tree", baseline]);
@@ -331,7 +332,7 @@ async function materialize(source, baseline, resolutions, manifestPath) {
       const candidate = sourceTree.get(path) ?? null;
       const main = baselineTree.get(path) ?? null;
       if (same(main, base) || same(main, candidate)) {
-        await setEntry(path, candidate);
+        setEntry(path, candidate);
         continue;
       }
       // Absence and type changes are tree conflicts; no worktree content can
@@ -387,7 +388,7 @@ async function materialize(source, baseline, resolutions, manifestPath) {
           }
         }
         if (!conflict) {
-          await setEntry(path, { mode, oid });
+          setEntry(path, { mode, oid });
         }
       }
       if (!conflict) {
@@ -399,16 +400,16 @@ async function materialize(source, baseline, resolutions, manifestPath) {
       if (resolution) {
         const bound = await resolveConflict(input, resolution, manifestPath);
         retained.push(bound);
-        await setEntry(path, null);
+        setEntry(path, null);
         if (bound.resolved) {
-          await setEntry(path, bound.resolved);
+          setEntry(path, bound.resolved);
         }
         supplied.delete(path);
       } else {
         // Report every native conflict while leaving the baseline entry intact.
-        await setEntry(path, null);
+        setEntry(path, null);
         if (main) {
-          await setEntry(path, main);
+          setEntry(path, main);
         }
       }
     }
@@ -417,6 +418,8 @@ async function materialize(source, baseline, resolutions, manifestPath) {
         `Expected exactly the computed conflict resolutions: ${JSON.stringify(conflicts)}`,
       );
     }
+    // Git consumes these records in order, including deletion before replacement.
+    await gitWithInput(["update-index", "-z", "--index-info"], indexUpdates.join(""), { env });
     const resultTree = decoder.decode(indexGit(["write-tree"])).trim();
     if (paths(baseline, resultTree).some((path) => !changed.includes(path))) {
       throw new Error(
