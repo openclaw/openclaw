@@ -176,7 +176,6 @@ it.each(["detail", "overview"] as const)(
       );
     }
     if (projection === "overview") {
-      // Exercise the packed worker reply: initial Gateway rows have no inline summary.
       vi.mocked(loadSessionUsageOverviewFromCache).mockImplementationOnce(async ({ families }) => {
         const batch = createUsageOverviewBatchBuilder();
         const computing = families.map(([session]) => {
