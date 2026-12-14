@@ -32,7 +32,10 @@ import {
   resolveShortTermSourcePathCandidates,
   shortTermRecallSourceIsFile,
 } from "./short-term-promotion-record.js";
-import { lineRangeOverlapsDreamingFence } from "./short-term-promotion-rehydrate.js";
+import {
+  lineRangeOverlapsDreamingFence,
+  relocateCandidateRange,
+} from "./short-term-promotion-rehydrate.js";
 import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 import { normalizeSnippet, truncateShortTermSnippet } from "./short-term-promotion-utils.js";
 import {
@@ -125,11 +128,8 @@ export function createDreamingSourceFiles({
           continue;
         }
         const lines = text.split(/\r?\n/);
-        if (lineRangeOverlapsDreamingFence(lines, entry.startLine, entry.endLine)) {
-          break;
-        }
-        const { startLine, endLine } = entry;
-        const verified =
+        let { startLine, endLine } = entry;
+        let verified =
           index === 0 ||
           (startLine >= 1 &&
             endLine >= startLine &&
@@ -138,13 +138,27 @@ export function createDreamingSourceFiles({
               normalizeSnippet(lines.slice(startLine - 1, endLine).join(" ")),
             ) === normalizeSnippet(entry.snippet));
         if (!verified && recovering) {
-          continue;
+          if (startLine < 1 || endLine < startLine) {
+            continue;
+          }
+          const match = relocateCandidateRange(lines, entry);
+          if (
+            !match ||
+            truncateShortTermSnippet(normalizeSnippet(match.snippet)) !==
+              normalizeSnippet(entry.snippet)
+          ) {
+            continue;
+          }
+          ({ startLine, endLine } = match);
+          verified = true;
         }
+        if (lineRangeOverlapsDreamingFence(lines, startLine, endLine)) {
+          break;
+        }
+        const citationPath = path.relative(workspaceDir, file).replaceAll(path.sep, "/");
         selected.push({
           ...entry,
-          citationPath: verified
-            ? path.relative(workspaceDir, file).replaceAll(path.sep, "/")
-            : null,
+          citation: verified ? `${citationPath}:${startLine}-${endLine}` : null,
         });
         break;
       }

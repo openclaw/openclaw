@@ -436,6 +436,8 @@ describe("dreaming sweep diary publication", () => {
     "looping alias",
     "healthy list",
     "healthy moved",
+    "recovered list",
+    "recovered moved",
   ])("checks a %s legacy fallback", async (kind) => {
     const sweep = await createSweep();
     const source = "2026-03-01.md";
@@ -450,9 +452,9 @@ describe("dreaming sweep diary publication", () => {
       path.join(sweep.workspaceDir, "memory", source),
       kind === "unrelated"
         ? "deploy on Friday."
-        : kind === "healthy list"
+        : kind.endsWith("list")
           ? `- ${snippet}`
-          : kind === "healthy moved"
+          : kind.endsWith("moved")
             ? `\n${snippet}`
             : snippet,
     );
@@ -471,8 +473,11 @@ describe("dreaming sweep diary publication", () => {
     for (const phase of ["light", "rem"]) {
       const report = await sweep.readReport(phase);
       expect(report.includes(`memory/${source}:`)).toBe(
-        kind === "matching" || kind === "looping alias",
+        kind === "matching" || kind === "looping alias" || kind.startsWith("recovered "),
       );
+      if (kind === "recovered moved") {
+        expect(report).toContain(`memory/${source}:2-2`);
+      }
       if (kind.startsWith("healthy ")) {
         expect(report).toContain(snippet);
         expect(report).not.toContain(`${source}:1-1`);
@@ -586,6 +591,14 @@ describe("dreaming sweep diary publication", () => {
     expect(diary).toContain(`${DAY}.md`);
     const memory = path.join(sweep.workspaceDir, "MEMORY.md");
     expect(await fs.readFile(memory, "utf8")).toContain(FRAGMENT);
+    const [last] = await readMemoryCoreDreamingRuns({
+      workspaceDir: sweep.workspaceDir,
+      dreamingEnabled: true,
+      cronEnabled: false,
+      readCronJobs: async () => [],
+    });
+    expect(last).toContain("(deep, completed)");
+    expect(await sweep.readReport("deep")).toContain("convert a copy to UTF-8");
     await fs.writeFile(today, "# Corrected note\n");
     await fs.writeFile(path.join(sweep.workspaceDir, old), stale);
     expectHandled(await sweep.run("cron"));

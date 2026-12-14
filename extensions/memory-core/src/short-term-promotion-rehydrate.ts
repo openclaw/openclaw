@@ -109,9 +109,9 @@ function compareCandidateWindow(targetSnippet: string, windowSnippet: string): n
   return 0;
 }
 
-function relocateCandidateRange(
+export function relocateCandidateRange(
   lines: string[],
-  candidate: PromotionCandidate,
+  candidate: Pick<PromotionCandidate, "snippet" | "startLine" | "endLine">,
 ): { startLine: number; endLine: number; snippet: string } | null {
   const targetSnippet = normalizeSnippet(candidate.snippet);
   const preferredSpan = Math.max(1, candidate.endLine - candidate.startLine + 1);

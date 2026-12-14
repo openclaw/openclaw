@@ -295,7 +295,6 @@ async function runShortTermDreamingPromotion(params: {
           workspaceFileMode,
           bodyLines: reportLines,
           hasContent: deepHasContent,
-          skippedSourceError: [...workspaceErrors.values()].join("\n"),
           nowMs: sweepNowMs,
           timezone: params.config.timezone,
           storage: params.config.storage ?? { mode: "separate", separateReports: false },
