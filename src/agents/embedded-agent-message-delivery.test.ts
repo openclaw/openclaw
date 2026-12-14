@@ -26,7 +26,7 @@ it("keeps a steer unanswered after progress-only delivery", () => {
     to: "chat",
     handledBy: "plugin",
     payload: {},
-    toolResult: { content: [] },
+    toolResult: { content: [], details: {} },
     dryRun: false,
   } satisfies MessageActionResult;
   const settlement = {
