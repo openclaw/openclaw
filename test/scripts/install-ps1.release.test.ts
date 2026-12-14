@@ -428,6 +428,11 @@ try {
             $null = Main
             if ($script:InstallExitCode -ne 1 -or $script:RefreshReached -or !(Test-Path $npmEntry) -or !(Test-Path $script:GitEntry)) { throw 'Nested checkout reached service refresh or removal' }
             $script:InstallExitCode = 0
+            [IO.File]::WriteAllText($gitWrapper, (Format-OpenClawGitWrapper -EntryPath $script:GitEntry))
+            $script:SavedPath = $env:Path = "$gitBin;$env:Path"
+            $output = Main 6>&1 | Out-String
+            if ($script:InstallExitCode -ne 1 -or $output -notmatch 'outside the npm package' -or !(Test-Path $npmEntry)) { throw 'Coexisting npm did not block a nested Git build' }
+            $script:InstallExitCode = 0
             continue
         }
         if ($layout -eq 'broken') {

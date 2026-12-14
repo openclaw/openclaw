@@ -2426,19 +2426,19 @@ function Get-OpenClawNpmPrefix {
     }
 }
 
-function Find-IncompleteNpmPrefix {
-    $prefix = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath)
-    if (-not $prefix -or -not (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json") -PathType Leaf)) { return }
+function Test-IncompleteNpmPrefix {
+    param([string]$Prefix)
+    if (-not (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json") -PathType Leaf)) { return $false }
     $commands = @("openclaw", "openclaw.cmd", "openclaw.ps1")
     $remaining = @($commands | ForEach-Object { Join-Path $prefix $_ } | Where-Object { Test-Path -LiteralPath $_ })
-    if ($remaining.Count -eq $commands.Count) { return }
+    if ($remaining.Count -eq $commands.Count) { return $false }
     if ($remaining.Count) {
         Write-Host "[!] Git switch incomplete. Some npm command files are missing. To finish removing npm, move the remaining files aside and retry with the same Git directory." -ForegroundColor Yellow
         foreach ($file in $remaining) { Write-Host "  $file" }
         Fail-Install
-        return
+        return $false
     }
-    return $prefix
+    return $true
 }
 
 function Assert-GitCheckoutOutsideNpm {
@@ -2588,17 +2588,17 @@ function Switch-OpenClawToGit {
                 $npmSelected = Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $packageRoot "openclaw.mjs")
                 $retry = $false
                 if ($shared -and -not $npmSelected) {
-                    $entry = Join-Path (Resolve-PhysicalDirectoryPath -Path $GitDir) "dist\entry.js"
-                    $retry = [IO.File]::ReadAllText($previousCommand) -ieq (Format-OpenClawGitWrapper -EntryPath $entry)
-                }
-                if ($retry -and -not (Test-Path -LiteralPath (Join-Path $packageRoot "package.json") -PathType Leaf)) {
-                    $bin = Find-IncompleteNpmPrefix
-                    if ($script:InstallExitCode -ne 0) { return }
-                    $shared = $false
-                    $retry = [bool]$bin
-                    if ($retry) {
-                        $previousCommand = Join-Path $bin "openclaw.cmd"
-                        $packageRoot = Join-Path $bin "node_modules/openclaw"
+                    if (Test-Path -LiteralPath $GitDir -PathType Container) {
+                        $entry = Join-Path (Resolve-PhysicalDirectoryPath -Path $GitDir) "dist\entry.js"
+                        $retry = [IO.File]::ReadAllText($previousCommand) -ieq (Format-OpenClawGitWrapper -EntryPath $entry)
+                    }
+                    if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "package.json") -PathType Leaf)) {
+                        $bin = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath)
+                        $packageRoot = if ($bin) { Join-Path $bin "node_modules/openclaw" }
+                        $shared = $false
+                        $retry = $retry -and $bin -and (Test-IncompleteNpmPrefix -Prefix $bin)
+                        if ($script:InstallExitCode -ne 0) { return }
+                        if ($retry) { $previousCommand = Join-Path $bin "openclaw.cmd" }
                     }
                 }
                 $switchingFromNpm = $npmSelected -or $retry
