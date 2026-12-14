@@ -5,8 +5,8 @@ import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { formatUiExternalText } from "./format-error.ts";
 import { shouldHandleNavigationClick } from "./navigation-click.ts";
 import { t } from "./reactive/i18n.ts";
-import { createToastDismissHandlers } from "./toast-dismiss-handlers.ts";
 import {
+  createToastDismissHandlers,
   resolveToastAnchorRect,
   TOAST_VISIBLE_LIMIT,
   type ToastOptions,

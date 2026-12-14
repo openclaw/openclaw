@@ -465,8 +465,8 @@ openclaw-pending-session-create {
   overflow-wrap: anywhere;
 }
 
-.chat-topbar-notices .callout__title {
-  max-height: min(6lh, 25cqh);
+.chat-topbar-notices .callout__content {
+  max-height: min(16rem, 32cqh);
   overflow: auto;
 }
 

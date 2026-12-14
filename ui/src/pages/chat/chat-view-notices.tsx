@@ -11,7 +11,7 @@ import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { formatUiErrorDetails, formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { createToastDismissHandlers } from "../../lib/toast-dismiss-handlers.ts";
+import { createToastDismissHandlers } from "../../lib/toast.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";

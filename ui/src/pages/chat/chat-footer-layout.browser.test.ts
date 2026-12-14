@@ -392,6 +392,7 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
   it.each([
     [1200, 800, "desktop", "overlay", false],
     [900, 500, "mobile-landscape-900", "inline", false],
+    [568, 320, "mobile-landscape-568", "inline", false],
     [640, 900, "mobile-responsive-640", "overlay", false],
     [320, 568, "mobile-320", "overlay", false],
     [1200, 800, "desktop-with-pull-request", "overlay", true],
@@ -475,16 +476,24 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(await page.locator(".chat-footer__context").isVisible()).toBe(withPullRequest);
         expect(await geometry()).toEqual(before);
         expect(before.fadeContent).toBe("none");
-        if (width === 320) {
+        if (width === 320 || width === 568) {
+          const title = nest("callout__title", "Failed: " + "word ".repeat(500));
+          const details = `<details open class="lazy-view-error__details">
+            <summary class="lazy-view-error__summary">Show details</summary>
+            ${nest("lazy-view-error__well > lazy-view-error__detail", "Diagnostic line<br>".repeat(80))}
+          </details>`;
           await setHtml(
             page,
             ".chat-topbar-notices",
-            nest("chat-error callout > callout__title", "Failed: " + "word ".repeat(500)),
+            nest(
+              "chat-error callout callout--dismissible > callout__body > callout__content",
+              width === 568 ? title + details : title,
+            ),
           );
           expect((await geometry()).input).toEqual(before.input);
           expect(
             await page
-              .locator(".callout__title")
+              .locator(".callout__content")
               .evaluate((node) => node.scrollHeight > node.clientHeight),
           ).toBe(true);
         }
