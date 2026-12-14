@@ -360,7 +360,8 @@ Labels after the 12th distinct one are ignored without being checked, so an over
 position does not cause an error.
 When creating cards (for example with `workboard_create`), `parents` (card ids, up to 120 characters
 each) and `skills` (up to 80 characters each) accept at most 20 distinct entries; more
-are rejected.
+are rejected. You can use the full ID or a unique prefix for each parent. If a prefix
+matches more than one card, use a longer prefix or the full ID.
 
 Cards also carry compact metadata:
 
