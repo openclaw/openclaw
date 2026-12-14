@@ -58,6 +58,20 @@ export async function matchesLegacyLaunchAgent({ label, plistPath }: LegacyLaunc
 
 type LinuxCleanup = { target: SystemdServiceReadTarget; action: "service" | string[] };
 
+function isLegacyUnitName(label: string) {
+  return LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => label === `${name}.service`);
+}
+
+export async function verifyLegacyLinuxUnit(svc: ExtraGatewayService) {
+  const { platform, scope, label, sourcePath } = svc;
+  if (platform !== "linux" || scope !== "user" || !sourcePath || !isLegacyUnitName(label)) {
+    return undefined;
+  }
+  const target: SystemdServiceReadTarget = { scope, unitName: label, unitPath: sourcePath };
+  const action = await legacyUnitAction(target);
+  return action ? { target, action } : undefined;
+}
+
 async function legacyUnitAction(
   target: SystemdServiceReadTarget,
 ): Promise<LinuxCleanup["action"] | undefined> {
@@ -165,17 +179,14 @@ export async function classifyLegacyServices(services: ExtraGatewayService[]) {
       } else {
         failed.push(`${svc.label} (could not verify the loaded service)`);
       }
-    } else if (
-      !LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
-    ) {
+    } else if (!isLegacyUnitName(svc.label)) {
       failed.push(`${svc.label} (legacy unit name not recognized)`);
     } else if (svc.sourcePath?.endsWith(`/${svc.label}.bak`)) {
       backups.push(svc.sourcePath);
     } else {
-      const target = { scope: svc.scope, unitName: svc.label, unitPath: svc.sourcePath ?? "" };
-      const action = target.unitPath && (await legacyUnitAction(target));
-      if (action) {
-        linuxUserServices.push({ target, action });
+      const verified = await verifyLegacyLinuxUnit(svc);
+      if (verified) {
+        linuxUserServices.push(verified);
       } else {
         failed.push(unverifiedUnit(svc.label));
       }

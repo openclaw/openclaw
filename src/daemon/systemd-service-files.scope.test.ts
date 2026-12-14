@@ -113,7 +113,6 @@ beforeEach(async () => {
           : [[state.executable, state.programArguments, false, 0, 0, 0, 0, 0, 0, 0]],
       ),
       WorkingDirectory: property("s", "/home/gateway"),
-      MainPID: property("u", 123),
       Environment: property("as", state.assignments),
       EnvironmentFiles: property("a(sb)", state.fileSpecs),
       UnsetEnvironment: property("as", state.unset),
@@ -304,8 +303,6 @@ describe("system-scope effective command", () => {
           programArguments: ["/usr/bin/openclaw", "gateway"],
           workingDirectory: "/home/gateway",
           sourcePath: target.unitPath,
-          baseCommandUnverified: true,
-          mainPid: 123,
         },
       });
       expect(reads.mock.calls.some(([file]) => file === protectedFile)).toBe(false);

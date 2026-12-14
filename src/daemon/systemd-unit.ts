@@ -226,43 +226,20 @@ export function parseSystemdEnvAssignments(raw: string): Array<{ key: string; va
 }
 
 export function parseSystemdInlineEnvironment(content: string): Record<string, string> {
-  return parseSystemdServiceDirectives(content).environment;
-}
-
-export function parseSystemdServiceDirectives(content: string) {
   let environment: Record<string, string> = {};
-  let workingDirectory = "";
-  const execStart: string[] = [];
-  const bindPaths = new Set<string>();
   let section = "";
   for (const rawLine of splitSystemdLogicalLines(content)) {
     const line = rawLine.trim();
+    const separator = line.indexOf("=");
     if (line.startsWith("[")) {
       section = line;
-      continue;
-    }
-    const separator = line.indexOf("=");
-    if (section !== "[Service]" || separator <= 0) {
-      continue;
-    }
-    const key = line.slice(0, separator).trim();
-    const value = line.slice(separator + 1).trim();
-    if (key === "WorkingDirectory") {
-      workingDirectory = value.replace(/^-/, "");
-    } else if (key === "BindPaths" || key === "BindReadOnlyPaths") {
-      if (value) {
-        bindPaths.add(key);
-      } else {
-        bindPaths.delete(key);
-      }
-    } else if (key === "ExecStart") {
-      if (value) {
-        execStart.push(value);
-      } else {
-        execStart.length = 0;
-      }
-    } else if (key === "Environment") {
-      if (!value) {
+    } else if (
+      section === "[Service]" &&
+      separator > 0 &&
+      line.slice(0, separator).trim() === "Environment"
+    ) {
+      const value = line.slice(separator + 1);
+      if (!value.trim()) {
         environment = {};
       }
       for (const assignment of parseSystemdEnvAssignments(value)) {
@@ -270,7 +247,7 @@ export function parseSystemdServiceDirectives(content: string) {
       }
     }
   }
-  return { environment, workingDirectory, execStart, hasBindPaths: bindPaths.size > 0 };
+  return environment;
 }
 
 export function splitSystemdLogicalLines(content: string): string[] {

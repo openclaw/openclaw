@@ -283,6 +283,7 @@ it.each([false, true])(
 
 const linuxCleanupCases = [
   "recognized",
+  "mixed-prefix",
   "unsupported",
   "external",
   "shadowed",
@@ -308,7 +309,8 @@ it.each(linuxCleanupCases)(
     mockProcessPlatform("linux");
     const label =
       kind === "unsupported" ? "clawdbot-gateway-custom.service" : "clawdbot-gateway.service";
-    const service = fileService("linux", label, "user", true);
+    const mixed = kind === "mixed-prefix";
+    const service = fileService("linux", label, "user", !mixed);
     inventory([service]);
     const available = vi
       .spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable")
@@ -331,7 +333,7 @@ it.each(linuxCleanupCases)(
         "/usr/bin/node",
         kind.endsWith("worker")
           ? "/srv/clawdbot-tools/dist/entry.js"
-          : "/opt/clawdbot/dist/entry.js",
+          : `/opt/${mixed ? "openclaw/lib/node_modules/" : ""}clawdbot/dist/entry.js`,
         "gateway",
         "--port",
         "18789",
@@ -428,7 +430,7 @@ it.each(linuxCleanupCases)(
       expect(unlink.mock.calls.map(([file]) => file)).toEqual(
         kind === "offline" ? [service.sourcePath, `${service.sourcePath}.bak`] : [],
       );
-    } else if (kind === "recognized" || kind === "parent" || kind === "direct") {
+    } else if (mixed || kind === "recognized" || kind === "parent" || kind === "direct") {
       expect(mocks.uninstallUserSystemdGatewayUnit).toHaveBeenCalledExactlyOnceWith({
         target: { scope: "user", unitName: label, unitPath: service.sourcePath },
         env: expect.objectContaining({ OPENCLAW_SYSTEMD_UNIT: label }),

@@ -3,8 +3,8 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveGatewaySystemdServiceName, isNodeLaunchAgentLabel } from "./constants.js";
-import { detectSystemdServiceMarker, hasGatewayServiceMarker } from "./inspect-markers.js";
-import { parseSystemdServiceDirectives } from "./systemd-unit.js";
+import { detectMarkerLineWithGateway, hasGatewayServiceMarker } from "./inspect-markers.js";
+import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 export type ExtraGatewayService = {
   platform: "darwin" | "linux" | "win32";
@@ -91,7 +91,6 @@ export async function scanSystemdDir(params: {
   dir: string;
   checkDeadline?: () => void;
   scope: "user" | "system";
-  userHome?: string;
   selectedName?: string;
   includeEntry?: (entry: string) => boolean;
   errors?: ServiceFileInspectionError[];
@@ -107,22 +106,21 @@ export async function scanSystemdDir(params: {
   });
 
   for (const { entry, name, fullPath, contents: bytes } of candidates) {
-    const unit = parseSystemdServiceDirectives(bytes.toString("utf8"));
-    const serviceMarker = hasGatewayServiceMarker(unit.environment);
-    const marker = serviceMarker ? "openclaw" : detectSystemdServiceMarker(unit, params.userHome);
+    const contents = bytes.toString("utf8");
+    const serviceMarker = hasGatewayServiceMarker(parseSystemdInlineEnvironment(contents));
+    const marker = serviceMarker ? "openclaw" : detectMarkerLineWithGateway(contents);
     if (!marker) {
       continue;
     }
-    const legacy = marker === "clawdbot" && unit.execStart.length === 1 && !unit.hasBindPaths;
     results.push({
       platform: "linux",
       label: entry,
       detail: `unit: ${fullPath}`,
       sourcePath: fullPath,
       scope: params.scope,
-      marker: legacy || marker === "openclaw" ? marker : undefined,
-      legacy,
-      managedGateway: !legacy,
+      marker,
+      legacy: marker !== "openclaw",
+      managedGateway: marker === "openclaw",
       extra:
         name !== resolveGatewaySystemdServiceName() &&
         !(

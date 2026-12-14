@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { hasErrnoCode, ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { findExistingAncestor } from "../infra/fs-safe.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -22,13 +22,12 @@ import {
 } from "./inspect-files.js";
 import {
   areSystemdCommandsMaintenance,
-  detectGatewayCommandMarker,
-  isCurrentOrUnreadableGateway,
+  hasGatewaySubcommandArg,
   hasGatewayServiceMarker,
   detectSystemdGatewayExecutionMarker,
   detectLaunchdGatewayExecutionMarker,
   isOpenClawGatewayTaskName,
-  classifyWindowsServiceCommand,
+  detectWindowsServiceExecutionMarker,
   detectLauncherGatewayMarker,
   classifyWindowsRecoveryTask,
   EXTRA_MARKERS,
@@ -38,12 +37,8 @@ import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { decodeLaunchdPlistMetadata } from "./launchd-plist.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
-import { hasSystemdManager, listLoadedSystemdUnits } from "./systemd-loaded-unit-inventory.js";
-import {
-  readSystemdServiceCommandLocation,
-  resolveSystemdServiceName,
-  resolveSystemdUnitPath,
-} from "./systemd-service-files.js";
+import { listLoadedSystemdUnits } from "./systemd-loaded-unit-inventory.js";
+import { resolveSystemdServiceName, resolveSystemdUnitPath } from "./systemd-service-files.js";
 import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
   resolveSystemdUnitLoadDirectories,
@@ -116,13 +111,9 @@ async function scanLaunchdDir(params: {
       continue;
     }
     const label = typeof plist.Label === "string" && plist.Label ? plist.Label : labelFromName;
-    const legacy = isLegacyLabel(label);
-    const legacyLabel = isLegacyLabel(labelFromName) || legacy;
-    const executionMarker = await detectLaunchdGatewayExecutionMarker(plist, legacy);
-    if (executionMarker === "maintenance") {
-      continue;
-    }
+    const executionMarker = await detectLaunchdGatewayExecutionMarker(plist);
     const serviceMarker = hasGatewayServiceMarker(plist.EnvironmentVariables);
+    const legacyLabel = isLegacyLabel(labelFromName) || isLegacyLabel(label);
     const marker =
       label === params.managedLabel || serviceMarker
         ? "openclaw"
@@ -260,15 +251,24 @@ async function scanWindowsStartupEntries(
     const name = entry.slice(0, -4);
     const pathname = path.join(directory, entry);
     const pathIdentity = path.win32.normalize(pathname).toLowerCase();
-    let recognizable = /(?:openclaw|clawdbot).*gateway/i.test(name);
+    let gateway = /(?:openclaw|clawdbot).*gateway/i.test(name);
+    let marker: Marker | undefined;
     try {
       const command = await readStartupEntryCommand(pathname, {
         deadline,
         onLauncherContent: (content) => {
-          recognizable ||= Boolean(detectLauncherGatewayMarker(content));
+          const hint = detectLauncherGatewayMarker(content);
+          gateway ||= Boolean(hint);
+          marker = hint ?? marker;
         },
       });
-      const { marker, gateway } = classifyWindowsServiceCommand(command);
+      const commandMarker = detectWindowsServiceExecutionMarker(
+        command.programArguments,
+        command.workingDirectory,
+      );
+      const serviceMarker = hasGatewayServiceMarker(command.environment);
+      gateway = hasGatewaySubcommandArg(command.programArguments) || serviceMarker;
+      marker = serviceMarker ? "openclaw" : (commandMarker ?? undefined);
       const profile = resolveWindowsServiceCommandProfile(command);
       const label = command.environment?.OPENCLAW_WINDOWS_TASK_NAME?.trim() || name;
       if (!marker || (!gateway && marker !== "clawdbot")) {
@@ -288,7 +288,7 @@ async function scanWindowsStartupEntries(
       });
     } catch {
       const expired = performance.now() >= deadline;
-      if (expired || recognizable || selected.has(pathIdentity)) {
+      if (expired || gateway || selected.has(pathIdentity)) {
         errors.push({ source: pathname, message: "Startup launcher could not be inspected." });
       }
       if (expired) {
@@ -297,32 +297,6 @@ async function scanWindowsStartupEntries(
     }
   }
   return services;
-}
-
-async function hasOtherSystemdDefinition(unitPath: string, dirs: string[]) {
-  const label = path.basename(unitPath);
-  const dropIns = [`${label}.d`, label.replace(/-[^-]+\.service$/u, "-.service.d"), "service.d"];
-  const conflicts = await Promise.all(
-    dirs.map(async (dir) => {
-      const entries = await fs.readdir(dir).catch(ignoreMissingPath);
-      if (!entries) {
-        return false;
-      }
-      if (path.join(dir, label) !== unitPath && entries.includes(label)) {
-        return true;
-      }
-      for (const name of dropIns) {
-        if (entries.includes(name)) {
-          const files = await fs.readdir(path.join(dir, name));
-          if (files.some((file) => !file.startsWith(".") && file.endsWith(".conf"))) {
-            return true;
-          }
-        }
-      }
-      return false;
-    }),
-  );
-  return conflicts.some(Boolean);
 }
 
 async function scanGatewayServices(
@@ -394,70 +368,12 @@ async function scanGatewayServices(
           ...(await scanSystemdDir({
             dir,
             scope: "user",
-            userHome: home,
             selectedName: resolveSystemdServiceName(env),
             errors,
           })),
         );
       }
       for (const svc of userServices) {
-        if (svc.legacy && svc.sourcePath) {
-          const target = { scope: "user" as const, unitName: svc.label, unitPath: svc.sourcePath };
-          try {
-            const loaded = (await hasSystemdManager("user", env))
-              ? await readSystemdServiceCommandLocation(env, target)
-              : undefined;
-            if (loaded?.kind === "command") {
-              const command = loaded.command;
-              const marker = detectGatewayCommandMarker(
-                command.programArguments,
-                undefined,
-                command.workingDirectory || home,
-              );
-              if (marker === "maintenance") {
-                push({
-                  ...svc,
-                  marker: undefined,
-                  legacy: false,
-                  extra: false,
-                  managedGateway:
-                    Boolean(command.mainPid) ||
-                    svc.label === `${resolveSystemdServiceName(env)}.service`,
-                });
-                continue;
-              }
-              svc.marker = marker ?? undefined;
-              svc.legacy =
-                marker === "clawdbot" &&
-                command.sourcePath === svc.sourcePath &&
-                !command.baseCommandUnverified &&
-                (!command.mainPid || !isCurrentOrUnreadableGateway(command.mainPid));
-            } else if (
-              LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
-            ) {
-              const dirs =
-                loadDirs ?? resolveSystemdUnitLoadDirectories(env, home, process.geteuid?.());
-              if (
-                !dirs.complete ||
-                (await hasOtherSystemdDefinition(target.unitPath, dirs.userDirs))
-              ) {
-                svc.marker = undefined;
-                svc.legacy = false;
-              }
-            }
-          } catch (error) {
-            if (hasCommandProcessCleanupError(error)) {
-              throw error;
-            }
-            errors.push({
-              source: target.unitPath,
-              message: "Loaded systemd Gateway definition could not be inspected.",
-            });
-            svc.marker = undefined;
-            svc.legacy = false;
-          }
-          svc.managedGateway = !svc.legacy;
-        }
         push(svc);
       }
       for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
@@ -513,7 +429,7 @@ async function scanGatewayServices(
           try {
             for (const unit of await listLoadedSystemdUnits(scope, env)) {
               const name = unit.name.slice(0, -".service".length);
-              let marker = detectSystemdGatewayExecutionMarker(unit.commands);
+              const marker = detectSystemdGatewayExecutionMarker(unit.commands);
               const selected = isPotentialGatewayServiceName(
                 name,
                 "linux",
@@ -530,19 +446,7 @@ async function scanGatewayServices(
                 continue;
               }
               if (!selected && areSystemdCommandsMaintenance(unit.commands)) {
-                const location = await readSystemdServiceCommandLocation(env, {
-                  scope,
-                  unitName: unit.name,
-                  unitPath: unit.fragmentPath,
-                });
-                if (
-                  location.kind !== "command" ||
-                  !location.command.mainPid ||
-                  !location.command.baseCommandUnverified
-                ) {
-                  continue;
-                }
-                marker = "openclaw";
+                continue;
               }
               push({
                 platform: "linux",
@@ -638,14 +542,11 @@ async function scanGatewayServices(
         }
         continue;
       }
-      const actions = actionArgv.map((programArguments, index) =>
-        classifyWindowsServiceCommand({
-          programArguments,
-          workingDirectory: task.actions?.[index]?.workingDirectory,
-        }),
+      const actionMarkers = actionArgv.map((argv, index) =>
+        detectWindowsServiceExecutionMarker(argv, task.actions?.[index]?.workingDirectory),
       );
-      const hasGatewayAction = actions.some(
-        (action) => action.marker === "openclaw" && action.gateway,
+      const hasGatewayAction = actionArgv.some(
+        (argv, index) => actionMarkers[index] === "openclaw" && hasGatewaySubcommandArg(argv),
       );
       const hasLauncherAction = actionArgv.some((argv) =>
         argv.some((arg) => /\.(?:bat|cmd|vbs)$/i.test(arg)),
@@ -661,9 +562,7 @@ async function scanGatewayServices(
         });
         continue;
       }
-      let marker: Marker | null = hasGatewayAction
-        ? "openclaw"
-        : (actions.find((action) => action.marker)?.marker ?? null);
+      let marker = hasGatewayAction ? "openclaw" : (actionMarkers.find(Boolean) ?? null);
       let gateway = hasGatewayAction;
       let profile =
         actionArgv.length === 1
@@ -688,9 +587,22 @@ async function scanGatewayServices(
             throw new Error("Registered launcher disappeared during inspection.");
           }
           profile = command ? resolveWindowsServiceCommandProfile(command) : undefined;
-          const effective = command && classifyWindowsServiceCommand(command);
-          marker = effective?.marker ?? null;
-          gateway = effective?.gateway ?? false;
+          const serviceMarker = command?.environment?.OPENCLAW_SERVICE_MARKER;
+          const serviceKind = command?.environment?.OPENCLAW_SERVICE_KIND;
+          marker = command
+            ? detectWindowsServiceExecutionMarker(
+                command.programArguments,
+                command.workingDirectory,
+              )
+            : null;
+          gateway = Boolean(command && hasGatewaySubcommandArg(command.programArguments));
+          if (
+            serviceMarker === "openclaw" &&
+            (serviceKind === "gateway" || serviceKind === "node")
+          ) {
+            marker = "openclaw";
+            gateway = serviceKind === "gateway";
+          }
         } catch {
           if (expired()) {
             recordDeadline();
