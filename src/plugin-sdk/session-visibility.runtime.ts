@@ -1,5 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
-import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { getSessionReadInvocationPolicy } from "../agents/session-read-invocation-policy.js";
 import { callAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.js";
 import {
   formatSessionToolAccessDenial,
@@ -13,7 +13,7 @@ import type { createSessionHistoryVisibilityGuard } from "./session-visibility.j
 export async function createSessionHistoryVisibilityGuardRuntime(
   params: Parameters<typeof createSessionHistoryVisibilityGuard>[0],
 ): ReturnType<typeof createSessionHistoryVisibilityGuard> {
-  const invocation = getGatewayToolCallerIdentity();
+  const invocation = getSessionReadInvocationPolicy();
   const sessionReadScopeKey = invocation?.sessionReadScopeKey;
   const context = await resolveSessionReadToolContext({
     config: params.config,

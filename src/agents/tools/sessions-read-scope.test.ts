@@ -11,6 +11,8 @@ import {
 } from "../../plugin-sdk/session-visibility.js";
 import { finalizeOpenClawTools } from "../openclaw-tools.finalize.js";
 import type { OpenClawToolsOptions } from "../openclaw-tools.types.js";
+import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
+import { withSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import { jsonResult } from "./common.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
@@ -140,12 +142,34 @@ describe("host-bound session read scope", () => {
   });
 
   it("retains an inherited invocation cap through a nested plugin wrapper", async () => {
+    await withSessionReadInvocationPolicy({ sessionReadScopeKey: observed }, async () => {
+      expect(await readPluginHistoryRow(observed, {})).toEqual({ allowed: true });
+      expect(await readPluginHistoryRow(sibling, {})).toMatchObject({ allowed: false });
+    });
+  });
+
+  it("does not retain another admitted run's invocation cap", async () => {
     await withGatewayToolCallerIdentity(
-      { agentId: "main", sessionKey: internal, sessionReadScopeKey: observed },
-      async () => {
-        expect(await readPluginHistoryRow(observed, {})).toEqual({ allowed: true });
-        expect(await readPluginHistoryRow(sibling, {})).toMatchObject({ allowed: false });
+      {
+        agentId: "main",
+        sessionKey: internal,
+        operationalRunInstance: createOperationalRunInstanceRef("outer-run"),
       },
+      () =>
+        withSessionReadInvocationPolicy({ sessionReadScopeKey: observed }, async () => {
+          expect(await readPluginHistoryRow(sibling, {})).toMatchObject({ allowed: false });
+          await withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: internal,
+              operationalRunInstance: createOperationalRunInstanceRef("new-run"),
+            },
+            async () => {
+              expect(await readPluginHistoryRow(sibling, {})).toEqual({ allowed: true });
+            },
+          );
+          expect(await readPluginHistoryRow(sibling, {})).toMatchObject({ allowed: false });
+        }),
     );
   });
   it.each(["history", "search"] as const)(

@@ -67,8 +67,6 @@ type GatewayToolCallerIdentity = {
   agentId: string;
   sessionKey: string;
   runtimePolicySessionKey?: string;
-  sessionReadScopeKey?: string;
-  sessionReadAgentOnly?: boolean;
   userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
   sessionEventToolsAllow?: readonly string[];
@@ -486,9 +484,6 @@ export async function withGatewayToolCallerIdentity<T>(
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
       runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
-      sessionReadScopeKey: inheritedValue("sessionReadScopeKey"),
-      sessionReadAgentOnly:
-        inheritedOwner?.sessionReadAgentOnly === true || identity.sessionReadAgentOnly === true,
       userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
@@ -624,8 +619,6 @@ export function createGatewayToolCallerWrapper(
       ? {
           agentId,
           sessionKey: source.agentSessionKey.trim(),
-          sessionReadScopeKey: source.sessionReadScopeKey,
-          sessionReadAgentOnly: source.sessionReadAgentOnly,
           gatewayUiCommandTarget: source.gatewayUiCommandTarget,
           turnSourceChannel: source.agentChannel,
           turnSourceTo: source.currentMessagingTarget ?? source.currentChannelId ?? source.agentTo,
