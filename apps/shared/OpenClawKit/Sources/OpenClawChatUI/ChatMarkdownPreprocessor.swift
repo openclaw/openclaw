@@ -31,6 +31,7 @@ enum ChatMarkdownPreprocessor {
         let range: Range<String.Index>
         let label: String
         let source: String
+        let blockEnd: String.Index
     }
 
     /// Maps swift-markdown's 1-based UTF-8 source locations back into the
@@ -117,10 +118,16 @@ enum ChatMarkdownPreprocessor {
             else {
                 return
             }
+            var block: any Markup = image
+            while let parent = block.parent, parent.parent != nil {
+                block = parent
+            }
+            let blockEnd = block.range.flatMap { self.sourceMap.range(for: $0)?.upperBound }
             self.images.append(MarkdownImageOccurrence(
                 range: range,
                 label: image.plainText,
-                source: image.source ?? ""))
+                source: image.source ?? "",
+                blockEnd: max(blockEnd ?? range.upperBound, range.upperBound)))
         }
     }
 
@@ -170,18 +177,33 @@ enum ChatMarkdownPreprocessor {
         if preserveImagePositions {
             var parts: [Part] = []
             var text = ""
+            var pending: [InlineImage] = []
             var start = markdown.startIndex
+            var blockEnd: String.Index?
+            func closeBlock() {
+                guard let end = blockEnd else { return }
+                text.append(contentsOf: markdown[start..<end])
+                start = end
+                blockEnd = nil
+                guard !pending.isEmpty else { return }
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    parts.append(.text(self.normalize(text)))
+                }
+                text = ""
+                parts += pending.map(Part.image)
+                pending = []
+            }
             for occurrence in collector.images {
+                if let end = blockEnd, occurrence.range.lowerBound >= end { closeBlock() }
                 text.append(contentsOf: markdown[start..<occurrence.range.lowerBound])
                 start = occurrence.range.upperBound
+                blockEnd = max(blockEnd ?? occurrence.blockEnd, occurrence.blockEnd)
                 if let payload = self.inlineImagePayload(occurrence.source) {
-                    if !text.isEmpty { parts.append(.text(self.normalize(text))) }
-                    text = ""
                     let mime = occurrence.source.dropFirst(5).prefix { $0 != ";" }
-                    parts.append(.image(self.inlineImage(
+                    pending.append(self.inlineImage(
                         label: occurrence.label,
                         payload: payload,
-                        mime: String(mime))))
+                        mime: String(mime)))
                 } else {
                     let label = self.fallbackImageLabel(occurrence.label)
                     if let url = URL(string: occurrence.source), ["http", "https"].contains(url.scheme?.lowercased()),
@@ -193,9 +215,12 @@ enum ChatMarkdownPreprocessor {
                     }
                 }
             }
+            closeBlock()
             text.append(contentsOf: markdown[start...])
             if parts.isEmpty { return Result(cleaned: self.normalize(text), images: []) }
-            if !text.isEmpty { parts.append(.text(self.normalize(text))) }
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                parts.append(.text(self.normalize(text)))
+            }
             return Result(cleaned: "", images: [], parts: parts)
         }
 

@@ -22,6 +22,32 @@ struct ChatMarkdownImagePositionTests {
         #expect(image.original?.isEmpty == false)
     }
 
+    @Test func `an image inside a list item follows the whole list`() throws {
+        let markdown = "1. Open ![Pixel](data:image/png;base64,\(Self.pixel)) the app\n2. Pick a photo\n\nDone."
+        let parts = ChatMarkdownPreprocessor.preprocess(markdown: markdown, preserveImagePositions: true).parts
+        try #require(parts.count == 3)
+        guard case let .text(list) = parts[0], case .image = parts[1], case let .text(after) = parts[2] else {
+            Issue.record("Expected the list, the image, then the rest")
+            return
+        }
+        #expect(list.hasPrefix("1. Open"))
+        #expect(list.contains("the app\n2. Pick a photo"))
+        #expect(after == "Done.")
+    }
+
+    @Test func `an image inside a sentence follows its paragraph`() throws {
+        let markdown = "See ![Pixel](data:image/png;base64,\(Self.pixel)) for the view.\n\nNext."
+        let parts = ChatMarkdownPreprocessor.preprocess(markdown: markdown, preserveImagePositions: true).parts
+        try #require(parts.count == 3)
+        guard case let .text(sentence) = parts[0], case .image = parts[1], case let .text(after) = parts[2] else {
+            Issue.record("Expected the sentence, the image, then the rest")
+            return
+        }
+        #expect(sentence.hasPrefix("See"))
+        #expect(sentence.hasSuffix("for the view."))
+        #expect(after == "Next.")
+    }
+
     @Test func `an undecodable image keeps its place and its alt text`() {
         let markdown = "Side:\n\n![Side view](data:image/png;base64,badbad==)"
         let parts = ChatMarkdownPreprocessor.preprocess(markdown: markdown, preserveImagePositions: true).parts

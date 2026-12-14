@@ -21,6 +21,7 @@ struct ChatMarkdownPhoto: View {
                     .clipShape(.rect(cornerRadius: 18))
                     .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
                     .allowsHitTesting(false)
+                    .overlay { Color.clear.contentShape(.rect(cornerRadius: 18)) }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: label))
