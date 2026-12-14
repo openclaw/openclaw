@@ -27,11 +27,11 @@ import { testing as execApprovalsStoreTesting } from "./exec-approvals-store.tes
 import { resolveExecApprovalsLocked } from "./exec-approvals.js";
 import { requestExecHostViaSocket } from "./exec-host.js";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "./kysely-sync.js";
-import { inspectLegacyExecApprovals } from "./state-migrations.exec-approvals-inspection.js";
 import {
   detectLegacyStateMigrations,
   runLegacyStateMigrations,
 } from "./state-migrations.doctor.js";
+import { inspectLegacyExecApprovals } from "./state-migrations.exec-approvals-inspection.js";
 import {
   detectLegacyExecApprovals,
   migrateLegacyExecApprovals,

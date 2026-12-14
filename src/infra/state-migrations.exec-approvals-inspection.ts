@@ -1,4 +1,3 @@
-// Read-only projection of the legacy migration owner's captured source and canonical policy.
 import { isDeepStrictEqual } from "node:util";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnly } from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
@@ -26,7 +25,6 @@ function comparableExecApprovalsPolicy(input: ExecApprovalsFile) {
           ask: agent.ask,
           askFallback: agent.askFallback,
           autoAllowSkills: agent.autoAllowSkills,
-          // Generated identity and observed use explain a rule; they do not change its authority.
           allowlist: agent.allowlist?.map((entry) => ({
             pattern: entry.pattern,
             source: entry.source,
@@ -44,7 +42,6 @@ function comparableExecApprovalsPolicy(input: ExecApprovalsFile) {
   };
 }
 
-/** Show policy differences without revealing socket credentials or command patterns. */
 export async function inspectLegacyExecApprovals(params: {
   stateDir: string;
   env?: NodeJS.ProcessEnv;
@@ -71,7 +68,6 @@ export async function inspectLegacyExecApprovals(params: {
     );
     socket = credentials.kind === "socket" ? credentials.socket : null;
   } catch {
-    // Policy preview must remain read-only and usable while credential custody needs repair.
     socketComparisonUnavailable = true;
   }
   const summarize = (file: ExecApprovalsFile | null) =>
