@@ -182,8 +182,8 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
       }),
     };
     const { cleanup, settleRegistration } = runInDetachedAsyncContext(() => {
-      const { promise: registrationSettled, resolve } = Promise.withResolvers<void>();
-      const cleanup = (async () => {
+      const { promise: registrationSettled, resolve: settle } = Promise.withResolvers<void>();
+      const retire = (async () => {
         await new Promise<void>((resolve) => {
           child.once("exit", () => resolve());
         });
@@ -192,7 +192,7 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
           await store.delete(key);
         } catch {}
       })();
-      return { cleanup, settleRegistration: resolve };
+      return { cleanup: retire, settleRegistration: settle };
     });
     registrationCleanup.set(child, cleanup);
     try {
