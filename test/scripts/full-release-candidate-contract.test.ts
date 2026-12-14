@@ -10,10 +10,7 @@ import {
   validateFullReleaseCandidateBinding,
   validateFullReleaseCandidateRequest,
 } from "../../scripts/full-release-candidate-contract.mjs";
-import {
-  candidateArtifactJsonFromBinding,
-  resolveCandidateBinding,
-} from "../../scripts/lib/full-release-candidate-reuse.mjs";
+import { resolveCandidateBinding } from "../../scripts/lib/full-release-candidate-reuse.mjs";
 import {
   canonicalTestJson,
   canonicalTestSha256,
@@ -151,7 +148,7 @@ describe("full release candidate contract", () => {
     }
   });
 
-  it.each([1, 2])("validates retained v%s digests without rewriting them", (version) => {
+  it.each([1, 2])("rejects retained request v%s even with its original digest", (version) => {
     const request = {
       ...Object.fromEntries(
         Object.entries(fullReleaseCandidateManifestFixture().request).filter(
@@ -162,14 +159,8 @@ describe("full release candidate contract", () => {
     };
     const binding = retainedBinding(request);
 
-    expect(validateFullReleaseCandidateBinding(binding)).toEqual(binding);
-    expect(candidateRequestSha256(request)).toBe(binding.requestSha256);
-    expect(() => validateFullReleaseCandidateRequest(request)).toThrow("schema is invalid");
-    if (version === 1) {
-      expect(() => candidateArtifactJsonFromBinding(binding)).toThrow(
-        "retained v1 candidate evidence cannot supply package provenance",
-      );
-    }
+    expect(() => validateFullReleaseCandidateBinding(binding)).toThrow("schema is invalid");
+    expect(() => candidateRequestSha256(request)).toThrow("schema is invalid");
   });
 
   it("rejects recipe-changing baselines regardless of the ambient harness setting", () => {

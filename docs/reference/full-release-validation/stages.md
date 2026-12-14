@@ -149,8 +149,8 @@ across collector attempts. States: `qualifying`, `blocked_diagnostics_running`,
   scheduled runs or explicit manual `publish_reports=true`. `npm-beta-v1` records deferred, no child.
 - Manifest `full-release-validation-<run-id>-<run-attempt>`: validate ID/digest/producer/attempt
   before exact-ID download; cap ZIP, verify REST `sha256:`, stream sole bounded manifest
-  entry without extraction. New runs upload only the attempt-qualified artifact.
-  A historical stable-name artifact can be read only for attempt-1 manifest v2.
+  entry without extraction. Recovery does not read stable-name manifest artifacts
+  or v1/v2 candidate requests. Old records are not rewritten.
 - Concurrency keys: Validation SHA, Tooling SHA, rerun group, profile, effective soak; no
   cancellation of older runs. Release Checks also separates profile/soak. Stable/full
   normalize soak enabled, preventing duplicate admission for explicit enablement.

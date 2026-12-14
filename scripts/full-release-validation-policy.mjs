@@ -1200,12 +1200,11 @@ function normalizedEvidenceReuseArtifact(value, rootRunId) {
   const digest = boundedString(value.digest, MAX_LABEL_LENGTH);
   const sizeInBytes = Number(value.sizeInBytes);
   const canonicalName = `full-release-validation-${rootRunId}-${runAttempt}`;
-  const legacyName = `full-release-validation-${rootRunId}`;
   if (
     !/^[1-9][0-9]*$/u.test(id) ||
     !/^sha256:[a-f0-9]{64}$/u.test(digest) ||
     runAttempt === undefined ||
-    (name !== canonicalName && !(runAttempt === 1 && name === legacyName)) ||
+    name !== canonicalName ||
     !Number.isSafeInteger(sizeInBytes) ||
     sizeInBytes < 1
   ) {
@@ -1594,10 +1593,7 @@ function validateCandidatePlanBinding(plan, expectedCandidateRequest) {
     ) {
       throw new Error("Candidate package request changed the admitted frozen baselines");
     }
-    if (
-      request.schema === "openclaw.full-release-candidate-request/v3" &&
-      request.upgradeBaseline !== baselines.upgradeBaseline
-    ) {
+    if (request.upgradeBaseline !== baselines.upgradeBaseline) {
       throw new Error("Candidate package request changed the admitted primary baseline");
     }
   }

@@ -1,7 +1,6 @@
 import type {
   FullReleaseCandidateBinding,
   FullReleaseCandidateRequest,
-  RecordedFullReleaseCandidateBinding,
 } from "../full-release-candidate-contract.mjs";
 
 export class CandidateConstituentUnavailableError extends Error {}
@@ -49,7 +48,7 @@ export function validateCandidateBinding(
     now?: number;
     request?: FullReleaseCandidateRequest;
   },
-): RecordedFullReleaseCandidateBinding;
+): FullReleaseCandidateBinding;
 
 export function resolveCandidateBinding(input: {
   freshBinding?: unknown;
@@ -68,4 +67,4 @@ export function verifySealedFullReleaseCandidate(
     consumerRunAttempt: number | string;
     consumerRunId: number | string;
   },
-): Promise<RecordedFullReleaseCandidateBinding>;
+): Promise<FullReleaseCandidateBinding>;

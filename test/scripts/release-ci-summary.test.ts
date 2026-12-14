@@ -1379,7 +1379,7 @@ describe("release CI summary child correlation", () => {
     };
     expect(selectManifestArtifact([artifact], runId, 1)).toBe(artifact);
     expect(selectManifestArtifact([legacyArtifact, artifact], runId, 1)).toBe(artifact);
-    expect(selectManifestArtifact([legacyArtifact], runId, 1)).toBe(legacyArtifact);
+    expect(selectManifestArtifact([legacyArtifact], runId, 1)).toBeUndefined();
     expect(
       selectManifestArtifact(
         [{ ...artifact, workflow_run: { ...artifact.workflow_run, id: 1 } }],
@@ -1391,15 +1391,13 @@ describe("release CI summary child correlation", () => {
       selectManifestArtifact([artifact, { ...artifact, id: artifact.id + 1 }], runId, 1),
     ).toThrow("multiple release validation manifest artifacts");
     expect(() =>
-      selectManifestArtifact(
-        [legacyArtifact, { ...legacyArtifact, id: legacyArtifact.id + 1 }],
+      validateManifestArtifactIdentity(legacyArtifact, {
+        artifactDigest: legacyArtifact.digest,
+        artifactId: legacyArtifact.id,
+        runAttempt: 1,
         runId,
-        1,
-      ),
-    ).toThrow("multiple legacy release validation manifest artifacts");
-    expect(() => selectManifestArtifact([legacyArtifact], runId, 2)).toThrow(
-      "legacy release validation manifest requires run attempt 1",
-    );
+      }),
+    ).toThrow("manifest artifact identity mismatch");
     expect(selectManifestArtifact([artifact], runId, 2)).toBeUndefined();
     expect(() => selectManifestArtifact([{ ...artifact, digest: undefined }], runId, 1)).toThrow(
       "manifest artifact digest is invalid",

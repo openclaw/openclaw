@@ -1993,28 +1993,19 @@ function manifestArtifactName(runId, runAttempt) {
   return `full-release-validation-${normalizedRunId}-${normalizedRunAttempt}`;
 }
 
-function legacyManifestArtifactName(runId) {
-  return `full-release-validation-${normalizeRequiredRunId(runId, "full release run ID")}`;
-}
-
 export function validateManifestArtifactIdentity(
   artifact,
   { artifactDigest, artifactId, runAttempt, runId },
 ) {
   const normalizedArtifactId = normalizeRequiredRunId(artifactId, "manifest artifact ID");
   const normalizedRunId = normalizeRequiredRunId(runId, "full release run ID");
-  const normalizedRunAttempt = normalizePositiveInteger(runAttempt, "full release run attempt");
   const normalizedDigest = String(artifactDigest ?? "");
   if (!/^sha256:[a-f0-9]{64}$/u.test(normalizedDigest)) {
     throw new Error(`release validation manifest artifact digest is invalid: ${normalizedRunId}`);
   }
-  const canonicalName = manifestArtifactName(normalizedRunId, normalizedRunAttempt);
-  const legacyName = legacyManifestArtifactName(normalizedRunId);
-  const validName =
-    artifact.name === canonicalName || (normalizedRunAttempt === 1 && artifact.name === legacyName);
   if (
     String(artifact.id) !== normalizedArtifactId ||
-    !validName ||
+    artifact.name !== manifestArtifactName(normalizedRunId, runAttempt) ||
     artifact.digest !== normalizedDigest ||
     artifact.expired !== false ||
     String(artifact.workflow_run?.id) !== normalizedRunId ||
@@ -2027,50 +2018,26 @@ export function validateManifestArtifactIdentity(
 }
 
 export function selectManifestArtifact(artifacts, runId, runAttempt) {
-  for (const legacy of [false, true]) {
-    const name = legacy
-      ? legacyManifestArtifactName(runId)
-      : manifestArtifactName(runId, runAttempt);
-    const matches = artifacts.filter(
-      (artifact) =>
-        artifact.name === name &&
-        artifact.expired === false &&
-        String(artifact.workflow_run?.id) === String(runId),
-    );
-    if (matches.length > 1) {
-      throw new Error(
-        `multiple ${legacy ? "legacy " : ""}release validation manifest artifacts found: ${runId}`,
-      );
-    }
-    const artifact = matches[0];
-    if (!artifact) {
-      continue;
-    }
-    if (legacy && Number(runAttempt) !== 1) {
-      throw new Error(`legacy release validation manifest requires run attempt 1: ${runId}`);
-    }
-    return validateManifestArtifactIdentity(artifact, {
+  const name = manifestArtifactName(runId, runAttempt);
+  const matches = artifacts.filter(
+    (artifact) =>
+      artifact.name === name &&
+      artifact.expired === false &&
+      String(artifact.workflow_run?.id) === String(runId),
+  );
+  if (matches.length > 1) {
+    throw new Error(`multiple release validation manifest artifacts found: ${runId}`);
+  }
+  const artifact = matches[0];
+  return (
+    artifact &&
+    validateManifestArtifactIdentity(artifact, {
       artifactDigest: artifact.digest,
       artifactId: artifact.id,
       runAttempt,
       runId,
-    });
-  }
-  return undefined;
-}
-
-export function validateManifestArtifactCompatibility(artifact, manifest, runId, runAttempt) {
-  if (artifact.name === manifestArtifactName(runId, runAttempt)) {
-    return artifact;
-  }
-  if (
-    Number(runAttempt) === 1 &&
-    artifact.name === legacyManifestArtifactName(runId) &&
-    manifest?.version === 2
-  ) {
-    return artifact;
-  }
-  throw new Error(`legacy release validation manifest artifact is not compatible: ${runId}`);
+    })
+  );
 }
 
 export function readManifestArtifactArchive(archivePath, expectedDigest) {
@@ -2168,7 +2135,6 @@ function downloadParentManifestEvidence(
       immutableReads,
     );
     const manifest = readManifestArtifactArchive(archivePath, artifact.digest);
-    validateManifestArtifactCompatibility(artifact, manifest, runId, runAttempt);
     if (manifestPath) {
       const providedManifest = JSON.parse(readFileSync(resolve(manifestPath), "utf8"));
       if (
@@ -2202,9 +2168,9 @@ function normalizedManifestArtifact(artifact, runAttempt) {
   };
 }
 
-function validateManifestArtifactBinding(artifact, manifest, parentRun, runId) {
-  validateManifestArtifactCompatibility(artifact, manifest, runId, parentRun.run_attempt);
+function validateManifestArtifactBinding(artifact, parentRun, runId) {
   if (
+    artifact.name !== manifestArtifactName(runId, parentRun.run_attempt) ||
     String(artifact.workflow_run?.id) !== String(runId) ||
     artifact.workflow_run?.head_branch !== parentRun.head_branch ||
     artifact.workflow_run?.head_sha !== parentRun.head_sha
@@ -2792,7 +2758,7 @@ function loadRecoveryProducerEvidence({
   client.verifyReleaseRecoveryProducer({ producer, completed: !recoveryDraft });
   consumeExpectedRunAttempt(expectedRunAttempts, runId, producer.runAttempt, "recovery producer");
   if (!recoveryDraft) {
-    validateManifestArtifactBinding(retained.artifact, retained.manifest, selectedRun, runId);
+    validateManifestArtifactBinding(retained.artifact, selectedRun, runId);
   }
   return retained;
 }
@@ -2940,7 +2906,7 @@ async function loadValidatedParentEvidence({
         workflowRef: parentRun.head_branch,
         workflowSha: parentRun.head_sha,
       });
-  validateManifestArtifactBinding(manifestEvidence.artifact, manifest, parentRun, runId);
+  validateManifestArtifactBinding(manifestEvidence.artifact, parentRun, runId);
 
   return {
     artifact: manifestEvidence.artifact,
@@ -3379,12 +3345,7 @@ async function validateReleaseEvidenceGraph(
     if (!retained) {
       throw new Error("Receipt recovery aggregate artifact is missing");
     }
-    validateManifestArtifactBinding(
-      retained.artifact,
-      retained.manifest,
-      selectedRun,
-      normalizedRunId,
-    );
+    validateManifestArtifactBinding(retained.artifact, selectedRun, normalizedRunId);
     if (expectedTargetSha !== undefined && retained.manifest.targetSha !== expectedTargetSha) {
       throw new Error("Receipt recovery target differs from the consumer");
     }

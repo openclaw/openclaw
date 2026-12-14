@@ -14,10 +14,6 @@ import {
   supportsUpgradeSurvivorScenarioAtBaseline,
 } from "./lib/upgrade-survivor-policy.mjs";
 
-const RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMAS = new Set([
-  "openclaw.full-release-candidate-request/v1",
-  "openclaw.full-release-candidate-request/v2",
-]);
 const FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA = "openclaw.full-release-candidate-request/v3";
 const FULL_RELEASE_CANDIDATE_MANIFEST_SCHEMA = "openclaw.full-release-candidate/v2";
 const FULL_RELEASE_CANDIDATE_BINDING_SCHEMA = "openclaw.full-release-candidate-binding/v2";
@@ -175,9 +171,6 @@ export function buildFullReleaseCandidateRequest(input) {
 
 export function validateFullReleaseCandidateRequest(value) {
   const request = validateRecordedFullReleaseCandidateRequest(value);
-  if (request.schema !== FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA) {
-    fail("full release candidate request schema is invalid");
-  }
   parseUpgradeSurvivorScenarios(request.upgradeSurvivorScenarios.join(" "));
   return request;
 }
@@ -186,11 +179,7 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
   if (!isRecord(value)) {
     fail("full release candidate request must be an object");
   }
-  const schema = value.schema;
-  if (
-    !RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMAS.has(schema) &&
-    schema !== FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA
-  ) {
+  if (value.schema !== FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA) {
     fail("full release candidate request schema is invalid");
   }
   exactKeys(
@@ -199,7 +188,7 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
       "allowFrozenTargetScenarioOmissions",
       "allowUnreleasedChangelog",
       "contractVersions",
-      ...(schema !== "openclaw.full-release-candidate-request/v1" ? ["packagePublished"] : []),
+      "packagePublished",
       "releaseProfile",
       "releaseSoak",
       "repository",
@@ -207,7 +196,7 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
       "sharedImagePolicy",
       "targetSha",
       "toolingSha",
-      ...(schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA ? ["upgradeBaseline"] : []),
+      "upgradeBaseline",
       "upgradeSurvivorBaselines",
       "upgradeSurvivorScenarios",
     ],
@@ -258,14 +247,13 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
       fail("full release candidate request upgradeSurvivorBaselines are not normalized");
     }
   }
-  const upgradeBaseline =
-    schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA
-      ? ascii(value.upgradeBaseline, "full release candidate request upgradeBaseline")
-      : undefined;
+  const upgradeBaseline = ascii(
+    value.upgradeBaseline,
+    "full release candidate request upgradeBaseline",
+  );
   if (
-    upgradeBaseline !== undefined &&
-    (normalizeUpgradeSurvivorBaselineSpec(upgradeBaseline) !== upgradeBaseline ||
-      !baselines.includes(upgradeBaseline))
+    normalizeUpgradeSurvivorBaselineSpec(upgradeBaseline) !== upgradeBaseline ||
+    !baselines.includes(upgradeBaseline)
   ) {
     fail(
       "full release candidate request upgradeBaseline must be normalized and included in upgradeSurvivorBaselines",
@@ -285,21 +273,17 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
     fail("full release candidate request upgradeSurvivorScenarios are not normalized");
   }
   return {
-    schema,
+    schema: FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA,
     repository: repository(value.repository, "full release candidate request repository"),
     targetSha: sha(value.targetSha, "full release candidate request targetSha"),
     toolingSha: sha(value.toolingSha, "full release candidate request toolingSha"),
     releaseProfile,
     releaseSoak: boolean(value.releaseSoak, "full release candidate request releaseSoak"),
-    ...(schema !== "openclaw.full-release-candidate-request/v1"
-      ? {
-          packagePublished: boolean(
-            value.packagePublished,
-            "full release candidate request packagePublished",
-          ),
-        }
-      : {}),
-    ...(schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA ? { upgradeBaseline } : {}),
+    packagePublished: boolean(
+      value.packagePublished,
+      "full release candidate request packagePublished",
+    ),
+    upgradeBaseline,
     upgradeSurvivorBaselines: baselines,
     upgradeSurvivorScenarios: scenarios,
     allowFrozenTargetScenarioOmissions: boolean(

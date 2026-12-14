@@ -65,7 +65,7 @@ export interface ReleaseExecutionPlan extends ReleaseRecord {
   parentRunAttempt: number;
   workflowSha: string;
   targetSha: string;
-  candidateRequest?: import("./full-release-candidate-contract.mjs").RecordedFullReleaseCandidateRequest;
+  candidateRequest?: import("./full-release-candidate-contract.mjs").FullReleaseCandidateRequest;
   qualificationCoverage?: import("./release-qualification-admission.mjs").QualificationCoverage;
   qualificationInputs?: import("./release-qualification-admission.mjs").QualificationInputs;
   publicationArtifactSource?: import("./full-release-publication-contract.mjs").PublicationSourceFact;
@@ -235,7 +235,7 @@ export function resolveAdmittedQualificationScope(
 export function qualificationChildDispatchInputs(
   role: string,
   admission: import("./release-qualification-admission.mjs").QualificationAdmission,
-  binding: import("./full-release-candidate-contract.mjs").RecordedFullReleaseCandidateBinding,
+  binding: import("./full-release-candidate-contract.mjs").FullReleaseCandidateBinding,
   workflowSource: string,
   parentWorkflowSource?: string,
 ): Record<string, string>;
