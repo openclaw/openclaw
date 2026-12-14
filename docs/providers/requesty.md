@@ -3,6 +3,7 @@ summary: "Use Requesty's unified OpenAI-compatible router to access hundreds of 
 title: "Requesty"
 read_when:
   - You want a single API key for many LLMs
+  - You want to sign in to Requesty from OpenClaw instead of pasting an API key
   - You want to run models via Requesty in OpenClaw
 ---
 
@@ -13,7 +14,7 @@ OpenAI-compatible endpoint and API key, with per-request pricing and prompt cach
 | ------------- | ---------------------------------------- |
 | Provider      | `requesty`                               |
 | Distribution  | Bundled with OpenClaw                    |
-| Auth          | `REQUESTY_API_KEY`                       |
+| Auth          | Browser sign-in or `REQUESTY_API_KEY`    |
 | API           | OpenAI-compatible                        |
 | Base URL      | `https://router.requesty.ai/v1/`         |
 | Model catalog | Auto-discovered via `/v1/models/managed` |
@@ -23,28 +24,69 @@ installation is required; it updates together with OpenClaw.
 
 ## Setup
 
-<Steps>
-  <Step title="Create an API key">
-    Go to [app.requesty.ai](https://app.requesty.ai), sign in or create an account, then generate an API key.
-  </Step>
-  <Step title="Run onboarding">
+<Tabs>
+  <Tab title="Browser sign-in">
+    <Steps>
+      <Step title="Sign in with Requesty">
+        ```bash
+        openclaw onboard --auth-choice requesty-oauth
+        ```
+
+        In the Control UI, open **Settings → Models → Connect** and choose
+        **Requesty OAuth** instead.
+
+        OpenClaw opens Requesty's sign-in page in your browser. After you approve
+        access, it creates a Requesty API key named `OpenClaw (<hostname>)` and stores it
+        in the default Requesty auth profile. If you belong to more than one Requesty
+        group, OpenClaw asks which group owns the key.
+      </Step>
+      <Step title="Verify the model is available">
+        ```bash
+        openclaw models list --provider requesty
+        ```
+      </Step>
+    </Steps>
+
+    Requesty returns the browser to `http://127.0.0.1:<port>/callback` on the computer
+    that runs the Gateway. When your browser runs on another computer, that page fails
+    to load: copy its address from the browser and paste it into OpenClaw to finish.
+
+    To sign in or replace the stored key on an existing install:
+
     ```bash
-    openclaw onboard --auth-choice requesty-api-key
+    openclaw models auth login --provider requesty --method oauth
     ```
 
-    Or set the environment variable directly:
+    Each sign-in creates a new key. Earlier keys stay active until you delete them at
+    [app.requesty.ai/api-keys](https://app.requesty.ai/api-keys).
 
-    ```bash
-    export REQUESTY_API_KEY="<your-requesty-api-key>" # pragma: allowlist secret
-    ```
+  </Tab>
+  <Tab title="API key">
+    <Steps>
+      <Step title="Create an API key">
+        Go to [app.requesty.ai](https://app.requesty.ai), sign in or create an account, then generate an API key.
+      </Step>
+      <Step title="Run onboarding">
+        ```bash
+        openclaw onboard --auth-choice requesty-api-key
+        ```
 
-  </Step>
-  <Step title="Verify the model is available">
-    ```bash
-    openclaw models list --provider requesty
-    ```
-  </Step>
-</Steps>
+        Or set the environment variable directly:
+
+        ```bash
+        export REQUESTY_API_KEY="<your-requesty-api-key>" # pragma: allowlist secret
+        ```
+
+      </Step>
+      <Step title="Verify the model is available">
+        ```bash
+        openclaw models list --provider requesty
+        ```
+      </Step>
+    </Steps>
+
+  </Tab>
+</Tabs>
 
 Onboarding preserves your model entries and leaves generated catalog rows to discovery. With `models.mode: "replace"`, it also writes the built-in catalog because that mode skips discovery.
 
@@ -121,7 +163,8 @@ key.
   </Accordion>
 
   <Accordion title="Troubleshooting">
-    - Discovery only runs once `REQUESTY_API_KEY` is configured; the list reflects what that key is approved to use.
+    - Discovery only runs once a Requesty key is configured, by browser sign-in or `REQUESTY_API_KEY`; the list reflects what that key is approved to use.
+    - If browser sign-in reports that your account is not in a group yet, wait a moment and sign in again, or use the API key tab.
     - If discovery fails, OpenClaw reports an unavailable catalog refresh and keeps the static rows; a rejected key is reported as an authentication failure rather than an empty catalog.
     - If a policy you expect is missing, check the key's approved models and routing policies in the Requesty dashboard.
     - When Gateway runs as a daemon, ensure `REQUESTY_API_KEY` is available to that process (for example in `~/.openclaw/.env` or via `env.shellEnv`).

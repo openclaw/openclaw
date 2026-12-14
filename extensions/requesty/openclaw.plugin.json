@@ -32,6 +32,18 @@
       "cliFlag": "--requesty-api-key",
       "cliOption": "--requesty-api-key <key>",
       "cliDescription": "Requesty API key"
+    },
+    {
+      "provider": "requesty",
+      "method": "oauth",
+      "choiceId": "requesty-oauth",
+      "credentialOnly": true,
+      "appGuidedAuth": "oauth",
+      "choiceLabel": "Requesty OAuth",
+      "choiceHint": "Browser sign-in",
+      "groupId": "requesty",
+      "groupLabel": "Requesty",
+      "groupHint": "Unified LLM Gateway (30+ providers)"
     }
   ],
   "configSchema": {
