@@ -9,7 +9,8 @@ import {
 import { facts } from "./sessions-board.test-support.js";
 
 const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
-vi.mock("openclaw/plugin-sdk/runtime-env", () => ({
+vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-env")>()),
   createSubsystemLogger: () => ({ warn }),
 }));
 beforeEach(() => warn.mockClear());
