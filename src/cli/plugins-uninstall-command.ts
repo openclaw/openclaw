@@ -13,6 +13,7 @@ export type PluginUninstallOptions = {
   /** @deprecated Use keepFiles. */
   keepConfig?: boolean;
   force?: boolean;
+  approvedPluginId?: string;
   dryRun?: boolean;
   invalidateRuntimeCache?: boolean;
   beforePersistentApply?: () => void;
@@ -27,7 +28,9 @@ export async function runPluginUninstallCommand(
     assertConfigWriteAllowedInCurrentMode();
   }
   const gateway =
-    opts.dryRun || opts.beforePersistentApply ? null : await resolvePluginLifecycleGateway();
+    opts.dryRun || opts.beforePersistentApply || opts.approvedPluginId !== undefined
+      ? null
+      : await resolvePluginLifecycleGateway();
   const { preparePluginUninstall, uninstallPluginWithPolicy } =
     await import("../plugins/management-uninstall.js");
   const { formatUninstallActionLabels, resolveUninstallChannelConfigKeys } =
@@ -71,6 +74,17 @@ export async function runPluginUninstallCommand(
       },
       invalidateRuntimeCache: opts.invalidateRuntimeCache,
       onPreview: async (preview) => {
+        const approved = opts.approvedPluginId;
+        if (
+          approved !== undefined &&
+          (preview.requestedPluginId !== approved ||
+            preview.pluginId !== approved ||
+            preview.pluginIds.some((id) => id !== approved))
+        ) {
+          throw new Error(
+            `Uninstall would remove plugins outside the approved target "${approved}". Review the package with openclaw plugins uninstall ${approved} --dry-run.`,
+          );
+        }
         if (skipPreview && preview.pluginId !== targetPluginId) {
           throw new Error(`Plugin package owner changed for "${targetPluginId}"; retry uninstall.`);
         }
@@ -104,6 +118,13 @@ export async function runPluginUninstallCommand(
     runtime.log(theme.warn("`--keep-config` is deprecated, use `--keep-files`."));
   }
   const [onlyId] = ids;
+  if (opts.approvedPluginId !== undefined) {
+    if (ids.length !== 1 || !onlyId || onlyId !== opts.approvedPluginId || opts.dryRun) {
+      throw new Error("Expected a single approved plugin uninstall target.");
+    }
+    await execute(onlyId, false);
+    return;
+  }
   if (ids.length === 1 && onlyId && opts.force && !opts.dryRun && !gateway) {
     await execute(onlyId, false);
     return;

@@ -244,6 +244,73 @@ it("rejects an ambiguous display name before planning or mutating installed plug
   );
 });
 
+function configureManagedAlphaInstall() {
+  const records = {
+    alpha: { source: "npm" as const, spec: "alpha@1.0.0", installPath: alphaInstallPath },
+  };
+  const config: OpenClawConfig = { plugins: { entries: { alpha: { enabled: true } } } };
+  cli.pluginCliConfigMock.mockReturnValue(config);
+  cli.setInstalledPluginIndexInstallRecords(records);
+  readIndexMock.mockResolvedValue(
+    createIndex({
+      policyHash: "before-uninstall",
+      installRecords: records,
+    }),
+  );
+  setPluginSnapshot({ id: "alpha", name: "alpha" });
+  return records;
+}
+
+async function approvedUninstall(pluginId: string) {
+  const { executeSystemAgentOperation } = await import("../system-agent/operations.js");
+  const { createSystemAgentTestRuntime } =
+    await import("../system-agent/system-agent.runtime.test-support.js");
+  cli.promptYesNoMock.mockRejectedValueOnce(new cli.PromptInputClosedError());
+  return executeSystemAgentOperation(
+    { kind: "plugin-uninstall", pluginId },
+    createSystemAgentTestRuntime().runtime,
+    { approved: true },
+  );
+}
+
+it("removes the approved system-agent plugin without a second prompt", async () => {
+  configureManagedAlphaInstall();
+  await expect(approvedUninstall("alpha")).resolves.toMatchObject({ applied: true });
+  expect(cli.promptYesNoMock).not.toHaveBeenCalled();
+  expect(readInstallRecords()).toEqual({});
+  await expect(fs.stat(alphaInstallPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("does not treat an approved id as another plugin's display name", async () => {
+  configureAlphaInstall();
+  setPluginSnapshot({ id: "alpha", name: "calendar" });
+  await expect(approvedUninstall("calendar")).rejects.toThrow("outside the approved target");
+  expectNoCalls(cli.promptYesNoMock, cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
+  await expectFilesKept();
+});
+
+it.each(["alpha", "sibling"])(
+  "does not expand system-agent approval for %s to a package",
+  async (id) => {
+    const { installRecords } = configureAlphaInstall();
+    setPluginSnapshot({ id: "alpha", name: "alpha" }, { id: "sibling", name: "sibling" });
+    const installedIndex = await import("../plugins/installed-plugin-index.js");
+    using indexSpy = vi.spyOn(installedIndex, "loadInstalledPluginIndex").mockReturnValue(
+      createIndex({
+        policyHash: "package",
+        installRecords,
+        plugins: ["alpha", "sibling"].map((entry) =>
+          recordInstalledPluginIndexInstallOwner(indexEntry(entry, alphaInstallPath), "alpha"),
+        ),
+      }),
+    );
+    await expect(approvedUninstall(id)).rejects.toThrow("outside the approved target");
+    expect(indexSpy).toHaveBeenCalled();
+    expectNoCalls(cli.promptYesNoMock, cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
+    await expectFilesKept();
+  },
+);
+
 it.each(["closed", "declined", "accepted after config edit"])(
   "handles confirmation that is %s without stale mutations",
   async (confirmation) => {
@@ -310,19 +377,7 @@ it("restores install records when the config write rejects during uninstall", as
 it.each(["disable", "delete", "final commit"])(
   "rechecks persistent authority before %s",
   async (stopAt) => {
-    const records = {
-      alpha: { source: "npm" as const, spec: "alpha@1.0.0", installPath: alphaInstallPath },
-    };
-    const config: OpenClawConfig = { plugins: { entries: { alpha: { enabled: true } } } };
-    cli.pluginCliConfigMock.mockReturnValue(config);
-    cli.setInstalledPluginIndexInstallRecords(records);
-    readIndexMock.mockResolvedValue(
-      createIndex({
-        policyHash: "before-uninstall",
-        installRecords: records,
-      }),
-    );
-    setPluginSnapshot({ id: "alpha", name: "alpha" });
+    const records = configureManagedAlphaInstall();
     const failure = new Error("persistent authority closed");
     let removed = false;
     removeDirectoryMock.mockImplementation(async (removal, assertCurrent) => {
