@@ -32,6 +32,7 @@ beforeAll(() => {
   });
   const privateMarker = "benchmark-environment-must-stay-private";
   fixtureEnvironment = {
+    ...process.env,
     ...f.env,
     PATH: process.env.PATH,
     OPENCLAW_PR_HASH_PRIVATE_SENTINEL: privateMarker,
@@ -98,6 +99,9 @@ beforeAll(() => {
 import fs from 'node:fs';
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+if (process.env.OPENCLAW_PR_HASH_PRIVATE_SENTINEL !== ${JSON.stringify(privateMarker)}) {
+ throw new Error('Benchmark child environment was not preserved.');
+}
 const start = performance.now(), cpu = process.cpuUsage();
 const readIo = () => process.platform === 'linux' ? Object.fromEntries(
  fs.readFileSync('/proc/self/io','utf8').trim().split('\\n').map(l => {
