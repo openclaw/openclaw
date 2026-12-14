@@ -6,6 +6,7 @@ import {
   controlUiBundledGatewayUrl,
   type MockGatewayControls,
 } from "../test-helpers/control-ui-e2e.ts";
+import { selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import {
   captureUiProof,
@@ -20,6 +21,57 @@ const thinkingLevels = ["low", "medium", "high"].map((id) => ({ id, label: id })
 const preferenceKey = "new-session.v1:main";
 
 suite.define(() => {
+  it("submits a supported speed after switching an Ultrafast draft to a Fast-only model", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        agentModel: "openai/ultrafast-fixture",
+        models: [
+          {
+            id: "ultrafast-fixture",
+            name: "Ultrafast fixture",
+            provider: "openai",
+            available: true,
+            supportsFastMode: true,
+            serviceTiers: ["default", "priority", "ultrafast"],
+          },
+          {
+            id: "fast-fixture",
+            name: "Fast fixture",
+            provider: "openai",
+            available: true,
+            supportsFastMode: true,
+            serviceTiers: ["default", "priority"],
+          },
+        ],
+      });
+      await page.goto(`${suite.server.baseUrl}new`);
+      const effort = page.locator('[data-chat-thinking-select="true"]');
+      await effort.click();
+      const ultrafast = page.locator('[data-chat-speed-option="ultrafast"]');
+      await ultrafast.click();
+      await pollAttribute(ultrafast, "aria-checked").toBe("true");
+      await page.keyboard.press("Escape");
+      await page.locator('[data-chat-model-select="true"]').click();
+      await selectChatModelOption(page, "openai/fast-fixture");
+      await effort.click();
+      await page.locator('[data-chat-speed-option="on"]').waitFor();
+      await captureUiProof(suite, page, "ultrafast-model-switch.png");
+      await pollAttribute(page.locator('[data-chat-speed-option="off"]'), "aria-checked").toBe(
+        "true",
+      );
+      expect(await ultrafast.count()).toBe(0);
+      await page.keyboard.press("Escape");
+      await page.locator(".new-session-page__message").fill("Speed switch proof");
+      await page.getByRole("button", { name: "Start session" }).click();
+      const request = await gateway.waitForRequest("sessions.create");
+      expect(request.params).toMatchObject({
+        model: "openai/fast-fixture",
+        message: "Speed switch proof",
+      });
+      expect(request.params).not.toHaveProperty("fastMode", "ultrafast");
+    });
+  });
+
   it.each(["browser", "identity"] as const)(
     "remembers authenticated Access and enabled or disabled Fast mode with reasoning across new sessions (%s)",
     async (source) => {

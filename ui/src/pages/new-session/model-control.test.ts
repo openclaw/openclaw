@@ -667,6 +667,54 @@ it("keeps a saved Fast preference without offering it on a route that excludes p
   expect(control.fastMode).toBe(false);
 });
 
+it.each(["model", "runtime"] as const)(
+  "clears an Ultrafast draft only on an explicit unsupported %s switch",
+  async (switchKind) => {
+    const agent = { id: "main", model: { primary: "openai/gpt-5.6-luna" } };
+    const { context, control, find } = setup([
+      {
+        ...luna,
+        reasoning: true,
+        available: true,
+        supportsFastMode: true,
+        serviceTiers: ["default", "priority"],
+      },
+      {
+        ...sol,
+        available: true,
+        supportsFastMode: true,
+        serviceTiers: ["default", "priority", "ultrafast"],
+        agentRuntime: { id: "openclaw", source: "model" },
+        runtimeChoices: [
+          {
+            agentRuntime: { id: "codex", source: "model" },
+            available: true,
+            supportsFastMode: true,
+            serviceTiers: ["default", "priority"],
+          },
+        ],
+      },
+    ]);
+    control.load(context, "main", true, { agent, preference: { fastMode: "ultrafast" } });
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    expect(control.fastMode).toBe("ultrafast");
+    control.selectModel("");
+    expect(control.fastMode).toBe("ultrafast");
+
+    control.selectModel("openai/gpt-5.6-sol");
+    expect(control.fastMode).toBe("ultrafast");
+    if (switchKind === "model") {
+      find("model-option", "openai/gpt-5.6-luna")!.click();
+    } else {
+      find("model-runtime", "codex")!.click();
+    }
+    expect(control.modelForSubmission()).toBe(switchKind === "model" ? "" : "openai/gpt-5.6-sol");
+    expect(control.agentRuntime).toBe(switchKind === "model" ? undefined : "codex");
+    expect(control.fastMode).toBeUndefined();
+    expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("true");
+  },
+);
+
 it("clears speed when switching to a provider without a wire mapping", async () => {
   const { context, control, find } = setup([
     { ...luna, reasoning: true },
