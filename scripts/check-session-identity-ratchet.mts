@@ -98,6 +98,7 @@ const STAGE_B_CONTINUATION_ALLOWANCES = new Map<string, number>([
   ["src/auto-reply/reply/post-compaction-source-lifecycle.ts", 3],
   ["src/auto-reply/reply/session-system-events.ts", 4],
   ["src/gateway/server-methods/sessions-compact.ts", 17],
+  ["src/gateway/session-restart-resume-custody.ts", 3],
   ["src/infra/session-delivery-queue-codec.ts", 2],
   ["src/infra/system-event-managed-delivery.ts", 9],
 ]);

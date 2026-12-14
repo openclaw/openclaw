@@ -1041,6 +1041,7 @@ src/gateway/session-repository-materialization.ts	17
 src/gateway/session-repository-preparation.ts	1
 src/gateway/session-reset-incognito.ts	3
 src/gateway/session-reset-service.ts	15
+src/gateway/session-restart-resume-custody.ts	3
 src/gateway/session-restart-resume.ts	7
 src/gateway/session-row-child-activity.ts	2
 src/gateway/session-row-child-visibility.ts	2
