@@ -524,6 +524,57 @@ describe("chat transcript rendering", () => {
     );
   });
 
+  it("keeps a prepended fallback quiet when it absorbs the first system notice", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const messages = [
+      {
+        role: "user",
+        content: "Gateway reconnected",
+        __openclaw: { id: "status" },
+        provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
+      },
+      { id: "saved", role: "assistant", content: "Saved answer" },
+    ];
+    renderChatInto(container, { transcript, messages });
+    await waitForElement(container, ".chat-virtual-row");
+    const history = [fallback("previous"), ...structuredClone(messages)];
+    renderChatInto(container, { transcript, messages: history });
+    const region = expectDefined(
+      container.querySelector(".chat-transcript-announcement"),
+      "transcript live region",
+    );
+    expect(region.textContent).toBe("");
+    renderChatInto(container, {
+      transcript,
+      messages: [...history, fallback("restored", true), fallback("new")],
+    });
+    expect(region.textContent).toBe("Model fallback: example/primary → example/backup");
+  });
+
+  it("keeps the whole reply excerpt when a long fallback arrives in the same update", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const question = { role: "user", content: "Continue" };
+    renderChatInto(container, { transcript, messages: [question] });
+    await waitForElement(container, ".chat-virtual-row");
+    const change = fallback("new");
+    change.openclawDeliveryMirror.fromModel = "a".repeat(400);
+    change.openclawDeliveryMirror.toModel = "b".repeat(400);
+    const excerpt = "x".repeat(497) + "end";
+    renderChatInto(container, {
+      transcript,
+      messages: [question, change, { role: "assistant", content: excerpt + "omitted" }],
+    });
+    const text = expectDefined(
+      container.querySelector(".chat-transcript-announcement")?.textContent,
+      "transcript text",
+    );
+    expect(text).toMatch(/^Model fallback:/);
+    expect(text.endsWith(excerpt)).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(1001);
+  });
+
   it("announces replies delivered alongside a fallback or recovery without replaying either", async () => {
     const transcript = createTestTranscript();
     const container = createComposerContainer();

@@ -7,6 +7,7 @@ import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-normalizer-attachments.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
+import { transcriptMessageSourceKey } from "../chat-thread-item-identity.ts";
 import {
   isSessionActivityGroup,
   isInterSessionMessage,
@@ -25,7 +26,8 @@ type AnnouncementPart = {
 
 export type TranscriptAnnouncement = {
   reply: AnnouncementPart | null;
-  fallback?: AnnouncementPart & { rowKey: string };
+  fallback?: AnnouncementPart & { source: unknown };
+  messages: readonly unknown[];
 };
 
 type ChatRenderItem = SystemEventRenderItem;
@@ -137,19 +139,30 @@ export function latestTranscriptAnnouncement(
   return null;
 }
 
+function sourceIndex(messages: readonly unknown[], source: unknown): number {
+  const index = messages.indexOf(source);
+  if (index >= 0) {
+    return index;
+  }
+  const key = transcriptMessageSourceKey(source);
+  return key === null
+    ? -1
+    : messages.findIndex((message) => transcriptMessageSourceKey(message) === key);
+}
+
 export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
   private fallbackKey?: string;
+  private firstMessage: unknown;
   current: { text: string } | null = null;
 
-  sync(
-    announcement: TranscriptAnnouncement | null,
-    announce: boolean,
-    prependedFallback: boolean,
-  ): void {
+  sync(announcement: TranscriptAnnouncement | null, announce: boolean): void {
     if (!announce && this.replyKey === undefined) {
       return;
     }
+    const first = this.firstMessage;
+    const messages = announcement?.messages ?? [];
+    this.firstMessage = messages[0];
     const reply = announcement?.reply;
     const fallback = announcement?.fallback;
     if (this.replyKey === undefined || !announce) {
@@ -158,16 +171,30 @@ export class TranscriptAnnouncementState {
       this.current = null;
       return;
     }
-    if (prependedFallback) {
-      this.fallbackKey = fallback?.key;
+    if (
+      fallback &&
+      first !== undefined &&
+      first !== this.firstMessage &&
+      fallback.key !== this.fallbackKey
+    ) {
+      const boundary = sourceIndex(messages, first);
+      const position = boundary > 0 ? sourceIndex(messages, fallback.source) : -1;
+      if (position >= 0 && position < boundary) {
+        this.fallbackKey = fallback.key;
+      }
     }
     const newReply = reply && reply.key !== this.replyKey;
     const newFallback = fallback && fallback.key !== this.fallbackKey;
     if (newReply || newFallback) {
       this.replyKey = reply?.key ?? this.replyKey;
       this.fallbackKey = fallback?.key;
-      const text = [newFallback && fallback.text, newReply && reply.text].filter(Boolean).join(" ");
-      this.current = text ? { text: truncateUtf16Safe(text, ANNOUNCEMENT_MAX_CHARS) } : null;
+      const text = [
+        newFallback && truncateUtf16Safe(fallback.text, ANNOUNCEMENT_MAX_CHARS),
+        newReply && reply.text,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      this.current = text ? { text } : null;
     }
   }
 }

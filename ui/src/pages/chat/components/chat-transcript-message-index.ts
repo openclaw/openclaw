@@ -59,7 +59,7 @@ type TranscriptChain = Readonly<{
   runDurations: ReadonlyMap<string, number>;
   workGroups: readonly Extract<ChatRenderItem, { kind: "work-group" }>[];
   collapsedItems: readonly ChatRenderItem[];
-  fallback?: { key: string; rowKey: string; text: string };
+  fallback?: { key: string; source: unknown; text: string };
   transcriptItems: readonly ChatRenderItem[];
   continuations: ReadonlyMap<string, StreamGroupPart[]>;
   live?: LiveOwner;
@@ -212,15 +212,15 @@ export function projectTranscriptChain(
   const transcriptItems = collapsedItems.filter((item, index) => {
     const event =
       item.kind === "system-event-group"
-        ? item.events.findLast((entry) => entry.kind === "divider" && entry.fallbackPhase)
+        ? item.events.findLast((entry) => entry.kind === "divider" && entry.fallback)
         : item;
     if (item.kind === "group" && item.role === "user") {
       fallback = undefined;
-    } else if (event?.kind === "divider" && event.fallbackPhase) {
+    } else if (event?.kind === "divider" && event.fallback) {
       fallback = {
         key: event.key,
-        rowKey: item.key,
-        text: event.fallbackPhase === "active" ? event.label : "",
+        source: event.fallback.source,
+        text: event.fallback.phase === "active" ? event.label : "",
       };
     }
     if (isHandoffBoundaryItem(item)) {

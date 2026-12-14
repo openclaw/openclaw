@@ -497,14 +497,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           snapshot.entryKeys,
           snapshot.announce && !this.offsetState.pendingScrollOffset,
         );
-        const fallback = snapshot.announcement?.fallback;
-        const previousFirst = this.#rowKeys[0];
-        const prependedFallback = Boolean(
-          fallback &&
-          previousFirst &&
-          previousFirst !== nextKeys[0] &&
-          nextKeys.indexOf(fallback.rowKey) < nextKeys.indexOf(previousFirst),
-        );
         this.#acceptedRows = rows;
         this.#messageReveal.committed = { byId: messageRows, byKey: renderKeyRows };
         this.#position.remap(renderKeyRows, nextKeys);
@@ -532,7 +524,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             this.#position.ownsReader,
           );
         }
-        this.#announcement.sync(snapshot.announcement, snapshot.announce, prependedFallback);
+        this.#announcement.sync(snapshot.announcement, snapshot.announce);
         return this.renderer.render({
           applicationContext: snapshot.applicationContext,
           messageElements: this.messageElements,
