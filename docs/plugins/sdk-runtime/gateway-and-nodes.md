@@ -189,6 +189,9 @@ submit its notice through `system.enqueueSessionEvent` with a stable
 
 ### Session resource methods
 
+Require a Gateway version that supports read mode before registering this descriptor.
+Older Gateways reject the declaration. They do not provide a read-only fallback.
+
 For a viewer, register a read method and use the authenticated caller's existing
 session access. The Gateway checks the role, agent and session visibility,
 including invitation requirements.

@@ -354,11 +354,21 @@ describe("session resource admission", () => {
     member.mockReturnValue(true);
     await read();
     expect(views).toHaveLength(2);
-    configure({
+    const committed = test.context.getRuntimeConfig();
+    test.context.getCommittedRuntimeConfig = () => committed;
+    const restricted: import("../config/types.gateway.js").GatewayOperatorRoleDefinition = {
       agents: ["main"],
       scopes: ["operator.sessions.read"],
       sessions: { others: "none" },
+    };
+    config.mockReturnValue({
+      gateway: { roles: { default: "reader", definitions: { reader: restricted } } },
     });
+    views[1]!.assertCurrent();
+    config.mockReturnValue(committed);
+    views[1]!.assertCurrent();
+    test.context.getCommittedRuntimeConfig = () => test.context.getRuntimeConfig();
+    configure(restricted);
     expect(views[1]!.signal.aborted).toBe(true);
     expect(() => views[1]!.assertCurrent()).toThrow();
     configure({

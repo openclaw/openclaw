@@ -274,10 +274,14 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           })
         : undefined;
     const toolPolicy = resolveToolPolicy(original);
+    const policyConfig = () =>
+      viewer
+        ? (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)()
+        : params.context.getRuntimeConfig();
     const currentRole = (requester = policyClient) =>
       actor?.kind === "system" || profileId === GATEWAY_OWNER_PROFILE_ID
         ? undefined
-        : resolveOperatorRolePolicy(requester, params.context.getRuntimeConfig());
+        : resolveOperatorRolePolicy(requester, policyConfig());
     const sandboxRequired =
       currentRole()?.sandbox === "required" || toolPolicy?.sandboxRequired === true;
     let sessionRetired = false;
@@ -331,7 +335,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         }
         const sharingFor = (policy: typeof role) =>
           prepareSessionSharing(
-            { cfg: params.context.getRuntimeConfig(), client: policyClient },
+            { cfg: policyConfig(), client: policyClient },
             {
               aliases: new Set(profile?.aliases ?? []),
               sessionCap: policy?.sessions.others,
