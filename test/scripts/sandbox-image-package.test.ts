@@ -45,7 +45,6 @@ it.skipIf(process.platform === "win32")(
       mkdirSync(path.dirname(target), { recursive: true });
       copyFileSync(new URL(`../../${file}`, import.meta.url), target);
     }
-    // Capture the external Docker boundary without launching a container or builder.
     writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nprintf "%s\\n" "$DOCKER_BUILDKIT" "$@"\n', {
       mode: 0o755,
     });
