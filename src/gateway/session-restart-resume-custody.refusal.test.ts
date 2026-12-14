@@ -1335,3 +1335,164 @@ it("holds fleet-shaped legacy runs through both ordinary completion and restart 
       ],
     });
   }));
+
+it("closes A6 mis-bindings: eager plugin capture, unhydrated ordinary hold, follow-up full entry, and immutable held target evidence on replay", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { DatabaseSync } from "node:sqlite"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" }, agents: { defaults: { continuation: { enabled: true } } } });
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { replaceSessionEntrySync, loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { capturePluginSubagentRequesterIdentity } = await import(pathToFileURL(path.join(process.cwd(), "src/gateway/server-methods/agent-subagent-registration.ts")).href);
+         const { prepareSessionsSendReplyContext } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/tools/sessions-send-reply-flow.ts")).href);
+         const { resolveCompletionRequesterContinuationChainId, continuationFoldEventCohortId, continuationFoldRequesterCohortId, UNNAMED_ROOT_REQUESTER_CHAIN_ID } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
+         const { coordinateSubagentContinuation } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagent-announce.continuation.runtime.ts")).href);
+         const { loadSessionEntryByKey } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagents/announce/subagent-announce-delivery.ts")).href);
+         const { hydrateContinuationCustody, annotateContinuationFoldCohort } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.ts")).href);
+         const { subagentRuns } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagents/registry/subagent-registry-memory.ts")).href);
+
+         await hydrateContinuationCustody();
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         // (1) Eager plugin capture before replacement preserves ORIGINAL requester identity.
+         const pluginReqKey = "agent:main:dashboard:plugin-eager";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: pluginReqKey }, {
+           sessionId: "orig-plugin-sess", lifecycleRevision: "orig-plugin-rev", updatedAt: 1,
+           continuationChainId: "orig-plugin-chain", continuationChainCount: 1, continuationChainTokens: 1000,
+         });
+         const captured = capturePluginSubagentRequesterIdentity({ sessionKey: pluginReqKey, origin: {} } as never);
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: pluginReqKey }, {
+           sessionId: "repl-plugin-sess", lifecycleRevision: "repl-plugin-rev", updatedAt: 2,
+           continuationChainId: "repl-plugin-chain", continuationChainCount: 1, continuationChainTokens: 200,
+         });
+
+         // (2) Unhydrated ordinary completion (subagentRuns has NO origin row) -> MUST hold, never debit live occupant.
+         subagentRuns.clear();
+         const unhydratedReqKey = "agent:main:dashboard:unhydrated-req";
+         const unhydratedChildKey = "agent:main:subagent:unhydrated-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: unhydratedReqKey }, {
+           sessionId: "live-unhydrated-sess", lifecycleRevision: "live-unhydrated-rev", updatedAt: 1,
+           continuationChainTokens: 1000,
+         });
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: unhydratedChildKey }, {
+           sessionId: "unhydrated-child-sess", lifecycleRevision: "unhydrated-child-rev", updatedAt: 1,
+           continuationChainId: "unhydrated-child-chain", continuationChainCount: 1, continuationChainTokens: 0,
+           inputTokens: 400, outputTokens: 100, totalTokens: 500,
+         });
+         await coordinateSubagentContinuation({
+           cfg: { agents: { defaults: { continuation: { enabled: true } } } },
+           childSessionKey: unhydratedChildKey,
+           childAgentId: "main",
+           childRunId: "unhydrated-missing-run",
+           childSessionIdentity: { sessionId: "unhydrated-child-sess", lifecycleRevision: "unhydrated-child-rev", continuationChainId: "unhydrated-child-chain" },
+           childUsageTokens: 500,
+           childRunEndedAt: Date.now() - 1000,
+           followUpActive: false,
+           targetRequesterSessionKey: unhydratedReqKey,
+           targetRequesterAgentId: "main",
+           task: "[continuation:chain-hop:1] unhydrated-task",
+           findings: "done",
+           skipAnnounceDelivery: false,
+           loadEntry: (k) => loadSessionEntryByKey(k, "main"),
+           invalidateSessionEntry: () => {},
+         });
+         const unhydratedReqAfter = loadSessionEntry({ sessionKey: unhydratedReqKey, storePath, readConsistency: "latest", hydrateSkillPromptRefs: false });
+
+         // (3) prepareSessionsSendReplyContext preserves chain fields across named, depth-3, and fresh root.
+         const mkCtx = (entry) => prepareSessionsSendReplyContext({
+           requesterSessionKey: "agent:main:dashboard:followup",
+           requesterTarget: { agentId: "main", storePath, canonicalKey: "agent:main:dashboard:followup", store: { "agent:main:dashboard:followup": entry } },
+           targetSessionKey: "agent:main:subagent:child",
+           targetSession: undefined,
+           targetAcpMode: undefined,
+           context: { requesterSessionKey: "agent:main:dashboard:followup", targetSessionKey: "agent:main:subagent:child" } as never,
+         });
+         const fuNamed = resolveCompletionRequesterContinuationChainId(mkCtx({ sessionId: "s1", lifecycleRevision: "r1", continuationChainId: "fu-chain" }).requesterSession);
+         const fuDepth3 = resolveCompletionRequesterContinuationChainId(mkCtx({ sessionId: "s2", lifecycleRevision: "r2", continuationChainCount: 3, continuationChainTokens: 1000 }).requesterSession);
+         const fuRoot = resolveCompletionRequesterContinuationChainId(mkCtx({ sessionId: "s3", lifecycleRevision: "r3" }).requesterSession);
+
+         // (6) Replay of annotateContinuationFoldCohort MUST NOT overwrite target_lifecycle_revision on an existing held cohort.
+         const immChildCohort = continuationFoldEventCohortId("agent:main:subagent:imm-child", "imm-run");
+         const immReqCohort = continuationFoldRequesterCohortId("agent:main:subagent:imm-child", "imm-run");
+         await annotateContinuationFoldCohort({
+           cohortId: immChildCohort,
+           ownerSessionKey: "agent:main:subagent:imm-child",
+           amount: 500,
+           targetSessionId: "imm-child-sess",
+           targetChainId: "imm-chain",
+           targetAgentId: "main",
+           requesterCohort: {
+             cohortId: immReqCohort,
+             ownerSessionKey: "agent:main:dashboard:imm-req",
+             targetSessionId: "orig-imm-sess",
+             targetChainId: "orig-imm-chain",
+             targetAgentId: "main",
+             initialState: "held",
+             initialPayer: "requester-incarnation-unproven",
+           },
+           records: [],
+           now: Date.now() - 2000,
+         });
+         // Replay with a replacement's lifecycleRevision -> must NOT mutate the existing held row's NULL revision.
+         await annotateContinuationFoldCohort({
+           cohortId: continuationFoldEventCohortId("agent:main:subagent:imm-child", "imm-run-replay-child"),
+           ownerSessionKey: "agent:main:subagent:imm-child",
+           amount: 500,
+           targetSessionId: "imm-child-sess",
+           targetChainId: "imm-chain",
+           targetAgentId: "main",
+           requesterCohort: {
+             cohortId: immReqCohort,
+             ownerSessionKey: "agent:main:dashboard:imm-req",
+             targetSessionId: "repl-imm-sess",
+             targetChainId: "repl-imm-chain",
+             targetLifecycleRevision: "repl-imm-rev",
+             targetAgentId: "main",
+             initialState: "held",
+             initialPayer: "requester-incarnation-unproven",
+           },
+           records: [],
+           now: Date.now() - 1000,
+         });
+         const db = new DatabaseSync(path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite"), { readOnly: true });
+         const immRow = db.prepare("SELECT c.target_session_id, t.target_lifecycle_revision FROM continuation_fold_cohorts c LEFT JOIN continuation_fold_cohort_targets t ON t.cohort_id = c.cohort_id WHERE c.cohort_id = ?").get(immReqCohort);
+         db.close();
+
+         console.log("A6_RESULT=" + JSON.stringify({
+           captured,
+           unhydratedTokens: unhydratedReqAfter?.continuationChainTokens,
+           unhydratedReceipts: unhydratedReqAfter?.continuationChainFoldReceipts?.length ?? 0,
+           fuNamed,
+           fuDepth3: fuDepth3 ?? null,
+           fuRootIsSentinel: fuRoot === UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+           immRow,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A6_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A6_RESULT=".length))).toEqual({
+      captured: {
+        sessionId: "orig-plugin-sess",
+        lifecycleRevision: "orig-plugin-rev",
+        continuationChainId: "orig-plugin-chain",
+      },
+      unhydratedTokens: 1000,
+      unhydratedReceipts: 0,
+      fuNamed: "fu-chain",
+      fuDepth3: null,
+      fuRootIsSentinel: true,
+      immRow: {
+        target_session_id: "orig-imm-sess",
+        target_lifecycle_revision: null,
+      },
+    });
+  }));

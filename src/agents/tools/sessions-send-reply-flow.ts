@@ -256,12 +256,28 @@ export function prepareSessionsSendReplyContext(params: {
       : undefined;
   const requesterSessionEntry = params.requesterTarget.store[params.requesterTarget.canonicalKey];
   const requesterSessionId = params.requesterSessionId ?? requesterSessionEntry?.sessionId;
-  const requesterSession = requesterSessionId
-    ? {
-        sessionId: requesterSessionId,
-        lifecycleRevision: requesterSessionEntry?.lifecycleRevision,
-      }
-    : undefined;
+  const requesterSession =
+    requesterSessionId && requesterSessionEntry
+      ? {
+          sessionId: requesterSessionId,
+          lifecycleRevision: requesterSessionEntry.lifecycleRevision,
+          ...(requesterSessionEntry.continuationChainId
+            ? { continuationChainId: requesterSessionEntry.continuationChainId }
+            : {}),
+          ...(requesterSessionEntry.continuationChainCount !== undefined
+            ? { continuationChainCount: requesterSessionEntry.continuationChainCount }
+            : {}),
+          ...(requesterSessionEntry.continuationChainStartedAt !== undefined
+            ? { continuationChainStartedAt: requesterSessionEntry.continuationChainStartedAt }
+            : {}),
+        }
+      : requesterSessionId
+        ? {
+            sessionId: requesterSessionId,
+            lifecycleRevision: undefined,
+            requesterSessionEntryMissing: true as const,
+          }
+        : undefined;
   const requesterDeliveryGeneration =
     requesterSessionEntry && requesterSession
       ? chatRef({

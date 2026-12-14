@@ -727,27 +727,41 @@ describe("subagent-announce continuation drain (F7)", () => {
     };
     const store: Record<string, Record<string, unknown>> = {
       "agent:main:subagent:cost": childEntry,
-      "agent:main:main": { sessionId: "session-main", updatedAt: Date.now() },
+      "agent:main:main": {
+        sessionId: "session-main",
+        lifecycleRevision: "rev-main",
+        updatedAt: Date.now(),
+      },
     };
     loadSessionStoreMock.mockImplementation(() => store as unknown as Record<string, unknown>);
 
-    await runSubagentAnnounceFlow({
-      childSessionKey: "agent:main:subagent:cost",
-      childRunId: "run-cost",
-      childSessionIdentity: {
-        sessionId: childEntry.sessionId,
-        continuationChainId: childEntry.continuationChainId,
+    await runSubagentAnnounceWithAuthoritativeTranscript(
+      runSubagentAnnounceFlowRaw,
+      {
+        childSessionKey: "agent:main:subagent:cost",
+        childRunId: "run-cost",
+        childSessionIdentity: {
+          sessionId: childEntry.sessionId,
+          continuationChainId: childEntry.continuationChainId,
+        },
+        childUsageTokens: childEntry.inputTokens + childEntry.outputTokens,
+        requesterSessionKey: "agent:main:main",
+        task: "[continuation:chain-hop:1] Delegated from sub-agent: keep working",
+        timeoutMs: 100,
+        cleanup: "delete",
+        startedAt: 10,
+        endedAt: 20,
+        outcome: { status: "ok" },
+        roundOneReply: "done",
       },
-      childUsageTokens: childEntry.inputTokens + childEntry.outputTokens,
-      requesterSessionKey: "agent:main:main",
-      task: "[continuation:chain-hop:1] Delegated from sub-agent: keep working",
-      timeoutMs: 100,
-      cleanup: "delete",
-      startedAt: 10,
-      endedAt: 20,
-      outcome: { status: "ok" },
-      roundOneReply: "done",
-    });
+      {
+        requesterIdentity: {
+          sessionId: "session-main",
+          lifecycleRevision: "rev-main",
+          continuationChainId: "__unnamed_root_requester__",
+        },
+      },
+    );
 
     // The child's own run cost is folded into the CHILD entry's durable chain
     // total: 5_000 inherited + (300_000 + 250_000) run = 555_000. Restart

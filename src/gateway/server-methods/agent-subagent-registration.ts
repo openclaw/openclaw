@@ -198,6 +198,50 @@ async function capturePluginSubagentSessionEffects(params: {
   return effects;
 }
 
+export type CapturedPluginSubagentRequesterIdentity = {
+  sessionId: string;
+  lifecycleRevision?: string;
+  continuationChainId?: string;
+};
+
+/**
+ * Captures the completion requester's durable incarnation eagerly at closure creation time
+ * (before deferred admission can observe a replacement at the same key).
+ */
+export function capturePluginSubagentRequesterIdentity(
+  requester: PluginSubagentRequesterContext | undefined,
+): CapturedPluginSubagentRequesterIdentity | undefined {
+  if (!requester) {
+    return undefined;
+  }
+  const requesterAgentId = parseAgentSessionKey(requester.sessionKey)?.agentId;
+  if (!requesterAgentId) {
+    return undefined;
+  }
+  try {
+    const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
+      agentId: requesterAgentId,
+    });
+    const entry = loadSessionEntry({
+      sessionKey: requester.sessionKey,
+      storePath,
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    if (!entry?.sessionId) {
+      return undefined;
+    }
+    const continuationChainId = resolveCompletionRequesterContinuationChainId(entry);
+    return {
+      sessionId: entry.sessionId,
+      ...(entry.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
+      ...(continuationChainId ? { continuationChainId } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function registerPluginSubagentRunFromGateway(params: {
   runId: string;
   childSessionKey: string;
@@ -206,6 +250,8 @@ export async function registerPluginSubagentRunFromGateway(params: {
   workspaceDir: string;
   task: string;
   requester?: PluginSubagentRequesterContext;
+  /** Eagerly captured original requester identity (prevents deferred admission from binding a replacement). */
+  capturedRequesterIdentity?: CapturedPluginSubagentRequesterIdentity | null;
   pluginId?: string;
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent: () => SessionEntry | undefined;
@@ -256,27 +302,10 @@ export async function registerPluginSubagentRunFromGateway(params: {
   ) {
     return;
   }
-  let requesterSession: SessionEntry | undefined;
-  if (params.requester) {
-    const requesterAgentId = parseAgentSessionKey(params.requester.sessionKey)?.agentId;
-    if (requesterAgentId) {
-      try {
-        const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
-          agentId: requesterAgentId,
-        });
-        requesterSession = loadSessionEntry({
-          sessionKey: params.requester.sessionKey,
-          storePath,
-          readConsistency: "latest",
-          hydrateSkillPromptRefs: false,
-        });
-      } catch {
-        requesterSession = undefined;
-      }
-    }
-  }
-  const completionRequesterContinuationChainId =
-    resolveCompletionRequesterContinuationChainId(requesterSession);
+  const capturedRequester =
+    params.capturedRequesterIdentity !== undefined
+      ? (params.capturedRequesterIdentity ?? undefined)
+      : capturePluginSubagentRequesterIdentity(params.requester);
   await registerSubagentRun(
     {
       runId: params.runId,
@@ -285,14 +314,14 @@ export async function registerPluginSubagentRunFromGateway(params: {
       sessionEntry,
       controllerSessionKey: requesterSessionKey,
       requesterSessionKey,
-      ...(requesterSession?.sessionId
+      ...(capturedRequester?.sessionId
         ? {
-            completionRequesterSessionId: requesterSession.sessionId,
-            ...(requesterSession.lifecycleRevision
-              ? { completionRequesterLifecycleRevision: requesterSession.lifecycleRevision }
+            completionRequesterSessionId: capturedRequester.sessionId,
+            ...(capturedRequester.lifecycleRevision
+              ? { completionRequesterLifecycleRevision: capturedRequester.lifecycleRevision }
               : {}),
-            ...(completionRequesterContinuationChainId
-              ? { completionRequesterContinuationChainId }
+            ...(capturedRequester.continuationChainId
+              ? { completionRequesterContinuationChainId: capturedRequester.continuationChainId }
               : {}),
           }
         : {}),

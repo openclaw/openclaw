@@ -4,6 +4,7 @@
  */
 
 import { deriveContinuationDelegateChildSessionKeyFromParent } from "../../agents/subagent-continuation-ids.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { isSpawnSubagentAdmissionCancelledError } from "../../agents/subagents/spawn/subagent-spawn-contract.js";
 import { spawnSubagentDirect } from "../../agents/subagents/spawn/subagent-spawn.js";
 import {
@@ -379,8 +380,17 @@ export async function dispatchToolDelegates(
         ? delegate.persistedChainState.currentChainCount
         : currentChainCount + 1;
     const tokens = delegate.persistedChainState?.accumulatedChainTokens ?? currentAccumulatedTokens;
+    const acceptedRunForDelegate = delegate.spawnAttempt?.childRunId
+      ? subagentRuns.get(delegate.spawnAttempt.childRunId)
+      : undefined;
+    const acceptedRunChainId =
+      acceptedRunForDelegate?.completionRequesterContinuationChainId ??
+      acceptedRunForDelegate?.childSessionIdentity?.continuationChainId;
     const dispatchChainId =
-      delegate.persistedChainState?.chainId ?? currentChainId ?? generateChainId();
+      delegate.persistedChainState?.chainId ??
+      acceptedRunChainId ??
+      currentChainId ??
+      generateChainId();
     const plannedTerminalChainState: ChainState = {
       currentChainCount: nextHop,
       chainStartedAt: delegate.persistedChainState?.chainStartedAt ?? chainState.chainStartedAt,

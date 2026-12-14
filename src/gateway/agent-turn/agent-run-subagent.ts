@@ -35,7 +35,10 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
-import { registerPluginSubagentRunFromGateway } from "../server-methods/agent-subagent-registration.js";
+import {
+  capturePluginSubagentRequesterIdentity,
+  registerPluginSubagentRunFromGateway,
+} from "../server-methods/agent-subagent-registration.js";
 import { prepareParentSubagentResume } from "../session-subagent-resume.js";
 import { consumeSubagentCompletionToolHandoff } from "../subagent-completion-tool-handoff.js";
 import { formatForLog } from "../ws-log.js";
@@ -148,6 +151,13 @@ export async function prepareGatewaySubagentRun(params: {
       : internalOwner === "plugin_subagent"),
   );
   params.assertResumeAdmissionCurrent();
+  // Capture the completion requester's incarnation eagerly when creating the closure so
+  // deferred admission can never bind a replacement installed at the same key.
+  const capturedRequesterIdentity =
+    pluginSubagent && sessionKey
+      ? (capturePluginSubagentRequesterIdentity(params.client?.internal?.pluginSubagentRequester) ??
+        null)
+      : undefined;
   const registerPluginSubagent =
     pluginSubagent && sessionKey
       ? async () => {
@@ -161,6 +171,7 @@ export async function prepareGatewaySubagentRun(params: {
               workspaceDir: params.workspaceDir,
               task: params.request.message.trim(),
               requester: params.client?.internal?.pluginSubagentRequester,
+              capturedRequesterIdentity,
               pluginId: normalizeOptionalString(params.client?.internal?.pluginRuntimeOwnerId),
               assertCurrent: params.assertResumeAdmissionCurrent,
               retainAdmission: params.retainPluginSubagentAdmission,

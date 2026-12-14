@@ -58,6 +58,11 @@ export async function runSubagentAnnounceWithAuthoritativeTranscript<T>(
   options?: {
     sessionId?: string;
     omitTranscript?: boolean;
+    requesterIdentity?: {
+      sessionId?: string;
+      lifecycleRevision?: string;
+      continuationChainId?: string;
+    };
   },
 ): Promise<T> {
   const existingRun = subagentRuns.get(params.childRunId);
@@ -80,6 +85,17 @@ export async function runSubagentAnnounceWithAuthoritativeTranscript<T>(
     requesterSessionKey: params.requesterSessionKey,
     requesterDisplayKey: params.requesterSessionKey,
     requesterAgentId,
+    ...(options?.requesterIdentity?.sessionId
+      ? { completionRequesterSessionId: options.requesterIdentity.sessionId }
+      : {}),
+    ...(options?.requesterIdentity?.lifecycleRevision
+      ? { completionRequesterLifecycleRevision: options.requesterIdentity.lifecycleRevision }
+      : {}),
+    ...(options?.requesterIdentity?.continuationChainId
+      ? {
+          completionRequesterContinuationChainId: options.requesterIdentity.continuationChainId,
+        }
+      : {}),
     task: params.task ?? "",
     cleanup: params.cleanup,
     createdAt: params.startedAt ?? 1,

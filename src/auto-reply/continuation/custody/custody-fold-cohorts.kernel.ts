@@ -225,6 +225,10 @@ function insertCohort(
   > & { initialState?: "unpaid" | "held"; initialPayer?: string },
   now: number,
 ): void {
+  if (readCohort(db, cohort.cohortId)) {
+    // Never overwrite existing target evidence (e.g. on a retained held requester cohort) during replay.
+    return;
+  }
   const initialState = cohort.initialState ?? "unpaid";
   executeSqliteQuerySync(
     db,

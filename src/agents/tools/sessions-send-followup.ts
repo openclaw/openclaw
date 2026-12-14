@@ -226,9 +226,11 @@ export async function dispatchSessionsSendFollowup(
               completionRequesterSessionId: replyContext.requesterSession?.sessionId,
               completionRequesterLifecycleRevision:
                 replyContext.requesterSession?.lifecycleRevision,
-              completionRequesterContinuationChainId: resolveCompletionRequesterContinuationChainId(
-                replyContext.requesterSession,
-              ),
+              completionRequesterContinuationChainId:
+                replyContext.requesterSession &&
+                !("requesterSessionEntryMissing" in replyContext.requesterSession)
+                  ? resolveCompletionRequesterContinuationChainId(replyContext.requesterSession)
+                  : undefined,
             },
             {
               assertCurrent,

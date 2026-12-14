@@ -566,6 +566,7 @@ export async function deliverQueuedPostCompactionDelegate(
         {
           agentSessionKey: params.entry.sessionKey,
           requesterAgentIdOverride: activeDispatch.ownerAgentId,
+          plannedRequesterChainId: compactionChainId,
           agentChannel: params.entry.deliveryContext?.channel,
           agentAccountId: params.entry.deliveryContext?.accountId,
           agentTo: params.entry.deliveryContext?.to,

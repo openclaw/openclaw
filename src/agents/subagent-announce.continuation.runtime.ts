@@ -326,7 +326,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     requesterSessionKey: params.targetRequesterSessionKey,
     ...(params.targetRequesterAgentId ? { requesterAgentId: params.targetRequesterAgentId } : {}),
     ...(originPartialTarget ? { expectedRequesterTarget: originPartialTarget } : {}),
-    ...(originRun && !originHasFullRequesterBinding ? { requesterIdentityUnproven: true } : {}),
+    ...(!originHasFullRequesterBinding ? { requesterIdentityUnproven: true } : {}),
     task: params.task,
     queueCutoff: ownQueue,
     cfg: params.cfg,
